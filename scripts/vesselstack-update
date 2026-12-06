@@ -2,8 +2,9 @@
 # Repeatable, preview-first application updates using private local paths.
 #
 # Root only ever executes the helper that install.sh installed root-owned under
-# /usr/local/libexec/vesselstack, and only ever sources a root-controlled
-# update.env, never anything from the (unprivileged-owned) source checkout.
+# /usr/local/libexec/vesselstack, and only ever loads (parses, never executes) a
+# root-controlled update.env, never anything from the (unprivileged-owned) source
+# checkout.
 
 set -euo pipefail
 
@@ -34,8 +35,8 @@ root-owned mirror and exported as raw blobs), not the working tree.
 As root the launcher runs only the root-owned helper installed by install.sh
 (/usr/local/libexec/vesselstack/deploy-chat.py) and refuses a configuration or
 helper whose path is not root-owned and free of group/world write access. As a
-normal user (home-lab development) it falls back to scripts/deploy-chat.py in
-the source checkout.
+normal user (home-lab development) it falls back to scripts/deploy-chat.py (and,
+when they are not installed, the settings loader and parser) in the source checkout.
 HELP
 }
 
@@ -74,13 +75,37 @@ esac
 IS_ROOT=false
 [ "$(id -u)" -eq 0 ] && IS_ROOT=true
 if [ "$IS_ROOT" = true ]; then
-    # The file is sourced (executed) as root: it must not be writable by, or live in a
-    # directory controlled by, anyone else (e.g. the source checkout's owner).
+    # The file is read as root with the strict settings parser (never executed): it must not be
+    # writable by, or live in a directory controlled by, anyone else (e.g. the source checkout's owner).
     require_root_controlled "update configuration" "$CONFIG_FILE" || exit 1
 fi
 # Root-controlled configuration contains paths and unit names, not credentials.
-# shellcheck disable=SC1090
-source "$CONFIG_FILE"
+# The loader and the parser are installed root-owned next to deploy-chat.py (install.sh).
+UPDATE_LIBEXEC="$SYSTEM_ROOT/usr/local/libexec/vesselstack"
+ENV_LOADER=$UPDATE_LIBEXEC/env-load.sh
+ENV_PARSER=$UPDATE_LIBEXEC/env_file.py
+if [ "$IS_ROOT" = true ]; then
+    # Root uses only the installed, root-owned pair, never code from a checkout.
+    if [ ! -f "$ENV_LOADER" ] || [ ! -f "$ENV_PARSER" ]; then
+        echo "Missing the installed settings loader in $UPDATE_LIBEXEC (re-run install.sh)" >&2
+        exit 1
+    fi
+    require_root_controlled "settings loader" "$ENV_LOADER" || exit 1
+    require_root_controlled "settings parser" "$ENV_PARSER" || exit 1
+elif [ ! -f "$ENV_LOADER" ] || [ ! -f "$ENV_PARSER" ]; then
+    # Home-lab development without root (like the helper below): the pair next to this script in the checkout.
+    case ${BASH_SOURCE[0]} in */*) self_dir=${BASH_SOURCE[0]%/*} ;; *) self_dir=. ;; esac
+    ENV_LOADER=$self_dir/lib/env-load.sh
+    ENV_PARSER=$self_dir/../common/env_file.py
+    if [ ! -f "$ENV_LOADER" ] || [ ! -f "$ENV_PARSER" ]; then
+        echo "Missing the settings loader: not installed in $UPDATE_LIBEXEC and not next to this script (re-run install.sh)" >&2
+        exit 1
+    fi
+fi
+# shellcheck source=scripts/lib/env-load.sh
+# shellcheck disable=SC1091  # Not followed without -x; scripts/lib/env-load.sh is shellchecked as its own input.
+source "$ENV_LOADER"
+vs_load_env "$CONFIG_FILE" "$ENV_PARSER" || { echo "Cannot read the update configuration: $CONFIG_FILE" >&2; exit 1; }
 : "${SOURCE_DIRECTORY:?Set SOURCE_DIRECTORY in the update configuration}"
 : "${TARGET_DIRECTORY:?Set TARGET_DIRECTORY in the update configuration}"
 : "${CHAT_SERVICE:?Set CHAT_SERVICE in the update configuration}"
@@ -88,7 +113,7 @@ if [ "$IS_ROOT" = true ] && [ -z "${HEALTH_URL:-}" ] && [ -r "$TARGET_DIRECTORY/
     require_root_controlled "configuration registry" "$TARGET_DIRECTORY/common/config_registry.py" || exit 1
 fi
 if [ -z "${HEALTH_URL:-}" ] && [ -r "$TARGET_DIRECTORY/common/config_registry.py" ]; then
-    HEALTH_URL="$(python3 -I "$TARGET_DIRECTORY/common/config_registry.py" --endpoint-root "$TARGET_DIRECTORY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"] + "/health")')"
+    HEALTH_URL="$(python3 -I "$TARGET_DIRECTORY/common/config_registry.py" --endpoint-root "$TARGET_DIRECTORY" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["url"] + "/health")')"
 fi
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8765/health}"
 # Pinned origin: the helper refuses to fetch when the checkout's origin differs.

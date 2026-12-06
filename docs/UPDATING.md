@@ -41,6 +41,13 @@ and cannot be installed with Docker Compose older than 2.35.
   enabled by the installer). Set `VESSELSTACK_RESTORE_AT_BOOT="hold"` to opt out, or use
   `--foreground`. Services still start before that recovery stops them. See
   [Recovery at boot](../README.md#recovery-at-boot).
+- A restore now has a time limit, `VESSELSTACK_RESTORE_TIMEOUT` (default 2700 seconds = 45 minutes,
+  from stopping the running stack to starting the restored one; extraction and verification are not
+  timed). A restore that runs out of time rolls back. systemd stops a background worker that is still
+  there after the limit, the rollback budget (at most 30 minutes) and 5 minutes; that does not roll
+  back, so run `sudo /var/lib/vesselstack/restore/current/recover rollback` or reboot. Set
+  `VESSELSTACK_RESTORE_TIMEOUT=0` to turn it off. See
+  [Restore time limit](../README.md#restore-time-limit).
 - Signal K and AIS-catcher may move to this release's versions at the first update. An older
   installer wrote their versions into your settings file. The first update to 0.9.0 clears a
   `SIGNALK_VERSION` or `AIS_IMAGE` that it wrote, so both follow the release from now on. A value
@@ -217,13 +224,13 @@ installer lists each offending setting by key name only (never the value), says 
 an error:
 
 ```text
-  BOAT_NAME: a single quote combined with a backslash, double quote, dollar sign or backtick
+  BOAT_TYPE: a single quote combined with a backslash, double quote, dollar sign or backtick
 Refusing to continue: the settings above cannot be written safely to the environment files.
 ```
 
-Edit that value (for example `BOAT_NAME` in the Control Panel or `vesselstack.env`) so it no longer
+Edit that value (for example `BOAT_TYPE` in the Control Panel or `vesselstack.env`) so it no longer
 combines an apostrophe with one of those characters or spans lines, then run the dry run or the
-update again. A boat name such as `Skipper's "Dream"` is refused; `Skipper's Dream` is not. The installer
+update again. A vessel type such as `Example's "Placeholderhull"` (`BOAT_TYPE`) is refused; `Example's Placeholderhull` is not. `BOAT_NAME` is stricter and is rejected earlier (letters, numbers, spaces, dot, underscore, hyphen only). The installer
 also deletes stale `.vesselstack.env.*`, `.boat-chat.env.*` and `.control-panel.env.*` temp files from
 `config/` (left by a killed run) before writing; no other file is touched. If an older release left an update stopped on this problem, restore the pre-update
 backup with the commands under [Rollback](#rollback), fix the value, and update again. The env files
@@ -415,6 +422,75 @@ The Control Panel and `vesselstackctl` read these settings from the file only, s
 in the environment of a running Control Panel cannot put a container back on an older image.
 See "Component versions" in the README.
 
+## Settings file checks and the resume unit (unreleased)
+
+- The installer parses `vesselstack.env` with a strict grammar and stops at preflight, changing nothing,
+  when a line breaks it; the message names the line and an error code, never the value. Use single quotes
+  for a value containing `$` or a backtick, and no unquoted `#` inside a value. `sudo vesselstackctl doctor`
+  runs the same check on the installed file (FAIL with line and code; WARN on an older install without
+  `env_file.py`).
+- Before the stack is stopped for a backup, restore or update, a record is written to
+  `/var/lib/vesselstack/resume-pending` and cleared only once the stack is started again. If a backup is
+  interrupted, `sudo vesselstackctl resume` starts what the record lists. `sudo vesselstackctl stop` clears
+  the record. `doctor` reports a pending record, and the `resume-pending` alert fires after 15 minutes.
+- `vesselstack-resume.service` runs `vesselstackctl resume --boot` at boot while a record exists. The
+  installer enables it, and an update on an existing boat does too. Opt out with
+  `sudo systemctl disable vesselstack-resume.service`; the next install or update enables it again. Check
+  with `systemctl is-enabled vesselstack-resume.service`. Only `resume --boot` runs count as attempts:
+  after 3 failed boot attempts the next boot skips the retry and logs how to run
+  `sudo vesselstackctl resume`. Manual resumes and the resume after a backup neither count nor are
+  capped; a record from an earlier version keeps its count, read as boot attempts. `resume --boot`
+  waits up to 120 s for Docker.
+- Migration scripts receive the settings file path as `$1` and must read it with
+  `python3 -I common/env_file.py get "$1" KEY` (path relative to the tree), never `source` it.
+- Not tested on a Raspberry Pi yet; see [VALIDATION.md](../VALIDATION.md).
+
+## New doctor checks (unreleased)
+
+`sudo vesselstackctl doctor` now also reports:
+
+- **Read-only InfluxDB token fallback.** WARN when the installer could not create the read-only token and
+  stored the admin token as `INFLUXDB_READ_TOKEN` (marker `config/.influx-read-token-fallback`). Fix: rerun
+  the installer once InfluxDB is running. Skipped when InfluxDB is disabled.
+- **First-run owner accounts.** FAIL while Signal K (Docker mode) or Home Assistant has no owner account, or
+  Signal K security is off; OK once claimed; WARN when the service cannot be reached (one 5 s try). Native
+  Signal K gets an INFO reminder; existing Signal K mode and a disabled Home Assistant are skipped. Run
+  `sudo vesselstackctl claim` and create the accounts from a trusted device. A fresh install therefore
+  reports "attention required" until then.
+- **Docker Engine older than 28.** WARN, because older engines let devices on the same network segment
+  reach ports published only on `127.0.0.1`. Update Docker Engine or enable the firewall.
+- **Signal K data.** WARN when Signal K refuses VesselStack's reads (needs token, approval pending, token
+  rejected); never changes the exit code. See the section above.
+
+## Signal K read token (unreleased)
+
+When Signal K security is on (it is once the owner account exists), anonymous reads are off and Boat Chat,
+the displays bridge, Node-RED and the alerts got HTTP 401 while health looked fine. An existing boat has no
+token after updating: the installer asks Signal K for one when sign-in is required; approve **VesselStack
+read access** as **Read Only**, expiration **NEVER**, under Signal K **Security > Access Requests** within one
+hour, or run `sudo vesselstackctl signalk-token request` later. `status` and `doctor` show a WARN-only
+**Signal K data** line. Rollback: `sudo vesselstackctl signalk-token clear`, then revoke the device under
+**Security > Devices**. See [Signal K read token](../README.md#signal-k-read-token).
+
+## History downsample task version 3 (unreleased)
+
+`scripts/bootstrap-influx.sh` replaces the version 2 downsample task in place; running it again changes
+nothing. Per one-minute window, version 3 writes `value` (mean) plus `min` and `max` for linear Signal K
+values. For directions (heading, COG, wind direction, current set, bearings) and signed angles (AWA, TWA,
+yaw) it writes `sin` and `cos` means and `value` as the vector-mean angle in radians (`[0, 2π)` for
+directions, `(−π, π]` for signed angles), with no min or max. Other fields such as latitude and longitude
+keep the mean only. The history bucket grows to about three times the points per linear value field.
+
+**Custom queries must filter the field.** The history bucket now holds `min`, `max`, `sin` and `cos`
+next to `value`. Your own Flux, Grafana panels or Node-RED queries on it must filter
+`r._field == "value"` (the Grafana datasource's default bucket is history; the bundled dashboards read the
+raw bucket). With InfluxQL through DBRP, select `value` explicitly. Averaging the direction `value` over
+longer windows needs `sin` and `cos`, not the mean of `value`.
+
+Rollback: restore the version 2 Flux with `TASK_VERSION=2` and rerun the bootstrap; the extra fields age
+out with the bucket's retention. The version 3 Flux has not been run against a real InfluxDB yet (see
+[VALIDATION.md](../VALIDATION.md)).
+
 ## Rollback
 
 Downgrades are refused. Rolling back a completed or half-finished upgrade is a restore of
@@ -531,3 +607,18 @@ wrongly signed tag. Older `v0.5.x` tags are unsigned and fail by design. The Con
 updater and `vesselstackctl update` check the archive checksum only; they do not run this
 script. How maintainers sign a release with a key held in 1Password is in
 [Deployment: release signing](DEPLOYMENT.md#1-release-signing-with-an-ssh-signing-key).
+
+## Verify a release archive
+
+A release may also include a detached SSH signature, `vesselstack-X.tar.gz.sig`. Check it before you
+install or update, with the script and `.github/allowed_signers` from a trusted clone:
+
+```bash
+scripts/verify-release.sh vesselstack-X.tar.gz
+```
+
+Exit 0: valid. Exit 2: no signature, so the `.sha256` file proves integrity only. Exit 1: verification
+failed; do not install. Exit 64: usage error. The maintainer signs locally with
+`ssh-keygen -Y sign -f <key> -n vesselstack-release vesselstack-X.tar.gz`; CI never signs. The release key's
+`.github/allowed_signers` entry allows `namespaces="git,vesselstack-release"`; a signers file with `git`
+only fails every signed archive (exit 1). The installer does not run this check; its preflight prints a reminder.

@@ -38,25 +38,42 @@ while [ $# -gt 0 ]; do
 done
 
 [ -f "$CONFIG_FILE" ] || { echo "Missing config: $CONFIG_FILE" >&2; exit 1; }
-# Validate registry-owned values without sourcing or evaluating the input file.
-# Unknown keys remain available to the installer for legacy/provider settings.
-python3 - "$CONFIG_FILE" "$SCRIPT_DIR" <<'PY'
-import re, shlex, sys
-from pathlib import Path
+# This installer treats the settings file as data. common/env_file.py parses it with a strict grammar
+# (values are literal; $, backticks and backslashes only inside single quotes) and refuses
+# anything else before any line is executed or expanded; load_env_file below and scripts/migrate.sh
+# read it the same way. A grammar error stops here, before anything is changed. The helper scripts
+# (bootstrap-influx.sh, configure-hardware.sh, install-signalk-native.sh, memory-index.sh and
+# reconcile-lifecycle.sh), vesselstack-update, vesselstackctl and vesselstack-firewall also read it with
+# that parser through scripts/lib/env-load.sh (vs_load_env); none of them sources the settings file.
+# Registry-owned values are then validated. Unknown keys remain available to the installer for
+# legacy/provider settings.
+python3 -I - "$CONFIG_FILE" "$SCRIPT_DIR" <<'PY'
+import sys
 sys.path.insert(0, sys.argv[2])
+from common import env_file
 from common.config_registry import SETTINGS, validate_value
-path = Path(sys.argv[1])
-for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-    line = raw.strip()
-    if not line or line.startswith("#"): continue
-    match = re.fullmatch(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
-    if not match: raise SystemExit(f"Invalid config line {number}: expected KEY=VALUE")
-    key, encoded = match.groups()
+try:
+    records = env_file.load(sys.argv[1])
+except OSError as exc:
+    raise SystemExit(f"Cannot read config {sys.argv[1]}: {exc.strerror or 'error'}")
+except env_file.EnvFileError as exc:
+    # Keep in step with config_key_is_secret below. The old installer expanded a value such as
+    # "pa$$word" and configured the services with the expanded text, so quoting it literally
+    # would no longer match what the databases were initialised with.
+    secret_keys = {k for k, s in SETTINGS.items() if s.default == "GENERATE"} | {
+        "CONTROL_PANEL_PASSPHRASE_HASH", "BOAT_CHAT_PASSPHRASE_HASH", "ALERT_HEARTBEAT_URL"}
+    for err in exc.errors:
+        sys.stderr.write(env_file.format_error(err) + "\n")
+        if err[1] in secret_keys:
+            sys.stderr.write(f'line {err[0]}: {err[1]}: To keep the value that is installed now, set this line to "GENERATE".\n')
+    sys.stderr.write("The settings file was not read. Nothing was changed.\n")
+    sys.stderr.write(f"To fix: edit the line named above in {sys.argv[1]} so it follows the settings file format "
+                     "(a value that holds $, a backtick or a backslash goes in single quotes), then run again. "
+                     'See README.md, "4. Configure the vessel".\n')
+    raise SystemExit(1)
+for record in records:
+    key, value = record.key, record.value
     if key not in SETTINGS: continue
-    try: tokens = shlex.split(encoded, posix=True, comments=True)
-    except ValueError as exc: raise SystemExit(f"Invalid quoting for {key} on line {number}: {exc}")
-    if len(tokens) > 1: raise SystemExit(f"Invalid value for {key} on line {number}")
-    value = tokens[0] if tokens else ""
     # The shell preflight below owns legacy nautical normalization and the
     # interactive remediation path for invalid units.
     if key == "BOAT_UNITS": continue
@@ -70,6 +87,48 @@ PY
 # shellcheck source=scripts/lib/remediate.sh
 # shellcheck disable=SC1091  # Not followed without -x; scripts/lib/remediate.sh is shellchecked as its own input.
 source "$SCRIPT_DIR/scripts/lib/remediate.sh"
+
+# Docker records any kill-API call on a running container (such as the `docker kill -s HUP` that older
+# VesselStack versions used to reload Mosquitto) as a manual stop, and does not start a restart: unless-stopped
+# container so marked at the next boot. `docker inspect` does not show the mark; the container's own
+# config.v2.json does. Prints the running vesselstack-* containers that carry it. Best effort: prints nothing
+# when Docker, the file (root only) or its format is unavailable.
+manual_stop_flagged_containers() {
+    local docker_root names
+    docker_root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || return 0
+    [ -n "$docker_root" ] || return 0
+    names=$(docker ps --filter name=vesselstack- --format '{{.Names}}' 2>/dev/null) || return 0
+    [ -n "$names" ] || return 0
+    # shellcheck disable=SC2086  # One container name per word.
+    docker inspect -f '{{.Name}} {{.Id}}' $names 2>/dev/null | python3 -I -c '
+import json, os, re, sys
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) != 2:
+        continue
+    name, cid = parts[0].lstrip("/"), parts[1]
+    if not re.fullmatch(r"vesselstack-[A-Za-z0-9_.-]+", name) or not re.fullmatch(r"[0-9a-f]{64}", cid):
+        continue
+    try:
+        with open(os.path.join(sys.argv[1], "containers", cid, "config.v2.json"), "rb") as config:
+            data = json.load(config)
+    except (OSError, ValueError):
+        continue
+    if isinstance(data, dict) and data.get("HasBeenManuallyStopped") is True:
+        print(name)
+' "$docker_root" 2>/dev/null || true
+}
+
+# Clears the manual-stop mark (see above) with one restart of each marked running container. Never fatal.
+repair_manual_stop_flags() {
+    local name
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        echo "NOTE: Docker had marked $name as manually stopped, so it would not start after a reboot; restarting it once to clear the mark." >&2
+        docker restart "$name" >/dev/null 2>&1 || echo "WARN: could not restart $name; run: sudo docker restart $name" >&2
+    done < <(manual_stop_flagged_containers)
+    return 0
+}
 # After a fix this installer restarts itself with the answers descriptor still open; this process
 # owns it now, so vs_prompt_close closes it before anything is installed or started.
 if [ "${VESSELSTACK_REMEDIATION_ROUND:-0}" != 0 ] && [ -n "$VS_PROMPT_FD" ]; then
@@ -81,15 +140,63 @@ config_key_assigned() { grep -Eq "^(export )?$1=" "$CONFIG_FILE"; }
 # Set below when an interactive run may offer to fix the value instead of stopping.
 FIX_BOAT_UNITS=0
 FIX_TOKEN_KEY=
+# load_env_file FILE: assigns the settings in FILE to shell variables without executing or expanding
+# anything. common/env_file.py dump0 writes NUL-separated KEY, VALUE, FLAG records (FLAG is "export"
+# or "-") and a final sentinel record carrying the record count. Nothing is assigned unless the
+# emitter succeeded and the sentinel and the count are right; any failure returns 1 and the caller
+# exits. Works on bash 3.2.
+load_env_file() {
+    local _vs_le_file=$1 _vs_le_dump _vs_le_rc=0 _vs_le_k _vs_le_v _vs_le_f _vs_le_n=0 _vs_le_count='' _vs_le_i
+    local -a _vs_le_keys=() _vs_le_values=() _vs_le_flags=()
+    _vs_le_dump=$(mktemp) || { echo "Cannot read $_vs_le_file: no temporary file" >&2; return 1; }
+    python3 -I "$SCRIPT_DIR/common/env_file.py" dump0 "$_vs_le_file" >"$_vs_le_dump" || _vs_le_rc=$?
+    if [ "$_vs_le_rc" -ne 0 ]; then
+        rm -f "$_vs_le_dump"
+        echo "Cannot read the settings file $_vs_le_file safely (nothing was loaded)." >&2
+        return 1
+    fi
+    # shellcheck disable=SC2094  # The dump is only removed on the way out of the loop, never written to.
+    while IFS= read -r -d '' _vs_le_k; do
+        if ! IFS= read -r -d '' _vs_le_v || ! IFS= read -r -d '' _vs_le_f; then
+            rm -f "$_vs_le_dump"; echo "The settings file $_vs_le_file was read incompletely (nothing was loaded)." >&2; return 1
+        fi
+        if [ -n "$_vs_le_count" ]; then
+            rm -f "$_vs_le_dump"; echo "The settings file $_vs_le_file has data after its end marker (nothing was loaded)." >&2; return 1
+        fi
+        if [ "$_vs_le_k" = __VESSELSTACK_ENV_END__ ]; then _vs_le_count=$_vs_le_v; continue; fi
+        _vs_le_keys[_vs_le_n]=$_vs_le_k; _vs_le_values[_vs_le_n]=$_vs_le_v; _vs_le_flags[_vs_le_n]=$_vs_le_f
+        _vs_le_n=$((_vs_le_n + 1))
+    done <"$_vs_le_dump"
+    rm -f "$_vs_le_dump"
+    if [ -z "$_vs_le_count" ] || [ "$_vs_le_count" != "$_vs_le_n" ]; then
+        echo "The settings file $_vs_le_file was read incompletely (nothing was loaded)." >&2
+        return 1
+    fi
+    for ((_vs_le_i = 0; _vs_le_i < _vs_le_n; _vs_le_i++)); do
+        _vs_le_k=${_vs_le_keys[_vs_le_i]}
+        if ! [[ $_vs_le_k =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || [[ $_vs_le_k == _vs_le_* ]]; then
+            echo "Refusing the settings file $_vs_le_file: an unusable setting name (nothing was loaded)." >&2
+            return 1
+        fi
+    done
+    for ((_vs_le_i = 0; _vs_le_i < _vs_le_n; _vs_le_i++)); do
+        _vs_le_k=${_vs_le_keys[_vs_le_i]}
+        printf -v "$_vs_le_k" '%s' "${_vs_le_values[_vs_le_i]}" || return 1
+        if [ "${_vs_le_flags[_vs_le_i]}" = export ]; then export "${_vs_le_k?}"; fi
+    done
+}
+
 # The ten component version settings come from the settings file (and explicit installer options) only. An
 # exported variable would win over --env-file in Docker Compose and would also hide that a file predates the
-# feature, so a value inherited from the caller (for example the Control Panel) is dropped before sourcing.
+# feature, so a value inherited from the caller (for example the Control Panel) is dropped before loading.
 COMPONENT_VERSION_KEYS=(SIGNALK_VERSION AIS_IMAGE NODERED_VERSION HOMEASSISTANT_VERSION INFLUXDB_VERSION GRAFANA_VERSION
                         PROMETHEUS_VERSION NODE_EXPORTER_VERSION MOSQUITTO_VERSION HOMEPAGE_VERSION)
 for component_key in "${COMPONENT_VERSION_KEYS[@]}"; do unset "$component_key"; done
 unset component_key
-# shellcheck disable=SC1090
-source "$CONFIG_FILE"
+load_env_file "$CONFIG_FILE" || exit 1
+# A version read from the file is not exported to child processes unless the script exports it later.
+for component_key in "${COMPONENT_VERSION_KEYS[@]}"; do export -n "${component_key?}"; done
+unset component_key
 
 # Acquire before remediation prompts: config fixes below can write the input
 # file and must serialize with every other lifecycle mutation. Dry runs remain
@@ -269,6 +376,17 @@ BOAT_CHAT_HOST_FROM_CONFIG=${BOAT_CHAT_HOST+x}
 BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${BOAT_CHAT_HOST:=0.0.0.0}"
 : "${VESSELSTACK_DATA_BIND_ADDRESS:=127.0.0.1}"
+# MQTT_BIND_ADDRESS empty means "same as the data bind"; the effective value is written to vesselstack.env so
+# Compose needs no nested default.
+[ -n "${MQTT_BIND_ADDRESS:-}" ] || MQTT_BIND_ADDRESS=$VESSELSTACK_DATA_BIND_ADDRESS
+# Optional MQTT over TLS (off by default). An empty TLS bind means "same as the effective MQTT bind".
+: "${MQTT_TLS_ENABLE:=false}"
+: "${MQTT_TLS_PORT:=8883}"
+[ -n "${MQTT_TLS_BIND_ADDRESS:-}" ] || MQTT_TLS_BIND_ADDRESS=$MQTT_BIND_ADDRESS
+: "${MQTT_TLS_EXTRA_NAMES:=}"
+: "${INFLUXDB_URL:=http://127.0.0.1:8086}"
+: "${HOME_ASSISTANT_URL:=http://127.0.0.1:8123}"
+: "${VESSELSTACK_UNTRUSTED_INTERFACE:=wlan0}"
 : "${VESSELSTACK_WEB_BIND_ADDRESS:=0.0.0.0}"
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
 : "${BOAT_CHAT_PORT:=8765}"
@@ -276,7 +394,7 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
 if [ -z "${BOAT_CHAT_PORT_FROM_CONFIG:-}" ] && [ -r "$SOURCE_ROOT/common/config_registry.py" ]; then
     BOAT_CHAT_PORT=$(python3 -I "$SOURCE_ROOT/common/config_registry.py" --endpoint-root "$VESSELSTACK_ROOT" 2>/dev/null | \
-        python3 -c 'import json,sys; print(json.load(sys.stdin)["port"])') || exit 1
+        python3 -I -c 'import json,sys; print(json.load(sys.stdin)["port"])') || exit 1
 fi
 : "${VESSELSTACK_BACKUP:=/var/backups/vesselstack}"
 : "${TELEGRAM_ENABLE:=false}"
@@ -318,6 +436,7 @@ fi
 : "${DISPLAYS_ENABLE:=false}"
 : "${DISPLAYS_BRIDGE_MQTT_USERNAME:=vesselstack-bridge}"
 : "${DISPLAYS_SIGNALK_TOKEN:=}"
+: "${SIGNALK_READ_TOKEN:=}"
 : "${DISPLAYS_HA_TOKEN:=}"
 # Empty = unset: fresh InfluxDB setups get 30d on the raw bucket; existing buckets
 # are never changed unless a value is set explicitly (see README).
@@ -328,6 +447,7 @@ fi
 # Unattended operation (README "Unattended operation and power"). Upgrades keep scheduled backups off.
 : "${VESSELSTACK_WATCHDOG:=auto}"
 : "${VESSELSTACK_RESTORE_AT_BOOT:=rollback}"
+: "${VESSELSTACK_RESTORE_TIMEOUT:=2700}"
 : "${VESSELSTACK_JOURNAL_MAX_USE:=200M}"
 : "${VESSELSTACK_BACKUP_SCHEDULE:=off}"
 : "${VESSELSTACK_BACKUP_KEEP:=8}"
@@ -366,6 +486,69 @@ case "$OFFLINE" in
     *) echo "VESSELSTACK_OFFLINE must be true or false" >&2; exit 1 ;;
 esac
 
+# Install-path and service-account guard rails. Both run during validation, before
+# anything is changed. The paths are rendered into unit files and scripts with sed, so
+# only characters that need no escaping in sed or in a systemd unit are allowed.
+check_install_path() {
+    local label=$1 path=$2 part rest
+    case "$path" in
+        /*) ;;
+        *) echo "$label must be an absolute path: $path" >&2; return 1 ;;
+    esac
+    case "$path" in
+        *[!A-Za-z0-9._/-]*)
+            echo "$label may contain only letters, numbers, dot, underscore, hyphen and slash: $path" >&2
+            return 1 ;;
+    esac
+    case "$path" in
+        /) ;;
+        */) echo "$label must not end with a slash: $path" >&2; return 1 ;;
+    esac
+    rest=${path#/}
+    while [ -n "$rest" ]; do
+        part=${rest%%/*}
+        case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+        if [ "$part" = ".." ]; then
+            echo "$label must not contain a .. component: $path" >&2
+            return 1
+        fi
+    done
+}
+
+check_data_folder() {
+    local path=$1 entry managed found
+    case "$path" in
+        /|/var/lib|/srv|/opt|/usr|/etc|/var|/mnt|/media|/tmp|/boot|/dev)
+            echo "VESSELSTACK_DATA is a shared system directory ($path); the installer restricts its permissions to the service account, which would lock out everything else. Choose a dedicated folder such as /opt/vesselstack-data." >&2
+            return 1 ;;
+    esac
+    [ -d "$path" ] || return 0
+    found=
+    for entry in "$path"/* "$path"/.[!.]* "$path"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        found=1
+        for managed in influxdb grafana signalk boat-chat; do
+            [ "$entry" = "$path/$managed" ] && return 0
+        done
+    done
+    if [ -n "$found" ]; then
+        echo "VESSELSTACK_DATA ($path) is not empty and does not look like a VesselStack data folder; the installer takes over its ownership and permissions. Choose a dedicated folder such as /opt/vesselstack-data." >&2
+        return 1
+    fi
+}
+
+check_service_account() {
+    local account=$1 uid
+    uid=$(id -u "$account" 2>/dev/null) || { echo "User does not exist: $account" >&2; return 1; }
+    if [ "$uid" = 0 ]; then
+        echo "VESSELSTACK_USER must not be root (uid 0): create a dedicated account such as boat" >&2
+        return 1
+    fi
+    if id -nG "$account" 2>/dev/null | tr ' ' '\n' | grep -x -e sudo -e docker >/dev/null; then
+        echo "WARNING: $account is a member of the sudo or docker group; docker group membership is root-equivalent. A dedicated account without those groups is safer." >&2
+    fi
+}
+
 required=(BOAT_NAME BOAT_TIMEZONE VESSELSTACK_USER VESSELSTACK_ROOT VESSELSTACK_DATA
           SIGNALK_URL INFLUXDB_ORG INFLUXDB_USERNAME MQTT_USERNAME)
 for key in "${required[@]}"; do
@@ -389,6 +572,10 @@ case "$VESSELSTACK_ROOT:$VESSELSTACK_DATA" in
         echo "VESSELSTACK_ROOT and VESSELSTACK_DATA cannot be under /home or /root (services use ProtectHome=true)" >&2
         exit 1 ;;
 esac
+check_install_path VESSELSTACK_ROOT "$VESSELSTACK_ROOT" || exit 1
+check_install_path VESSELSTACK_DATA "$VESSELSTACK_DATA" || exit 1
+check_data_folder "$VESSELSTACK_DATA" || exit 1
+check_service_account "$VESSELSTACK_USER" || exit 1
 case "$BOAT_NAME" in
     *[!A-Za-z0-9_.\ -]*) echo "BOAT_NAME may contain letters, numbers, spaces, dot, underscore, and hyphen" >&2; exit 1 ;;
 esac
@@ -417,6 +604,10 @@ if ! [[ "$PROMETHEUS_RETENTION" =~ ^[1-9][0-9]{0,4}[hdw]$ ]]; then
 fi
 case "$VESSELSTACK_WATCHDOG" in auto|true|false) ;; *) echo "VESSELSTACK_WATCHDOG must be auto, true or false" >&2; exit 1 ;; esac
 case "$VESSELSTACK_RESTORE_AT_BOOT" in rollback|hold) ;; *) echo "VESSELSTACK_RESTORE_AT_BOOT must be rollback or hold" >&2; exit 1 ;; esac
+if ! [[ "$VESSELSTACK_RESTORE_TIMEOUT" =~ ^[0-9]{1,6}$ ]] || { [ "$((10#$VESSELSTACK_RESTORE_TIMEOUT))" -ne 0 ] && { [ "$((10#$VESSELSTACK_RESTORE_TIMEOUT))" -lt 600 ] || [ "$((10#$VESSELSTACK_RESTORE_TIMEOUT))" -gt 86400 ]; }; }; then
+    echo "VESSELSTACK_RESTORE_TIMEOUT must be 0 (no time limit) or whole seconds from 600 to 86400" >&2
+    exit 1
+fi
 if ! [[ "$ALERT_REPEAT_MINUTES" =~ ^[0-9]{1,5}$ ]] || [ "$ALERT_REPEAT_MINUTES" -lt 5 ] || [ "$ALERT_REPEAT_MINUTES" -gt 10080 ]; then
     echo "ALERT_REPEAT_MINUTES must be a whole number from 5 to 10080" >&2
     exit 1
@@ -485,7 +676,7 @@ for key in MQTT_USERNAME DISPLAYS_BRIDGE_MQTT_USERNAME; do
     fi
 done
 # The optional SignalK and Home Assistant tokens go into a systemd EnvironmentFile line.
-for key in DISPLAYS_SIGNALK_TOKEN DISPLAYS_HA_TOKEN; do
+for key in DISPLAYS_SIGNALK_TOKEN DISPLAYS_HA_TOKEN SIGNALK_READ_TOKEN; do
     if [[ "${!key}" =~ [[:cntrl:]] ]]; then
         if config_key_assigned "$key" && vs_prompt_open; then
             [ -n "$FIX_TOKEN_KEY" ] || FIX_TOKEN_KEY=$key
@@ -495,6 +686,12 @@ for key in DISPLAYS_SIGNALK_TOKEN DISPLAYS_HA_TOKEN; do
         exit 1
     fi
 done
+# The Signal K read token is a device JWT: three base64url parts, at most 4096 characters.
+if [ -n "$SIGNALK_READ_TOKEN" ] && ! [[ "$SIGNALK_READ_TOKEN" =~ [[:cntrl:]] ]] \
+    && { [ "${#SIGNALK_READ_TOKEN}" -gt 4096 ] || ! [[ "$SIGNALK_READ_TOKEN" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; }; then
+    echo "SIGNALK_READ_TOKEN must be a Signal K device token (three dot-separated parts); run: sudo vesselstackctl signalk-token request" >&2
+    exit 1
+fi
 for key in VESSELSTACK_FIREWALL_ALLOW_TCP VESSELSTACK_FIREWALL_ALLOW_UDP; do
     [[ "${!key}" =~ ^([0-9]{1,5}(:[0-9]{1,5})?(,[0-9]{1,5}(:[0-9]{1,5})?)*)?$ ]] || {
         echo "$key must be comma-separated ports or LOW:HIGH ranges, e.g. 22,5000:5100" >&2
@@ -517,9 +714,22 @@ done
     echo "HOMEPAGE_ALLOWED_HOSTS_EXTRA must be comma-separated host names or HOST:PORT entries" >&2
     exit 1
 }
-for key in BOAT_CHAT_HOST CONTROL_PANEL_HOST VESSELSTACK_DATA_BIND_ADDRESS \
+case "$MQTT_TLS_ENABLE" in
+    true|false) ;;
+    *) echo "MQTT_TLS_ENABLE must be true or false" >&2; exit 1 ;;
+esac
+if ! [[ "$MQTT_TLS_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$MQTT_TLS_PORT))" -lt 1 ] || [ "$((10#$MQTT_TLS_PORT))" -gt 65535 ]; then
+    echo "MQTT_TLS_PORT must be a port number from 1 to 65535" >&2
+    exit 1
+fi
+# The names are written into an openssl configuration file: only host names and IP addresses.
+[[ "$MQTT_TLS_EXTRA_NAMES" =~ ^([A-Za-z0-9][A-Za-z0-9.:-]{0,252}(,[A-Za-z0-9][A-Za-z0-9.:-]{0,252})*)?$ ]] || {
+    echo "MQTT_TLS_EXTRA_NAMES must be comma-separated host names or IP addresses" >&2
+    exit 1
+}
+for key in BOAT_CHAT_HOST CONTROL_PANEL_HOST VESSELSTACK_DATA_BIND_ADDRESS MQTT_BIND_ADDRESS MQTT_TLS_BIND_ADDRESS \
     VESSELSTACK_WEB_BIND_ADDRESS HOMEASSISTANT_BIND_ADDRESS NODERED_BIND_ADDRESS; do
-    python3 - "${!key}" <<'PY' || { echo "$key must be an IPv4 address" >&2; exit 1; }
+    python3 -I - "${!key}" <<'PY' || { echo "$key must be an IPv4 address" >&2; exit 1; }
 import ipaddress
 import sys
 address = ipaddress.ip_address(sys.argv[1])
@@ -540,11 +750,14 @@ register_port() {
     port_owner[$value]=$owner
 }
 register_port HomeAssistant 8123
-register_port InfluxDB "$INFLUXDB_PORT"
-register_port Grafana "$GRAFANA_PORT"
-register_port Prometheus "$PROMETHEUS_PORT"
-register_port MQTT "$MQTT_PORT"
-register_port Homepage "$HOMEPAGE_PORT"
+component_disabled influxdb || register_port InfluxDB "$INFLUXDB_PORT"
+component_disabled grafana || register_port Grafana "$GRAFANA_PORT"
+component_disabled prometheus || register_port Prometheus "$PROMETHEUS_PORT"
+component_disabled mosquitto || register_port MQTT "$MQTT_PORT"
+if [ "$MQTT_TLS_ENABLE" = true ] && ! component_disabled mosquitto; then
+    register_port MQTT-TLS "$MQTT_TLS_PORT"
+fi
+component_disabled homepage || register_port Homepage "$HOMEPAGE_PORT"
 register_port BoatChat "$BOAT_CHAT_PORT"
 register_port ControlPanel "$CONTROL_PANEL_PORT"
 if [ "$AIS_ENABLE" = true ]; then
@@ -564,15 +777,30 @@ COMPOSE_PROFILES=()
 [ "$NODE_EXPORTER_ENABLE" = true ] && COMPOSE_PROFILES+=(--profile metrics)
 [ "$NODERED_ENABLE" = true ] && COMPOSE_PROFILES+=(--profile nodered)
 
+# MQTT over TLS adds a published port through an override file: a profile cannot add a port
+# to an existing service, and with TLS off the definition stays exactly compose.yml.
+COMPOSE_FILES=(-f "$VESSELSTACK_ROOT/compose.yml")
+TEMPLATE_COMPOSE_FILES=(-f "$SCRIPT_DIR/templates/compose.yml")
+if [ "$MQTT_TLS_ENABLE" = true ]; then
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
+    TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.mqtt-tls.yml")
+fi
+
 compose() {
     docker compose "${COMPOSE_PROFILES[@]}" --env-file "$VESSELSTACK_ROOT/config/vesselstack.env" \
-        -f "$VESSELSTACK_ROOT/compose.yml" "$@"
+        "${COMPOSE_FILES[@]}" "$@"
 }
 
 for command in curl docker jq openssl python3 sed sha256sum install tar systemctl; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
 docker compose version >/dev/null || { echo "Docker Compose v2 is required" >&2; exit 1; }
+# Docker Engine before 28 does not drop traffic from the local network segment to ports published on
+# 127.0.0.1, so the loopback-only InfluxDB, Prometheus, MQTT and Node-RED ports are not a boundary there.
+DOCKER_SERVER_VERSION=$(docker version -f '{{.Server.Version}}' 2>/dev/null || true)
+if [[ "$DOCKER_SERVER_VERSION" =~ ^([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -lt 28 ]; then
+    echo "WARN: Docker Engine $DOCKER_SERVER_VERSION is older than 28. On older engines, ports published on 127.0.0.1 (InfluxDB, Prometheus, MQTT, Node-RED) can be reached from other devices on the same network segment. Update Docker Engine to 28 or later; the installer continues." >&2
+fi
 # The Compose template is checked with real Docker Compose releases from COMPOSE_OLDEST_CHECKED up to
 # the current one (tests/test-old-compose.sh). An older Compose is not refused: the template check
 # below prints the real reason if that Compose cannot read the template. Debian's own package reports a
@@ -592,7 +820,7 @@ else
     echo "Docker Compose found (version not recognised: ${COMPOSE_VERSION:-unknown})"
 fi
 id "$VESSELSTACK_USER" >/dev/null 2>&1 || { echo "User does not exist: $VESSELSTACK_USER" >&2; exit 1; }
-python3 - "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$VESSELSTACK_BACKUP" <<'PY'
+python3 -I - "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$VESSELSTACK_BACKUP" <<'PY'
 import pathlib
 import sys
 
@@ -620,10 +848,7 @@ if [ "$SIGNALK_MODE" = native ]; then
     }
 fi
 if [ "$SOCKETCAN_ENABLE" = true ]; then
-    case "$SOCKETCAN_INTERFACE" in
-        can[0-9]*|vcan[0-9]*) ;;
-        *) echo "SOCKETCAN_INTERFACE must look like can0 or vcan0" >&2; exit 1 ;;
-    esac
+    [[ "$SOCKETCAN_INTERFACE" =~ ^v?can[0-9]{1,3}$ ]] || { echo "SOCKETCAN_INTERFACE must look like can0 or vcan0" >&2; exit 1; }
     # A virtual interface may be created on demand (home-lab replay).
     if ! { [ "$VESSELSTACK_CAN_CREATE_VCAN" = true ] && [[ "$SOCKETCAN_INTERFACE" == vcan* ]]; }; then
         [ -e "${VESSELSTACK_SYS_CLASS_NET:-/sys/class/net}/$SOCKETCAN_INTERFACE" ] || {
@@ -639,6 +864,9 @@ if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
     for firewall_command in /usr/sbin/iptables /usr/sbin/ip6tables; do
         [ -x "$firewall_command" ] || { echo "Missing firewall command: $firewall_command" >&2; exit 1; }
     done
+    if [ -n "$VESSELSTACK_UNTRUSTED_INTERFACE" ] && ! [[ "$VESSELSTACK_UNTRUSTED_INTERFACE" =~ ^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,14}$ ]]; then
+        echo "VESSELSTACK_UNTRUSTED_INTERFACE must be a network interface name such as wlan0" >&2; exit 1
+    fi
     [ -e "/sys/class/net/$VESSELSTACK_UNTRUSTED_INTERFACE" ] || {
         echo "Untrusted interface not detected: $VESSELSTACK_UNTRUSTED_INTERFACE" >&2
         exit 1
@@ -682,7 +910,7 @@ compose_template() {
     [ -z "${COMPOSE_STUB_ROOT:-}" ] || version_env+=("VESSELSTACK_ROOT=$COMPOSE_STUB_ROOT")
     env "${version_env[@]}" \
         docker compose "${COMPOSE_PROFILES[@]}" --env-file "$CONFIG_FILE" \
-        -f "$SCRIPT_DIR/templates/compose.yml" "$@"
+        "${TEMPLATE_COMPOSE_FILES[@]}" "$@"
 }
 # Runs `config` once with the options given, keeps its stderr and prints it when the command fails:
 # the reason is never thrown away and no different command is run to find it. stdout is printed on
@@ -749,10 +977,10 @@ if [ "$OFFLINE" = true ]; then
         exit 1
     }
     mapfile -t required_images < <(printf '%s\n' "$required_images_text" | sort -u)
-    [ "${#required_images[@]}" -gt 0 ] && [ -n "${required_images[0]}" ] || {
+    if [ "${#required_images[@]}" -eq 0 ] || [ -z "${required_images[0]}" ]; then
         echo "Offline install: Docker Compose listed no container images for this configuration. Nothing was changed." >&2
         exit 1
-    }
+    fi
     missing_images=()
     for image in "${required_images[@]}"; do
         docker image inspect "$image" >/dev/null 2>&1 || missing_images+=("$image")
@@ -845,6 +1073,7 @@ NODERED_CREDENTIAL_SECRET
 DISPLAYS_ENABLE
 DISPLAYS_BRIDGE_MQTT_USERNAME
 DISPLAYS_SIGNALK_TOKEN
+SIGNALK_READ_TOKEN
 DISPLAYS_HA_TOKEN
 HOME_ASSISTANT_URL
 HOME_ASSISTANT_TOKEN
@@ -860,6 +1089,7 @@ INFLUXDB_AIS_BUCKET
 INFLUXDB_RAW_RETENTION
 INFLUXDB_PASSWORD
 INFLUXDB_TOKEN
+INFLUXDB_READ_TOKEN
 GRAFANA_ADMIN_PASSWORD
 GRAFANA_PORT
 HOMEPAGE_PORT
@@ -874,11 +1104,17 @@ PROMETHEUS_RETENTION
 MQTT_USERNAME
 MQTT_PASSWORD
 MQTT_PORT
+MQTT_BIND_ADDRESS
+MQTT_TLS_ENABLE
+MQTT_TLS_PORT
+MQTT_TLS_BIND_ADDRESS
+MQTT_TLS_EXTRA_NAMES
 VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
+VESSELSTACK_RESTORE_TIMEOUT
 VESSELSTACK_JOURNAL_MAX_USE
 VESSELSTACK_BACKUP_SCHEDULE
 VESSELSTACK_BACKUP_KEEP
@@ -935,7 +1171,7 @@ env_line() {
 # generated, but a fix must never print or auto-replace them.
 config_key_is_secret() {
     case $1 in
-        INFLUXDB_PASSWORD|INFLUXDB_TOKEN|GRAFANA_ADMIN_PASSWORD|MQTT_PASSWORD|\
+        INFLUXDB_PASSWORD|INFLUXDB_TOKEN|INFLUXDB_READ_TOKEN|GRAFANA_ADMIN_PASSWORD|MQTT_PASSWORD|\
         NODERED_ADMIN_PASSWORD|NODERED_ADMIN_PASSWORD_HASH|NODERED_DASHBOARD_PASSWORD|NODERED_DASHBOARD_PASSWORD_HASH|NODERED_CREDENTIAL_SECRET|\
         BOAT_CHAT_SETTINGS_TOKEN|BOAT_CHAT_ACCESS_TOKEN|CONTROL_PANEL_TOKEN|\
         CONTROL_PANEL_PASSPHRASE_HASH|BOAT_CHAT_PASSPHRASE_HASH|ALERT_HEARTBEAT_URL) return 0 ;;
@@ -943,16 +1179,16 @@ config_key_is_secret() {
     return 1
 }
 
-# config_env_snapshot FILE KEY: in a clean subshell, sources FILE and prints the declared
-# state of every known setting except KEY (so a fix is checked against all the others).
+# config_env_snapshot FILE KEY: in a clean subshell, loads FILE with the safe parser (nothing in
+# it is executed) and prints the declared state of every known setting except KEY (so a fix is
+# checked against all the others).
 config_env_snapshot() {
     local file=$1 skip=$2 key keys
     keys=$(vesselstack_env_keys; extra_env_keys) || return 1
     (
         set +eu
         while IFS= read -r key; do unset "$key"; done <<< "$keys"
-        # shellcheck disable=SC1090
-        source "$file" >/dev/null 2>&1 || exit 3
+        load_env_file "$file" >/dev/null 2>&1 || exit 3
         while IFS= read -r key; do
             [ "$key" = "$skip" ] && continue
             declare -p "$key" 2>/dev/null || echo "unset $key"
@@ -1019,7 +1255,7 @@ config_fix_key() {
         }
         { print }
         END { if (!done) print line }' "$file" > "$tmp" \
-        || ! bash -n "$tmp" 2>/dev/null \
+        || ! python3 -I "$SCRIPT_DIR/common/env_file.py" check "$tmp" >/dev/null 2>&1 \
         || [ "$(config_env_snapshot "$file" "$key"; echo x)" != "$(config_env_snapshot "$tmp" "$key"; echo x)" ]; then
         rm -f -- "$tmp"
         echo "Not changing $file: the edit could not be verified. Edit $key in it by hand." >&2
@@ -1027,8 +1263,7 @@ config_fix_key() {
     fi
     got=$(
         set +eu
-        # shellcheck disable=SC1090
-        source "$tmp" >/dev/null 2>&1 || exit 3
+        load_env_file "$tmp" >/dev/null 2>&1 || exit 3
         printf '%s' "${!key}"
         echo x
     ) || got=
@@ -1175,31 +1410,44 @@ generate_secret() {
 # password file is keyed to MQTT_PASSWORD, so regenerating any of them would
 # silently desynchronise the config from the running services.
 installed_env="$VESSELSTACK_ROOT/config/vesselstack.env"
+# An installed settings file that exists but does not parse must never read as "no values": the
+# installer would generate new secrets while the existing databases keep the old ones.
+if [ -e "$installed_env" ] || [ -L "$installed_env" ]; then
+    if ! python3 -I "$SCRIPT_DIR/common/env_file.py" check "$installed_env" >/dev/null 2>&1; then
+        echo "The installed settings file $installed_env cannot be read safely (it does not follow the settings file rules, or is unreadable)." >&2
+        echo "Restore it from a backup or correct it by hand (python3 $SCRIPT_DIR/common/env_file.py check $installed_env names the line). Nothing was changed." >&2
+        exit 1
+    fi
+fi
 installed_value() {
-    # Prints the installed value of $1 from the root-owned, mode-600 config.
+    # Prints the installed value of $1 from the root-owned, mode-600 config, read by the safe
+    # parser (nothing is executed). The file was checked above; a missing file has no values.
+    local value
     [ -r "$installed_env" ] || return 0
-    (
-        set +u
-        unset "$1"
-        # shellcheck disable=SC1090
-        source "$installed_env" >/dev/null 2>&1 || exit 0
-        value=${!1:-}
-        [ "$value" = GENERATE ] || printf '%s' "$value"
-    )
+    value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get "$installed_env" "$1" 2>/dev/null) || exit 1
+    [ "$value" = GENERATE ] || printf '%s' "$value"
+}
+# secret_token_ok VALUE: an owner-chosen token read back from a service env file is kept when it is
+# usable as written: non-empty, not GENERATE, writable by env_line, no control characters, at most 512.
+secret_token_ok() {
+    local value=$1
+    [ -n "$value" ] && [ "$value" != GENERATE ] && [ "${#value}" -le 512 ] || return 1
+    [[ $value =~ [[:cntrl:]] ]] && return 1
+    env_value_problem "$value" >/dev/null && return 1
+    return 0
 }
 preserve_secret() {
     # $2 optionally names a fallback app env file. Those files are writable by
-    # the service user, so only plain hex-like values are accepted from them and
-    # they are never evaluated.
+    # the service user: they are read by the safe parser (never executed) and a
+    # value is kept only when secret_token_ok accepts it.
     local key=$1 file=${2:-} current=${!1:-GENERATE} kept=
     if [ -n "$current" ] && [ "$current" != GENERATE ]; then
         return 0
     fi
-    kept=$(installed_value "$key")
+    kept=$(installed_value "$key") || exit 1
     if [ -z "$kept" ] && [ -n "$file" ] && [ -r "$file" ]; then
-        kept=$(sed -n "s/^${key}=//p" "$file" | tail -n 1)
-        [[ "$kept" =~ ^[A-Za-z0-9._-]+$ ]] || kept=
-        [ "$kept" != GENERATE ] || kept=
+        kept=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get "$file" "$key" 2>/dev/null) || kept=
+        secret_token_ok "$kept" || kept=
     fi
     if [ -n "$kept" ]; then
         printf -v "$key" '%s' "$kept"
@@ -1207,6 +1455,7 @@ preserve_secret() {
 }
 preserve_secret INFLUXDB_PASSWORD
 preserve_secret INFLUXDB_TOKEN
+preserve_secret INFLUXDB_READ_TOKEN
 preserve_secret GRAFANA_ADMIN_PASSWORD
 preserve_secret MQTT_PASSWORD
 preserve_secret NODERED_ADMIN_PASSWORD
@@ -1218,8 +1467,28 @@ preserve_secret BOAT_CHAT_SETTINGS_TOKEN "$VESSELSTACK_ROOT/config/boat-chat.env
 preserve_secret BOAT_CHAT_ACCESS_TOKEN "$VESSELSTACK_ROOT/config/boat-chat.env"
 preserve_secret CONTROL_PANEL_TOKEN "$VESSELSTACK_ROOT/config/control-panel.env"
 
+# Data-loss guard: existing InfluxDB or Grafana data whose passwords could not be read from the
+# installed settings must not be paired with newly generated ones. Stops before anything is written.
+secret_data_guard() {
+    local dir=$1 label=$2 key unresolved=
+    shift 2
+    for key in "$@"; do
+        if [ -z "${!key:-}" ] || [ "${!key}" = GENERATE ]; then unresolved=1; fi
+    done
+    [ -n "$unresolved" ] || return 0
+    [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] || return 0
+    echo "Found existing $label data in $dir, but no saved password for it (the installed settings file $installed_env is missing or empty, and $CONFIG_FILE asks for GENERATE)." >&2
+    echo "Generating new passwords would lock you out of the existing database. Restore the previous vesselstack.env from a backup, or put the known passwords in $CONFIG_FILE, or move $dir aside for a truly fresh install. Nothing was changed." >&2
+    exit 1
+}
+secret_data_guard "${VESSELSTACK_DATA:-}/influxdb" InfluxDB INFLUXDB_PASSWORD INFLUXDB_TOKEN
+secret_data_guard "${VESSELSTACK_DATA:-}/grafana" Grafana GRAFANA_ADMIN_PASSWORD
+
 INFLUXDB_PASSWORD=$(generate_secret "${INFLUXDB_PASSWORD:-GENERATE}")
 INFLUXDB_TOKEN=$(generate_secret "${INFLUXDB_TOKEN:-GENERATE}")
+# Read-only token for Grafana, Boat Chat and the alerts. It is minted once InfluxDB is up (configure-nodered.py
+# read-token, below); until then, and whenever minting fails, the admin token stands in for it.
+[ -n "${INFLUXDB_READ_TOKEN:-}" ] && [ "$INFLUXDB_READ_TOKEN" != GENERATE ] || INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN
 GRAFANA_ADMIN_PASSWORD=$(generate_secret "${GRAFANA_ADMIN_PASSWORD:-GENERATE}")
 BOAT_CHAT_SETTINGS_TOKEN=$(generate_secret "${BOAT_CHAT_SETTINGS_TOKEN:-GENERATE}")
 BOAT_CHAT_ACCESS_TOKEN=$(generate_secret "${BOAT_CHAT_ACCESS_TOKEN:-GENERATE}")
@@ -1305,6 +1574,7 @@ displays_preflight() {
 }
 
 
+echo "To check a downloaded release before installing: scripts/verify-release.sh vesselstack-X.tar.gz (needs the .sig the maintainer published) or scripts/verify-release-tag.sh in a git clone."
 if [ "$DRY_RUN" -eq 1 ]; then
     displays_preflight --check-image
     echo "Preflight passed"
@@ -1363,7 +1633,10 @@ install -d -m 0755 "$SYSTEMD_DIR" "$SBIN_DIR"
 # staging virtualenv. Only when it succeeds is anything else rewritten, and the
 # staged venv is swapped in later. A failed (or offline) run therefore changes
 # nothing: no env, units, code or installed-version are touched.
-install -d -m 0755 "$VESSELSTACK_ROOT"
+# umask 022 only here: uutils install (the default coreutils on Ubuntu 26.04) creates missing parent
+# directories with the umask, and under 077 a new parent would be root-only, so the service user could not
+# reach its venv or data. GNU install already creates them 0755; existing directories are not changed.
+(umask 022 && install -d -m 0755 "$VESSELSTACK_ROOT")
 STAGING_DIR=$(mktemp -d "$VESSELSTACK_ROOT/.venv-staging.XXXXXX")
 trap 'rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; cleanup_env_temps' EXIT
 STAGING_VENV="$STAGING_DIR/venv"
@@ -1503,7 +1776,8 @@ install -d -m 0755 "$VESSELSTACK_ROOT/systemd"
 # Take the data root away from the service user FIRST (upgrades from releases where
 # it was service-owned): it stays traversable by the service group but is not
 # writable. Entries planted before this point are rejected by the checks below.
-install -d -m 0750 -o root -g "$VESSELSTACK_GID" "$VESSELSTACK_DATA"
+# umask 022: missing parents must stay traversable for the service user (see VESSELSTACK_ROOT above).
+(umask 022 && install -d -m 0750 -o root -g "$VESSELSTACK_GID" "$VESSELSTACK_DATA")
 for managed in influxdb grafana prometheus boat-chat signalk mosquitto; do
     safe_data_path "$VESSELSTACK_DATA/$managed" leaf
 done
@@ -1587,7 +1861,7 @@ QUARANTINE_ROOT="$SYSTEM_ROOT/var/lib/vesselstack/quarantine"
 ensure_quarantine_root() {
     [ ! -L "$QUARANTINE_ROOT" ] || fail_data_path "$QUARANTINE_ROOT is a symlink"
     install -d -m 0700 -o root -g root "$QUARANTINE_ROOT"
-    python3 - "$QUARANTINE_ROOT" <<'PY' || fail_data_path "$QUARANTINE_ROOT must be a root-owned directory with mode 0700 (not a symlink)"
+    python3 -I - "$QUARANTINE_ROOT" <<'PY' || fail_data_path "$QUARANTINE_ROOT must be a root-owned directory with mode 0700 (not a symlink)"
 import os
 import stat
 import sys
@@ -1647,7 +1921,7 @@ stop_telemetry_for_migration() {
     local unit
     for unit in vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer \
         vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service; do
-        if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -qx not-found; then
+        if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
             continue
         fi
         systemctl stop "$unit"
@@ -1708,7 +1982,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
     "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
-    "$SOURCE_ROOT/common/lifecycle_lock.py" "$VESSELSTACK_ROOT/common/"
+    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
 # GNU tar run as root keeps the archive's modes, which are only as readable as the
@@ -1758,13 +2032,114 @@ if [ "$DISPLAYS_ENABLE" = true ]; then
         chmod 0644 "$DISPLAYS_JSON"
     fi
 fi
+# BEGIN mqtt-tls-certs (sourced by tests/test_mqtt_tls.py; keep it bash 3.2 compatible)
+# Comma-separated subjectAltName entries for the broker certificate: short host name,
+# <host>.local, this device's IPv4 LAN addresses, 127.0.0.1 and MQTT_TLS_EXTRA_NAMES ($1).
+mqtt_tls_san_list() {
+    local host short ip entry out="" seen=","
+    host=$(hostname 2>/dev/null || true)
+    short=${host%%.*}
+    local ips=""
+    for ip in $(hostname -I 2>/dev/null || true); do
+        [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && ips="$ips $ip"
+    done
+    for entry in $short ${short:+$short.local} $ips 127.0.0.1 ${1//,/ }; do
+        case "$seen" in *",$entry,"*) continue ;; esac
+        seen="$seen$entry,"
+        out="${out:+$out,}$entry"
+    done
+    printf '%s\n' "$out"
+}
+# mqtt_tls_ensure_certs CA_DIR TLS_DIR SAN_LIST
+# CA_DIR keeps the per-install CA (ca.key root 0600, never mounted; ca.crt public) and is
+# never regenerated while ca.key exists. TLS_DIR (root:1883 0750, inside the broker's
+# config mount) receives server.key (1883:1883 0600), server.crt and a ca.crt copy (0644).
+# The server certificate is reissued when missing, when its SAN list changed, when it no
+# longer verifies against the CA, or when it expires within 30 days.
+mqtt_tls_ensure_certs() {
+    local ca_dir=$1 tls_dir=$2 sans=$3 entry alt="" n_dns=0 n_ip=0 work root_run=false
+    [ "$(id -u)" -eq 0 ] && root_run=true
+    [ -n "$sans" ] || return 1
+    install -d -m 0755 "$ca_dir" || return 1
+    install -d -m 0750 "$tls_dir" || return 1
+    if [ "$root_run" = true ]; then
+        chown 0:0 "$ca_dir" && chown 0:1883 "$tls_dir" || return 1
+    fi
+    if [ ! -s "$ca_dir/ca.key" ]; then
+        (umask 077 && openssl genrsa -out "$ca_dir/ca.key" 2048) >/dev/null 2>&1 || return 1
+        rm -f -- "$ca_dir/ca.crt"
+    fi
+    chmod 0600 "$ca_dir/ca.key" || return 1
+    if [ ! -s "$ca_dir/ca.crt" ]; then
+        work=$(mktemp -d "$ca_dir/.ca.XXXXXX") || return 1
+        printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' 'x509_extensions = v3_ca' \
+            '[dn]' 'CN = VesselStack MQTT CA' \
+            '[v3_ca]' 'basicConstraints = critical,CA:TRUE' 'keyUsage = critical,keyCertSign,cRLSign' \
+            'subjectKeyIdentifier = hash' > "$work/ca.cnf"
+        if ! openssl req -x509 -new -sha256 -days 3650 -key "$ca_dir/ca.key" -config "$work/ca.cnf" \
+            -out "$work/ca.crt" >/dev/null 2>&1; then
+            rm -rf -- "$work"; return 1
+        fi
+        install -m 0644 "$work/ca.crt" "$ca_dir/ca.crt" || { rm -rf -- "$work"; return 1; }
+        rm -rf -- "$work"
+    fi
+    if [ -s "$tls_dir/server.crt" ] && [ -s "$tls_dir/server.key" ] \
+        && [ "$(cat "$ca_dir/server.san" 2>/dev/null)" = "$sans" ] \
+        && openssl x509 -checkend 2592000 -noout -in "$tls_dir/server.crt" >/dev/null 2>&1 \
+        && openssl verify -CAfile "$ca_dir/ca.crt" "$tls_dir/server.crt" >/dev/null 2>&1; then
+        :
+    else
+        for entry in ${sans//,/ }; do
+            if [[ $entry =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ || $entry == *:* ]]; then
+                n_ip=$((n_ip + 1)); alt="${alt}IP.$n_ip = $entry"$'\n'
+            else
+                n_dns=$((n_dns + 1)); alt="${alt}DNS.$n_dns = $entry"$'\n'
+            fi
+        done
+        work=$(mktemp -d "$ca_dir/.server.XXXXXX") || return 1
+        printf '%s\n' '[req]' 'distinguished_name = dn' 'prompt = no' '[dn]' "CN = ${sans%%,*}" > "$work/req.cnf"
+        { printf '%s\n' '[v3_srv]' 'basicConstraints = critical,CA:FALSE' \
+            'keyUsage = critical,digitalSignature,keyEncipherment' 'extendedKeyUsage = serverAuth' \
+            'subjectAltName = @alt_names' '[alt_names]'; printf '%s' "$alt"; } > "$work/ext.cnf"
+        if ! { (umask 077 && openssl genrsa -out "$work/server.key" 2048) >/dev/null 2>&1 \
+            && openssl req -new -key "$work/server.key" -config "$work/req.cnf" -out "$work/server.csr" >/dev/null 2>&1 \
+            && openssl x509 -req -sha256 -days 730 -in "$work/server.csr" -CA "$ca_dir/ca.crt" \
+                -CAkey "$ca_dir/ca.key" -set_serial "0x$(openssl rand -hex 15)" \
+                -extfile "$work/ext.cnf" -extensions v3_srv -out "$work/server.crt" >/dev/null 2>&1 \
+            && install -m 0600 "$work/server.key" "$tls_dir/server.key.new" \
+            && install -m 0644 "$work/server.crt" "$tls_dir/server.crt.new"; }; then
+            rm -rf -- "$work" "$tls_dir/server.key.new" "$tls_dir/server.crt.new"; return 1
+        fi
+        rm -rf -- "$work"
+        mv -f -- "$tls_dir/server.key.new" "$tls_dir/server.key" \
+            && mv -f -- "$tls_dir/server.crt.new" "$tls_dir/server.crt" || return 1
+        printf '%s\n' "$sans" > "$ca_dir/server.san" || return 1
+    fi
+    install -m 0644 "$ca_dir/ca.crt" "$tls_dir/ca.crt" || return 1
+    chmod 0600 "$tls_dir/server.key" && chmod 0644 "$tls_dir/server.crt" || return 1
+    if [ "$root_run" = true ]; then
+        chown 1883:1883 "$tls_dir/server.key" && chown 0:0 "$tls_dir/server.crt" "$tls_dir/ca.crt" || return 1
+    fi
+}
+# The TLS listener appended to mosquitto.conf. There is no per_listener_settings, so the
+# global allow_anonymous, password_file and acl_file also apply here. $1 is the server
+# certificate hash: a reissued certificate changes the file, so the broker is recreated.
+mqtt_tls_conf_block() {
+    printf '%s\n' '' '# MQTT over TLS (MQTT_TLS_ENABLE=true), rendered by install.sh.' \
+        "# server certificate sha256 $1" 'listener 8883' \
+        'cafile /mosquitto/config/tls/ca.crt' 'certfile /mosquitto/config/tls/server.crt' \
+        'keyfile /mosquitto/config/tls/server.key' 'require_certificate false' 'tls_version tlsv1.2'
+}
+# END mqtt-tls-certs
 # Mosquitto reads its configuration from the DIRECTORY config/mosquitto (mounted
 # as a directory, so a replaced file reaches the broker). Refuse a planted
 # symlink before anything is written.
 MOSQUITTO_CONF_DIR="$VESSELSTACK_ROOT/config/mosquitto"
 MOSQUITTO_CONF="$MOSQUITTO_CONF_DIR/mosquitto.conf"
 MOSQUITTO_CONF_STAMP="$VESSELSTACK_ROOT/config/.mosquitto-conf.sha256"
-if [ -L "$MOSQUITTO_CONF_DIR" ] || [ -L "$MOSQUITTO_CONF" ]; then
+MQTT_TLS_CA_DIR="$VESSELSTACK_ROOT/config/mqtt-ca"
+MQTT_TLS_DIR="$MOSQUITTO_CONF_DIR/tls"
+if [ -L "$MOSQUITTO_CONF_DIR" ] || [ -L "$MOSQUITTO_CONF" ] || [ -L "$MQTT_TLS_DIR" ] || [ -L "$MQTT_TLS_CA_DIR" ]; then
     echo "Refusing to use $MOSQUITTO_CONF_DIR: it contains a symbolic link" >&2
     exit 1
 fi
@@ -1779,6 +2154,11 @@ fi
 # with the previous broker configuration still in place.
 sync_mqtt_access
 install -m 0644 "$SCRIPT_DIR/templates/compose.yml" "$VESSELSTACK_ROOT/compose.yml"
+if [ "$MQTT_TLS_ENABLE" = true ]; then
+    install -m 0644 "$SCRIPT_DIR/templates/compose.mqtt-tls.yml" "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
+else
+    rm -f -- "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
+fi
 if [ "$NODE_EXPORTER_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/prometheus-node-exporter.yml" "$VESSELSTACK_ROOT/config/prometheus.yml"
 else
@@ -1799,7 +2179,24 @@ write_prometheus_stamp() {
 # container created by an older release keeps bind-mounting it, also across
 # reboots, until it is recreated; a downgrade finds it unchanged.
 install -d -m 0755 -o 0 -g 0 "$MOSQUITTO_CONF_DIR"
-install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/templates/mosquitto.conf" "$MOSQUITTO_CONF"
+if [ "$MQTT_TLS_ENABLE" = true ]; then
+    mqtt_tls_sans=$(mqtt_tls_san_list "$MQTT_TLS_EXTRA_NAMES")
+    mqtt_tls_ensure_certs "$MQTT_TLS_CA_DIR" "$MQTT_TLS_DIR" "$mqtt_tls_sans" || {
+        echo "Could not create the MQTT TLS certificates in $MQTT_TLS_CA_DIR and $MQTT_TLS_DIR" >&2
+        exit 1
+    }
+    mqtt_tls_conf=$(mktemp "${TMPDIR:-/tmp}/vesselstack-mosquitto-conf.XXXXXX") || exit 1
+    if ! { cat "$SCRIPT_DIR/templates/mosquitto.conf" \
+        && mqtt_tls_conf_block "$(sha256sum "$MQTT_TLS_DIR/server.crt" | cut -d' ' -f1)"; } > "$mqtt_tls_conf" \
+        || ! install -m 0644 -o 0 -g 0 "$mqtt_tls_conf" "$MOSQUITTO_CONF"; then
+        rm -f -- "$mqtt_tls_conf"
+        exit 1
+    fi
+    rm -f -- "$mqtt_tls_conf"
+    echo "MQTT over TLS: port $MQTT_TLS_PORT on $MQTT_TLS_BIND_ADDRESS; CA certificate for clients: $MQTT_TLS_CA_DIR/ca.crt"
+else
+    install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/templates/mosquitto.conf" "$MOSQUITTO_CONF"
+fi
 MOSQUITTO_CONF_HASH=$(sha256sum "$MOSQUITTO_CONF" | cut -d' ' -f1)
 # The bridge environment file holds the bridge MQTT password generated by the
 # sync above, so it is written by displayctl (never via argv) after that sync.
@@ -1807,7 +2204,7 @@ if [ "$DISPLAYS_ENABLE" = true ]; then
     PYTHONDONTWRITEBYTECODE=1 \
         SIGNALK_URL="$SIGNALK_URL" MQTT_PORT="$MQTT_PORT" \
         DISPLAYS_BRIDGE_MQTT_USERNAME="$DISPLAYS_BRIDGE_MQTT_USERNAME" \
-        DISPLAYS_SIGNALK_TOKEN="$DISPLAYS_SIGNALK_TOKEN" BOAT_TIMEZONE="$BOAT_TIMEZONE" \
+        DISPLAYS_SIGNALK_TOKEN="${DISPLAYS_SIGNALK_TOKEN:-$SIGNALK_READ_TOKEN}" BOAT_TIMEZONE="$BOAT_TIMEZONE" \
         DISPLAYS_HA_TOKEN="$DISPLAYS_HA_TOKEN" HOME_ASSISTANT_URL="$HOME_ASSISTANT_URL" \
         python3 "$VESSELSTACK_ROOT/displays/displayctl.py" bridge-env \
         --root "$VESSELSTACK_ROOT" \
@@ -1872,7 +2269,17 @@ install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/vesselstack-update" "$SBIN_
 if [ "$SCRIPT_DIR/scripts/reconcile-lifecycle.sh" != "$VESSELSTACK_ROOT/installer/scripts/reconcile-lifecycle.sh" ]; then
     install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/reconcile-lifecycle.sh" "$VESSELSTACK_ROOT/installer/scripts/reconcile-lifecycle.sh"
 fi
+# reconcile-lifecycle.sh sources lib/env-load.sh next to itself; the loader then finds the parser at
+# $VESSELSTACK_ROOT/common/env_file.py (installed above) through the settings file's tree.
+if [ "$SCRIPT_DIR/scripts/lib/env-load.sh" != "$VESSELSTACK_ROOT/installer/scripts/lib/env-load.sh" ]; then
+    install -d -m 0755 -o root -g root "$VESSELSTACK_ROOT/installer/scripts/lib"
+    install -m 0644 -o root -g root "$SCRIPT_DIR/scripts/lib/env-load.sh" "$VESSELSTACK_ROOT/installer/scripts/lib/env-load.sh"
+fi
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/deploy-chat.py" "$LIBEXEC_DIR/deploy-chat.py"
+# Strict settings loader and parser used at run time by vesselstack-update, vesselstackctl and
+# vesselstack-firewall (they look for them here first). Installed in the same run as the new vesselstack-update.
+install -m 0644 -o root -g root "$SCRIPT_DIR/scripts/lib/env-load.sh" "$LIBEXEC_DIR/env-load.sh"
+install -m 0644 -o root -g root "$SCRIPT_DIR/common/env_file.py" "$LIBEXEC_DIR/env_file.py"
 install -m 0644 -o root -g root "$SCRIPT_DIR/scripts/lib/remediate.sh" "$LIBEXEC_DIR/remediate.sh"
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/record-backup-result" "$LIBEXEC_DIR/record-backup-result"
 install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/restore_journal.py" "$LIBEXEC_DIR/restore_journal.py"
@@ -1882,9 +2289,17 @@ sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     > "$SYSTEMD_DIR/vesselstack-firewall.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-firewall.service"
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
+    "$SCRIPT_DIR/systemd/vesselstack-firewall-early.service.in" \
+    > "$SYSTEMD_DIR/vesselstack-firewall-early.service"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-firewall-early.service"
+sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-homepage-refresh.service.in" \
     > "$SYSTEMD_DIR/vesselstack-homepage-refresh.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-homepage-refresh.service"
+sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
+    "$SCRIPT_DIR/systemd/vesselstack-resume.service.in" \
+    > "$SYSTEMD_DIR/vesselstack-resume.service"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-resume.service"
 install -m 0644 "$SCRIPT_DIR/systemd/vesselstack-signalk.service.in" \
     "$VESSELSTACK_ROOT/systemd/vesselstack-signalk.service.in"
 install -m 0644 "$SCRIPT_DIR/systemd/vesselstack-socketcan.service.in" \
@@ -1896,7 +2311,10 @@ env_keys_text=$(vesselstack_env_keys) || { echo "Could not build the list of set
 while IFS= read -r key; do
     env_line "$key" "${!key:-}" >> "$vs_env_tmp"
 done <<< "$env_keys_text"
+# Same flush pattern as the recovery conf below: file before the rename, directory entry after it.
+sync -- "$vs_env_tmp" 2>/dev/null || sync
 mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"
+sync -- "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
 # Optional Node-RED: data directory, settings.js (only when absent) and the root-only nodered.env
 # (MQTT and sign-in values; the InfluxDB token is added once InfluxDB is up). Removes nodered.env when disabled.
 safe_data_path "$VESSELSTACK_DATA/node-red" leaf
@@ -1931,7 +2349,7 @@ if [ -r "$VESSELSTACK_ROOT/config/boat-chat.env" ]; then
 fi
 for key in BOAT_NAME BOAT_TIMEZONE VESSELSTACK_VERSION BOAT_CHAT_SETTINGS_TOKEN BOAT_CHAT_ACCESS_TOKEN \
     TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE BOAT_UNITS \
-    SIGNALK_URL HOME_ASSISTANT_URL \
+    SIGNALK_URL SIGNALK_READ_TOKEN HOME_ASSISTANT_URL \
     HOME_ASSISTANT_TOKEN INFLUXDB_URL INFLUXDB_ORG INFLUXDB_TOKEN \
     INFLUXDB_RAW_BUCKET INFLUXDB_HISTORY_BUCKET \
     INFLUXDB_HOME_ASSISTANT_BUCKET INFLUXDB_AIS_BUCKET \
@@ -1965,12 +2383,15 @@ done
     env_line TELEMETRY_INDEXER_ENABLE "$TELEMETRY_INDEXER_ENABLE"
     env_line BOAT_UNITS "$BOAT_UNITS"
     env_line SIGNALK_URL "$SIGNALK_URL"
+    # Read-only Signal K device token (sudo vesselstackctl signalk-token request); only written when set.
+    if [ -n "$SIGNALK_READ_TOKEN" ]; then env_line SIGNALK_READ_TOKEN "$SIGNALK_READ_TOKEN"; fi
     env_line HOME_ASSISTANT_URL "$HOME_ASSISTANT_URL"
     env_line HOME_ASSISTANT_TOKEN "${HOME_ASSISTANT_TOKEN:-}"
     env_line INFLUXDB_URL "$INFLUXDB_URL"
     # shellcheck disable=SC2153  # Required and validated through the key list.
     env_line INFLUXDB_ORG "$INFLUXDB_ORG"
-    env_line INFLUXDB_TOKEN "$INFLUXDB_TOKEN"
+    # Boat Chat only reads InfluxDB, so it gets the read-only token.
+    env_line INFLUXDB_TOKEN "$INFLUXDB_READ_TOKEN"
     env_line INFLUXDB_RAW_BUCKET "$INFLUXDB_RAW_BUCKET"
     env_line INFLUXDB_HISTORY_BUCKET "$INFLUXDB_HISTORY_BUCKET"
     env_line INFLUXDB_HOME_ASSISTANT_BUCKET "$INFLUXDB_HOME_ASSISTANT_BUCKET"
@@ -2010,10 +2431,40 @@ mv -f -- "$control_panel_temp" "$VESSELSTACK_ROOT/config/control-panel.env"
 # written by the helper process that runs as the service user, never by root in that directory). The import is
 # "only if no passphrase is stored yet" (set-hash --if-unset), so a re-install can never overwrite a passphrase
 # changed since. A failed import keeps only its own key, so a later install can retry it.
+# set_env_key FILE KEY VALUE: replaces (or adds) one KEY= line in an installer-written env file.
+set_env_key() {
+    local file=$1 key=$2 value=$3 line
+    line=$(env_line "$key" "$value") || exit 1
+    sed -i -E -e "/^(export[[:space:]]+)?${key}=/d" "$file"
+    printf '%s\n' "$line" >> "$file"
+}
+# configure_influx_read_token: mint (or keep) the read-only InfluxDB token and write it to vesselstack.env
+# (INFLUXDB_READ_TOKEN: Grafana, alerts) and boat-chat.env (INFLUXDB_TOKEN). On failure the admin token is
+# kept and INFLUX_READ_TOKEN_FALLBACK_MARKER records it for `vesselstackctl doctor`.
+INFLUX_READ_TOKEN_FALLBACK_MARKER="$VESSELSTACK_ROOT/config/.influx-read-token-fallback"
+configure_influx_read_token() {
+    local token rc=0
+    token=$(python3 "$SCRIPT_DIR/scripts/configure-nodered.py" read-token --root "$VESSELSTACK_ROOT" \
+        --env-file "$VESSELSTACK_ROOT/config/vesselstack.env") || rc=$?
+    case $rc in
+        0|10) [ -n "$token" ] || rc=1 ;;
+    esac
+    case $rc in
+        0|10) rm -f -- "$INFLUX_READ_TOKEN_FALLBACK_MARKER"
+              [ "$rc" = 0 ] || echo "InfluxDB: created a read-only token for Grafana, Boat Chat and the alerts." ;;
+        *) echo "WARNING: could not create the read-only InfluxDB token; Grafana, Boat Chat and the alerts keep the InfluxDB admin token. Rerun the installer once InfluxDB is running." >&2
+           token=$INFLUXDB_TOKEN
+           printf '%s\n' "read-only InfluxDB token could not be created; the admin token is in use" > "$INFLUX_READ_TOKEN_FALLBACK_MARKER" ;;
+    esac
+    [ "$token" != "$INFLUXDB_READ_TOKEN" ] || return 0
+    INFLUXDB_READ_TOKEN=$token
+    set_env_key "$VESSELSTACK_ROOT/config/vesselstack.env" INFLUXDB_READ_TOKEN "$token"
+    set_env_key "$VESSELSTACK_ROOT/config/boat-chat.env" INFLUXDB_TOKEN "$token"
+}
 scrub_signin_hash() {
     local key=$1 file
     for file in "$CONFIG_FILE" "$VESSELSTACK_ROOT/config/vesselstack.env"; do
-        if [ -f "$file" ] && [ ! -L "$file" ]; then sed -i -e "/^${key}=/d" "$file"; fi
+        if [ -f "$file" ] && [ ! -L "$file" ]; then sed -i -E -e "/^(export[[:space:]]+)?${key}=/d" "$file"; fi
     done
 }
 import_signin_hash() {
@@ -2069,6 +2520,7 @@ sed -e "s|@VESSELSTACK_USER@|$VESSELSTACK_USER|g" \
     -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@VESSELSTACK_DATA@|$VESSELSTACK_DATA|g" \
     "$SCRIPT_DIR/systemd/vesselstack-chat.service.in" > "$SYSTEMD_DIR/vesselstack-chat.service"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-chat.service"
 systemctl daemon-reload
 systemctl enable vesselstack-chat.service
 for unit in vesselstack-chat-telegram.service vesselstack-telemetry-indexer.service vesselstack-telemetry-sample.service \
@@ -2113,6 +2565,12 @@ for unit in vesselstack-alerts.service vesselstack-alerts.timer; do
         "$SCRIPT_DIR/systemd/$unit.in" > "$SYSTEMD_DIR/$unit"
     chmod 0644 "$SYSTEMD_DIR/$unit"
 done
+# Signal K read-token approval: the timer is always enabled; the service's ConditionPathExists on
+# /var/lib/vesselstack/signalk-token/pending.json keeps it idle unless a request is waiting.
+for unit in vesselstack-signalk-token.service vesselstack-signalk-token.timer; do
+    sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" "$SCRIPT_DIR/systemd/$unit.in" > "$SYSTEMD_DIR/$unit"
+    chmod 0644 "$SYSTEMD_DIR/$unit"
+done
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-control-panel.service.in" \
     > "$SYSTEMD_DIR/vesselstack-control-panel.service"
@@ -2141,6 +2599,7 @@ if [ "$ALERTS_ENABLE" = true ]; then
 else
     systemctl disable vesselstack-alerts.timer 2>/dev/null || true
 fi
+systemctl enable --now vesselstack-signalk-token.timer
 
 # --- Recovery at boot after an interrupted restore (README "If a restore is interrupted") ---------
 # The script lives outside the application folder and outside the helper folder a restore republishes,
@@ -2148,24 +2607,33 @@ fi
 # and only while a restore journal exists. Its name does not start with "vesselstack-" on purpose.
 RECOVERY_DIR="$SYSTEM_ROOT/usr/local/lib/vesselstack-recovery"
 RECOVERY_CONF="$SYSTEM_ROOT/etc/vesselstack-recovery.conf"
-install -d -m 0755 -o root -g root "$SYSTEM_ROOT/usr/local/lib" "$RECOVERY_DIR"
-install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/restore-boot" "$RECOVERY_DIR/restore-boot"
-install -m 0644 -o root -g root "$SCRIPT_DIR/systemd/boot-vesselstack-restore.service.in" "$SYSTEMD_DIR/boot-vesselstack-restore.service"
-recovery_conf_tmp=$(mktemp "$RECOVERY_CONF.XXXXXX")
-{
-    printf '# VesselStack recovery at boot. MODE=rollback rolls an interrupted restore back automatically;\n'
-    printf '# MODE=hold only records what was found. Anything else in this file (an empty file, another key,\n'
-    printf '# spaces around "=", two MODE lines, an unknown value) is treated as MODE=hold.\n'
-    printf 'MODE=%s\n' "$VESSELSTACK_RESTORE_AT_BOOT"
-} > "$recovery_conf_tmp"
-chmod 0644 "$recovery_conf_tmp"
-# install.sh has no fsync helper, so: flush the file to disk before the rename (GNU sync takes file
-# arguments; plain sync otherwise), and the directory entry after it.
-sync -- "$recovery_conf_tmp" 2>/dev/null || sync
-mv -f -- "$recovery_conf_tmp" "$RECOVERY_CONF"
-sync -- "$(dirname -- "$RECOVERY_CONF")" 2>/dev/null || sync
+# A restore runs this installer from the restored release: the recovery files are not in the snapshot, so
+# they are left exactly as the running restore needs them (RS-L1).
+if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then
+    echo "Restore in progress: recovery-at-boot files left unchanged."
+else
+    install -d -m 0755 -o root -g root "$SYSTEM_ROOT/usr/local/lib" "$RECOVERY_DIR"
+    install -m 0755 -o root -g root "$SCRIPT_DIR/scripts/lib/restore-boot" "$RECOVERY_DIR/restore-boot"
+    install -m 0644 -o root -g root "$SCRIPT_DIR/systemd/boot-vesselstack-restore.service.in" "$SYSTEMD_DIR/boot-vesselstack-restore.service"
+    recovery_conf_tmp=$(mktemp "$RECOVERY_CONF.XXXXXX")
+    {
+        printf '# VesselStack recovery at boot. MODE=rollback rolls an interrupted restore back automatically;\n'
+        printf '# MODE=hold only records what was found. Anything else in this file (an empty file, another key,\n'
+        printf '# spaces around "=", two MODE lines, an unknown value) is treated as MODE=hold.\n'
+        printf 'MODE=%s\n' "$VESSELSTACK_RESTORE_AT_BOOT"
+    } > "$recovery_conf_tmp"
+    chmod 0644 "$recovery_conf_tmp"
+    # install.sh has no fsync helper, so: flush the file to disk before the rename (GNU sync takes file
+    # arguments; plain sync otherwise), and the directory entry after it.
+    sync -- "$recovery_conf_tmp" 2>/dev/null || sync
+    mv -f -- "$recovery_conf_tmp" "$RECOVERY_CONF"
+    sync -- "$(dirname -- "$RECOVERY_CONF")" 2>/dev/null || sync
+fi
 systemctl daemon-reload
-systemctl enable boot-vesselstack-restore.service
+[ -n "${VESSELSTACK_RESTORE_ID:-}" ] || systemctl enable boot-vesselstack-restore.service
+# Restarts what an interrupted operation left stopped. Enabled, never started: it runs at boot and only
+# while /var/lib/vesselstack/resume-pending exists, so an install can never start the stack through it.
+systemctl enable vesselstack-resume.service
 
 # --- Unattended operation: hardware watchdog and journal cap ----------------------------------
 # install_dropin DESTINATION: reads the new content on standard input and replaces DESTINATION
@@ -2369,14 +2837,30 @@ if ! "$SCRIPT_DIR/scripts/memory-index.sh" "$VESSELSTACK_ROOT/config/vesselstack
     echo "WARN: build it manually with: sudo vesselstackctl reindex" >&2
 fi
 
+# Turning the firewall off takes effect on every install, with or without --start: otherwise a firewall that
+# was once enabled keeps vesselstack-firewall-early enabled and its rules come back at every boot.
+if [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then
+    # Quiet when the units do not exist or systemd is not running.
+    systemctl disable --now vesselstack-firewall.service >/dev/null 2>&1 || true
+    systemctl disable --now vesselstack-firewall-early.service >/dev/null 2>&1 || true
+    # Stopping the units leaves the rules in place (no ExecStop), so remove them explicitly. The helper
+    # gets this installation's settings and system root (like vesselstackctl below), so an install to a
+    # custom root never reads the host's /opt/vesselstack settings or the host's libexec loader.
+    if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
+        env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+            VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstack-firewall" remove || true
+    fi
+fi
+
 if [ "$START" -eq 1 ]; then
     "$SCRIPT_DIR/scripts/configure-hardware.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
     if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
         systemctl enable vesselstack-firewall.service
-        # restart, not just start: rule changes (for example a new Node-RED port) apply on every install
+        # Applies the rules at boot before the network and Docker start; the unit above applies them again after Docker.
+        systemctl enable vesselstack-firewall-early.service
+        # restart, not just start: rule changes (for example a new Node-RED port) apply on every install.
+        # The unit has no ExecStop, so a restart only re-applies (atomically) and never removes the rules first.
         systemctl restart vesselstack-firewall.service
-    else
-        systemctl disable --now vesselstack-firewall.service 2>/dev/null || true
     fi
     # Re-render the home page's allowed hosts at every boot (DHCP addresses change).
     systemctl enable vesselstack-homepage-refresh.service
@@ -2421,8 +2905,11 @@ if [ "$START" -eq 1 ]; then
     if ! component_disabled mosquitto; then
         printf '%s\n' "$MOSQUITTO_CONF_HASH" > "$MOSQUITTO_CONF_STAMP"
     fi
+    # Older MQTT reloads could leave containers marked as manually stopped (no autostart at boot): clear it.
+    repair_manual_stop_flags
     if ! component_disabled influxdb; then
         "$SCRIPT_DIR/scripts/bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
+        configure_influx_read_token
         if [ "$SIGNALK_MODE" != existing ] && [ "$SIGNALK_DATAPATH_AUTOCONFIG" = true ]; then
             if [ "$OFFLINE" = true ]; then
                 echo "WARN: offline install: the Signal K data path (signalk-to-influxdb2 plugin, CAN provider, InfluxDB token) was not configured because it needs the npm registry. Rerun online or follow README 'Signal K and InfluxDB'." >&2
@@ -2439,6 +2926,11 @@ if [ "$START" -eq 1 ]; then
         elif component_disabled influxdb || [ "$SIGNALK_DATAPATH_AUTOCONFIG" != true ]; then
             configure_signalk_datapath --bundle-only
         fi
+    fi
+    # Grafana reads its InfluxDB token from its environment, fixed when the container is created: recreate it
+    # (Compose does so only when the token changed) once the read-only token is settled.
+    if ! component_disabled grafana; then
+        "${compose_up[@]}" grafana || echo "WARN: could not recreate Grafana with the read-only InfluxDB token; run: sudo vesselstackctl restart" >&2
     fi
     # Optional Node-RED: read-only InfluxDB token, palette packages, then the container. Failures here are
     # warnings; nothing else depends on Node-RED.
@@ -2495,6 +2987,11 @@ if [ "$START" -eq 1 ]; then
     if [ "$SIGNALK_MODE" = native ]; then
         systemctl restart vesselstack-signalk.service
     fi
+    # The stack is started: a boot recovery that rolled back but could not start it (rolled-back-not-started)
+    # is resolved, as `vesselstackctl start` does. Kept while a restore is pending; other results stay.
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" restore-boot-resolve || \
+        echo "WARN: could not clear the boot recovery record; 'vesselstackctl start' clears it" >&2
 fi
 
 if [ "$START" -eq 0 ]; then
@@ -2526,3 +3023,174 @@ if [ "$NODERED_ENABLE" = true ]; then
     echo "Node-RED editor: http://$NODERED_BIND_ADDRESS:$NODERED_PORT (user admin), dashboards under /dashboard (user crew). Passphrases: sudo grep '^NODERED_.*_PASSWORD=' $VESSELSTACK_ROOT/config/vesselstack.env"
 fi
 echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
+
+# BEGIN firstrun-check
+# Signal K and Home Assistant let the first visitor create the admin/owner account.
+# Read-only probe: report unclaimed services, never create accounts, never fail the
+# installation. Arguments: SIGNALK_MODE SIGNALK_URL HA_ENABLED(true|false) HOME_ASSISTANT_URL [VESSELSTACK_DATA].
+# Home Assistant counts as claimed when <VESSELSTACK_DATA>/homeassistant/.storage/onboarding has "user" done,
+# or when /api/onboarding answers 404 (gone after a restart once onboarding is finished) while it is up.
+# Retry count and delay can be overridden for tests.
+firstrun_account_check() {
+    local sk_mode=${1:-} sk_url=${2:-} ha_enabled=${3:-false} ha_url=${4:-} ha_data=${5:-}
+    local attempts=${VESSELSTACK_FIRSTRUN_ATTEMPTS:-6} delay=${VESSELSTACK_FIRSTRUN_DELAY:-5}
+    local body state i
+
+    # Prints unclaimed, claimed, nosecurity, indeterminate (valid JSON without a usable
+    # answer; not retried) or unknown (no JSON body; retried) for a body read from stdin.
+    firstrun_classify() {
+        python3 -I -c '
+import json, sys
+kind = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("unknown"); sys.exit(0)
+if kind == "signalk":
+    if not isinstance(data, dict):
+        print("indeterminate"); sys.exit(0)
+    # Signal K 2.x (tokensecurity getLoginStatus) adds noUsers: true only while security has
+    # no users and otherwise omits it; authenticationRequired is true whenever security is on.
+    # The no-security handler answers authenticationRequired: false without noUsers.
+    value = data.get("noUsers")
+    required = data.get("authenticationRequired")
+    if value is True:
+        print("unclaimed")
+    elif value is False or ("noUsers" not in data and required is True):
+        print("claimed")
+    elif "noUsers" not in data and required is False:
+        print("nosecurity")
+    else:
+        print("indeterminate")
+elif kind == "homeassistant-storage":
+    # <HA config>/.storage/onboarding: {"data": {"done": ["user", ...]}}. Only "user" done proves an owner;
+    # anything else is unknown here and the caller falls back to the HTTP probe.
+    inner = data.get("data") if isinstance(data, dict) else None
+    done = inner.get("done") if isinstance(inner, dict) else None
+    print("claimed" if isinstance(done, list) and "user" in done else "unknown")
+else:
+    steps = [s for s in data if isinstance(s, dict) and s.get("step") == "user"] if isinstance(data, list) else []
+    if not steps:
+        print("unknown")
+    else:
+        print("claimed" if steps[0].get("done") is True else "unclaimed")
+' "$1" 2>/dev/null || echo unknown
+    }
+
+    # True when Home Assistant at BASE is demonstrably up: /api/ answers 401 or 200, or /manifest.json 200.
+    firstrun_ha_up() {
+        local code
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/api/" 2>/dev/null) || true
+        case "$code" in 200|401) return 0 ;; esac
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/manifest.json" 2>/dev/null) || true
+        [ "$code" = 200 ]
+    }
+
+    # Probe URL until it answers with a parsed JSON body or the attempts run out; only an
+    # unreachable service or a non-JSON body (unknown) is retried. Home Assistant: the onboarding
+    # storage first (readable as root), and a 404 from a Home Assistant that is up means claimed.
+    firstrun_probe() {
+        local kind=$1 url=$2 out code storage=${ha_data:+$ha_data/homeassistant/.storage/onboarding}
+        state=unknown
+        if [ "$kind" = homeassistant ] && [ -n "$storage" ] && [ -r "$storage" ] \
+            && [ "$(firstrun_classify homeassistant-storage < "$storage")" = claimed ]; then
+            state=claimed
+            return 0
+        fi
+        i=0
+        while [ "$i" -lt "$attempts" ]; do
+            i=$((i + 1))
+            out=$(curl --silent --max-time 5 -w '\n%{http_code}' "$url" 2>/dev/null) || true
+            code=${out##*$'\n'}
+            case "$code" in
+                2??)
+                    state=$(printf '%s' "${out%$'\n'*}" | firstrun_classify "$kind")
+                    [ "$state" != unknown ] && return 0 ;;
+                404)
+                    if [ "$kind" = homeassistant ] && firstrun_ha_up "${url%/api/onboarding}"; then
+                        state=claimed
+                        return 0
+                    fi ;;
+            esac
+            [ "$i" -lt "$attempts" ] && sleep "$delay"
+        done
+        return 0
+    }
+
+    firstrun_report() {
+        local name=$1 url=$2
+        case "$state" in
+            unclaimed)
+                echo "WARNING: $name has no owner account yet: $url"
+                echo "         The first person to open it becomes the owner; do it now from a trusted device." ;;
+            claimed) echo "$name: owner account already exists." ;;
+            nosecurity)
+                echo "WARNING: $name has no security enabled: anyone on the network can change settings ($url)."
+                echo "         Open it now from a trusted device and enable security with an admin account." ;;
+            indeterminate) echo "Note: could not confirm whether $name has an owner account ($url answered, but not in a form VesselStack recognizes); open it now from a trusted device and create one if asked." ;;
+            *) echo "Note: could not confirm whether $name has an owner account ($url unreachable or gave no JSON answer); open it now from a trusted device and create one if asked." ;;
+        esac
+    }
+
+    case "$sk_mode" in
+        docker)
+            if [ -n "$sk_url" ]; then
+                firstrun_probe signalk "${sk_url%/}/skServer/loginStatus"
+                firstrun_report "Signal K" "${sk_url%/}"
+            fi ;;
+        native)
+            echo "Reminder: if Signal K has no admin account yet, the first person to open ${sk_url:-the Signal K web UI} becomes the owner; create it now from a trusted device." ;;
+    esac
+    if [ "$ha_enabled" = true ] && [ -n "$ha_url" ]; then
+        firstrun_probe homeassistant "${ha_url%/}/api/onboarding"
+        firstrun_report "Home Assistant" "${ha_url%/}"
+    fi
+    return 0
+}
+
+# Ask Signal K once for the shared read-only device token (README "Signal K read token") when it is
+# needed and nothing is under way: security on, no read-only guest access, device requests allowed,
+# no SIGNALK_READ_TOKEN, no request pending and none denied. Never blocks or fails the installation.
+# Arguments: SIGNALK_MODE SIGNALK_URL HAS_TOKEN(set|empty). The token value never travels as an argument.
+# install.sh holds the lifecycle lock here; vesselstackctl inherits it via VESSELSTACK_LIFECYCLE_LOCK_FD.
+signalk_token_kickoff() {
+    local sk_mode=${1:-} sk_url=${2:-} has_token=${3:-}
+    local state_dir=${VESSELSTACK_SK_TOKEN_DIR:-${SYSTEM_ROOT:-}/var/lib/vesselstack/signalk-token}
+    local ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl}
+    local body needed rc=0
+    case "$sk_mode" in
+        docker|native) ;;
+        existing)
+            [ -n "$has_token" ] || echo "Hint: if your Signal K server requires login, give VesselStack read access with: sudo vesselstackctl signalk-token request"
+            return 0 ;;
+        *) return 0 ;;
+    esac
+    [ -z "$has_token" ] && [ -n "$sk_url" ] || return 0
+    [ ! -e "$state_dir/pending.json" ] || return 0
+    [ ! -e "$state_dir/declined" ] || return 0
+    body=$(curl --fail --silent --max-time 5 "${sk_url%/}/skServer/loginStatus" 2>/dev/null) || return 0
+    needed=$(printf '%s' "$body" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = None
+ok = isinstance(d, dict) and d.get("authenticationRequired") is True \
+    and d.get("readOnlyAccess") is False and d.get("allowDeviceAccessRequests") is True
+print("yes" if ok else "no")
+' 2>/dev/null) || return 0
+    [ "$needed" = yes ] || return 0
+    echo "Signal K requires login: asking it for a read-only VesselStack token (approve it in the Signal K admin UI)."
+    "$ctl" signalk-token request || rc=$?
+    # 0 = token saved or not needed, 3 = waiting for the owner's approval (the timer collects it).
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || echo "Note: the Signal K token request did not complete (exit $rc); the installation continues. Retry with: sudo vesselstackctl signalk-token request"
+    return 0
+}
+# END firstrun-check
+
+if [ "$START" -eq 1 ]; then
+    firstrun_ha_enabled=true
+    component_disabled homeassistant && firstrun_ha_enabled=false
+    firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
+    signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
+fi

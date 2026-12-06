@@ -1,0 +1,23 @@
+[Unit]
+Description=VesselStack untrusted-interface firewall (early boot, before the network and Docker)
+# Applies the same policy before any interface is configured and before Docker publishes container
+# ports. vesselstack-firewall.service applies it again after docker.service, because Docker may reset
+# its chains when it starts.
+DefaultDependencies=no
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target docker.service
+RequiresMountsFor=@VESSELSTACK_ROOT@
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+RemainAfterExit=yes
+Environment=VESSELSTACK_ENV=@VESSELSTACK_ROOT@/config/vesselstack.env
+# Docker is not running yet: do not wait for its DOCKER-USER chain, create it now.
+Environment=VESSELSTACK_FIREWALL_DOCKER_WAIT=0
+ExecStart=/usr/local/sbin/vesselstack-firewall apply
+
+[Install]
+# multi-user.target pulls it into the normal boot transaction; Before= above does the early ordering.
+WantedBy=multi-user.target

@@ -68,7 +68,9 @@ INSTRUMENT_KEYS = {"path", "label", "convert", "unit", "precision", "stale_after
 THRESHOLD_BOUNDS = (("alarm_below", "low"), ("warn_below", "low"), ("warn_above", "high"), ("alarm_above", "high"))
 THRESHOLD_KEYS = {name for name, _ in THRESHOLD_BOUNDS} | {"hysteresis"}
 INSTRUMENT_REQUIRED = {"path", "label", "convert", "unit", "precision", "stale_after_s"}
-DISPLAY_KEYS = {"name", "board", "home_assistant_api", "pages", "ui"}
+# mqtt_tls (default false): the firmware connects to the broker over TLS (render.mqtt_tls checks the
+# stack side: MQTT_TLS_ENABLE, the per-install CA and an esp-idf board).
+DISPLAY_KEYS = {"name", "board", "home_assistant_api", "mqtt_tls", "pages", "ui"}
 UI_KEYS = {"alarm_takeover", "alarm_page", "swipe", "header", "night", "day_brightness",
            "night_brightness", "dim_after_s", "theme"}
 UI_BOOLEANS = ("alarm_takeover", "swipe", "header")
@@ -744,6 +746,8 @@ def validate_config(cfg, registry) -> list[str]:
                     errors.append(f"{where}.name: must be 1..32 printable characters")
                 if "home_assistant_api" in disp and not isinstance(disp["home_assistant_api"], bool):
                     errors.append(f"{where}.home_assistant_api: must be true or false")
+                if "mqtt_tls" in disp and not isinstance(disp["mqtt_tls"], bool):
+                    errors.append(f"{where}.mqtt_tls: must be true or false")
                 board = boards.get(disp.get("board")) if isinstance(disp.get("board"), str) else None
                 if "board" in disp and board is None:
                     errors.append(f"{where}.board: unknown board {disp['board']!r}")

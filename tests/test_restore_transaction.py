@@ -49,11 +49,15 @@ def create_journal_source():
     return text[a:text.index("restore_stack() {", a)]
 
 BOOT_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+# Production runs under umask 022. The lock and state trust checks rightly reject the group-writable
+# directories a umask of 002 (the Debian default for users) would give these fixtures.
+_SAVED_UMASK = None
 _BOOT_FILE = None
 
 def setUpModule():
     # A fixed boot id for every journal write, so the tests give the same result on macOS and Linux.
-    global _BOOT_FILE
+    global _BOOT_FILE, _SAVED_UMASK
+    _SAVED_UMASK = os.umask(0o022)
     handle = tempfile.NamedTemporaryFile("w", suffix=".boot_id", delete=False)
     handle.write(BOOT_ID + "\n"); handle.close()
     _BOOT_FILE = handle.name
@@ -63,6 +67,8 @@ def tearDownModule():
     os.environ.pop("VESSELSTACK_BOOT_ID_FILE", None)
     if _BOOT_FILE:
         os.unlink(_BOOT_FILE)
+    if _SAVED_UMASK is not None:
+        os.umask(_SAVED_UMASK)
 
 STAMP = "20260102T030405Z-1-1"
 STAGE_NAME = ".vesselstack-restore.AbC123"
@@ -167,7 +173,7 @@ __mv() {
             script = script.replace('# GNU "mv -T" is what', 'restore_rename_tree() { mv -T -- "$2" "$3"; }\n# GNU "mv -T" is what', 1)
         return script
 
-    def run_transaction(self, mode, quiesce=False, mv_hook="", post="", pre=""):
+    def run_transaction(self, mode, quiesce=False, mv_hook="", post="", pre="", skip_installer=1):
         td = tempfile.TemporaryDirectory(); base = Path(td.name)
         root = base / "root"; data = base / "data"; (root / "old").mkdir(parents=True); (data / "old").mkdir(parents=True)
         stage = base / STAGE_NAME; backup = stage / "vesselstack-backup"
@@ -215,11 +221,11 @@ mv() {
     __mv "$@"
 }
 @PRE@
-restore_commit_transaction "@STAGE@" "@JOURNAL@" "@ROOT@" "@DATA@" 20260102T030405Z-1-1 "@OLD@" "@NEW@" 1 && rc=0 || rc=$?
+restore_commit_transaction "@STAGE@" "@JOURNAL@" "@ROOT@" "@DATA@" 20260102T030405Z-1-1 "@OLD@" "@NEW@" @SKIP@ && rc=0 || rc=$?
 @POST@
 exit "$rc"
 """
-        for key, value in {"@SYSTEMD@": systemd, "@NEW@": new, "@OLD@": old, "@MODE@": mode, "@LOG@": log, "@ACTIVE@": active,
+        for key, value in {"@SKIP@": skip_installer, "@SYSTEMD@": systemd, "@NEW@": new, "@OLD@": old, "@MODE@": mode, "@LOG@": log, "@ACTIVE@": active,
                            "@BACKUPROOT@": backup / str(root).lstrip("/"), "@ROOT@": root, "@DATA@": data, "@STAGE@": stage,
                            "@JOURNAL@": journal, "@HOOK@": mv_hook.replace("@ACTIVE@", str(active)).replace("@DATA@", str(data)).replace("@BACKUPDATA@", str(backup / str(data).lstrip("/"))),
                            "@PRE@": pre.replace("@ACTIVE@", str(active)).replace("@DATA@", str(data)).replace("@BASE@", str(base)),
@@ -309,6 +315,46 @@ exit "$rc"
         self.assertEqual((self.journal / "quiesced-units").read_text().split(),
                          ["vesselstack-alerts.timer", "vesselstack-alerts.service", "vesselstack-control-panel.service"])
 
+    # A unit like vesselstack-homepage-refresh.service runs `vesselstackctl homepage ...` without the restore id:
+    # the real restore_pending_check refuses it while the journal is pending. Every `systemctl start` here runs it.
+    GUARDED_START = '''
+eval "guard_inner_$(declare -f systemctl)"
+systemctl() {
+    if [ "$1" = start ]; then
+        local p
+        p=$(restore_state_peek "@BASE@/restore/current" phase 2>/dev/null) || p=none
+        echo "START $2 phase=${p:-none}" >> "@BASE@/guard.log"
+        if ! ( unset VESSELSTACK_RESTORE_ID; RESTORE_CURRENT="@BASE@/restore/current"; restore_pending_check ) 2>>"@BASE@/guard.log"; then
+            echo "REFUSED $2" >> "@BASE@/guard.log"; return 1
+        fi
+    fi
+    guard_inner_systemctl "$@"
+}
+'''
+
+    def test_paused_units_resume_only_after_the_commit_so_the_restore_guard_lets_them_run(self):
+        td, result, root, data = self.run_transaction("success", quiesce=True, pre=pending_source() + self.GUARDED_START)
+        self.addCleanup(td.cleanup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        guard = (self.base / "guard.log").read_text()
+        self.assertNotIn("REFUSED", guard)
+        self.assertNotIn("A restore did not finish", guard + result.stderr)
+        self.assertNotIn("WARN could not start", result.stderr)
+        for unit in ("vesselstack-alerts.timer", "vesselstack-alerts.service", "vesselstack-control-panel.service"):
+            self.assertIn(f"START {unit} phase=committed", guard)
+        self.assertEqual(phase_of(self.journal), "committed")
+
+    def test_paused_units_are_cleared_of_a_failed_mark_before_they_start(self):
+        td, result, root, data = self.run_transaction("success", quiesce=True); self.addCleanup(td.cleanup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text().splitlines()
+        for unit in ("vesselstack-alerts.timer", "vesselstack-alerts.service", "vesselstack-control-panel.service"):
+            self.assertLess(calls.index(f"systemctl reset-failed {unit}"), calls.index(f"systemctl start {unit}"))
+        # only units the restore itself stopped
+        self.assertNotIn("systemctl reset-failed vesselstack-homepage-refresh.service", calls)
+        self.assertEqual([c for c in calls if c.startswith("systemctl reset-failed")],
+                         [f"systemctl reset-failed {u}" for u in ("vesselstack-alerts.timer", "vesselstack-alerts.service", "vesselstack-control-panel.service")])
+
     def test_unit_already_active_after_the_installer_is_not_started_again(self):
         # The restored installer (stubbed here by the hook) already brought the panel back.
         hook = 'if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then echo vesselstack-control-panel.service >> "@ACTIVE@"; fi'
@@ -317,6 +363,77 @@ exit "$rc"
         calls = self.log.read_text().splitlines()
         self.assertNotIn("systemctl start vesselstack-control-panel.service", calls)
         self.assertIn("systemctl start vesselstack-alerts.timer", calls)
+
+    # ---- a worker that ends between recording committed / rolled-back and starting what it paused ----
+    # vesselstack-alerts.service is modelled as a oneshot: a start does not leave it active, so a second start
+    # would show in the log (is-active cannot hide it). c1 is a container outside the stack that the restore paused.
+    FINISH_STUBS = r'''
+restore_systemd_running() { return 0; }
+eval "$(declare -f systemctl | sed 1s/systemctl/systemctl_stub/)"
+systemctl() {
+    if [ "$1" = start ] && [ "${@: -1}" = vesselstack-alerts.service ]; then echo "systemctl $*" >> "@BASE@/calls.log"; return 0; fi
+    systemctl_stub "$@"
+}
+docker() { echo "docker $*" >> "@BASE@/calls.log"; [ "$1" = start ]; }
+eval "$(declare -f restore_commit_transaction | sed 1s/restore_commit_transaction/restore_commit_original/)"
+'''
+    SEED_CONTAINER = 'if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then printf "c1 other-app -\\n" >> "$journal/quiesced-containers"; fi'
+    PAUSED = ("vesselstack-alerts.timer", "vesselstack-alerts.service", "vesselstack-control-panel.service")
+
+    def assert_started_once(self):
+        calls = self.log.read_text().splitlines()
+        for unit in self.PAUSED:
+            starts = [c for c in calls if c in (f"systemctl start {unit}", f"systemctl start --no-block {unit}")]
+            self.assertEqual(len(starts), 1, (unit, calls))
+        self.assertEqual([c for c in calls if c.startswith("docker start")], ["docker start c1"], calls)
+
+    def test_a_worker_killed_right_after_committed_is_finished_by_the_recovery(self):
+        pre = self.FINISH_STUBS + 'restore_commit_transaction() { ( restore_resume_quiesced() { kill -KILL $BASHPID; }; restore_commit_original "$@" ); }\n'
+        post = 'phase_before=$(restore_state_get "@JOURNAL@" phase); echo "killed rc=$rc phase=$phase_before"\nrestore_reconcile "@JOURNAL@" && rc=0 || rc=$?'
+        td, result, root, data = self.run_transaction("success", quiesce=True, pre=pre, post=post, mv_hook=self.SEED_CONTAINER)
+        self.addCleanup(td.cleanup)
+        self.assertRegex(result.stdout, r"killed rc=[1-9][0-9]* phase=committed\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("starting them now", result.stderr)
+        self.assertEqual((root / "new").read_text(), "new")
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(phase_of(self.archived("done")), "committed")
+        self.assertEqual(state_value(self.archived("done"), "resumed"), "1")
+        self.assert_started_once()
+
+    def test_a_worker_killed_right_after_rolled_back_is_finished_by_the_recovery(self):
+        pre = self.FINISH_STUBS + 'restore_commit_transaction() { ( restore_start_quiesced() { kill -KILL $BASHPID; }; restore_commit_original "$@" ); }\n'
+        post = 'phase_before=$(restore_state_get "@JOURNAL@" phase); echo "killed rc=$rc phase=$phase_before"\nrestore_reconcile "@JOURNAL@" && rc=0 || rc=$?'
+        td, result, root, data = self.run_transaction("new_start_fail", quiesce=True, pre=pre, post=post, mv_hook=self.SEED_CONTAINER)
+        self.addCleanup(td.cleanup)
+        self.assertRegex(result.stdout, r"killed rc=[1-9][0-9]* phase=rolled-back\n")
+        self.assertIn("starting them now", result.stderr)  # the worker died before its own start
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((root / "old").exists()); self.assertTrue((data / "old").exists())
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(phase_of(self.archived("rolled-back")), "rolled-back")
+        self.assertEqual(state_value(self.archived("rolled-back"), "resumed"), "1")
+        self.assert_started_once()
+
+    def test_finishing_a_committed_journal_after_the_normal_path_starts_nothing_again(self):
+        # The finish runs as a later process would: without this process's memory of having started them.
+        post = 'unset restore_resumed_journal; restore_reconcile "@JOURNAL@" && rc=0 || rc=$?'
+        td, result, root, data = self.run_transaction("success", quiesce=True, pre=self.FINISH_STUBS, post=post, mv_hook=self.SEED_CONTAINER)
+        self.addCleanup(td.cleanup)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("starting them now", result.stderr)
+        self.assertEqual(state_value(self.archived("done"), "resumed"), "1")
+        self.assert_started_once()
+
+    def test_finishing_a_rolled_back_journal_after_the_normal_path_starts_nothing_again(self):
+        td, result, root, data = self.run_transaction("new_start_fail", quiesce=True, pre=self.FINISH_STUBS, mv_hook=self.SEED_CONTAINER)
+        self.addCleanup(td.cleanup)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state_value(self.archived("rolled-back"), "resumed"), "1")
+        calls = self.log.read_text().splitlines()
+        for unit in self.PAUSED:
+            self.assertEqual(len([c for c in calls if c.split()[1:2] in (["start"], ["restart"]) and c.split()[-1] == unit]), 1, (unit, calls))
+        self.assertEqual([c for c in calls if c.startswith("docker start")], ["docker start c1"], calls)
 
     def test_rollback_restarts_exactly_the_stopped_units(self):
         td, result, root, data = self.run_transaction("new_start_fail", quiesce=True); self.addCleanup(td.cleanup)
@@ -492,6 +609,9 @@ docker() {
             (stage / "etc/systemd/system/vesselstack-legacy.service").write_text("new-legacy")
             (stage / "etc/systemd/system/multi-user.target.wants/vesselstack-new.service").symlink_to("../vesselstack-new.service")
             journal = base / "journal"
+            # A real journal always carries its own copy of the helper (restore_populate_journal copies it in).
+            journal.mkdir()
+            shutil.copy(JOURNAL_HELPER, journal / "restore_journal.py")
             body = f'''stage="{base / "stage"}"; journal="{journal}"
 restore_snapshot_externals "$journal" "$stage"
 restore_publish_externals "$journal" "$stage"
@@ -717,7 +837,7 @@ VESSELSTACK_ROOT="{root}" VESSELSTACK_DATA="{data}" restore_config_identity "{cu
     ]
 
     def layout(self, phase, data_step="none", root_step="none", published=False, quiesced=("vesselstack-control-panel.service",)):
-        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(td.name)
+        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(os.path.realpath(td.name))  # macOS: /var is a symlink to /private/var
         root = base / "opt/vesselstack"; data = base / "opt/vesselstack-data"
         for tree, label in ((root, "root"), (data, "data")):
             tree.mkdir(parents=True); (tree / "marker").write_text(f"old-{label}")
@@ -956,6 +1076,42 @@ exit "$rc"
                 if phase != "prepared":
                     self.assertIn("systemctl start vesselstack-control-panel.service", lay["calls"], "the quiesced units are still tried")
                 self.assertFalse(lay["stage"].exists())
+
+    def test_rollback_starts_paused_units_only_once_rolled_back_so_the_restore_guard_lets_them_run(self):
+        lay = self.layout("starting", "swapped", "swapped", True, quiesced=("vesselstack-homepage-refresh.service", "vesselstack-backup.timer"))
+        self.reconcile(lay, extra=self.GUARDED_START.replace("@BASE@", str(lay["base"])))
+        result = lay["result"]
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("outcome=rolled-back", result.stdout)
+        guard = (lay["base"] / "guard.log").read_text()
+        self.assertNotIn("REFUSED", guard)
+        for unit in ("vesselstack-homepage-refresh.service", "vesselstack-backup.timer"):
+            self.assertIn(f"START {unit} phase=rolled-back", guard)
+            self.assertLess(lay["calls"].index(f"systemctl reset-failed {unit}"), lay["calls"].index(f"systemctl start {unit}"))
+        self.assertNotIn("could not start", (self.archive(lay, "rolled-back") / "state").read_text())
+
+    # A oneshot whose ExecStart runs vesselstackctl needs the lifecycle lock that the recovery holds while it starts
+    # the paused units: a blocking start waits for it and fails (exit 75), as on a Raspberry Pi with real systemd.
+    LOCKED_ONESHOT = '''
+eval "lock_inner_$(declare -f systemctl)"
+systemctl() {
+    if [ "$1" = show ] && [ "${3:-}" = Type ]; then case "${@: -1}" in vesselstack-homepage-refresh.service) echo oneshot ;; *) echo simple ;; esac; return 0; fi
+    if [ "$1" = start ] && [ "${2:-}" = vesselstack-homepage-refresh.service ]; then echo "systemctl $*" >> "@LOG@"; return 1; fi
+    if [ "${2:-}" = --no-block ]; then echo "systemctl $*" >> "@LOG@"; lock_inner_systemctl "$1" "${@:3}"; return; fi
+    lock_inner_systemctl "$@"
+}
+'''
+
+    def test_rollback_queues_a_paused_oneshot_that_takes_the_lifecycle_lock_instead_of_waiting_for_it(self):
+        lay = self.layout("starting", "swapped", "swapped", True, quiesced=("vesselstack-homepage-refresh.service", "vesselstack-control-panel.service"))
+        self.reconcile(lay, extra=self.LOCKED_ONESHOT.replace("@LOG@", str(lay["log"])))
+        result = lay["result"]
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("outcome=rolled-back", result.stdout)
+        self.assertNotIn("could not start", result.stderr)
+        self.assertIn("systemctl start --no-block vesselstack-homepage-refresh.service", lay["calls"])
+        self.assertIn("systemctl start vesselstack-control-panel.service", lay["calls"], "a long-running unit is still started and checked")
+        self.assertNotIn("could not start", (self.archive(lay, "rolled-back") / "state").read_text())
 
     def test_lock_taking_commands_work_again_after_a_start_failure(self):
         lay = self.layout("starting", "swapped", "swapped", True)
@@ -1353,8 +1509,12 @@ check_restore_leftovers
 
     def test_the_known_units_the_writers_are_built_from_are_the_expected_ones(self):
         known = re.findall(r"vesselstack-[a-z-]+\.(?:service|timer)", helper_source().split("restore_known_units() {", 1)[1].split("}", 1)[0])
-        self.assertEqual(len(known), 16, known)
-        self.assertEqual(len(set(known)), 16)
+        self.assertEqual(len(known), 18, known)
+        self.assertEqual(len(set(known)), 18)
+        self.assertIn("vesselstack-firewall-early.service", known)
+        # named explicitly: the resume unit is a writer (it starts the stack, so it is stopped while a restore runs)
+        for unit in ("vesselstack-homepage-refresh.service", "vesselstack-resume.service"):
+            self.assertIn(unit, known)
 
     def test_the_writer_units_come_out_complete_and_in_order_300_times_under_load(self):
         # Regression: under bash 3.2 (macOS /bin/bash) a process substitution whose producer has a child of its own
@@ -1362,7 +1522,7 @@ check_restore_leftovers
         # it is printed. Both the way the callers used to read it and a command substitution are checked.
         body = helper_source().split("restore_known_units() {", 1)[1].split("\n}\n", 1)[0]
         known = re.findall(r"vesselstack-[a-z-]+\.(?:service|timer)", body)
-        expected = "\n".join(u for u in known if u not in ("vesselstack-firewall.service", "vesselstack-socketcan.service"))
+        expected = "\n".join(u for u in known if u not in ("vesselstack-firewall.service", "vesselstack-firewall-early.service", "vesselstack-socketcan.service"))
         script = """
 for _ in 1 2 3 4; do ( while :; do :; done ) & done
 load=$(jobs -p)
@@ -1389,7 +1549,7 @@ restore_load_writer_units && echo "real:${#restore_writer_list[@]}"
 if restore_load_writer_units; then echo accepted; else echo "refused:${#restore_writer_list[@]}"; fi
 """
         real = self.run_harness(transaction_source() + script.replace("@BREAK@", ""), Path(tempfile.gettempdir()))
-        self.assertEqual(real.stdout.splitlines()[0], "real:14", real.stdout + real.stderr)
+        self.assertEqual(real.stdout.splitlines()[0], "real:15", real.stdout + real.stderr)
         for name, override in self.BROKEN_UNIT_LISTS.items():
             result = self.run_harness(transaction_source() + script.replace("@BREAK@", override), Path(tempfile.gettempdir()))
             self.assertEqual(result.stdout.splitlines()[-1], "refused:0", f"{name}: {result.stdout}{result.stderr}")
@@ -1967,14 +2127,118 @@ restore_status_line && echo status-ok || echo status-blocked
         recover.write_text(self.real_recover_wrapper()); recover.chmod(0o700)
         return lay
 
-    def run_restore_boot(self, lay, boot_id):
+    def run_restore_boot(self, lay, boot_id, extra_env=None):
         seam = lay["base"] / "boot_id.now"; seam.write_text(boot_id + "\n")
         # The harness keeps its journals in <base>/restore; the boot script looks under var/lib/vesselstack/restore.
         link = lay["base"] / "var/lib/vesselstack/restore"
         if not link.exists():
             link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(lay["base"] / "restore")
         env = dict(os.environ, SYSTEM_ROOT=str(lay["base"]), VESSELSTACK_BOOT_ID_FILE=str(seam), RESTORE_BOOT_BUSY_WAIT="0", RESTORE_BOOT_TIMEOUT="120")
+        env.update(extra_env or {})
         return subprocess.run(["/bin/bash", str(BOOT_SCRIPT)], env=env, capture_output=True, text=True, timeout=300)
+
+    # A late-mounting data disk (nofail): a fake findmnt answers for the recorded mount point.
+    FAKE_FINDMNT = """#!/bin/sh
+# --mountpoint TARGET -o COLUMNS: when "mounted" at FAKE_TARGET, print FAKE_SOURCE (-o SOURCE) or the UUID and
+# PARTUUID columns (a blank column stays blank, as in findmnt's list output); else nothing (status 1, like findmnt).
+target='' cols=''
+while [ $# -gt 0 ]; do case "$1" in --mountpoint|-M) target=$2; shift ;; -o) cols=$2; shift ;; esac; shift; done
+echo "findmnt $target $cols" >> "$FAKE_FINDMNT_LOG"
+[ "$FAKE_MOUNTED" = yes ] && [ "$target" = "${FAKE_TARGET:-/mnt/ssd}" ] || exit 1
+case "$cols" in
+    SOURCE) echo "${FAKE_SOURCE:-/dev/sda1}" ;;
+    UUID,PARTUUID) printf '%-12s %s\\n' "$FAKE_UUID" "$FAKE_PARTUUID" ;;
+    *) exit 1 ;;
+esac
+"""
+
+    def boot_with_mount(self, lay, record_mount, mounted, prior_attempts=None, uuid="", target="/mnt/ssd", **fake):
+        bindir = lay["base"] / "fakebin"; bindir.mkdir(exist_ok=True)
+        (bindir / "findmnt").write_text(self.FAKE_FINDMNT); (bindir / "findmnt").chmod(0o755)
+        if record_mount:
+            subprocess.run([sys.executable, "-I", str(JOURNAL_HELPER), "set", str(lay["journal"]),
+                            "data_mount_source=/dev/sda1", f"data_mount_target={target}", f"data_mount_uuid={uuid}",
+                            "root_mount_source=", "root_mount_target=", "root_mount_uuid="], check=True)
+        if prior_attempts is not None:
+            (lay["base"] / "restore" / "boot-recovery").write_text(
+                f"journal_id={state_value(lay['journal'], 'id')}\nattempts={prior_attempts}\nresult=held\n")
+        log = lay["base"] / "findmnt.log"
+        result = self.run_restore_boot(lay, self.OTHER_BOOT_ID, {
+            "PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}", "FAKE_MOUNTED": "yes" if mounted else "no",
+            "FAKE_FINDMNT_LOG": str(log), **fake})
+        values = dict(line.partition("=")[::2] for line in (lay["base"] / "restore" / "boot-recovery").read_text().splitlines())
+        return result, values, (log.read_text() if log.exists() else "")
+
+    def stub_recover(self, lay):
+        """The harness controller acts whatever it is asked; here `recover` only answers `status` (the hold runs it)
+        and leaves a marker if anything else is asked."""
+        marker = lay["base"] / "recover-ran"
+        (lay["journal"] / "recover").write_text(f'#!/bin/bash\n[ "$1" = status ] && {{ echo status-ok; exit 0; }}\necho "$@" > "{marker}"; exit 1\n')
+        return marker
+
+    def assert_held_for_the_mount(self, lay, result, values, marker, waiting):
+        self.assertFalse(marker.exists(), "recover rollback must not run while the disk is missing")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(waiting, result.stdout)
+        self.assertEqual((values["result"], values["attempts"], values["action"]), ("held", "1", "hold"))
+        self.assertTrue(values["note"].startswith("retry: "), values)
+        self.assertIn(waiting, (lay["base"] / "restore" / "boot-recovery.log").read_text())
+        # Nothing ran: the journal is pending in its old phase and no `previous` was recorded.
+        self.assertTrue(lay["journal"].exists()); self.assertEqual(phase_of(lay["journal"]), "data-swap")
+        self.assertNotEqual(state_value(lay["journal"], "last_error_kind"), "previous")
+        self.assertEqual(inode(lay["data"]), lay["new"]["data"])
+
+    def test_the_boot_script_waits_for_a_recorded_mount_that_is_not_there_yet(self):
+        lay = self.boot_ready(args=("data-swap", "swapped", "none", False))
+        marker = self.stub_recover(lay)
+        result, values, calls = self.boot_with_mount(lay, record_mount=True, mounted=False, prior_attempts=1)
+        self.assertIn("findmnt /mnt/ssd SOURCE", calls)
+        self.assert_held_for_the_mount(lay, result, values, marker, "waiting for /dev/sda1 to be mounted at /mnt/ssd")
+
+    def test_the_boot_script_proceeds_when_the_recorded_mount_is_there(self):
+        # No UUID recorded: the device path is compared.
+        lay = self.boot_ready(args=("data-swap", "swapped", "none", False))
+        result, values, calls = self.boot_with_mount(lay, record_mount=True, mounted=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("findmnt /mnt/ssd SOURCE", calls)
+        self.assertNotIn("UUID", calls)
+        self.assertEqual((values["result"], values["attempts"]), ("rolled-back", "1"))
+        self.assertFalse((lay["base"] / "restore" / "current").exists())
+        self.assertEqual(inode(lay["data"]), lay["original"]["data"])
+
+    def test_the_boot_script_matches_a_recorded_uuid_even_when_the_device_path_changed(self):
+        # The disk came back as /dev/sdb1 (another USB stick took sda): its UUID, or PARTUUID, still matches. The
+        # mount point has a space, which findmnt recorded as \x20.
+        for label, uuid, fake in (("uuid", "1234-ABCD", {"FAKE_UUID": "1234-ABCD", "FAKE_PARTUUID": "0badc0de-01"}),
+                                  ("partuuid", "0badc0de-01", {"FAKE_UUID": "", "FAKE_PARTUUID": "0badc0de-01"})):
+            with self.subTest(label):
+                lay = self.boot_ready(args=("data-swap", "swapped", "none", False))
+                result, values, calls = self.boot_with_mount(lay, record_mount=True, mounted=True, uuid=uuid,
+                                                             target=r"/mnt/my\x20ssd", FAKE_TARGET="/mnt/my ssd",
+                                                             FAKE_SOURCE="/dev/sdb1", **fake)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("findmnt /mnt/my ssd UUID,PARTUUID", calls)
+                self.assertNotIn("SOURCE", calls)
+                self.assertEqual((values["result"], values["attempts"]), ("rolled-back", "1"))
+                self.assertEqual(inode(lay["data"]), lay["original"]["data"])
+
+    def test_the_boot_script_holds_when_another_filesystem_is_at_the_recorded_mount_point(self):
+        # Same device path and mount point, but another filesystem (UUID) is mounted there: it holds.
+        lay = self.boot_ready(args=("data-swap", "swapped", "none", False))
+        marker = self.stub_recover(lay)
+        result, values, calls = self.boot_with_mount(lay, record_mount=True, mounted=True, prior_attempts=1,
+                                                     uuid="1234-ABCD", FAKE_UUID="9999-FFFF", FAKE_PARTUUID="feedf00d-01")
+        self.assertIn("findmnt /mnt/ssd UUID,PARTUUID", calls)
+        self.assert_held_for_the_mount(lay, result, values, marker,
+                                       "waiting for /dev/sda1 (UUID=1234-ABCD) to be mounted at /mnt/ssd")
+
+    def test_the_boot_script_ignores_mounts_for_a_journal_without_the_fields(self):
+        lay = self.boot_ready(args=("data-swap", "swapped", "none", False))
+        result, values, calls = self.boot_with_mount(lay, record_mount=False, mounted=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, "", "an old journal never asks findmnt")
+        self.assertEqual((values["result"], values["attempts"]), ("rolled-back", "1"))
+        self.assertEqual(inode(lay["data"]), lay["original"]["data"])
 
     def test_the_boot_script_drives_the_real_recover_and_the_folders_come_back(self):
         for name, phase, data_step, root_step, published in self.CRASH_POINTS:
@@ -2017,6 +2281,71 @@ restore_status_line && echo status-ok || echo status-blocked
             if text is None: self.assertTrue(path.is_symlink(), path)
             else: self.assertEqual(path.read_text(), text, path)
         self.assertFalse((lay["systemd"] / "vesselstack-extra.service").exists(), "the rollback did remove what the restore published")
+
+    # ---- an orderly shutdown during a rollback, and the next boot ----
+    SHUTTING_DOWN = """
+eval "$(declare -f systemctl | sed 1s/systemctl/__fake_systemctl/)"
+systemctl() { if [ "$1" = is-system-running ] && [ -e "@BASE@/stopping" ]; then echo stopping; return 1; fi; __fake_systemctl "$@"; }
+"""
+
+    def test_a_rollback_whose_start_is_refused_by_a_shutdown_is_left_for_the_next_boot(self):
+        lay = self.layout("root-swap", "swapped", "swapped", False)
+        (lay["base"] / "stopping").touch()
+        result = self.reconcile(lay, extra=self.SHUTTING_DOWN.replace("@BASE@", str(lay["base"])) + "FAIL_START_ALWAYS=1\n")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(lay["journal"].exists(), "not archived")
+        self.assertEqual(phase_of(lay["journal"]), "rolling-back")
+        self.assertEqual(state_value(lay["journal"], "rollback_from"), "root-swap")
+        self.assertIsNone(state_value(lay["journal"], "resumed"))
+        self.assertIn("the system is shutting down", state_value(lay["journal"], "last_error"))
+        self.assertEqual(inode(lay["root"]), lay["original"]["root"]); self.assertEqual(inode(lay["data"]), lay["original"]["data"])
+        self.assertTrue(lay["stage"].exists())
+        self.assertIn("Rollback stopped: the system is shutting down", result.stderr)
+        self.assertNotIn("could not be started: ", result.stderr.replace("Rollback stopped", ""))
+        self.assertEqual([l for l in lay["calls"] if l.startswith("systemctl start") or l.startswith("systemctl restart")], [])
+        # The next run (the next boot) finishes it: the folders are already back, only the start is left.
+        (lay["base"] / "stopping").unlink()
+        lay["log"].write_text("")
+        result = self.reconcile(lay)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("outcome=rolled-back", result.stdout)
+        self.assertFalse(lay["journal"].exists())
+        self.assertEqual(phase_of(self.archive(lay, "rolled-back")), "rolled-back")
+        self.assertEqual(state_value(self.archive(lay, "rolled-back"), "resumed"), "1")
+        self.assertEqual(inode(lay["root"]), lay["original"]["root"]); self.assertEqual(inode(lay["data"]), lay["original"]["data"])
+        self.assertIn(f"controller {lay['journal']}/controller start", lay["log"].read_text())
+
+    def suspended_for_the_boot(self, phase="root-swap"):
+        lay = self.boot_ready(args=(phase, "swapped", "swapped", False))
+        body = pending_source() + transaction_source() + f'restore_suspend_for_shutdown "{lay["journal"]}"\n'
+        result = self.run_harness(body, lay["base"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(phase_of(lay["journal"]), phase)
+        self.assertEqual(state_value(lay["journal"], "boot_id"), BOOT_ID)
+        self.assertIn("the system is shutting down", state_value(lay["journal"], "last_error"))
+        return lay
+
+    def test_the_next_boot_rolls_back_a_restore_stopped_by_a_shutdown(self):
+        lay = self.suspended_for_the_boot()
+        result = self.run_restore_boot(lay, self.OTHER_BOOT_ID)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        values = dict(line.partition("=")[::2] for line in (lay["base"] / "restore" / "boot-recovery").read_text().splitlines())
+        self.assertEqual((values["action"], values["result"], values["phase_before"]), ("rollback", "rolled-back", "root-swap"))
+        self.assertFalse((lay["base"] / "restore" / "current").exists())
+        self.assertEqual(inode(lay["root"]), lay["original"]["root"]); self.assertEqual(inode(lay["data"]), lay["original"]["data"])
+
+    def test_the_next_boot_holds_a_restore_stopped_by_a_shutdown_in_hold_mode(self):
+        lay = self.suspended_for_the_boot()
+        # The harness controller acts on any request as a rollback: `recover` here only answers `status`, as a hold asks.
+        marker = self.stub_recover(lay)
+        (lay["base"] / "etc").mkdir(exist_ok=True); (lay["base"] / "etc/vesselstack-recovery.conf").write_text("MODE=hold\n")
+        result = self.run_restore_boot(lay, self.OTHER_BOOT_ID)
+        self.assertFalse(marker.exists(), "nothing but `recover status` ran")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        values = dict(line.partition("=")[::2] for line in (lay["base"] / "restore" / "boot-recovery").read_text().splitlines())
+        self.assertEqual((values["action"], values["result"]), ("hold", "held"))
+        self.assertTrue(lay["journal"].exists()); self.assertEqual(phase_of(lay["journal"]), "root-swap")
+        self.assertEqual(inode(lay["root"]), lay["new"]["root"]); self.assertEqual(inode(lay["data"]), lay["new"]["data"])
 
     # ---- recover abandon ----
     def recover_harness(self, lay, arguments, env=""):
@@ -2350,11 +2679,11 @@ restore_recover_command {arguments}
         self.set_state(lay["journal"], "firewall_enabled=no", "firewall_active=no")
         self.assertNotIn("NOT running", self.recover_harness(lay, "status").stdout)
 
-    def test_a_firewall_that_cannot_be_restarted_is_said_to_be_down(self):
+    def test_a_firewall_that_cannot_be_restarted_is_said_to_keep_the_previous_rules(self):
         lay = self.layout("externals", "swapped", "swapped", True)
         self.reconcile(lay, extra="FAIL_UNIT_START=vesselstack-firewall.service")
         self.assert_rolled_back(lay)
-        self.assertIn("so the firewall is DOWN now", lay["result"].stderr)
+        self.assertIn("the rules of the previous release are still in place, but the restored ones were not applied", lay["result"].stderr)
         self.assertNotIn("may not be applied", lay["result"].stderr)
 
     def test_the_journal_the_restore_writes_records_the_firewall_and_is_accepted_by_the_recovery(self):
@@ -2758,6 +3087,232 @@ HEX_ID = "0123456789abcdef0123456789abcdef"
 LOCK_HELPER = ROOT / "common/lifecycle_lock.py"
 
 
+HAS_TIMEOUT = bool(shutil.which("timeout") or shutil.which("gtimeout"))
+NO_TIMEOUT_REASON = "needs the timeout command (coreutils timeout or gtimeout) to bound the controller"
+
+
+def real_run_controller_source():
+    return controller_function_source("restore_run_controller() {", "\n}\n") + "\n}\n"
+
+
+class RestoreTimeLimitTests(unittest.TestCase):
+    """RS-M2: VESSELSTACK_RESTORE_TIMEOUT bounds the transaction (controllers and the restored installer only)."""
+
+    # Fake controllers that log to <base>/calls.log and hang (exec sleep 60) when <base>/hang-<old|new>-<action> exists.
+    CONTROLLERS = r"""
+for __which in old new; do
+    __file="@BASE@/restore/current/controller"; [ "$__which" = new ] && __file="@BASE@/restore/current/new-controller"
+    printf '#!/bin/bash\necho "CTL %s $1" >> "$VESSELSTACK_SYSTEM_ROOT/calls.log"\nif [ -e "$VESSELSTACK_SYSTEM_ROOT/hang-%s-$1" ]; then exec sleep 60 </dev/null >/dev/null 2>&1; fi\nexit 0\n' "$__which" "$__which" > "$__file"
+done
+"""
+    run_harness = RestoreTransactionTests.run_harness
+    build_harness = RestoreTransactionTests.build_harness
+    run_transaction = RestoreTransactionTests.run_transaction
+    journal_for_layout = RestoreTransactionTests.journal_for_layout
+
+    FAKE_CLOCK = 'restore_now_mono() { cat "@BASE@/clock"; }\necho 100 > "@BASE@/clock"\n'
+
+    def timed(self, arm, limit, hang=(), skip_installer=1, installer_hangs=False, extra_pre="", mv_hook="", fake_clock=False, post=""):
+        pre = real_run_controller_source() + self.CONTROLLERS
+        if fake_clock: pre += self.FAKE_CLOCK
+        for name in hang: pre += f'touch "@BASE@/hang-{name}"\n'
+        if installer_hangs:
+            pre += ('__b="@BASE@"; __nr="$__b/' + STAGE_NAME + '/vesselstack-backup/${__b#/}/root"; mkdir -p "$__nr/installer"\n'
+                    "printf '#!/bin/bash\\necho \"INSTALLER $*\" >> \"$VESSELSTACK_SYSTEM_ROOT/calls.log\"\\nexec sleep 60 </dev/null >/dev/null 2>&1\\n' > \"$__nr/installer/install.sh\"\n"
+                    'chmod 755 "$__nr/installer/install.sh"\nexport VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT"\n')
+        pre += f"restore_deadline_limit={limit}; restore_timed_out=0; restore_deadline_arm {arm}\n" + extra_pre
+        started = time.monotonic()
+        td, result, root, data = self.run_transaction("success", pre=pre, mv_hook=mv_hook, skip_installer=skip_installer,
+                                                      post='echo "status=${restore_exit_status:-}"\n' + post)
+        self.addCleanup(td.cleanup)
+        self.elapsed = time.monotonic() - started
+        self.calls = self.log.read_text()
+        return result, root, data
+
+    def assert_reached(self, line):
+        # The hang is only armed in the step under test; if a slow machine used the budget up before that step
+        # ran, fail with that reason instead of a missing-line or wrong-message failure.
+        self.assertIn(line, self.calls, f"{line!r} was never reached: the time budget ran out first (budget too small for this machine)")
+
+    def tree_moves(self):
+        # Renames other than the rollback archiving the journal itself.
+        return [line for line in self.calls.splitlines() if line.startswith("MV ") and "/restore/current " not in line]
+
+    def assert_rolled_back(self, result, root, data, origin):
+        self.assertTrue((root / "old").exists(), result.stderr); self.assertTrue((data / "old").exists(), result.stderr)
+        archived = self.archived("rolled-back")
+        self.assertEqual(phase_of(archived), "rolled-back", result.stderr)
+        self.assertEqual(state_value(archived, "rollback_from"), origin, result.stderr)
+
+    def test_deadline_passed_before_stopping_aborts_without_calling_stop(self):
+        result, root, data = self.timed(arm=0, limit=2700, fake_clock=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the restore did not finish within its time limit of 45 minutes (VESSELSTACK_RESTORE_TIMEOUT) before anything was stopped", result.stderr)
+        self.assertNotIn("CTL old stop", self.calls); self.assertEqual(self.tree_moves(), [])
+        self.assertIn("status=1", result.stdout)
+        self.assertTrue((root / "old").exists()); self.assertFalse(self.stage.exists())
+
+    @unittest.skipUnless(HAS_TIMEOUT, NO_TIMEOUT_REASON)
+    def test_hung_controller_stop_is_bounded_and_rolls_back_from_stopping(self):
+        result, root, data = self.timed(arm=10, limit=10, hang=("old-stop",))
+        self.assert_reached("CTL old stop")
+        self.assertLess(self.elapsed, 40, result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the running stack could not be stopped (time limit reached)", result.stderr)
+        self.assertNotIn("the step was killed", result.stderr)
+        self.assertEqual(self.tree_moves(), [])
+        self.assertIn("CTL old start", self.calls)  # the rollback has its own budget and starts the previous stack
+        self.assertIn("status=1", result.stdout)
+        self.assert_rolled_back(result, root, data, "stopping")
+
+    @unittest.skipUnless(HAS_TIMEOUT, NO_TIMEOUT_REASON)
+    def test_step_killed_before_the_deadline_is_not_reported_as_a_time_limit(self):
+        # A SIGKILL from elsewhere (out of memory, an operator) is exit 137 like a timeout's kill, but the
+        # deadline has not passed: the step is reported as killed, not as the time limit.
+        killer = ("printf '#!/bin/bash\\necho \"CTL old $1\" >> \"$VESSELSTACK_SYSTEM_ROOT/calls.log\"\\n"
+                  "[ \"$1\" = stop ] && kill -KILL $$\\nexit 0\\n' > \"@BASE@/restore/current/controller\"\n")
+        result, root, data = self.timed(arm=600, limit=600, extra_pre=killer)
+        self.assertLess(self.elapsed, 15, result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CTL old stop", self.calls)
+        self.assertIn("the running stack could not be stopped (the step was killed, exit 137, before the time limit)", result.stderr)
+        self.assertNotIn("time limit reached", result.stderr)
+        self.assertEqual(self.tree_moves(), [])
+        self.assert_rolled_back(result, root, data, "stopping")
+
+    @unittest.skipUnless(HAS_TIMEOUT, NO_TIMEOUT_REASON)
+    def test_rollback_start_that_runs_out_of_its_budget_is_exit_3(self):
+        result, root, data = self.timed(arm=10, limit=10, hang=("old-stop", "old-start"))
+        self.assert_reached("CTL old start")
+        self.assertLess(self.elapsed, 60, result.stderr)
+        self.assertIn("status=3", result.stdout, result.stderr)
+        self.assertIn("could not be started", result.stderr)
+        self.assertTrue((root / "old").exists(), result.stderr); self.assertTrue((data / "old").exists(), result.stderr)
+
+    def test_swap_needs_a_reserve_and_moves_nothing_without_it(self):
+        # 300 s left of a 45 minute limit: less than the 10 minute reserve the start needs.
+        result, root, data = self.timed(arm=300, limit=2700)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not enough time left to finish safely; nothing was moved", result.stderr)
+        self.assertIn("CTL old stop", self.calls); self.assertEqual(self.tree_moves(), [])
+        self.assertIn("status=1", result.stdout)
+        self.assert_rolled_back(result, root, data, "stopped")
+
+    @unittest.skipUnless(HAS_TIMEOUT, NO_TIMEOUT_REASON)
+    def test_hung_restored_installer_rolls_back_from_starting(self):
+        # The budget is generous so the stop and the swaps before the installer fit under load; the hung installer
+        # blocks until the time limit kills it, so the run takes about this long.
+        result, root, data = self.timed(arm=20, limit=20, skip_installer=0, installer_hangs=True)
+        self.assert_reached("INSTALLER --config")
+        self.assertLess(self.elapsed, 60, result.stderr)
+        self.assertIn("restored installer start (time limit reached)", result.stderr)
+        self.assertIn("status=1", result.stdout)
+        self.assert_rolled_back(result, root, data, "starting")
+
+    def test_renames_are_not_interrupted_when_the_deadline_passes_mid_rename(self):
+        hook = 'if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then echo 200 > "$SYSTEM_ROOT/clock"; fi'
+        result, root, data = self.timed(arm=5, limit=8, fake_clock=True, mv_hook=hook)
+        self.assertNotEqual(result.returncode, 0)
+        backup_root = self.stage / "vesselstack-backup" / str(root).lstrip("/")
+        self.assertIn(f"MV -T -- {backup_root} {root}", self.calls)  # the root swap still ran after the deadline passed
+        self.assertNotIn("CTL new start", self.calls)  # the start was not attempted with no time left
+        self.assertIn("restored controller start (time limit reached)", result.stderr)
+        self.assert_rolled_back(result, root, data, "starting")
+
+    def test_commit_after_a_successful_start_ignores_the_deadline(self):
+        extra = 'restore_start_containers() { echo 500 > "$SYSTEM_ROOT/clock"; }\n'
+        result, root, data = self.timed(arm=5, limit=8, fake_clock=True, extra_pre=extra,
+                                        post='echo "remaining=[$(restore_deadline_remaining)]"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CTL new start", self.calls)
+        self.assertIn("remaining=[]", result.stdout)
+        self.assertEqual(phase_of(self.journal), "committed")
+
+    # ---- restore_forward arms the deadline only from the journal's timeout ----
+    def forward(self, timeout):
+        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(td.name)
+        root = base / "root"; data = base / "data"; root.mkdir(); data.mkdir()
+        stage = base / STAGE_NAME
+        for tree in (root, data): (stage / "vesselstack-backup" / str(tree).lstrip("/")).mkdir(parents=True)
+        journal = make_journal(base, root, data, stage)
+        if timeout is not None:
+            subprocess.run([sys.executable, "-I", str(journal / "restore_journal.py"), "set", str(journal), f"timeout={timeout}"], check=True)
+        body = transaction_source() + create_journal_source() + f"""
+restore_commit_transaction() {{ echo "remaining=[$(restore_deadline_remaining)] limit=$restore_deadline_limit"; return 1; }}
+restore_finish_failed_commit() {{ :; }}
+restore_forward "{journal}" || true
+"""
+        result = self.run_harness(body, base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result, journal
+
+    def test_no_deadline_without_the_key_or_with_zero(self):
+        for timeout in (None, "0", ""):
+            with self.subTest(timeout=timeout):
+                result, journal = self.forward(timeout)
+                self.assertIn("remaining=[] limit=0", result.stdout)
+                self.assertIsNone(state_value(journal, "deadline"))
+
+    def test_a_recorded_limit_arms_the_deadline_and_records_when_it_runs_out(self):
+        result, journal = self.forward("2700")
+        self.assertRegex(result.stdout, r"remaining=\[(2700|2699)\] limit=2700")
+        self.assertRegex(state_value(journal, "deadline") or "", r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_validate_state_checks_the_shape_of_timeout_and_deadline(self):
+        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(td.name)
+        root = base / "root"; data = base / "data"; root.mkdir(); data.mkdir()
+        stage = base / STAGE_NAME
+        for tree in (root, data): (stage / "vesselstack-backup" / str(tree).lstrip("/")).mkdir(parents=True)
+        journal = make_journal(base, root, data, stage)
+        body = transaction_source() + f"""
+restore_state_load "{journal}"
+if restore_validate_state; then echo VALID; else echo "INVALID $restore_validate_error"; fi
+"""
+        cases = [(("timeout=", "deadline="), "VALID"), (("timeout=2700", "deadline=2026-01-02T03:49:05Z"), "VALID"),
+                 (("timeout=0",), "VALID"), (("timeout=abc",), "INVALID its record of the time limit"),
+                 (("timeout=1234567",), "INVALID its record of the time limit"), (("timeout=-5",), "INVALID its record of the time limit"),
+                 (("timeout=2700", "deadline=tomorrow"), "INVALID its record of when the time limit runs out")]
+        for values, expected in cases:
+            with self.subTest(values=values):
+                subprocess.run([sys.executable, "-I", str(journal / "restore_journal.py"), "set", str(journal), "timeout=", "deadline=", *values], check=True)
+                result = self.run_harness(body, base)
+                self.assertTrue(result.stdout.strip().startswith(expected), result.stdout + result.stderr)
+
+    # ---- the setting is checked before anything else, and recorded in the journal ----
+    def run_stack(self, value, production=True):
+        td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(td.name)
+        setting = "unset VESSELSTACK_RESTORE_TIMEOUT" if value is None else f"VESSELSTACK_RESTORE_TIMEOUT='{value}'"
+        body = transaction_source() + controller_function_source("restore_stack() {", "\n}\n") + "\n}\n" + f"""
+RESTORE_CURRENT="$SYSTEM_ROOT/restore/current"
+VESSELSTACK_ROOT="$SYSTEM_ROOT/opt/vesselstack"; VESSELSTACK_DATA="$SYSTEM_ROOT/opt/vesselstack-data"
+{setting}
+verify_backup() {{ echo "VERIFIED timeout=$restore_timeout"; exit 0; }}
+{"SYSTEM_ROOT=''" if production else ""}
+restore_stack /backups/x.tar.gz --yes
+"""
+        return self.run_harness(body, base)
+
+    def test_the_setting_is_validated_before_the_backup_is_read(self):
+        for bad in ("abc", "599", "86401", "1", "-1", "2700.5"):
+            with self.subTest(bad=bad):
+                result = self.run_stack(bad)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("VERIFIED", result.stdout)
+                self.assertIn("Refusing to restore: VESSELSTACK_RESTORE_TIMEOUT is", result.stderr)
+                self.assertIn("Nothing was changed.", result.stderr)
+        for good, expected in (("0", "0"), ("2700", "2700"), ("86400", "86400"), (None, "2700"), ("", "2700"), ("0900", "900")):
+            with self.subTest(good=good):
+                result = self.run_stack(good)
+                self.assertIn(f"VERIFIED timeout={expected}", result.stdout, result.stderr)
+        # a test system root accepts short limits
+        self.assertIn("VERIFIED timeout=2", self.run_stack("2", production=False).stdout)
+
+    def test_the_limit_is_written_to_the_journal(self):
+        result = self.journal_for_layout("@B@/opt/vesselstack", "@B@/opt/vesselstack-data", extra="restore_timeout=900")
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "VALID", result.stdout + result.stderr)
+        self.assertEqual(state_value(self.last_base / "var/lib/vesselstack/restore/current", "timeout"), "900")
+
+
 class RestoreLockTests(unittest.TestCase):
     """restore_take_lock with the journal's own copy of the lock helper, while the restore is pending."""
 
@@ -2944,7 +3499,9 @@ systemctl() {
         is-active) u=${@: -1}; grep -qx "$u" "@ACTIVE@" ;;
         show) if [ "${3:-}" = ActiveState ]; then u=${@: -1}; if grep -qx "$u" "@ACTIVE@"; then echo active; else echo inactive; fi; fi ;;
         stop) for u in "${@:2}"; do { grep -vx "$u" "@ACTIVE@" || true; } > "@ACTIVE@.n"; command mv "@ACTIVE@.n" "@ACTIVE@"; done ;;
-        start) for u in "${@:2}"; do echo "$u" >> "@ACTIVE@"; done ;;
+        start) if [ -e "@BASE@/stopping" ]; then echo "Transaction for ${2:-x}/start is destructive (shutdown.target has 'start' job queued, but 'stop' is included in transaction)." >&2; return 1; fi
+               for u in "${@:2}"; do echo "$u" >> "@ACTIVE@"; done ;;
+        is-system-running) if [ -e "@BASE@/stopping" ]; then echo stopping; return 1; fi; echo running ;;
         daemon-reload) if [ "@SIGNAL@" = 1 ] && [ ! -e "@BASE@/signalled" ]; then : > "@BASE@/signalled"; kill -HUP $$; kill -INT $$; fi ;;
         *) return 0 ;;
     esac
@@ -3187,6 +3744,84 @@ mv() { echo "MV $*" >> "@LOG@"; __mv "$@"; }
                 self.assertEqual((restore / f"worker-{HEX_ID}.rc").read_text(), "0\n")
                 self.assertRegex(state_value(restore / f"done-{STAMP}", "stop_requested"), r"^\d{4}-")
 
+    # ---- an orderly shutdown or reboot during the restore ----
+    SHUTDOWN_MOVES = {"stopping": 0, "stopped": 0, "data-swap": 0, "root-swap": 2, "externals": 4, "reloaded": 4, "starting": 4}
+
+    def assert_stopped_for_the_shutdown(self, lay, result, phase, moves):
+        restore = lay["base"] / "restore"; current = restore / "current"
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(current.exists(), "the journal is left for the next boot")
+        self.assertEqual(phase_of(current), phase)
+        calls = self.calls(lay)
+        self.assertNotIn("PHASE phase=rolling-back", "\n".join(calls))
+        self.assertNotIn("rolling-back", "\n".join(l for l in calls if l.startswith("PHASE ")))
+        self.assertEqual([l for l in calls if l.startswith("systemctl start") or l.startswith("systemctl restart")], [])
+        self.assertEqual(len([l for l in calls if l.startswith("MV ")]), moves, calls)
+        self.assertTrue(lay["stage"].exists(), "the staged copy is kept")
+        last_error = state_value(current, "last_error")
+        self.assertIn("the system is shutting down", last_error)
+        self.assertIn(f"stopped in phase {phase} and was not rolled back", last_error)
+        self.assertEqual(state_value(current, "last_error_kind"), "")
+        self.assertEqual((restore / f"worker-{HEX_ID}.rc").read_text(), "1\n")
+        err = (restore / f"worker-{HEX_ID}.err").read_text()
+        self.assertIn("Restore stopped: the system is shutting down", err)
+        self.assertNotIn("RECOVERY ERROR", err); self.assertNotIn("rollback did not complete", err)
+
+    def test_a_stop_request_during_a_shutdown_stops_the_restore_where_it_is(self):
+        for phase, moves in self.SHUTDOWN_MOVES.items():
+            with self.subTest(phase):
+                lay = self.prepare(); (lay["base"] / "stopping").touch()
+                result = self.run_worker_with_term(lay, phase)
+                self.assert_stopped_for_the_shutdown(lay, result, phase, moves)
+
+    def test_a_stop_request_during_a_shutdown_while_still_prepared_cancels_the_restore(self):
+        lay = self.prepare(); (lay["base"] / "stopping").touch()
+        hook = ('eval "$(declare -f restore_commit_transaction | sed 1s/restore_commit_transaction/restore_commit_original/)"\n'
+                'restore_commit_transaction() { kill -TERM $$; restore_commit_original "$@"; }\n')
+        result = self.run_harness(self.body(lay, "\n" + hook + f'restore_recover_command worker "{HEX_ID}"\nexit 0\n'), lay["base"])
+        restore = lay["base"] / "restore"
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse((restore / "current").exists()); self.assertFalse(lay["stage"].exists())
+        self.assertEqual(phase_of(restore / f"rolled-back-{STAMP}"), "rolled-back")
+        self.assertIn("stop requested before anything was stopped", (restore / f"worker-{HEX_ID}.err").read_text())
+
+    def test_a_failed_start_during_a_shutdown_is_not_rolled_back(self):
+        lay = self.prepare(mode="new_start_fail"); (lay["base"] / "stopping").touch()
+        result = self.run_worker(lay)
+        self.assert_stopped_for_the_shutdown(lay, result, "starting", 4)
+        err = (lay["base"] / "restore" / f"worker-{HEX_ID}.err").read_text()
+        self.assertIn("Restore step failed: restored controller start", err)
+
+    def test_a_failed_start_without_a_shutdown_is_still_rolled_back(self):
+        lay = self.prepare(mode="new_start_fail")
+        result = self.run_worker(lay)
+        restore = lay["base"] / "restore"
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("PHASE phase=rolling-back", "\n".join(self.calls(lay)))
+        self.assertFalse((restore / "current").exists())
+        self.assertEqual(phase_of(restore / f"rolled-back-{STAMP}"), "rolled-back")
+        self.assertTrue((lay["root"] / "old").exists()); self.assertTrue((lay["data"] / "old").exists())
+
+    def test_the_shutdown_check_fails_open(self):
+        lay = self.prepare()
+        def check(output, rc, systemd=True):
+            sysdir = "" if systemd else 'rmdir "$SYSTEM_ROOT/run/systemd/system"\n'
+            out = "" if output is None else f"echo {output}; "
+            body = (pending_source() + transaction_source() + sysdir +
+                    f'systemctl() {{ [ "$1" = is-system-running ] || return 0; {out}return {rc}; }}\n'
+                    'if restore_shutting_down; then echo YES; else echo NO; fi\n')
+            result = self.run_harness(body, lay["base"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        self.assertEqual(check("stopping", 1), "YES")
+        self.assertEqual(check("stopping", 0), "YES")
+        for output, rc in ((None, 0), ('""', 1), ("running", 0), ("degraded", 1), ("starting", 1), ("maintenance", 1),
+                           ("initializing", 1), ("offline", 1), ("unknown", 1), ("stopping-not", 1), (None, 1), (None, 127)):
+            with self.subTest(output=output, rc=rc):
+                self.assertEqual(check(output, rc), "NO")
+        with self.subTest("no running systemd"):
+            self.assertEqual(check("stopping", 1, systemd=False), "NO")
+
     def test_without_a_stop_request_no_stop_is_recorded(self):
         lay = self.prepare()
         self.assertEqual(self.run_worker(lay).returncode, 0)
@@ -3210,6 +3845,7 @@ restore_stack() {
     trap 'restore_early_signal 130' INT
     trap 'restore_early_signal 129' HUP
     trap 'restore_early_signal 143' TERM
+    if [ -e "$SYSTEM_ROOT/early-hold" ]; then : > "$SYSTEM_ROOT/early-held"; fi
     while [ -e "$SYSTEM_ROOT/early-hold" ]; do sleep 0.1; done
     install -d -m 0700 "$RESTORE_DIR"
     cp -a "$SYSTEM_ROOT/prebuilt" "$RESTORE_CURRENT"
@@ -3311,6 +3947,19 @@ with open(os.path.join(base, "launcher-fds"), "a") as out:
     out.write(json.dumps(idents) + "\n")
 missing = [need for need in ("--unit=run-vesselstack-restore", "--collect", "--quiet", "Type=exec", "KillMode=mixed", "TimeoutStopSec=10min",
                              "After=docker.service", "IgnoreOnIsolate=yes") if need not in args]
+# The backstop (RuntimeMaxSec) is asked for exactly when the journal records a time limit: <base>/expect-runtime-max
+# holds the value the test expects; without that file there must be none.
+try:
+    want_max = open(os.path.join(base, "expect-runtime-max")).read().strip()
+except OSError:
+    want_max = None
+given_max = [arg for arg in args if arg.startswith("RuntimeMaxSec=")]
+if want_max is None and given_max:
+    missing.append("no RuntimeMaxSec (got %r)" % given_max)
+elif want_max is not None:
+    wanted = "RuntimeMaxSec=" + want_max
+    if given_max != [wanted] or args[args.index(wanted) - 1] != "-p":
+        missing.append("-p %s (got %r)" % (wanted, given_max))
 if missing or "--wait" in args or "--pipe" in args:
     open(os.path.join(base, "launcher-bad-args"), "w").write(repr(missing))
     sys.exit(98)
@@ -3425,6 +4074,27 @@ if mode == "start-then-fail":
         result = subprocess.run(["bash", str(self.ctl), *args], capture_output=True, text=True, env=self.env(**extra_env), timeout=timeout)
         return result.returncode, result.stdout, result.stderr
 
+    def wait_until(self, predicate, what, timeout=60):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail(f"timed out waiting for {what}\n{self.diagnostics()}")
+
+    def worker_processes(self):
+        """The workers the stub launcher started that are still alive."""
+        alive = []
+        for pid, _ in self.started_workers():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                pass
+            alive.append(pid)
+        return alive
+
     def wait_for(self, path, timeout=60):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -3521,6 +4191,10 @@ if mode == "start-then-fail":
             self.assertIn(needed, args)
         for prop in ("Type=exec", "KillMode=mixed", "TimeoutStopSec=10min", "After=docker.service", "IgnoreOnIsolate=yes"):
             self.assertEqual(args[args.index(prop) - 1], "-p", prop)
+        # The filesystems of the folders the worker works on stay mounted until it ends during a shutdown.
+        mounts = [args[i + 1] for i in range(len(args) - 1) if args[i] == "-p" and args[i + 1].startswith("RequiresMountsFor=")]
+        self.assertEqual(mounts, [f"RequiresMountsFor={self.root.parent}", f"RequiresMountsFor={self.data.parent}",
+                                  "RequiresMountsFor=/var/lib/vesselstack/restore"])
         self.assertNotIn("--wait", args); self.assertNotIn("--pipe", args)
         self.assertFalse((self.base / "launcher-bad-args").exists())
         from common.lifecycle_lock import lock_path
@@ -3572,6 +4246,7 @@ if mode == "start-then-fail":
         for mode, status in (("fail1", 1), ("fail3", 3)):
             for foreground in (True, False):
                 if results:
+                    self.wait_for_lock_free()  # the previous worker (and the lock helper around it) has really ended
                     self.tearDown_fixture_and_rebuild()
                 self.mode("ctl-mode", mode)
                 rc, out, err = self.finish(self.start(*(["--foreground"] if foreground else [])))
@@ -3585,24 +4260,44 @@ if mode == "start-then-fail":
     def test_a_signal_in_the_following_foreground_only_stops_following(self):
         for sig, code in ((signal.SIGINT, 130), (signal.SIGHUP, 129), (signal.SIGTERM, 143)):
             with self.subTest(sig=sig.name):
-                if (self.base / "release").exists():
-                    (self.base / "release").unlink(); (self.base / "hanging").unlink()
-                    self.wait_for_lock_free()  # the previous worker (and the lock helper around it) has really ended
-                    self.tearDown_fixture_and_rebuild()
-                    for old in self.base.glob("worker-env.*"): old.unlink()
-                self.mode("ctl-mode", "hang")
-                proc = self.start()
-                self.wait_for(self.base / "hanging")
-                worker = self.worker_pid()
-                os.kill(proc.pid, sig)
-                rc, out, err = self.finish(proc)
-                self.assertEqual(rc, code, err)
-                self.assertIn("The restore continues in the background. Follow it: sudo vesselstackctl restore --status --follow", err)
-                os.kill(worker, 0)  # the worker was not signalled
-                self.mode("release", "")
-                self.wait_for(self.restore_dir / f"worker-{HEX_ID}.rc")
-                self.assertEqual((self.restore_dir / f"worker-{HEX_ID}.rc").read_text(), "0\n")
-                self.assertEqual(phase_of(self.archived()), "committed")
+                started = len(self.procs)
+                try:
+                    self.mode("ctl-mode", "hang")
+                    proc = self.start()
+                    self.wait_for(self.base / "hanging", timeout=120)
+                    worker = self.worker_pid()
+                    os.kill(proc.pid, sig)
+                    rc, out, err = self.finish(proc, timeout=120)
+                    self.assertEqual(rc, code, err)
+                    self.assertIn("The restore continues in the background. Follow it: sudo vesselstackctl restore --status --follow", err)
+                    os.kill(worker, 0)  # the worker was not signalled
+                    self.mode("release", "")
+                    self.wait_for(self.restore_dir / f"worker-{HEX_ID}.rc", timeout=120)
+                    self.assertEqual((self.restore_dir / f"worker-{HEX_ID}.rc").read_text(), "0\n")
+                    self.assertEqual(phase_of(self.archived()), "committed")
+                finally:
+                    self.reset_after_signal_subtest(started, "release", "hanging")
+
+    def reset_after_signal_subtest(self, started, *markers):
+        """Whether the subtest passed or failed (a timeout on a loaded machine), nothing it started outlives it and the
+        next one starts from the fixture: its foregrounds and the workers are killed with their groups, the lifecycle
+        lock is free again (else the next subtest fails with "lifecycle lock is busy"), and the fixture is rebuilt."""
+        for proc in self.procs[started:]:
+            if proc.poll() is None:
+                self.signal_ours(proc.pid, proc.pid)  # started with start_new_session=True: the group is its own
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+        for pid, pgid in self.started_workers():
+            if self.own_process(pid):
+                self.signal_ours(pid, pgid)
+        for name in markers:
+            (self.base / name).unlink(missing_ok=True)
+        self.wait_for_lock_free(timeout=120)
+        self.tearDown_fixture_and_rebuild()
+        for old in self.base.glob("worker-env.*"):
+            old.unlink()
 
     def wait_for_lock_free(self, timeout=60):
         """The lifecycle lock can be taken: the worker of an earlier run in this test has ended. Bounded."""
@@ -3742,7 +4437,8 @@ if mode == "start-then-fail":
         rc, out, err = self.finish(self.start())
         self.assertEqual(rc, 1, err)
         self.assert_untouched()
-        time.sleep(3)  # the worker has been waiting for the lock; it now gets it, finds no restore and ends
+        # the worker has been waiting for the lock; it now gets it, finds no restore and ends
+        self.wait_until(lambda: not self.worker_processes(), "the late worker to end", timeout=60)
         self.assertEqual(list(self.restore_dir.glob("worker-*")), [])
         self.assertFalse(self.journal.exists())
         self.assertEqual(phase_of(self.archived("rolled-back")), "rolled-back")
@@ -3794,6 +4490,86 @@ if mode == "start-then-fail":
         self.assertFalse(self.journal.exists())
         self.assertEqual((self.root / "marker").read_text(), "old-root")
 
+    # ---- the time limit (RS-M2) as the detached restore shows it ----
+    def set_prebuilt(self, *pairs):
+        subprocess.run([sys.executable, "-I", str(self.base / "prebuilt" / "restore_journal.py"), "set", str(self.base / "prebuilt"), *pairs], check=True)
+
+    def set_journal(self, *pairs):
+        subprocess.run([sys.executable, "-I", str(self.journal / "restore_journal.py"), "set", str(self.journal), *pairs], check=True)
+
+    def test_a_time_limit_asks_systemd_for_a_backstop_and_the_follower_shows_it(self):
+        # limit + min(limit, 1800) + 300 seconds
+        for limit, backstop, words in (("2700", "4800", "45 minutes"), ("600", "1500", "10 minutes"), ("7200", "9300", "120 minutes")):
+            with self.subTest(limit=limit):
+                self.tearDown_fixture_and_rebuild()
+                self.set_prebuilt(f"timeout={limit}")
+                (self.base / "expect-runtime-max").write_text(backstop)
+                (self.base / "launcher.log").unlink(missing_ok=True)
+                rc, out, err = self.finish(self.start())
+                self.assertEqual(rc, 0, err)
+                self.assertFalse((self.base / "launcher-bad-args").exists(), (self.base / "launcher-bad-args").read_text()
+                                 if (self.base / "launcher-bad-args").exists() else "")
+                args = self.launcher_calls()[-1]
+                self.assertEqual(args[args.index(f"RuntimeMaxSec={backstop}") - 1], "-p")
+                self.assertEqual(err.count(f"Time limit: {words} (VESSELSTACK_RESTORE_TIMEOUT)"), 1, err)
+
+    def test_without_a_time_limit_there_is_no_backstop_and_no_time_limit_line(self):
+        for pairs in ((), ("timeout=0",)):
+            with self.subTest(pairs=pairs):
+                self.tearDown_fixture_and_rebuild()
+                if pairs:
+                    self.set_prebuilt(*pairs)
+                (self.base / "launcher.log").unlink(missing_ok=True)
+                rc, out, err = self.finish(self.start())
+                self.assertEqual(rc, 0, err)
+                self.assertFalse((self.base / "launcher-bad-args").exists())
+                self.assertFalse(any(arg.startswith("RuntimeMaxSec=") for arg in self.launcher_calls()[-1]))
+                self.assertNotIn("Time limit", err)
+
+    def test_a_foreground_restore_asks_for_no_backstop(self):
+        self.set_prebuilt("timeout=2700")
+        rc, out, err = self.finish(self.start("--foreground"))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.launcher_calls(), [])
+
+    def test_status_shows_the_time_limit_and_a_worker_stopped_after_it_is_named(self):
+        self.set_prebuilt("timeout=600")
+        (self.base / "expect-runtime-max").write_text("1500")
+        self.mode("ctl-mode", "hang")
+        proc = self.start()
+        self.wait_for(self.base / "hanging")
+        worker = self.worker_pid()
+        self.set_journal("deadline=2099-01-01T10:45:00Z")
+        rc, out, err = self.run_ctl("restore", "--status")
+        self.assertIn("Time limit: 10 min (deadline 2099-01-01T10:45:00Z)", out)
+        self.assertNotIn("the time limit has passed", out)
+        rc, out, err = self.run_ctl("status")
+        self.assertEqual(rc, 1)
+        self.assertIn("Restore              RUNNING (phase stopping), time limit until 10:45Z; follow: sudo vesselstackctl restore --status --follow", out)
+        # Past the limit (and past the rollback budget too): the worker should have ended.
+        self.set_journal("deadline=2000-01-01T00:00:00Z")
+        rc, out, err = self.run_ctl("restore", "--status")
+        self.assertIn("Time limit: 10 min (deadline 2000-01-01T00:00:00Z)", out)
+        self.assertIn("the time limit has passed; it is rolling back or stuck", out)
+        rc, out, err = self.run_ctl("status")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"Restore              RUNNING PAST ITS TIME LIMIT (phase stopping); if it stays, run: sudo {self.journal}/recover status", out)
+        os.kill(worker, signal.SIGKILL)  # what systemd's RuntimeMaxSec does in the end
+        rc, out, err = self.finish(proc)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Time limit: 10 minutes (VESSELSTACK_RESTORE_TIMEOUT)", err)
+        self.assertIn("The restore worker was stopped after its time limit in phase stopping the running stack; no folder had been moved. "
+                      f"The stack may be stopped. Run: sudo {self.journal}/recover rollback", err)
+        self.assertEqual(phase_of(self.journal), "stopping")  # the backstop does not roll back
+        self.assertFalse((self.base / "launcher-bad-args").exists())
+
+    def test_both_bounded_steps_go_through_restore_bounded(self):
+        text = CONTROLLER.read_text()
+        self.assertRegex(text, r"\n        restore_bounded env VESSELSTACK_RESTORE_ID=\"\$rid\" VESSELSTACK_ROOT=")
+        self.assertRegex(text, r"restore_bounded env VESSELSTACK_RESTORE_ID=\"\$rid\" \"\$root/installer/install\.sh\"")
+        body = text.split("restore_launch_worker() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('limit_props=(-p "RuntimeMaxSec=$((limit + budget + 300))")', body)
+
     def test_a_second_restore_while_one_runs_is_refused_before_anything_happens(self):
         self.mode("ctl-mode", "hang")
         proc = self.start()
@@ -3834,18 +4610,21 @@ if mode == "start-then-fail":
     def test_a_signal_before_the_journal_exists_removes_the_stage_and_leaves_no_journal(self):
         for sig, code in ((signal.SIGINT, 130), (signal.SIGHUP, 129), (signal.SIGTERM, 143)):
             with self.subTest(sig=sig.name):
-                self.mode("early-hold", "")
-                proc = self.start()
-                time.sleep(1.0)
-                self.assertIsNone(proc.poll())
-                os.kill(proc.pid, sig)
-                rc, out, err = self.finish(proc)
-                self.assertEqual(rc, code, err)
-                self.assertIn("interrupted before anything was changed", err)
-                self.assertFalse(self.stage.exists()); self.assertFalse(self.journal.exists())
-                self.assertEqual((self.root / "marker").read_text(), "old-root")
-                (self.base / "early-hold").unlink()
-                self.tearDown_fixture_and_rebuild()
+                started = len(self.procs)
+                try:
+                    self.mode("early-hold", "")
+                    (self.base / "early-held").unlink(missing_ok=True)
+                    proc = self.start()
+                    self.wait_for(self.base / "early-held", timeout=120)  # its traps are installed and it is holding
+                    self.assertIsNone(proc.poll())
+                    os.kill(proc.pid, sig)
+                    rc, out, err = self.finish(proc, timeout=120)
+                    self.assertEqual(rc, code, err)
+                    self.assertIn("interrupted before anything was changed", err)
+                    self.assertFalse(self.stage.exists()); self.assertFalse(self.journal.exists())
+                    self.assertEqual((self.root / "marker").read_text(), "old-root")
+                finally:
+                    self.reset_after_signal_subtest(started, "early-hold", "early-held")
 
     # ---- a restore is "running" only while its worker process is ----
     def install_pending(self, phase="stopping"):
@@ -3888,7 +4667,9 @@ if mode == "start-then-fail":
 
     def test_the_genuine_worker_is_running_with_either_form_of_pid_file(self):
         self.mode("ctl-mode", "hang")
-        proc = self.start()
+        # the pid file briefly names another boot below; a long dead-worker grace keeps the follower from
+        # taking the worker for dead in that moment (the class default of 1 s is 0-1 s at bash SECONDS granularity)
+        proc = self.start(VESSELSTACK_RESTORE_DEAD_GRACE="60")
         self.wait_for(self.base / "hanging")
         pid = self.worker_pid()
         pidfile = self.restore_dir / f"worker-{HEX_ID}.pid"
@@ -3999,7 +4780,11 @@ if mode == "start-then-fail":
         text = CONTROLLER.read_text()
         a = text.index("restore_follow() {"); body = text[a:text.index("\n}\n", a)]
         self.assertIn("restore_state_stamp", body)
-        self.assertEqual(body.count("restore_state_peek"), 2)
+        # phase and id on each change of the state file, the time limit once on the first read, and the deadline once
+        # when the worker is gone (right before the follower returns).
+        self.assertEqual(body.count("restore_state_peek"), 4)
+        self.assertEqual(body.count('restore_state_peek "$journal" timeout'), 1)
+        self.assertEqual(body.count('restore_state_peek "$journal" deadline'), 1)
         self.assertIn('stat -c', text[text.index("restore_state_stamp() {"):text.index("restore_follow_signal() {")])
         self.assertIn('stat -f', text[text.index("restore_state_stamp() {"):text.index("restore_follow_signal() {")])
 

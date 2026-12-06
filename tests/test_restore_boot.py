@@ -135,11 +135,28 @@ class DecisionTable(BootCase):
                 with self.subTest(mode=mode, phase=phase):
                     self.calls.write_text(""); (self.dir / "boot-recovery").unlink(missing_ok=True)
                     self.conf(f"MODE={mode}\n")
-                    self.make_journal(phase)
+                    self.make_journal(phase, extra="resumed=1\n")
                     self.run_boot()
                     self.assertEqual(self.calls_made(), ["rollback"])
                     rec = self.record()
                     self.assertEqual((rec["action"], rec["result"]), ("cleanup", "cleaned-up"))
+
+    def test_a_finished_journal_without_resumed_is_cleaned_up_in_rollback_mode_and_held_in_hold_mode(self):
+        # Without resumed=1 the cleanup also starts the units and containers the restore paused.
+        for phase in ("committed", "rolled-back"):
+            with self.subTest(phase=phase):
+                self.calls.write_text(""); (self.dir / "boot-recovery").unlink(missing_ok=True)
+                self.conf("MODE=rollback\n"); self.make_journal(phase); self.run_boot()
+                self.assertEqual(self.calls_made(), ["rollback"])
+                self.assertEqual((self.record()["action"], self.record()["result"]), ("cleanup", "cleaned-up"))
+                shutil.rmtree(self.journal, ignore_errors=True); self.calls.write_text(""); (self.dir / "boot-recovery").unlink()
+                self.conf("MODE=hold\n"); self.make_journal(phase); out = self.run_boot()
+                self.assertEqual(self.calls_made(), ["status"], "recover rollback would start the paused services")
+                rec = self.record()
+                self.assertEqual((rec["action"], rec["result"]), ("hold", "held"))
+                self.assertIn("paused are not started", rec["reason"])
+                self.assertIn("HELD", out.stdout)
+                shutil.rmtree(self.journal, ignore_errors=True)
 
     def test_an_abandoned_journal_is_cleaned_up_in_rollback_mode_and_held_in_hold_mode(self):
         self.conf("MODE=rollback\n"); self.make_journal("abandoned"); self.run_boot()
@@ -152,6 +169,25 @@ class DecisionTable(BootCase):
         self.assertEqual((rec["action"], rec["result"], rec["attempts"]), ("hold", "held", "0"))
         self.assertIn("automatic recovery is turned off", rec["reason"]); self.assertIn("not started", rec["reason"])
         self.assertIn("HELD", out.stdout)
+
+    def test_a_restore_stopped_by_a_shutdown_is_rolled_back_or_held_at_the_next_boot(self):
+        # restore_suspend_for_shutdown keeps the phase and only writes last_error (rolling-back keeps rollback_from).
+        note = ("last_error=the system is shutting down; the restore stopped in phase {0} and was not rolled back; "
+                "the next boot rolls it back, or holds it with VESSELSTACK_RESTORE_AT_BOOT=hold\nlast_error_kind=\n")
+        for mode in ("rollback", "hold"):
+            for phase in self.ROLLBACK_PHASES[1:] + ("rolling-back",):
+                with self.subTest(mode=mode, phase=phase):
+                    self.conf(f"MODE={mode}\n"); self.calls.write_text(""); (self.dir / "boot-recovery").unlink(missing_ok=True)
+                    shutil.rmtree(self.journal, ignore_errors=True)
+                    self.make_journal(phase, rollback_from="root-swap" if phase == "rolling-back" else None, extra=note.format(phase))
+                    self.run_boot()
+                    rec = self.record()
+                    if mode == "rollback":
+                        self.assertEqual(self.calls_made(), ["rollback"])
+                        self.assertEqual((rec["action"], rec["result"], rec["phase_before"]), ("rollback", "rolled-back", phase))
+                    else:
+                        self.assertNotIn("rollback", self.calls_made())
+                        self.assertEqual((rec["action"], rec["result"]), ("hold", "held"))
 
     def test_rolling_back_needs_rollback_from(self):
         self.make_journal("rolling-back", rollback_from="root-swap")
@@ -795,6 +831,32 @@ export VESSELSTACK_BOOT_ID_FILE="{self.boot_file}"
             out, err = self.run_function("check_restore_state")
             self.assertIn(expected, out)
             self.assertIn("FAIL restore did not finish (phase starting)", err); self.assertIn("RC=1", out, "a pending restore stays a FAIL")
+
+    def test_a_successful_start_resolves_a_rolled_back_not_started_record(self):
+        # start_stack ends with restore_boot_record_resolve: the record goes, the log stays, status says nothing more.
+        self.record(result="rolled-back-not-started", rc="3")
+        (self.dir / "boot-recovery.log").write_text("log\n")
+        out, err = self.run_function("restore_boot_record_resolve; restore_boot_status_line")
+        self.assertNotIn("not started", out + err); self.assertIn("RC=0", out)
+        self.assertFalse((self.dir / "boot-recovery").exists())
+        self.assertTrue((self.dir / "boot-recovery.log").exists())
+        out, err = self.run_function("check_restore_state")
+        self.assertNotIn("vesselstackctl start", out + err)
+        # Any other result is left alone, and so is everything while a restore is pending.
+        self.record(result="rolled-back")
+        self.run_function("restore_boot_record_resolve")
+        self.assertTrue((self.dir / "boot-recovery").exists())
+        self.pending("rolled-back")
+        self.record(result="rolled-back-not-started", rc="3", journal_id="abc123")
+        self.run_function("restore_boot_record_resolve")
+        self.assertTrue((self.dir / "boot-recovery").exists())
+
+    def test_start_stack_resolves_the_record_and_requeues_a_failed_homepage_refresh(self):
+        text = CONTROLLER.read_text()
+        body = text[text.index("start_stack() {"):text.index("\nstop_unit_if_present() {")]
+        self.assertIn("restore_boot_record_resolve", body)
+        self.assertIn("local refresh_unit=vesselstack-homepage-refresh.service", body)
+        self.assertIn('systemctl start --no-block "$refresh_unit"', body)
 
 
 if __name__ == "__main__":

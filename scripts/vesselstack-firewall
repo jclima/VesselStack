@@ -2,14 +2,18 @@
 # Restrict administrative ports on one explicitly untrusted interface.
 #
 # Usage: vesselstack-firewall [apply|remove|print]
-#   apply   install the policy (root)
+#   apply   install the policy (root); a no-op (exit 0) unless the settings file sets
+#           VESSELSTACK_FIREWALL_ENABLE=true, so a unit left enabled never re-applies a disabled firewall
 #   remove  remove the policy (root)
 #   print   render the rules that apply would load, without root or changes
 #
-# Default policy: drop the administrative TCP ports (MQTT, InfluxDB, Prometheus,
-# Grafana, Node-RED, and the NMEA 0183 server on 10110) arriving on the untrusted interface. Homepage listens on container port 3000,
+# Default policy: drop NEW TCP connections to the administrative ports (MQTT, InfluxDB, Prometheus,
+# Grafana, Node-RED, the NMEA 0183 server on 10110, Signal K 3000, Home Assistant 8123, Boat Chat
+# and the Control Panel) arriving on the untrusted interface. Homepage listens on container port 3000,
 # which the DOCKER-USER drop of port 3000 covers whatever HOMEPAGE_PORT is; no rule
 # matches the published port, so replies to this host's own outbound HTTP are untouched.
+# The allow-list below (VESSELSTACK_FIREWALL_ALLOW_TCP/UDP) is honoured in this mode too: its ports get
+# RETURN rules placed before the drops, so an allow-listed admin port (for example 3000) stays reachable.
 #
 # Strict policy (VESSELSTACK_FIREWALL_STRICT=true): drop EVERYTHING arriving on the
 # untrusted interface except replies to connections this host started, ICMP, DHCP
@@ -22,7 +26,13 @@
 # is never a moment where an existing chain is empty. DOCKER-USER only exists once
 # Docker has started: the host (INPUT) policy is applied first, then the script waits
 # a bounded time for Docker's chain and creates it itself if Docker is still absent.
-# Until Docker starts no container ports are published, so that gap exposes nothing.
+# At boot systemd/vesselstack-firewall-early.service.in applies the policy before the network and Docker
+# start (VESSELSTACK_FIREWALL_DOCKER_WAIT=0: it creates DOCKER-USER itself), and
+# systemd/vesselstack-firewall.service.in applies it again after docker.service. Rules match the interface
+# by name, so they are installed even while the untrusted interface does not exist yet.
+# When Docker is running, DOCKER-USER must be hooked into FORWARD (Docker does that with its iptables
+# backend); if it is not (nftables backend, or "iptables": false), the Docker step FAILS: published
+# container ports are then NOT filtered.
 
 set -euo pipefail
 
@@ -39,12 +49,44 @@ case "$action" in
     *) echo "Usage: vesselstack-firewall [apply|remove|print]" >&2; exit 2 ;;
 esac
 
+# An explicit BOAT_CHAT_PORT in the caller's environment (set before the env file is read) wins over
+# the file lookup below; the systemd unit sets none, so the installed files decide.
+explicit_boat_chat_port=${BOAT_CHAT_PORT-}
+# Only the settings file decides whether the firewall is enabled, never the caller's environment.
+unset VESSELSTACK_FIREWALL_ENABLE
 if [ -r "$ENV_FILE" ]; then
-    # shellcheck disable=SC1090
-    source "$ENV_FILE"
+    # The settings file is data, never shell code: the shared loader reads it with the strict parser and
+    # assigns each KEY=value with printf -v. Loader and parser come from the installed, root-owned libexec
+    # folder (under VESSELSTACK_SYSTEM_ROOT when the installer or a test sets one, like vesselstackctl),
+    # else from next to this script (a source checkout or release folder).
+    self_dir=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || self_dir=''
+    libexec_dir=${VESSELSTACK_SYSTEM_ROOT:-}/usr/local/libexec/vesselstack
+    env_loader=$libexec_dir/env-load.sh
+    env_parser=$libexec_dir/env_file.py
+    if [ ! -f "$env_loader" ] && [ -n "$self_dir" ] && [ -f "$self_dir/lib/env-load.sh" ]; then
+        env_loader=$self_dir/lib/env-load.sh
+    fi
+    if [ ! -f "$env_parser" ] && [ -n "$self_dir" ] && [ -f "$self_dir/../common/env_file.py" ]; then
+        env_parser=$self_dir/../common/env_file.py
+    fi
+    if [ ! -f "$env_loader" ] || [ -L "$env_loader" ] || [ ! -f "$env_parser" ]; then
+        echo "Cannot read $ENV_FILE: the settings loader ($env_loader) or parser ($env_parser) is missing; nothing was changed. Fix: re-run the installer from the release folder (sudo ./install.sh)" >&2
+        exit 1
+    fi
+    # shellcheck source=scripts/lib/env-load.sh
+    # shellcheck disable=SC1091  # Not followed without -x; scripts/lib/env-load.sh is shellchecked as its own input.
+    source "$env_loader"
+    if ! vs_load_env "$ENV_FILE" "$env_parser"; then
+        echo "Refusing to change the firewall: $ENV_FILE could not be read safely (python3 $env_parser check $ENV_FILE names the line); nothing was changed" >&2
+        exit 1
+    fi
 elif [ "$action" != print ]; then
     echo "Missing environment file: $ENV_FILE" >&2
     exit 1
+fi
+if [ "$action" = apply ] && [ "${VESSELSTACK_FIREWALL_ENABLE:-false}" != true ]; then
+    echo "firewall disabled in config; not applying"
+    exit 0
 fi
 interface=${VESSELSTACK_UNTRUSTED_INTERFACE:-wlan0}
 strict=${VESSELSTACK_FIREWALL_STRICT:-false}
@@ -79,19 +121,112 @@ done
 # Node-RED it is dropped unconditionally so enabling the bundle later never exposes it.
 # Node-RED's editor can run code, so its port is dropped on the untrusted interface unconditionally (even
 # while NODERED_ENABLE=false: a stale container or a later enable must never be exposed).
-host_ports="${MQTT_PORT:-1883},${INFLUXDB_PORT:-8086},${PROMETHEUS_PORT:-9090},${GRAFANA_PORT:-43000},${NODERED_PORT:-1880},10110"
+# Host-networked and host-service listeners (Signal K 3000, Home Assistant 8123, Boat Chat, the root
+# Control Panel) are dropped too. Only NEW connections are matched, so replies to this host's own
+# outbound connections that happen to use one of these numbers as a source port are never dropped.
+# Boat Chat's port lives in config/boat-chat.env, with a Settings-page override under the data directory,
+# so resolve it exactly as install.sh does (common/config_registry.py --endpoint-root <root>, JSON "port").
+resolve_boat_chat_port() {
+    local root registry port
+    root=${VESSELSTACK_ROOT:-$(dirname "$(dirname "$ENV_FILE")")}
+    for registry in "$root/common/config_registry.py" "$(dirname "$0")/../common/config_registry.py"; do
+        [ -r "$registry" ] || continue
+        if port=$(python3 -I "$registry" --endpoint-root "$root" 2>/dev/null | \
+                python3 -I -c 'import json,sys; print(json.load(sys.stdin)["port"])' 2>/dev/null) && [ -n "$port" ]; then
+            echo "$port"
+            return 0
+        fi
+    done
+    return 1
+}
+if [ -n "$explicit_boat_chat_port" ]; then
+    boat_chat_port=$explicit_boat_chat_port
+elif ! boat_chat_port=$(resolve_boat_chat_port); then
+    echo "WARNING: could not read the Boat Chat port from the VesselStack configuration; assuming 8765" >&2
+    boat_chat_port=8765
+fi
+control_panel_port=${CONTROL_PANEL_PORT:-8780}
+for number in "$boat_chat_port" "$control_panel_port"; do
+    if ! [[ $number =~ ^[0-9]{1,5}$ ]] || [ "$((10#$number))" -lt 1 ] || [ "$((10#$number))" -gt 65535 ]; then
+        echo "Invalid port in environment (BOAT_CHAT_PORT/CONTROL_PANEL_PORT): $number" >&2
+        exit 1
+    fi
+done
+boat_chat_port=$((10#$boat_chat_port))
+control_panel_port=$((10#$control_panel_port))
+
+# Extra port of a local SIGNALK_URL / HOME_ASSISTANT_URL (loopback, localhost or empty host). Anything
+# malformed, remote or portless yields nothing. 3000 and 8123 are always dropped regardless.
+local_url_port() {
+    local url=$1 rest hostport host port
+    [[ $url =~ ^[A-Za-z][A-Za-z0-9+.-]*://(.*)$ ]] || return 0
+    rest=${BASH_REMATCH[1]}
+    hostport=${rest%%[/?#]*}
+    hostport=${hostport##*@}
+    if [[ $hostport =~ ^(\[[^]]*\]|[^:]*):([0-9]{1,5})$ ]]; then
+        host=${BASH_REMATCH[1]}
+        port=${BASH_REMATCH[2]}
+    else
+        return 0
+    fi
+    [[ -z $host || $host = '[::1]' || $host = localhost || $host = LOCALHOST \
+        || $host =~ ^127(\.[0-9]{1,3}){3}$ ]] || return 0
+    port=$((10#$port))
+    if [ "$port" -ge 1 ] && [ "$port" -le 65535 ] && [ "$port" -ne 3000 ] && [ "$port" -ne 8123 ]; then
+        echo "$port"
+    fi
+    return 0
+}
+extra_ports=""
+for url in "${SIGNALK_URL-}" "${HOME_ASSISTANT_URL-}"; do
+    extra=$(local_url_port "$url") || extra=""
+    if [ -n "$extra" ]; then extra_ports="$extra_ports,$extra"; fi
+done
+host_ports="${MQTT_PORT:-1883},${INFLUXDB_PORT:-8086},${PROMETHEUS_PORT:-9090},${GRAFANA_PORT:-43000},${NODERED_PORT:-1880},10110,3000,8123${extra_ports},${boat_chat_port},${control_panel_port}"
 # Container-side (post-DNAT) ports of the published services that DOCKER-USER sees.
 docker_ports="1883,3000,8086,9090,1880"
+# Optional MQTT over TLS is dropped on the untrusted interface exactly like plain MQTT.
+if [ "${MQTT_TLS_ENABLE:-false}" = true ]; then
+    mqtt_tls_port=${MQTT_TLS_PORT:-8883}
+    if ! valid_ports "$mqtt_tls_port" || ! [[ $mqtt_tls_port =~ ^[0-9]+$ ]]; then
+        echo "Invalid MQTT_TLS_PORT: $mqtt_tls_port" >&2
+        exit 1
+    fi
+    host_ports="$host_ports,$mqtt_tls_port"
+    docker_ports="$docker_ports,8883"
+fi
+
+# RETURN (accept-through) rules for the allow-list, used by both modes before their drops.
+# INPUT matches the destination port; DOCKER-USER the ORIGINAL (published, pre-DNAT) destination port.
+allow_rules() {
+    local kind=$1 chain=$2 port
+    for port in ${allow_tcp//,/ }; do
+        if [ "$kind" = input ]; then
+            echo "-A $chain -i $interface -p tcp --dport $port -j RETURN"
+        else
+            echo "-A $chain -i $interface -p tcp -m conntrack --ctorigdstport $port -j RETURN"
+        fi
+    done
+    for port in ${allow_udp//,/ }; do
+        if [ "$kind" = input ]; then
+            echo "-A $chain -i $interface -p udp --dport $port -j RETURN"
+        else
+            echo "-A $chain -i $interface -p udp -m conntrack --ctorigdstport $port -j RETURN"
+        fi
+    done
+}
 
 # Rules for one chain, in iptables-restore syntax (without the table header).
 # $1 = input|docker, $2 = ip family (4|6)
 chain_rules() {
-    local kind=$1 family=$2 port
+    local kind=$1 family=$2
     if [ "$strict" != true ]; then
         if [ "$kind" = input ]; then
-            echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports $host_ports -j DROP"
+            allow_rules input VESSELSTACK-INPUT
+            echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports $host_ports -m conntrack --ctstate NEW -j DROP"
         else
-            echo "-A VESSELSTACK-DOCKER -i $interface -p tcp -m multiport --dports $docker_ports -j DROP"
+            allow_rules docker VESSELSTACK-DOCKER
+            echo "-A VESSELSTACK-DOCKER -i $interface -p tcp -m multiport --dports $docker_ports -m conntrack --ctstate NEW -j DROP"
         fi
         return
     fi
@@ -105,23 +240,12 @@ chain_rules() {
             echo "-A $chain -i $interface -p ipv6-icmp -j RETURN"
             echo "-A $chain -i $interface -p udp --dport 546 -j RETURN"
         fi
-        for port in ${allow_tcp//,/ }; do
-            echo "-A $chain -i $interface -p tcp --dport $port -j RETURN"
-        done
-        for port in ${allow_udp//,/ }; do
-            echo "-A $chain -i $interface -p udp --dport $port -j RETURN"
-        done
+        allow_rules input "$chain"
         echo "-A $chain -i $interface -j DROP"
     else
-        # Matches on the ORIGINAL (published, pre-DNAT) destination port.
         local chain=VESSELSTACK-DOCKER
         echo "-A $chain -i $interface -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
-        for port in ${allow_tcp//,/ }; do
-            echo "-A $chain -i $interface -p tcp -m conntrack --ctorigdstport $port -j RETURN"
-        done
-        for port in ${allow_udp//,/ }; do
-            echo "-A $chain -i $interface -p udp -m conntrack --ctorigdstport $port -j RETURN"
-        done
+        allow_rules docker "$chain"
         echo "-A $chain -i $interface -j DROP"
     fi
 }
@@ -161,8 +285,8 @@ apply_input() {
         return 1
     fi
     "$command" -N VESSELSTACK-INPUT 2>/dev/null || true
-    chain_payload input "$family" | "$restore" --noflush
-    ensure_jump "$command" INPUT VESSELSTACK-INPUT
+    chain_payload input "$family" | "$restore" --noflush || return 1
+    ensure_jump "$command" INPUT VESSELSTACK-INPUT || return 1
 }
 
 wait_for_docker_user() {
@@ -185,8 +309,18 @@ apply_docker() {
         "$IPTABLES" -C DOCKER-USER -j RETURN 2>/dev/null || "$IPTABLES" -A DOCKER-USER -j RETURN
     fi
     "$IPTABLES" -N VESSELSTACK-DOCKER 2>/dev/null || true
-    chain_payload docker 4 | "$IPTABLES_RESTORE" --noflush
-    ensure_jump "$IPTABLES" DOCKER-USER VESSELSTACK-DOCKER
+    chain_payload docker 4 | "$IPTABLES_RESTORE" --noflush || return 1
+    ensure_jump "$IPTABLES" DOCKER-USER VESSELSTACK-DOCKER || return 1
+    # A DOCKER-USER chain that FORWARD never jumps to filters nothing. Docker adds the jump when it runs
+    # with its iptables backend; before Docker starts (the early boot unit) there is nothing to check yet.
+    if docker_running && ! "$IPTABLES" -C FORWARD -j DOCKER-USER 2>/dev/null; then
+        echo "DOCKER-USER is not hooked into FORWARD although Docker is running (nftables backend or \"iptables\": false in the Docker daemon configuration); published container ports are NOT filtered" >&2
+        return 1
+    fi
+}
+
+docker_running() {
+    command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker.service 2>/dev/null
 }
 
 case "$action" in
@@ -203,9 +337,16 @@ case "$action" in
     apply)
         [ -e "/sys/class/net/$interface" ] || \
             echo "WARNING: untrusted interface $interface not present yet; rules are installed anyway and apply when it appears" >&2
-        apply_input "$IPTABLES" "$IPTABLES_RESTORE" 4
-        apply_input "$IP6TABLES" "$IP6TABLES_RESTORE" 6
-        apply_docker
+        # Each step is independent: a failure (typically IPv6) is recorded, never allowed to skip the
+        # remaining steps, and makes the unit fail at the end. Docker's published ports come before IPv6.
+        failed=""
+        apply_input "$IPTABLES" "$IPTABLES_RESTORE" 4 || failed="$failed IPv4-INPUT"
+        apply_docker || failed="$failed DOCKER-USER"
+        apply_input "$IP6TABLES" "$IP6TABLES_RESTORE" 6 || failed="$failed IPv6-INPUT"
+        if [ -n "$failed" ]; then
+            echo "Firewall steps FAILED:$failed (other steps were still applied)" >&2
+            exit 1
+        fi
         ;;
     remove)
         remove_chain "$IPTABLES" INPUT VESSELSTACK-INPUT

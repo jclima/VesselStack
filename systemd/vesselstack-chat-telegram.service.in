@@ -1,6 +1,6 @@
 [Unit]
 Description=VesselStack Telegram boat assistant
-After=network-online.target vesselstack-chat.service
+After=network-online.target vesselstack-chat.service boot-vesselstack-restore.service
 Wants=network-online.target
 Requires=vesselstack-chat.service
 

@@ -88,7 +88,11 @@ def _ratio_to_percent(value: float) -> float:
 
 
 def _state_of_charge(value: float) -> float:
-    # Kept from the previous behaviour: a value above 1.2 is already a percentage.
+    # Only used when the source sent no units metadata. Signal K defines
+    # stateOfCharge as a ratio (0-1), but some non-compliant sources publish
+    # 0-100 without metadata; kept from the previous behaviour, a value above
+    # 1.2 is taken as already being a percentage. With meta units "ratio" the
+    # spec applies and resolve() uses the plain ratio conversion instead.
     return value if abs(value) > 1.2 else value * 100.0
 
 
@@ -194,7 +198,9 @@ def resolve(path: str, meta_units: str | None = None) -> Resolution:
     rule = _lookup(path)
     if rule is not None:
         if not meta or meta == rule.si_unit:
-            return Resolution(rule.si_unit, rule.quantity, rule.unit, rule.fn, "table")
+            # Metadata confirming the spec unit removes the need to guess from magnitude.
+            fn = _ratio_to_percent if rule.fn is _state_of_charge and meta == rule.si_unit else rule.fn
+            return Resolution(rule.si_unit, rule.quantity, rule.unit, fn, "table")
         return Resolution(rule.si_unit, rule.quantity, meta, _identity, "conflict")
     if meta:
         return Resolution(meta, "", meta, _identity, "meta")
@@ -211,3 +217,27 @@ def canonical(path: str, value: float, meta_units: str | None = None) -> tuple[f
     if not finite:
         return value, resolution.unit
     return resolution.convert(value), resolution.unit
+
+
+# Signed angles that wrap at +/-180 degrees.  Other "angle" rule paths (rudder,
+# roll, pitch, leeway, magnetic variation) are bounded and linear.
+_SIGNED_CIRCULAR_PATHS = frozenset({
+    "environment.wind.angleApparent",
+    "environment.wind.angleTrueWater",
+    "environment.wind.angleTrueGround",
+    "navigation.attitude.yaw",
+})
+
+
+def circular_kind(path: str) -> str | None:
+    """None for linear quantities; "compass" (0 up to 360) for every path the
+    heading rule resolves; "signed" (above -180 up to and including 180) for
+    the wrapping signed angles."""
+    if not isinstance(path, str):
+        return None
+    if path in _SIGNED_CIRCULAR_PATHS:
+        return "signed"
+    rule = _lookup(path)
+    if rule is not None and rule.quantity == "heading":
+        return "compass"
+    return None

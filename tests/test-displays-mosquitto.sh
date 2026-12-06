@@ -37,7 +37,7 @@ install -d -m 0755 "$ROOT/config/mosquitto"
 install -m 0644 "$REPO_ROOT/templates/mosquitto.conf" "$ROOT/config/mosquitto/mosquitto.conf"
 
 cleanup() {
-    docker rm -f "$BROKER" "$BROKER-sub" >/dev/null 2>&1 || true
+    docker rm -f "$BROKER" "$BROKER-sub" "$BROKER-rot" >/dev/null 2>&1 || true
     docker network rm "$NETWORK" >/dev/null 2>&1 || true
     [ "$IS_ROOT" -eq 1 ] || docker volume rm "$AUTH_SRC" >/dev/null 2>&1 || true
     # Files may be owned by uid 1883; remove them from inside a container if needed.
@@ -102,7 +102,8 @@ emulate_ownership() {
         sleep 1
     done
     # sync already signalled the broker before the volume was refreshed.
-    docker kill -s HUP "$BROKER" >/dev/null 2>&1 || true
+    # Not docker kill: Docker would mark the broker as manually stopped (no autostart after a reboot).
+    docker exec "$BROKER" kill -HUP 1 >/dev/null 2>&1 || true
 }
 
 check_files() {
@@ -215,7 +216,7 @@ expect_read "$ADMIN_USER" "$ADMIN_PASS" '$SYS/broker/version'
 # A passworded user that is not in the ACL gets nothing.
 docker run --rm -v "$AUTH_SRC:/auth" --entrypoint /bin/sh "$IMAGE" -c \
     'printf "unlisted:unlistedpw\n" > /tmp/u && chmod 600 /tmp/u && mosquitto_passwd -U /tmp/u && cat /tmp/u >> /auth/passwords && chown 1883:1883 /auth/passwords && chmod 0600 /auth/passwords' >/dev/null
-docker kill -s HUP "$BROKER" >/dev/null
+docker exec "$BROKER" kill -HUP 1 >/dev/null
 sleep 1
 expect_noread unlisted unlistedpw homeassistant/test
 expect_nowrite unlisted unlistedpw vesselstack/v1/instruments/sog
@@ -278,6 +279,7 @@ docker run -d --name "$BROKER-sub" --network "$NETWORK" "$IMAGE" \
 sleep 2
 [ "$(docker inspect -f '{{.State.Running}}' "$BROKER-sub")" = true ] || fail "subscriber did not stay connected"
 write_displays helm nav
+RELOADS_BEFORE=$(docker logs "$BROKER" 2>&1 | grep -c 'Reloading config' || true)
 sync_mqtt true
 emulate_ownership
 check_files
@@ -290,6 +292,20 @@ pass
 expect_refused "$AUX" "$AUX_PASS"
 check_broker_log
 docker inspect -f '{{.State.Running}}' "$BROKER" | grep -qx true || fail "broker died after HUP"
+# On Linux (root) emulate_ownership sends nothing, so a new line proves the sync's own reload.
+[ "$(docker logs "$BROKER" 2>&1 | grep -c 'Reloading config' || true)" -gt "$RELOADS_BEFORE" ] \
+    || fail "broker log shows no config reload after sync"
+# The reload (docker exec ... kill -HUP 1) must not set Docker's manual-stop mark, which blocks autostart at
+# boot. Only root can read the container's config.v2.json; Docker Desktop keeps it inside its VM.
+BROKER_CONFIG="$(docker info -f '{{.DockerRootDir}}')/containers/$(docker inspect -f '{{.Id}}' "$BROKER")/config.v2.json"
+if [ -r "$BROKER_CONFIG" ]; then
+    python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("HasBeenManuallyStopped") is not False)' \
+        "$BROKER_CONFIG" || fail "MQTT reload marked the broker as manually stopped"
+elif [ "$IS_ROOT" -eq 1 ] && [ "$(uname -s)" = Linux ]; then
+    fail "cannot read $BROKER_CONFIG to check the manual-stop mark"
+else
+    echo "SKIP manual-stop mark check (config.v2.json not readable here)"
+fi
 pass
 
 # Device lifecycle through the CLI: add, rotate, wifi, status, remove.
@@ -301,7 +317,7 @@ dctl() {
 CLI_OUT=$(dctl add ops --board waveshare-esp32-s3-touch-lcd-2.8c --name Ops 2>&1) || fail "displayctl add failed: $CLI_OUT"
 grep -q 'MQTT username: vsdisp-ops' <<<"$CLI_OUT" || fail "add did not print the MQTT username"
 OPS_PASS=$(secret display ops)
-! grep -qF "$OPS_PASS" <<<"$CLI_OUT" || fail "add printed the display password"
+! grep -qF -e "$OPS_PASS" <<<"$CLI_OUT" || fail "add printed the display password"
 emulate_ownership
 check_files
 sleep 1
@@ -310,7 +326,20 @@ python3 -c 'import json,sys;p=json.load(open(sys.argv[1]))["displays"]["ops"]["p
     "$ROOT/config/displays.json" || fail "add did not create the default page"
 pass
 
+# Rotate-then-HUP: a client connected with the old password is disconnected by the reload.
+docker rm -f "$BROKER-rot" >/dev/null 2>&1 || true
+docker run -d --name "$BROKER-rot" --network "$NETWORK" "$IMAGE" \
+    mosquitto_sub -h "$BROKER" -u vsdisp-ops -P "$OPS_PASS" -t 'vesselstack/v1/instruments/#' -W 60 >/dev/null
+sleep 2
+[ "$(docker inspect -f '{{.State.Running}}' "$BROKER-rot")" = true ] || fail "ops subscriber did not stay connected"
 CLI_OUT=$(dctl rotate ops 2>&1) || fail "displayctl rotate failed: $CLI_OUT"
+for _ in $(seq 1 10); do
+    [ "$(docker inspect -f '{{.State.Running}}' "$BROKER-rot")" = false ] && break
+    sleep 1
+done
+[ "$(docker inspect -f '{{.State.Running}}' "$BROKER-rot")" = false ] || fail "rotated display stayed connected with its old password"
+docker rm -f "$BROKER-rot" >/dev/null 2>&1 || true
+pass
 NEW_OPS_PASS=$(secret display ops)
 [ "$NEW_OPS_PASS" != "$OPS_PASS" ] || fail "rotate kept the old password"
 emulate_ownership
@@ -341,7 +370,7 @@ CLI_OUT=$(dctl status 2>&1) || fail "displayctl status failed: $CLI_OUT"
 grep -Eq '^Bridge +online \(reported [0-9]+ s ago\)$' <<<"$CLI_OUT" || fail "status did not show the bridge online: $CLI_OUT"
 grep -Eq '^ops +online$' <<<"$CLI_OUT" || fail "status did not show ops online: $CLI_OUT"
 grep -Eq '^helm +' <<<"$CLI_OUT" || fail "status did not list helm: $CLI_OUT"
-! grep -qF "$ADMIN_PASS" <<<"$CLI_OUT" || fail "status printed the admin password"
+! grep -qF -e "$ADMIN_PASS" <<<"$CLI_OUT" || fail "status printed the admin password"
 ! docker exec "$BROKER" ls /tmp 2>/dev/null | grep -q . || fail "status left a temporary options file in the broker container"
 pass
 admin_put vesselstack/v1/bridge/service "$(service_record online 86400)"

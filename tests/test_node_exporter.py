@@ -28,7 +28,15 @@ class NodeExporterTemplateTests(unittest.TestCase):
         self.assertIn("read_only: true", service)
         self.assertIn("cap_drop: [\"ALL\"]", service)
         self.assertIn("no-new-privileges:true", service)
+        self.assertIn('user: "65534:65534"', service)
         self.assertIn("--collector.disable-defaults", service)
+
+    def test_ais_catcher_drops_all_capabilities_and_broker_limits_packets(self):
+        compose = (ROOT / "templates/compose.yml").read_text()
+        ais = compose[compose.index("  ais-catcher:"):compose.index("  nodered:")]
+        self.assertIn('cap_drop: ["ALL"]', ais)
+        self.assertIn("no-new-privileges:true", ais)
+        self.assertIn("max_packet_size 1048576", (ROOT / "templates/mosquitto.conf").read_text())
 
     def test_prometheus_switches_scrape_config(self):
         self.assertNotIn("host.docker.internal", (ROOT / "templates/prometheus.yml").read_text())

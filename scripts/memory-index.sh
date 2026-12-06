@@ -26,8 +26,11 @@ case "$ACTION" in
 esac
 
 # The installed configuration is root-owned and mode 0600, like for the other helpers.
-# shellcheck disable=SC1090
-source "$ENV_FILE"
+# Pure bash (no dirname): the directory of this script, "." when it was run by bare name.
+case ${BASH_SOURCE[0]} in */*) vs_script_dir=${BASH_SOURCE[0]%/*} ;; *) vs_script_dir=. ;; esac
+# shellcheck source=scripts/lib/env-load.sh
+source "$vs_script_dir/lib/env-load.sh"
+vs_load_env "$ENV_FILE"
 : "${VESSELSTACK_ROOT:?Missing VESSELSTACK_ROOT}"
 : "${VESSELSTACK_DATA:?Missing VESSELSTACK_DATA}"
 : "${VESSELSTACK_USER:?Missing VESSELSTACK_USER}"

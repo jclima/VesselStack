@@ -20,9 +20,21 @@ def row(speed=20, fuel=10, rpm=4000, time='2026-09-01T12:00:00Z'):
             'propulsion.starboard.fuel.rate': fuel / (3600 * 264.172052358)}
 
 
+def once(rows):
+    """stream_influx stand-in: the rows come back on the first chunk only."""
+    state = {"used": False}
+
+    def fake(flux):
+        if state["used"]:
+            return iter([])
+        state["used"] = True
+        return iter(list(rows))
+    return fake
+
+
 class EconomyCoverageTests(unittest.TestCase):
     def summary(self, rows, **kwargs):
-        with patch.object(app, 'query_influx', return_value=rows), patch.object(app.telemetry_cache, 'put_summary'):
+        with patch.object(app, 'stream_influx', side_effect=once(rows)), patch.object(app.telemetry_cache, 'put_summary'):
             return app.fuel_economy_summary(use_cache=False, **kwargs)
 
     def test_missing_fuel_does_not_inflate_economy(self):
@@ -75,15 +87,15 @@ class EconomyCoverageTests(unittest.TestCase):
 
     def test_cache_keys_separate_both_scope(self):
         keys=[]
-        with patch.object(app, 'query_influx', return_value=[]), patch.object(app.telemetry_cache, 'put_summary', side_effect=lambda category,key,payload: keys.append(key)):
+        with patch.object(app, 'stream_influx', side_effect=once([])), patch.object(app.telemetry_cache, 'put_summary', side_effect=lambda category,key,payload: keys.append(key)):
             app.fuel_economy_summary(use_cache=False)
             app.fuel_economy_summary(use_cache=False, require_both_engines=True)
         self.assertNotEqual(keys[0], keys[1])
 
     def test_old_cached_calculation_is_recomputed(self):
-        with patch.object(app.telemetry_cache, 'get_summary', return_value={'economy': {'nm_per_gallon':99}}), patch.object(app, 'query_influx', return_value=[row()]) as query, patch.object(app.telemetry_cache, 'put_summary'):
+        with patch.object(app.telemetry_cache, 'get_summary', return_value={'economy': {'nm_per_gallon':99}}), patch.object(app, 'stream_influx', side_effect=once([row()])) as query, patch.object(app.telemetry_cache, 'put_summary'):
             s = app.fuel_economy_summary()
-        query.assert_called_once()
+        query.assert_called()
         self.assertEqual(s['calculation_version'], 2)
         self.assertAlmostEqual(s['economy']['nm_per_gallon'],1)
 

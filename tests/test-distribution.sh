@@ -16,11 +16,11 @@ bash -n "$ROOT/install.sh" "$ROOT/build-package.sh" "$ROOT/scripts/bootstrap-inf
     "$ROOT/tests/test-build-package.sh" "$ROOT/tests/test-socketcan.sh" "$ROOT/tests/test-offline-install.sh" "$ROOT/tests/test-update-launcher.sh" \
     "$ROOT/scripts/update-requirements-lock.sh" "$ROOT/scripts/get-vesselstack.sh" "$ROOT/tests/test-get-vesselstack.sh" \
     "$ROOT/scripts/verify-release-tag.sh" "$ROOT/tests/test-verify-release-tag.sh" \
-    "$ROOT/scripts/lib/remediate.sh" "$ROOT/scripts/lib/record-backup-result" "$ROOT/scripts/lib/restore-boot" \
+    "$ROOT/scripts/lib/remediate.sh" "$ROOT/scripts/lib/record-backup-result" "$ROOT/scripts/lib/restore-boot" "$ROOT/scripts/lib/env-load.sh" \
     "$ROOT/tests/test-restore-detach-systemd.sh"
 python3 -m py_compile "$ROOT/scripts/pin-displays-requirements.py"
 python3 -m py_compile "$ROOT/control-panel/app.py"
-python3 -m py_compile "$ROOT/common/vesselstack_auth.py" "$ROOT/common/vesselstack_authctl.py" "$ROOT/common/qrcodegen.py"
+python3 -m py_compile "$ROOT/common/vesselstack_auth.py" "$ROOT/common/vesselstack_authctl.py" "$ROOT/common/qrcodegen.py" "$ROOT/common/env_file.py"
 python3 -m py_compile "$ROOT/vesselstack-wizard.py"
 for f in "$ROOT"/displays/*.py "$ROOT"/tests/fixtures/*.py; do python3 -m py_compile "$f"; done
 python3 -m json.tool "$ROOT/displays/boards/registry.json" >/dev/null
@@ -44,7 +44,7 @@ shellcheck "$ROOT/install.sh" "$ROOT/build-package.sh" "$ROOT/scripts/bootstrap-
     "$ROOT/tests/test-build-package.sh" "$ROOT/tests/test-socketcan.sh" "$ROOT/tests/test-offline-install.sh" "$ROOT/tests/test-update-launcher.sh" \
     "$ROOT/scripts/update-requirements-lock.sh" "$ROOT/scripts/get-vesselstack.sh" "$ROOT/tests/test-get-vesselstack.sh" \
     "$ROOT/scripts/verify-release-tag.sh" "$ROOT/tests/test-verify-release-tag.sh" \
-    "$ROOT/scripts/lib/remediate.sh" "$ROOT/scripts/lib/record-backup-result" "$ROOT/scripts/lib/restore-boot" \
+    "$ROOT/scripts/lib/remediate.sh" "$ROOT/scripts/lib/record-backup-result" "$ROOT/scripts/lib/restore-boot" "$ROOT/scripts/lib/env-load.sh" \
     "$ROOT/tests/test-restore-detach-systemd.sh"
 if grep -nE 'mosquitto_passwd -b' "$ROOT/install.sh" "$ROOT/scripts/vesselstackctl" "$ROOT"/scripts/*.sh "$ROOT"/displays/*.py; then
     echo "MQTT passwords must not be passed on a command line" >&2
@@ -58,7 +58,11 @@ grep -q 'verify-backup' "$ROOT/scripts/vesselstackctl"
 grep -q 'CONTROL_PANEL_TOKEN' "$ROOT/control-panel/app.py"
 test -s "$ROOT/systemd/vesselstack-control-panel.service.in"
 test -s "$ROOT/systemd/boot-vesselstack-restore.service.in"
+test -s "$ROOT/systemd/vesselstack-resume.service.in"
+test -s "$ROOT/systemd/vesselstack-firewall-early.service.in"
 test -s "$ROOT/systemd/vesselstack-chat-telegram.service.in"
+test -s "$ROOT/systemd/vesselstack-signalk-token.service.in"
+test -s "$ROOT/systemd/vesselstack-signalk-token.timer.in"
 test -s "$ROOT/systemd/vesselstack-telemetry-indexer.service.in"
 test -s "$ROOT/systemd/vesselstack-telemetry-indexer.timer"
 test -s "$ROOT/systemd/vesselstack-displays-bridge.service.in"
@@ -131,9 +135,9 @@ fi
 grep -q 'BOAT_CHAT_ACCESS_TOKEN="GENERATE"' "$ROOT/vesselstack.example.env"
 for pattern in '${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${INFLUXDB_PORT:-8086}:8086' \
     '${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090' \
-    '${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:1883'; do
+    '${MQTT_BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:1883'; do
     grep -qF "$pattern" "$ROOT/templates/compose.yml" \
-        || { echo "compose.yml must publish $pattern on the data bind address" >&2; exit 1; }
+        || { echo "compose.yml must publish $pattern on a loopback-default bind address" >&2; exit 1; }
 done
 grep -q 'INFLUXDB_RAW_RETENTION' "$ROOT/vesselstack.example.env"
 grep -qF 'DOCKER_INFLUXDB_INIT_RETENTION: ${INFLUXDB_RAW_RETENTION:-30d}' "$ROOT/templates/compose.yml"
@@ -190,4 +194,10 @@ grep -q '^PROMETHEUS_CONTAINER_UID=65534$' "$ROOT/install.sh"
 prom_line=$(grep -n '^ensure_container_data_dir "$VESSELSTACK_DATA/prometheus"' "$ROOT/install.sh" | cut -d: -f1)
 [ -n "$prom_line" ] && [ "$prom_line" -lt "$compose_line" ] \
     || { echo "install.sh must create the Prometheus data directory before compose up" >&2; exit 1; }
+# Under pipefail, "producer | grep -q" can fail falsely: grep exits at the first match and the producer's next
+# write dies of SIGPIPE. Product shell code pipes into "grep ... >/dev/null" instead (grep reads all its input).
+quiet_pipes=$(find "$ROOT/install.sh" "$ROOT/build-package.sh" "$ROOT/scripts" -type f ! -name '*.py' ! -name '*.md' \
+    -exec grep -nHE '(^|[^|])\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]*q|--quiet|--silent)' {} + \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$quiet_pipes" ] || { printf 'pipe into grep -q (SIGPIPE false negative under pipefail):\n%s\n' "$quiet_pipes" >&2; exit 1; }
 echo "distribution static checks passed"

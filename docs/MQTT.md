@@ -130,7 +130,9 @@ Operational notes:
   `displays.json`, only the admin and bridge accounts exist.
 - The sync tool sets the ownership and modes above (it must run as root),
   keeps `acl.prev` and `passwords.prev` copies, and signals the running broker
-  to reload (`SIGHUP`), which also disconnects removed accounts. Because the
+  to reload (`SIGHUP` sent inside the container with `docker exec vesselstack-mosquitto kill -HUP 1`, never
+  `docker kill`, which Docker records as a manual stop that blocks autostart at the next boot), which also
+  disconnects removed accounts. Because the
   auth directory is mounted as a directory, replaced files reach the running
   broker without a restart.
 - `install.sh --dry-run` (the Control Panel "Preflight", and the check that
@@ -151,7 +153,7 @@ Operational notes:
   `compose.yml` and `config/mosquitto/mosquitto.conf`, so a failure leaves the
   previous broker definition in place. **Apply** and **Reinstall & start** may
   pull the pinned Mosquitto image on first use and send `SIGHUP` to a running
-  broker.
+  broker (through `docker exec`, as above).
 - Upgrade impact: the Mosquitto container is recreated (a brief MQTT
   interruption) by the first `install.sh --start`, `vesselstackctl start` or
   `vesselstackctl update` after the upgrade, because its compose definition
@@ -225,3 +227,47 @@ Operational notes:
   as root it verifies the real ownership, otherwise a one-shot container copies
   the files into a Docker volume with that ownership first)
   and `python3 -m unittest discover -s tests -p 'test_displays*.py'`.
+
+## Limits and transport
+
+The broker config sets `max_connections 200`, `max_keepalive 3600` and
+`persistent_client_expiration 14d`, so a client that goes away for two weeks loses its
+persistent session. The displays bridge connects with the client ID
+`vesselstack-displays-bridge-<8 hex>`. MQTT on `1883` is still cleartext: anyone who can
+reach the port on the network can read the traffic, which is why it is published on
+`${MQTT_BIND_ADDRESS:-127.0.0.1}` (loopback by default). Optional TLS is described below.
+
+## MQTT over TLS (optional)
+
+MQTT over TLS is off by default (`MQTT_TLS_ENABLE=false`). Set `MQTT_TLS_ENABLE=true` in
+`vesselstack.env` and rerun the installer. It then:
+
+- creates a per-install certificate authority in `config/mqtt-ca/`. Give clients
+  `config/mqtt-ca/ca.crt`. The key `config/mqtt-ca/ca.key` (root, `0600`) never leaves the Pi, is not
+  mounted into the broker and is never regenerated while it exists; back it up with `config/`.
+- issues a server certificate valid for two years with these names: the host name, `<host>.local`,
+  the Pi's LAN IPv4 addresses, `127.0.0.1` and any names in `MQTT_TLS_EXTRA_NAMES`. It is reissued
+  when that list changes or less than 30 days remain.
+- adds a second Mosquitto listener on `MQTT_TLS_PORT` (default `8883`) with the same accounts and ACL
+  as plain MQTT. The port is published on `MQTT_TLS_BIND_ADDRESS` (empty means the same as
+  `MQTT_BIND_ADDRESS`; loopback by default) through the override file
+  `$VESSELSTACK_ROOT/compose.mqtt-tls.yml`. With the firewall on, the TLS port is dropped on the
+  untrusted interface like plain MQTT.
+
+The override file's presence is the switch: the installer keeps `compose.mqtt-tls.yml` only while TLS
+is on, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add
+`-f compose.mqtt-tls.yml` whenever it exists. If you run `docker compose` by hand on a TLS install, pass
+`-f $VESSELSTACK_ROOT/compose.yml -f $VESSELSTACK_ROOT/compose.mqtt-tls.yml`, or the recreated broker
+loses the TLS port. Plain MQTT on `1883` stays available and cleartext.
+
+Check from a trusted device on the Pi (replace the placeholders; for example `192.0.2.10` as the LAN
+address):
+
+```bash
+mosquitto_sub -h <host>.local -p 8883 --cafile <root>/config/mqtt-ca/ca.crt -u <user> -P <pass> -t 'vesselstack/#' -v
+openssl s_client -connect <ip>:8883 -CAfile <root>/config/mqtt-ca/ca.crt
+```
+
+Rollback: set `MQTT_TLS_ENABLE=false` and rerun the installer. `config/mqtt-ca/` is kept, so turning
+TLS on again reuses the same CA. Displays use TLS only when configured per display; see
+[Instrument displays](DISPLAYS.md).

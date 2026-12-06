@@ -1,6 +1,6 @@
 #!/bin/bash
-# vesselstack-update as root: only a root-controlled update.env and the root-owned
-# helper installed under libexec may be used, never anything in the source checkout.
+# vesselstack-update as root: only a root-controlled update.env and the root-owned helper,
+# settings loader and parser installed under libexec may be used, never anything in the source checkout.
 # Needs root and Linux (stat -c); a fake python3 records what would have been executed.
 
 set -euo pipefail
@@ -37,6 +37,10 @@ chmod 0755 "$SYSTEM_ROOT" "$SYSTEM_ROOT/etc" "$SYSTEM_ROOT/usr" "$SYSTEM_ROOT/us
     "$SYSTEM_ROOT/usr/local/libexec" "$SYSTEM_ROOT/etc/vesselstack"
 printf 'print("installed")\n' > "$HELPER_DIR/deploy-chat.py"
 chmod 0755 "$HELPER_DIR/deploy-chat.py"
+# As root the launcher loads update.env only with the installed, root-owned settings loader and
+# parser next to the helper (install.sh puts them there), never the checkout's copies.
+install -m 0644 "$REPO_ROOT/scripts/lib/env-load.sh" "$HELPER_DIR/env-load.sh"
+install -m 0644 "$REPO_ROOT/common/env_file.py" "$HELPER_DIR/env_file.py"
 printf 'print("checkout")\n' > "$SOURCE/scripts/deploy-chat.py"
 cat > "$CONFIG" <<EOT
 SOURCE_DIRECTORY="$SOURCE"
@@ -44,8 +48,14 @@ TARGET_DIRECTORY="$TARGET"
 CHAT_SERVICE="vesselstack-chat.service"
 EOT
 chmod 0600 "$CONFIG"
-# Records the script and arguments instead of running the helper.
-printf '#!/bin/bash\necho "RAN $*"\n' > "$FAKE_BIN/python3"
+# Records the script and arguments instead of running the helper; only the installed settings
+# parser really runs (the loader needs its output to read update.env).
+REAL_PYTHON3=$(command -v python3)
+cat > "$FAKE_BIN/python3" <<EOT
+#!/bin/bash
+if [ "\${1:-}" = -I ] && [ "\${2:-}" = "$HELPER_DIR/env_file.py" ]; then exec "$REAL_PYTHON3" "\$@"; fi
+echo "RAN \$*"
+EOT
 chmod 0755 "$FAKE_BIN/python3"
 
 launcher() {
@@ -79,6 +89,22 @@ mv "$HELPER_DIR/deploy-chat.py" "$TEST_ROOT/helper.saved"
 refuses 'Run the VesselStack installer once'
 mv "$TEST_ROOT/helper.saved" "$HELPER_DIR/deploy-chat.py"
 
+# Missing installed settings loader or parser: refuse rather than fall back to the checkout's copies.
+for part in env-load.sh env_file.py; do
+    mv "$HELPER_DIR/$part" "$TEST_ROOT/$part.saved"
+    refuses 'Missing the installed settings loader'
+    mv "$TEST_ROOT/$part.saved" "$HELPER_DIR/$part"
+done
+# Settings loader and parser integrity, like the helper's.
+for part in env-load.sh env_file.py; do
+    chmod 0664 "$HELPER_DIR/$part"
+    refuses 'must be root-owned and not group/world-writable'
+    chmod 0644 "$HELPER_DIR/$part"
+    chown 1234:1234 "$HELPER_DIR/$part"
+    refuses 'must be root-owned and not group/world-writable'
+    chown 0:0 "$HELPER_DIR/$part"
+done
+
 # Helper integrity: ownership and group/world write on the file and on each parent.
 chmod 0775 "$HELPER_DIR/deploy-chat.py"
 refuses 'must be root-owned and not group/world-writable'
@@ -102,7 +128,7 @@ mv "$TEST_ROOT/writable/deploy-chat.py" "$HELPER_DIR/deploy-chat.py"
 rmdir "$TEST_ROOT/writable"
 launcher >/dev/null
 
-# update.env integrity: sourced as root, so same rules, plus never inside the checkout.
+# update.env integrity: loaded (parsed, never executed) as root, so same rules, plus never inside the checkout.
 chmod 0666 "$CONFIG"
 refuses 'must be root-owned and not group/world-writable'
 chmod 0600 "$CONFIG"

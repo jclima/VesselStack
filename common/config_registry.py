@@ -13,9 +13,19 @@ import json
 import os
 import re
 import urllib.parse
-import shlex
 from dataclasses import asdict, dataclass
 from typing import Any
+
+try:  # package import (common.X) ...
+    from . import env_file as _env_file
+except ImportError:  # ... or run as a script / imported by file name (python3 -I common/X.py): load the sibling by path
+    import importlib.util as _ilu
+    import sys as _sys
+    _spec = _ilu.spec_from_file_location("vesselstack_env_file", os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_file.py"))
+    _env_file = _sys.modules.get("vesselstack_env_file") or _ilu.module_from_spec(_spec)
+    _sys.modules["vesselstack_env_file"] = _env_file
+    if not hasattr(_env_file, "parse_all"):
+        _spec.loader.exec_module(_env_file)
 
 
 @dataclass(frozen=True)
@@ -50,19 +60,19 @@ SETTINGS: dict[str, Setting] = {
     "BOAT_TIMEZONE": _s("UTC", required=True), "BOAT_UNITS": _s("us_customary", enum=("us_customary", "metric")),
     "VESSELSTACK_USER": _s("boat", required=True), "VESSELSTACK_UID": _s("1000", kind="number", minimum=1, maximum=65534, required=True), "VESSELSTACK_GID": _s("1000", kind="number", minimum=1, maximum=65534, required=True),
     "VESSELSTACK_ROOT": _s("/opt/vesselstack", required=True), "VESSELSTACK_DATA": _s("/opt/vesselstack-data", required=True), "VESSELSTACK_BACKUP": _s("/media/vesselstack-backup/backups", required=True),
-    "SIGNALK_MODE": _s("docker", enum=("existing", "docker", "native"), component="signalk"), "SIGNALK_VERSION": _s("", component="signalk"), "SIGNALK_URL": _s("http://127.0.0.1:3000", kind="url", required=True),
+    "SIGNALK_MODE": _s("docker", enum=("existing", "docker", "native"), component="signalk"), "SIGNALK_VERSION": _s("", component="signalk"), "SIGNALK_URL": _s("http://127.0.0.1:3000", kind="url", required=True), "SIGNALK_READ_TOKEN": _s(),
     "SOCKETCAN_ENABLE": _s("false", kind="boolean", component="socketcan"), "VESSELSTACK_CAN_CREATE_VCAN": _s("false", kind="boolean", component="socketcan"), "SOCKETCAN_INTERFACE": _s("can0", required=True, component="socketcan"), "SOCKETCAN_BITRATE": _s("250000", kind="number", minimum=10000, maximum=1000000, required=True, component="socketcan"),
     "AIS_ENABLE": _s("false", kind="boolean", component="ais-catcher"), "AIS_IMAGE": _s("", component="ais-catcher"), "AIS_DEVICE": _s("/dev/bus/usb", required=True, component="ais-catcher"), "AIS_CATCHER_ARGS": _s("-q -N 8100 -S 5011", required=True, component="ais-catcher"), "AIS_WEB_PORT": _s("8100", kind="port", minimum=1, maximum=65535, required=True, component="ais-catcher"), "AIS_TCP_PORT": _s("5011", kind="port", minimum=1, maximum=65535, required=True, component="ais-catcher"),
     "HOME_ASSISTANT_URL": _s("http://127.0.0.1:8123", kind="url"), "HOME_ASSISTANT_TOKEN": _s("", owner="vessel"), "INFLUXDB_URL": _s("http://127.0.0.1:8086", kind="url", required=True), "INFLUXDB_PORT": _s("8086", kind="port", minimum=1, maximum=65535, required=True, component="influxdb"), "INFLUXDB_CONTAINER_NAME": _s("vesselstack-influxdb", required=True, component="influxdb"), "INFLUXDB_ORG": _s("vesselstack", required=True, component="influxdb"), "INFLUXDB_USERNAME": _s("boatadmin", required=True, component="influxdb"),
-    "INFLUXDB_RAW_BUCKET": _s("signalk", required=True, component="influxdb"), "INFLUXDB_HISTORY_BUCKET": _s("signalk_1m", required=True, component="influxdb"), "INFLUXDB_HOME_ASSISTANT_BUCKET": _s("homeassistant", required=True, component="influxdb"), "INFLUXDB_AIS_BUCKET": _s("ais", required=True, component="influxdb"), "INFLUXDB_RAW_RETENTION": _s(), "INFLUXDB_PASSWORD": _s("GENERATE", owner="vessel"), "INFLUXDB_TOKEN": _s("GENERATE", owner="vessel"), "GRAFANA_ADMIN_PASSWORD": _s("GENERATE", owner="vessel"),
-    "MQTT_USERNAME": _s("homeassistant", required=True, component="mosquitto"), "MQTT_PASSWORD": _s("GENERATE", component="mosquitto"), "MQTT_PORT": _s("1883", kind="port", minimum=1, maximum=65535, required=True, component="mosquitto"), "BOAT_CHAT_PROVIDER": _s("local", owner="chat", enum=("local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"), component="boat-chat"), "BOAT_CHAT_HOST": _s("0.0.0.0", owner="chat", required=True, component="boat-chat"), "BOAT_CHAT_PORT": _s("8765", kind="port", owner="chat", minimum=1, maximum=65535, required=True, component="boat-chat"), "BOAT_CHAT_SETTINGS_TOKEN": _s("GENERATE", owner="chat", component="boat-chat"), "BOAT_CHAT_ACCESS_TOKEN": _s("GENERATE", owner="chat", component="boat-chat"),
+    "INFLUXDB_RAW_BUCKET": _s("signalk", required=True, component="influxdb"), "INFLUXDB_HISTORY_BUCKET": _s("signalk_1m", required=True, component="influxdb"), "INFLUXDB_HOME_ASSISTANT_BUCKET": _s("homeassistant", required=True, component="influxdb"), "INFLUXDB_AIS_BUCKET": _s("ais", required=True, component="influxdb"), "INFLUXDB_RAW_RETENTION": _s(), "INFLUXDB_PASSWORD": _s("GENERATE", owner="vessel"), "INFLUXDB_TOKEN": _s("GENERATE", owner="vessel"), "INFLUXDB_READ_TOKEN": _s("", owner="installer", component="influxdb"), "INFLUXDB_READY_TIMEOUT": _s("120", kind="number", minimum=1, maximum=3600, component="influxdb"), "GRAFANA_ADMIN_PASSWORD": _s("GENERATE", owner="vessel"),
+    "MQTT_USERNAME": _s("homeassistant", required=True, component="mosquitto"), "MQTT_PASSWORD": _s("GENERATE", component="mosquitto"), "MQTT_PORT": _s("1883", kind="port", minimum=1, maximum=65535, required=True, component="mosquitto"), "MQTT_BIND_ADDRESS": _s("", component="mosquitto"), "MQTT_TLS_ENABLE": _s("false", kind="boolean", component="mosquitto"), "MQTT_TLS_PORT": _s("8883", kind="port", minimum=1, maximum=65535, required=True, component="mosquitto"), "MQTT_TLS_BIND_ADDRESS": _s("", component="mosquitto"), "MQTT_TLS_EXTRA_NAMES": _s("", component="mosquitto"), "BOAT_CHAT_PROVIDER": _s("local", owner="chat", enum=("local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"), component="boat-chat"), "BOAT_CHAT_HOST": _s("0.0.0.0", owner="chat", required=True, component="boat-chat"), "BOAT_CHAT_PORT": _s("8765", kind="port", owner="chat", minimum=1, maximum=65535, required=True, component="boat-chat"), "BOAT_CHAT_SETTINGS_TOKEN": _s("GENERATE", owner="chat", component="boat-chat"), "BOAT_CHAT_ACCESS_TOKEN": _s("GENERATE", owner="chat", component="boat-chat"),
     "VESSELSTACK_DATA_BIND_ADDRESS": _s("127.0.0.1"), "VESSELSTACK_WEB_BIND_ADDRESS": _s("0.0.0.0"), "HOMEASSISTANT_BIND_ADDRESS": _s("0.0.0.0"), "TELEGRAM_ENABLE": _s("false", kind="boolean", owner="vessel", component="telegram"), "TELEMETRY_INDEXER_ENABLE": _s("true", kind="boolean", owner="vessel", component="telemetry-indexer"), "NODE_EXPORTER_ENABLE": _s("false", kind="boolean", component="node-exporter"),
     # Optional Node-RED (README "Node-RED (optional)"). Local-only (127.0.0.1) by default; it no longer follows VESSELSTACK_WEB_BIND_ADDRESS.
     "NODERED_ENABLE": _s("false", kind="boolean", component="nodered"), "NODERED_PORT": _s("1880", kind="port", minimum=1, maximum=65535, required=True, component="nodered"), "NODERED_BIND_ADDRESS": _s("127.0.0.1", component="nodered"),
     "NODERED_ADMIN_PASSWORD": _s("GENERATE", owner="installer", component="nodered"), "NODERED_ADMIN_PASSWORD_HASH": _s("GENERATE", owner="installer", component="nodered"), "NODERED_DASHBOARD_PASSWORD": _s("GENERATE", owner="installer", component="nodered"), "NODERED_DASHBOARD_PASSWORD_HASH": _s("GENERATE", owner="installer", component="nodered"), "NODERED_CREDENTIAL_SECRET": _s("GENERATE", owner="installer", component="nodered"),
     "GRAFANA_PORT": _s("43000", kind="port", minimum=1, maximum=65535, required=True, component="grafana"), "HOMEPAGE_PORT": _s("80", kind="port", minimum=1, maximum=65535, required=True, component="homepage"), "PROMETHEUS_PORT": _s("9090", kind="port", minimum=1, maximum=65535, required=True, component="prometheus"), "PROMETHEUS_RETENTION": _s("30d", required=True), "VESSELSTACK_UNTRUSTED_INTERFACE": _s("wlan0"), "VESSELSTACK_FIREWALL_ENABLE": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_STRICT": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_TCP": _s("22", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_UDP": _s("", component="firewall"), "CONTROL_PANEL_HOST": _s("127.0.0.1", required=True, component="control-panel"), "CONTROL_PANEL_PORT": _s("8780", kind="port", minimum=1, maximum=65535, required=True, component="control-panel"),
     "DISPLAYS_ENABLE": _s("false", kind="boolean", component="displays-bridge"), "DISPLAYS_BRIDGE_MQTT_USERNAME": _s("vesselstack-bridge", required=True, component="displays-bridge"), "DISPLAYS_SIGNALK_TOKEN": _s(), "DISPLAYS_HA_TOKEN": _s(), "VESSELSTACK_DISABLED_COMPONENTS": _s(), "HOMEPAGE_ALLOWED_HOSTS": _s(), "HOMEPAGE_ALLOWED_HOSTS_EXTRA": _s(), "CONTROL_PANEL_PASSPHRASE_HASH": _s(owner="panel"), "BOAT_CHAT_PASSPHRASE_HASH": _s(owner="chat"),
-    "VESSELSTACK_WATCHDOG": _s("auto", enum=("auto", "true", "false")), "VESSELSTACK_RESTORE_AT_BOOT": _s("rollback", enum=("rollback", "hold")), "VESSELSTACK_JOURNAL_MAX_USE": _s("200M", required=True),
+    "VESSELSTACK_WATCHDOG": _s("auto", enum=("auto", "true", "false")), "VESSELSTACK_BACKUP_ALLOW_UNMOUNTED": _s("", enum=("", "true", "false")), "VESSELSTACK_DISK_WARN_PERCENT": _s("80", kind="number", minimum=1, maximum=100), "BOAT_CHAT_SHARE_IDENTITY": _s("false", kind="boolean", owner="chat"), "BOAT_CHAT_DAILY_TOKEN_BUDGET": _s("", kind="number", minimum=0, maximum=1000000000, owner="chat", component="boat-chat"), "VESSELSTACK_RESTORE_AT_BOOT": _s("rollback", enum=("rollback", "hold")), "VESSELSTACK_RESTORE_TIMEOUT": _s("2700", kind="number", minimum=0, maximum=86400), "VESSELSTACK_JOURNAL_MAX_USE": _s("200M", required=True),
     "VESSELSTACK_BACKUP_SCHEDULE": _s("off", enum=("off", "daily", "weekly")), "VESSELSTACK_BACKUP_KEEP": _s("8", kind="number", minimum=1, maximum=365, required=True), "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK": _s("false", kind="boolean"),
     # Opt-in Telegram alerts (README "Alerts"). Blank thresholds and entities leave that alert off.
     "ALERTS_ENABLE": _s("false", kind="boolean", component="alerts"), "ALERT_TELEGRAM_CHAT_IDS": _s(component="alerts"), "ALERT_BATTERY_LOW_V": _s(component="alerts"), "ALERT_BILGE_ENTITY": _s(component="alerts"), "ALERT_SHORE_POWER_ENTITY": _s(component="alerts"),
@@ -115,13 +125,15 @@ def validate_value(key: str, value: Any, *, allow_blank: bool = True) -> str:
         if spec.kind == "number" and "." in text and spec.minimum is not None and float(spec.minimum).is_integer() and spec.maximum is not None and float(spec.maximum).is_integer(): raise ValueError(f"Invalid integer for {key}")
         number = float(text)
         if spec.minimum is not None and number < spec.minimum or spec.maximum is not None and number > spec.maximum: raise ValueError(f"Invalid range for {key}")
+        if key == "VESSELSTACK_RESTORE_TIMEOUT" and 0 < number < 600: raise ValueError(f"Invalid range for {key}: use 0 (no time limit) or 600 to 86400 seconds")
     if spec.kind == "url" and text:
         parsed = urllib.parse.urlparse(text)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc: raise ValueError(f"Invalid URL for {key}")
-    if key in {"CONTROL_PANEL_HOST", "BOAT_CHAT_HOST", "VESSELSTACK_DATA_BIND_ADDRESS", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "NODERED_BIND_ADDRESS"} and text:
+    if key in {"CONTROL_PANEL_HOST", "BOAT_CHAT_HOST", "VESSELSTACK_DATA_BIND_ADDRESS", "MQTT_BIND_ADDRESS", "MQTT_TLS_BIND_ADDRESS", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "NODERED_BIND_ADDRESS"} and text:
         try:
             if ipaddress.ip_address(text).version != 4: raise ValueError
         except ValueError: raise ValueError(f"Invalid IPv4 address for {key}") from None
+    if key == "MQTT_TLS_EXTRA_NAMES" and text and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}(?:,[A-Za-z0-9][A-Za-z0-9.:-]{0,252})*", text): raise ValueError("Invalid MQTT_TLS_EXTRA_NAMES: use comma-separated host names or IP addresses, such as boat.lan,192.0.2.20")
     if key in {"MQTT_USERNAME", "DISPLAYS_BRIDGE_MQTT_USERNAME"} and text and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", text): raise ValueError(f"Invalid MQTT name for {key}")
     if key == "VESSELSTACK_JOURNAL_MAX_USE" and text and text != "off" and not re.fullmatch(r"[1-9][0-9]*[KMG]", text): raise ValueError("Invalid VESSELSTACK_JOURNAL_MAX_USE: use a size such as 200M or 1G, or off")
     if key == "VESSELSTACK_BACKUP_KEEP" and text and not (re.fullmatch(r"[1-9][0-9]*", text) and int(text) <= 365): raise ValueError("Invalid VESSELSTACK_BACKUP_KEEP: use a whole number from 1 to 365")
@@ -129,6 +141,10 @@ def validate_value(key: str, value: Any, *, allow_blank: bool = True) -> str:
     if key in {"ALERT_BILGE_ENTITY", "ALERT_SHORE_POWER_ENTITY"} and text and not re.fullmatch(r"[a-z_]+\.[A-Za-z0-9_]+", text): raise ValueError(f"Invalid {key}: use a Home Assistant entity id such as binary_sensor.bilge_pump")
     if key == "ALERT_TELEGRAM_CHAT_IDS" and text and not re.fullmatch(r"-?[0-9]{1,20}(?:\s*,\s*-?[0-9]{1,20})*", text): raise ValueError("Invalid ALERT_TELEGRAM_CHAT_IDS: use comma-separated numeric Telegram chat ids")
     if key == "ALERT_HEARTBEAT_URL" and text and not (re.fullmatch(r"https://[^\s'\"$`\\]+", text) and urllib.parse.urlparse(text).netloc): raise ValueError("Invalid ALERT_HEARTBEAT_URL: use an https:// address")
+    if key == "SOCKETCAN_INTERFACE" and text and not re.fullmatch(r"v?can[0-9]{1,3}", text): raise ValueError("Invalid SOCKETCAN_INTERFACE: use a CAN interface name such as can0 or vcan0")
+    if key == "VESSELSTACK_UNTRUSTED_INTERFACE" and text and not re.fullmatch(r"(?!-)[A-Za-z0-9_.:-]{1,15}", text): raise ValueError("Invalid VESSELSTACK_UNTRUSTED_INTERFACE: use a network interface name such as wlan0 (at most 15 letters, digits, . _ : -)")
+    if key == "AIS_DEVICE" and text and not (re.fullmatch(r"/dev/bus/usb(?:/[A-Za-z0-9_.:-]+)*|/dev/serial/by-id/[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)*", text) and ".." not in text.split("/")): raise ValueError("Invalid AIS_DEVICE: use /dev/bus/usb, a path under /dev/bus/usb/, or a path under /dev/serial/by-id/")
+    if key == "SIGNALK_READ_TOKEN" and text and (len(text) > 4096 or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", text)): raise ValueError("Invalid SIGNALK_READ_TOKEN: use the Signal K device token from sudo vesselstackctl signalk-token request (three dot-separated parts, at most 4096 characters)")
     if key == "BOAT_NAME" and text and not re.fullmatch(r"[A-Za-z0-9_. -]{1,60}", text): raise ValueError("Invalid BOAT_NAME")
     if key in {"VESSELSTACK_FIREWALL_ALLOW_TCP", "VESSELSTACK_FIREWALL_ALLOW_UDP"} and text:
         if not re.fullmatch(r"[0-9]{1,5}(?::[0-9]{1,5})?(?:,[0-9]{1,5}(?::[0-9]{1,5})?)*", text): raise ValueError(f"Invalid port list for {key}")
@@ -153,21 +169,37 @@ def effective_chat_port(env: dict[str, Any] | None = None, override: dict[str, A
         return default if not raw else int(validate_value("BOAT_CHAT_PORT", raw, allow_blank=False))
     return default
 
+_ENV_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+
+
+def _env_lines(text):
+    """Per line: (number, key_or_None, record_or_None, error_or_None) using the shared strict env_file grammar.
+    The grammar is line based, so a line is parsed alone; one bad line never hides the others."""
+    for number, raw in enumerate(text.split("\n"), 1):
+        found = _ENV_KEY_RE.match(raw)
+        key = found.group(1) if found else None
+        try:
+            records = _env_file.parse_all(raw)
+        except _env_file.EnvFileError as exc:
+            yield number, key, None, exc
+        else:
+            yield number, key, (records[0] if records else None), None
+
 def _read_env_file(path: Any) -> dict[str, str]:
+    """The allowed settings of an env file (shared env_file grammar, last assignment wins). A missing file gives {}.
+    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError, as before."""
     allowed = {"VESSELSTACK_DATA", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT", "BOAT_CHAT_ENV"}
     values: dict[str, str] = {}
-    try: lines = open(path, encoding="utf-8")
+    try:
+        with open(path, "rb") as handle: text = handle.read().decode("utf-8")
     except OSError: return values
-    with lines:
-        for raw in lines:
-            match = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", raw.rstrip("\n"))
-            if not match: continue
-            key = match.group(1)
-            if key not in allowed:
-                continue
-            try: tokens = shlex.split(match.group(2), comments=False, posix=True)
-            except ValueError as exc: raise ValueError(f"invalid env quoting in {path}: {exc}") from None
-            values[key] = " ".join(tokens) if tokens else ""
+    for number, key, record, error in _env_lines(text):
+        if error is not None:
+            if key in allowed:
+                detail = "; ".join(f"{code}: {hint}" for _, _, code, hint in error.errors)
+                raise ValueError(f"invalid env quoting in {path}: line {number}: {detail}") from None
+        elif record is not None and record.key in allowed:
+            values[record.key] = record.value
     return values
 
 def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dict[str, str] | None = None) -> dict[str, Any]:

@@ -19,6 +19,13 @@ boat-chat/auth.json.lock
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+*.db-wal
+*.db-shm
+# Backup copies of a real settings file (vesselstack.example.env is not matched)
+vesselstack.env.*
+*.env.bak
+*.env.orig
+*.env~
 *.jsonl
 *.log
 boat-chat/boat_facts.json
@@ -42,3 +49,9 @@ last-flash.json
 *.bin
 *.elf
 *.uf2
+
+# Local-only files. The public-tree check rejects *.db; a *.pem is rejected only when it holds a private-key header
+*.db
+*.pem
+token.pass
+.claude/

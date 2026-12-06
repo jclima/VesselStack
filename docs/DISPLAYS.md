@@ -30,18 +30,17 @@ primary documented path. The always-on Mosquitto ACL does affect existing instal
 (see [MQTT access control](MQTT.md)). `displays/` is copied to
 `$VESSELSTACK_ROOT/displays` by the installer.
 
-**Network and offline requirements.** Compose publishes MQTT on loopback by
-default (`VESSELSTACK_DATA_BIND_ADDRESS=127.0.0.1`, see [Network
-security](NETWORK.md#network-security) and [Reaching VesselStack from other
-devices](NETWORK.md#reaching-vesselstack-from-other-devices)), so a display on the boat
-LAN can only reach the broker after you publish it on the network. The only
-supported ways are the `all` LAN preset (`sudo vesselstackctl lan all --yes`)
-or setting `VESSELSTACK_DATA_BIND_ADDRESS` to a trusted LAN IPv4 address and
-re-running the installer. Both move MQTT, InfluxDB and Prometheus together
-(Prometheus has no login): there is no MQTT-only option yet, so keep the
-firewall enabled and the boat network trusted. The default `dashboards`
-preset (and `lan local`) sets the address back to `127.0.0.1`, which cuts
-displays off again. The broker always
+**Network and offline requirements.** Compose publishes MQTT on
+`${MQTT_BIND_ADDRESS:-127.0.0.1}`, loopback by default (empty `MQTT_BIND_ADDRESS` means the same as
+`VESSELSTACK_DATA_BIND_ADDRESS`; see [Network security](NETWORK.md#network-security) and [Reaching
+VesselStack from other devices](NETWORK.md#reaching-vesselstack-from-other-devices)), so a display on the
+boat LAN can only reach the broker after you publish it on the network. Set `MQTT_BIND_ADDRESS` to the
+Pi's trusted LAN IPv4 address and re-run the installer: this publishes MQTT only, while InfluxDB and
+Prometheus (which has no login) stay on `VESSELSTACK_DATA_BIND_ADDRESS`. This replaces the earlier advice
+to change the data bind address for displays. Keep the firewall enabled and the boat network trusted.
+`vesselstackctl display` passes `MQTT_BIND_ADDRESS` (and `MQTT_TLS_ENABLE`, default `false`, and
+`MQTT_TLS_PORT`, default `8883`) to the displays tool, and `display show` reports MQTT readiness from the
+broker's bind address (falling back to `VESSELSTACK_DATA_BIND_ADDRESS`). The broker always
 enforces the ACL and each display has its own read-only account. The displays
 bridge dependencies (`displays/requirements.txt`, installed with
 `--require-hashes` into `$VESSELSTACK_ROOT/displays/.venv`) are fetched from
@@ -61,8 +60,8 @@ Enable it:
 
 1. Set `DISPLAYS_ENABLE=true` in `/opt/vesselstack/config/vesselstack.env` (or
    the Displays section of the Control Panel). If Signal K security is on, also
-   set `DISPLAYS_SIGNALK_TOKEN` to a Signal K access token (read access is
-   enough).
+   the bridge uses `DISPLAYS_SIGNALK_TOKEN` or, when that is empty, the shared
+   `SIGNALK_READ_TOKEN` ([Signal K read token](../README.md#signal-k-read-token)).
 2. Run `sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env
    --start` (or Control Panel Apply). On the first run the installer seeds
    `/opt/vesselstack/config/displays.json` (mode 0644, no secrets) with the
@@ -170,8 +169,9 @@ Troubleshooting:
   `displays/.venv/bin/python`; re-run the installer, which repairs the modes.
   The unit stays stopped after exit status 2 or 3 until you restart it.
 - `bridge/signalk` is `disconnected`: check `SIGNALK_URL` answers
-  (`curl -fsS "$SIGNALK_URL/signalk"`); an HTTP 401 in the log means set
-  `DISPLAYS_SIGNALK_TOKEN`.
+  (`curl -fsS "$SIGNALK_URL/signalk"`); an HTTP 401 in the log means Signal K refused the read: run
+  `sudo vesselstackctl signalk-token status` (or set `DISPLAYS_SIGNALK_TOKEN`). The bridge also
+  warns when it is connected but has had no data for 120 s.
 - Every instrument is `stale` or `missing` while the bridge is online and
   connected: the Signal K `path` in `displays.json` is not being produced, or the
   token cannot read it.
@@ -951,6 +951,11 @@ page. Add a top-level `notifications` object to `displays.json`:
 - After Signal K (re)connects, notifications that nobody has reported on stay
   `unknown` for 3 s so that an alarm that is still active is shown red as soon
   as Signal K re-sends it instead of flashing green first.
+- A malformed notification message never clears a latched alarm. A notification that has never been
+  heard stays `unknown` until a delta arrives. A repeat is the same timestamp and the same value; a new
+  timestamp with the same value is an update. The bridge subscribes to notifications with the instant
+  policy, and emergency ranks above alarm in the ordering. Its MQTT client ID is
+  `vesselstack-displays-bridge-<8 hex>`.
 
 Topic: each notification is published retained to
 `vesselstack/v1/notifications/<id>` as compact JSON,
@@ -1954,11 +1959,33 @@ Notifications use their own retained topics, `vesselstack/v1/notifications/<id>`
 
 **Rounding.** Instrument and Home Assistant numeric values use the same rounding (half away from zero, never `-0.0`, an integer at `precision` 0, a value beyond 1e15 is treated as missing). A heading (`rad->deg_360`) that rounds up to 360 is shown as 0. A numeric Home Assistant item at `precision` 0 is published as an integer (`3`, not `3.0`) in the MQTT payload.
 
+## MQTT over TLS for a display (optional)
+
+Per-display MQTT TLS is opt-in and off by default. It needs `MQTT_TLS_ENABLE=true` on the stack (see
+[MQTT over TLS](MQTT.md#mqtt-over-tls-optional)) and a board that uses the esp-idf framework. There is no
+`display add` flag; edit `displays.json` and add `"mqtt_tls": true` to the display. The firmware then
+connects to `MQTT_TLS_PORT` (default `8883`) and embeds `config/mqtt-ca/ca.crt` in the device YAML (not
+in `secrets.yaml`; the CA certificate is public, the CA key never leaves the Pi).
+
+- `mqtt_host` must be one of the names in the server certificate: the host name, `<host>.local`, a LAN
+  IPv4 address or a name in `MQTT_TLS_EXTRA_NAMES`. A DNS name is preferred; an IP address works but
+  `render` warns.
+- `render`, `build` and `deploy` refuse `mqtt_tls` when TLS is off on the stack, when the CA is missing or
+  invalid, or when the board is not esp-idf.
+- Changing `mqtt_tls`, `MQTT_TLS_PORT` or the CA needs a rebuild and reflash; `display show` reports the
+  display as needing a rebuild.
+- Rollback: set `"mqtt_tls": false` (or remove it), then rebuild and reflash.
+- Not verified on hardware: no ESPHome config or compile run has been made, and the TLS handshake, IP
+  address matching against the certificate and RAM headroom are unproven (see
+  [VALIDATION.md](../VALIDATION.md)).
+
+Display firmware is not signed and secure boot is not enabled. VesselStack never burns ESP32 eFuses (that
+is irreversible). Protect the OTA password and the boat network.
+
 ## Planned limitations
 
-- Version 1 uses plaintext MQTT on the local network; it provides no
-  confidentiality or strong authentication against other devices on that
-  network.
+- MQTT is plaintext on the local network unless a display opts into MQTT TLS (above); plain MQTT
+  provides no confidentiality or strong authentication against other devices on that network.
 - With the VesselStack firewall enabled, displays must be on a trusted
   interface that can reach the Raspberry Pi's MQTT port.
 - Building on a laptop is the primary documented path; building and flashing on the

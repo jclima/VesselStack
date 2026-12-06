@@ -200,6 +200,31 @@ class OverrideFileSafetyTests(unittest.TestCase):
         self.assertEqual(self.override.read_text(), "KEEP=1\n")
 
 
+class RootReachableSettingTests(unittest.TestCase):
+    def test_hostile_values_are_refused(self) -> None:
+        cases = {
+            "SOCKETCAN_INTERFACE": ["vcan0 ; /bin/sh -c id ;", "can0 up", "--help"],
+            "VESSELSTACK_UNTRUSTED_INTERFACE": ["wlan0; $(id)", "--help"],
+            "AIS_DEVICE": ["/dev/mmcblk0", "/dev/bus/usb/../../mmcblk0"],
+            "AIS_IMAGE": ["evil.example.com:5000/attacker/img:latest", "ghcr.io/other/ais-catcher:v1", "ghcr.io/jvde-github/ais-catcher:v0.70@"],
+        }
+        for key, values in cases.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    panel.validate_value(panel.FIELD_BY_KEY[key], value)
+
+    def test_ais_image_message_points_to_manual_edit(self) -> None:
+        with self.assertRaisesRegex(ValueError, "edit vesselstack.env by hand"):
+            panel.validate_value(panel.FIELD_BY_KEY["AIS_IMAGE"], "evil.example.com:5000/attacker/img:latest")
+
+    def test_normal_values_are_accepted(self) -> None:
+        for key, value in [("SOCKETCAN_INTERFACE", "can0"), ("SOCKETCAN_INTERFACE", "vcan0"), ("VESSELSTACK_UNTRUSTED_INTERFACE", "wlan0"),
+                           ("AIS_DEVICE", "/dev/bus/usb"), ("AIS_IMAGE", ""), ("AIS_IMAGE", "ghcr.io/jvde-github/ais-catcher:v0.71"),
+                           ("AIS_IMAGE", "ghcr.io/jvde-github/ais-catcher:v0.70@sha256:" + "a" * 64)]:
+            with self.subTest(key=key, value=value):
+                self.assertEqual(panel.validate_value(panel.FIELD_BY_KEY[key], value), value)
+
+
 class CommandAllowlistTests(unittest.TestCase):
     def test_component_membership_commands_are_allowlisted(self) -> None:
         self.assertEqual(panel.component_command("grafana", "remove")[-3:], ["component", "remove", "grafana"])
@@ -424,7 +449,17 @@ class CommandAllowlistTests(unittest.TestCase):
                     panel.action_command("update", {"source_directory": release})
 
 
+panel_which = panel.shutil.which
+
+
 class ComponentVersionEnvironmentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests drive OperationStore._run with a plain slot and a fake Popen: keep the AL-8 transient-unit
+        # wrapper out of the way on hosts that have systemd-run (Linux CI), so the commands are seen unwrapped.
+        patcher = mock.patch.object(panel.shutil, "which", side_effect=lambda name, *a, **k: None if name == "systemd-run" else panel_which(name, *a, **k))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     """Docker Compose lets the process environment win over --env-file, and the panel holds the values it
     started with: no child of the panel may carry a component version setting."""
 
@@ -458,7 +493,46 @@ class ComponentVersionEnvironmentTests(unittest.TestCase):
             self.assertIsNotNone(env)
             for name in names:
                 self.assertNotIn(name, env)
-            self.assertEqual(env.get("KEEP_ME"), "1")
+            self.assertNotIn("KEEP_ME", env, "the child environment is an allow-list, not a copy")
+
+    def test_stale_ordinary_settings_never_reach_compose_or_installer_children(self) -> None:
+        seen: list = []
+
+        def fake_run(command, **kwargs):
+            seen.append(kwargs.get("env"))
+            return mock.Mock(returncode=0, stdout="")
+
+        class FakeProcess:
+            stdout = iter([])
+
+            def wait(self) -> int:
+                return 0
+
+        def fake_popen(command, **kwargs):
+            seen.append(kwargs["env"])
+            return FakeProcess()
+
+        stale = {"GRAFANA_PORT": "9999", "VESSELSTACK_DATA": "/stale", "CONTROL_PANEL_TOKEN": "t", "BOAT_CHAT_SETTINGS_TOKEN": "s",
+                 "PATH": "/usr/bin", "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C", "TERM": "dumb"}
+        host = {"HTTP_PROXY": "http://p:3128", "https_proxy": "http://p:3128", "NO_PROXY": "localhost", "ALL_PROXY": "socks5://p:1080",
+                "DOCKER_HOST": "unix:///run/user/1000/docker.sock", "DOCKER_CONFIG": "/home/x/.docker", "SSL_CERT_FILE": "/ca.pem",
+                "SSL_CERT_DIR": "/certs", "TZ": "Europe/Lisbon"}
+        with mock.patch.dict(os.environ, {**stale, **host}):
+            with mock.patch.object(panel.subprocess, "run", side_effect=fake_run), mock.patch.object(panel.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(panel, "release_lifecycle_slot"):
+                panel.command_output(panel.compose_base() + ["ps"])
+                panel.OperationStore()._run({"label": "x", "state": "running", "output": panel.deque(maxlen=10), "exit_code": None, "finished_at": None},
+                                            [str(panel.CTL), "install"], None)
+        self.assertEqual(len(seen), 2)
+        for env in seen:
+            for name in ("GRAFANA_PORT", "VESSELSTACK_DATA", "CONTROL_PANEL_TOKEN", "BOAT_CHAT_SETTINGS_TOKEN"):
+                self.assertNotIn(name, env)
+            for name in ("PATH", "HOME", "LANG", "LC_ALL", "TERM"):
+                self.assertEqual(env[name], stale[name])
+            for name, value in host.items():
+                self.assertEqual(env[name], value)
+        self.assertEqual(seen[1]["VESSELSTACK_NONINTERACTIVE"], "true")
+        self.assertEqual(seen[1]["VESSELSTACK_SKIP_PANEL_RESTART"], "true")
 
     def test_the_settings_file_is_the_only_source_in_the_compose_command(self) -> None:
         command = panel.compose_base()
@@ -761,6 +835,13 @@ class SettingsValidationTests(unittest.TestCase):
 
 
 class StatusFieldTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests drive OperationStore._run with a plain slot and a fake Popen: keep the AL-8 transient-unit
+        # wrapper out of the way on hosts that have systemd-run (Linux CI), so the commands are seen unwrapped.
+        patcher = mock.patch.object(panel.shutil, "which", side_effect=lambda name, *a, **k: None if name == "systemd-run" else panel_which(name, *a, **k))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_components_use_real_names_and_one_plain_status(self) -> None:
         expected = {"signalk": "Signal K", "ais-catcher": "AIS-catcher", "socketcan": "SocketCAN", "node-exporter": "Node Exporter",
                     "homeassistant": "Home Assistant", "influxdb": "InfluxDB", "mosquitto": "Mosquitto", "boat-chat": "Boat Chat",
@@ -1296,7 +1377,7 @@ class DisplaysLifecycleTests(unittest.TestCase):
         # for the command that would write to the display configuration.
         command = [
             sys.executable, "-I", str(ROOT / "common/lifecycle_lock.py"), "run",
-            "--root", str(panel.ROOT), "--system-root", str(panel_system_root), "--",
+            "--root", str(panel.ROOT), "--system-root", os.environ["VESSELSTACK_SYSTEM_ROOT"], "--",  # whichever test module imported last set it
             sys.executable, "-c", 'print(\'{"ok": true}\')',
         ]
         with mock.patch.object(panel, "display_argv", return_value=command):
@@ -1636,6 +1717,41 @@ class SignInApiTests(DisplaysApiBase):
         self.assertEqual(self.call("GET", "/api/config", headers=self.device(paired["device_token"]))[0], 200)
         self.assertEqual(self.redeem(link["code"])[0], 401, "single use")
 
+    def test_pairing_uses_its_own_throttle_budget(self) -> None:
+        for index in range(21):
+            panel.LOGIN_THROTTLE.failure(f"192.0.2.{index + 10}")
+        self.assertGreater(panel.LOGIN_THROTTLE.retry_after("127.0.0.1"), 0, "passphrase sign-in is globally locked out")
+        status, link, _ = self.make_pairing()
+        self.assertEqual(status, 200)
+        status, paired, _ = self.redeem(link["code"], label="Pixel")
+        self.assertEqual(status, 200, paired)
+
+    def test_handler_has_a_socket_timeout_and_a_stalled_body_ends_quietly(self) -> None:
+        import socket
+        self.assertGreater(panel.ControlPanelHandler.timeout, 0)
+        logged: list[str] = []
+        with mock.patch.object(panel.ControlPanelHandler, "timeout", 0.5), \
+                mock.patch.object(panel.ControlPanelHandler, "log_message", lambda self, fmt, *a: logged.append(fmt % a)), \
+                mock.patch.object(panel.ThreadingHTTPServer, "handle_error", side_effect=AssertionError("unhandled exception")):
+            port = self.server.server_address[1]
+            for path in ("/api/config", "/api/auth/login", "/api/auth/pair"):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    head = (f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+                            f"X-VesselStack-Token: {self.TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n")
+                    sock.sendall(head.encode())
+                    sock.settimeout(5)
+                    chunks = b""
+                    while True:  # the server must close the connection on its own
+                        data = sock.recv(4096)
+                        if not data:
+                            break
+                        chunks += data
+                self.assertNotIn(b"HTTP/1.", chunks, f"{path}: no reply is sent for a body that never arrives")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:  # connects and sends nothing
+                sock.settimeout(5)
+                self.assertEqual(sock.recv(4096), b"")
+        self.assertTrue(any("timed out" in line.lower() for line in logged), logged)
+
     def test_bad_pairing_codes_are_throttled(self) -> None:
         results = [self.redeem("ZZZZZ-ZZZZZ")[0] for _ in range(8)]
         self.assertEqual(results.count(401), panel.vsauth.LoginThrottle.IP_FREE_FAILURES)
@@ -1918,6 +2034,21 @@ class SignInApiTests(DisplaysApiBase):
     def test_password_endpoints_require_authentication(self) -> None:
         for path in ("/api/auth/logout", "/api/auth/devices/revoke", "/api/auth/passphrase"):
             self.assertEqual(self.call("POST", path, {"new": self.PASSPHRASE})[0], 401, path)
+
+
+# Production runs under umask 022. The lock and state trust checks rightly reject the group-writable
+# directories a umask of 002 (the Debian default for users) would give these fixtures.
+_SAVED_UMASK = None
+
+
+def setUpModule():
+    global _SAVED_UMASK
+    _SAVED_UMASK = os.umask(0o022)
+
+
+def tearDownModule():
+    if _SAVED_UMASK is not None:
+        os.umask(_SAVED_UMASK)
 
 
 if __name__ == "__main__":

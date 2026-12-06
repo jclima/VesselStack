@@ -32,8 +32,11 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Snapshot the working tree before the tests
+        run: git status --porcelain --ignored | grep -v '__pycache__/' | sort > "$RUNNER_TEMP/tree-before.txt" || true
       - name: SignalK VesselTwin preload security tests (root)
         run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_signalk_vesseltwin.py' -v
       - name: Install validation tools
@@ -44,6 +47,13 @@ jobs:
         run: sudo env VESSELSTACK_SYSTEMD_RESTORE_TEST=true tests/test-restore-detach-systemd.sh
       - name: Public-source privacy check
         run: python3 scripts/check-public-tree.py
+      - name: Shell script lint (errors only)
+        run: |
+          find install.sh build-package.sh scripts tests \
+            \( -path '*/node_modules' -o -path '*/vendor' -o -path '*/__pycache__' \) -prune -o \
+            -type f \( -name '*.sh' -o -path 'scripts/vesselstackctl' -o -path 'scripts/vesselstack-firewall' \
+              -o -path 'scripts/vesselstack-update' -o -path 'scripts/lib/*' \) \
+            ! -name '*.py' -print0 | sort -z | xargs -0 shellcheck -S error
       - name: Static distribution checks
         run: |
           trusted_test_tmp=$(mktemp -d "$HOME/vesselstack-python-tests.XXXXXX")
@@ -77,14 +87,31 @@ jobs:
         run: tests/test-old-compose.sh
       - name: Validate Linux ARM64 image manifests
         run: tests/test-image-manifests.sh
+      - name: Install the displays bridge dependencies (so the Paho publisher tests run instead of skipping)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pytest-venv"
+          "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r displays/requirements.txt
+          echo "$RUNNER_TEMP/pytest-venv/bin" >> "$GITHUB_PATH"
       - name: Run all Python regressions
-        timeout-minutes: 20
+        timeout-minutes: 30
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           trusted_test_tmp=$(mktemp -d "$HOME/vesselstack-python-tests.XXXXXX")
           trap 'rm -rf -- "$trusted_test_tmp"' EXIT
+          # Keep Boat Chat state out of the source tree (boat-chat/env_config.py falls back to it).
+          export BOAT_CHAT_STATE_DIR="$trusted_test_tmp/boat-chat-state"
+          mkdir -m 0700 "$BOAT_CHAT_STATE_DIR"
           TMPDIR="$trusted_test_tmp" python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Run control panel UI regression checks
         run: node tests/test_control_panel_ui.cjs
+      - name: Tests must leave the working tree as they found it
+        run: |
+          git status --porcelain --ignored | grep -v '__pycache__/' | sort > "$RUNNER_TEMP/tree-after.txt" || true
+          if ! diff -u "$RUNNER_TEMP/tree-before.txt" "$RUNNER_TEMP/tree-after.txt"; then
+            echo "The tests changed or added files in the working tree (see the diff above)." >&2
+            exit 1
+          fi
       - name: Build and verify release archive
         run: |
           ./build-package.sh
@@ -95,6 +122,7 @@ jobs:
 
   service-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Start and verify observability services
@@ -112,8 +140,9 @@ jobs:
 
   displays-esphome-config:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Pull the pinned ESPHome image
         run: docker pull "$(tr -d '[:space:]' < displays/esphome/IMAGE)"
       - name: Validate generated display projects with the pinned ESPHome

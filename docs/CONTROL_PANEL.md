@@ -40,7 +40,9 @@ sudo vesselstackctl panel-access lan
 Open the address printed by the command (normally `http://PI_ADDRESS:8780`).
 This is plain HTTP, so the token crosses that network unencrypted; use it only
 on a network you trust. It exposes the panel listener only, not the rest of the
-stack, and a strict firewall may still block it. `sudo vesselstackctl
+stack. With `VESSELSTACK_FIREWALL_ENABLE=true` the firewall drops the panel port on the
+untrusted interface (default mode always; strict mode unless the port is in
+`VESSELSTACK_FIREWALL_ALLOW_TCP`). `sudo vesselstackctl
 panel-access local` restores the loopback-only default.
 
 ## Sign in
@@ -75,15 +77,17 @@ The browser keeps a random 256-bit device token (in local storage when you
 remember the device, in session storage otherwise) and sends it in the
 `X-VesselStack-Device` header. The boat stores only a SHA-256 of it, never the
 token or your passphrase. No cookies are used. After 5 wrong passphrases from one
-address, further tries wait longer each time (up to 15 minutes); more than 20
-failures in 15 minutes from anywhere pause passphrase sign-in for 15 minutes.
+address, further tries wait longer each time (up to 15 minutes); the 21st wrong
+passphrase within 15 minutes, from any addresses, pauses passphrase sign-in for
+everyone for 15 minutes (or until the panel restarts).
 The long token still works during a pause. Each attempt is counted the moment
 it arrives, so a burst of simultaneous guesses cannot slip past the limit.
 
 > **Anyone on the network can pause passphrase sign-in.** Because the pause is
 > global (so a shared tunnel address cannot be used to guess slowly), anyone who
-> can reach the panel can trigger a 15-minute passphrase lockout by sending wrong
-> passphrases. The long token keeps working during it. This is an accepted trade-off; keep the panel on the SSH tunnel.
+> can reach the panel can pause passphrase sign-in: the 21st wrong passphrase within
+> 15 minutes, from any addresses, pauses it for everyone for 15 minutes (or until the
+> panel restarts). The long token keeps working during it. This is an accepted trade-off; keep the panel on the SSH tunnel.
 > A correct sign-in does not clear an address's growing wait (it only withdraws its own attempt); an hour of
 > quiet does.
 
@@ -173,12 +177,14 @@ hostname, `hostname.local` and the current interface addresses, refreshed every 
 panel port, answering `421`; add other names with `CONTROL_PANEL_ALLOWED_HOSTS` (comma separated,
 `name` or `name:port`) in `config/control-panel.env`. `/api/auth/login` and `/api/auth/passphrase`
 require an `Origin` matching `Host` whatever the credential. **Known trade-off:** the global pause means
-anyone on the network can trigger a 15-minute passphrase lockout; the token keeps working during it.
+anyone on the network can pause passphrase sign-in for 15 minutes (or until the panel restarts) with 21 wrong
+passphrases within 15 minutes; the token keeps working during it.
 **Limitation:** on plain HTTP (`panel-access lan`) the passphrase and device token cross the network
 unencrypted, so keep the SSH tunnel. **Lost passphrase or locked out:** unlock with the token or run
 `passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** reinstall the previous
 release; older versions ignore `control-panel-auth.json` and only the token works. **Verify:**
 `sudo vesselstackctl passphrase status` and a sign-in from a fresh browser.
+The Control Panel loads this shared auth module from its own install first (unreleased fix).
 
 **Sign-in hardening:** setting or changing a passphrase (panel or Boat Chat) also clears waiting pairing links. A Boat Chat admin device (`panel-link --for chat --admin`, or the panel pairing option) records a keyed marker of the admin code (`BOAT_CHAT_SETTINGS_TOKEN`; HMAC-SHA256 under a random key kept in the Boat Chat store, see the review follow-ups below) at pairing time and counts as admin only while that marker matches the current code; rotating or removing the code ends its admin rights (stale admin devices are pruned when the code is changed in Boat Chat settings), and without an admin code a device never overrides the loopback-only settings rule. Admin pairing is refused with a clear error while no admin code is set. Rollback: `sudo vesselstackctl devices revoke-all` and pair again.
 
@@ -206,8 +212,10 @@ release; older versions ignore `control-panel-auth.json` and only the token work
   previous release (older versions ignore `binding_key`; old-format admin devices must be paired again).
 - **Throttle.** A successful sign-in no longer clears the address's backoff; it withdraws only its own
   attempt, and an hour of quiet forgives old failures. Boat Chat listens on the LAN, so the global lockout
-  is a known trade-off: 21 bad attempts in 15 minutes from anywhere lock passphrase and pairing sign-in for
-  everyone for 15 minutes; the access code and admin code keep working, and restarting Boat Chat clears it.
+  is a known trade-off: the 21st wrong passphrase within 15 minutes, from any addresses, pauses passphrase
+  sign-in for everyone for 15 minutes (or until the service restarts); the access code and admin code keep
+  working. Pairing codes have a separate budget: the 201st wrong code within 15 minutes pauses pairing for 15
+  minutes, so guessing pairing codes cannot lock out passphrase sign-in. The per-address backoff is shared, and the throttle uses a monotonic clock.
 - Hardening: `vesselstackctl` runs the sign-in helper with `python3 -B -I`; Boat Chat pages send
   `frame-ancestors 'none'` and `X-Frame-Options: DENY` (the panel already did; it now sends the header too).
   Verify: `python3 -B -m unittest discover -s tests`, then rotate a token on a test boat and check
@@ -652,6 +660,22 @@ CLI configuration and lifecycle commands continue to work while it is disabled.
 Optional workers and schedules follow the same guard: a start or restart from the
 panel is rejected until the worker's enable flag is set. Offline setup checks
 require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
+
+## Request limits and the environment of commands
+
+- **Timeout.** The panel closes a connection that stalls on any socket read for 15 s, including a
+  half-sent body, and logs one line, "Request timed out". This frees the thread of the root service.
+- **Host names.** Behind a reverse proxy that sends no port in `Host`, add `name:443` or `name:80` to
+  the extra host list; a portless `Host` is accepted only for those entries.
+- **Commands start from a minimal environment.** What the panel runs (Compose, the installer,
+  `vesselstackctl`) gets only `PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, the proxy variables, `DOCKER_HOST`,
+  `DOCKER_CONFIG`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `TZ`, `VESSELSTACK_SYSTEM_ROOT`, the panel's own `VESSELSTACK_ROOT` and
+  `VESSELSTACK_ENV`, and its own flags. Everything else comes from `vesselstack.env`, so a setting you
+  save in the panel takes effect in the next command without restarting the panel, and the panel's
+  tokens no longer reach child processes. A variable you set only in the panel's unit is not passed on.
+- **MQTT TLS override.** When `$VESSELSTACK_ROOT/compose.mqtt-tls.yml` exists, the panel adds
+  `-f compose.mqtt-tls.yml` to the Compose file list it uses; the file's presence is the switch, and the
+  installer keeps it only while `MQTT_TLS_ENABLE=true`. See [MQTT over TLS](MQTT.md#mqtt-over-tls-optional).
 
 ## Troubleshooting
 

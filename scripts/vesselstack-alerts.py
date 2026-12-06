@@ -17,6 +17,7 @@ import argparse
 import csv
 import datetime as dt
 import fcntl
+import http.client
 import io
 import json
 import os
@@ -41,12 +42,19 @@ RUN_DEADLINE_S = 90
 STALE_RANGE_CAP_MIN = 60
 ENTITY_RE = re.compile(r"[a-z_]+\.[A-Za-z0-9_]+")
 HA_UNAUTHORIZED = object()   # ha_state(): token missing or rejected (401/403); an object, so it can never equal a real HA state string
+MIN_REANNOUNCE_S = 1800   # a fresh alert with the same key is not announced again within 30 minutes of the last announcement
 BACKUP_LAST_FILE = "/var/lib/vesselstack/backup-last.json"
+RESUME_PENDING_FILE = "/var/lib/vesselstack/resume-pending"   # written by vesselstackctl before it stops the stack; main() prefixes $SYSTEM_ROOT
+RESUME_PENDING_AFTER_S = 15 * 60
+RESUME_PENDING_TEXT = ("VesselStack was stopped by an interrupted backup or restart and has not been started again. "
+                       "Run: sudo vesselstackctl resume")
+# The backup unit is Type=oneshot without RemainAfterExit: it is "activating" while it runs, so `is-active` (non-zero) cannot be used.
+BACKUP_RUNNING_STATES = frozenset({"active", "activating", "deactivating", "reloading"})
 OVERRIDE_KEYS = {
     "TELEGRAM_BOT_TOKEN", "HOME_ASSISTANT_TOKEN", "HOME_ASSISTANT_URL", "INFLUXDB_URL",
     "INFLUXDB_TOKEN", "INFLUXDB_ORG", "SIGNALK_URL",
 }
-SECRET_KEYS = ("TELEGRAM_BOT_TOKEN", "ALERT_HEARTBEAT_URL", "HOME_ASSISTANT_TOKEN", "INFLUXDB_TOKEN")
+SECRET_KEYS = ("TELEGRAM_BOT_TOKEN", "ALERT_HEARTBEAT_URL", "HOME_ASSISTANT_TOKEN", "INFLUXDB_TOKEN", "INFLUXDB_READ_TOKEN", "SIGNALK_READ_TOKEN")
 
 
 # ---------------------------------------------------------------- settings
@@ -118,25 +126,35 @@ class Scrubber:
         return re.sub(r"https?://\S+", "<url>", text)
 
 
+def backup_state_is_running(active_state: str) -> bool:
+    """Maps `systemctl show -p ActiveState --value` output to "a backup is running"."""
+    return active_state.strip().lower() in BACKUP_RUNNING_STATES
+
+
 # ---------------------------------------------------------------- I/O boundary (faked in tests)
 
 class Io:
+    resume_file = RESUME_PENDING_FILE
+
     def now(self) -> float:
         return time.time()
 
     def http(self, method: str, url: str, headers: dict[str, str] | None = None, body: bytes | None = None, timeout: float = 10) -> tuple[int, bytes]:
-        """Returns (status, body). HTTP error statuses are returned; connection problems raise OSError."""
-        request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+        """Returns (status, body). HTTP error statuses are returned; connection problems (including a malformed URL or a
+        truncated answer) raise OSError carrying only an exception class name, never the URL."""
         try:
+            request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status, response.read(1 << 20)
         except urllib.error.HTTPError as exc:
             try:
                 return exc.code, exc.read(1 << 16)
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 return exc.code, b""
         except urllib.error.URLError as exc:
             raise OSError(type(exc.reason).__name__ if not isinstance(exc.reason, str) else "url error") from None
+        except (ValueError, http.client.HTTPException) as exc:   # no scheme, bad port (InvalidURL), truncated answer
+            raise OSError(type(exc).__name__) from None
 
     def monotonic(self) -> float:
         return time.monotonic()
@@ -150,11 +168,42 @@ class Io:
         except (OSError, subprocess.SubprocessError):
             return True  # cannot tell: do not raise a false alarm
 
-    def backup_running(self) -> bool:
+    def unit_failed(self, unit: str) -> bool:
+        """True only when systemd reports the unit as `failed` (a oneshot with RemainAfterExit whose apply failed). Cannot tell: False."""
         try:
-            return subprocess.run(["systemctl", "is-active", "--quiet", "vesselstack-backup.service"], timeout=10, check=False).returncode == 0
+            return subprocess.run(["systemctl", "is-failed", "--quiet", unit], timeout=10, check=False).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
+
+    def backup_running(self) -> bool:
+        try:
+            result = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", "vesselstack-backup.service"],
+                                    capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0 and backup_state_is_running(result.stdout)
+
+    def resume_pending_age(self, now: float) -> float | None:
+        """Seconds since the stack was stopped for a backup or restart that has not been resumed; None when there is no record.
+        Age comes from the record's `started=` UTC timestamp, else from the file's mtime. An unreadable record still counts."""
+        path = self.resume_file
+        if not os.path.lexists(path):
+            return None
+        started = None
+        try:
+            with open(path, "rb") as handle:
+                for raw in handle.read(8192).decode("utf-8", "replace").splitlines():
+                    if raw.startswith("started="):
+                        started = parse_iso(raw[len("started="):].strip())
+                        break
+        except OSError:
+            pass
+        if started is None:
+            try:
+                started = os.lstat(path).st_mtime
+            except OSError:
+                return float(RESUME_PENDING_AFTER_S)
+        return max(0.0, now - started)
 
     def boot_id(self) -> str:
         try:
@@ -186,7 +235,7 @@ class Io:
 # ---------------------------------------------------------------- state
 
 def empty_state() -> dict[str, Any]:
-    return {"version": 1, "alerts": {}, "events": {}, "boot_id": "", "last_send": {}}
+    return {"version": 1, "alerts": {}, "events": {}, "boot_id": "", "last_send": {}, "queued": {}, "announced": {}}
 
 
 def read_text_nofollow(path: Path) -> str:
@@ -202,8 +251,11 @@ def load_state(path: Path, repair: bool = True) -> dict[str, Any]:
         if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
             base = empty_state()
             base.update(data)
-            if not isinstance(base.get("events"), dict):
-                base["events"] = {}
+            for name in ("events", "queued", "announced"):
+                if not isinstance(base.get(name), dict):
+                    base[name] = {}
+            # A malformed alert entry is treated as absent (and is therefore dropped on the next save).
+            base["alerts"] = {key: entry for key, entry in base["alerts"].items() if isinstance(entry, dict)}
             return base
     except (OSError, ValueError):
         pass
@@ -254,14 +306,16 @@ def clamp_state(state: dict[str, Any], now: float) -> None:
             container[key] = iso(now)
     for entry in state["alerts"].values():
         if isinstance(entry, dict):
-            for key in ("first_seen", "last_sent", "missing_since"):
+            for key in ("first_seen", "last_sent", "missing_since", "attempted_at"):
                 fix(entry, key)
-    for key in ("last_run_at", "last_data_at"):
+    for key in ("last_run_at", "last_data_at", "schedule_first_seen"):
         fix(state, key)
     if isinstance(state.get("last_send"), dict):
         fix(state["last_send"], "at")
     for key in list(state["events"]):
         fix(state["events"], key)
+    for key in list(state["announced"]):
+        fix(state["announced"], key)
 
 
 def iso(epoch: float) -> str:
@@ -282,6 +336,7 @@ def parse_iso(value: Any) -> float | None:
 class Telegram:
     def __init__(self, io: Io, settings: dict[str, str], scrub: Scrubber, log):
         self.io, self.token, self.ids, self.scrub, self.log = io, settings.get("TELEGRAM_BOT_TOKEN", "").strip(), chat_ids(settings), scrub, log
+        self.chats: dict[str, dict[str, Any]] = {}   # per-chat outcome of the latest send: {chat_id: {"ok": bool, "error": str}}
 
     def ready(self) -> str:
         if not self.token:
@@ -296,6 +351,7 @@ class Telegram:
         if problem:
             return False, problem
         delivered, errors = 0, []
+        self.chats = {}
         message = f"{text}\n\n{DISCLAIMER}"
         for chat_id in self.ids:
             payload = json.dumps({"chat_id": chat_id, "text": message, "disable_web_page_preview": True}).encode()
@@ -304,16 +360,21 @@ class Telegram:
                                             {"Content-Type": "application/json"}, payload, 15)
             except OSError as exc:
                 errors.append(self.scrub(f"network error ({exc})"))
+                self.chats[chat_id] = {"ok": False, "error": errors[-1][:120]}
                 continue
             if status == 200:
                 delivered += 1
+                self.chats[chat_id] = {"ok": True, "error": ""}
             else:
                 detail = ""
                 try:
-                    detail = str(json.loads(body.decode("utf-8", "ignore")).get("description", ""))[:120]
+                    answer = json.loads(body.decode("utf-8", "ignore"))
+                    if isinstance(answer, dict):
+                        detail = str(answer.get("description", ""))[:120]
                 except ValueError:
                     pass
                 errors.append(self.scrub(f"Telegram HTTP {status} {detail}".strip()))
+                self.chats[chat_id] = {"ok": False, "error": errors[-1][:120]}
         return (delivered > 0), "; ".join(errors[:3])
 
 
@@ -336,6 +397,9 @@ class Probes:
     def __init__(self, io: Io, settings: dict[str, str], deadline: float | None = None):
         self.io, self.s, self.deadline, self.skipped = io, settings, deadline, 0
         self.influx_auth: bool | None = None   # True: InfluxDB answered 401/403; False: answered 200; None: not tried or no usable answer
+        self.influx_ok = False                 # a query was answered 200 this run
+        self.influx_fail = ""                  # "HTTP nnn" or "timeout" when a query got an unusable answer (not 401/403)
+        self.faults: list[tuple[str, str]] = []   # (check label, exception class name) of checks that raised unexpectedly
         self.influx_url = (settings.get("INFLUXDB_URL") or "http://127.0.0.1:8086").rstrip("/")
         self.bucket = settings.get("INFLUXDB_RAW_BUCKET") or "signalk"
 
@@ -346,18 +410,30 @@ class Probes:
             return True
         return False
 
+    def guard(self, label: str) -> "Guard":
+        """`with probes.guard("battery"):` keeps an unexpected exception in one check from stopping the others."""
+        return Guard(self.faults, label)
+
     def flux(self, query: str) -> list[dict[str, str]] | None:
         org = urllib.parse.quote(self.s.get("INFLUXDB_ORG") or "vesselstack")
-        headers = {"Authorization": f"Token {self.s.get('INFLUXDB_TOKEN', '')}", "Accept": "text/csv", "Content-Type": "application/json"}
+        # The installer's read-only token when there is one; the admin token otherwise (older installs).
+        token = self.s.get("INFLUXDB_READ_TOKEN") or self.s.get("INFLUXDB_TOKEN", "")
+        headers = {"Authorization": f"Token {token}", "Accept": "text/csv", "Content-Type": "application/json"}
         try:
             status, body = self.io.http("POST", f"{self.influx_url}/api/v2/query?org={org}", headers,
                                         json.dumps({"query": query, "type": "flux"}).encode(), 25)
-        except OSError:
-            return None
+        except OSError as exc:
+            if isinstance(exc, TimeoutError) or str(exc) in ("TimeoutError", "timeout", "timed out"):
+                self.influx_fail = self.influx_fail or "timeout"
+            return None    # other connection errors: the component-down check covers InfluxDB being unreachable
         if status in (401, 403):
             self.influx_auth = True
-        elif status == 200 and self.influx_auth is None:
-            self.influx_auth = False
+        elif status == 200:
+            self.influx_ok = True
+            if self.influx_auth is None:
+                self.influx_auth = False
+        else:
+            self.influx_fail = self.influx_fail or f"HTTP {status}"
         return flux_rows(body.decode("utf-8", "ignore")) if status == 200 else None
 
     def battery_voltages(self) -> dict[str, float] | None:
@@ -412,9 +488,22 @@ class Probes:
         if status != 200:
             return None
         try:
-            return str(json.loads(body.decode()).get("state", "")).strip().lower()
+            answer = json.loads(body.decode())
         except ValueError:
             return None
+        if not isinstance(answer, dict):
+            return None
+        return str(answer.get("state", "")).strip().lower()
+
+    def signalk_refused(self, base: str) -> bool | None:
+        """True: Signal K answered 401 to a data read; False: answered 200; None: cannot tell (down, 5xx, timeout)."""
+        token = (self.s.get("SIGNALK_READ_TOKEN") or "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            status, _ = self.io.http("GET", base + "/signalk/v1/api/vessels/self", headers, None, 8)
+        except OSError:
+            return None
+        return True if status == 401 else False if status == 200 else None
 
     def http_up(self, url: str) -> bool:
         try:
@@ -453,10 +542,31 @@ def component_plan(io: Io, settings: dict[str, str], probes: Probes) -> list[tup
         units.append("vesselstack-backup.timer")
     for unit in units:
         plan.append((unit, lambda unit=unit: io.unit_active(unit)))
+    if flag("VESSELSTACK_FIREWALL_ENABLE"):
+        # Type=oneshot + RemainAfterExit=yes, no ExecStop: it is active after a good apply, `failed` after a bad one, and
+        # never "inactive" in normal operation. Alert on failed only (not on the separate vesselstack-firewall-early.service).
+        plan.append(("vesselstack-firewall.service", lambda: not io.unit_failed("vesselstack-firewall.service")))
     return plan
 
 
 # ---------------------------------------------------------------- the run
+
+class Guard:
+    """Context manager that records (label, exception class name) and swallows an unexpected Exception."""
+    __slots__ = ("faults", "label")
+
+    def __init__(self, faults: list[tuple[str, str]], label: str):
+        self.faults, self.label = faults, label
+
+    def __enter__(self) -> "Guard":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if exc_type is not None and issubclass(exc_type, Exception):
+            self.faults.append((self.label, exc_type.__name__))
+            return True
+        return False
+
 
 class Cond:
     """keep=True means "cannot tell": an existing entry is left unchanged (and still repeats), never cleared."""
@@ -471,7 +581,8 @@ def battery_short(key: str) -> str:
 
 
 def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float):
-    """Returns (conditions, events, configured key families, known component names or None while paused)."""
+    """Returns (conditions, events, configured key families, known component names or None while paused).
+    Each check runs inside probes.guard(): an unexpected exception is recorded in probes.faults and the other checks still run."""
     conds: dict[str, Cond] = {}
     events: list[tuple[str, str]] = []  # (dedupe key, text)
     families: set[str] = set()
@@ -485,61 +596,82 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             conds[key] = Cond(True, "", "", 0, keep=True)
 
     if not paused:
-        plan = component_plan(io, settings, probes)
-        known_down = {name for name, _ in plan}
-        for name, probe in plan:
-            if probes.expired():
-                continue
-            up = probe()
-            conds[f"down:{name}"] = Cond(not up, f"{name} is down.", f"{name} is back up.", DOWN_HOLD_S)
+        with probes.guard("component plan"):
+            plan = component_plan(io, settings, probes)
+            known_down = {name for name, _ in plan}
+            for name, probe in plan:
+                if probes.expired():
+                    continue
+                with probes.guard("component probe"):
+                    up = probe()
+                    conds[f"down:{name}"] = Cond(not up, f"{name} is down.", f"{name} is back up.", DOWN_HOLD_S)
+
+    # Signal K data reads (Boat Chat, telemetry, displays) need SIGNALK_READ_TOKEN once Signal K security is on.
+    # Separate from the up/down probe; one message when 401 starts and one when it ends (no repeat, never a heartbeat /fail).
+    # The flag lives in the state file; an unreachable or erroring Signal K leaves it unchanged.
+    if not paused and "signalk" not in disabled(settings):
+        with probes.guard("signalk auth"):
+            if not probes.expired():
+                refused = probes.signalk_refused((settings.get("SIGNALK_URL") or "http://127.0.0.1:3000").rstrip("/"))
+                if refused is True and not state.get("signalk_auth_required"):
+                    state["signalk_auth_required"] = iso(now)
+                    events.append((f"signalk-auth:{iso(now)}", "Signal K refuses VesselStack's data reads (HTTP 401), so Boat Chat, telemetry and "
+                                                               "displays cannot read it. Owner: sudo vesselstackctl signalk-token request"))
+                elif refused is False and state.get("signalk_auth_required"):
+                    state.pop("signalk_auth_required", None)
+                    events.append((f"signalk-auth-ok:{iso(now)}", "Signal K data reads work again: the read token is accepted."))
 
     stale_min = positive_int(settings.get("ALERT_STALE_DATA_MINUTES", "15"), 15)
     low = decimal(settings.get("ALERT_BATTERY_LOW_V", ""))
     if low is not None:
         families |= {"battery", "battery-missing"}
-        volts = None if probes.expired() else probes.battery_voltages()
-        if volts is not None:
-            for key, value in volts.items():
-                short = battery_short(key)
-                conds[f"battery:{key}"] = Cond(value < low, f"Battery '{short}' is low: {value:.2f} V (alert threshold {low:g} V).",
-                                               f"Battery '{short}' voltage recovered: {value:.2f} V.", BATTERY_HOLD_S)
-            for akey in list(alerts_state):
-                if not akey.startswith("battery:"):
-                    continue
-                entry = alerts_state[akey]
-                short = battery_short(akey.split(":", 1)[1])
-                if akey.split(":", 1)[1] in volts:
-                    entry.pop("missing_since", None)
-                    continue
-                keep(akey)  # no reading: the low-battery alert stays as it is, and keeps repeating
-                since = parse_iso(entry.get("missing_since"))
-                if since is None:
-                    since = now
-                    entry["missing_since"] = iso(now)
-                if now - since >= stale_min * 60:
-                    conds[f"battery-missing:{akey.split(':', 1)[1]}"] = Cond(
-                        True, f"Battery '{short}' data is missing: no voltage reading for over {stale_min} minutes, so the low-battery alert cannot be updated.",
-                        f"Battery '{short}' voltage readings are back.")
-            for akey in list(alerts_state):
-                if akey.startswith("battery-missing:") and akey not in conds:
-                    conds[akey] = Cond(False, "", f"Battery '{battery_short(akey.split(':', 1)[1])}' voltage readings are back.")
+        with probes.guard("battery"):
+            volts = None if probes.expired() else probes.battery_voltages()
+            if volts is not None:
+                for key, value in volts.items():
+                    short = battery_short(key)
+                    conds[f"battery:{key}"] = Cond(value < low, f"Battery '{short}' is low: {value:.2f} V (alert threshold {low:g} V).",
+                                                   f"Battery '{short}' voltage recovered: {value:.2f} V.", BATTERY_HOLD_S)
+                for akey in list(alerts_state):
+                    if not akey.startswith("battery:"):
+                        continue
+                    entry = alerts_state[akey]
+                    short = battery_short(akey.split(":", 1)[1])
+                    if akey.split(":", 1)[1] in volts:
+                        entry.pop("missing_since", None)
+                        continue
+                    keep(akey)  # no reading: the low-battery alert stays as it is, and keeps repeating
+                    since = parse_iso(entry.get("missing_since"))
+                    if since is None:
+                        since = now
+                        entry["missing_since"] = iso(now)
+                    if now - since >= stale_min * 60:
+                        conds[f"battery-missing:{akey.split(':', 1)[1]}"] = Cond(
+                            True, f"Battery '{short}' data is missing: no voltage reading for over {stale_min} minutes, so the low-battery alert cannot be updated.",
+                            f"Battery '{short}' voltage readings are back.")
+                for akey in list(alerts_state):
+                    if akey.startswith("battery-missing:") and akey not in conds:
+                        conds[akey] = Cond(False, "", f"Battery '{battery_short(akey.split(':', 1)[1])}' voltage readings are back.")
 
     datapath = settings.get("SIGNALK_MODE", "existing") != "existing" and settings.get("SIGNALK_DATAPATH_AUTOCONFIG", "true") == "true" \
         and "influxdb" not in disabled(settings)
     if datapath:
         families.add("stale")
-        if not paused and not probes.expired():
-            window = min(max(stale_min * 2, 30), STALE_RANGE_CAP_MIN)
-            known, newest = probes.newest_self_point(window)
-            if known:
-                seen = parse_iso(state.get("last_data_at"))
-                if newest is not None:
-                    seen = max(newest, seen or 0)
-                    state["last_data_at"] = iso(seen)
-                age = now - seen if seen is not None else float(window * 60)
-                conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
+        with probes.guard("stale data"):
+            if not paused and not probes.expired():
+                window = min(max(stale_min * 2, 30), STALE_RANGE_CAP_MIN)
+                known, newest = probes.newest_self_point(window)
+                if known:
+                    seen = parse_iso(state.get("last_data_at"))
+                    if newest is not None:
+                        seen = max(newest, seen or 0)
+                        state["last_data_at"] = iso(seen)
+                    age = now - seen if seen is not None else float(window * 60)
+                    conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
 
-    entity_404 = state.setdefault("entity_404", {})
+    entity_404 = state.get("entity_404")
+    if not isinstance(entity_404, dict):
+        entity_404 = state["entity_404"] = {}
     for key, setting, bad, good, bad_hold, bad_text, bad_clear in (
         ("bilge", "ALERT_BILGE_ENTITY", "on", "off", BILGE_HOLD_S, "Bilge alarm: {e} is on.", "Bilge sensor {e} is off again."),
         ("shore", "ALERT_SHORE_POWER_ENTITY", "off", "on", SHORE_HOLD_S, "Shore power lost: {e} is off.", "Shore power is back: {e} is on."),
@@ -549,65 +681,100 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             continue
         nr, auth = f"{key}-nr", f"{key}-auth"
         families |= {key, nr, auth}
-        if probes.expired():
-            keep(key), keep(nr), keep(auth)
-            continue
-        current = probes.ha_state(entity)
-        label = "Bilge" if key == "bilge" else "Shore power"
-        if current is HA_UNAUTHORIZED:     # no token, or HA rejected it: this alert cannot work, so say so (active alert untouched)
-            keep(key)
-            conds[auth] = Cond(True, f"{label} alert is not working: Home Assistant token is missing or was rejected, so {entity} cannot be checked. "
-                                     "Set a new long-lived access token in Control Panel settings.",
-                               f"{label} alert is working again: {entity} can be read.", NOT_REPORTING_HOLD_S)
-            continue
-        nr_text = f"{label} sensor not reporting: {entity} is {current if current not in (None, 'missing') else 'not found in Home Assistant'}."
-        if current is None:
-            keep(key), keep(nr), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
-            continue
-        conds[auth] = Cond(False, "", f"{label} alert is working again: {entity} can be read.")
-        entity_404[key] = current == "missing"
-        if current == bad:
-            conds[key] = Cond(True, bad_text.format(e=entity), bad_clear.format(e=entity), bad_hold)
-            conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
-        elif current == good:
-            conds[key] = Cond(False, "", bad_clear.format(e=entity))
-            conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
-        else:                              # unavailable, unknown, empty, missing: this is NOT an all-clear
-            keep(key)
-            conds[nr] = Cond(True, nr_text, f"{label} sensor {entity} is reporting again.", NOT_REPORTING_HOLD_S)
+        with probes.guard(key):
+            if probes.expired():
+                keep(key), keep(nr), keep(auth)
+                continue
+            current = probes.ha_state(entity)
+            label = "Bilge" if key == "bilge" else "Shore power"
+            if current is HA_UNAUTHORIZED:     # no token, or HA rejected it: this alert cannot work, so say so (active alert untouched)
+                keep(key)
+                conds[auth] = Cond(True, f"{label} alert is not working: Home Assistant token is missing or was rejected, so {entity} cannot be checked. "
+                                         "Set a new long-lived access token in Control Panel settings.",
+                                   f"{label} alert is working again: {entity} can be read.", NOT_REPORTING_HOLD_S)
+                continue
+            nr_text = f"{label} sensor not reporting: {entity} is {current if current not in (None, 'missing') else 'not found in Home Assistant'}."
+            if current is None:
+                keep(key), keep(nr), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
+                continue
+            conds[auth] = Cond(False, "", f"{label} alert is working again: {entity} can be read.")
+            entity_404[key] = current == "missing"
+            if current == bad:
+                conds[key] = Cond(True, bad_text.format(e=entity), bad_clear.format(e=entity), bad_hold)
+                conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
+            elif current == good:
+                conds[key] = Cond(False, "", bad_clear.format(e=entity))
+                conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
+            else:                              # unavailable, unknown, empty, missing: this is NOT an all-clear
+                keep(key)
+                conds[nr] = Cond(True, nr_text, f"{label} sensor {entity} is reporting again.", NOT_REPORTING_HOLD_S)
 
     if low is not None or datapath:      # the battery and stale-data checks share one InfluxDB read token
-        families.add("influx-auth")
-        if probes.influx_auth is True:
-            conds["influx-auth"] = Cond(True, "Battery and stale-data alerts are not working: InfluxDB rejected the read token.",
-                                        "Battery and stale-data alerts are working again: InfluxDB accepted the read token.", NOT_REPORTING_HOLD_S)
-        elif probes.influx_auth is False:
-            conds["influx-auth"] = Cond(False, "", "Battery and stale-data alerts are working again: InfluxDB accepted the read token.")
+        families |= {"influx-auth", "influx-query"}
+        with probes.guard("influx"):
+            if probes.influx_auth is True:
+                conds["influx-auth"] = Cond(True, "Battery and stale-data alerts are not working: InfluxDB rejected the read token.",
+                                            "Battery and stale-data alerts are working again: InfluxDB accepted the read token.", NOT_REPORTING_HOLD_S)
+            elif probes.influx_auth is False:
+                conds["influx-auth"] = Cond(False, "", "Battery and stale-data alerts are working again: InfluxDB accepted the read token.")
+            else:
+                keep("influx-auth")
+            # A query that fails for any other reason (wrong bucket 404, 5xx, timeout) disables the same checks silently, so say so too.
+            # The entry's first_seen is the "unusable since" time; the alert is raised after the same hold as the auth alert.
+            if probes.influx_fail:
+                conds["influx-query"] = Cond(True, f"Battery and stale-data alerts are not working: InfluxDB query failed ({probes.influx_fail}).",
+                                             "Battery and stale-data alerts are working again: InfluxDB queries succeed.", NOT_REPORTING_HOLD_S)
+            elif probes.influx_ok:
+                conds["influx-query"] = Cond(False, "", "Battery and stale-data alerts are working again: InfluxDB queries succeed.")
+            else:
+                keep("influx-query")
+
+    # A stack stopped for a backup or restart that was never started again (power cut, killed backup).
+    families.add("resume-pending")
+    with probes.guard("resume-pending"):
+        if paused:
+            keep("resume-pending")
         else:
-            keep("influx-auth")
+            age = io.resume_pending_age(now)
+            conds["resume-pending"] = Cond(age is not None and age >= RESUME_PENDING_AFTER_S, RESUME_PENDING_TEXT,
+                                           "VesselStack was started again after the interrupted backup or restart.")
 
     # Boot change
-    boot = io.boot_id()
-    if boot:
-        if state.get("boot_id") and state["boot_id"] != boot:
-            shutdown = io.previous_shutdown()
-            note = {"unclean": "The previous shutdown was not clean.", "clean": "The previous shutdown was clean."}.get(shutdown, "Whether the previous shutdown was clean is unknown.")
-            events.append((f"boot:{boot}", f"The boat computer restarted. {note}"))
-        elif not state.get("boot_id"):
-            state["boot_id"] = boot
+    with probes.guard("boot"):
+        boot = io.boot_id()
+        if boot:
+            if state.get("boot_id") and state["boot_id"] != boot:
+                shutdown = io.previous_shutdown()
+                note = {"unclean": "The previous shutdown was not clean.", "clean": "The previous shutdown was clean."}.get(shutdown, "Whether the previous shutdown was clean is unknown.")
+                events.append((f"boot:{boot}", f"The boat computer restarted. {note}"))
+            elif not state.get("boot_id"):
+                state["boot_id"] = boot
 
     # Backups
-    record = io.read_json(BACKUP_LAST_FILE)
-    interval = {"daily": 86400, "weekly": 604800}.get(settings.get("VESSELSTACK_BACKUP_SCHEDULE", "off"))
-    if interval:
-        families.add("backup-stale")
-    if isinstance(record, dict):
-        if record.get("result") == "failed" and record.get("finished_at"):
-            status = re.sub(r"[^0-9A-Za-z_-]", "", str(record.get("exit_status", "")))
-            events.append((f"backup-failed:{record['finished_at']}", f"The scheduled backup failed (exit status {status or 'unknown'}). Run: sudo vesselstackctl doctor"))
-        success = parse_iso(record.get("last_success_at"))
-        if interval and success is not None:
-            conds["backup-stale"] = Cond(now - success > 2 * interval, f"No successful scheduled backup since {record['last_success_at']}.", "Scheduled backups are succeeding again.")
+    with probes.guard("backup"):
+        record = io.read_json(BACKUP_LAST_FILE)
+        interval = {"daily": 86400, "weekly": 604800}.get(settings.get("VESSELSTACK_BACKUP_SCHEDULE", "off"))
+        if interval:
+            families.add("backup-stale")
+        success_seen = isinstance(record, dict) and parse_iso(record.get("last_success_at")) is not None
+        if interval and not success_seen:
+            # A schedule with no recorded success (never ran, or every run failed): count from when we first saw the schedule.
+            first_seen = parse_iso(state.get("schedule_first_seen"))
+            if first_seen is None:
+                first_seen = now
+                state["schedule_first_seen"] = iso(now)
+            conds["backup-stale"] = Cond(now - first_seen > 2 * interval,
+                                         f"Scheduled backups are set but none has succeeded since {iso(first_seen)[:10]}.",
+                                         "Scheduled backups are succeeding again.")
+        else:
+            state.pop("schedule_first_seen", None)
+        if isinstance(record, dict):
+            if record.get("result") == "failed" and record.get("finished_at"):
+                status = re.sub(r"[^0-9A-Za-z_-]", "", str(record.get("exit_status", "")))
+                events.append((f"backup-failed:{record['finished_at']}", f"The scheduled backup failed (exit status {status or 'unknown'}). Run: sudo vesselstackctl doctor"))
+            success = parse_iso(record.get("last_success_at"))
+            if interval and success is not None:
+                conds["backup-stale"] = Cond(now - success > 2 * interval, f"No successful scheduled backup since {record['last_success_at']}.", "Scheduled backups are succeeding again.")
     return conds, events, families, known_down
 
 
@@ -633,8 +800,11 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     probes, telegram = Probes(io, settings, deadline), Telegram(io, settings, scrub, log)
     repeat = positive_int(settings.get("ALERT_REPEAT_MINUTES", "60"), 60) * 60
     conds, events, families, known_down = evaluate(io, settings, probes, state, now)
+    for label, error_class in probes.faults:
+        log(f"check '{label}' failed unexpectedly ({error_class}); the other checks still ran")
     prune_orphans(state, families, known_down)
     sends = failures = skipped_sends = 0
+    first_errors: list[str] = []
     held_down = held_auth = False
 
     def deliver(text: str) -> bool:
@@ -644,11 +814,21 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             return False
         ok, error = telegram.send(text)
         sends += 1
-        state["last_send"] = {"ok": ok, "at": iso(now), "error": "" if ok else error}
+        state["last_send"] = {"ok": ok, "at": iso(now), "error": "" if ok else error, "chats": dict(telegram.chats)}
         if not ok:
             failures += 1
-            log(f"alert send failed: {error}")
+            first_errors.append(error)
         return ok
+
+    def flush_queued() -> None:
+        """One-shot notes about alerts that came and went while nothing could be delivered; retried until sent."""
+        for qkey in sorted(state["queued"]):
+            if qkey in done:
+                del state["queued"][qkey]
+            elif deliver(state["queued"][qkey]):
+                done[qkey] = iso(now)
+                del state["queued"][qkey]
+                save_state(state_path, state)
 
     # Events first: a reboot clears last_sent so that still-active alerts are announced again.
     done = state["events"]
@@ -661,7 +841,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                 state["boot_id"] = key.split(":", 1)[1]
                 for entry in state["alerts"].values():
                     entry["last_sent"] = ""
+                state["announced"] = {}     # a reboot re-announces active alerts at once
             save_state(state_path, state)
+    flush_queued()
 
     for key, cond in sorted(conds.items()):
         entry = state["alerts"].get(key)
@@ -680,12 +862,19 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             last = parse_iso(entry.get("last_sent"))
             if key.startswith("down:") and now - first >= cond.hold:
                 held_down = True
-            if key.endswith("-auth") and now - first >= cond.hold:
-                held_auth = True     # a held "cannot read the sensor / InfluxDB" credentials alert
+            if (key.endswith("-auth") or key in ("influx-query", "resume-pending")) and now - first >= cond.hold:
+                held_auth = True     # a held "cannot read the sensor / InfluxDB" alert (credentials or unusable query)
             if now - first >= cond.hold and (last is None or now - last >= repeat):
-                if deliver(cond.text):
-                    entry["last_sent"] = iso(now)
-                    save_state(state_path, state)
+                prior = parse_iso(state["announced"].get(key))
+                if last is None and prior is not None and now - prior < MIN_REANNOUNCE_S:
+                    pass     # a cycling condition: announced moments ago, wait before announcing it again
+                else:
+                    entry["attempted_at"] = entry.get("attempted_at") or iso(now)
+                    if deliver(cond.text):
+                        entry["last_sent"] = iso(now)
+                        if last is None:
+                            state["announced"][key] = iso(now)
+                        save_state(state_path, state)
         elif entry is not None:
             if entry.get("last_sent"):
                 entry["clearing"] = True
@@ -693,7 +882,20 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                     del state["alerts"][key]
                     save_state(state_path, state)
             else:
+                if entry.get("attempted_at"):
+                    # Held long enough to be announced, but never delivered (offline): say so once instead of discarding it.
+                    started = str(entry.get("first_seen", ""))[:16].replace("T", " ")
+                    label = str(entry.get("message") or key)[:120]
+                    note = f"Earlier alert ({label}) was active from {started} to {iso(now)[:16].replace('T', ' ')} UTC and could not be delivered at the time."
+                    if len(state["queued"]) < 20:
+                        state["queued"][f"missed:{key}:{entry.get('first_seen', '')}"] = note
                 del state["alerts"][key]
+    flush_queued()
+
+    now_cut = now - 86400
+    for key in list(state["announced"]):
+        if (parse_iso(state["announced"][key]) or 0) < now_cut:
+            del state["announced"][key]
 
     protected = {key for key, _ in events}
     for key in sorted(done, key=lambda k: parse_iso(done[k]) or 0, reverse=True)[50:]:
@@ -704,14 +906,15 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         state["boot_id"] = state.get("boot_id") or boot
 
     skipped = probes.skipped + skipped_sends
-    state.update({"last_run_at": iso(now), "last_run_ok": True, "last_error_class": "", "last_run_skipped": skipped})
+    state.update({"last_run_at": iso(now), "last_run_ok": not probes.faults,
+                  "last_error_class": probes.faults[0][1] if probes.faults else "", "last_run_skipped": skipped})
     save_state(state_path, state)
 
     url = settings.get("ALERT_HEARTBEAT_URL", "").strip()
     if url.startswith("https://"):
-        # /fail only for a real problem: a held component-down or credentials-rejected alert, a failed Telegram delivery this run, or
-        # alerts switched on with nowhere to send them.  A running backup is not a problem.
-        problem = held_down or held_auth or failures > 0 or bool(telegram.ready())
+        # /fail only for a real problem: a held component-down, credentials-rejected or InfluxDB-query-unusable alert, a check that
+        # raised unexpectedly, a failed Telegram delivery this run, or alerts switched on with nowhere to send them.  A running backup is not a problem.
+        problem = held_down or held_auth or failures > 0 or bool(telegram.ready()) or bool(probes.faults)
         parts = urllib.parse.urlsplit(url)
         path = parts.path.rstrip("/") + ("/fail" if problem else "")
         target = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
@@ -720,7 +923,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         except OSError as exc:
             log(scrub(f"heartbeat request failed ({exc})"))
     if failures:
-        log(f"{failures} of {sends} alert message(s) could not be sent; will retry")
+        log(f"{failures} of {sends} alert message(s) could not be sent; will retry ({first_errors[0] or 'no reason given'})")
     if skipped:
         log(f"run deadline reached: {skipped} check(s) or message(s) skipped until the next run")
     return 0
@@ -816,6 +1019,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None, i
     data = args.data or settings.get("VESSELSTACK_DATA") or "/opt/vesselstack-data"
     state_path = Path(data) / "alerts" / "state.json"
     io = io or Io()
+    system_root = environ.get("SYSTEM_ROOT", "").rstrip("/")
+    if system_root and isinstance(io, Io):
+        io.resume_file = system_root + RESUME_PENDING_FILE
     scrub = Scrubber(settings)
 
     def log(message: str) -> None:

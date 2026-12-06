@@ -6,11 +6,14 @@
 # It decides from the journal alone and then either runs the journal's own `recover rollback`
 # or HOLDS (changes nothing and writes down why). This script itself only runs the journal's `recover`
 # command; what that command does depends on the phase (a rollback moves the folders back and starts the
-# stack; the cleanup of a committed or rolled-back restore only removes the stage and archives the journal;
+# stack; the cleanup of a committed or rolled-back restore removes the stage and archives the journal, and when
+# the journal lacks resumed=1 (the restore ended before it started again what it had paused) it also starts
+# those units and containers, so in MODE=hold it is then not run;
 # the cleanup of an abandoned restore archives the journal AND starts the units and containers that restore
 # had stopped, so it is not run in MODE=hold).
 #
-# Needs only bash, coreutils, sed, grep, timeout and the journal's own files. It does not use python,
+# Needs only bash, coreutils, sed, grep, timeout and the journal's own files (findmnt when present, to wait
+# for a late-mounting disk the journal recorded). It does not use python,
 # the application folder or vesselstackctl, because a restore may have just replaced them.
 #
 # Limits: RESTORE_BOOT_MAX_ATTEMPTS (3) automatic runs of `recover rollback` per journal id, whatever the
@@ -100,7 +103,8 @@ save_record() {
 }
 
 # Last resort: an internal error of this script is written into the record when it still can be.
-# shellcheck disable=SC2329  # runs from the EXIT trap
+# SC2317 (ShellCheck <= 0.10) and SC2329 (0.11+) both mean "never called": it runs from the EXIT trap.
+# shellcheck disable=SC2317,SC2329
 on_exit() {
     local status=$?
     if [ "$status" -ne 0 ] && [ "$finished_cleanly" -eq 0 ]; then
@@ -292,7 +296,12 @@ fi
 action=''
 case "$phase" in
     committed|rolled-back)
-        # `recover rollback` only removes the stage and archives the journal here.
+        # `recover rollback` removes the stage and archives the journal here. Without resumed=1 it also starts
+        # the units and containers the restore had paused, which waits for MODE=rollback like an abandon.
+        if [ "$mode" = hold ]; then
+            state_get resumed || hold "the journal state repeats a key"
+            [ "$state_value" = 1 ] || hold "automatic recovery is turned off; the units and containers the restore had paused are not started"
+        fi
         action=cleanup ;;
     abandoned)
         # `recover rollback` archives the journal AND starts the units and containers that restore had
@@ -325,6 +334,42 @@ if [ "$prev_attempts" -ge "$RESTORE_BOOT_MAX_ATTEMPTS" ]; then
     else
         hold "the rollback was already tried $prev_attempts times at boot; the limit is $RESTORE_BOOT_MAX_ATTEMPTS, so the system is held as it is"
     fi
+fi
+# A tree on a disk that mounts late (a `nofail` USB drive or SSD) is not there yet: wait instead of acting on
+# a missing tree (which would end in rollback-failed and record `previous`). Like the busy lock this is not an
+# attempt; the unit runs again at the next boot. A journal without the mount fields (older release), or a
+# system without findmnt, behaves as before.
+# The filesystem is matched by its UUID (else PARTUUID) when one was recorded: a device path such as /dev/sda1
+# can name another disk at the next boot (another USB stick plugged in), which would hold for ever. Only a
+# journal without a UUID compares the device path. findmnt writes a space or other unsafe character of the
+# mount point as \xHH; the recorded mount point is decoded before it is asked for.
+if command -v findmnt >/dev/null 2>&1; then
+    for tree in root data; do
+        state_get "${tree}_mount_source" || hold "the journal cannot be read"
+        m_source=$state_value
+        state_get "${tree}_mount_target" || hold "the journal cannot be read"
+        m_target=$state_value
+        state_get "${tree}_mount_uuid" || hold "the journal cannot be read"
+        m_uuid=$state_value
+        [ -n "$m_target" ] || continue
+        [ -n "$m_source" ] || [ -n "$m_uuid" ] || continue
+        m_point=$(printf '%b' "$m_target")
+        if [ -n "$m_uuid" ]; then
+            m_label="UUID=$m_uuid"
+            [ -z "$m_source" ] || m_label="$m_source ($m_label)"
+            if findmnt -n -l -o UUID,PARTUUID --mountpoint "$m_point" 2>/dev/null | tr -s '[:blank:]' '\n' | grep -xF -- "$m_uuid" >/dev/null; then
+                continue
+            fi
+        else
+            m_label=$m_source
+            if findmnt -n -l -o SOURCE --mountpoint "$m_point" 2>/dev/null | grep -xF -- "$m_source" >/dev/null; then
+                continue
+            fi
+        fi
+        r_attempts=$prev_attempts
+        r_note="retry: waiting for $m_label to be mounted at $m_point; not counted as an attempt"
+        hold "waiting for $m_label to be mounted at $m_point (the $tree tree is on it); retried at the next boot, not counted as an attempt"
+    done
 fi
 r_action=$action
 if [ "$phase" = starting ]; then

@@ -65,7 +65,9 @@ ssh -L 8780:127.0.0.1:8780 YOUR_USER@PI
 
 The tunnel is the recommended default. Panel access from a trusted LAN is opt-in: preview
 then run `sudo vesselstackctl panel-access lan`; this changes only the panel bind and
-uses unencrypted HTTP on all interfaces. A strict firewall may still block it.
+uses unencrypted HTTP on all interfaces. With `VESSELSTACK_FIREWALL_ENABLE=true` the firewall still
+drops the panel port on the untrusted interface (default mode always; strict mode unless the port is in
+`VESSELSTACK_FIREWALL_ALLOW_TCP`).
 Restore the tunnel-only default with `sudo vesselstackctl panel-access local`.
 
 An optional VesselTwin connection uses the `signalk-vesseltwin` plugin, pairing,

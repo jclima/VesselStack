@@ -1,0 +1,14 @@
+[Unit]
+Description=VesselStack: start the stack again after an interrupted backup or restart
+Documentation=file://@VESSELSTACK_ROOT@/README.md
+ConditionPathExists=/var/lib/vesselstack/resume-pending
+After=local-fs.target docker.service boot-vesselstack-restore.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vesselstackctl resume --boot
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

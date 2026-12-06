@@ -18,17 +18,34 @@ ENV_FILE=${1:?Usage: migrate.sh [--check] ENV_FILE TARGET_VERSION}
 TARGET_VERSION=${2:?Usage: migrate.sh [--check] ENV_FILE TARGET_VERSION}
 MIN_UPGRADE_FROM=0.0.1
 MIGRATIONS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/migrations
-# shellcheck disable=SC1090
-source "$ENV_FILE"
+
+# The settings file is data, never shell code: the only setting read here is VESSELSTACK_ROOT, and
+# it is read with the strict parser (common/env_file.py, next to scripts/ in the checkout, the
+# package and the installed tree). A grammar error stops here with the parser's message (line
+# number and code, never the value); nothing in the file is executed or expanded.
+ENV_PARSER=$(cd "$(dirname "${BASH_SOURCE[0]}")/../common" 2>/dev/null && pwd)/env_file.py
+[ -f "$ENV_PARSER" ] || { echo "Cannot find the settings parser: $ENV_PARSER" >&2; exit 1; }
+[ -f "$ENV_FILE" ] || { echo "Missing settings file: $ENV_FILE" >&2; exit 1; }
+VESSELSTACK_ROOT=$(python3 -I "$ENV_PARSER" get "$ENV_FILE" VESSELSTACK_ROOT) || {
+    echo "Cannot read the settings file $ENV_FILE safely (see the message above)" >&2
+    exit 1
+}
+[ -n "$VESSELSTACK_ROOT" ] || { echo "VESSELSTACK_ROOT is not set in $ENV_FILE" >&2; exit 1; }
 
 version_file="$VESSELSTACK_ROOT/config/installed-version"
 current_version=$MIN_UPGRADE_FROM
-[ -r "$version_file" ] && current_version=$(<"$version_file")
+if [ -r "$version_file" ]; then
+    current_version=$(tr -d '\r' <"$version_file" | head -n 1)
+fi
+TARGET_VERSION=$(printf '%s' "$TARGET_VERSION" | tr -d '\r')
+
+
+version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
 
 semver='^[0-9]+\.[0-9]+\.[0-9]+$'
 for version in "$current_version" "$TARGET_VERSION"; do
     [[ "$version" =~ $semver ]] || {
-        echo "Unrecognised version '$version' (expected MAJOR.MINOR.PATCH); cannot plan a migration" >&2
+        echo "Unrecognised version '$version' in $version_file (empty or CRLF?); expected MAJOR.MINOR.PATCH, cannot plan a migration" >&2
         exit 1
     }
 done
@@ -40,7 +57,10 @@ done
 # downgrade. Anything above the mapped range (for example 1.5.0 -> 0.5.0) still
 # compares as newer than the target and is refused as usual. Remove once no 1.x
 # installation can remain.
-if [[ "$current_version" =~ ^1\.([0-9]+)\.([0-9]+)$ ]] && [[ "$TARGET_VERSION" == 0.* ]]; then
+# The shim covers exactly 1.0.0-1.4.1 and only targets below 1.0.0; a 1.5.0 or later marker is not
+# mapped, so it compares as newer than any 0.x target and is refused as a downgrade.
+if [[ "$current_version" =~ ^1\.([0-9]+)\.([0-9]+)$ ]] && [[ "$TARGET_VERSION" == 0.* ]] \
+    && ! version_lt 1.4.1 "$current_version"; then
     legacy_version=$current_version
     if [ "${BASH_REMATCH[1]}" -eq 0 ]; then
         current_version="0.0.$((BASH_REMATCH[2] + 1))"
@@ -49,8 +69,6 @@ if [[ "$current_version" =~ ^1\.([0-9]+)\.([0-9]+)$ ]] && [[ "$TARGET_VERSION" =
     fi
     echo "Installed version $legacy_version was renumbered; treating it as $current_version" >&2
 fi
-
-version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
 
 if [ "$current_version" = "$TARGET_VERSION" ]; then
     steps=()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Durable chat sessions, request audits, and answer feedback."""
 from __future__ import annotations
+import functools
 import json
 import re
 import sqlite3
@@ -15,13 +16,7 @@ def normalize_session_id(value: Any) -> str:
     session_id = str(value or "").strip()
     return session_id if SESSION_ID_RE.fullmatch(session_id) else ""
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
-    target = path or memory_index.db_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("pragma journal_mode=wal")
-    conn.executescript("""
+SCHEMA = """
     create table if not exists chat_sessions (
         session_id text primary key, turns text not null, query_plan text, updated_at integer not null
     );
@@ -41,16 +36,42 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         completed integer not null default 0,
         updated_at integer not null
     );
-    create table if not exists maintenance_tasks (
-        id integer primary key autoincrement,
-        title text not null,
-        due_date text,
-        notes text not null default '',
-        completed integer not null default 0,
-        updated_at integer not null
-    );
     create index if not exists chat_feedback_request on chat_feedback(request_id);
-    """)
+"""
+
+
+class StoreError(sqlite3.Error):
+    """A session/maintenance write failed (locked, full, damaged).  Callers may catch
+    this (or sqlite3.Error) and carry on; a finished answer should still be returned."""
+
+
+def _writes(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except StoreError:
+            raise
+        except sqlite3.Error as exc:
+            raise StoreError(f"{func.__name__} failed: {exc}") from exc
+    return wrapper
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    """Open the store.  A damaged file is renamed to <name>.corrupt-<UTC time> and recreated."""
+    target = path or memory_index.db_path()
+    conn = memory_index.connect(target, timeout=10)
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+        return conn
+    except sqlite3.DatabaseError as exc:
+        conn.close()
+        if not memory_index.is_corruption(exc):
+            raise
+    memory_index.quarantine_corrupt(target)
+    conn = memory_index.connect(target, timeout=10)
+    conn.executescript(SCHEMA)
     conn.commit()
     return conn
 
@@ -65,6 +86,7 @@ def get_session(session_id: str, path: Path | None = None) -> dict[str, Any]:
     except Exception: plan = {}
     return {"turns": turns[-8:] if isinstance(turns, list) else [], "query_plan": plan if isinstance(plan, dict) else {}}
 
+@_writes
 def append_exchange(session_id: str, message: str, answer: str, query_plan: dict[str, Any], path: Path | None = None) -> None:
     session_id = normalize_session_id(session_id)
     if not session_id: return
@@ -75,6 +97,7 @@ def append_exchange(session_id: str, message: str, answer: str, query_plan: dict
         conn.execute("insert into chat_sessions(session_id,turns,query_plan,updated_at) values(?,?,?,?) on conflict(session_id) do update set turns=excluded.turns,query_plan=excluded.query_plan,updated_at=excluded.updated_at", (session_id,json.dumps(turns),json.dumps(query_plan,default=str),int(time.time())))
     conn.close()
 
+@_writes
 def clear_session(session_id: str, path: Path | None = None) -> None:
     session_id = normalize_session_id(session_id)
     if not session_id: return
@@ -82,11 +105,13 @@ def clear_session(session_id: str, path: Path | None = None) -> None:
     with conn: conn.execute("delete from chat_sessions where session_id=?",(session_id,))
     conn.close()
 
+@_writes
 def record_request(request_id: str, session_id: str, question_hash: str, query_plan: dict[str, Any], context_profile: dict[str, Any], elapsed_ms: int, outcome: str, path: Path | None = None) -> None:
     conn=connect(path)
     with conn: conn.execute("insert or replace into chat_requests values(?,?,?,?,?,?,?,?)",(request_id,normalize_session_id(session_id) or None,question_hash,json.dumps(query_plan,default=str),json.dumps(context_profile,default=str),elapsed_ms,outcome,int(time.time())))
     conn.close()
 
+@_writes
 def record_feedback(request_id: str, session_id: str, rating: str, note: str = "", path: Path | None = None) -> None:
     if rating not in {"helpful","incomplete","wrong"}: raise ValueError("rating must be helpful, incomplete, or wrong")
     conn=connect(path)
@@ -106,6 +131,7 @@ def list_maintenance(path: Path | None = None) -> list[dict[str, Any]]:
     conn.close()
     return [{**dict(row), "completed": bool(row["completed"])} for row in rows]
 
+@_writes
 def save_maintenance(payload: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
     title = str(payload.get("title", "")).strip()[:160]
     if not title:
@@ -118,42 +144,34 @@ def save_maintenance(payload: dict[str, Any], path: Path | None = None) -> dict[
     task_id = int(payload.get("id") or 0)
     now = int(time.time())
     conn = connect(path)
-    with conn:
-        if task_id:
-            result = conn.execute("update maintenance_tasks set title=?,due_date=?,notes=?,completed=?,updated_at=? where id=?", (title,due_date,notes,completed,now,task_id))
-            if not result.rowcount:
-                conn.close(); raise ValueError("unknown maintenance task")
-        else:
-            task_id = int(conn.execute("insert into maintenance_tasks(title,due_date,notes,completed,updated_at) values(?,?,?,?,?)", (title,due_date,notes,completed,now)).lastrowid)
-    row = conn.execute("select id,title,due_date,notes,completed,updated_at from maintenance_tasks where id=?", (task_id,)).fetchone()
-    conn.close()
+    try:
+        with conn:
+            if task_id:
+                result = conn.execute("update maintenance_tasks set title=?,due_date=?,notes=?,completed=?,updated_at=? where id=?", (title,due_date,notes,completed,now,task_id))
+                if not result.rowcount:
+                    raise ValueError("unknown maintenance task")
+            else:
+                task_id = int(conn.execute("insert into maintenance_tasks(title,due_date,notes,completed,updated_at) values(?,?,?,?,?)", (title,due_date,notes,completed,now)).lastrowid)
+        row = conn.execute("select id,title,due_date,notes,completed,updated_at from maintenance_tasks where id=?", (task_id,)).fetchone()
+    finally:
+        conn.close()
     return {**dict(row), "completed": bool(row["completed"])}
 
-def list_maintenance(path: Path | None = None) -> list[dict[str, Any]]:
-    conn = connect(path)
-    rows = conn.execute("select id,title,due_date,notes,completed,updated_at from maintenance_tasks order by completed,due_date is null,due_date,id").fetchall()
-    conn.close()
-    return [{**dict(row), "completed": bool(row["completed"])} for row in rows]
+@_writes
+def prune(older_than_days: int = 180, path: Path | None = None, now: float | None = None) -> dict[str, int]:
+    """Delete chat sessions, request audits and feedback older than the cutoff.
 
-def save_maintenance(payload: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
-    title = str(payload.get("title", "")).strip()[:160]
-    if not title:
-        raise ValueError("maintenance title is required")
-    due_date = str(payload.get("due_date", "")).strip()[:10] or None
-    if due_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_date):
-        raise ValueError("due_date must use YYYY-MM-DD")
-    notes = str(payload.get("notes", "")).strip()[:1000]
-    completed = 1 if payload.get("completed") is True else 0
-    task_id = int(payload.get("id") or 0)
-    now = int(time.time())
+    Maintenance tasks are owner data and are never pruned.
+    """
+    cutoff = int((time.time() if now is None else now) - max(1, int(older_than_days)) * 86400)
     conn = connect(path)
-    with conn:
-        if task_id:
-            result = conn.execute("update maintenance_tasks set title=?,due_date=?,notes=?,completed=?,updated_at=? where id=?", (title,due_date,notes,completed,now,task_id))
-            if not result.rowcount:
-                conn.close(); raise ValueError("unknown maintenance task")
-        else:
-            task_id = int(conn.execute("insert into maintenance_tasks(title,due_date,notes,completed,updated_at) values(?,?,?,?,?)", (title,due_date,notes,completed,now)).lastrowid)
-    row = conn.execute("select id,title,due_date,notes,completed,updated_at from maintenance_tasks where id=?", (task_id,)).fetchone()
-    conn.close()
-    return {**dict(row), "completed": bool(row["completed"])}
+    try:
+        with conn:
+            removed = {
+                "chat_sessions": conn.execute("delete from chat_sessions where updated_at < ?", (cutoff,)).rowcount,
+                "chat_requests": conn.execute("delete from chat_requests where created_at < ?", (cutoff,)).rowcount,
+                "chat_feedback": conn.execute("delete from chat_feedback where created_at < ?", (cutoff,)).rowcount,
+            }
+    finally:
+        conn.close()
+    return removed

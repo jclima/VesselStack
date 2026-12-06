@@ -35,7 +35,8 @@ from common.config_registry import (
     validate_value as registry_validate_value,
 )
 from common.lifecycle_lock import LifecycleLock, LifecycleLockError
-from common.component_versions import scrub_environment
+from common import component_versions as _component_versions
+from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
 
 try:
     from browser_updates import installed_version, install_in_progress, release_catalog, read_operation, public_operation, release_snapshot, running_identity, acquire_slot, release_slot, start_detached
@@ -59,9 +60,14 @@ ROOT = Path(os.environ.get("VESSELSTACK_ROOT", "/opt/vesselstack"))
 
 
 def _load_shared_auth() -> Any:
-    """Load common/vesselstack_auth.py from the install root, else from the repository checkout."""
+    """Load common/vesselstack_auth.py from beside this app (like the common.* imports above), else VESSELSTACK_ROOT.
+
+    Installed, app.py runs as <VESSELSTACK_ROOT>/control-panel/app.py, so both paths are the same file.
+    In a checkout on a host that also has VesselStack installed, the module next to the code must win:
+    loading the installed (possibly older) copy pairs this app with a mismatched sign-in API.
+    """
     import importlib.util
-    candidates = [ROOT / "common" / "vesselstack_auth.py", Path(__file__).resolve().parent.parent / "common" / "vesselstack_auth.py"]
+    candidates = [Path(__file__).resolve().parent.parent / "common" / "vesselstack_auth.py", ROOT / "common" / "vesselstack_auth.py"]
     for candidate in candidates:
         if candidate.is_file():
             spec = importlib.util.spec_from_file_location("vesselstack_auth", candidate)
@@ -278,7 +284,7 @@ FIELDS = [
     field("SIGNALK_DATAPATH_AUTOCONFIG", "Configure the Signal K data path", SEC_SIGNALK, kind="boolean", description="Docker and Native modes: installs the pinned signalk-to-influxdb2 plugin, adds the NMEA 2000 provider and gives the plugin its own InfluxDB token on the next install or update. Existing mode is never modified; turning this off skips the step and never uninstalls anything."),
     field("SIGNALK_MARINE_BUNDLE", "Marine essentials bundle", SEC_SIGNALK, kind="boolean", description="Docker and Native modes: NMEA 0183 on TCP port 10110 for chartplotter apps, an anchor alarm, an automatic logbook, and the KIP and Freeboard-SK web apps, applied on the next install or update (needs internet). Existing mode is never modified; turning this off never uninstalls anything."),
     field("SOCKETCAN_ENABLE", "Read the NMEA 2000 network (SocketCAN)", SEC_SIGNALK, kind="boolean", description="Turn on only after the CAN adapter is installed and tested."),
-    field("SOCKETCAN_INTERFACE", "CAN interface", SEC_SIGNALK, description="Name of the CAN interface on this Pi, usually can0."),
+    field("SOCKETCAN_INTERFACE", "CAN interface", SEC_SIGNALK, description="Name of the CAN interface on this Pi: can0 to can999, or vcan0 for a virtual one. Usually can0."),
     field("SOCKETCAN_BITRATE", "CAN speed (bits per second)", SEC_SIGNALK, kind="number", description="NMEA 2000 always uses 250000. Change it only for a non-marine CAN network. Whole number from 10000 to 1000000."),
     # Displays
     field("DISPLAYS_ENABLE", "Enable instrument displays", SEC_DISPLAYS, kind="boolean", description="Lets the bridge publish boat data to each display, read-only. Adds the bridge and per-display accounts to the Mosquitto access list."),
@@ -319,8 +325,8 @@ FIELDS = [
     field("NODERED_BIND_ADDRESS", "Node-RED visible to", SEC_SERVICES, description="127.0.0.1 = only this computer (recommended; use an SSH tunnel or Tailscale); 0.0.0.0 = whole boat network, plain HTTP, password only."),
     # Advanced: AIS receiver
     field("AIS_ENABLE", "Enable AIS-catcher", SEC_AIS, kind="boolean", description="Shows nearby ships from a USB AIS receiver. Turn on only when a receiver is plugged in."),
-    field("AIS_IMAGE", "AIS-catcher image", SEC_AIS, description="Leave empty to follow the release. A value must be a full image reference, such as ghcr.io/jvde-github/ais-catcher:v0.71, and keeps that version across updates; it is not tested with this release. Takes effect when you rerun the installer."),
-    field("AIS_DEVICE", "AIS receiver device", SEC_AIS, kind="path", description="Where the USB AIS receiver appears on this Pi. The default, /dev/bus/usb, works for most single receivers."),
+    field("AIS_IMAGE", "AIS-catcher image", SEC_AIS, description="Leave empty to follow the release. A value saved here must use the release image repository, ghcr.io/jvde-github/ais-catcher, with any tag and optional digest, such as ghcr.io/jvde-github/ais-catcher:v0.71, and keeps that version across updates; it is not tested with this release. To use a different image, edit vesselstack.env by hand. Takes effect when you rerun the installer."),
+    field("AIS_DEVICE", "AIS receiver device", SEC_AIS, kind="path", description="Where the USB AIS receiver appears on this Pi. The default, /dev/bus/usb, works for most single receivers. Only /dev/bus/usb and paths under /dev/bus/usb/ or /dev/serial/by-id/ are accepted."),
     field("AIS_CATCHER_ARGS", "AIS-catcher options", SEC_AIS, description="Extra command-line options for AIS-catcher. Leave empty unless you know you need them."),
     field("AIS_WEB_PORT", "AIS web page port", SEC_AIS, kind="port", description="The port of the AIS-catcher web page."),
     field("AIS_TCP_PORT", "AIS data output port", SEC_AIS, kind="port", description="The TCP port AIS-catcher sends decoded messages on."),
@@ -488,6 +494,11 @@ def validate_value(spec: dict[str, Any], value: Any) -> str:
     # intentionally local because they are provider secrets/free-form names.
     if spec["key"] in CONFIG_SETTINGS:
         registry_validate_value(spec["key"], text)
+    if spec["key"] == "AIS_IMAGE" and text:
+        # The settings file may name any image; a panel session may not (it would run as a root-started container with the receiver device).
+        repository = _component_versions.BY_SETTING["AIS_IMAGE"].repository
+        if _component_versions._split_reference(_component_versions.BY_SETTING["AIS_IMAGE"], text)[0] != repository:
+            raise ValueError(f"{spec['label']} saved here must use the release image {repository} (any tag, optional digest). To use a different image, edit vesselstack.env by hand")
     if kind == "boolean":
         if text.lower() not in {"true", "false"}:
             raise ValueError(f"{spec['label']} must be true or false")
@@ -803,7 +814,13 @@ def compose_base() -> list[str]:
     profiles = ["--profile", "signalk", "--profile", "ais", "--profile", "metrics"]
     if nodered_prepared():
         profiles += ["--profile", "nodered"]
-    return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), "-f", str(ROOT / "compose.yml")]
+    files = ["-f", str(ROOT / "compose.yml")]
+    # The installer keeps the MQTT TLS override only while TLS is enabled; without it a recreated
+    # mosquitto would silently drop the TLS listener's published port.
+    tls_override = ROOT / "compose.mqtt-tls.yml"
+    if tls_override.is_file():
+        files += ["-f", str(tls_override)]
+    return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), *files]
 
 
 def component_command(component: str, verb: str) -> list[str]:
@@ -908,9 +925,30 @@ def action_command(action: str, parameters: dict[str, Any], backup_choice: dict[
     raise ValueError("Unsupported action")
 
 
+_CHILD_ENV_KEEP = ("PATH", "HOME", "LANG", "TERM")
+_CHILD_ENV_FROM_PANEL = ("VESSELSTACK_SYSTEM_ROOT",)
+# Never VesselStack settings; children need them on proxied, non-default-Docker or custom-CA hosts.
+_CHILD_ENV_HOST = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+                   "DOCKER_HOST", "DOCKER_CONFIG", "SSL_CERT_FILE", "SSL_CERT_DIR", "TZ")
+
+
+def child_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment for every lifecycle, compose and display child: a minimal allow-list, never os.environ.
+
+    The panel holds every setting it was started with (EnvironmentFile=), and Docker Compose lets an exported
+    variable win over --env-file, so an inherited stale value would override what the panel just saved. Children
+    read vesselstack.env themselves; they get only PATH, HOME, LANG, LC_*, TERM, the proxy, Docker-host,
+    CA-bundle and TZ variables (never settings), the panel's own root and settings-file paths, and the hand-off variables the caller names in ``extra``."""
+    environment = {k: v for k, v in os.environ.items() if k in _CHILD_ENV_KEEP or k.startswith("LC_") or k in _CHILD_ENV_FROM_PANEL or k in _CHILD_ENV_HOST}
+    environment["VESSELSTACK_ROOT"] = str(ROOT)
+    environment["VESSELSTACK_ENV"] = str(VESSEL_ENV)
+    environment.update(extra or {})
+    return environment
+
+
 def command_output(command: list[str], timeout: int = 8) -> tuple[int, str]:
     try:
-        result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False, env=scrub_environment())
+        result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False, env=child_environment())
         return result.returncode, result.stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, str(exc)
@@ -955,7 +993,7 @@ def run_display_tool(args: list[str], timeout: float = DISPLAY_TOOL_TIMEOUT_S,
     # A request body goes to the tool's standard input, never to its argument list.
     stdin = {"input": input_text} if input_text is not None else {"stdin": subprocess.DEVNULL}
     # Mutating CLI commands reuse the reservation already held by the panel.
-    lock_args = {"env": scrub_environment(slot.child_env()), "pass_fds": slot.pass_fds()} if isinstance(slot, LifecycleSlot) else {"env": scrub_environment()}
+    lock_args = {"env": slot.child_env(child_environment()), "pass_fds": slot.pass_fds()} if isinstance(slot, LifecycleSlot) else {"env": child_environment()}
     try:
         result = subprocess.run(display_argv(*args), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=timeout, check=False, **stdin, **lock_args)
@@ -1155,7 +1193,7 @@ def start_display_upload(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
 def command_stdout(command: list[str], timeout: int = 20) -> tuple[int, str]:
     """Like command_output, but stderr is dropped so a warning cannot corrupt JSON."""
     try:
-        result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False, env=scrub_environment())
+        result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False, env=child_environment())
         return result.returncode, result.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -1455,6 +1493,25 @@ def folder_update_steps(choice: dict[str, str] | None) -> list[list[str]]:
     return [unit + mount]
 
 
+def transient_unit_command(step: list[str], environment: dict[str, str], operation_id: Any) -> list[str]:
+    """``step`` wrapped in a transient systemd unit (AL-8), or unchanged when systemd-run is not installed.
+
+    The unit runs outside the panel's own sandbox and cgroup, so a panel restart does not kill the operation. Its
+    environment is exactly ``environment`` (the child_environment() allow-list plus the panel's hand-off variables),
+    passed with --setenv because the unit does not inherit this process's environment. No RuntimeMaxSec: an update
+    or restore may legitimately run for a long time. A step that already is a systemd-run command is left as is.
+
+    Only for steps that do not hold the shared lifecycle lock: the lock is handed to children as an open
+    descriptor, which a unit started by systemd cannot receive (see OperationStore._run)."""
+    runner = shutil.which("systemd-run")
+    if not runner or not step or os.path.basename(step[0]) == "systemd-run":
+        return list(step)
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"vesselstack-panel-op-{operation_id}")
+    command = [runner, "--wait", "--pipe", "--collect", "--quiet", "--unit", unit, "--property=UMask=0022"]
+    command += [f"--setenv={key}={value}" for key, value in sorted(environment.items()) if "\n" not in key + value]
+    return command + ["--", *step]
+
+
 ERROR_LINE = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:ERROR|Error|error|FATAL|Refusing[^:]*|Backup[^:]*failed)[:\s]+(.*)$")
 
 
@@ -1545,7 +1602,7 @@ class OperationStore:
             raise
 
     def _run(self, operation: dict[str, Any], command: list[str], slot_fd, steps: list[list[str]] | None = None) -> None:
-        environment = scrub_environment(slot_fd.child_env() if isinstance(slot_fd, LifecycleSlot) else os.environ.copy())
+        environment = slot_fd.child_env(child_environment()) if isinstance(slot_fd, LifecycleSlot) else child_environment()
         environment["VESSELSTACK_SKIP_PANEL_RESTART"] = "true"
         environment["VESSELSTACK_NONINTERACTIVE"] = "true"  # the panel cannot answer prompts; scripts print "To fix:" guidance instead
         exit_code = 1
@@ -1553,10 +1610,18 @@ class OperationStore:
         try:
             # Steps (for example mounting the backup drive) run first; the first failure stops everything.
             exit_code = 0
-            for step in [*(steps or []), command]:
+            # AL-8 lock decision: a step that holds the shared lifecycle lock gets it as an inherited open descriptor
+            # (pass_fds + VESSELSTACK_LIFECYCLE_LOCK_FD). systemd-run cannot pass a descriptor, and the child cannot
+            # re-acquire by path while this process holds the flock (vesselstackctl would exit busy, 75); releasing it
+            # first would open a window for another surface and split the steps of one operation. Those steps stay
+            # on Popen; only a step without the shared lock runs in a transient unit.
+            holds_lock = isinstance(slot_fd, LifecycleSlot)
+            for index, step in enumerate([*(steps or []), command]):
+                if not holds_lock:
+                    step = transient_unit_command(step, environment, f"{operation.get('id', 0)}-{index}")
                 process = subprocess.Popen(step, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                             env=environment,
-                                            pass_fds=slot_fd.pass_fds() if isinstance(slot_fd, LifecycleSlot) else ())
+                                            pass_fds=slot_fd.pass_fds() if holds_lock else ())
                 assert process.stdout is not None
                 for line in process.stdout:
                     with self.lock:
@@ -1603,8 +1668,21 @@ def normalize_token(text: str) -> str:
     return value
 
 
+class RequestTimeout(BaseException):
+    """The client stopped sending mid-request. A BaseException so no ``except Exception`` or ``except OSError`` in a
+    route can turn it into a reply; ``handle_one_request`` ends the connection quietly."""
+
+
 class ControlPanelHandler(BaseHTTPRequestHandler):
+    timeout = 15  # seconds a client may stall on any socket read; frees the thread of the root service
     server_version = f"VesselStackControlPanel/{os.environ.get('VESSELSTACK_VERSION', 'development')}"
+
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except RequestTimeout:
+            self.close_connection = True
+            self.log_message("Request timed out")
 
     def log_message(self, fmt: str, *args: Any) -> None:
         print("[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args), flush=True)
@@ -1720,7 +1798,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             code_text, label = payload.get("code"), payload.get("label")
             if not isinstance(code_text, str) or not code_text:
                 raise ValueError("code (text) is required")
-            allowed, wait, attempt = LOGIN_THROTTLE.begin(ip)
+            allowed, wait, attempt = LOGIN_THROTTLE.begin(ip, scope="pairing")
             if not allowed:
                 self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
                 return
@@ -1790,8 +1868,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 new = payload.get("new")
                 before = store.current_hash()  # authorization and the write both hinge on this one read (compare-and-set)
                 if before is not None and context.get("kind") != "token":
-                    ip = self.client_ip()
-                    allowed, wait, attempt = LOGIN_THROTTLE.begin(ip)
+                    # A signed-in device's wrong current passphrase backs off that device only (AUTH-M1); it never
+                    # counts toward the global passphrase lockout that guards sign-in for everyone.
+                    signed_in = context.get("device") if context.get("kind") == "device" else None
+                    if signed_in and signed_in.get("id"):
+                        allowed, wait, attempt = LOGIN_THROTTLE.begin(f"device:{signed_in['id']}", scope="device")
+                    else:
+                        allowed, wait, attempt = LOGIN_THROTTLE.begin(self.client_ip())
                     if not allowed:
                         self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
                         return
@@ -1824,6 +1907,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             raise ValueError("Request is too large")
         try:
             raw = self.rfile.read(length).decode("utf-8")
+        except TimeoutError as exc:  # socket.timeout is TimeoutError on this Python
+            raise RequestTimeout() from exc
         except UnicodeDecodeError as exc:
             raise ValueError("request body must be valid UTF-8") from exc
         payload = json.loads(raw or "{}")

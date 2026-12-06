@@ -77,6 +77,20 @@ for pair in 1.0.0:0.0.1 1.0.1:0.0.2 1.1.0:0.1.0 1.2.0:0.2.0 1.3.0:0.3.0 1.4.0:0.
     migrate "$ENV" 0.4.1
     grep -qx '0.4.1' "$VERSION_FILE"
 done
+# The shim is bounded: 1.5.0 and later are not mapped, and 1.x versions never map to a 1.x target.
+for beyond in 1.4.2 1.5.0 1.9.9; do
+    printf '%s\n' "$beyond" > "$VERSION_FILE"
+    if migrate "$ENV" 0.4.1; then echo "$beyond -> 0.4.1 accepted" >&2; exit 1; fi
+    grep -q 'Downgrade' "$TEST_ROOT/stderr"
+    grep -qx "$beyond" "$VERSION_FILE"
+done
+# A CRLF version marker is accepted (CR stripped); an empty or garbage one names the file.
+printf '0.3.0\r\n' > "$VERSION_FILE"
+migrate "$ENV" 0.4.0
+grep -qx '0.4.0' "$VERSION_FILE"
+: > "$VERSION_FILE"
+if migrate "$ENV" 0.4.0; then echo "empty marker accepted" >&2; exit 1; fi
+grep -q "in $VERSION_FILE (empty or CRLF?)" "$TEST_ROOT/stderr"
 # Mapped versions still obey ordering: 1.5.0 would be 0.5.0 (newer than 0.4.1).
 printf '1.5.0\n' > "$VERSION_FILE"
 if migrate "$ENV" 0.4.1; then echo "1.5.0 -> 0.4.1 accepted" >&2; exit 1; fi
@@ -90,6 +104,9 @@ if migrate "$ENV" 1.4.0; then echo "1.x downgrade accepted" >&2; exit 1; fi
 FAKE="$TEST_ROOT/fake-scripts"
 install -d "$FAKE/migrations"
 cp "$ROOT/scripts/migrate.sh" "$FAKE/migrate.sh"
+# migrate.sh finds the settings parser at ../common/env_file.py relative to itself.
+install -d "$TEST_ROOT/common"
+cp "$ROOT/common/env_file.py" "$TEST_ROOT/common/env_file.py"
 for step in 0.4.0 0.5.0 0.6.0; do
     printf '#!/bin/bash\necho "%s" >> %q\n' "$step" "$TEST_ROOT/ran" > "$FAKE/migrations/$step.sh"
     chmod +x "$FAKE/migrations/$step.sh"

@@ -62,9 +62,10 @@ new **Admin code** ends every admin device. Settings reports how many devices we
 command to run when that failed. Manually: `sudo vesselstackctl devices revoke-all chat`.
 
 **A note on the lockout.** Boat Chat is reachable from the boat network, so the global brute-force limit is
-shared: 21 wrong passphrases or pairing codes within 15 minutes, from any addresses, pause passphrase and
-pairing sign-in for everyone for 15 minutes. The access code and admin code are not throttled and keep working;
-restarting Boat Chat clears the pause. A correct sign-in does not erase an address's own wait.
+shared: the 21st wrong passphrase within 15 minutes, from any addresses, pauses passphrase sign-in for
+everyone for 15 minutes (or until the service restarts). Pairing codes have a separate budget: the 201st wrong
+code within 15 minutes pauses pairing for 15 minutes, so neither can lock out the other. The access code and
+admin code are not throttled and keep working. A correct sign-in does not erase an address's own wait.
 
 - The passphrase grants **access only** (what the access code grants). Settings changes still need the
   admin code exactly as before; the access code and admin code keep working unchanged.
@@ -78,7 +79,9 @@ restarting Boat Chat clears the pause. A correct sign-in does not erase an addre
 - Passphrase sign-in, and any request carrying a device token, is refused (`421`) unless the `Host` names
   this machine (`localhost`, `127.0.0.1`, `[::1]`, the hostname, `hostname.local`, current interface
   addresses, each with the Boat Chat port). If you use another name (for example a VPN or Tailscale name)
-  add it to `BOAT_CHAT_ALLOWED_HOSTS` (comma separated) in `config/boat-chat.env`. Access-code requests
+  add it to `BOAT_CHAT_ALLOWED_HOSTS` (comma separated) in `config/boat-chat.env`. Behind a reverse proxy that
+  sends no port, list `name:443` or `name:80`. The check covers `/api/auth/*`, requests carrying device
+  credentials and, in open mode (no access code), every `/api/*` request; access-code users on other names
   are not affected. Login, passphrase changes and device-authenticated POSTs need a matching `Origin`.
 - The Control Panel cannot be checked from Boat Chat's own Settings, so only `vesselstackctl` and the
   Control Panel enforce "different from the other passphrase"; choose different ones.
@@ -215,6 +218,13 @@ trusted installation can opt out by adding `BOAT_CHAT_ALLOW_OPEN=true` to
 page. `BOAT_CHAT_REQUIRE_ACCESS_TOKEN` is retired and does not disable
 protection.
 
+### Signal K security
+
+When Signal K anonymous reads are off, Boat Chat, the Telegram bot, the telemetry sample and indexer read
+with `SIGNALK_READ_TOKEN` from `boat-chat.env`. Without it Boat Chat answers "Signal K requires a read token
+(owner: sudo vesselstackctl signalk-token request)" and the telemetry sample skips with exit 0
+(`signalk_auth_required`). See [Signal K read token](../README.md#signal-k-read-token).
+
 ## Settings and configuration precedence
 
 The optional alert dispatcher (README, Alerts) reuses the Telegram bot token saved here, sends with `sendMessage` only and never polls, so it does not conflict with the Telegram bridge.
@@ -252,6 +262,25 @@ authenticate a save and the separate replacement field to rotate it. The codes
 remain in this browser tab's session storage. JSON write requests require
 `Content-Type: application/json`; supplied browser origins must match the
 request authority.
+
+### Daily token budget
+
+`BOAT_CHAT_DAILY_TOKEN_BUDGET` is optional (whole tokens; empty or `0` turns it off). It caps the tokens
+the answer model uses per boat-local day (`BOAT_TIMEZONE`, UTC when unset) across the browser,
+Telegram, web search and both the primary and fallback provider. Once it is reached no provider is
+called until midnight; answers built from local telemetry still work. Usage is what the provider
+reports, or an estimate of about 4 characters per token for CLI providers, and the last call can
+overshoot. The running total is kept in `$BOAT_CHAT_STATE_DIR/memory/chat-budget.json`; a corrupt file
+is renamed to `*.corrupt-<time>` and the day restarts at 0. It is a token cap, not a money limit (there
+is no price table), and not a security control. Rollback: unset it or set `0`; deleting the file resets
+today's count.
+
+### Sharing boat identity with cloud providers
+
+`BOAT_CHAT_SHARE_IDENTITY` (default `false`, changed on the Boat Chat Settings page) controls whether
+boat identity and position go to a cloud answer model. With `false`, the context sent to a cloud
+provider is minimized; local providers always get the full context. With OpenAI web search on, identity
+and position are never shared, whatever this setting says.
 
 ## Automatic telemetry refresh
 
@@ -450,3 +479,35 @@ picked up by the existing telemetry index refresh path.
 ### Fuel totals and power integration
 
 Boat Chat fuel totals require finite, non-negative values and complete channel coverage within the returned running observation minutes; missing RPM or rates are never treated as zero. Gaps or unreturned minutes in the requested window are not known zero. Incomplete windows report labeled observed partial consumption instead of an authoritative total. Power/solar integration retains source-timestamp provenance, excludes legacy or unverified observations, rejects stale/future/repeated/out-of-order samples, and does not bridge rejected gaps. Status cards and briefings use a 600-second source-age limit with 60 seconds of future tolerance. Legacy power history remains visible but cannot be retroactively verified without source timestamps.
+
+## Limits, history and min and max
+
+- **Limits.** A chat message may be 4,000 characters at most. The server closes a socket that stalls for
+  15 s and reads the request body before it takes the chat slot. `/api/models` needs access and caches the
+  Ollama list for 60 s; `/health` gives only limited detail without access. The Claude CLI gets its prompt
+  on stdin from a temporary directory.
+- **History.** Long windows are read in 31-day chunks and stop at 100 000 rows. A question that needs more
+  gets a message asking you to narrow the period. Indexed summaries are cached for 45 minutes, so a new
+  reading can take that long to show in them. Measurement, bucket and path names are escaped in queries,
+  and a name with control characters is skipped.
+- **Direction averages.** Heading, course, bearing and wind direction are vector means built from the
+  sine and cosine means of each window; wind angles and yaw are reported in -180 to 180. Directions have no
+  min or max. When the direction is not steady (steadiness below 0.3) Boat Chat says "no steady
+  direction" instead of a number.
+- **Min and max.** They come from a separate query over the stored points, with the time of each. The
+  downsample task (version 3) keeps a one-minute `min` and `max` next to the mean for each linear value,
+  so Boat Chat reports "raw readings (kept as one-minute minimum and maximum)". History written before
+  version 3 has only means; for it Boat Chat says "one-minute averages", and a dip shorter than a minute
+  is not visible. If that query fails, it falls back to the window averages and says so, for example
+  "15-minute averages". Battery voltage min and max follow the same rule. Direction averages use the
+  stored `sin`/`cos` means. None of this Flux has run against a real InfluxDB; see
+  [VALIDATION.md](../VALIDATION.md).
+- **State of charge and tanks.** A state of charge with Signal K units `ratio` is converted per the
+  specification (1.0 is 100 %); without unit metadata, a value above 1.2 is read as a percentage. An
+  over-full tank or battery shows `100% (sensor reads N%)` instead of Unavailable.
+- **Embedding model.** After you change `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only
+  until the index is rebuilt.
+- **Maintenance API.** `POST /api/maintenance` returns 400 for a malformed request and 503 when the store
+  cannot be written; nothing is partly saved.
+- **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
+  reply an hour; `/id`, `/start` and `/help` answer once.

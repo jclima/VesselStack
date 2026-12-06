@@ -195,6 +195,12 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(out[0][1]["ts"])
 
 
+    def test_signed_angle_never_shows_minus_180(self) -> None:
+        engine = topics.Engine({"instruments": {"awa": {"path": "environment.wind.angleApparent",
+                                "convert": "rad->deg_signed", "unit": "deg", "precision": 0, "stale_after_s": 10}}})
+        out = decode(engine.update("environment.wind.angleApparent", -3.14159265 + 0.001, None, 0.0))
+        self.assertEqual(out[0][1]["v"], 180)
+
     def test_negate_flips_a_reversed_shunt_and_severity_follows_the_flipped_value(self) -> None:
         path = "electrical.batteries.house.current"
         base = {"path": path, "convert": "none", "unit": "A", "precision": 1, "stale_after_s": 30}
@@ -308,18 +314,21 @@ class SeverityPayloadTests(unittest.TestCase):
         body = decode(engine.update("p", 359.6 * 3.141592653589793 / 180, nts(), 1.0))[0][1]
         self.assertEqual((body["v"], body["sev"]), (0, "warn"))
 
-    def test_sev_change_alone_publishes_respecting_the_rate_limit(self) -> None:
+    def test_sev_change_publishes_immediately_but_values_stay_rate_limited(self) -> None:
         self.engine.update(HOUSE, 12.0, nts(), 100.0)               # ok, 12.0
         self.engine.update(HOUSE, 11.9, nts(), 101.0)               # warn
         self.assertEqual(self.engine.update(HOUSE, 11.4, nts(), 102.0)[0][1].count('"warn"'), 1)  # still warn
         msgs = decode(self.engine.update(HOUSE, 10.9, nts(), 103.0))
         self.assertEqual(msgs[0][1]["sev"], "alarm")
-        # Rate limited: a sev change inside min_interval is deferred to tick.
-        self.assertEqual(self.engine.update(HOUSE, 12.9, nts(), 103.2), [])
+        # A severity change inside min_interval is published at once (the tile must not lag the banner).
+        out = decode(self.engine.update(HOUSE, 12.9, nts(), 103.2))
+        self.assertEqual((out[0][1]["v"], out[0][1]["sev"]), (12.9, "ok"))
+        # A value-only change inside min_interval is still deferred to tick.
+        self.assertEqual(self.engine.update(HOUSE, 13.0, nts(), 103.3), [])
         house = lambda msgs: [m for m in decode(msgs) if m[0].endswith("/house")]  # noqa: E731
         self.assertEqual(house(self.engine.tick(103.5)), [])
-        out = house(self.engine.tick(104.1))
-        self.assertEqual((out[0][1]["v"], out[0][1]["sev"]), (12.9, "ok"))
+        out = house(self.engine.tick(104.3))
+        self.assertEqual(out[0][1]["v"], 13.0)
 
     def test_hysteresis_applies_across_updates(self) -> None:
         self.engine.update(HOUSE, 10.9, nts(), 100.0)               # alarm
@@ -539,6 +548,124 @@ class HaEngineTests(unittest.TestCase):
         self.assertEqual((engine.tick(0.0), engine.summary_items(), engine.entity_ids()), ([], [], []))
 
 
+BILGE = "notifications.bilge"
+HARDENING_CONFIG = {
+    "heartbeat_s": 5,
+    "instruments": {"depth": {"path": "d", "convert": "none", "unit": "m", "precision": 1, "stale_after_s": 10,
+                              "thresholds": {"alarm_below": 4, "warn_below": 6}}},
+    "notifications": {"bilge": {"path": BILGE, "label": "Bilge"}, "fire": {"path": "notifications.fire", "label": "Fire"}},
+}
+
+
+class MalformedNotificationTests(unittest.TestCase):
+    """A malformed or unrecognised value never clears a live alarm; only a proper normal does."""
+
+    def alarmed(self):
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        events.update(BILGE, {"state": "alarm"}, TS, 1.0)
+        return events
+
+    def summary(self, events, now=2.0):
+        return json.loads(topics.alarm_summary(events.summary_items(now), "T"))
+
+    def test_other_case_and_padding_still_match(self) -> None:
+        for state in ("ALARM", " Alarm "):
+            events = self.alarmed()
+            events.update(BILGE, {"state": state}, TS, 2.0)
+            self.assertEqual(dict(events.summary_items(2.0))["bilge"], "alarm", state)
+        self.assertEqual(topics.severity.notification_sev({"state": " NORMAL"}), "ok")
+
+    def test_malformed_values_latch_the_alarm_as_lost_and_normal_clears_it(self) -> None:
+        for bad in ("alarm", {"message": "x"}, {"state": 3}, {"state": "bogus"}, 5, []):
+            events = self.alarmed()
+            out = events.update(BILGE, bad, TS, 2.0)
+            got = self.summary(events)
+            self.assertEqual((got["max"], got["na"], got["nl"], got["ids"]), ("alarm", 1, 1, ["bilge"]), repr(bad))
+            self.assertEqual(json.loads(out[0][1])["sev"], "unknown", repr(bad))     # published vocabulary unchanged
+            events.update(BILGE, bad, TS, 3.0)                                       # repeated: still lost
+            self.assertEqual(self.summary(events)["nl"], 1, repr(bad))
+            events.update(BILGE, {"state": "normal"}, TS, 4.0)
+            got = self.summary(events, 4.0)
+            self.assertEqual((got["na"], got["nl"], got["ids"]), (0, 0, []), repr(bad))
+
+    def test_malformed_without_a_previous_alarm_is_plain_unknown_and_null_clears(self) -> None:
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        events.update(BILGE, {"state": "warn"}, TS, 1.0)
+        events.update(BILGE, "alarm", TS, 2.0)
+        self.assertEqual(dict(events.summary_items(2.0))["bilge"], "unknown")
+        events = self.alarmed()
+        events.update(BILGE, None, TS, 2.0)                                           # null keeps its meaning
+        self.assertEqual(dict(events.summary_items(2.0))["bilge"], "ok")             # a clear follows ``absent`` (ok)
+
+
+class NeverHeardNotificationTests(unittest.TestCase):
+    def test_silent_connection_stays_unknown_until_any_delta_then_settle_applies(self) -> None:
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        for now in (topics.EVENT_SETTLE_S + 1, 60.0):
+            self.assertEqual(dict(events.summary_items(now)), {"bilge": "unknown", "fire": "unknown"})
+        events.update("environment.depth", 5.0, TS, 60.0)              # a delta for a path nobody maps
+        self.assertEqual(dict(events.summary_items(60.0)), {"bilge": "ok", "fire": "ok"})
+
+    def test_the_flag_resets_on_every_reconnect(self) -> None:
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        events.update("x", 1, TS, 10.0)
+        events.source_state("signalk", False, 20.0)
+        events.source_state("signalk", True, 30.0)
+        self.assertEqual(dict(events.summary_items(100.0))["fire"], "unknown")
+        events.update("x", 1, TS, 100.0)
+        self.assertEqual(dict(events.summary_items(100.0))["fire"], "ok")
+
+
+class EmergencyTests(unittest.TestCase):
+    def test_emergency_is_published_as_alarm_but_listed_first(self) -> None:
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        out = events.update(BILGE, {"state": "alarm"}, TS, 1.0)
+        out += events.update("notifications.fire", {"state": "EMERGENCY"}, TS, 2.0)
+        self.assertEqual([json.loads(p)["sev"] for _, p, _ in out], ["alarm", "alarm"])
+        self.assertEqual(events.emergency_ids(), ["fire"])
+        items = events.summary_items(3.0)
+        for onset in ({"bilge": 1.0, "fire": 2.0}, {"bilge": 2.0, "fire": 1.0}):   # fire first either way
+            got = json.loads(topics.alarm_summary(items, "T", 5, events.emergency_ids(), onset))
+            self.assertEqual((got["ids"], got["max"], got["na"]), (["fire", "bilge"], "alarm", 2))
+        got = json.loads(topics.alarm_summary(items, "T", 5, (), {"bilge": 1.0, "fire": 2.0}))
+        self.assertEqual(got["ids"], ["fire", "bilge"])                 # most recent onset first
+        got = json.loads(topics.alarm_summary(items, "T", 5, (), {"bilge": 2.0, "fire": 1.0}))
+        self.assertEqual(got["ids"], ["bilge", "fire"])
+        self.assertEqual(list(got), ["max", "na", "nw", "nu", "nl", "ids", "lost", "seq", "ts"])
+
+    def test_emergency_downgrade_and_lost_flag(self) -> None:
+        events = topics.EventEngine(HARDENING_CONFIG)
+        events.source_state("signalk", True, 0.0)
+        events.update("notifications.fire", {"state": "emergency"}, TS, 1.0)
+        events.source_state("signalk", False, 2.0)                      # lost alarm stays an emergency
+        self.assertEqual(events.emergency_ids(), ["fire"])
+        events.source_state("signalk", True, 3.0)
+        events.update("notifications.fire", {"state": "alarm"}, TS, 4.0)
+        self.assertEqual(events.emergency_ids(), [])
+
+
+class RepeatedValueTests(unittest.TestCase):
+    def test_same_timestamp_with_changing_values_is_not_a_repeat(self) -> None:
+        engine = topics.Engine(HARDENING_CONFIG)
+        for value in (8.4, 5.0, 1.5):
+            engine.update("d", value, TS, 1.0)
+        self.assertEqual(engine._state["depth"].value, 1.5)
+        self.assertEqual(engine.summary_items(), [("depth", "alarm")])
+        self.assertEqual(engine.update("d", 1.5, TS, 2.0), [])         # same timestamp and value: a repeat
+
+
+class NotificationSubscriptionTests(unittest.TestCase):
+    def test_notification_paths_are_instant_and_instruments_unchanged(self) -> None:
+        entries = {e["path"]: e for e in topics.subscribe_frame(HARDENING_CONFIG)["subscribe"]}
+        self.assertEqual(entries[BILGE], {"path": BILGE, "policy": "instant"})
+        self.assertEqual(entries["d"], {"path": "d", "period": 1000, "minPeriod": 1000})
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -587,6 +714,9 @@ class EventEngineTests(unittest.TestCase):
         self.assertEqual(sent[ANCHOR_TOPIC][0]["st"], "ok")
         # settling: nothing is claimed healthy until SignalK had a chance to resend active alarms
         self.assertEqual(sent[ANCHOR_TOPIC][0]["sev"], "unknown")
+        # a connected but silent source (no delta of any kind) stays unknown past the settle time
+        self.assertEqual(self.events.tick(1.0 + topics.EVENT_SETTLE_S), [])
+        self.events.update("navigation.speedOverGround", 1.0, TS, 1.0 + topics.EVENT_SETTLE_S)   # any delta counts
         later = by_topic(self.events.tick(1.0 + topics.EVENT_SETTLE_S))
         self.assertEqual(later[ANCHOR_TOPIC][0]["sev"], "ok")          # absent defaults to ok
         self.assertNotIn(BILGE_TOPIC, later)                            # unchanged: still ("ok", "unknown")
@@ -669,8 +799,9 @@ class EventEngineTests(unittest.TestCase):
     def test_subscribe_frame_includes_notification_paths(self) -> None:
         frame = topics.subscribe_frame(NOTE_CONFIG)
         entries = {e["path"]: e for e in frame["subscribe"]}
-        self.assertEqual(entries[ANCHOR]["period"], 1000)
-        self.assertEqual(entries["notifications.bilge"]["period"], 1000)
+        for path in (ANCHOR, "notifications.bilge"):        # events are never debounced
+            self.assertEqual(entries[path], {"path": path, "policy": "instant"})
+            self.assertNotIn("minPeriod", entries[path])
         self.assertEqual(entries["navigation.speedOverGround"]["period"], 500)
         self.assertEqual(topics.subscribe_frame(CONFIG)["subscribe"],
                          [e for e in frame["subscribe"] if not e["path"].startswith("notifications.")])

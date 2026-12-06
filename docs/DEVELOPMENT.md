@@ -37,6 +37,12 @@ python3 scripts/check-public-tree.py --staged
 
 The privacy checker prints filenames/reasons, not matched values. It is a
 heuristic guard and does not replace reviewing documentation, fixtures or history.
+It reads tracked files only (`git ls-files`), so `git add` a new file before relying
+on it. A line that carries the marker `public-tree: allow` (in a comment or a
+string) is exempt from the identifier rules; use it only for reviewed placeholders.
+SQLite sidecars (`*.db-wal`, `*.db-shm`, `*.sqlite-wal`, `*.sqlite-shm`) and settings
+backups (`vesselstack.env.*`, `*.env.bak`, `*.env.orig`, `*.env~`) are refused and
+ignored; `vesselstack.example.env` is allowed.
 Every change must update README.md as required by AGENTS.md.
 
 ## Release checklist
@@ -424,6 +430,46 @@ To reproduce CI on a Mac, run `sudo tests/test-lifecycle.sh` in a privileged `ub
 
 The CI step "Validate optional Compose profiles" runs `docker compose config --quiet --no-env-resolution` with the signalk, ais, metrics and nodered profiles. The flag skips the installed-only `config/nodered.env` (required by the Node-RED service, which still refuses to start without it) so Compose syntax and interpolation are validated on a runner with no installed system. CI-only change; no runtime impact or rollback needed.
 
+Run one test module from the repo root with `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
+tests.<module>`, for example `tests.test_env_file`. New modules: `tests/test_env_file.py` and
+`tests/test_env_readers_agree.py` (the settings grammar and that every reader accepts and refuses the
+same files), `tests/test_install_env_load.py`, `tests/test_resume.py` and `tests/test_resume_unit.py` (the
+resume record and boot unit), `tests/test_history_extrema.py` (Boat Chat min and max) and
+`tests/test_public_tree_check.py`. About 2,500 Python tests ran on macOS for these changes; the shell
+suites `tests/test-*.sh` were not run.
+
+Run the install suites as root on Linux (`tests/test-offline-install.sh` refuses anything else). The
+installer refuses a uid-0 service account, so a root run of `tests/test-clean-install.sh` or
+`tests/test-offline-install.sh` creates a non-root system account `vsstest` (skipped if it exists),
+installs for it, and on exit removes it only if the suite created it. `tests/test-clean-install.sh`
+also asserts that the install enables `vesselstack-resume.service` and never starts it, and
+`tests/test-lifecycle.sh` gained resume and interrupted-backup blocks. These shell additions have not
+been run yet (they need Linux and root) and must pass on Linux CI before a release.
+
+Some new Python tests check source order only, not behaviour: `InstallGuardRailCallSite` in
+`tests/test_install_env_load.py` checks the order of the guard-rail calls in `install.sh`, and
+`test_backup_stack_text_order_guard` in `tests/test_resume.py` checks the record, stop and restart
+order in `backup_stack`. The resume backup tests in `tests/test_resume.py` call a hand-written
+stand-in, not the real `backup_stack`.
+
+### Downsample, history-query, MQTT TLS and release tests
+
+- The list of circular (direction and signed-angle) Signal K paths lives in `boat-chat/signalk_units.py`.
+  After changing it, regenerate the regular expressions embedded in the downsample Flux with
+  `cd boat-chat && python3 -c 'import app; print(app.downsample_circular_regexes())'` and update the
+  generated block in `scripts/bootstrap-influx.sh`. `tests/test_downsample_v3.py` fails when the Flux and the list drift apart.
+- `tests/test_history_field_filters.py` fails when a query on the history bucket lacks a `_field` filter;
+  version 3 stores `min`, `max`, `sin` and `cos` next to `value`.
+- Other new suites: `tests/test_mqtt_tls.py`, `tests/test_display_mqtt_tls.py`,
+  `tests/test_compose_override_callers.py` (every Compose caller adds `compose.mqtt-tls.yml` when it
+  exists), `tests/test_verify_release.py`, `tests/test_firstrun_warning.py`, `tests/test_claim.py`,
+  `tests/test_chat_budget.py` and `tests/test_ctl_lowfixes.py`. Run one with
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_downsample_v3` from the repository root, or
+  all with the `discover` command above.
+- Release packages refuse to build without `templates/compose.mqtt-tls.yml`, so it must be committed.
+- The version 3 Flux is checked only as text: it has not been executed locally. Verify it on an
+  InfluxDB 2.x container before release (see [VALIDATION.md](../VALIDATION.md)).
+
 ## Shared lifecycle lock
 
 `common/lifecycle_lock.py` provides the shared, non-blocking lock used by the
@@ -451,6 +497,18 @@ saved state and an explicit `BOAT_CHAT_ENV` file when supplied; an empty port
 means the app default (8765), while an invalid explicit port is an error.
 Managed listener addresses are IPv4 values, and `BOAT_NAME` is limited to safe
 display characters.
+
+`common/env_file.py` is the strict parser of `vesselstack.env`: a `KEY=value` grammar with
+`check`, `get`, `dump0` and `canonical` commands. `install.sh`, `scripts/migrate.sh`,
+`config_registry`, `component_versions`, `boat_profile`, the wizard and `vesselstackctl doctor` read
+through it. The Control Panel, Boat Chat (`boat-chat/env_config.py`), the Telegram bot,
+`scripts/vesselstack-alerts.py`, `scripts/configure-nodered.py` and
+`scripts/configure-signalk-datapath.py` still have simple line readers of their own.
+`vesselstack-update`, `vesselstackctl`, `vesselstack-firewall`, `scripts/configure-hardware.sh`,
+`scripts/install-signalk-native.sh` and the other shell helpers never `source` the installed file: they
+read it through `scripts/lib/env-load.sh`, which calls `common/env_file.py` (both installed in
+`/usr/local/libexec/vesselstack/`, with a loader copy in `<root>/installer/scripts/lib/`). New code should
+read through `common/env_file.py`.
 
 ## Historical notes
 
@@ -619,8 +677,8 @@ sudoedit /etc/vesselstack/update.env
 ```
 
 As root the launcher enforces: (1) `update.env` and every parent directory up to
-`/` must be root-owned and not group/world-writable (the file is sourced as
-root), and it must not live inside `SOURCE_DIRECTORY`; (2) it executes **only**
+`/` must be root-owned and not group/world-writable (root loads the file:
+it is parsed, never executed), and it must not live inside `SOURCE_DIRECTORY`; (2) it executes **only**
 the installed helper, never `scripts/deploy-chat.py` from the checkout, and
 only if that file and its whole path chain are root-owned and not
 group/world-writable; (3) the helper itself also refuses to run as root from a

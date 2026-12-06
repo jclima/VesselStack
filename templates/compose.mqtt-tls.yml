@@ -1,0 +1,6 @@
+# Included by install.sh (and only then) when MQTT_TLS_ENABLE=true: publishes the
+# Mosquitto TLS listener. Like every sensitive port it is bound explicitly, loopback by default.
+services:
+  mosquitto:
+    ports:
+      - "${MQTT_TLS_BIND_ADDRESS:-127.0.0.1}:${MQTT_TLS_PORT:-8883}:8883"

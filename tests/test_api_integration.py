@@ -45,9 +45,14 @@ class ApiIntegrationTests(unittest.TestCase):
         self.assertIn("VesselStack", result["answer"]); self.assertIn("request_id", result)
         self.assertEqual({"context_profile", "query_plan"}, set(result["context"]))
         self.assertTrue(self.post("/api/feedback", {"request_id":result["request_id"],"session_id":"web:test","rating":"helpful"})["ok"])
-        self.assertEqual(2, len(session_store.get_session("web:test")["turns"]))
+        # Sessions are stored under a caller-scoped id (BoatChatHandler.scoped_session_id: "w<hash>:web:test").
+        conn = session_store.connect()
+        stored = [row[0] for row in conn.execute("select session_id from chat_sessions")]; conn.close()
+        self.assertEqual(1, len(stored)); self.assertTrue(stored[0].endswith(":web:test")); self.assertNotEqual("web:test", stored[0])
+        self.assertEqual(2, len(session_store.get_session(stored[0])["turns"]))
+        self.assertEqual([], session_store.get_session("web:test")["turns"], "the raw client id must not reach another caller's session")
         self.post("/api/session/clear", {"session_id":"web:test"})
-        self.assertEqual([], session_store.get_session("web:test")["turns"])
+        self.assertEqual([], session_store.get_session(stored[0])["turns"])
 
     def test_api_json_serializes_resolved_time_windows(self):
         encoded = json.dumps({"window":{"start":dt.datetime(2026,8,28,8,0),"day":dt.date(2026,8,28)}}, default=app.json_default)

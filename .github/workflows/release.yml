@@ -96,7 +96,40 @@ jobs:
           sha256sum -c "vesselstack-${TAG#v}.tar.gz.sha256"
           sha256sum -c get-vesselstack.sh.sha256
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; not creating another draft."
+            # A rerun is fine only if the release already carries exactly these files.
+            # Any missing or different asset is a failure, never a silent success.
+            echo "Release $TAG already exists; comparing its assets with the files just built."
+            mismatch=0
+            for asset in "vesselstack-${TAG#v}.tar.gz" "vesselstack-${TAG#v}.tar.gz.sha256" get-vesselstack.sh get-vesselstack.sh.sha256; do
+              local_sum=$(sha256sum "$asset" | awk '{print $1}')
+              remote_digest=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets \
+                --jq ".assets[] | select(.name == \"$asset\") | .digest" 2>/dev/null || true)
+              if [ -z "$remote_digest" ] || [ "$remote_digest" = "null" ]; then
+                # No digest reported: download the published asset and hash it.
+                scratch=$(mktemp -d)
+                if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$asset" -D "$scratch" >/dev/null 2>&1 \
+                    && [ -f "$scratch/$asset" ]; then
+                  remote_digest="sha256:$(sha256sum "$scratch/$asset" | awk '{print $1}')"
+                else
+                  remote_digest=""
+                fi
+                rm -rf -- "$scratch"
+              fi
+              if [ -z "$remote_digest" ]; then
+                echo "Release $TAG is missing the asset $asset." >&2
+                mismatch=1
+              elif [ "$remote_digest" != "sha256:$local_sum" ]; then
+                echo "Release $TAG asset $asset differs from the file built from this tag (release ${remote_digest}, built sha256:${local_sum})." >&2
+                mismatch=1
+              else
+                echo "ok: $asset matches"
+              fi
+            done
+            if [ "$mismatch" -ne 0 ]; then
+              echo "Release $TAG already exists with different or missing assets. Resolve it by hand; nothing was changed." >&2
+              exit 1
+            fi
+            echo "Release $TAG already exists with identical assets; nothing to do."
             exit 0
           fi
           {

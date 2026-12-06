@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +26,8 @@ class ModeReconciliationTests(unittest.TestCase):
             docker = bindir / "docker"
             docker.write_text("#!/bin/sh\necho docker $* >> \"$LOG\"\ncase \" $* \" in *' ps -q '*) echo fake-id ;; esac\n")
             docker.chmod(0o755)
-            runenv = dict(os.environ, PATH=str(bindir), LOG=str(log), VESSELSTACK_SYSTEM_ROOT=str(system))
+            # Fakes first; the system tools after them (the settings loader needs python3, mktemp and rm).
+            runenv = dict(os.environ, PATH=os.pathsep.join([str(bindir), os.path.dirname(sys.executable), "/usr/bin", "/bin"]), LOG=str(log), VESSELSTACK_SYSTEM_ROOT=str(system))
             if fail_inspect: runenv["FAIL_INSPECT"] = "1"
             result = subprocess.run([str(ROOT / "scripts/reconcile-lifecycle.sh"), str(env_file), "apply"], env=runenv, capture_output=True, text=True)
             return result, log.read_text() if log.exists() else ""

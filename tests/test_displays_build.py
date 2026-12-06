@@ -162,6 +162,11 @@ class BuildTests(FirmwareBase):
         secrets = json.loads(self.secrets_path.read_text())
         self.assertNotIn(secrets["displays"]["helm"]["ota_password"], joined)
 
+    def test_wifi_outage_never_reboots_the_display(self):
+        text = (Path(__file__).resolve().parents[1] / "displays/esphome/app/vesselstack.yaml").read_text()
+        wifi = text[text.index("\nwifi:"):text.index("\nota:")]
+        self.assertIn("reboot_timeout: 0s", wifi)
+
     def test_build_renders_first_and_requires_wifi(self):
         self.set_config(None, wifi=None)
         with self.assertRaises(render.RenderError) as caught:

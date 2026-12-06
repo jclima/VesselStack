@@ -22,17 +22,42 @@ import telegram_bot
 CONTROL_SPEC = __import__("importlib.util").util.spec_from_file_location("panel_under_test", ROOT / "control-panel/app.py")
 panel = __import__("importlib.util").util.module_from_spec(CONTROL_SPEC)
 CONTROL_SPEC.loader.exec_module(panel)
-os.environ["VESSELSTACK_SYSTEM_ROOT"] = tempfile.mkdtemp(prefix="vesselstack-access-system-")
 
-MANAGED = ("BOAT_CHAT_ACCESS_TOKEN", "BOAT_CHAT_ALLOW_OPEN", "BOAT_CHAT_SETTINGS_TOKEN", "BOAT_CHAT_ENV")
+MANAGED = ("BOAT_CHAT_ACCESS_TOKEN", "BOAT_CHAT_ALLOW_OPEN", "BOAT_CHAT_SETTINGS_TOKEN", "BOAT_CHAT_ENV", "BOAT_CHAT_STATE_DIR")
+
+# The modules read these variables at call time, not at import, so a patch applied for the module's run is enough.
+# Nothing here may point into the repository: with BOAT_CHAT_STATE_DIR unset the sign-in store lands in boat-chat/.
+_MODULE_TMP = tempfile.TemporaryDirectory(prefix="vesselstack-access-system-")
+_MODULE_ENV = mock.patch.dict(os.environ, {"VESSELSTACK_SYSTEM_ROOT": _MODULE_TMP.name})
+
+# Production runs under umask 022. The lock and state trust checks rightly reject the group-writable
+# directories a umask of 002 (the Debian default for users) would give these fixtures.
+_SAVED_UMASK = None
+
+
+def setUpModule():
+    global _SAVED_UMASK
+    _SAVED_UMASK = os.umask(0o022)
+    _MODULE_ENV.start()
+
+
+def tearDownModule():
+    _MODULE_ENV.stop()
+    _MODULE_TMP.cleanup()
+    if _SAVED_UMASK is not None:
+        os.umask(_SAVED_UMASK)
 
 
 class ServerCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.saved = {key: os.environ.pop(key, None) for key in MANAGED}
-        self.saved["BOAT_CHAT_MEMORY_DB"] = os.environ.get("BOAT_CHAT_MEMORY_DB")
-        self.saved["BOAT_CHAT_PROVIDER"] = os.environ.get("BOAT_CHAT_PROVIDER")
+        self.addCleanup(self.tmp.cleanup)
+        environment = mock.patch.dict(os.environ, {}, clear=False)
+        environment.start()
+        self.addCleanup(environment.stop)  # restores every variable a test sets, including the ones set directly
+        for key in MANAGED:
+            os.environ.pop(key, None)
+        os.environ["BOAT_CHAT_STATE_DIR"] = self.tmp.name
         os.environ["BOAT_CHAT_MEMORY_DB"] = str(Path(self.tmp.name) / "m.sqlite")
         os.environ["BOAT_CHAT_PROVIDER"] = "local"
         self.env_file = Path(self.tmp.name) / "boat-chat.env"
@@ -46,12 +71,6 @@ class ServerCase(unittest.TestCase):
 
     def tearDown(self):
         self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=2)
-        for key, value in self.saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        self.tmp.cleanup()
 
     def call(self, method, path, payload=None, token=None):
         headers = {"Content-Type": "application/json"}
@@ -167,6 +186,7 @@ class SettingsTests(ServerCase):
         stub = mock.Mock()
         stub.admin_device.return_value = False
         stub.headers = {"X-Boat-Chat-Token": "t\u00f6ken", "X-Boat-Chat-Debug": "true"}
+        stub.settings_write_allowed.return_value = (False, "invalid or missing X-Boat-Chat-Token header")
         self.assertEqual(["query_plan", "context_profile"], list(app.BoatChatHandler.safe_context(stub, {})))
 
     def test_settings_token_is_required_everywhere_when_configured(self):
@@ -189,7 +209,10 @@ class SettingsTests(ServerCase):
 
     def test_every_credential_like_setting_is_secret(self):
         for key in app.SETTING_KEYS:
-            if re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD|CHAT_IDS|ACCESS_KEY)", key) and not key.endswith("MAX_TOKENS"):
+            # MAX_TOKENS and *_TOKEN_BUDGET are usage counts, not credentials.
+            if key.endswith(("MAX_TOKENS", "_TOKEN_BUDGET")):
+                continue
+            if re.search(r"(TOKEN|SECRET|API_KEY|PASSWORD|CHAT_IDS|ACCESS_KEY)", key):
                 self.assertIn(key, app.SECRET_SETTING_KEYS, key)
 
     def test_value_equal_to_base_is_not_saved_as_override(self):
@@ -297,6 +320,109 @@ class SettingsTests(ServerCase):
         self.assertEqual("", env_config.parse_env_file(self.env_file, app.SETTING_KEYS)["BOAT_CHAT_PORT"])
 
 
+class RequestHardeningTests(ServerCase):
+    def raw(self, path, host, headers=None):
+        import http.client
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.putrequest("GET", path, skip_host=True)
+            connection.putheader("Host", host)
+            for name, value in (headers or {}).items():
+                connection.putheader(name, value)
+            connection.endheaders()
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw) if raw[:1] == b"{" else {}
+        finally:
+            connection.close()
+
+    def test_stalled_chat_body_does_not_take_a_chat_slot(self):
+        import socket
+        os.environ["BOAT_CHAT_ALLOW_OPEN"] = "true"
+        self.assertEqual(15, app.BoatChatHandler.timeout)
+        stalled = []
+        try:
+            for _ in range(3):  # more than the two chat slots
+                client = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5)
+                client.sendall(b"POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n")
+                stalled.append(client)
+            status, body = self.call("POST", "/api/chat", {"message": "What is the boat name?"})
+            self.assertEqual(200, status, body)
+        finally:
+            for client in stalled:
+                client.close()
+
+    def test_over_long_message_is_refused_before_any_provider(self):
+        os.environ["BOAT_CHAT_ALLOW_OPEN"] = "true"
+        with mock.patch.object(app, "generate_answer") as generate, mock.patch.object(app, "collect_context") as collect:
+            status, body = self.call("POST", "/api/chat", {"message": "x" * (app.MAX_CHAT_MESSAGE_CHARS + 1)})
+            self.assertEqual(400, status)
+            self.assertIn(str(app.MAX_CHAT_MESSAGE_CHARS), body["error"])
+            generate.assert_not_called(); collect.assert_not_called()
+        self.assertEqual(4000, app.MAX_CHAT_MESSAGE_CHARS)
+        self.assertEqual(200, self.call("POST", "/api/chat", {"message": "x" * 4000})[0])
+
+    def test_open_mode_refuses_a_foreign_host_on_every_api_route(self):
+        os.environ["BOAT_CHAT_ALLOW_OPEN"] = "true"
+        good = f"127.0.0.1:{self.server.server_port}"
+        for path in ("/api/status", "/api/insights", "/api/settings"):
+            self.assertEqual(421, self.raw(path, "evil.example")[0], path)
+            self.assertEqual(200, self.raw(path, good)[0], path)
+        self.assertEqual(200, self.raw("/health", "evil.example")[0], "/health is unchanged")
+        self.assertEqual(421, self.call_with_host("POST", "/api/chat", {"message": "hi"}, "evil.example"))
+
+    def test_access_code_request_is_not_host_checked_outside_open_mode(self):
+        os.environ["BOAT_CHAT_ACCESS_TOKEN"] = "shared-code"
+        status, _ = self.raw("/api/status", "boat.tailnet.example", {"X-Boat-Chat-Token": "shared-code"})
+        self.assertEqual(200, status)
+
+    def call_with_host(self, method, path, payload, host):
+        import http.client
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.putrequest(method, path, skip_host=True)
+            connection.putheader("Host", host)
+            connection.putheader("Content-Type", "application/json")
+            data = json.dumps(payload).encode()
+            connection.putheader("Content-Length", str(len(data)))
+            connection.endheaders(data)
+            return connection.getresponse().status
+        finally:
+            connection.close()
+
+    def test_models_needs_access_and_the_ollama_list_is_cached(self):
+        self.assertEqual(401, self.call("GET", "/api/models")[0])
+        os.environ["BOAT_CHAT_ACCESS_TOKEN"] = "right-token"
+        app._OLLAMA_MODELS_CACHE.clear()
+        self.assertEqual(401, self.call("GET", "/api/models", token="wrong")[0])
+        with mock.patch.object(app, "http_get_json", return_value={"models": [{"name": "m1"}]}) as fetch:
+            for _ in range(3):
+                status, body = self.call("GET", "/api/models", token="right-token")
+                self.assertEqual((200, ["m1"]), (status, body["ollama_installed"]))
+            self.assertEqual(1, fetch.call_count)
+            with mock.patch.object(app.time, "monotonic", return_value=time_after_cache()):
+                app.ollama_installed_models()
+            self.assertEqual(2, fetch.call_count)
+        app._OLLAMA_MODELS_CACHE.clear()
+
+    def test_health_without_access_omits_provider_and_model_names(self):
+        status, body = self.call("GET", "/health")
+        self.assertEqual((200, True), (status, body["ok"]))
+        self.assertIn("ready", body)
+        for key in ("provider", "fallback_provider", "models", "memory", "sessions"):
+            self.assertNotIn(key, body)
+        self.assertNotIn("provider", body["readiness"]["layers"]["answer_provider"])
+        os.environ["BOAT_CHAT_ACCESS_TOKEN"] = "right-token"
+        status, body = self.call("GET", "/health", token="right-token")
+        self.assertIn("provider", body)
+        self.assertIn("models", body)
+
+
+def time_after_cache():
+    import time
+    return time.monotonic() + app.OLLAMA_MODELS_CACHE_SECONDS + 1
+
+
 class PrecedenceTests(unittest.TestCase):
     def test_single_env_variable_selects_the_file_for_both_services(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -363,9 +489,12 @@ class ComposeBindTests(unittest.TestCase):
 
     def test_data_services_default_to_loopback(self):
         services = self.ports()
-        for name in ("influxdb", "prometheus", "mosquitto"):
+        for name in ("influxdb", "prometheus"):
             self.assertEqual(1, len(services[name]), name)
             self.assertTrue(services[name][0].startswith("${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:"), name)
+        # MQTT has its own bind (displays on the LAN may need it); the installer writes the effective value.
+        self.assertEqual(1, len(services["mosquitto"]))
+        self.assertTrue(services["mosquitto"][0].startswith("${MQTT_BIND_ADDRESS:-127.0.0.1}:"))
 
     def test_web_services_have_configurable_bind(self):
         services = self.ports()
@@ -377,7 +506,7 @@ class ComposeBindTests(unittest.TestCase):
         services = self.ports()
         for name in ("influxdb", "prometheus", "mosquitto", "grafana", "homepage"):
             for mapping in services[name]:
-                self.assertRegex(mapping, r"^\$\{VESSELSTACK_(DATA|WEB)_BIND_ADDRESS:-")
+                self.assertRegex(mapping, r"^\$\{(VESSELSTACK_(DATA|WEB)|MQTT)_BIND_ADDRESS:-")
 
     def test_example_env_and_installer_know_the_bind_variables(self):
         example = (ROOT / "vesselstack.example.env").read_text()

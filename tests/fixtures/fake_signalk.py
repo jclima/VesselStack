@@ -7,12 +7,17 @@ restart). With --rest it instead serves GET /signalk/v1/api/vessels/self from RE
 until --duration seconds pass. When the client subscribed to NOTIFICATION_PATH it also raises an alarm
 notification after --alarm-at seconds and clears it (value null) after --clear-at seconds. With --token, connections without "Authorization: Bearer <token>"
 are rejected with 401. Uses the same pinned websockets as the bridge.
+
+With --access (REST mode) it also fakes Signal K's device access requests (see AccessState): GET
+/skServer/loginStatus, POST /signalk/v1/access/requests and GET /signalk/v1/requests/<id>, all without
+authentication as in Signal K 2.x. These routes are answered before the --token check.
 """
 import argparse
 import json
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SELF = "vessels.urn:mrn:signalk:uuid:00000000-0000-4000-8000-000000000001"
@@ -80,11 +85,77 @@ REST_TREE = {
 }
 
 
-def serve_rest(port: int, token: str = "", tree=None, redirect: bool = False, big: int = 0):
+ACCESS_TOKEN = "fake.access-token"
+
+
+class AccessState:
+    """Mutable state of the fake device access requests (Signal K 2.27 behaviour).
+
+    ``outcome`` APPROVED or DENIED is reached on the ``approve_after``-th poll; ``allow`` False answers the
+    POST with 403; ``restarted`` True answers every poll with 500 "not found" (requests are lost on a
+    restart); a second POST while one is pending answers 400. ``login`` is the loginStatus document.
+    """
+
+    def __init__(self, outcome="APPROVED", approve_after=2, token=ACCESS_TOKEN, allow=True,
+                 restarted=False, login=None):
+        self.outcome, self.approve_after, self.token = outcome, approve_after, token
+        self.allow, self.restarted = allow, restarted
+        self.login = login if login is not None else {
+            "status": "notLoggedIn", "readOnlyAccess": False, "authenticationRequired": True,
+            "allowDeviceAccessRequests": True}
+        self.posts = []
+        self.requests = {}   # request id -> number of polls
+
+    def handle(self, handler, method):
+        """Answer an access route and return True, or return False for any other path."""
+        path = handler.path
+        if method == "GET" and path == "/skServer/loginStatus":
+            return _send_json(handler, 200, self.login)
+        if method == "POST" and path == "/signalk/v1/access/requests":
+            length = int(handler.headers.get("Content-Length") or 0)
+            body = json.loads(handler.rfile.read(length) or b"{}")
+            self.posts.append(body)
+            if not self.allow:
+                return _send_json(handler, 403, {"message": "Device access requests are not allowed"})
+            pending = [rid for rid, polls in self.requests.items() if polls < self.approve_after]
+            if pending and not self.restarted:
+                return _send_json(handler, 400, {"message": "A device with clientId already requested access"})
+            rid = str(uuid.uuid4())
+            self.requests[rid] = 0
+            return _send_json(handler, 202, {"state": "PENDING", "requestId": rid,
+                                             "href": "/signalk/v1/requests/" + rid})
+        prefix = "/signalk/v1/requests/"
+        if method == "GET" and path.startswith(prefix):
+            rid = path[len(prefix):]
+            if self.restarted or rid not in self.requests:
+                return _send_json(handler, 500, {"message": "Unable to check request: not found"})
+            self.requests[rid] += 1
+            if self.requests[rid] < self.approve_after:
+                return _send_json(handler, 200, {"state": "PENDING", "requestId": rid})
+            result = {"permission": self.outcome}
+            if self.outcome == "APPROVED":
+                result["token"] = self.token
+            return _send_json(handler, 200, {"state": "COMPLETED", "requestId": rid, "statusCode": 200,
+                                             "accessRequest": result})
+        return False
+
+
+def _send_json(handler, status, document):
+    body = json.dumps(document).encode()
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+    return True
+
+
+def serve_rest(port: int, token: str = "", tree=None, redirect: bool = False, big: int = 0, access=None):
     """A stdlib HTTP server for REST_TREE; returns (server, thread). ``token`` demands a Bearer header.
 
     ``redirect`` answers 302 to another host (to prove redirects are refused); ``big`` pads the body
     with that many bytes (to prove the size cap). Port 0 picks a free one: read server.server_port.
+    ``access`` (an AccessState) adds the device access request routes.
     """
     document = tree if tree is not None else REST_TREE
 
@@ -93,6 +164,8 @@ def serve_rest(port: int, token: str = "", tree=None, redirect: bool = False, bi
 
         def do_GET(self):   # noqa: N802
             Handler.seen.append((self.path, self.headers.get("Authorization")))
+            if access is not None and access.handle(self, "GET"):
+                return
             if token and self.headers.get("Authorization") != f"Bearer {token}":
                 self.send_response(401)
                 self.end_headers()
@@ -118,6 +191,13 @@ def serve_rest(port: int, token: str = "", tree=None, redirect: bool = False, bi
             except (BrokenPipeError, ConnectionResetError):   # the client gave up (size cap test)
                 pass
 
+        def do_POST(self):   # noqa: N802
+            Handler.seen.append((self.path, self.headers.get("Authorization")))
+            if access is not None and access.handle(self, "POST"):
+                return
+            self.send_response(404)
+            self.end_headers()
+
         def log_message(self, *_args):
             pass
 
@@ -139,9 +219,20 @@ def main():
     parser.add_argument("--token", default="")
     parser.add_argument("--alarm-at", type=float, default=3.0)
     parser.add_argument("--clear-at", type=float, default=8.0)
+    parser.add_argument("--access", action="store_true", help="REST mode: fake device access requests")
+    parser.add_argument("--access-outcome", choices=("APPROVED", "DENIED"), default="APPROVED")
+    parser.add_argument("--access-disabled", action="store_true", help="answer access requests with 403")
+    parser.add_argument("--access-restarted", action="store_true", help="answer every poll with 500 not found")
+    parser.add_argument("--read-only-access", action="store_true", help="loginStatus readOnlyAccess true")
     args = parser.parse_args()
     if args.rest:
-        server, _thread = serve_rest(args.port, args.token)
+        access = None
+        if args.access:
+            access = AccessState(outcome=args.access_outcome, allow=not args.access_disabled,
+                                 restarted=args.access_restarted)
+            access.login["readOnlyAccess"] = args.read_only_access
+            access.login["allowDeviceAccessRequests"] = not args.access_disabled
+        server, _thread = serve_rest(args.port, args.token, access=access)
         time.sleep(args.duration)
         server.shutdown()
         return 0

@@ -85,12 +85,29 @@ class ProcessRunnerTests(unittest.TestCase):
         parent = self.root / "parent.py"
         parent.write_text("import os, subprocess, sys, time\nopen(sys.argv[3], 'w').write(f'{os.getpid()} {os.getpgid(0)}')\nsubprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\nprint('grandchild-started', flush=True)\ntime.sleep(10)\n")
         operation = self.operation()
-        with self.assertRaisesRegex(RuntimeError, "command timed out"):
-            self.updates.run_command([sys.executable, str(parent), str(grandchild), str(pid_file), str(parent_meta)], self.root, operation, timeout=0.2)
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not pid_file.exists():
-            time.sleep(0.02)
-        self.assertTrue(pid_file.exists())
+        # The runner's timeout clock starts when the parent is spawned. Interpreter startup on a slow
+        # host (e.g. a Raspberry Pi) can exceed the timeout before the grandchild exists, which would
+        # test startup speed instead of the kill. Hold the runner's clock until both processes have
+        # recorded their pids (bounded, so a broken child still fails rather than hangs), then let the
+        # 0.2 s timeout run in real time.
+        real_monotonic = time.monotonic
+        clock = {"base": None, "ready_at": None}
+
+        def gated_monotonic() -> float:
+            now = real_monotonic()
+            if clock["base"] is None:
+                clock["base"] = now
+            if clock["ready_at"] is None:
+                if all(path.exists() and path.stat().st_size for path in (pid_file, parent_meta)) or now - clock["base"] > 30:
+                    clock["ready_at"] = now
+                else:
+                    return clock["base"]
+            return clock["base"] + (now - clock["ready_at"])
+
+        with mock.patch.object(self.updates.time, "monotonic", gated_monotonic):
+            with self.assertRaisesRegex(RuntimeError, "command timed out"):
+                self.updates.run_command([sys.executable, str(parent), str(grandchild), str(pid_file), str(parent_meta)], self.root, operation, timeout=0.2)
+        self.assertTrue(pid_file.exists(), "grandchild never recorded its pid within 30 s")
         self.assertTrue(parent_meta.exists())
         grandchild, child_group = (int(value) for value in pid_file.read_text().split())
         parent_pid, parent_group = (int(value) for value in parent_meta.read_text().split())
@@ -109,6 +126,21 @@ class ProcessRunnerTests(unittest.TestCase):
             except ProcessLookupError:
                 pass
             self.fail(f"SIGTERM-ignoring child remained alive after process-group timeout: ps state={state!r}, parent={parent_pid}")
+
+
+# Production runs under umask 022. The lock and state trust checks rightly reject the group-writable
+# directories a umask of 002 (the Debian default for users) would give these fixtures.
+_SAVED_UMASK = None
+
+
+def setUpModule():
+    global _SAVED_UMASK
+    _SAVED_UMASK = os.umask(0o022)
+
+
+def tearDownModule():
+    if _SAVED_UMASK is not None:
+        os.umask(_SAVED_UMASK)
 
 
 if __name__ == "__main__":

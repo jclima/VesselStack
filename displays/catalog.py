@@ -418,7 +418,7 @@ def _download(request, opener, deadline: float):
         if 300 <= exc.code < 400:
             return None, "the Signal K server redirected the request; redirects are refused"
         if exc.code in (401, 403):
-            return None, f"the Signal K server refused access (HTTP {exc.code}); check DISPLAYS_SIGNALK_TOKEN"
+            return None, f"the Signal K server refused access (HTTP {exc.code}); check SIGNALK_READ_TOKEN (sudo vesselstackctl signalk-token status) or DISPLAYS_SIGNALK_TOKEN"
         return None, f"the Signal K server answered HTTP {exc.code}"
     except TimeoutError:
         return None, "the Signal K server answered too slowly"

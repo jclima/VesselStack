@@ -1,0 +1,12 @@
+[Unit]
+Description=Check every minute whether the Signal K owner approved VesselStack read access
+
+[Timer]
+# A calendar timer keeps firing even while the service is skipped by its ConditionPathExists.
+OnCalendar=minutely
+AccuracySec=10s
+Persistent=false
+Unit=vesselstack-signalk-token.service
+
+[Install]
+WantedBy=timers.target

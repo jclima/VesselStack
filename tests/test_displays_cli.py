@@ -129,7 +129,7 @@ class CliTests(unittest.TestCase):
         self.assertTrue(self.sec()["displays"]["helm"]["mqtt_password"])
         self.assertEqual(oct(self.config.stat().st_mode & 0o777), "0o644")
         self.assertEqual(oct(self.secrets.stat().st_mode & 0o777), "0o600")
-        self.assertIn(["docker", "kill", "-s", "HUP", mqtt_auth.CONTAINER], self.runner.calls)
+        self.assertIn(["docker", "exec", mqtt_auth.CONTAINER, "kill", "-HUP", "1"], self.runner.calls)
         text = self.output()
         self.assertIn("MQTT username: vsdisp-helm", text)
         self.assertIn("display export", text)
@@ -523,7 +523,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(after["displays"]["aux"], before["displays"]["aux"])
         self.assertEqual(after["bridge"], before["bridge"])
         self.assertIn("reflashed", self.output())
-        self.assertIn(["docker", "kill", "-s", "HUP", mqtt_auth.CONTAINER], self.runner.calls)
+        self.assertIn(["docker", "exec", mqtt_auth.CONTAINER, "kill", "-HUP", "1"], self.runner.calls)
 
     def test_rotate_covers_every_generated_key_and_keeps_others(self):
         self.add("helm")
@@ -1070,7 +1070,9 @@ class EditorTests(unittest.TestCase):
         self.assertIs(ready["docker_available"], True)
         self.assertIs(ready["esphome_image_present"], True)
         self.assertFalse(ready["data_bind_non_loopback"])
-        self.assertIn("lan", ready["data_bind_hint"])
+        # E5: the hint points at MQTT_BIND_ADDRESS (opens MQTT only), not at the shared data bind.
+        self.assertIn("MQTT_BIND_ADDRESS", ready["data_bind_hint"])
+        self.assertIn("not InfluxDB or Prometheus", ready["data_bind_hint"])
         self.assertEqual(ready["firmware"]["status"], "none")
         self.assertIsNone(ready["last_flash"])
         self.assertIsInstance(ready["free_disk_bytes"], int)

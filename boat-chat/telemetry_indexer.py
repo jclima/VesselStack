@@ -8,13 +8,16 @@ import fcntl
 import json
 import math
 import re
+import sys
 import time
+import urllib.error
 import datetime as dt
 from typing import Any
 
 import app
 import data_age
 import memory_index
+import session_store
 import telemetry_cache
 import profile_runtime
 
@@ -68,12 +71,54 @@ def _error_payload(payload: Any) -> str | None:
             if payload.get(key):
                 return key
         current = payload.get("current_telemetry")
-        if isinstance(current, dict) and current.get("signalk_error"):
+        auth_required = isinstance(current, dict) and current.get("signalk_error_kind") == "signalk_auth_required"
+        if isinstance(current, dict) and current.get("signalk_error") and not auth_required:
             return "signalk_error"
         availability = payload.get("source_availability")
         if isinstance(availability, dict) and availability.get("home_assistant") == "error":
             return "home_assistant_error"
+        if auth_required:
+            return "signalk_auth_required"   # a logged skip (exit 0), still recorded in the stored summary
     return None
+
+
+SIGNALK_AUTH_SKIP_HINT = "Signal K needs a read token; run: sudo vesselstackctl signalk-token request"
+HA_AUTH_REQUIRED_ERROR = ("Home Assistant rejected VesselStack's API token (HTTP {code}); "
+                          "replace the Home Assistant token in VesselStack's configuration")
+HA_TOKEN_MISSING_ERROR = ("Home Assistant needs an API token and HOME_ASSISTANT_TOKEN is not set "
+                          "(optional; README \"Home Assistant token for Boat Chat\")")
+HA_TOKEN_SKIP_HINT = ("Home Assistant token not set (HOME_ASSISTANT_TOKEN is empty; optional, see README "
+                      "\"Home Assistant token for Boat Chat\")")
+# Failure kinds that are a logged skip (exit 0) rather than a failed run, with the reason logged for each.
+SKIP_KINDS = {"signalk_auth_required": None, "ha_token_missing": HA_TOKEN_SKIP_HINT}
+
+
+def _ha_token_configured() -> bool:
+    """True when VesselStack sends Home Assistant an Authorization header (HOME_ASSISTANT_TOKEN or MCP config)."""
+    try:
+        return "Authorization" in app.load_auth_headers("ha")
+    except Exception:
+        return True   # cannot tell: keep treating a 401/403 as a rejected token (a failure)
+
+
+def _failure(exc: Exception, source: str | None = None) -> dict[str, Any]:
+    """error, error_class and, for a credential problem, error_kind; never carries a token or response body."""
+    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+        code = exc.code
+        exc.close()
+        if source == "home_assistant":
+            if not _ha_token_configured():
+                # No token was sent: the optional token is not set, not rejected. A logged skip (exit 0).
+                return {"error": HA_TOKEN_MISSING_ERROR, "error_class": "HTTPError", "error_kind": "ha_token_missing"}
+            return {"error": HA_AUTH_REQUIRED_ERROR.format(code=code), "error_class": "HTTPError",
+                    "error_kind": "ha_auth_required"}
+        if source == "signalk":
+            return {"error": app.SIGNALK_AUTH_REQUIRED_ERROR, "error_class": "HTTPError",
+                    "error_kind": "signalk_auth_required"}
+    if isinstance(exc, ValueError) and str(exc) == "signalk_auth_required":
+        return {"error": app.SIGNALK_AUTH_REQUIRED_ERROR, "error_class": type(exc).__name__,
+                "error_kind": "signalk_auth_required"}
+    return {"error": str(exc), "error_class": type(exc).__name__}
 
 
 def _safe_result(ok: bool, count: int, failed: int, error_class: str | None = None) -> dict[str, Any]:
@@ -106,8 +151,7 @@ def refresh_item(category: str, key: str, func, results: list[dict[str, Any]]) -
                 "key": key,
                 "ok": False,
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "error": str(exc),
-                "error_class": type(exc).__name__,
+                **_failure(exc),
             }
         )
 
@@ -176,6 +220,8 @@ def refresh_all() -> dict[str, Any]:
     # only when it is missing, empty or the bundled knowledge files changed. A failure
     # is recorded here and never stops the telemetry refresh below.
     refresh_item("memory_index", "documents", memory_index.ensure, results)
+    # Bound the growth of chat audit tables (maintenance tasks are never pruned).
+    refresh_item("session_store", "prune", lambda: session_store.prune(older_than_days=180), results)
 
     for direction in ["first", "last"]:
         key = app.engine_run_cache_key(direction, 365, app.ENGINE_RUNNING_RPM)
@@ -222,12 +268,15 @@ def refresh_all() -> dict[str, Any]:
             results,
         )
 
-    shore_keys: set[str] = {"off:30d", "on:30d", "any:30d"}
+    # The cache key carries a profile suffix, so build the keep-set from the
+    # same function the writer uses, plus the keys the calls below return.
+    shore_keys: set[str] = {app.shore_power_cache_key(state, 30) for state in ("off", "on", None)}
     for message in ["When did shore power turn off?", "When did shore power turn on?", "What is shore power status?"]:
         started_item = time.monotonic()
         try:
             summary = app.shore_power_history_summary(message, use_cache=False)
             key = app.shore_power_cache_key(summary.get("target_state"), int(summary.get("lookback_days", 30)))
+            shore_keys.add(key)
             results.append(
                 {
                     "category": "shore_power_history",
@@ -244,7 +293,8 @@ def refresh_all() -> dict[str, Any]:
                     "key": message,
                     "ok": False,
                     "elapsed_ms": int((time.monotonic() - started_item) * 1000),
-                    "error": str(exc),
+                    # Shore-power history is read from Home Assistant's /api/history.
+                    **_failure(exc, source="home_assistant"),
                 }
             )
 
@@ -305,7 +355,8 @@ def refresh_latest_context() -> dict[str, Any]:
         "profile_diagnostic": runtime.get("diagnostic"),
         "ais": app.current_ais_context(limit=12),
         "source_availability": {
-            "signalk": "unknown" if current_telemetry.get("signalk_error") else "available",
+            "signalk": "auth_required" if current_telemetry.get("signalk_error_kind") == "signalk_auth_required"
+            else "unknown" if current_telemetry.get("signalk_error") else "available",
             "home_assistant": "error" if ha_configured and non_404_ha_error else "unknown" if ha_errors else "available",
             "home_assistant_configured": ha_configured,
         },
@@ -323,11 +374,14 @@ def _unit_factor_to_ft(unit: Any) -> float | None:
     }.get(normalized)
 
 
-def distance_ft_from_ha(state: Any) -> float | None:
+def distance_ft_from_ha(state: Any, *, require_fresh: bool = True) -> float | None:
+    """Feet from a Home Assistant state.  Sensors must be fresh; a configuration
+    helper (input_number.dock_radius) is valid until changed, so callers pass
+    require_fresh=False for it."""
     if not isinstance(state, dict):
         return None
     stamp_text = state.get("last_reported") or state.get("last_updated")
-    if stamp_text:
+    if stamp_text and require_fresh:
         try:
             stamp = dt.datetime.fromisoformat(str(stamp_text).replace("Z", "+00:00")).timestamp()
             age = time.time() - stamp
@@ -369,6 +423,9 @@ def refresh_solar_inference(
     shore = ha_states.get("binary_sensor.shore_power_connected", {})
     underway = ha_states.get("input_boolean.underway_mode", {})
     distance_from_dock = ha_states.get("sensor.distance_from_dock", {})
+    # input_number.dock_radius is a configuration helper: its value is valid until
+    # the owner changes it, so (unlike the shore-power and distance sensors) it is
+    # deliberately NOT subject to the 10-minute freshness test.
     dock_radius = ha_states.get("input_number.dock_radius", {})
     now = time.time()
     runtime_obj = runtime or profile_runtime.current()
@@ -424,7 +481,7 @@ def refresh_solar_inference(
         shore_power_state=shore.get("state") if isinstance(shore, dict) else None,
         underway_state=underway.get("state") if isinstance(underway, dict) else None,
         distance_from_dock_ft=distance_ft_from_ha(distance_from_dock),
-        dock_radius_ft=distance_ft_from_ha(dock_radius),
+        dock_radius_ft=distance_ft_from_ha(dock_radius, require_fresh=False),
         port_rpm=values.get("propulsion.port.revolutions"),
         starboard_rpm=values.get("propulsion.starboard.revolutions"),
         battery_power_w=values.get(f"{primary['path']}.power"),
@@ -469,10 +526,35 @@ def main() -> None:
                 payload = refresh_latest_context() if mode == "sample" else refresh_all()
             if mode == "sample":
                 error = _error_payload(payload)
-                result = _safe_result(error is None, 1, int(error is not None), error)
+                if error == "signalk_auth_required":
+                    # Not a failure of the timer: Signal K needs a read token the owner has not approved yet.
+                    print("telemetry sample skipped: Signal K requires a read token "
+                          "(owner: sudo vesselstackctl signalk-token request)", file=sys.stderr)
+                    result = _safe_result(True, 1, 0, error)
+                else:
+                    result = _safe_result(error is None, 1, int(error is not None), error)
             else:
-                failed = sum(1 for item in payload.get("items", []) if not item.get("ok"))
-                result = _safe_result(failed == 0, len(payload.get("items", [])), failed, "refresh_failed" if failed else None)
+                items = payload.get("items", [])
+                failures = [item for item in items if not item.get("ok")]
+                if failures and all(item.get("error_kind") in SKIP_KINDS for item in failures):
+                    # Only a missing optional credential (the Signal K read token not approved yet, or no
+                    # HOME_ASSISTANT_TOKEN): a logged skip, not a failed unit. The items stay ok:false in the
+                    # payload; doctor/status report the Signal K data WARN. A rejected token still fails.
+                    kinds = sorted({str(item["error_kind"]) for item in failures})
+                    for kind in kinds:
+                        count = sum(1 for item in failures if item.get("error_kind") == kind)
+                        print(f"telemetry index skipped {count} items: {SKIP_KINDS[kind] or SIGNALK_AUTH_SKIP_HINT}",
+                              file=sys.stderr)
+                    result = _safe_result(True, len(items), 0, kinds[0] if len(kinds) == 1 else "credentials_missing")
+                    result["skipped"] = len(failures)
+                    if len(kinds) > 1:
+                        result["error_kinds"] = kinds
+                else:
+                    failed = len(failures)
+                    result = _safe_result(failed == 0, len(items), failed, "refresh_failed" if failed else None)
+                    kinds = sorted({str(item["error_kind"]) for item in failures if item.get("error_kind")})
+                    if kinds:
+                        result["error_kinds"] = kinds
             print(json.dumps(result if args.quiet else payload, separators=(",", ":") if args.quiet else None,
                              indent=None if args.quiet else 2, sort_keys=not args.quiet))
     except Exception as exc:

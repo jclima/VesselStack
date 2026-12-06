@@ -1,10 +1,16 @@
 #!/bin/bash
 
 set -euo pipefail
+# A bare check (test, grep -q) that fails under set -e exits without a message; name the line instead.
+trap 'echo "FAIL: unexpected exit at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # Unattended by default: nothing in this file may block on a prompt. The interactive
 # cases below unset it for their own runs and feed answers from a file.
 export VESSELSTACK_NONINTERACTIVE=true
+# The fake curl answers every first-run account probe with an empty body ("unknown"), which the
+# installer retries 6 times 5 s apart on each --start run; one attempt and no delay keeps the suite fast.
+# tests/test_firstrun_warning.py covers the probe and its retries.
+export VESSELSTACK_FIRSTRUN_ATTEMPTS=1 VESSELSTACK_FIRSTRUN_DELAY=0
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # The installer edits a config file only inside root-controlled folders, so a root run keeps its
 # scratch space under /usr/local/share rather than the sticky, world-writable /tmp.
@@ -14,7 +20,23 @@ if [ "$(id -u)" -eq 0 ]; then
 else
     TEST_ROOT=$(mktemp -d)
 fi
-trap 'rm -rf -- "$TEST_ROOT"' EXIT
+# The installer refuses a uid-0 service account, so a root run installs for a dedicated non-root
+# account (created here when missing, removed on exit only when this suite created it).
+SVC_USER=$(id -un)
+SVC_CREATED=""
+if [ "$(id -u)" -eq 0 ]; then
+    SVC_USER=vsstest
+    if ! id "$SVC_USER" >/dev/null 2>&1; then
+        useradd --system --no-create-home --user-group --shell /usr/sbin/nologin "$SVC_USER"
+        SVC_CREATED=1
+    fi
+    chmod 0755 "$TEST_ROOT"
+fi
+vs_cleanup() {
+    rm -rf -- "$TEST_ROOT"
+    if [ -n "$SVC_CREATED" ]; then userdel "$SVC_USER" 2>/dev/null || true; fi
+}
+trap vs_cleanup EXIT
 FAKE_BIN="$TEST_ROOT/bin"
 APP_ROOT="$TEST_ROOT/opt/vesselstack"
 DATA_ROOT="$TEST_ROOT/opt/vesselstack-data"
@@ -121,8 +143,9 @@ exit 0
 PIP
     chmod +x "$3/bin/pip"
     # A usable interpreter in the venv (the memory index runs with it); omitted on
-    # request to exercise the failure path.
-    [ -n "${FAKE_VENV_NO_PYTHON:-}" ] || ln -s /usr/bin/python3 "$3/bin/python"
+    # request to exercise the failure path. -f: like the real venv module, a rerun over an
+    # existing environment (scripts/install-displays-venv.sh refreshes it) succeeds quietly.
+    [ -n "${FAKE_VENV_NO_PYTHON:-}" ] || ln -sf /usr/bin/python3 "$3/bin/python"
     exit 0
 fi
 exec /usr/bin/python3 "$@"
@@ -136,6 +159,23 @@ PATH=\$(printf '%s' "\$PATH" | tr ':' '\\n' | grep -vxF "$FAKE_BIN" | paste -sd:
 exec runuser "\$@"
 EOF
 chmod +x "$FAKE_BIN/docker" "$FAKE_BIN/systemctl" "$FAKE_BIN/python3" "$FAKE_BIN/curl" "$FAKE_BIN/runuser"
+# A --start run with the firewall disabled calls the installed vesselstack-firewall remove with this test's
+# settings and system root, and the helper uses absolute iptables paths (not PATH); point it at logging stubs
+# so a root run on a real VesselStack host never changes the host's firewall rules.
+cat > "$FAKE_BIN/fake-iptables" <<'EOF'
+#!/bin/bash
+printf '%s %s\n' "$(basename "$0")" "$*" >> "$(dirname "$0")/firewall.log"
+case "$(basename "$0")" in *-restore) cat >/dev/null ;; esac
+# No rule exists: -C (check) fails, so remove's "while -C; do -D" loop ends at once.
+for argument in "$@"; do [ "$argument" != -C ] || exit 1; done
+exit 0
+EOF
+chmod +x "$FAKE_BIN/fake-iptables"
+for fw_command in ip6tables iptables-restore ip6tables-restore; do
+    ln -sf fake-iptables "$FAKE_BIN/fake-$fw_command"
+done
+export VESSELSTACK_IPTABLES="$FAKE_BIN/fake-iptables" VESSELSTACK_IP6TABLES="$FAKE_BIN/fake-ip6tables"
+export VESSELSTACK_IPTABLES_RESTORE="$FAKE_BIN/fake-iptables-restore" VESSELSTACK_IP6TABLES_RESTORE="$FAKE_BIN/fake-ip6tables-restore"
 
 cat > "$CONFIG" <<EOF
 BOAT_NAME="Test Vessel"
@@ -146,9 +186,9 @@ BOAT_LOA_M=""
 BOAT_BEAM_M=""
 BOAT_TIMEZONE="UTC"
 BOAT_UNITS="metric"
-VESSELSTACK_USER="$(id -un)"
-VESSELSTACK_UID="$(id -u)"
-VESSELSTACK_GID="$(id -g)"
+VESSELSTACK_USER="$SVC_USER"
+VESSELSTACK_UID="$(id -u "$SVC_USER")"
+VESSELSTACK_GID="$(id -g "$SVC_USER")"
 VESSELSTACK_ROOT="$APP_ROOT"
 VESSELSTACK_DATA="$DATA_ROOT"
 VESSELSTACK_BACKUP="$TEST_ROOT/backups"
@@ -221,6 +261,9 @@ old_inode=$(stat -c %i "$SBIN/vesselstackctl")
 exec 9< "$SBIN/vesselstackctl"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null
+# Parents the installer had to create stay traversable for the service user (uutils install, the default on
+# Ubuntu 26.04, would otherwise make them root-only under the installer's umask 077).
+[ "$(stat -c %a "$TEST_ROOT/opt")" = 755 ] || { echo "FAIL: $TEST_ROOT/opt is not 0755 after the install" >&2; exit 1; }
 # Node-RED is optional and off by default: no environment file, no data directory, no secrets.
 grep -qx 'NODERED_ENABLE=false' "$APP_ROOT/config/vesselstack.env"
 test ! -e "$APP_ROOT/config/nodered.env"
@@ -259,7 +302,7 @@ test -s "$SYSTEM_ROOT/etc/systemd/system/vesselstack-telemetry-indexer.timer"
 # The displays bridge unit is always rendered but stays disabled by default.
 unit="$SYSTEM_ROOT/etc/systemd/system/vesselstack-displays-bridge.service"
 test -s "$unit"
-grep -q "^User=$(id -un)\$" "$unit"
+grep -q "^User=$SVC_USER\$" "$unit"
 grep -q "^EnvironmentFile=$APP_ROOT/config/displays-bridge.env\$" "$unit"
 grep -q "^ExecStart=$APP_ROOT/displays/.venv/bin/python $APP_ROOT/displays/bridge.py\$" "$unit"
 grep -qx "Environment=VESSELSTACK_DISPLAYS_STATE_DIR=$DATA_ROOT/displays-bridge" "$unit"
@@ -297,7 +340,7 @@ fi
 ALERTS_UNIT="$SYSTEM_ROOT/etc/systemd/system/vesselstack-alerts.service"
 ALERTS_TIMER="$SYSTEM_ROOT/etc/systemd/system/vesselstack-alerts.timer"
 grep -qx 'Type=oneshot' "$ALERTS_UNIT"
-grep -qx "User=$(id -un)" "$ALERTS_UNIT" || grep -q '^User=.\+' "$ALERTS_UNIT"
+grep -qx "User=$SVC_USER" "$ALERTS_UNIT" || grep -q '^User=.\+' "$ALERTS_UNIT"
 grep -qx 'ProtectSystem=strict' "$ALERTS_UNIT"
 grep -qx "ReadWritePaths=$DATA_ROOT/alerts" "$ALERTS_UNIT"
 grep -qx 'ExecStart=/usr/bin/python3 -I /usr/local/libexec/vesselstack/vesselstack-alerts.py run' "$ALERTS_UNIT"
@@ -307,6 +350,8 @@ if grep -q '@[A-Z_]*@' "$ALERTS_UNIT" "$ALERTS_TIMER"; then echo "Unrendered pla
 test "$(stat -c '%u:%a' "$SYSTEM_ROOT/usr/local/libexec/vesselstack/vesselstack-alerts.py")" = "0:755"
 test -d "$DATA_ROOT/alerts"
 grep -qx 'ALERTS_ENABLE=false' "$APP_ROOT/config/boat-chat.env"
+# SIGNALK_READ_TOKEN is empty by default: boat-chat.env carries no line for it.
+if grep -q '^SIGNALK_READ_TOKEN=' "$APP_ROOT/config/boat-chat.env"; then echo "Default install wrote SIGNALK_READ_TOKEN to boat-chat.env" >&2; exit 1; fi
 grep -qx 'disable vesselstack-alerts.timer' "$FAKE_BIN/systemctl.log"
 if grep -qx 'enable vesselstack-alerts.timer' "$FAKE_BIN/systemctl.log"; then
     echo "The alerts timer was enabled with ALERTS_ENABLE=false" >&2
@@ -326,6 +371,12 @@ grep -qx 'ExecStart=/usr/local/lib/vesselstack-recovery/restore-boot' "$RECOVERY
 grep -qx 'ConditionPathExists=/var/lib/vesselstack/restore/current' "$RECOVERY_UNIT"
 grep -qx 'RefuseManualStart=yes' "$RECOVERY_UNIT"
 grep -qx 'enable boot-vesselstack-restore.service' "$FAKE_BIN/systemctl.log"
+# The boot resume unit (it only acts while a resume marker exists) is enabled and never started.
+grep -qx 'enable vesselstack-resume.service' "$FAKE_BIN/systemctl.log"
+if grep -Eq '^(start|restart|enable --now) .*vesselstack-resume' "$FAKE_BIN/systemctl.log"; then
+    echo "The boot resume unit was started by the installer" >&2
+    exit 1
+fi
 if grep -Eq '^(start|restart|enable --now) .*boot-vesselstack-restore' "$FAKE_BIN/systemctl.log"; then
     echo "The boot recovery unit was started by the installer" >&2
     exit 1
@@ -629,7 +680,7 @@ index_chunks() {
 }
 test -s "$memory_db"
 [ "$(index_chunks "$memory_db")" -gt 0 ] || { echo "Fresh install did not build the memory index" >&2; exit 1; }
-grep -q -- "^-u $(id -un) -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 BOAT_CHAT_STATE_DIR=$DATA_ROOT/boat-chat BOAT_CHAT_ENV=$DATA_ROOT/boat-chat/boat-chat.env $APP_ROOT/boat-chat/.venv/bin/python $APP_ROOT/boat-chat/memory_index.py ensure\$" "$TEST_ROOT/runuser.log"
+grep -q -- "^-u $SVC_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 BOAT_CHAT_STATE_DIR=$DATA_ROOT/boat-chat BOAT_CHAT_ENV=$DATA_ROOT/boat-chat/boat-chat.env $APP_ROOT/boat-chat/.venv/bin/python $APP_ROOT/boat-chat/memory_index.py ensure\$" "$TEST_ROOT/runuser.log"
 # Idempotent: nothing changed, nothing rebuilt (and nothing printed as a warning).
 rerun_output=$(env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$REPO_ROOT/install.sh" --config "$CONFIG" 2>&1)
@@ -732,10 +783,7 @@ test -z "$(find "$APP_ROOT/boat-chat" -not -type l \( -perm -g=w -o -perm -o=w \
 # Non-root service user: ownership model, symlink refusal and quarantine relocation.
 # Needs a real second account, so it only runs as root where useradd exists.
 if [ "$(id -u)" -eq 0 ] && command -v useradd >/dev/null; then
-    svc="vsstest$$"
-    useradd --system --no-create-home --user-group --shell /usr/sbin/nologin "$svc"
-    trap 'rm -rf -- "$TEST_ROOT"; userdel "$svc" 2>/dev/null || true' EXIT
-    chmod 0755 "$TEST_ROOT"
+    svc="$SVC_USER"
     svc_gid=$(id -g "$svc")
     APP2="$TEST_ROOT/opt2/vesselstack"
     DATA2="$TEST_ROOT/opt2/vesselstack-data"
@@ -917,21 +965,32 @@ env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$ON_APP/installer/install.sh" --config "$ON_APP/config/vesselstack.env" >/dev/null
 test ! -e "$BENV"
 test "$(jq -r '.mqtt_host' "$DJSON")" = boat.local
-# A control character in the token is refused before anything is installed.
-printf 'DISPLAYS_SIGNALK_TOKEN=$'"'"'bad\\ntoken'"'"'\n' >> "$ON_CONFIG"
-if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
-    "$REPO_ROOT/install.sh" --config "$ON_CONFIG" --dry-run >/dev/null 2>&1; then
-    echo "Preflight accepted a SignalK token containing a line break" >&2
-    exit 1
-fi
-# The same for the Home Assistant token.
-sed -i '/^DISPLAYS_SIGNALK_TOKEN=/d' "$ON_CONFIG"
-printf 'DISPLAYS_HA_TOKEN=$'"'"'bad\\ntoken'"'"'\n' >> "$ON_CONFIG"
-if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
-    "$REPO_ROOT/install.sh" --config "$ON_CONFIG" --dry-run >/dev/null 2>&1; then
-    echo "Preflight accepted a Home Assistant token containing a line break" >&2
-    exit 1
-fi
+# A control character in a display token passes the settings format (a raw tab inside
+# double quotes; a raw line break cannot be quoted) and is then refused by the
+# installer's token check, by name and without echoing the value, before anything changes.
+tree_digest() {
+    (cd "$1" && { find . -print0 | sort -z | xargs -0 stat -c '%n %a %u:%g'; \
+        find . -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum)
+}
+for key in DISPLAYS_SIGNALK_TOKEN DISPLAYS_HA_TOKEN; do
+    cfg="$TEST_ROOT/ctl-$key.env"
+    grep -v "^$key=" "$ON_CONFIG" > "$cfg"
+    printf '%s="bad\ttoken"\n' "$key" >> "$cfg"
+    python3 -I "$REPO_ROOT/common/env_file.py" check "$cfg" >/dev/null
+    before=$(tree_digest "$ON_APP")
+    if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" VESSELSTACK_NONINTERACTIVE=1 \
+        "$REPO_ROOT/install.sh" --config "$cfg" --dry-run </dev/null >"$TEST_ROOT/ctl.out" 2>&1; then
+        echo "Preflight accepted $key containing a control character" >&2
+        exit 1
+    fi
+    grep -qx "$key must not contain line breaks or control characters" "$TEST_ROOT/ctl.out" \
+        || { echo "$key: not refused by the control-character check" >&2; cat "$TEST_ROOT/ctl.out" >&2; exit 1; }
+    if grep -q 'The settings file was not read' "$TEST_ROOT/ctl.out" || grep -q 'bad' "$TEST_ROOT/ctl.out"; then
+        echo "$key: wrong refusal or the value was printed" >&2
+        exit 1
+    fi
+    [ "$before" = "$(tree_digest "$ON_APP")" ] || { echo "$key: the refused run changed the installation" >&2; exit 1; }
+done
 
 # --- The service user must be able to run the bridge ------------------------------
 # install.sh runs under umask 077 and as root; the bridge runs unprivileged. The
@@ -969,8 +1028,8 @@ chmod -R go-rwx "$P_APP/displays/.venv" "$P_APP/displays"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$PRIVATE_SRC/install.sh" --config "$P_CONFIG" >/dev/null
 assert_bridge_tree_readable "$P_APP"
-# The Boat Chat environment is owned by the service user as before.
-test "$(stat -c '%U' "$P_APP/boat-chat/.venv")" = "$(id -un)"
+# The Boat Chat environment is root-owned (install.sh chowns it root:root); the service user only reads it.
+test "$(stat -c '%u' "$P_APP/boat-chat/.venv")" = 0
 # Unreachable PyPI aborts before anything is rendered, with a clear message.
 OFF_APP="$TEST_ROOT/o/opt/vesselstack"
 OFF_CONFIG="$TEST_ROOT/o.env"
@@ -990,10 +1049,6 @@ test ! -e "$OFF_APP/config/mosquitto-auth"
 test ! -e "$OFF_APP/boat-chat"
 
 # --- Failure atomicity, preflight and the Mosquitto configuration path ---------
-tree_digest() {
-    (cd "$1" && { find . -print0 | sort -z | xargs -0 stat -c '%n %a %u:%g'; \
-        find . -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum)
-}
 X_APP="$TEST_ROOT/x/opt/vesselstack"
 X_DATA="$TEST_ROOT/x/opt/vesselstack-data"
 X_CONFIG="$TEST_ROOT/x.env"
@@ -1036,24 +1091,45 @@ expect_unchanged_failure "real run with ':' password" xinstall "$X_APP/installer
 printf '\nMQTT_PASSWORD=" padded"\n' >> "$BADPW"
 expect_unchanged_failure "dry-run with padded password" xinstall "$X_APP/installer/install.sh" --config "$BADPW" --dry-run
 
-# 1b. A value the env files cannot hold safely (a single quote with a $) is refused
-# by a dry run and by a real run BEFORE anything changes: the installed env files
-# stay byte-identical, no temp file is left behind, and the message names only the
-# key, never the value.
+# 1b. A value that breaks the settings-file grammar (a backslash before $ inside double
+# quotes) is refused by the early strict-grammar check (common/env_file.py) in a dry run
+# and a real run BEFORE anything changes: the installed env files stay byte-identical,
+# no temp file is left behind, and the message names only the key, never the value.
 BADVAL="$TEST_ROOT/badval.env"
 cp "$XENV" "$BADVAL"
 cat >> "$BADVAL" <<'CFG'
 HOME_ASSISTANT_TOKEN="it's \$SECRET"
 CFG
 env_before=$(sha256sum "$XENV" "$X_APP/config/boat-chat.env" "$X_APP/config/control-panel.env")
-expect_unchanged_failure "dry-run with unsafe env value" xinstall "$X_APP/installer/install.sh" --config "$BADVAL" --dry-run
-grep -q "HOME_ASSISTANT_TOKEN" "$TEST_ROOT/failure.out"
-grep -q '4. Configure the vessel' "$TEST_ROOT/failure.out"
+expect_unchanged_failure "dry-run with malformed env value" xinstall "$X_APP/installer/install.sh" --config "$BADVAL" --dry-run
+grep -q "HOME_ASSISTANT_TOKEN" "$TEST_ROOT/failure.out" || { echo "grammar refusal: key not named" >&2; exit 1; }
+grep -q 'The settings file was not read' "$TEST_ROOT/failure.out" || { echo "grammar refusal: not refused by the settings-format check" >&2; exit 1; }
+grep -q '4. Configure the vessel' "$TEST_ROOT/failure.out" || { echo "grammar refusal: no README pointer" >&2; exit 1; }
 if grep -q 'SECRET' "$TEST_ROOT/failure.out"; then echo "the refusal printed the value" >&2; exit 1; fi
-expect_unchanged_failure "real run with unsafe env value" xinstall "$X_APP/installer/install.sh" --config "$BADVAL"
-grep -q "HOME_ASSISTANT_TOKEN" "$TEST_ROOT/failure.out"
-test "$env_before" = "$(sha256sum "$XENV" "$X_APP/config/boat-chat.env" "$X_APP/config/control-panel.env")"
-test -z "$(find "$X_APP/config" -maxdepth 1 -name '.*.env.*' -print -quit)"
+expect_unchanged_failure "real run with malformed env value" xinstall "$X_APP/installer/install.sh" --config "$BADVAL"
+grep -q "HOME_ASSISTANT_TOKEN" "$TEST_ROOT/failure.out" || { echo "grammar refusal (real run): key not named" >&2; exit 1; }
+test "$env_before" = "$(sha256sum "$XENV" "$X_APP/config/boat-chat.env" "$X_APP/config/control-panel.env")" || { echo "grammar refusal: env files changed" >&2; exit 1; }
+test -z "$(find "$X_APP/config" -maxdepth 1 -name '.*.env.*' -print -quit)" || { echo "grammar refusal: temp env file left behind" >&2; exit 1; }
+# 1b, second case. A value the grammar accepts but the env writers cannot hold safely (a
+# single quote together with a double quote) reaches env_values_preflight and is refused
+# there, by a dry run and a real run, with nothing changed and the value never printed.
+UNSAFEVAL="$TEST_ROOT/unsafeval.env"
+cp "$XENV" "$UNSAFEVAL"
+cat >> "$UNSAFEVAL" <<'CFG'
+BOAT_TYPE="Example's \"Placeholderhull\""
+CFG
+env_before=$(sha256sum "$XENV" "$X_APP/config/boat-chat.env" "$X_APP/config/control-panel.env")
+expect_unchanged_failure "dry-run with unsafe env value" xinstall "$X_APP/installer/install.sh" --config "$UNSAFEVAL" --dry-run
+grep -q "BOAT_TYPE" "$TEST_ROOT/failure.out" || { echo "unsafe-value refusal: key not named" >&2; exit 1; }
+grep -q 'Refusing to continue: the settings above cannot be written safely' "$TEST_ROOT/failure.out" || { echo "unsafe-value refusal: not refused by the env-value preflight" >&2; exit 1; }
+grep -q '4. Configure the vessel' "$TEST_ROOT/failure.out" || { echo "unsafe-value refusal: no README pointer" >&2; exit 1; }
+if grep -q 'Placeholderhull' "$TEST_ROOT/failure.out"; then echo "the unsafe-value refusal printed the value" >&2; exit 1; fi
+expect_unchanged_failure "real run with unsafe env value" xinstall "$X_APP/installer/install.sh" --config "$UNSAFEVAL"
+grep -q "BOAT_TYPE" "$TEST_ROOT/failure.out" || { echo "unsafe-value refusal (real run): key not named" >&2; exit 1; }
+grep -q 'Refusing to continue: the settings above cannot be written safely' "$TEST_ROOT/failure.out" || { echo "unsafe-value refusal (real run): not refused by the env-value preflight" >&2; exit 1; }
+if grep -q 'Placeholderhull' "$TEST_ROOT/failure.out"; then echo "the unsafe-value refusal (real run) printed the value" >&2; exit 1; fi
+test "$env_before" = "$(sha256sum "$XENV" "$X_APP/config/boat-chat.env" "$X_APP/config/control-panel.env")" || { echo "unsafe-value refusal: env files changed" >&2; exit 1; }
+test -z "$(find "$X_APP/config" -maxdepth 1 -name '.*.env.*' -print -quit)" || { echo "unsafe-value refusal: temp env file left behind" >&2; exit 1; }
 # A safe value with an apostrophe still passes the dry run.
 GOODVAL="$TEST_ROOT/goodval.env"
 cp "$XENV" "$GOODVAL"
@@ -1149,6 +1225,8 @@ if xask "$ANS" "$inst" --config "$FRESH" --dry-run >"$TEST_ROOT/fix.out" 2>&1; t
     echo "a multi-token answer was accepted" >&2
     exit 1
 fi
+grep -qF '[c] Cancel (nothing is changed)' "$TEST_ROOT/fix.out"
+grep -qx 'Cancelled. Nothing was changed.' "$TEST_ROOT/fix.out"
 test "$multi_before" = "$(sha256sum "$FRESH")"
 test -z "$(copies_of "$FRESH")"
 
@@ -1183,16 +1261,22 @@ for answers in 'c\n' 'C\n' ''; do
         echo "a cancelled prompt succeeded" >&2
         exit 1
     fi
+    # The fixer really asked (not an earlier refusal that also fails the run).
+    grep -qF "BOAT_UNITS in $FRESH is \"imperial\", which is not supported." "$TEST_ROOT/fix.out"
+    grep -qF '[c] Cancel (nothing is changed)' "$TEST_ROOT/fix.out"
     grep -qx 'Cancelled. Nothing was changed.' "$TEST_ROOT/fix.out"
     test "$cancel_before" = "$(sha256sum "$FRESH")"
     test -z "$(copies_of "$FRESH")"
 done
 
 # Unsafe saved value: hidden re-entry, nothing printed, an unsafe replacement is refused.
+# The saved value passes the settings-file grammar (common/env_file.py; \" is allowed inside
+# double quotes) so the run reaches env_values_preflight, which offers the fix; a backslash
+# before $ would be refused earlier by the grammar check with no fix offered (see 1b).
 fresh_config fix-token
-# shellcheck disable=SC2016  # literal $ in the fixture
-printf 'HOME_ASSISTANT_TOKEN="it'"'"'s \\$SECRET"\n' >> "$FRESH"
-# shellcheck disable=SC2016  # literal $ in the fixture
+printf 'HOME_ASSISTANT_TOKEN="it'"'"'s \\"PLACEHOLDERSECRET\\""\n' >> "$FRESH"
+# The retry is typed text, not file syntax: a single quote with \ and $ is still refused.
+# shellcheck disable=SC2016  # literal $ in the typed answer
 printf '1\nzqbad'"'"'\\$x\nnew-token-value\n' > "$ANS"
 xask "$ANS" "$inst" --config "$FRESH" --dry-run >"$TEST_ROOT/fix.out" 2>&1
 grep -q 'Preflight passed' "$TEST_ROOT/fix.out"
@@ -1221,8 +1305,8 @@ test "$(copies_of "$FRESH" | wc -l)" -eq 2
 # Generated or preserved secrets are never offered for replacement (the service still
 # holds the old one); the hard stop explains. Unattended runs behave exactly as before.
 fresh_config fix-secret
-# shellcheck disable=SC2016  # literal $ in the fixture
-printf 'INFLUXDB_PASSWORD="it'"'"'s \\$x"\n' >> "$FRESH"
+# Grammar-valid (see fix-token), so the env-value preflight is what refuses it.
+printf 'INFLUXDB_PASSWORD="it'"'"'s \\"x\\""\n' >> "$FRESH"
 hardstop_before=$(sha256sum "$FRESH")
 printf '1\nreplacement\n' > "$ANS"
 if xask "$ANS" "$inst" --config "$FRESH" --dry-run >"$TEST_ROOT/fix.out" 2>&1; then
@@ -1526,13 +1610,35 @@ fi
 grep -q 'is a symlink' "$TEST_ROOT/sk-link.stderr"
 rm -f -- "$DATA3/signalk"
 
+# Firewall off, install WITHOUT --start (the fake systemctl reports every unit enabled, as after an
+# earlier firewall-on install): the units are still disabled and the rules removed, so they never come back at boot.
+: > "$FAKE_BIN/firewall.log"
+: > "$FAKE_BIN/systemctl.log"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null 2>"$TEST_ROOT/nostart-firewall.stderr"
+for fw_unit in vesselstack-firewall.service vesselstack-firewall-early.service; do
+    grep -qx "disable --now $fw_unit" "$FAKE_BIN/systemctl.log" || { echo "install without --start left $fw_unit enabled" >&2; exit 1; }
+done
+grep -q '^fake-iptables ' "$FAKE_BIN/firewall.log" || { echo 'install without --start did not run vesselstack-firewall remove' >&2; cat "$TEST_ROOT/nostart-firewall.stderr" >&2; exit 1; }
+if grep -Eq '^(enable|restart) vesselstack-firewall' "$FAKE_BIN/systemctl.log"; then echo 'install enabled the disabled firewall' >&2; exit 1; fi
+
 # Installer --start honors persisted component exclusions. Influx bootstrap is
 # skipped, and an excluded broker is neither force-recreated nor stamped.
 printf '\nVESSELSTACK_DISABLED_COMPONENTS="influxdb,mosquitto"\n' >> "$CONFIG"
 rm -f -- "$APP_ROOT/config/.mosquitto-conf.sha256"
 : > "$FAKE_BIN/docker.log"
+: > "$FAKE_BIN/firewall.log"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
-    "$REPO_ROOT/install.sh" --config "$CONFIG" --start >/dev/null
+    "$REPO_ROOT/install.sh" --config "$CONFIG" --start >/dev/null 2>"$TEST_ROOT/start-firewall.stderr"
+# The firewall is disabled, so the installer ran vesselstack-firewall remove with this test's settings file
+# and the loader under the test system root: it reached the (stub) iptables calls for IPv4 and IPv6, and
+# never fell back to the host's /opt/vesselstack settings.
+grep -q '^fake-iptables ' "$FAKE_BIN/firewall.log" || { echo 'vesselstack-firewall remove did not run with the test settings' >&2; cat "$TEST_ROOT/start-firewall.stderr" >&2; exit 1; }
+grep -q '^fake-ip6tables ' "$FAKE_BIN/firewall.log" || { echo 'vesselstack-firewall remove skipped IPv6' >&2; exit 1; }
+if grep -E 'Cannot read /opt/vesselstack|Missing environment file: /opt/vesselstack' "$TEST_ROOT/start-firewall.stderr"; then
+    echo 'vesselstack-firewall looked for the host settings during a test-root install' >&2
+    exit 1
+fi
 if grep -Eq 'compose .* up -d .*influxdb|compose .* up -d influxdb|bootstrap-influx' "$FAKE_BIN/docker.log"; then
     echo 'excluded InfluxDB was started or bootstrapped' >&2
     exit 1
@@ -1542,6 +1648,26 @@ if grep -Eq 'force-recreate mosquitto|compose .* up -d .*mosquitto' "$FAKE_BIN/d
     exit 1
 fi
 test ! -e "$APP_ROOT/config/.mosquitto-conf.sha256"
+
+# install.sh --start resolves a boot recovery that rolled back but could not start the stack, as
+# `vesselstackctl start` does; an informational record (rolled-back) stays, and nothing is resolved while a
+# restore journal is pending.
+BR_DIR="$SYSTEM_ROOT/var/lib/vesselstack/restore"
+install -d -m 0700 "$BR_DIR"
+br_record() { printf 'journal_id=abc123\nresult=%s\nfinished=2026-01-01T00:00:00Z\nfinished_epoch=%s\n' "$1" "$(date +%s)" > "$BR_DIR/boot-recovery"; }
+br_start() { env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$REPO_ROOT/install.sh" --config "$CONFIG" --start >/dev/null 2>"$TEST_ROOT/br-start.stderr" || { cat "$TEST_ROOT/br-start.stderr" >&2; exit 1; }; }
+br_record rolled-back-not-started
+br_start
+test ! -e "$BR_DIR/boot-recovery" || { echo 'install --start kept a rolled-back-not-started boot recovery record' >&2; exit 1; }
+br_record rolled-back
+br_start
+grep -q '^result=rolled-back$' "$BR_DIR/boot-recovery" || { echo 'install --start removed an informational boot recovery record' >&2; exit 1; }
+br_record rolled-back-not-started
+install -d -m 0700 "$BR_DIR/current"; : > "$BR_DIR/current/state"
+VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl" restore-boot-resolve
+grep -q '^result=rolled-back-not-started$' "$BR_DIR/boot-recovery" || { echo 'the boot recovery record was resolved while a restore is pending' >&2; exit 1; }
+rm -rf -- "$BR_DIR"
 
 # Settings from the Heimdall era: a retired "heimdall" entry in the disabled list is dropped (not
 # translated to homepage) instead of aborting, HEIMDALL_PORT becomes HOMEPAGE_PORT and no
@@ -1657,7 +1783,7 @@ server.serve_forever()
 EOF2
 python3 "$TEST_ROOT/fake-influx.py" "$TEST_ROOT/fake-influx.port" &
 FAKE_INFLUX_PID=$!
-trap 'kill "$FAKE_INFLUX_PID" 2>/dev/null || true; rm -rf -- "$TEST_ROOT"' EXIT
+trap 'kill "$FAKE_INFLUX_PID" 2>/dev/null || true; vs_cleanup' EXIT
 for _ in $(seq 1 50); do [ -s "$TEST_ROOT/fake-influx.port" ] && break; sleep 0.1; done
 APP4="$TEST_ROOT/opt4/vesselstack"
 DATA4="$TEST_ROOT/opt4/vesselstack-data"
@@ -2055,7 +2181,7 @@ printf '#!/bin/bash\necho "$*" >> "%s/cv-npm.log"\n' "$TEST_ROOT" > "$CV_NATIVE_
 printf '#!/bin/bash\necho 22\n' > "$CV_NATIVE_BIN/node"
 chmod +x "$CV_NATIVE_BIN/npm" "$CV_NATIVE_BIN/node"
 cv_native_env="$TEST_ROOT/cv-native.env"
-{ printf 'VESSELSTACK_ROOT=%q\nVESSELSTACK_DATA=%q\nVESSELSTACK_USER=%q\nSIGNALK_MODE=native\nSIGNALK_VERSION=""\n' "$TEST_ROOT/native-root" "$TEST_ROOT/native-data" "$(id -un)"; } > "$cv_native_env"
+{ printf 'VESSELSTACK_ROOT=%q\nVESSELSTACK_DATA=%q\nVESSELSTACK_USER=%q\nSIGNALK_MODE=native\nSIGNALK_VERSION=""\n' "$TEST_ROOT/native-root" "$TEST_ROOT/native-data" "$SVC_USER"; } > "$cv_native_env"
 if [ "$(id -u)" -eq 0 ]; then
     install -d "$TEST_ROOT/native-root/systemd" "$SYSTEM_ROOT/etc/systemd/system"
     : > "$TEST_ROOT/native-root/systemd/vesselstack-signalk.service.in"

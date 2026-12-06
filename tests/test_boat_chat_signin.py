@@ -390,6 +390,16 @@ class PairingTests(SignInCase):
         self.assertEqual(self.redeem("not a code")[0], 401)
         self.assertEqual(self.redeem(code)[0], 200, "the real code still works after a typo")
 
+    def test_pairing_has_its_own_throttle_budget(self):
+        code, _ = self.pair_store().create_pairing("access")
+        for index in range(app.vsauth.LoginThrottle.GLOBAL_LIMIT + 1):  # passphrase failures from many addresses
+            app.LOGIN_THROTTLE.begin(f"10.1.{index // 200}.{index % 200}")
+        self.assertGreater(app.LOGIN_THROTTLE.retry_after("203.0.113.9"), 0, "passphrase sign-in is blocked")
+        self.assertEqual(self.redeem(code)[0], 200, "pairing is not")
+        with mock.patch.object(app.LOGIN_THROTTLE, "begin", wraps=app.LOGIN_THROTTLE.begin) as begin:
+            self.redeem("ZZZZZ-ZZZZZ")
+        self.assertEqual(begin.call_args.kwargs.get("scope"), "pairing")
+
     def test_bad_codes_are_throttled(self):
         results = [self.redeem("ZZZZZ-ZZZZZ")[0] for _ in range(8)]
         self.assertEqual(results.count(401), app.vsauth.LoginThrottle.IP_FREE_FAILURES)

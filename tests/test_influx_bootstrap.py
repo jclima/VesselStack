@@ -1,6 +1,7 @@
 """Behavioural tests for scripts/bootstrap-influx.sh against a fake docker/influx."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -11,6 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/bootstrap-influx.sh"
 TOKEN = "super-secret-admin-token-0123456789"
+_TASK_VERSION = re.search(r"^TASK_VERSION=(\d+)", SCRIPT.read_text(), re.MULTILINE)
+assert _TASK_VERSION, "TASK_VERSION not found in bootstrap-influx.sh"
+TASK_VERSION = int(_TASK_VERSION.group(1))
 
 FAKE_DOCKER = r'''#!/bin/bash
 # Fake docker: logs argv, answers influx CLI calls from files in $FAKE_STATE.
@@ -152,7 +156,7 @@ class BootstrapInfluxTests(unittest.TestCase):
         self.assertEqual(self.run_script().returncode, 0)
         self.assertIn("--id task1", self.read("task-updated"))
         self.assertEqual(self.read("task-created"), "")
-        current = [{"id": "task1", "name": "vesselstack-downsample-signalk", "flux": "// vesselstack-task-version: 2\n"}]
+        current = [{"id": "task1", "name": "vesselstack-downsample-signalk", "flux": f"// vesselstack-task-version: {TASK_VERSION}\n"}]
         (self.state / "tasks.json").write_text(json.dumps(current))
         (self.state / "task-updated").unlink()
         self.assertEqual(self.run_script().returncode, 0)

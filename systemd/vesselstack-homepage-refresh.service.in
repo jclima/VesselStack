@@ -1,12 +1,13 @@
 [Unit]
 Description=VesselStack home page refresh (host names and addresses)
-After=network-online.target docker.service
+After=network-online.target docker.service boot-vesselstack-restore.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 TimeoutStartSec=300
 RemainAfterExit=yes
+Environment=VESSELSTACK_LIFECYCLE_LOCK_WAIT=240
 Environment=VESSELSTACK_ENV=@VESSELSTACK_ROOT@/config/vesselstack.env
 ExecStart=/usr/local/sbin/vesselstackctl homepage refresh
 

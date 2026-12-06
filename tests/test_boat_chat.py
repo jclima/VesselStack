@@ -158,6 +158,65 @@ class HistoryAnalysisTests(unittest.TestCase):
         self.assertEqual(summary["min_time_utc"], "2026-07-01T11:00:00Z")
         self.assertEqual(summary["max_time_utc"], "2026-07-01T12:00:00Z")
 
+    def _circ(self, name, values, kind):
+        rows = [{"_measurement": name, "_time": f"2026-07-01T10:{i:02d}:00Z", "_value": str(v)} for i, v in enumerate(values)]
+        return app.summarize_numeric_rows(rows, circular_kinds={name: kind})[name]
+
+    def test_compass_average_wraps(self) -> None:
+        name = "environment.wind.directionTrue"
+        stats = self._circ(name, [350, 10, 355, 5], "compass")
+        self.assertTrue(stats["avg"] < 0.5 or stats["avg"] > 359.5)
+        self.assertTrue(0 <= stats["avg"] < 360)
+        self.assertEqual(stats["circular"], "compass")
+        for key in ("min", "max", "min_time_utc", "max_time_utc"):
+            self.assertNotIn(key, stats)
+        self.assertEqual(stats["count"], 4)
+        self.assertEqual(stats["last"], 5.0)
+        heading = self._circ("navigation.headingTrue", [359.9, 0.1], "compass")
+        self.assertTrue(0 <= heading["avg"] < 360)
+        self.assertTrue(heading["avg"] < 0.5 or heading["avg"] > 359.5)
+
+    def test_signed_average_and_no_steady_direction(self) -> None:
+        stats = self._circ("environment.wind.angleApparent", [179, -179], "signed")
+        self.assertAlmostEqual(abs(stats["avg"]), 180.0, delta=0.5)
+        self.assertTrue(-180 < stats["avg"] <= 180)
+        spread = self._circ("navigation.headingTrue", [0, 90, 180, 270], "compass")
+        self.assertIsNone(spread["avg"])
+        self.assertEqual(spread["avg_note"], "no steady direction")
+        self.assertLess(spread["steadiness"], 0.3)
+        self.assertNotIn("min", spread)
+
+    def test_linear_measurements_unchanged_and_answer_line(self) -> None:
+        rows = [
+            {"_measurement": "steering.rudderAngle", "_time": "2026-07-01T10:00:00Z", "_value": "-10"},
+            {"_measurement": "steering.rudderAngle", "_time": "2026-07-01T10:01:00Z", "_value": "20"},
+        ]
+        kinds = app.circular_kinds_for(["steering.rudderAngle"], "signalk")
+        self.assertEqual(kinds, {})
+        stats = app.summarize_numeric_rows(rows, circular_kinds=kinds)["steering.rudderAngle"]
+        self.assertEqual((stats["min"], stats["avg"], stats["max"]), (-10.0, 5.0, 20.0))
+        self.assertEqual(app.history_resolution_phrase("15m"), "15-minute averages")
+        self.assertEqual(app.history_resolution_phrase("1h"), "hourly averages")
+        direction = app.summarize_numeric_rows(
+            [{"_measurement": "environment.wind.directionTrue", "_time": "2026-07-01T10:00:00Z", "_value": "350"},
+             {"_measurement": "environment.wind.directionTrue", "_time": "2026-07-01T10:01:00Z", "_value": "10"}],
+            circular_kinds={"environment.wind.directionTrue": "compass"})
+        context = {
+            "question_type": {"generic_history": True},
+            "influx_history": {"label": "last 1 days", "buckets": {app.INFLUX_HISTORY_BUCKET: {
+                "resolution": "15-minute averages",
+                "numeric_summary": {**app.summarize_numeric_rows(rows), **direction}}}},
+            "match_tokens": [],
+        }
+        text = app.answer_from_generic_history(context)
+        self.assertIn("min and max are from 15-minute averages", text)
+        wind_line = next(line for line in text.splitlines() if "wind" in line.lower() and "direction" in line.lower())
+        self.assertNotIn("min ", wind_line)
+        self.assertNotIn("max ", wind_line)
+        self.assertEqual(app.ha_circular_kind("sensor.boat_heading", "\u00b0"), "compass")
+        self.assertIsNone(app.ha_circular_kind("sensor.boat_heading", "\u00b0C"))
+        self.assertIsNone(app.ha_circular_kind("sensor.cabin_temp", "\u00b0"))
+
     def test_running_filter_keeps_aligned_rows(self) -> None:
         rows = [
             {"_measurement": "propulsion.port.revolutions", "_time": "a", "_value": "0"},

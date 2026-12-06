@@ -160,7 +160,7 @@ and each signature needs the owner's approval (biometric or password prompt).
    equal your verified `user.email`:
 
    ```bash
-   printf '%s namespaces="git" %s\n' "<verified email>" "<public key>" > allowed_signers
+   printf '%s namespaces="git,vesselstack-release" %s\n' "<verified email>" "<public key>" > allowed_signers
    git config --local gpg.ssh.allowedSignersFile "$PWD/allowed_signers"
    ```
 
@@ -198,11 +198,11 @@ git config --global tag.gpgSign true      # optional: sign every tag
 ```
 
 Build the allowed-signers file. The principal must equal the e-mail in your git
-`user.email` (the tagger identity); `namespaces="git"` restricts the key to git
-signatures:
+`user.email` (the tagger identity); `namespaces="git,vesselstack-release"` restricts the key
+to git signatures and release-archive signatures (`scripts/verify-release.sh`):
 
 ```bash
-printf '%s namespaces="git" %s\n' "$(git config user.email)" \
+printf '%s namespaces="git,vesselstack-release" %s\n' "$(git config user.email)" \
   "$(cat ~/.ssh/vesselstack_signing.pub)" > allowed_signers
 git config gpg.ssh.allowedSignersFile "$PWD/allowed_signers"   # local verification only
 ```
@@ -441,6 +441,14 @@ values, and record the `doctor` result and data-directory size each day.
    Restore stages a second copy (needs room for old + new) and re-runs the
    restored bundled installer, which needs network for `pip` unless you use
    `--skip-installer` and run the installer yourself (offline: see 3.5.3).
+
+   The restore has a time limit, `VESSELSTACK_RESTORE_TIMEOUT` (default 2700 s = 45 minutes, from
+   stopping the stack to starting the restored one); a restore that runs out of time rolls back, and
+   `0` turns the limit off. On an SD card, time a full restore once and raise the limit if it comes
+   close. `systemctl show run-vesselstack-restore -p RuntimeMaxUSec` shows the systemd backstop while
+   a background restore runs; when it fires, run
+   `sudo /var/lib/vesselstack/restore/current/recover rollback` (or reboot). See
+   [Restore time limit](../README.md#restore-time-limit).
 
    The restore swap runs in the background, so check that it survives a dropped connection. Over SSH
    start a restore, then kill the SSH client during it. Reconnect and run
@@ -729,14 +737,17 @@ the next boot rolls an interrupted restore back by itself (README
 - [ ] Boat: sha256 of the carried tarball equals the recorded value.
 - [ ] Boat: verified backup exists on separate media and a copy is off the Pi.
 - [ ] Boat: `installed-version` is `0.9.1`; `doctor` healthy before and after reboot.
+- [ ] Boat (unreleased tree only): `sudo vesselstackctl doctor` shows `OK   settings file ... follows the KEY=value grammar` and no `FAIL` about a pending restart record (with no record, `doctor` prints no resume line); `systemctl is-enabled vesselstack-resume.service` prints `enabled`.
+- [ ] Boat (unreleased tree only), only if `VESSELSTACK_FIREWALL_ENABLE=true`: in the default firewall mode a device on the untrusted interface cannot open Signal K `3000` or Home Assistant `8123` (the connection is dropped). Not verified on real hardware by the release author.
 - [ ] Boat: `can0` RX counter increases, error/dropped counters flat.
 - [ ] Boat: tokens are per-host; no lab secrets copied; Control Panel reached by tunnel only.
 
 If trusted-LAN panel access is intentionally required, apply it separately with
 `sudo vesselstackctl panel-access lan` after reviewing
 `sudo vesselstackctl panel-access lan --dry-run`. This binds only the panel to
-all interfaces and uses unencrypted HTTP; strict firewall policy may still
-block it. Restore loopback-only access with
+all interfaces and uses unencrypted HTTP; with `VESSELSTACK_FIREWALL_ENABLE=true`
+the firewall still drops the panel port on the untrusted interface (default mode
+always; strict mode unless the port is in `VESSELSTACK_FIREWALL_ALLOW_TCP`). Restore loopback-only access with
 `sudo vesselstackctl panel-access local`. No firewall rule or other listener is
 changed by this command.
 - [ ] Optional, only if displays are used: lab Wi-Fi (OTA) display update rehearsed (section 3.5.5: USB first, OTA by IP and `.local`, offline device, rotated credentials, power cut, `flash --previous` rollback, and the alarm banner and bridge-loss checks of step 8) with timings recorded; otherwise displays stay USB-flashed on the boat.
