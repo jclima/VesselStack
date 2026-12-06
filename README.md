@@ -873,9 +873,10 @@ scripts/verify-release.sh vesselstack-X.tar.gz
 Exit status `0` means the signature is valid, `2` that there is no signature (the `.sha256` then only proves
 integrity), `1` that verification failed (do not install), and `64` a usage error. The maintainer signs locally with
 `ssh-keygen -Y sign -f <key> -n vesselstack-release vesselstack-X.tar.gz`; CI never signs. The installer preflight
-prints a one-line reminder about `verify-release.sh` and `verify-release-tag.sh`. **Owner action:** the release key's
-entry in `.github/allowed_signers` must allow `namespaces="git,vesselstack-release"`; while it allows `git` only,
-every signed archive fails this check.
+prints a one-line reminder about `verify-release.sh` and `verify-release-tag.sh`. The release key's entry in
+`.github/allowed_signers` allows `namespaces="git,vesselstack-release"`, so the same key verifies both signed tags
+and signed archives. An allowed-signers file that lists the key with `namespaces="git"` only (as older copies of
+the `docs/DEPLOYMENT.md` examples wrote) fails every archive check with exit `1`; add `vesselstack-release` to it.
 
 ## 4. Configure the vessel
 

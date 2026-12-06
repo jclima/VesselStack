@@ -101,9 +101,9 @@ systemd, with a live firewall or against a real InfluxDB (see [VALIDATION.md](VA
   `vesselstack-release`. Check it with `scripts/verify-release.sh vesselstack-X.tar.gz`, using the script
   and `.github/allowed_signers` from a trusted clone: exit 0 valid, 2 no signature found, 1 failed (do not
   install), 64 usage error. `scripts/verify-release-tag.sh` checks the signed release tag. The installer
-  verifies neither; its preflight only prints a reminder. Owner action: the maintainer's
-  `.github/allowed_signers` entry must allow `namespaces="git,vesselstack-release"`; while it allows `git`
-  only, every signed archive fails verification (exit 1). `vesselstack-update` verifies the commit or tag
+  verifies neither; its preflight only prints a reminder. The release key's `.github/allowed_signers`
+  entry allows `namespaces="git,vesselstack-release"`; a signers file that allows `git` only fails every
+  signed archive (exit 1). `vesselstack-update` verifies the commit or tag
   signature of the source it fetches, against a root-controlled allowed-signers file or keyring, unless
   `ALLOW_UNSIGNED_SOURCE=true` is set in its configuration.
 - **Display firmware is not signed and secure boot is not enabled.** VesselStack never burns ESP32 eFuses

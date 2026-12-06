@@ -619,6 +619,6 @@ scripts/verify-release.sh vesselstack-X.tar.gz
 
 Exit 0: valid. Exit 2: no signature, so the `.sha256` file proves integrity only. Exit 1: verification
 failed; do not install. Exit 64: usage error. The maintainer signs locally with
-`ssh-keygen -Y sign -f <key> -n vesselstack-release vesselstack-X.tar.gz`; CI never signs. The signer's
-`.github/allowed_signers` entry must allow `namespaces="git,vesselstack-release"`; with `git` only, every
-signed archive fails (exit 1). The installer does not run this check; its preflight prints a reminder.
+`ssh-keygen -Y sign -f <key> -n vesselstack-release vesselstack-X.tar.gz`; CI never signs. The release key's
+`.github/allowed_signers` entry allows `namespaces="git,vesselstack-release"`; a signers file with `git`
+only fails every signed archive (exit 1). The installer does not run this check; its preflight prints a reminder.

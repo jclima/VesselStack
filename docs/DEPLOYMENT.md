@@ -160,7 +160,7 @@ and each signature needs the owner's approval (biometric or password prompt).
    equal your verified `user.email`:
 
    ```bash
-   printf '%s namespaces="git" %s\n' "<verified email>" "<public key>" > allowed_signers
+   printf '%s namespaces="git,vesselstack-release" %s\n' "<verified email>" "<public key>" > allowed_signers
    git config --local gpg.ssh.allowedSignersFile "$PWD/allowed_signers"
    ```
 
@@ -198,11 +198,11 @@ git config --global tag.gpgSign true      # optional: sign every tag
 ```
 
 Build the allowed-signers file. The principal must equal the e-mail in your git
-`user.email` (the tagger identity); `namespaces="git"` restricts the key to git
-signatures:
+`user.email` (the tagger identity); `namespaces="git,vesselstack-release"` restricts the key
+to git signatures and release-archive signatures (`scripts/verify-release.sh`):
 
 ```bash
-printf '%s namespaces="git" %s\n' "$(git config user.email)" \
+printf '%s namespaces="git,vesselstack-release" %s\n' "$(git config user.email)" \
   "$(cat ~/.ssh/vesselstack_signing.pub)" > allowed_signers
 git config gpg.ssh.allowedSignersFile "$PWD/allowed_signers"   # local verification only
 ```

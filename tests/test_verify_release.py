@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -107,6 +108,21 @@ class VerifyRelease(unittest.TestCase):
     def test_usage_error_is_not_exit_2(self):
         proc = subprocess.run([BASH, str(SCRIPT)], capture_output=True, text=True, env=self.env)
         self.assertEqual(proc.returncode, 64)
+
+
+class RepositorySigners(unittest.TestCase):
+    """The committed release signers file must allow tag and archive signatures."""
+
+    def test_release_key_allows_git_and_release_namespaces(self):
+        lines = [line.strip() for line in (ROOT / ".github" / "allowed_signers").read_text().splitlines()]
+        entries = [line for line in lines if line and not line.startswith("#")]
+        self.assertTrue(entries, "no key lines in .github/allowed_signers")
+        for entry in entries:
+            match = re.search(r'(?:^|\s)namespaces="([^"]*)"', entry)
+            self.assertIsNotNone(match, "release key line has no namespaces option")
+            allowed = set(match.group(1).split(","))
+            self.assertIn("git", allowed)
+            self.assertIn(NAMESPACE, allowed)
 
 
 if __name__ == "__main__":

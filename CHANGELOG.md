@@ -44,8 +44,8 @@ checks to run on the boat.
   creates accounts.
 - **Release signatures.** New `scripts/verify-release.sh` checks a maintainer-published detached SSH
   signature (`vesselstack-X.tar.gz.sig`, namespace `vesselstack-release`; exit 0 valid, 2 no signature,
-  1 failed, 64 usage). The installer preflight prints a reminder. Owner action: the
-  `.github/allowed_signers` entry must allow `namespaces="git,vesselstack-release"`.
+  1 failed, 64 usage). The installer preflight prints a reminder. The release key's
+  `.github/allowed_signers` entry allows `namespaces="git,vesselstack-release"`.
 - **Boat Chat budget.** Optional `BOAT_CHAT_DAILY_TOKEN_BUDGET` caps answer-model tokens per boat-local
   day across all providers and channels; local-telemetry answers keep working when it is reached.
 - **Firewall.** The default mode now drops new connections on the untrusted interface to
@@ -76,6 +76,14 @@ checks to run on the boat.
   relying on it.
 
 ### Fixed
+
+- **Release-archive signatures could never verify.** `.github/allowed_signers` limited the release
+  key to `namespaces="git"`, while `scripts/verify-release.sh` checks archive signatures in the
+  `vesselstack-release` namespace, so every signed archive failed with exit 1. The release
+  principal's entry now reads `namespaces="git,vesselstack-release"` (same key, principal and
+  comment; tag verification is unchanged), and the allowed-signers examples in
+  `docs/DEPLOYMENT.md` write the same option. A test checks that every key line in the file allows
+  both namespaces. Rollback: revert the option to `namespaces="git"`; archive checks then fail again.
 
 - `get-vesselstack.sh`: after you set a Boat Chat or Control Panel passphrase during the install, the
   closing summary sometimes still said to set one. `signin_is_set` piped `vesselstackctl passphrase status`
