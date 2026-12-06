@@ -3393,6 +3393,9 @@ bytecode in the source or bundled runtime tree.
 The restore time-limit tests use budgets large enough to be stable under load, so that class takes about a minute.
 The lifecycle test fixtures stage the shared settings loader (`scripts/lib/env-load.sh`) next to the copied
 `reconcile-lifecycle.sh` and `memory-index.sh`, as the installer does.
+The real systemd browser-update acceptance test (`tests/test-browser-update-systemd.sh`) stages
+`common/env_file.py` with the other `common/` modules, because `config_registry.py` and
+`component_versions.py` load that shared env-file parser when the control panel starts.
 Run the install suites as root on Linux: they install for a temporary non-root `vsstest` account,
 because the installer refuses a uid-0 service account. The new check in `tests/test-clean-install.sh`
 (the resume unit is enabled but never started) and the new resume and interrupted-backup blocks in `tests/test-lifecycle.sh` have
