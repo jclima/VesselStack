@@ -8,6 +8,16 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.10.0
+
+0.10.0 is a pre-release; 0.9.1 stays the stable release (Latest) until 0.10.0 has had its 48-hour soak
+and is promoted, so a boat should stay on 0.9.1 until then. From 0.9.0 or 0.9.1, update with the pinned
+installer below, `sudo vesselstackctl update <release dir>` or the Control Panel (tick **Include early
+test releases**); from 0.8.0 or older, read [Upgrading to 0.9.0](#upgrading-to-090) first. Read the
+upgrade notes and rollback steps in the [changelog](../CHANGELOG.md#0100---2026-12-06): a boat with
+Signal K security has to approve a new read token after the update. The sections marked (0.10.0) below
+describe the new checks.
+
 ## Upgrading to 0.9.0
 
 0.9.1 is the stable release (Latest since 2026-11-17). It was installed and updated on a physical
@@ -69,7 +79,7 @@ Re-run the pinned release installer over `ssh -t`. It finds the installed system
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -83,7 +93,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/<version>`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.9.1
+sudo vesselstackctl update /opt/vesselstack-release/0.10.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -422,7 +432,7 @@ The Control Panel and `vesselstackctl` read these settings from the file only, s
 in the environment of a running Control Panel cannot put a container back on an older image.
 See "Component versions" in the README.
 
-## Settings file checks and the resume unit (unreleased)
+## Settings file checks and the resume unit (0.10.0)
 
 - The installer parses `vesselstack.env` with a strict grammar and stops at preflight, changing nothing,
   when a line breaks it; the message names the line and an error code, never the value. Use single quotes
@@ -445,7 +455,7 @@ See "Component versions" in the README.
   `python3 -I common/env_file.py get "$1" KEY` (path relative to the tree), never `source` it.
 - Not tested on a Raspberry Pi yet; see [VALIDATION.md](../VALIDATION.md).
 
-## New doctor checks (unreleased)
+## New doctor checks (0.10.0)
 
 `sudo vesselstackctl doctor` now also reports:
 
@@ -462,7 +472,7 @@ See "Component versions" in the README.
 - **Signal K data.** WARN when Signal K refuses VesselStack's reads (needs token, approval pending, token
   rejected); never changes the exit code. See the section above.
 
-## Signal K read token (unreleased)
+## Signal K read token (0.10.0)
 
 When Signal K security is on (it is once the owner account exists), anonymous reads are off and Boat Chat,
 the displays bridge, Node-RED and the alerts got HTTP 401 while health looked fine. An existing boat has no
@@ -472,7 +482,7 @@ hour, or run `sudo vesselstackctl signalk-token request` later. `status` and `do
 **Signal K data** line. Rollback: `sudo vesselstackctl signalk-token clear`, then revoke the device under
 **Security > Devices**. See [Signal K read token](../README.md#signal-k-read-token).
 
-## History downsample task version 3 (unreleased)
+## History downsample task version 3 (0.10.0)
 
 `scripts/bootstrap-influx.sh` replaces the version 2 downsample task in place; running it again changes
 nothing. Per one-minute window, version 3 writes `value` (mean) plus `min` and `max` for linear Signal K
@@ -506,7 +516,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 Prepare a bundle on the home lab or any connected machine, carry it to the
 boat, then install without any network access. The guided installer does the
 checks, `--verify`, `--load` and install for you:
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.9.1.tar.gz`
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.0.tar.gz`
 (copy `get-vesselstack.sh`, the tarball with its `.sha256` and the bundle on the
 carry media; the bundle must be root-owned and not group/world-writable, and
 packages and Docker must already be installed). The manual steps follow:
@@ -594,7 +604,7 @@ and `ssh-keygen` (part of OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.9.1
+scripts/verify-release-tag.sh v0.10.0
 ```
 
 The script takes `TAG [ALLOWED_SIGNERS_FILE [EXPECTED_COMMIT]]`. It checks that the tag is

@@ -5,15 +5,31 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-06
+
 A review of the whole stack. It tightens how the settings file is read and checked, makes an
 interrupted backup or restart recoverable without a visit to the boat, and closes a number of
-smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. No
-version number is set for these changes yet.
+smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. It
+adds settings and commands, so it is a minor release. It is a pre-release; 0.9.1 stays the stable
+release until 0.10.0 is promoted.
 
-**Verification status.** These changes were unit-tested on macOS only (about 2,500 Python tests).
-The shell suites `tests/test-*.sh` were not run. Nothing here was run on a Raspberry Pi, under real
-systemd, with a real firewall or against a real InfluxDB. See [VALIDATION.md](VALIDATION.md) for the
-checks to run on the boat.
+**Verification status.**
+
+- About 2,950 Python unit tests pass.
+- All shell suites (`test-lifecycle`, `test-clean-install`, `test-offline-install`,
+  `test-get-vesselstack`, `test-update-launcher`, `test-displays-mosquitto`, `test-distribution`,
+  `test-build-package`, `test-migrations`, `test-old-compose`) were run as root in Debian containers
+  and in an Ubuntu 26.04 container that matches CI.
+- GitHub CI is green (`test`, `service-integration`, `displays-esphome-config`, `readme-policy`).
+- On a Debian 13 arm64 virtual machine with real systemd and Docker: a fresh install; owner setup
+  (Signal K token approval, Home Assistant claim and token); five reboots, with the firewall on and
+  off; a reboot during a backup, which resumed; backup and restore; an MQTT broker reload; telemetry
+  retry and give-up; and a real InfluxDB.
+- On a Raspberry Pi running Debian 13: install, restore, a reboot in the middle of a restore,
+  uninstall, the MQTT suite as root and a broker reboot.
+
+What is still open is under Known limits below. See [VALIDATION.md](VALIDATION.md) for the checks to
+run on the boat.
 
 ### Security
 
@@ -500,11 +516,23 @@ set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer.
   verifies the commit or tag signature of the source it fetches against a root-controlled
   allowed-signers file or keyring, unless `ALLOW_UNSIGNED_SOURCE=true` is set.
 - Plain MQTT is cleartext; TLS is opt-in and needs displays rebuilt and reflashed.
-- Needs verification on a Pi or real hardware: the downsample version 3 Flux was not executed on
-  InfluxDB; display TLS firmware was not compiled; a real MQTT TLS handshake was not tested; the
-  first-run probes were not run against live Signal K and Home Assistant.
+- Not yet verified: the downsample version 3 Flux task; display TLS firmware was not compiled; a
+  real MQTT TLS handshake was not tested.
+- No 48-hour soak has been run yet.
+- In the default firewall mode, the dropping of Signal K and Home Assistant on the untrusted
+  interface has not been tested against real untrusted traffic.
+- The scheduled-backup unit was not tested across a reboot.
 - The firewall rules are applied after Docker starts at boot, leaving a short window in which the
   published ports are not yet filtered.
+- Whether a Pi on Wi-Fi reconnects after the access point drops out is an operating-system setting,
+  not a VesselStack one: with NetworkManager, check the connection's `autoconnect-retries` (see
+  [Unattended operation and power](README.md#unattended-operation-and-power)).
+
+### Release status
+
+Pre-release. Automated CI passes and the checks above were run on a virtual machine and a Raspberry
+Pi. It is not marked Latest until the 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
+section 7 checks pass; boats stay on 0.9.1, the stable release.
 
 ## 0.9.1 - 2026-11-16
 
