@@ -1638,9 +1638,13 @@ signin_questions_allowed() {
     open_prompt
 }
 
-# signin_is_set CTL SCOPE: true when that service already has a passphrase.
+# signin_is_set CTL SCOPE: true when that service already has a passphrase. The status output is captured
+# first: "| grep -q" stops reading at the first match, and under pipefail the controller's next line then dies of
+# SIGPIPE, so a passphrase that is set was sometimes reported as not set.
 signin_is_set() {
-    "$1" passphrase status "$2" </dev/null 2>/dev/null | grep -q "^$2 passphrase: set"
+    local status
+    status=$("$1" passphrase status "$2" </dev/null 2>/dev/null) || return 1
+    grep -q "^$2 passphrase: set" <<<"$status"
 }
 
 # Reads a passphrase twice without echo and hands it to the controller on its standard input: it is never put

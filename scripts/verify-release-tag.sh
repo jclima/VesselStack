@@ -71,7 +71,7 @@ output=$(git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$signers" -c gpg.s
     verify-tag --raw "$tagobj" 2>&1) || status=$?
 
 if [ "$status" -ne 0 ]; then
-    if printf '%s\n' "$output" | grep -qi 'no signature'; then
+    if printf '%s\n' "$output" | grep -i 'no signature' >/dev/null; then
         die "$tag is unsigned (annotated tag without a signature)"
     fi
     die "signature verification failed for $tag (not signed by an allowed key in $signers): $output"

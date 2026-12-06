@@ -8,6 +8,8 @@
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # Never reboot on a Wi-Fi outage: a reboot would lose the alarm banner (same as mqtt and api).
+  reboot_timeout: 0s
 
 ota:
   - platform: esphome
@@ -16,8 +18,8 @@ ota:
 logger:
   level: INFO
 
-# The display ACL only allows reading vesselstack/v1/{bridge,instruments,notifications,alarms}/# and
-# writing its own .../displays/<user>/status topic, so everything else is off.
+# The display ACL allows reading vesselstack/v1/{instruments,notifications,ha,alarms,bridge}/# and
+# writing only its own vesselstack/v1/displays/<user>/status topic, so everything else is off.
 mqtt:
   broker: !secret mqtt_host
   port: 1883

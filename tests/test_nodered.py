@@ -260,6 +260,24 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(nr.read_env_file(self.root / "config" / "nodered.env")["SIGNALK_WS_URL"],
                          "ws://192.0.2.5:3000/signalk/v1/stream?subscribe=self")
 
+    def test_signalk_read_token_only_when_set_and_valid(self):
+        self.assertEqual(self.render(), 0)
+        path = self.root / "config" / "nodered.env"
+        self.assertNotIn("SIGNALK_READ_TOKEN", nr.read_env_file(path))
+        token = "eyJhbGciOiJIUzI1NiJ9.eyJkZXZpY2UiOiJ2cyJ9.c2lnbmF0dXJlX3Rlc3Q"
+        self.write_env(NODERED_ENABLE="true", SIGNALK_READ_TOKEN=f'"{token}"')
+        self.assertEqual(self.render(), 0)
+        self.assertEqual(nr.read_env_file(path)["SIGNALK_READ_TOKEN"], token)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.write_env(NODERED_ENABLE="true", SIGNALK_READ_TOKEN='""')
+        self.assertEqual(self.render(), 0)
+        self.assertNotIn("SIGNALK_READ_TOKEN", nr.read_env_file(path))  # cleared token leaves nodered.env
+        base = {k: v for k, v in nr.read_env_file(self.env_file).items()}
+        for bad in ("not-a-token", "a.b", "a.b.c.d", "a.b.c'x", "a.b." + "c" * 4100):
+            with self.assertRaises(nr.Failure) as ctx:
+                nr.build_env(self.root, {**base, "SIGNALK_READ_TOKEN": bad}, {})
+            self.assertNotIn(bad, str(ctx.exception))  # the value is never echoed
+
     def test_existing_influx_token_survives_a_rerender(self):
         self.assertEqual(self.render(), 0)
         path = self.root / "config" / "nodered.env"
@@ -366,6 +384,12 @@ const cases = [
         self.assertEqual(broker["credentials"], {"user": "${MQTT_USER}", "password": "${MQTT_PASSWORD}"})
         self.assertIn("ws://host.docker.internal:3000/signalk/v1/stream?subscribe=self", text)
         self.assertIn("env.get('INFLUX_TOKEN')", text)
+        cfg = next(node for node in flows if node["type"] == "websocket-client")
+        # Node-RED 5 sends these upgrade headers; an env value with ${...} is substituted, an unset variable
+        # gives "Bearer ", which Signal K treats as no token (anonymous)
+        self.assertEqual(cfg["headers"], [{"keyType": "other", "keyValue": "Authorization",
+                                           "valueType": "env", "valueValue": "Bearer ${SIGNALK_READ_TOKEN}"}])
+        self.assertNotIn("?token=", cfg["path"])
         self.assertEqual([n["id"] for n in flows if n["id"] in {m["id"] for m in flows if m is not n}], [])  # unique ids
         ids = {node["id"] for node in flows}
         for node in flows:

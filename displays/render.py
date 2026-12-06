@@ -24,6 +24,7 @@ import fcntl
 import gzip
 import grp
 import io
+import ipaddress
 import os
 import pwd
 import re
@@ -2081,7 +2082,7 @@ def display_theme(display: dict) -> str:
 
 
 def render_device_yaml(config: dict, registry: dict, display_id: str, *, board_package: str,
-                       pal: Palette | None = None) -> str:
+                       pal: Palette | None = None, tls: dict | None = None) -> str:
     config = effective_config(config)
     display = config["displays"][display_id]
     if pal is None:   # resolved once; every helper below takes it as a parameter
@@ -2140,7 +2141,7 @@ def render_device_yaml(config: dict, registry: dict, display_id: str, *, board_p
     if takeover:
         lines += ALARM_GLOBALS
     lines += _ui_globals(display, has_ha(config))
-    lines += ["", *_fonts_lines(display, config), "", "mqtt:", "  on_message:",
+    lines += ["", *_fonts_lines(display, config), "", "mqtt:", *_mqtt_tls_lines(tls), "  on_message:",
               f"    - topic: {topics.BRIDGE_STATUS_TOPIC}", "      then:",
               "        - lambda: |-",
               '            id(bridge_online) = (x == "online");',
@@ -2290,7 +2291,81 @@ def secrets_yaml(config: dict, display_id: str, wifi: dict, entry: dict) -> str:
     return render_secrets_yaml(values)
 
 
-def source_files(config: dict, registry: dict, display_id: str) -> dict:
+MQTT_CA_RELATIVE = Path("config") / "mqtt-ca" / "ca.crt"   # public per-install CA (under VESSELSTACK_ROOT)
+MQTT_CA_MAX_BYTES = 16384
+DEFAULT_MQTT_TLS_PORT = 8883
+_PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,76}\n)+-----END CERTIFICATE-----\n")
+_IDF_FRAMEWORK = re.compile(rb"^\s*framework:\s*\n\s+type:\s*esp-idf\s*$", re.MULTILINE)
+
+
+def _mqtt_tls_lines(tls: dict | None) -> list:
+    """Device-file overrides of the app package's ``mqtt:`` block; nothing at all when TLS is off.
+
+    The device file's own keys win over the package (port 1883 there). The CA is public and is
+    covered by the source hash, so a CA rotation or port change shows up as "needs rebuild".
+    skip_cert_cn_check is deliberately never set: the broker name must be in the certificate.
+    """
+    if not tls:
+        return []
+    return ([f"  port: {int(tls['port'])}", "  certificate_authority: |-"]
+            + [f"    {line}" for line in tls["ca"].strip("\n").split("\n")])
+
+
+def _read_mqtt_ca(root: Path) -> str:
+    """The per-install CA as validated PEM text (no-follow, regular file, size-capped)."""
+    path = Path(root) / MQTT_CA_RELATIVE
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise RenderError(f"mqtt_tls is on but the MQTT CA {path} does not exist; enable MQTT over TLS "
+                          "(MQTT_TLS_ENABLE=true) and apply it before building the display", 2) from None
+    except OSError as exc:
+        raise RenderError(f"cannot read the MQTT CA {path}: {exc.strerror}", 2) from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MQTT_CA_MAX_BYTES:
+            raise RenderError(f"refusing to use the MQTT CA {path}: not a regular file of at most "
+                              f"{MQTT_CA_MAX_BYTES} bytes", 2)
+        data = os.read(fd, MQTT_CA_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("ascii").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        text = ""
+    if not text.endswith("\n"):
+        text += "\n"
+    if not _PEM_CERT.fullmatch(text):
+        raise RenderError(f"the MQTT CA {path} is not a single PEM certificate", 2)
+    return text
+
+
+def mqtt_tls(ctx, config: dict, registry: dict, display_id: str) -> dict | None:
+    """``{"port", "ca"}`` for a display with ``mqtt_tls: true``; None when it has not opted in.
+
+    Refuses (RenderError, code 2) when the stack side is not ready: MQTT_TLS_ENABLE is not true in
+    the environment the tool received, MQTT_TLS_PORT is not a port, the CA is missing or not a PEM
+    certificate, or the board is not built with the esp-idf framework (ESPHome supports
+    ``certificate_authority`` only there).
+    """
+    display = config["displays"][display_id]
+    if not display.get("mqtt_tls", False):
+        return None
+    env = getattr(ctx, "env", None) or {}
+    if env.get("MQTT_TLS_ENABLE", "false") != "true":
+        raise RenderError(f"display {display_id!r} has mqtt_tls: true but MQTT over TLS is off on this "
+                          "stack (MQTT_TLS_ENABLE is not true); enable it first or set mqtt_tls: false", 2)
+    port_text = env.get("MQTT_TLS_PORT") or str(DEFAULT_MQTT_TLS_PORT)
+    if not (port_text.isdigit() and 1 <= int(port_text) <= 65535):
+        raise RenderError(f"MQTT_TLS_PORT must be a port number (1-65535), not {port_text!r}", 2)
+    package = registry["boards"][display["board"]]["esphome_package"]
+    if not _IDF_FRAMEWORK.search(_read_package(package)):
+        raise RenderError(f"display {display_id!r}: mqtt_tls needs a board built with the esp-idf framework; "
+                          f"board {display['board']!r} is not", 2)
+    return {"port": int(port_text), "ca": _read_mqtt_ca(ctx.root)}
+
+
+def source_files(config: dict, registry: dict, display_id: str, *, tls: dict | None = None) -> dict:
     """The rendered project without secrets.yaml and README.txt (what ``firmware.source_hash`` covers).
 
     Pure and read-only: ``collect`` adds the secrets and README on top, ``display show`` compares it
@@ -2310,7 +2385,7 @@ def source_files(config: dict, registry: dict, display_id: str) -> dict:
         fonts += [ICON_FONT_FILE, ICON_FONT_LICENSE]
     for font in fonts:
         files[f"{prefix}/fonts/{font}"] = _read_package(f"fonts/{font}")
-    device = render_device_yaml(config, registry, display_id, board_package=package)
+    device = render_device_yaml(config, registry, display_id, board_package=package, tls=tls)
     files[f"{prefix}/{display_id}.yaml"] = device.encode("utf-8")
     return files
 
@@ -2337,13 +2412,19 @@ def collect(ctx, display_id: str, allow_missing_wifi: bool = False) -> Rendered:
             result.warnings.append(PLACEHOLDER_NOTE)
         entry = ensure_display_secrets(cfg_dir, secret_data, display_id)
     display = config["displays"][display_id]
+    tls = mqtt_tls(ctx, config, registry, display_id)
     host = config["mqtt_host"]
+    if tls and schema.valid_host(host) and _is_ip(host):
+        result.warnings.append(
+            f"mqtt_host {host!r} is an IP address and this display verifies the broker certificate: "
+            "it must be one of the Pi's LAN addresses in the certificate (or listed in "
+            "MQTT_TLS_EXTRA_NAMES); a DNS name in the certificate is the safer choice")
     if host.lower().endswith(".local"):
         result.warnings.append(
             f"mqtt_host {host!r} is an mDNS name. ESP-IDF builds resolve .local names through "
             "lwIP's mDNS query hook, but that is not verified on the display hardware and fails on "
             "networks that block multicast; prefer a fixed IP address or a DNS name")
-    result.files.update(source_files(config, registry, display_id))
+    result.files.update(source_files(config, registry, display_id, tls=tls))
     files = result.files
     prefix = display_id
     files[f"{prefix}/secrets.yaml"] = secrets_yaml(config, display_id, wifi, entry).encode("utf-8")
@@ -2351,8 +2432,16 @@ def collect(ctx, display_id: str, allow_missing_wifi: bool = False) -> Rendered:
                                                 entry.get("mqtt_password"), entry.get("ota_password"),
                                                 entry.get("api_encryption_key"))
                             if isinstance(value, str) and value]
-    files[f"{prefix}/README.txt"] = readme_text(display_id, display, bool(result.warnings)).encode("utf-8")
+    files[f"{prefix}/README.txt"] = readme_text(display_id, display, PLACEHOLDER_NOTE in result.warnings).encode("utf-8")
     return result
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
 
 
 def readme_text(display_id: str, display: dict, placeholders: bool) -> str:

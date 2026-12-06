@@ -549,14 +549,26 @@ def write_broker_files(root: Path, accounts: list[dict], image: str,
         os.close(dir_fd)
 
 
+def reload_command(container: str = CONTAINER) -> list[str]:
+    """SIGHUP Mosquitto (PID 1 in its container) from inside the container.
+
+    Not `docker kill -s HUP`: Docker records any kill-API call on a running container as a manual stop
+    (HasBeenManuallyStopped), so a restart: unless-stopped broker would stay down after the next reboot.
+    """
+    return ["docker", "exec", container, "kill", "-HUP", "1"]
+
+
 def reload_broker(runner=default_runner, container: str = CONTAINER) -> bool:
     """SIGHUP the broker if it is running so it re-reads passwords and ACL."""
     state = runner(["docker", "inspect", "-f", "{{.State.Running}}", container])
     if state.returncode != 0 or (state.stdout or "").strip() != "true":
         return False
-    result = runner(["docker", "kill", "-s", "HUP", container])
+    result = runner(reload_command(container))
     if result.returncode != 0:
-        raise MqttAuthError(f"could not signal {container} to reload its ACL")
+        detail = (result.stderr or "").strip().splitlines()
+        raise MqttAuthError(f"could not signal {container} to reload its ACL"
+                            f" (docker exec {container} kill -HUP 1 failed"
+                            + (f": {detail[-1]}" if detail else "") + ")")
     return True
 
 

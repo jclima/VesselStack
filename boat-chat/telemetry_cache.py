@@ -37,6 +37,7 @@ def _configured_timezone() -> dt.tzinfo:
 
 LOCAL_TZ = _configured_timezone()
 POWER_MAX_GAP_SECONDS = 15 * 60
+FUTURE_TOLERANCE_SECONDS = 60
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
@@ -514,7 +515,10 @@ def get_summary(
     if not row:
         return None
     updated_at = int(row["updated_at"])
-    if max_age_seconds is not None and int(time.time()) - updated_at > max_age_seconds:
+    now = int(time.time())
+    # A stamp from the future (clock stepped back, no RTC) is not evidence of freshness.
+    future = updated_at - now > FUTURE_TOLERANCE_SECONDS
+    if max_age_seconds is not None and (now - updated_at > max_age_seconds or future):
         return None
     try:
         payload = json.loads(row["payload"])
@@ -527,7 +531,8 @@ def get_summary(
             "category": category,
             "key": key,
             "updated_at": updated_at,
-            "age_seconds": max(0, int(time.time()) - updated_at),
+            "age_seconds": max(0, now - updated_at),
+            **({"future_timestamp": True} if future else {}),
         }
     )
     return payload

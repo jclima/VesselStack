@@ -168,11 +168,16 @@ def cmd_bridge_env(args) -> int:
     return 0
 
 
-# SIGNALK_URL, DISPLAYS_SIGNALK_TOKEN and BOAT_UNITS feed 'catalog'; the token is only ever sent to
-# SIGNALK_URL and never printed. VESSELSTACK_DATA_BIND_ADDRESS feeds the 'show' readiness block.
+# SIGNALK_URL, DISPLAYS_SIGNALK_TOKEN (else the shared SIGNALK_READ_TOKEN) and BOAT_UNITS feed 'catalog';
+# the tokens travel in the environment only (never argv), are only ever sent to SIGNALK_URL and never printed. MQTT_BIND_ADDRESS (else VESSELSTACK_DATA_BIND_ADDRESS) feeds the 'show'
+# readiness block.
 LIFECYCLE_ENV_KEYS = ("MQTT_USERNAME", "MQTT_PASSWORD", "DISPLAYS_ENABLE",
-                      "DISPLAYS_BRIDGE_MQTT_USERNAME", "SIGNALK_URL", "DISPLAYS_SIGNALK_TOKEN", "BOAT_UNITS",
-                      "VESSELSTACK_DATA_BIND_ADDRESS", "NODERED_ENABLE")
+                      "DISPLAYS_BRIDGE_MQTT_USERNAME", "SIGNALK_URL", "DISPLAYS_SIGNALK_TOKEN", "SIGNALK_READ_TOKEN", "BOAT_UNITS",
+                      "VESSELSTACK_DATA_BIND_ADDRESS", "MQTT_BIND_ADDRESS", "NODERED_ENABLE",
+                      "MQTT_TLS_ENABLE", "MQTT_TLS_PORT")
+# MQTT over TLS (display mqtt_tls: true): render, export, build, flash and deploy get only these two
+# (never the MQTT password); 'show', 'set-pages' and 'restore-config' get them via LIFECYCLE_ENV_KEYS.
+RENDER_ENV_KEYS = ("MQTT_TLS_ENABLE", "MQTT_TLS_PORT")
 
 
 def run_lifecycle(args, action) -> int:
@@ -331,7 +336,9 @@ def run_render(args, action) -> int:
         print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
         return 2
     # Informational output goes to stderr so 'export --stdout' keeps stdout clean.
-    ctx = lifecycle.Context(root=Path(root_text), env={}, require_root=not args.allow_non_root,
+    ctx = lifecycle.Context(root=Path(root_text),
+                            env={key: os.environ[key] for key in RENDER_ENV_KEYS if key in os.environ},
+                            require_root=not args.allow_non_root,
                             out=print if action in STDOUT_ACTIONS else _warn)
     try:
         action(ctx, args)

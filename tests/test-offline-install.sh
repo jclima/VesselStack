@@ -8,6 +8,8 @@ set -euo pipefail
 
 # Unattended: no run in this file may wait on a prompt.
 export VESSELSTACK_NONINTERACTIVE=true
+# The fake curl gives the first-run account probe no answer; skip its retries (6 x 5 s per --start run).
+export VESSELSTACK_FIRSTRUN_ATTEMPTS=1 VESSELSTACK_FIRSTRUN_DELAY=0
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
@@ -27,7 +29,19 @@ while :; do
 done
 TEST_ROOT=$(mktemp -d -p "$TEST_BASE" vs-offline.XXXXXX)
 chmod 0755 "$TEST_ROOT"
-trap 'rm -rf -- "$TEST_ROOT"' EXIT
+# The installer refuses a uid-0 service account: install for a dedicated non-root account, created
+# here when missing and removed on exit only when this suite created it.
+SVC_USER=vsstest
+SVC_CREATED=""
+if ! id "$SVC_USER" >/dev/null 2>&1; then
+    useradd --system --no-create-home --user-group --shell /usr/sbin/nologin "$SVC_USER"
+    SVC_CREATED=1
+fi
+vs_cleanup() {
+    rm -rf -- "$TEST_ROOT"
+    if [ -n "$SVC_CREATED" ]; then userdel "$SVC_USER" 2>/dev/null || true; fi
+}
+trap vs_cleanup EXIT
 FAKE_BIN="$TEST_ROOT/bin"
 APP_ROOT="$TEST_ROOT/opt/vesselstack"
 DATA_ROOT="$TEST_ROOT/opt/vesselstack-data"
@@ -180,7 +194,23 @@ if [ "${1:-}" = -m ] && [ "${2:-}" = pip ] && [ "${3:-}" = download ]; then
 fi
 exec /usr/bin/python3 "$@"
 EOF2
+# A --start run with the firewall disabled calls the installed vesselstack-firewall remove with this test's
+# settings and system root, and the helper uses absolute iptables paths (not PATH); point it at logging stubs
+# (as in test-clean-install.sh) so a root run on a real VesselStack host never changes the host's firewall rules.
+cat > "$FAKE_BIN/fake-iptables" <<'EOF2'
+#!/bin/bash
+printf '%s %s\n' "$(basename "$0")" "$*" >> "$(dirname "$0")/firewall.log"
+case "$(basename "$0")" in *-restore) cat >/dev/null ;; esac
+# No rule exists: -C (check) fails, so remove's "while -C; do -D" loop ends at once.
+for argument in "$@"; do [ "$argument" != -C ] || exit 1; done
+exit 0
+EOF2
 chmod +x "$FAKE_BIN"/*
+for fw_command in ip6tables iptables-restore ip6tables-restore; do
+    ln -sf fake-iptables "$FAKE_BIN/fake-$fw_command"
+done
+export VESSELSTACK_IPTABLES="$FAKE_BIN/fake-iptables" VESSELSTACK_IP6TABLES="$FAKE_BIN/fake-ip6tables"
+export VESSELSTACK_IPTABLES_RESTORE="$FAKE_BIN/fake-iptables-restore" VESSELSTACK_IP6TABLES_RESTORE="$FAKE_BIN/fake-ip6tables-restore"
 
 cat > "$CONFIG" <<EOF2
 BOAT_NAME="Test Vessel"
@@ -191,9 +221,9 @@ BOAT_LOA_M=""
 BOAT_BEAM_M=""
 BOAT_TIMEZONE="UTC"
 BOAT_UNITS="metric"
-VESSELSTACK_USER="$(id -un)"
-VESSELSTACK_UID="$(id -u)"
-VESSELSTACK_GID="$(id -g)"
+VESSELSTACK_USER="$SVC_USER"
+VESSELSTACK_UID="$(id -u "$SVC_USER")"
+VESSELSTACK_GID="$(id -g "$SVC_USER")"
 VESSELSTACK_ROOT="$APP_ROOT"
 VESSELSTACK_DATA="$DATA_ROOT"
 VESSELSTACK_BACKUP="$TEST_ROOT/backups"
@@ -288,6 +318,21 @@ fresh_case
 echo '# changed after the bundle was built' >> "$RELEASE/boat-chat/requirements.lock"
 refuse_offline "$TEST_ROOT/case/wheelhouse" 'did not verify'
 cp "$GOOD_LOCK" "$RELEASE/boat-chat/requirements.lock"
+# A traversal entry is refused even in a manifest far larger than a pipe buffer (>128 KiB): the unsafe-path
+# check must read the whole listing, so "grep -q" stopping early cannot SIGPIPE the producer under pipefail.
+fresh_case
+{
+    printf '%064d  ../escape\n' 0
+    for i in $(seq 1 3000); do printf '%064d  wheelhouse/padding-%05d-%s.whl\n' "$i" "$i" "$(printf 'x%.0s' $(seq 1 20))"; done
+    cat "$TEST_ROOT/case/MANIFEST.sha256"
+} > "$TEST_ROOT/case/MANIFEST.big" && mv "$TEST_ROOT/case/MANIFEST.big" "$TEST_ROOT/case/MANIFEST.sha256"
+[ "$(wc -c < "$TEST_ROOT/case/MANIFEST.sha256")" -gt 131072 ] || fail "traversal regression manifest is not large enough"
+for _ in 1 2 3 4 5; do
+    if env PATH="$FAKE_BIN:$PATH" "$RELEASE/scripts/prepare-offline-bundle.sh" --verify "$TEST_ROOT/case" >/dev/null 2>"$TEST_ROOT/err"; then
+        fail "large manifest with a ../ entry was accepted"
+    fi
+    grep -q 'lists an unsafe path' "$TEST_ROOT/err" || { cat "$TEST_ROOT/err" >&2; fail "large manifest: expected the unsafe-path refusal"; }
+done
 # A manifest-less directory and a wheelhouse that is not <bundle>/wheelhouse are refused.
 fresh_case
 rm "$TEST_ROOT/case/MANIFEST.sha256"

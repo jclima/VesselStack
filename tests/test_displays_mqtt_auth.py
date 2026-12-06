@@ -282,10 +282,33 @@ class MqttAuthTests(unittest.TestCase):
     def test_hup_only_when_running(self):
         summary, runner = self.run_sync(runner=FakeRunner(running=True))
         self.assertTrue(summary["reloaded"])
-        self.assertIn(["docker", "kill", "-s", "HUP", "vesselstack-mosquitto"], runner.calls)
+        self.assertIn(["docker", "exec", "vesselstack-mosquitto", "kill", "-HUP", "1"], runner.calls)
         summary, runner = self.run_sync(runner=FakeRunner(running=False))
         self.assertFalse(summary["reloaded"])
-        self.assertFalse(any(c[:2] == ["docker", "kill"] for c in runner.calls))
+        self.assertFalse(any(c[:2] in (["docker", "exec"], ["docker", "kill"]) for c in runner.calls))
+
+    def test_reload_uses_exec_never_docker_kill(self):
+        # docker kill (any signal) marks the container as manually stopped: no autostart after a reboot.
+        runner = FakeRunner(running=True)
+        self.assertTrue(mqtt_auth.reload_broker(runner, "vesselstack-mosquitto"))
+        self.assertEqual(runner.calls[-1], ["docker", "exec", "vesselstack-mosquitto", "kill", "-HUP", "1"])
+        self.assertFalse(any(c[:2] == ["docker", "kill"] or c[:3] == ["docker", "container", "kill"]
+                             for c in runner.calls))
+
+    def test_reload_exec_failure_is_reported_without_fallback(self):
+        calls = []
+
+        def runner(argv):
+            calls.append(list(argv))
+            if argv[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(argv, 0, "true\n", "")
+            return subprocess.CompletedProcess(argv, 126, "", 'exec: "kill": executable file not found in $PATH\n')
+
+        with self.assertRaises(mqtt_auth.MqttAuthError) as ctx:
+            mqtt_auth.reload_broker(runner, "vesselstack-mosquitto")
+        self.assertIn("kill -HUP 1 failed", str(ctx.exception))
+        self.assertIn("executable file not found", str(ctx.exception))
+        self.assertFalse(any("kill" == c[1] for c in calls if len(c) > 1))
 
     def test_failed_hash_cleans_up_and_keeps_live_files(self):
         self.run_sync(enabled="false")

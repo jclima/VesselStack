@@ -164,8 +164,9 @@ class NotificationBridgeTests(unittest.TestCase):
         h = Harness([[("idle",), ("close",)]], NOTE_CONFIG)
         pub = h.run()
         frame = json.loads(h.sources[0].sent[0])
-        paths = {e["path"]: e["period"] for e in frame["subscribe"]}
-        self.assertEqual(paths, {SOG: 500, NOTE_PATH: 1000})
+        entries = {e["path"]: e for e in frame["subscribe"]}
+        self.assertEqual(entries[SOG], {"path": SOG, "period": 500, "minPeriod": 500})
+        self.assertEqual(entries[NOTE_PATH], {"path": NOTE_PATH, "policy": "instant"})
         self.assertEqual(self.sevs(Harness([], NOTE_CONFIG).run())[0], ("missing", "unknown"))
 
     def test_raise_then_clear_then_disconnect(self):
@@ -176,7 +177,7 @@ class NotificationBridgeTests(unittest.TestCase):
         for item in self.sevs(pub):
             if not seen or seen[-1] != item:
                 seen.append(item)
-        self.assertEqual(seen, [("ok", "unknown"), ("ok", "ok"), ("ok", "alarm"),
+        self.assertEqual(seen, [("ok", "unknown"), ("ok", "alarm"),
                                 ("ok", "ok"), ("stale", "unknown")])
         self.assertNotIn("Anchor drag", json.dumps(pub.sent))
 
@@ -213,7 +214,8 @@ class AlarmSummaryBridgeTests(unittest.TestCase):
             key = (body["max"], body["na"], body["nu"], tuple(body["ids"]))
             if not seen or seen[-1] != key:
                 seen.append(key)
-        self.assertEqual(seen, [("unknown", 0, 1, ()), ("ok", 0, 0, ()), ("alarm", 1, 0, ("anchor",)),
+        # no "ok" before the first delta: a silent connected source stays unknown
+        self.assertEqual(seen, [("unknown", 0, 1, ()), ("alarm", 1, 0, ("anchor",)),
                                 ("ok", 0, 0, ()), ("unknown", 0, 1, ())])
         self.assertNotIn("secret text", json.dumps(pub.sent))
 
@@ -1756,6 +1758,37 @@ class WebsocketAdapterTests(unittest.TestCase):
         exc.rcvd = mock.Mock(code=1008, reason="line1\nline2 SECRET")
         self.assertEqual(bridge.closed_text(exc), "connection closed (code 1008)")
         self.assertEqual(bridge.closed_text(Exception("x\ny")), "connection closed")
+
+
+class EmergencyBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness([], SEQ_CONFIG)
+        self.b, self.pub = self.h.bridge, self.h.publisher
+        self.b._set_signalk(bridge.SIGNALK_CONNECTED)
+        self.h.clock.now += 10
+
+    def last(self):
+        return json.loads([p for t, p, _, _ in self.pub.sent if t == SUMMARY][-1])
+
+    def test_escalation_from_alarm_to_emergency_bumps_seq_and_lists_it_first(self):
+        self.b.handle_message(multi_delta(a=ALARM))
+        self.h.clock.now += 1
+        self.b.handle_message(multi_delta(b=ALARM))
+        s = self.last()["seq"]
+        self.assertEqual(self.last()["ids"], ["b", "a"])               # most recent onset first
+        self.h.clock.now += 1
+        self.b.handle_message(multi_delta(a={"state": "emergency"}))
+        self.assertEqual((self.last()["ids"], self.last()["seq"]), (["a", "b"], (s + 1) % 2 ** 32))
+        self.b.handle_message(multi_delta(a={"state": "emergency"}))
+        self.assertEqual(self.last()["seq"], (s + 1) % 2 ** 32)        # staying an emergency does not bump again
+
+
+class ClientIdTests(unittest.TestCase):
+    def test_client_id_keeps_the_old_name_and_differs_per_start(self):
+        a, b = bridge.MqttPublisher(None), bridge.MqttPublisher(None)
+        self.assertTrue(a.client_id.startswith("vesselstack-displays-bridge-"))
+        self.assertTrue(b.client_id.startswith("vesselstack-displays-bridge-"))
+        self.assertNotEqual(a.client_id, b.client_id)
 
 
 if __name__ == "__main__":

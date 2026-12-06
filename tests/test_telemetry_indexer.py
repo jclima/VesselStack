@@ -63,9 +63,154 @@ class TelemetryIndexerTests(unittest.TestCase):
         self.assertEqual(output, '{"ok":false,"count":1,"failed":1,"error_class":"refresh_failed"}\n')
         self.assertNotIn(sensitive, output)
 
+    def run_history(self, payload):
+        with tempfile.TemporaryDirectory() as state_dir, \
+                mock.patch.object(self.indexer, "LOCK_DIR", pathlib.Path(state_dir)), \
+                mock.patch.object(self.indexer, "refresh_all", return_value=payload), \
+                mock.patch.object(sys, "argv", ["telemetry_indexer.py", "history", "--quiet"]), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = 0
+            try:
+                self.indexer.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_history_only_signalk_auth_failures_is_a_logged_skip(self):
+        auth = {"ok": False, "error": "x", "error_kind": "signalk_auth_required"}
+        payload = {"items": [{"ok": True}, dict(auth), dict(auth)]}
+        code, out, err = self.run_history(payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, '{"ok":true,"count":3,"failed":0,"error_class":"signalk_auth_required","skipped":2}\n')
+        self.assertIn("telemetry index skipped 2 items: Signal K needs a read token; "
+                      "run: sudo vesselstackctl signalk-token request", err)
+        # The per-item results stay honest.
+        self.assertEqual([item["ok"] for item in payload["items"]], [True, False, False])
+
+    def test_history_auth_plus_other_failure_still_exits_1(self):
+        for other in ({"ok": False, "error": "timeout"},
+                      {"ok": False, "error": "x", "error_kind": "ha_auth_required"}):
+            payload = {"items": [{"ok": False, "error": "x", "error_kind": "signalk_auth_required"}, other]}
+            code, out, err = self.run_history(payload)
+            self.assertEqual(code, 1)
+            self.assertIn('"failed":2,"error_class":"refresh_failed"', out)
+            self.assertNotIn("skipped", err)
+
+    def test_failure_classification(self):
+        import urllib.error
+        ix = self.indexer
+
+        def http(code):
+            return urllib.error.HTTPError("http://ha.invalid/api/history", code, "Unauthorized", {}, io.BytesIO(b"secret body"))
+
+        for code in (401, 403):
+            ha = ix._failure(http(code), source="home_assistant")
+            self.assertEqual(ha["error_kind"], "ha_auth_required")
+            self.assertIn(f"HTTP {code}", ha["error"])
+            self.assertNotIn("secret", ha["error"])
+            self.assertEqual(ix._failure(http(code), source="signalk")["error_kind"], "signalk_auth_required")
+        self.assertNotIn("error_kind", ix._failure(http(500), source="home_assistant"))
+        sk = ix._failure(ValueError("signalk_auth_required"))
+        self.assertEqual(sk["error_kind"], "signalk_auth_required")
+        self.assertEqual(sk["error"], ix.app.SIGNALK_AUTH_REQUIRED_ERROR)
+        self.assertNotIn("error_kind", ix._failure(RuntimeError("boom")))
+
     def test_history_service_execstart_requests_quiet_output(self):
         service = (ROOT / "systemd/vesselstack-telemetry-indexer.service.in").read_text()
         self.assertIn("telemetry_indexer.py run --quiet", service)
+
+
+class IndexerCacheLifetimeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.indexer = load_indexer()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = pathlib.Path(tmp.name) / "memory.sqlite"
+        patcher = mock.patch.object(self.indexer.memory_index, "db_path", return_value=self.db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_history_run_keeps_profile_suffixed_shore_power_entries(self):
+        ix = self.indexer
+        app = ix.app
+        cache = ix.telemetry_cache
+        stored = {}
+
+        def shore(message, use_cache=True):
+            lower = message.lower()
+            state = "off" if "turn off" in lower else "on" if "turn on" in lower else None
+            key = app.shore_power_cache_key(state, 30)
+            cache.put_summary("shore_power_history", key, {"target_state": state})
+            stored[key] = state
+            return {"target_state": state, "lookback_days": 30}
+
+        ok = lambda *a, **k: {"available": True}
+        with mock.patch.object(app, "shore_power_history_summary", side_effect=shore), \
+                mock.patch.object(app, "engine_run_history_summary", side_effect=ok), \
+                mock.patch.object(app, "fuel_usage_summary", side_effect=ok), \
+                mock.patch.object(app, "fuel_economy_summary", side_effect=ok), \
+                mock.patch.object(app, "battery_voltage_summary", side_effect=ok), \
+                mock.patch.object(ix.memory_index, "ensure", return_value={}), \
+                mock.patch.object(ix, "refresh_latest_context", return_value={}):
+            ix.refresh_all()
+        self.assertEqual(len(stored), 3)
+        for key in stored:
+            self.assertTrue(key.split(":")[2].startswith("profile-"))
+            self.assertIsNotNone(cache.get_summary("shore_power_history", key))
+
+    def test_history_run_classifies_home_assistant_401_for_shore_power(self):
+        import urllib.error
+        ix = self.indexer
+        app = ix.app
+
+        def shore(message, use_cache=True):
+            raise urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b""))
+
+        ok = lambda *a, **k: {"available": True}
+        with mock.patch.object(app, "shore_power_history_summary", side_effect=shore), \
+                mock.patch.object(app, "engine_run_history_summary", side_effect=ok), \
+                mock.patch.object(app, "fuel_usage_summary", side_effect=ok), \
+                mock.patch.object(app, "fuel_economy_summary", side_effect=ok), \
+                mock.patch.object(app, "battery_voltage_summary", side_effect=ok), \
+                mock.patch.object(ix.memory_index, "ensure", return_value={}), \
+                mock.patch.object(ix, "refresh_latest_context", return_value={}):
+            payload = ix.refresh_all()
+        shore_items = [i for i in payload["items"] if i["category"] == "shore_power_history"]
+        self.assertEqual(len(shore_items), 3)
+        for item in shore_items:
+            self.assertFalse(item["ok"])
+            self.assertEqual(item["error_kind"], "ha_auth_required")
+            self.assertNotIn("HTTP Error 401", item["error"])
+
+    def test_indexed_summaries_live_45_minutes_but_shore_power_15(self):
+        ix = self.indexer
+        app = ix.app
+        cache = ix.telemetry_cache
+        self.assertEqual(app.TELEMETRY_CACHE_INDEXED_SECONDS, 45 * 60)
+        self.assertEqual(app.TELEMETRY_CACHE_FRESH_SECONDS, 15 * 60)
+        runtime = app.profile_runtime.current()
+        key = app.fuel_economy_cache_key(365, app.ENGINE_RUNNING_RPM, runtime)
+        shore_key = app.shore_power_cache_key(None, 30, runtime)
+        now = int(__import__("time").time())
+
+        def economy():
+            return app.fuel_economy_summary(days=365)
+
+        profile_payload = {"profile_fingerprint": runtime["fingerprint"], "calculation_version": 2, "marker": "cached"}
+        cache.put_summary("fuel_economy", key, profile_payload, updated_at=now - 40 * 60)
+        hit = economy()
+        self.assertEqual(hit.get("marker"), "cached")
+        cache.put_summary("fuel_economy", key, profile_payload, updated_at=now - 50 * 60)
+        with mock.patch.object(app, "stream_influx", side_effect=lambda flux: iter([])):
+            miss = economy()
+        self.assertNotEqual(miss.get("marker"), "cached")
+
+        cache.put_summary("shore_power_history", shore_key, {"profile_fingerprint": runtime["fingerprint"], "marker": "cached"}, updated_at=now - 20 * 60)
+        self.assertIsNone(cache.get_summary("shore_power_history", shore_key, max_age_seconds=app.TELEMETRY_CACHE_FRESH_SECONDS))
 
 
 if __name__ == "__main__":

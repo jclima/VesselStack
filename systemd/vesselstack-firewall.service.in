@@ -1,6 +1,6 @@
 [Unit]
 Description=VesselStack untrusted-interface firewall
-After=network-online.target docker.service
+After=network-online.target docker.service boot-vesselstack-restore.service
 Wants=network-online.target
 
 [Service]
@@ -9,7 +9,9 @@ TimeoutStartSec=180
 RemainAfterExit=yes
 Environment=VESSELSTACK_ENV=@VESSELSTACK_ROOT@/config/vesselstack.env
 ExecStart=/usr/local/sbin/vesselstack-firewall apply
-ExecStop=/usr/local/sbin/vesselstack-firewall remove
+# No ExecStop: apply replaces the chains atomically, so a restart never opens a gap and shutdown
+# leaves the rules in place. Disabling the firewall runs 'vesselstack-firewall remove' explicitly.
+ExecReload=/usr/local/sbin/vesselstack-firewall apply
 
 [Install]
 WantedBy=multi-user.target

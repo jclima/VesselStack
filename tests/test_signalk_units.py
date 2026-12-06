@@ -209,5 +209,31 @@ class SignalKUnitsTests(unittest.TestCase):
         self.assertEqual(unknown, CATALOG_GAPS)
 
 
+class CircularKindTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.u = load_module("boat-chat/signalk_units.py", "signalk_units_circular_test")
+
+    def test_classes(self) -> None:
+        compass = ["navigation.headingTrue", "navigation.headingMagnetic", "navigation.courseOverGroundTrue",
+                   "navigation.courseOverGroundMagnetic", "environment.wind.directionTrue",
+                   "environment.wind.directionMagnetic", "environment.current.setTrue",
+                   "navigation.courseRhumbline.nextPoint.bearingTrue"]
+        signed = ["environment.wind.angleApparent", "environment.wind.angleTrueWater",
+                  "environment.wind.angleTrueGround", "navigation.attitude.yaw"]
+        linear = ["steering.rudderAngle", "navigation.attitude.roll", "navigation.attitude.pitch",
+                  "performance.leeway", "navigation.magneticVariation", "navigation.speedOverGround",
+                  "propulsion.port.oilPressure", "environment.wind.speedApparent", "", "unknown.path"]
+        for path in compass:
+            with self.subTest(path=path):
+                self.assertEqual(self.u.circular_kind(path), "compass")
+        for path in signed:
+            with self.subTest(path=path):
+                self.assertEqual(self.u.circular_kind(path), "signed")
+        for path in linear:
+            with self.subTest(path=path):
+                self.assertIsNone(self.u.circular_kind(path))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect the approved VesselStack Signal K read token
+Documentation=file://@VESSELSTACK_ROOT@/README.md
+# Only while `vesselstackctl signalk-token request` has a request waiting for the owner's approval.
+ConditionPathExists=/var/lib/vesselstack/signalk-token/pending.json
+After=network-online.target docker.service boot-vesselstack-restore.service
+
+[Service]
+Type=oneshot
+# Exits 0 silently while another operation holds the lifecycle lock; 3 means still waiting for approval.
+ExecStart=/usr/local/sbin/vesselstackctl signalk-token status --quiet
+SuccessExitStatus=3
+TimeoutStartSec=5min

@@ -16,9 +16,9 @@ LOG = logging.getLogger("vesselstack.displays.topics")
 TOPIC_ROOT = "vesselstack/v1"
 INSTRUMENT_TOPIC_PREFIX = f"{TOPIC_ROOT}/instruments/"
 NOTIFICATION_TOPIC_PREFIX = f"{TOPIC_ROOT}/notifications/"
-NOTIFICATION_PERIOD_MS = 1000
 # After (re)connecting, SignalK re-sends active notifications within about one period; until
-# then a notification nobody has reported on yet is "unknown", never a possibly false "ok".
+# then a notification nobody has reported on yet is "unknown", never a possibly false "ok". It also stays
+# "unknown" until the current connection has delivered at least one delta of any kind.
 EVENT_SETTLE_S = 3.0
 HA_TOPIC_PREFIX = f"{TOPIC_ROOT}/ha/"
 HA_MIN_INTERVAL_S = 1.0       # a Home Assistant item changes the retained topic at most once a second
@@ -86,6 +86,7 @@ class _State:
         self.dirty = False
         self.latched = None        # time an alarm lost its data; None unless the item was in alarm when data stopped
         self.seen_ts = None        # timestamp string of the last accepted delta (a repeat of it is ignored)
+        self.seen_raw = None       # raw value of that delta: only same timestamp AND same value is a repeat
         self.no_ts_logged = False
 
 
@@ -156,21 +157,22 @@ class Engine:
         A null, NaN, infinite, non-numeric or unconvertible value makes the matching instruments
         "missing" at once (a previous reading is never kept alive), published once.
 
-        A delta whose timestamp string equals that of the last accepted delta for the instrument is a
-        repeat of something already seen (a cached value re-sent by SignalK) and is ignored: it never
-        refreshes the reading or brings a stale/missing instrument back. A different timestamp (newer or
-        older) is accepted; a delta without one is accepted as before.
+        A delta whose timestamp string and raw value both equal those of the last accepted delta for the
+        instrument is a repeat of something already seen (a cached value re-sent by SignalK) and is ignored:
+        it never refreshes the reading or brings a stale/missing instrument back. A different timestamp
+        (newer or older), or the same timestamp with a changed value, is accepted; a delta without a
+        timestamp is accepted as before.
         """
         raw = numeric(value)
         out = []
         for iid in self._by_path.get(path, ()):
             inst, st = self.instruments[iid], self._state[iid]
             if isinstance(ts, str):
-                if ts == st.seen_ts:
+                if ts == st.seen_ts and type(value) is type(st.seen_raw) and value == st.seen_raw:
                     continue
-                st.seen_ts = ts
+                st.seen_ts, st.seen_raw = ts, value
             else:
-                st.seen_ts = None
+                st.seen_ts = st.seen_raw = None
                 if not st.no_ts_logged:
                     st.no_ts_logged = True
                     LOG.info("%s: SignalK delta without a timestamp; a re-sent old value cannot be detected", iid)
@@ -190,6 +192,8 @@ class Engine:
                 continue
             if inst["convert"] == "rad->deg_360" and rounded >= 360:
                 rounded = 0 if inst["precision"] == 0 else 0.0   # a heading that rounds up to 360 wraps to 0
+            if inst["convert"] == "rad->deg_signed" and rounded == -180:
+                rounded = 180 if inst["precision"] == 0 else 180.0   # signed range is (-180, 180]
             if "thresholds" in inst:  # on the converted value before display rounding (6 places only removes float noise)
                 st.sev = severity.numeric_sev(round(converted, 6), inst["thresholds"], st.sev if st.state == "ok" else None)
             st.value = rounded
@@ -200,7 +204,7 @@ class Engine:
             if st.pub_state != "ok":
                 out.append(self._emit(iid, now))
             elif st.value != st.pub_value or st.sev != st.pub_sev:
-                if now - st.pub_time >= self._min_interval(iid):
+                if st.sev != st.pub_sev or now - st.pub_time >= self._min_interval(iid):  # severity is never rate-limited
                     out.append(self._emit(iid, now))
                 else:
                     st.dirty = True
@@ -260,7 +264,8 @@ class _EventState:
         self.received = None
         self.pub = None        # (state, sev) last published
         self.pub_time = None
-        self.latched = None    # time the connection dropped while this was in alarm; ends on an explicit delta
+        self.latched = None    # time the connection dropped (or a malformed value arrived) while in alarm; ends on an explicit delta
+        self.emergency = False # the alarm is a Signal K "emergency" (published as "alarm"); summary ordering and seq only
 
 
 class EventEngine:
@@ -286,9 +291,16 @@ class EventEngine:
         self.connected = False
         self._ever_connected = False
         self._connected_at = None
+        self._delivered = False     # the current connection has delivered at least one delta
 
     def paths(self):
         return list(self._by_path)
+
+    def emergency_ids(self) -> list:
+        """Ids (config order) counted in the summary whose alarm (live or lost) is an emergency."""
+        return [nid for nid, st in self._state.items()
+                if st.emergency and (st.sev == "alarm" or st.latched is not None)
+                and self.notifications[nid].get("alarm", True)]
 
     def latched_ids(self) -> list:
         """Ids (config order) that count for the alarm summary and are in the lost state."""
@@ -314,7 +326,7 @@ class EventEngine:
         st = self._state[nid]
         if st.sev is not None:
             return st.sev
-        if st.latched is not None or now - self._connected_at < EVENT_SETTLE_S:
+        if st.latched is not None or not self._delivered or now - self._connected_at < EVENT_SETTLE_S:
             return "unknown"      # a lost alarm is not settled to "absent": only an explicit delta ends it
         return severity.notification_sev(None, self.notifications[nid].get("absent", "ok"))
 
@@ -330,6 +342,7 @@ class EventEngine:
         if source != "signalk" or connected == self.connected:
             return []
         self.connected = connected
+        self._delivered = False         # every (re)connection must deliver something before "absent" is believed
         if connected:
             self._ever_connected, self._connected_at = True, now
         else:
@@ -337,6 +350,8 @@ class EventEngine:
             for st in self._state.values():
                 if st.sev == "alarm" and st.latched is None:
                     st.latched = now
+                if st.latched is None:
+                    st.emergency = False
                 st.sev = st.ts = st.received = None
         return [self._emit(nid, now) for nid in self.notifications]
 
@@ -346,7 +361,14 @@ class EventEngine:
         if note is None:
             return []
         st = self._state[nid]
-        st.sev = severity.notification_sev(raw, note.get("absent", "ok"))
+        if self.connected:
+            self._delivered = True
+        new = severity.notification_sev(raw, note.get("absent", "ok"))
+        if st.sev == "alarm" and raw is not None and new == "unknown" and st.latched is None:
+            st.latched = now       # a malformed or unrecognised value never clears a live alarm: it is lost
+        st.sev = new
+        if new in ("ok", "warn", "alarm") or raw is None:
+            st.emergency = severity.notification_emergency(raw)      # malformed keeps the flag of the lost alarm
         st.ts = ts if isinstance(ts, str) else None
         st.received = now
         if self.connected and (raw is None or st.sev in ("ok", "warn", "alarm")):
@@ -356,6 +378,9 @@ class EventEngine:
         return [self._emit(nid, now)]
 
     def update(self, path: str, value, ts, now: float) -> list:
+        """A delta for ``path`` (any path: every delta shows the SignalK subscription is delivering)."""
+        if self.connected:
+            self._delivered = True
         out = []
         for nid in self._by_path.get(path, ()):
             out.extend(self.set(nid, value, ts, now))
@@ -529,7 +554,16 @@ def ha_websocket_url(base: str) -> str:
 SUMMARY_RANK = {"ok": 0, "unknown": 1, "warn": 2, "alarm": 3}
 
 
-def alarm_summary(items, ts, seq=None) -> str | None:
+def _order_alarms(alarms, lost, emergency, onset) -> list:
+    """Emergencies first, then live alarms, then lost ones; each group by most recent onset when known."""
+    def by_onset(group):
+        return sorted(group, key=lambda iid: -onset.get(iid, 0)) if onset else list(group)
+    ordered = by_onset(alarms) + by_onset(lost)
+    emergency = set(emergency)
+    return [i for i in ordered if i in emergency] + [i for i in ordered if i not in emergency]
+
+
+def alarm_summary(items, ts, seq=None, emergency=(), onset=None) -> str | None:
     """Compact JSON for the retained alarm summary, or None when nothing is counted.
 
     ``items`` is [(id, severity)] in config order (only items that count; any severity other
@@ -539,7 +573,8 @@ def alarm_summary(items, ts, seq=None) -> str | None:
     alarm > warn > unknown > ok, so unknown outranks ok: a dead feed is never reported as all
     clear. ``ids`` lists live alarm ids, lost ids, then warn ids (each in config order), at
     most SUMMARY_MAX_IDS. ``seq`` (when given) is the bridge's new-alarm counter. Only ids are
-    published, never labels or message text.
+    published, never labels or message text. ``emergency`` (ids of Signal K emergencies, published as alarm) are
+    listed first in ``ids``; ``onset`` ({id: time}) orders the rest, most recent onset first (ties keep config order).
     """
     items = [(iid, sev if sev in ("ok", "warn", "alarm", "lost") else "unknown") for iid, sev in items]
     if not items:
@@ -550,7 +585,8 @@ def alarm_summary(items, ts, seq=None) -> str | None:
     unknown = sum(1 for _, sev in items if sev == "unknown")
     top = max(("alarm" if sev == "lost" else sev for _, sev in items), key=SUMMARY_RANK.__getitem__)
     body = {"max": top, "na": len(alarms) + len(lost), "nw": len(warns), "nu": unknown, "nl": len(lost),
-            "ids": (alarms + lost + warns)[:SUMMARY_MAX_IDS], "lost": lost[:SUMMARY_MAX_IDS]}
+            "ids": (_order_alarms(alarms, lost, emergency, onset) + warns)[:SUMMARY_MAX_IDS],
+            "lost": lost[:SUMMARY_MAX_IDS]}
     if seq is not None:
         body["seq"] = seq
     body["ts"] = ts
@@ -612,10 +648,12 @@ def subscribe_frame(config: dict) -> dict:
     for inst in config["instruments"].values():
         interval = inst.get("min_interval_ms", DEFAULT_MIN_INTERVAL_MS)
         periods[inst["path"]] = min(interval, periods.get(inst["path"], interval))
-    for note in config.get("notifications", {}).values():
-        periods.setdefault(note["path"], NOTIFICATION_PERIOD_MS)
-    return {"context": "vessels.self",
-            "subscribe": [{"path": p, "period": ms, "minPeriod": ms} for p, ms in periods.items()]}
+    subscribe = [{"path": p, "period": ms, "minPeriod": ms} for p, ms in periods.items()]
+    # A notification is an event: "instant" delivers every change, so no state change is debounced away.
+    for path in dict.fromkeys(note["path"] for note in config.get("notifications", {}).values()):
+        if path not in periods:
+            subscribe.append({"path": path, "policy": "instant"})
+    return {"context": "vessels.self", "subscribe": subscribe}
 
 
 def signalk_stream_url(base: str) -> str:

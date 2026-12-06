@@ -235,6 +235,11 @@ function setRoute(provider, fallbackProvider, models) {
   routeStatus.title = route;
 }
 
+function clearRoute() {
+  routeStatus.textContent = "";
+  routeStatus.title = "";
+}
+
 function setBusy(isBusy) {
   sendButton.disabled = isBusy;
   clearButton.disabled = isBusy;
@@ -366,13 +371,13 @@ document.querySelector("#connect-form").addEventListener("submit",async(event)=>
       if(!response.ok) throw new Error(response.status===429 ? `Too many attempts. Try again in ${Math.ceil((data.retry_after||60)/60)} minute(s), or use the access code.` : response.status===421 ? "This address is not recognised by the boat. Use the boat's usual address." : data.error||"Sign-in failed.");
       saveDeviceToken(data.device_token,document.querySelector("#connect-remember").checked); passField.value="";
       const status=await fetch("/api/status",{signal:AbortSignal.timeout(10000)}); if(status.ok){connectionState="connected";renderBoatStatus(await status.json());}
-      message.textContent=""; connectDialog.close();
+      message.textContent=""; connectDialog.close(); loadHealth();
     } catch(error) { message.textContent=error.message; }
     return;
   }
   try { const response=await fetch("/api/status",{headers:{"X-Boat-Chat-Token":token},signal:AbortSignal.timeout(10000)});
     if(!response.ok) throw new Error(response.status===401 ? "Access code not accepted. Check the Boat Chat access code and try again." : "Boat status is unavailable. Try again.");
-    const data=await response.json(); sessionStorage.setItem("boatChatAccessToken",token); field.value=""; connectionState="connected";renderBoatStatus(data);message.textContent="";connectDialog.close();
+    const data=await response.json(); sessionStorage.setItem("boatChatAccessToken",token); field.value=""; connectionState="connected";renderBoatStatus(data);message.textContent="";connectDialog.close();loadHealth();
   } catch(error) { message.textContent=error.message; }
 });
 
@@ -396,6 +401,7 @@ async function redeemPairing(raw, fromLink) {
     const status = await fetch("/api/status", { signal: AbortSignal.timeout(10000) });
     if (status.ok) { connectionState = "connected"; renderBoatStatus(await status.json()); }
     message.textContent = ""; if (connectDialog.open) connectDialog.close();
+    loadHealth();
     return true;
   } catch (error) { message.textContent = error.message; document.querySelector("#connect-pair-code").value = ""; return false; }
 }
@@ -634,16 +640,23 @@ cancelButton.addEventListener("click", () => activeController?.abort());
 
 async function loadHealth() {
   try {
-    const response = await fetch("/health");
+    // /health names the provider and models only to a caller with access, so send the access code when there is one
+    // (the device token is added by the fetch wrapper above only for /api/ paths, so it is set here too).
+    const headers = {};
+    if (accessCode()) headers["X-Boat-Chat-Token"] = accessCode();
+    if (deviceToken()) headers["X-Boat-Chat-Device"] = deviceToken();
+    const response = await fetch("/health", { headers });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     accessTokenRequired = data.access_token_required === true;
     updateAccessControls();
     healthState = data.ready ? "ready" : "limited";
-    setRoute(data.provider || "local", data.fallback_provider || "", data.models || {});
+    // Without access the response carries no provider: show a neutral chip rather than guessing "local".
+    if (data.provider) setRoute(data.provider, data.fallback_provider || "", data.models || {});
+    else clearRoute();
   } catch (error) {
     healthState = "offline";
-    setRoute("local", "", {});
+    clearRoute();
   }
   refreshConnectionStatus();
 }
@@ -759,8 +772,11 @@ function updateProviderSettingsState() {
 }
 
 async function loadModelCatalog() {
+  // /api/models needs access; without credentials (and with the access code required) there is nothing to ask for.
+  if (accessTokenRequired && !hasAccess()) return;
   try {
-    const response = await fetch("/api/models");
+    const accessToken = accessCode();
+    const response = await fetch("/api/models", { headers: accessToken ? { "X-Boat-Chat-Token": accessToken } : {} });
     if (response.ok) {
       modelCatalog = await response.json();
     }

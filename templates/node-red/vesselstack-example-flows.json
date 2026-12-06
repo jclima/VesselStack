@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "VesselStack examples",
     "disabled": false,
-    "info": "Imported by hand from templates/node-red/vesselstack-example-flows.json. Connection details come from the container environment (MQTT_*, INFLUX_*, SIGNALK_WS_URL); nothing here is a secret."
+    "info": "Imported by hand from templates/node-red/vesselstack-example-flows.json. Connection details come from the container environment (MQTT_*, INFLUX_*, SIGNALK_WS_URL, SIGNALK_READ_TOKEN); nothing here is a secret."
   },
   {
     "id": "vs_c1",
@@ -187,7 +187,7 @@
     "type": "comment",
     "z": "vs_flow_tab",
     "name": "3. Signal K stream -> Dashboard 2.0 gauge (house battery voltage)",
-    "info": "If Signal K security is on, add ?token=YOUR_TOKEN to the URL of the websocket node (a read-only device token).",
+    "info": "If Signal K security is on, the WebSocket client sends Authorization: Bearer ${SIGNALK_READ_TOKEN} from the container environment (set by sudo vesselstackctl signalk-token request; an empty value means anonymous). Never paste a token into this flow.",
     "x": 330,
     "y": 320,
     "wires": []
@@ -198,7 +198,8 @@
     "path": "ws://host.docker.internal:3000/signalk/v1/stream?subscribe=self",
     "tls": "",
     "wholemsg": "true",
-    "hb": "0"
+    "hb": "0",
+    "headers": [{"keyType": "other", "keyValue": "Authorization", "valueType": "env", "valueValue": "Bearer ${SIGNALK_READ_TOKEN}"}]
   },
   {
     "id": "vs_ws_in",

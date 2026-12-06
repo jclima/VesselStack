@@ -11,11 +11,16 @@ question in the "Who can reach what" section; `--set LAN_ACCESS=local|dashboards
 for unattended installs) and `sudo vesselstackctl lan` changes it later. The answer is
 a preset that sets the real bind settings; `LAN_ACCESS` itself is never written to a file.
 
-| Preset | Grafana, Homepage (`VESSELSTACK_WEB_BIND_ADDRESS`) | Boat Chat (`BOAT_CHAT_HOST`) | InfluxDB, Prometheus, MQTT (`VESSELSTACK_DATA_BIND_ADDRESS`) | Home Assistant (`HOMEASSISTANT_BIND_ADDRESS`) |
+| Preset | Grafana, Homepage (`VESSELSTACK_WEB_BIND_ADDRESS`) | Boat Chat (`BOAT_CHAT_HOST`) | InfluxDB, Prometheus, MQTT (`VESSELSTACK_DATA_BIND_ADDRESS`; MQTT see note) | Home Assistant (`HOMEASSISTANT_BIND_ADDRESS`) |
 | --- | --- | --- | --- | --- |
 | `local` | `127.0.0.1` | `127.0.0.1` | `127.0.0.1` | `127.0.0.1` |
 | `dashboards` (default, recommended) | `0.0.0.0` | `0.0.0.0` | `127.0.0.1` | `0.0.0.0` |
 | `all` | `0.0.0.0` | `0.0.0.0` | `0.0.0.0` | `0.0.0.0` |
+
+MQTT has its own `MQTT_BIND_ADDRESS`. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`, and the
+installer writes the effective value to `vesselstack.env`. To let displays reach MQTT without exposing
+InfluxDB and Prometheus, set `MQTT_BIND_ADDRESS` to the Pi's LAN address and rerun the installer; this
+replaces the earlier advice to change the data bind address for displays.
 
 Optional Node-RED (`NODERED_BIND_ADDRESS`, port `NODERED_PORT`) defaults to `127.0.0.1` (this computer only) and does not follow the Grafana/Homepage column or `vesselstackctl lan`; `0.0.0.0` publishes it on the whole boat network over plain HTTP. The firewall always drops its port on the untrusted interface. Its editor can run code: use an SSH tunnel or Tailscale.
 
@@ -67,8 +72,9 @@ Assistant (8123) run with `network_mode: host`, so Compose port bindings cannot 
   environment variable, `settings.json` key or command-line option for the bind address (only
   the optional TCP stream has `TCPSTREAMADDRESS`). Running it in a bridge network would
   restrict the port but breaks SocketCAN and local NMEA feeds, so it is not done. The only
-  VesselStack control is the firewall's strict mode (`VESSELSTACK_FIREWALL_STRICT=true`),
-  which drops port 3000 on the untrusted interface only; it is not enabled by a preset. On
+  VesselStack control is the firewall (`VESSELSTACK_FIREWALL_ENABLE=true`): its default mode
+  and its strict mode (`VESSELSTACK_FIREWALL_STRICT=true`) both drop port 3000 on the
+  untrusted interface only; the firewall is not enabled by a preset. On
   a trusted network, or with the firewall off, Signal K stays reachable by other devices
   even under `local`. `sudo vesselstackctl urls` shows how every service really listens.
 
@@ -96,8 +102,9 @@ upgrade: with the default `0.0.0.0` it only removes a block it previously added.
 
 **Firewall caveat (`wlan0`).** With `VESSELSTACK_FIREWALL_ENABLE=true` the interface
 `VESSELSTACK_UNTRUSTED_INTERFACE` (default `wlan0`) is untrusted: other devices that reach the
-Pi over it cannot open Grafana, InfluxDB, Prometheus or MQTT (in strict mode, anything except
-the allow-listed TCP ports), whatever the preset says. If the Pi is on your network over
+Pi over it cannot open Grafana, InfluxDB, Prometheus, MQTT, Node-RED, the
+NMEA 0183 server `10110`, Signal K `3000`, Home Assistant `8123`, Boat Chat and the Control Panel (in strict mode, anything except the allow-listed TCP ports), whatever
+the preset says; SSH stays open. If the Pi is on your network over
 `wlan0`, that locks every other device out. `lan` and the wizard say so; `lan` refuses to open
 the network in that state unless you pass `--allow-firewall-conflict`. Pick another untrusted
 interface (for example a hotspot or modem) or leave the firewall off on a trusted network.
@@ -123,19 +130,27 @@ IPv6 addresses are not added: use the `.local` name, an IPv4 address or
 
 ## Network security
 
-Compose publishes InfluxDB `8086`, Prometheus `9090`, and MQTT `1883` on
-`127.0.0.1` by default (`VESSELSTACK_DATA_BIND_ADDRESS`). Grafana `43000` and
+Compose publishes InfluxDB `8086` and Prometheus `9090` on
+`127.0.0.1` by default (`VESSELSTACK_DATA_BIND_ADDRESS`), and MQTT `1883` on
+`${MQTT_BIND_ADDRESS:-127.0.0.1}`, separate from the data bind (tests require the loopback default).
+Optional MQTT over TLS (`MQTT_TLS_PORT`, default `8883`) is published on `MQTT_TLS_BIND_ADDRESS`
+(empty means `MQTT_BIND_ADDRESS`) and dropped on the untrusted interface by the firewall like plain
+MQTT; see [MQTT over TLS](MQTT.md#mqtt-over-tls-optional). Docker Engine older than 28 lets devices on
+the same segment reach ports published on `127.0.0.1`; the installer and `doctor` warn about it, so
+update Docker Engine or enable the firewall. Grafana `43000` and
 Homepage `80` are published on every interface by default
 (`VESSELSTACK_WEB_BIND_ADDRESS=0.0.0.0`) because the documented dashboards are
 used over the boat LAN; set it to `127.0.0.1` to keep them local. With the
 firewall enabled (see below), Grafana and Homepage are dropped on the untrusted
 interface only; every other interface still reaches them. Grafana still
 reaches InfluxDB and Prometheus by service name, and host-networked Home
-Assistant reaches MQTT on loopback. AIS ports are unchanged. At minimum:
+Assistant reaches MQTT on loopback. AIS-catcher's published ports, the viewer and the
+data port `5011`, follow `VESSELSTACK_WEB_BIND_ADDRESS` too. At minimum:
 
-- restrict Grafana `43000` and Homepage to trusted management networks, and set
-  `VESSELSTACK_DATA_BIND_ADDRESS` to a trusted LAN/VPN IPv4 address only if
-  external devices must publish to MQTT or InfluxDB;
+- restrict Grafana `43000` and Homepage to trusted management networks; set
+  `MQTT_BIND_ADDRESS` to a trusted LAN/VPN IPv4 address only if external devices
+  (for example displays) must reach MQTT, and `VESSELSTACK_DATA_BIND_ADDRESS` only if
+  they must reach InfluxDB;
 - keep Home Assistant, Signal K, and Boat Chat off the public internet unless
   protected by an authenticated reverse proxy;
 - keep the root-privileged Control Panel loopback-only or behind a trusted VPN
@@ -158,18 +173,42 @@ VESSELSTACK_FIREWALL_ENABLE="true"
 VESSELSTACK_UNTRUSTED_INTERFACE="wlan0"
 ```
 
-Preflight requires that interface to exist. The policy blocks MQTT, InfluxDB,
-Prometheus, and Grafana administrative/data ports arriving on that interface,
-including Docker-forwarded traffic, while leaving Home Assistant, Signal K,
-Boat Chat, AIS viewer, HTTP/HTTPS, loopback, VPN, and outbound traffic intact.
+Preflight requires that interface to exist. The default mode drops new
+connections arriving on that interface, including Docker-forwarded traffic, to
+Grafana, InfluxDB, Prometheus, MQTT, Node-RED, the NMEA 0183 server `10110`,
+Signal K `3000`, Home Assistant `8123`, Boat Chat and the Control Panel. Homepage
+listens on container port `3000`, so it is dropped too, whatever `HOMEPAGE_PORT`
+is. The Boat Chat port is resolved the way the installer resolves it
+(`config/boat-chat.env`, then the Settings-page override under
+`<VESSELSTACK_DATA>/boat-chat/boat-chat.env`; if it cannot be read the firewall
+warns and uses `8765`). The ports of `SIGNALK_URL` and `HOME_ASSISTANT_URL` are
+dropped too when those URLs point at this host (loopback, `localhost` or no
+host); `3000` and `8123` are always dropped. SSH, the AIS viewer, loopback, VPN
+and outbound traffic are left alone. `VESSELSTACK_FIREWALL_ALLOW_TCP` is read in
+strict mode only, so in default mode no setting reopens one of those ports: set
+`VESSELSTACK_UNTRUSTED_INTERFACE` correctly, or set
+`VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer. Ports are read when
+the firewall is applied: after changing the Boat Chat port, the Control Panel
+port, `SIGNALK_URL` or `HOME_ASSISTANT_URL`, run
+`sudo systemctl restart vesselstack-firewall`. Only new connections are matched,
+so one already open when the rules are applied (for example a Signal K or Home
+Assistant websocket) is not cut until it reconnects. Older releases left Signal K, Home Assistant, Boat Chat
+and the Control Panel open on that interface; if you used them over it, reach
+them through another network, a VPN or an SSH tunnel. This rule set has not been
+loaded into a live kernel in the development environment: check it on the Pi
+with `sudo iptables -S VESSELSTACK-INPUT`.
 Review the policy without root or any change using
 `vesselstack-firewall print` (renders the exact `iptables-restore` payloads).
 Chain contents are replaced atomically (`iptables-restore --noflush`), so an
-existing chain is never briefly empty. The host (INPUT) rules are applied first;
-`DOCKER-USER` only exists once Docker is running, so the service waits up to 60 s
-for it (`TimeoutStartSec=180`) and, if Docker is still absent, creates the chain
-itself. Until Docker starts no container ports are published, so that window
-exposes nothing. A missing untrusted interface no longer aborts: rules are
+existing chain is never briefly empty. The steps run in the order IPv4 `INPUT`,
+Docker `DOCKER-USER`, IPv6 `INPUT`; a failing step does not skip the later ones,
+and the script lists the failed steps and exits non-zero, so
+`systemctl status vesselstack-firewall` shows the failure. `DOCKER-USER` only
+exists once Docker is running, so the service waits up to 60 s for it
+(`TimeoutStartSec=180`) and, if Docker is still absent, creates the chain itself.
+The unit starts after Docker, so at boot the rules are applied after Docker has
+started and published its ports, leaving a short window; changing that order
+needs testing on a Pi. A missing untrusted interface no longer aborts: rules are
 installed anyway (with a warning) and take effect when the interface appears.
 
 Strict mode (opt-in, default off) is for boats where nothing should be reachable

@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -101,18 +102,36 @@ def valid_hash(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= 200 and bool(_HASH_PATTERN.match(value))
 
 
+def _nfkc(passphrase: str) -> str:
+    """Passphrases are hashed in Unicode NFKC form, so the same words typed on different keyboards match."""
+    return unicodedata.normalize("NFKC", passphrase)
+
+
 def hash_passphrase(passphrase: str) -> str:
     salt = secrets.token_bytes(SALT_BYTES)
     with _VERIFY_LOCK:
-        digest = hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, n=2 ** SCRYPT_LOG2_N, r=SCRYPT_R,
+        digest = hashlib.scrypt(_nfkc(passphrase).encode("utf-8"), salt=salt, n=2 ** SCRYPT_LOG2_N, r=SCRYPT_R,
                                 p=SCRYPT_P, maxmem=SCRYPT_MAXMEM, dklen=HASH_BYTES)
     return f"scrypt:{SCRYPT_LOG2_N}:{SCRYPT_R}:{SCRYPT_P}:{_b64(salt)}:{_b64(digest)}"
 
 
 def verify_passphrase(passphrase: Any, stored: Any) -> bool:
-    """Constant-time check; any malformed input is simply False."""
+    """Constant-time check; any malformed input is simply False.
+
+    The NFKC form is tried first (how ``hash_passphrase`` stores it); when it differs from what was typed, the raw
+    form is tried too, so a hash made before normalisation was introduced still verifies."""
     if not isinstance(passphrase, str) or not isinstance(stored, str) or len(passphrase) > 1024:
         return False
+    try:
+        normalized = _nfkc(passphrase)
+    except (ValueError, TypeError):
+        return False
+    if _verify_one(normalized, stored):
+        return True
+    return normalized != passphrase and _verify_one(passphrase, stored)
+
+
+def _verify_one(passphrase: str, stored: str) -> bool:
     try:
         scheme, log2n, r, p, salt_text, hash_text = stored.split(":")
         if scheme != "scrypt":
@@ -244,9 +263,21 @@ def _binding(item: dict[str, Any]) -> str:
     return value if isinstance(value, str) and len(value) <= MAX_BINDING_LENGTH else ""
 
 
-def _normalize(data: Any) -> dict[str, Any]:
+MAX_DEVICE_LIFETIME = 400 * 24 * 3600
+_DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_digest(value: Any) -> bool:
+    return isinstance(value, str) and _DIGEST_PATTERN.fullmatch(value) is not None
+
+
+def _normalize(data: Any, now: float | None = None) -> dict[str, Any]:
     """Validated copy of a store. Wrong types raise (StoreError, or TypeError/OverflowError that ``_read_at`` maps to
-    StoreError): a store that cannot be understood is never repaired or overwritten."""
+    StoreError): a store that cannot be understood is never repaired or overwritten. A device or pairing record whose
+    digest is not 64 lowercase hex characters, or a device whose ``expires`` lies more than 400 days ahead of ``now``
+    (wall clock), is dropped like any other malformed record."""
+    horizon = int(time.time() if now is None else now) + MAX_DEVICE_LIFETIME
+    pairing_horizon = horizon - MAX_DEVICE_LIFETIME + PAIRING_TTL_SECONDS + 300  # a code lives 10 min; 5 min clock slack
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         raise StoreError("unsupported or malformed sign-in store")
     result = dict(data)
@@ -262,17 +293,23 @@ def _normalize(data: Any) -> dict[str, Any]:
     devices = []
     for item in result["devices"]:
         if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("token_sha256"), str):
+            created, last_seen, expires = _whole(item, "created"), _whole(item, "last_seen"), _whole(item, "expires")  # wrong types raise
+            if not _is_digest(item["token_sha256"]) or expires > horizon:
+                continue
             devices.append({
                 "id": item["id"], "token_sha256": item["token_sha256"], "label": clean_label(item.get("label")),
-                "created": _whole(item, "created"), "last_seen": _whole(item, "last_seen"), "expires": _whole(item, "expires"),
+                "created": created, "last_seen": last_seen, "expires": expires,
                 "role": item.get("role") if item.get("role") in ROLES else "access", "binding": _binding(item),
             })
     result["devices"] = devices
     pairings = []
     for item in result["pairings"]:
         if isinstance(item, dict) and isinstance(item.get("code_sha256"), str) and isinstance(item.get("id"), str):
+            created, expires = _whole(item, "created"), _whole(item, "expires")  # wrong types raise
+            if not _is_digest(item["code_sha256"]) or expires > pairing_horizon:
+                continue
             pairings.append({"id": item["id"], "code_sha256": item["code_sha256"], "label": clean_label(item.get("label")) if item.get("label") else "",
-                             "created": _whole(item, "created"), "expires": _whole(item, "expires"),
+                             "created": created, "expires": expires,
                              "role": item.get("role") if item.get("role") in ROLES else "access", "binding": _binding(item)})
     result["pairings"] = pairings
     return result
@@ -352,12 +389,20 @@ class AuthStore:
             raise StoreError(f"cannot open the sign-in store: {exc.strerror}") from exc
         try:
             info = self._require_plain_file(fd, "store")
+            if info.st_mode & 0o077:
+                if info.st_uid != self._euid():
+                    raise StoreError("the sign-in store is accessible to other users and not owned by this process")
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError as exc:
+                    raise StoreError(f"cannot tighten the sign-in store's permissions: {exc.strerror}") from exc
+                info = os.fstat(fd)
             with os.fdopen(fd, "rb", closefd=False) as handle:
                 raw = handle.read(1024 * 1024)
         finally:
             os.close(fd)
         try:
-            data = _normalize(json.loads(raw.decode("utf-8")))
+            data = _normalize(json.loads(raw.decode("utf-8")), self.clock())
         except (ValueError, UnicodeError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
             # Wrong types anywhere in the file are corruption too: fail closed (no passphrase, no devices) and never
             # let a mutation overwrite what could not be understood.
@@ -384,7 +429,6 @@ class AuthStore:
 
     def _write_at(self, dir_fd: int, data: dict[str, Any]) -> None:
         name = self.path.name
-        mode = 0o600
         try:
             existing = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | self._CLOEXEC, dir_fd=dir_fd)
         except FileNotFoundError:
@@ -393,7 +437,7 @@ class AuthStore:
             raise StoreError(f"cannot open the sign-in store: {exc.strerror}") from exc
         else:
             try:
-                mode = stat.S_IMODE(self._require_plain_file(existing, "store").st_mode)
+                self._require_plain_file(existing, "store")
             finally:
                 os.close(existing)
         temp = f".{name}.{secrets.token_hex(8)}.tmp"
@@ -402,7 +446,7 @@ class AuthStore:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(json.dumps(data, indent=2, sort_keys=True).encode("utf-8") + b"\n")
                 handle.flush()
-                os.fchmod(handle.fileno(), mode)
+                os.fchmod(handle.fileno(), 0o600)
                 os.fsync(handle.fileno())
             os.rename(temp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except BaseException:
@@ -422,9 +466,15 @@ class AuthStore:
             try:
                 self._require_plain_file(lock_fd, "lock file")
                 fcntl.flock(lock_fd, fcntl.LOCK_EX)
-                data, _ = self._read_at(dir_fd)
+                data, signature = self._read_at(dir_fd)
+                before = json.dumps(data, sort_keys=True)
+                now = int(self.clock())
+                # Expired devices and pairings are dropped in every transaction (wall-clock expiry).
+                data["devices"] = [d for d in data["devices"] if d["expires"] > now]
+                data["pairings"] = [p for p in data["pairings"] if p["expires"] > now]
                 result = mutate(data)
-                self._write_at(dir_fd, data)
+                if signature is None or json.dumps(data, sort_keys=True) != before:
+                    self._write_at(dir_fd, data)  # an unchanged existing store is not rewritten
                 return result
             finally:
                 os.close(lock_fd)
@@ -593,6 +643,10 @@ class AuthStore:
         token = secrets.token_urlsafe(32)
         token_hash = token_digest(token)
         now = int(self.clock())
+        # A code that matches no live pairing ends here: no lock, no transaction, so no store write (AUTH-L6).
+        live = [p for p in self.snapshot().get("pairings", []) if p["expires"] > now]
+        if not any([hmac.compare_digest(p["code_sha256"], digest) for p in live]):
+            return None
 
         def mutate(data: dict[str, Any]) -> dict[str, Any] | None:
             data["pairings"] = [p for p in data["pairings"] if p["expires"] > now]
@@ -702,17 +756,22 @@ class AuthStore:
 class Attempt:
     """Handle for one attempt admitted by ``LoginThrottle.begin()``."""
 
-    __slots__ = ("ip", "stamp_id", "set_block", "prev_block")
+    __slots__ = ("ip", "stamp_id", "set_block", "prev_block", "scope")
 
-    def __init__(self, ip: str, stamp_id: int, set_block: float | None = None, prev_block: float = 0.0) -> None:
+    def __init__(self, ip: str, stamp_id: int, set_block: float | None = None, prev_block: float = 0.0,
+                 scope: str = "passphrase") -> None:
         self.ip = ip
         self.stamp_id = stamp_id
         self.set_block = set_block  # the backoff deadline this very attempt put in place, if any
         self.prev_block = prev_block
+        self.scope = scope
 
 
 class LoginThrottle:
     """Per-address exponential backoff, plus a global lockout for shared (tunnel) addresses.
+
+    All bookkeeping uses a monotonic clock by default (``time.monotonic``), so a wall-clock step (a Pi without a
+    real-time clock syncing at boot) can neither stretch nor clear a lockout; ``clock`` stays injectable for tests.
 
     ``begin()`` is the atomic entry point: under one lock it checks both limits and, when the attempt
     is allowed, records it as a failure up front ("pending") and returns an ``Attempt`` handle.
@@ -721,8 +780,11 @@ class LoginThrottle:
     address, and the backoff deadline that very attempt set. Every other recorded failure (the caller's or anyone
     else's) stays counted and the address's backoff is NOT cleared by a success; it decays with time (an hour
     of quiet forgives the count). Tradeoff: bad attempts from many addresses can still trip the global lockout
-    (more than GLOBAL_LIMIT in GLOBAL_WINDOW), which blocks passphrase and pairing sign-in for everyone until it
+    (more than GLOBAL_LIMIT in GLOBAL_WINDOW), which blocks passphrase sign-in for everyone until it
     expires or the service restarts; access codes and tokens are not throttled.
+    Pairing-code redemption (``scope="pairing"``) has its own global budget (PAIRING_GLOBAL_LIMIT failures per
+    GLOBAL_WINDOW): passphrase failures cannot lock it, and pairing failures cannot lock passphrase sign-in. The
+    per-address backoff is shared by both scopes.
     ``failure(handle)`` just confirms the attempt (no double count).
     """
 
@@ -730,50 +792,73 @@ class LoginThrottle:
     IP_BASE_DELAY = 30
     MAX_DELAY = 15 * 60
     GLOBAL_LIMIT = 20
+    PAIRING_GLOBAL_LIMIT = 200
     GLOBAL_WINDOW = 15 * 60
     GLOBAL_LOCKOUT = 15 * 60
     MAX_TRACKED = 1024
+    SCOPES = ("passphrase", "pairing", "device")
 
-    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self._lock = threading.Lock()
         self._ips: dict[str, dict[str, float]] = {}
-        self._global: deque[tuple[int, float]] = deque()
+        self._global: deque[tuple[int, float]] = deque()  # passphrase scope
         self._global_until = 0.0
+        self._pairing_global: deque[tuple[int, float]] = deque()
+        self._pairing_until = 0.0
+        self._device_window: deque[tuple[int, float]] = deque()  # never trips a lockout; kept for success()
         self._pending: set[int] = set()
         self._next_id = 0
 
-    def _wait_locked(self, ip: str, now: float) -> float:
-        wait = max(self._global_until - now, 0.0)
+    def _scope(self, scope: str) -> str:
+        if scope not in self.SCOPES:
+            raise ValueError(f"unknown throttle scope: {scope!r}")
+        return scope
+
+    def _window(self, scope: str) -> "deque[tuple[int, float]]":
+        if scope == "device":
+            return self._device_window
+        return self._pairing_global if scope == "pairing" else self._global
+
+    def _until(self, scope: str) -> float:
+        if scope == "device":
+            return 0.0  # the "device" scope is keyed per device: no shared lockout
+        return self._pairing_until if scope == "pairing" else self._global_until
+
+    def _wait_locked(self, ip: str, now: float, scope: str = "passphrase") -> float:
+        wait = max(self._until(scope) - now, 0.0)
         entry = self._ips.get(ip)
         if entry:
             wait = max(wait, entry["blocked_until"] - now)
         return wait
 
-    def retry_after(self, ip: str) -> int:
-        """Seconds until a passphrase attempt is allowed again (0 means allowed now). Read-only."""
+    def retry_after(self, ip: str, scope: str = "passphrase") -> int:
+        """Seconds until an attempt is allowed again (0 means allowed now). Read-only."""
+        scope = self._scope(scope)
         now = self.clock()
         with self._lock:
-            wait = self._wait_locked(ip, now)
+            wait = self._wait_locked(ip, now, scope)
         return int(wait) + 1 if wait > 0 else 0
 
-    def begin(self, ip: str) -> tuple[bool, int, Attempt | None]:
+    def begin(self, ip: str, scope: str = "passphrase") -> tuple[bool, int, Attempt | None]:
         """Atomically check the limits and count this attempt. Returns (allowed, retry_after_seconds, handle)."""
+        scope = self._scope(scope)
         now = self.clock()
         with self._lock:
-            wait = self._wait_locked(ip, now)
+            wait = self._wait_locked(ip, now, scope)
             if wait > 0:
                 return False, int(wait) + 1, None
             before = self._ips.get(ip, {}).get("blocked_until", 0.0)
-            stamp_id = self._record_locked(ip, now)
+            stamp_id = self._record_locked(ip, now, scope)
             after = self._ips.get(ip, {}).get("blocked_until", 0.0)
             self._pending.add(stamp_id)
             if len(self._pending) > 4 * self.MAX_TRACKED:
-                live = {entry[0] for entry in self._global}
+                live = ({entry[0] for entry in self._global} | {entry[0] for entry in self._pairing_global}
+                        | {entry[0] for entry in self._device_window})
                 self._pending &= live
-        return True, 0, Attempt(ip, stamp_id, after if after != before else None, before)
+        return True, 0, Attempt(ip, stamp_id, after if after != before else None, before, scope)
 
-    def _record_locked(self, ip: str, now: float) -> int:
+    def _record_locked(self, ip: str, now: float, scope: str = "passphrase") -> int:
         entry = self._ips.setdefault(ip, {"count": 0, "blocked_until": 0.0, "last": now})
         if now - entry["last"] > 3600 and entry["blocked_until"] <= now:
             entry["count"] = 0  # an hour of quiet forgives old failures
@@ -787,21 +872,28 @@ class LoginThrottle:
                 del self._ips[stale]
         self._next_id += 1
         stamp_id = self._next_id
-        self._global.append((stamp_id, now))
-        while self._global and now - self._global[0][1] > self.GLOBAL_WINDOW:
-            self._global.popleft()
-        if len(self._global) > self.GLOBAL_LIMIT:
+        window = self._window(scope)
+        window.append((stamp_id, now))
+        while window and now - window[0][1] > self.GLOBAL_WINDOW:
+            window.popleft()
+        if scope == "device":
+            pass
+        elif scope == "pairing":
+            if len(window) > self.PAIRING_GLOBAL_LIMIT:
+                self._pairing_until = now + self.GLOBAL_LOCKOUT
+                window.clear()
+        elif len(window) > self.GLOBAL_LIMIT:
             self._global_until = now + self.GLOBAL_LOCKOUT
-            self._global.clear()
+            window.clear()
         return stamp_id
 
-    def failure(self, attempt: "Attempt | str") -> None:
+    def failure(self, attempt: "Attempt | str", scope: str = "passphrase") -> None:
         """Confirm a failed attempt. A handle from ``begin()`` is already counted; a bare address is counted now."""
         with self._lock:
             if isinstance(attempt, Attempt):
                 self._pending.discard(attempt.stamp_id)
                 return
-            self._record_locked(str(attempt), self.clock())
+            self._record_locked(str(attempt), self.clock(), self._scope(scope))
 
     def success(self, attempt: Attempt) -> None:
         """A correct credential: withdraw only this attempt (see the class docstring); other backoff stays."""
@@ -814,9 +906,10 @@ class LoginThrottle:
                 if attempt.set_block is not None and entry["blocked_until"] == attempt.set_block:
                     entry["blocked_until"] = attempt.prev_block
             self._pending.discard(attempt.stamp_id)
-            for index, (stamp_id, _) in enumerate(self._global):
+            window = self._window(attempt.scope)
+            for index, (stamp_id, _) in enumerate(window):
                 if stamp_id == attempt.stamp_id:
-                    del self._global[index]
+                    del window[index]
                     break
 
 
@@ -901,28 +994,27 @@ class HostAllowlist:
         host, port = self._split(host_header)
         if host is None:
             return False
-        if (port if port is not None else 80) != self.port:
-            # extra entries may carry their own port
-            return self._extra_with_port(host, port)
-        now = self._clock()
-        with self._lock:
-            if now >= self._expires:
-                try:
-                    self._names = self._compute()
-                except Exception:
-                    self._names = {"127.0.0.1", "localhost", "[::1]"}
-                self._expires = now + self.REFRESH_SECONDS
-            names = self._names
-        if host in names:
-            return True
-        return self.lan and _is_local_address(host)
+        if (port if port is not None else 80) == self.port:
+            now = self._clock()
+            with self._lock:
+                if now >= self._expires:
+                    try:
+                        self._names = self._compute()
+                    except Exception:
+                        self._names = {"127.0.0.1", "localhost", "[::1]"}
+                    self._expires = now + self.REFRESH_SECONDS
+                names = self._names
+            if host in names or (self.lan and _is_local_address(host)):
+                return True
+        # extra entries may carry their own port; a Host without a port is also accepted for an entry naming
+        # that host with :80 or :443 (what a browser sends on a default port behind a reverse proxy)
+        return self._extra_with_port(host, port)
 
     def _extra_with_port(self, host: str, port: int | None) -> bool:
-        if port is None:
-            return False
         raw = self._extra() if self._extra else ""
         items = raw.split(",") if isinstance(raw, str) else list(raw or ())
-        return any(self._split(str(item)) == (host, port) for item in items if str(item).strip())
+        wanted = {port} if port is not None else {80, 443}
+        return any(self._split(str(item)) in {(host, p) for p in wanted} for item in items if str(item).strip())
 
 
 def _is_local_address(host: str) -> bool:

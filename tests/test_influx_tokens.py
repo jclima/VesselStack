@@ -1,0 +1,252 @@
+"""Read-only InfluxDB token (E4), MQTT bind (E5) and related installer checks, runnable on macOS."""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = (ROOT / "install.sh").read_text()
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+nodered = _load("vs_configure_nodered_tokens", ROOT / "scripts" / "configure-nodered.py")
+sys.path.insert(0, str(ROOT))
+from common import config_registry as registry  # noqa: E402
+
+
+class FakeInflux:
+    """Just enough of the InfluxDB v2 HTTP API: buckets and authorizations."""
+
+    class StepFailed(Exception):
+        pass
+
+    def __init__(self, buckets=("signalk", "signalk_1m", "homeassistant", "ais"), down=False):
+        self.buckets = {name: f"b{i}" for i, name in enumerate(buckets)}
+        self.auths: list[dict] = []
+        self.down = down
+        self.counter = 0
+        self.calls: list[tuple[str, str]] = []
+
+    def influx_base(self, env):
+        return "http://127.0.0.1:8086"
+
+    def http_json(self, method, url, token, body=None, timeout=15):
+        self.calls.append((method, url))
+        if self.down:
+            raise OSError("connection refused")
+        assert token == "ADMIN"
+        if method == "GET" and "/api/v2/buckets?" in url:
+            name = re.search(r"name=([^&]+)", url).group(1)
+            bid = self.buckets.get(name)
+            return {"buckets": [{"name": name, "id": bid, "orgID": "org1"}] if bid else []}
+        if method == "GET" and "/api/v2/authorizations?" in url:
+            return {"authorizations": [dict(a) for a in self.auths]}
+        if method == "DELETE":
+            aid = url.rsplit("/", 1)[1]
+            self.auths = [a for a in self.auths if a["id"] != aid]
+            return {}
+        if method == "POST" and url.endswith("/api/v2/authorizations"):
+            self.counter += 1
+            auth = {"id": f"a{self.counter}", "token": f"tok{self.counter}", "status": "active",
+                    "description": body["description"], "permissions": body["permissions"]}
+            self.auths.append(auth)
+            return dict(auth)
+        raise AssertionError((method, url))
+
+
+BUCKETS = ["signalk", "signalk_1m", "homeassistant", "ais"]
+
+
+class MintTests(unittest.TestCase):
+    def mint(self, fake, current="", buckets=BUCKETS):
+        return nodered.mint_read_token(fake, "http://127.0.0.1:8086", "ADMIN", "boat", buckets, current)
+
+    def test_creates_a_read_only_token_for_every_bucket(self):
+        fake = FakeInflux()
+        token, created = self.mint(fake)
+        self.assertEqual((token, created), ("tok1", True))
+        perms = fake.auths[0]["permissions"]
+        self.assertTrue(all(p["action"] == "read" for p in perms))
+        self.assertEqual(sorted(p["resource"]["type"] for p in perms), ["buckets"] * 4 + ["dbrp", "orgs"])
+        self.assertEqual(fake.auths[0]["description"], nodered.STACK_READ_DESCRIPTION)
+
+    def test_reuses_the_stored_token(self):
+        fake = FakeInflux()
+        token, _ = self.mint(fake)
+        before = len(fake.calls)
+        self.assertEqual(self.mint(fake, current=token), (token, False))
+        self.assertTrue(fake.calls[before:])
+        self.assertFalse(any(m in ("POST", "DELETE") for m, _ in fake.calls[before:]))
+
+    def test_remints_after_deletion_or_with_the_admin_fallback(self):
+        fake = FakeInflux()
+        token, _ = self.mint(fake)
+        fake.auths.clear()
+        self.assertEqual(self.mint(fake, current=token), ("tok2", True))
+        # The stored value is the admin fallback: a real read token replaces it, old reader tokens go.
+        self.assertEqual(self.mint(fake, current="ADMIN"), ("tok3", True))
+        self.assertEqual([a["token"] for a in fake.auths], ["tok3"])
+
+    def test_remints_when_a_bucket_appears(self):
+        fake = FakeInflux(buckets=("signalk", "signalk_1m"))
+        token, _ = self.mint(fake)
+        fake.buckets["ais"] = "b9"
+        new, created = self.mint(fake, current=token)
+        self.assertTrue(created)
+        self.assertEqual(len(fake.auths), 1)
+
+    def test_node_red_tokens_are_left_alone(self):
+        fake = FakeInflux()
+        fake.auths.append({"id": "nr", "token": "nrtok", "description": nodered.READ_DESCRIPTION, "permissions": []})
+        self.mint(fake)
+        self.assertIn("nr", [a["id"] for a in fake.auths])
+
+    def run_cmd(self, fake, env_text):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "vesselstack.env"
+            env.write_text(env_text)
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(nodered, "_datapath", return_value=fake), redirect_stdout(out), redirect_stderr(err):
+                rc = nodered.main(["read-token", "--root", tmp, "--env-file", str(env)])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_command_prints_only_the_token(self):
+        env = "INFLUXDB_TOKEN=ADMIN\nINFLUXDB_ORG=boat\nINFLUXDB_RAW_BUCKET=signalk\nINFLUXDB_HISTORY_BUCKET=signalk_1m\n"
+        fake = FakeInflux()
+        self.assertEqual(self.run_cmd(fake, env), (nodered.EXIT_CHANGED, "tok1\n", ""))
+        self.assertEqual(self.run_cmd(fake, env + "INFLUXDB_READ_TOKEN=tok1\n"), (0, "tok1\n", ""))
+
+    def test_command_failure_prints_no_token(self):
+        env = "INFLUXDB_TOKEN=ADMIN\nINFLUXDB_ORG=boat\nINFLUXDB_RAW_BUCKET=signalk\n"
+        rc, out, err = self.run_cmd(FakeInflux(down=True), env)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("read-only InfluxDB token", err)
+
+
+class InstallerTextTests(unittest.TestCase):
+    def test_failure_keeps_the_admin_token_warns_and_leaves_a_doctor_marker(self):
+        body = INSTALL.split("configure_influx_read_token() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("WARNING: could not create the read-only InfluxDB token", body)
+        self.assertIn("token=$INFLUXDB_TOKEN", body)
+        self.assertIn('> "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
+        self.assertIn('rm -f -- "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
+        self.assertIn('INFLUX_READ_TOKEN_FALLBACK_MARKER="$VESSELSTACK_ROOT/config/.influx-read-token-fallback"', INSTALL)
+        self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/vesselstack.env" INFLUXDB_READ_TOKEN', body)
+        self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/boat-chat.env" INFLUXDB_TOKEN', body)
+
+    def test_grafana_is_recreated_after_minting(self):
+        mint = INSTALL.index('bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"\n        configure_influx_read_token')
+        recreate = INSTALL.index('"${compose_up[@]}" grafana')
+        self.assertLess(mint, recreate)
+        self.assertLess(recreate, INSTALL.index("systemctl restart vesselstack-chat.service", recreate))
+
+    def test_boat_chat_gets_the_read_token(self):
+        self.assertIn('env_line INFLUXDB_TOKEN "$INFLUXDB_READ_TOKEN"', INSTALL)
+        self.assertIn("\nINFLUXDB_READ_TOKEN\n", INSTALL)
+        self.assertIn("|INFLUXDB_READ_TOKEN|", INSTALL.split("config_key_is_secret()")[1].split("}")[0])
+
+    def test_restore_skips_the_recovery_files(self):
+        guard = INSTALL.index('if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then\n    echo "Restore in progress')
+        block_end = INSTALL.index("\nfi\n", guard)
+        for needle in ('scripts/lib/restore-boot" "$RECOVERY_DIR/restore-boot"', "boot-vesselstack-restore.service.in",
+                       'mv -f -- "$recovery_conf_tmp" "$RECOVERY_CONF"'):
+            self.assertTrue(guard < INSTALL.index(needle) < block_end, needle)
+        self.assertIn('[ -n "${VESSELSTACK_RESTORE_ID:-}" ] || systemctl enable boot-vesselstack-restore.service', INSTALL)
+
+    def test_disabled_components_do_not_claim_ports(self):
+        for line in ('component_disabled influxdb || register_port InfluxDB', 'component_disabled grafana || register_port Grafana',
+                     'component_disabled mosquitto || register_port MQTT', 'component_disabled prometheus || register_port Prometheus',
+                     'component_disabled homepage || register_port Homepage'):
+            self.assertIn(line, INSTALL)
+
+    def test_docker_engine_warning_is_not_a_refusal(self):
+        block = INSTALL.split("DOCKER_SERVER_VERSION=$(docker version", 1)[1].split("\nfi\n", 1)[0]
+        self.assertIn("-lt 28", block)
+        self.assertIn("WARN:", block)
+        self.assertNotIn("exit", block)
+
+    @unittest.skipUnless(shutil.which("gsed") or sys.platform.startswith("linux"), "needs GNU sed")
+    def test_scrub_signin_hash_removes_export_lines(self):
+        func = INSTALL.split("scrub_signin_hash() {", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            gsed = shutil.which("gsed") or shutil.which("sed")
+            (bindir / "sed").write_text(f'#!/bin/sh\nexec "{gsed}" "$@"\n')
+            (bindir / "sed").chmod(0o755)
+            (Path(tmp) / "config").mkdir()
+            cfg, env = Path(tmp) / "install.env", Path(tmp) / "config" / "vesselstack.env"
+            cfg.write_text("A=1\nexport CONTROL_PANEL_PASSPHRASE_HASH='x'\n")
+            env.write_text("CONTROL_PANEL_PASSPHRASE_HASH=y\nB=2\n")
+            script = "scrub_signin_hash() {" + func + "\n}\nscrub_signin_hash CONTROL_PANEL_PASSPHRASE_HASH\n"
+            subprocess.run(["bash", "-c", script], check=True,
+                           env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "CONFIG_FILE": str(cfg), "VESSELSTACK_ROOT": tmp})
+            self.assertEqual(cfg.read_text(), "A=1\n")
+            self.assertEqual(env.read_text(), "B=2\n")
+
+
+class ConsumerTests(unittest.TestCase):
+    def test_grafana_datasource_and_compose_use_the_read_token(self):
+        ds = (ROOT / "templates/grafana/provisioning/datasources/vesselstack.yml").read_text()
+        self.assertIn("token: $INFLUXDB_READ_TOKEN", ds)
+        self.assertNotIn("$INFLUXDB_TOKEN", ds)
+        grafana = (ROOT / "templates/compose.yml").read_text().split("\n  grafana:", 1)[1].split("\n  prometheus:", 1)[0]
+        self.assertIn("INFLUXDB_READ_TOKEN: ${INFLUXDB_READ_TOKEN}", grafana)
+        self.assertNotIn("${INFLUXDB_TOKEN}", grafana)
+
+    def test_alerts_prefer_the_read_token(self):
+        src = (ROOT / "scripts/vesselstack-alerts.py").read_text()
+        self.assertIn('token = self.s.get("INFLUXDB_READ_TOKEN") or self.s.get("INFLUXDB_TOKEN", "")', src)
+        secret_keys = ast.literal_eval(src.split("SECRET_KEYS = ", 1)[1].split("\n", 1)[0])
+        self.assertIn("INFLUXDB_READ_TOKEN", secret_keys)
+
+    def test_registry_and_example_agree_on_the_new_keys(self):
+        example = (ROOT / "vesselstack.example.env").read_text()
+        for key, default in (("MQTT_BIND_ADDRESS", ""), ("INFLUXDB_READ_TOKEN", ""), ("INFLUXDB_READY_TIMEOUT", "120"),
+                             ("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED", ""), ("VESSELSTACK_DISK_WARN_PERCENT", "80"),
+                             ("BOAT_CHAT_SHARE_IDENTITY", "false")):
+            with self.subTest(key=key):
+                self.assertEqual(registry.DEFAULTS[key], default)
+                self.assertRegex(example, rf'(?m)^(# )?{key}="{re.escape(default)}"$')
+        self.assertEqual(registry.validate_value("MQTT_BIND_ADDRESS", ""), "")
+        with self.assertRaises(ValueError):
+            registry.validate_value("MQTT_BIND_ADDRESS", "lan")
+
+    @unittest.skipUnless(shutil.which("docker"), "needs the docker CLI")
+    def test_compose_binds_mqtt_to_its_own_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "test.env"
+            text = (ROOT / "vesselstack.example.env").read_text()
+            text = text.replace('MQTT_BIND_ADDRESS=""', 'MQTT_BIND_ADDRESS="192.0.2.10"')
+            env.write_text(text + 'VESSELSTACK_DATA=/tmp/vs-data\n')
+            result = subprocess.run(["docker", "compose", "--env-file", str(env), "-f", str(ROOT / "templates/compose.yml"),
+                                     "config", "--format", "json"], capture_output=True, text=True)
+            if result.returncode != 0:
+                self.skipTest(f"docker compose config failed: {result.stderr[:200]}")
+            services = json.loads(result.stdout)["services"]
+            mqtt_ips = {p.get("host_ip") for p in services["mosquitto"]["ports"]}
+            influx_ips = {p.get("host_ip") for p in services["influxdb"]["ports"]}
+            self.assertEqual(mqtt_ips, {"192.0.2.10"})
+            self.assertEqual(influx_ips, {"127.0.0.1"})
+
+
+if __name__ == "__main__":
+    unittest.main()

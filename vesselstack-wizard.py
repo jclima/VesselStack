@@ -11,6 +11,7 @@ WIZARD = ROOT / "wizard"
 OUTPUT = ROOT / "vesselstack.env"
 ALLOWED = re.compile(r"^[A-Za-z0-9 _.,:/@+()-]*$")
 CORE_COMPONENTS = ("homeassistant", "influxdb", "grafana", "prometheus", "mosquitto", "homepage")
+from common import env_file
 from common.config_registry import DEFAULTS as REGISTRY_DEFAULTS, CORE_COMPONENTS as REGISTRY_CORE_COMPONENTS, validate_value as registry_validate_value
 CORE_COMPONENTS = REGISTRY_CORE_COMPONENTS
 DEFAULTS = dict(REGISTRY_DEFAULTS)
@@ -83,6 +84,11 @@ def validate(values):
         if key == "BOAT_UNITS": value = normalize_units(value)
         result[key]=registry_validate_value(key,value)
     result["VESSELSTACK_DISABLED_COMPONENTS"] = normalize_disabled_components(result["VESSELSTACK_DISABLED_COMPONENTS"])
+    if result.get("VESSELSTACK_USER")=="root": raise ValueError("Invalid VESSELSTACK_USER: the service account must not be root")
+    for key in ("VESSELSTACK_ROOT","VESSELSTACK_DATA"):
+        path=result.get(key,"")
+        if not path.startswith("/") or ".." in path.split("/") or (path!="/" and path.endswith("/")) or not re.fullmatch(r"[A-Za-z0-9._/-]+",path): raise ValueError(f"Invalid {key}: use an absolute path of letters, numbers, dot, underscore, hyphen and slash")
+    if result.get("VESSELSTACK_DATA") in {"/","/var/lib","/srv","/opt","/usr","/etc","/var","/mnt","/media","/tmp","/boot","/dev"}: raise ValueError("Invalid VESSELSTACK_DATA: choose a dedicated folder such as /opt/vesselstack-data, not a shared system directory")
     if result["SIGNALK_MODE"] not in {"existing","docker","native"}: raise ValueError("Invalid SignalK mode")
     result["BOAT_UNITS"]=normalize_units(result["BOAT_UNITS"])
     if result["BOAT_UNITS"] not in {"us_customary","metric"}: raise ValueError("Invalid BOAT_UNITS: use us_customary or metric")
@@ -97,20 +103,12 @@ def validate(values):
     return result
 
 def load_env(path):
-    """Parse a KEY=VALUE env file (shell quoting only; nothing is expanded or executed)."""
-    values={}
-    with open(path,encoding="utf-8") as handle:
-        for number,raw in enumerate(handle,1):
-            line=raw.rstrip("\n")
-            if not line.strip() or line.lstrip().startswith("#"): continue
-            match=re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)",line)
-            if not match: raise ValueError(f"line {number}: expected KEY=VALUE")
-            key,raw_value=match.groups()
-            try: tokens=shlex.split(raw_value,posix=True)
-            except ValueError as exc: raise ValueError(f"line {number}: {exc}") from exc
-            if len(tokens)>1: raise ValueError(f"line {number}: {key} must be a single value")
-            values[key]=tokens[0] if tokens else ""
-    return values
+    """Parse a KEY=VALUE env file with the shared strict grammar (common/env_file.py; nothing is expanded or
+    executed, the last assignment wins). A line the grammar refuses raises ValueError naming the line numbers, never the value."""
+    try: return {r.key: r.value for r in env_file.load(path)}
+    except env_file.EnvFileError as exc:
+        raise ValueError("; ".join(f"line {n}: {code}: {hint}" for n,_,code,hint in exc.errors)) from None
+    except UnicodeDecodeError as exc: raise ValueError("not valid UTF-8") from None
 
 # Older installers wrote the release default of their day into these two settings, so they never moved forward.
 OLD_PINNED_DEFAULTS={"SIGNALK_VERSION":"v2.27.0","AIS_IMAGE":"ghcr.io/jvde-github/ais-catcher:v0.70"}
@@ -308,7 +306,7 @@ def firewall_note(values):
     if values.get("VESSELSTACK_FIREWALL_STRICT")=="true":
         what="everything except the allow-listed ports ("+(values.get("VESSELSTACK_FIREWALL_ALLOW_TCP") or "none")+")"
     else:
-        what="Grafana, InfluxDB, Prometheus and MQTT"
+        what="Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel"
     return (f"The firewall is ON and treats {iface} as untrusted: devices that reach this Pi over {iface} (usually Wi-Fi) are blocked from {what}. "
             f"If this Pi is on your network over {iface}, those services will NOT be reachable from other devices: pick another untrusted interface, or turn the firewall off.")
 
@@ -345,8 +343,8 @@ SECTIONS=[
   F("BOAT_LOA_M","Length overall (metres)","Optional, for example 12.5. Type - to clear.",optional=True,check=_re(r"[0-9]{1,3}(\.[0-9]{1,2})?","A number such as 12 or 12.5."),when=lambda s:s.flags.get("@details")),
   F("BOAT_BEAM_M","Beam (metres)","Optional, for example 4.2. Type - to clear.",optional=True,check=_re(r"[0-9]{1,2}(\.[0-9]{1,2})?","A number such as 4 or 4.2."),when=lambda s:s.flags.get("@details")),
   F("VESSELSTACK_USER","Service account","The Linux account the services run as. It is created if missing (no login shell).",advanced=True,required=True,check=_account),
-  F("VESSELSTACK_UID","Service account user id","Numeric user id for container volumes.",advanced=True,required=True,check=_number(1,65534,"User id")),
-  F("VESSELSTACK_GID","Service account group id","Numeric group id for container volumes.",advanced=True,required=True,check=_number(1,65534,"Group id")),
+  F("VESSELSTACK_UID","Service account user id","Ignored: the installer always uses the user id of VESSELSTACK_USER.",advanced=True,required=True,check=_number(1,65534,"User id")),
+  F("VESSELSTACK_GID","Service account group id","Ignored: the installer always uses the group id of VESSELSTACK_USER.",advanced=True,required=True,check=_number(1,65534,"Group id")),
   F("VESSELSTACK_ROOT","Application folder","Where the application is installed. Not under /home or /root, no spaces.",advanced=True,required=True,check=_install_path),
   F("VESSELSTACK_DATA","Data folder","Where databases and logs live. Put it on the SSD. Not under /home or /root, no spaces.",advanced=True,required=True,check=_install_path),
   F("VESSELSTACK_BACKUP","Backup folder","Where backups are written; removable media is best.",advanced=True,required=True,check=_backup_path),
@@ -358,6 +356,7 @@ SECTIONS=[
   F("SIGNALK_DATAPATH_AUTOCONFIG","Configure the Signal K data path","Managed Docker/native modes install the pinned signalk-to-influxdb2 plugin, add the CAN provider when SocketCAN is on, and give the plugin its own InfluxDB token (read and write on the raw bucket only). Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_MARINE_BUNDLE","Marine essentials bundle","Managed Docker/native modes only: NMEA 0183 on TCP port 10110 for chartplotter apps, an anchor alarm, an automatic logbook, and the KIP and Freeboard-SK web apps. Off by default; needs internet during install. Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_URL","Address of your Signal K server","For example http://127.0.0.1:3000 (or another computer on the boat network).",required=True,check=URL,when=lambda s:s.values["SIGNALK_MODE"]=="existing"),
+  F("SIGNALK_READ_TOKEN","Signal K read token (optional)","A read-only Signal K device token, needed only when Signal K security is on and anonymous reads are off. Usually filled later by sudo vesselstackctl signalk-token request after you approve the request in Signal K. Optional: press Enter to skip. Input is hidden and never printed.","secret",advanced=True,optional=True,check=_re(r"(?=.{1,4096}$)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+","A Signal K device token: three dot-separated parts."),generate=False),
   F("SIGNALK_VERSION","Signal K version (optional)","Leave empty to follow the release default. A value keeps that Signal K version across updates; it is not tested with this release, and Signal K data may upgrade one way. Back up first. Type - to clear.",advanced=True,optional=True,check=_version("SIGNALK_VERSION"))]},
  {"title":"NMEA 2000 (CAN bus)","intro":"Reads your boat's NMEA 2000 network through a CAN interface (isolated is preferred, safest; a non-isolated one such as the PiCAN-M works with caveats, see docs/BOM.md). Skip this until the hardware is installed and bench-tested; you can enable it later by running the installer again.","fields":[
   F("SOCKETCAN_ENABLE","Enable SocketCAN / NMEA 2000?","An isolated CAN interface is preferred (safest); a non-isolated one such as the PiCAN-M works with caveats (see docs/BOM.md). Needs a powered and terminated backbone and the can0 device present. Leave it off for a first dry run or a desk install.","bool",hint=_can_hint),
@@ -375,6 +374,8 @@ SECTIONS=[
   F("HOME_ASSISTANT_URL","Home Assistant address","Where your Home Assistant runs; the default is the one VesselStack installs on this Pi.",check=URL,optional=True),
   F("HOME_ASSISTANT_TOKEN","Home Assistant access token (optional)","A long-lived access token from your Home Assistant profile, so Boat Chat can read it. Optional: press Enter to skip, you can add it later in Boat Chat Settings. Input is hidden and never printed.","secret",optional=True,check=TOKEN,generate=False),
   F("BOAT_CHAT_PROVIDER","Boat Chat language model","Boat Chat answers questions about your boat's data. local needs no account and sends nothing out. Other providers need an API key, which you add later in Boat Chat Settings.","choice",choices=BOATCHAT_PROVIDERS),
+  F("BOAT_CHAT_SHARE_IDENTITY","Share boat identity with hosted AI providers","Set in Boat Chat Settings, not here: true sends MMSI, call sign and (for any question) position to hosted AI providers. Default false.","bool",advanced=True,when=lambda s:False),
+  F("BOAT_CHAT_DAILY_TOKEN_BUDGET","Boat Chat daily token budget","Set in Boat Chat Settings, not here: whole answer-model tokens per boat-local day; 0 or empty = off.",advanced=True,optional=True,check=lambda v: None if re.fullmatch(r"[0-9]{1,10}",v) else "Daily token budget: enter a whole number of tokens (0 = off).",when=lambda s:False),
   F("TELEGRAM_ENABLE","Run the Telegram bot worker?","Lets you ask Boat Chat questions from Telegram. It also needs a bot token and allowed chat ids in Boat Chat Settings. Say no if unsure.","bool"),
   F("ALERTS_ENABLE","Send boat alerts to Telegram? (opt-in)","Off by default. When on, the boat computer sends Telegram messages for a low battery you set a limit for, stale Signal K data, stack components that stop, restarts and failed backups. It needs the Telegram bot token (Boat Chat Settings) and your chat id. It is a convenience, not a sole alarm system. Say no if unsure.","bool"),
   F("ALERT_TELEGRAM_CHAT_IDS","Telegram chat ids for alerts","Numeric chat ids, comma separated (message the bot, then send /id to Boat Chat's bot or use a bot such as @userinfobot). Alerts are only sent to these chats. Type - to clear.",optional=True,private=True,check=_re(r"-?[0-9]{1,20}(\s*,\s*-?[0-9]{1,20})*","Numeric chat ids separated by commas."),when=lambda s:s.values.get("ALERTS_ENABLE")=="true"),
@@ -426,17 +427,25 @@ SECTIONS=[
  {"title":"Unattended operation","intro":"How the boat computer looks after itself while you are away. All optional; the defaults are safe.","fields":[
   F("VESSELSTACK_WATCHDOG","Hardware watchdog (reboot if the system hangs)","auto enables it only on a Raspberry Pi that has /dev/watchdog. true enables it on any computer that has /dev/watchdog; false removes the VesselStack drop-in.","choice",advanced=True,choices=[("auto","enable on a Raspberry Pi with a watchdog device (recommended)"),("true","enable on any computer with a watchdog device"),("false","never configure it")]),
   F("VESSELSTACK_RESTORE_AT_BOOT","After a power loss during a restore","rollback (default) puts the previous folders back automatically at the next boot. hold only records what it found and leaves the decision to you.","choice",advanced=True,choices=[("rollback","roll back an interrupted restore automatically (recommended)"),("hold","do nothing; decide by hand")]),
+  F("VESSELSTACK_RESTORE_TIMEOUT","Restore time limit (seconds)","Whole seconds a restore may take from stopping the stack to starting the restored one; past it the restore rolls back. 0 turns the limit off; otherwise 600 to 86400. Default 2700 (45 minutes).",advanced=True,when=lambda s:False,check=lambda v: None if not v or v.strip()=="0" else _number(600,86400,"Seconds")(v)),
   F("VESSELSTACK_JOURNAL_MAX_USE","Maximum disk used by the system journal","Caps persistent journal logs, for example 200M or 1G. off leaves the system journal settings alone. Only applies when the journal is stored on disk.",advanced=True,required=True,check=_re(r"(?:[1-9][0-9]*[KMG]|off)","A size such as 200M or 1G, or off.")),
   F("VESSELSTACK_BACKUP_SCHEDULE","Scheduled backups","off (default), daily or weekly at about 03:30. WARNING: a backup stops the whole stack while it runs, so the boat has no dashboards or logging for that time. weekly is a sensible choice once a backup drive is permanently connected.","choice",advanced=True,choices=[("off","no scheduled backups (default)"),("weekly","weekly, Sunday about 03:30"),("daily","every day about 03:30")]),
   F("VESSELSTACK_BACKUP_KEEP","Scheduled backups to keep","How many scheduled archives (vesselstack-scheduled-*) are kept in the backup folder; older scheduled ones are deleted after a verified new one. Manual and pre-update backups are never deleted.",advanced=True,required=True,check=lambda v: None if re.fullmatch(r"[1-9][0-9]{0,2}",v) and int(v)<=365 else "Backups to keep: enter a whole number from 1 to 365 (no leading zero).",when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off"),
   F("REMOTE_ACCESS","Remote access over Tailscale (optional)","off (default) or tailscale. This only records your choice: the installer never installs Tailscale and opens no inbound ports. After installation run 'sudo vesselstackctl remote enable' (needs internet, and a free Tailscale account) to join your tailnet.","choice",advanced=True,choices=[("off","no remote access (default)"),("tailscale","use Tailscale; finish with: sudo vesselstackctl remote enable")]),
   F("REMOTE_PANEL_SERVE","Publish the Control Panel on your tailnet?","With Tailscale remote access, publish the Control Panel (which stays bound to this device) to your tailnet only, at https://<boat-name>.<tailnet>.ts.net:8780.","bool",advanced=True,when=lambda s:s.values.get("REMOTE_ACCESS")=="tailscale"),
-  F("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","Allow scheduled backups onto the system disk?","Normally scheduled backups need a mounted external drive. Say yes only if the backup folder is on the system disk on purpose (it will not survive a card or SSD failure).","bool",advanced=True,when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off")]},
+  F("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","Allow scheduled backups onto the system disk?","Normally scheduled backups need a mounted external drive. Say yes only if the backup folder is on the system disk on purpose (it will not survive a card or SSD failure).","bool",advanced=True,when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off"),
+  F("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED","Backups when the backup drive is not mounted","Empty (default): an update asks what to do. true allows backing up to the system disk without asking; false turns off the system-disk and no-backup choices.",advanced=True,check=lambda v: None if v in ("","true","false") else "Enter true, false or leave it empty."),
+  F("VESSELSTACK_DISK_WARN_PERCENT","Disk use warning (percent)","vesselstackctl doctor warns when the data disk is fuller than this. 1 to 100; default 80.",advanced=True,check=lambda v: None if not v else _number(1,100,"Percent")(v))]},
  {"title":"Who can reach what","intro":"Which devices on your network can open the dashboards. The default shares the dashboards and keeps the databases private to this Pi. You can change this later with: sudo vesselstackctl lan","fields":[
   F("LAN_ACCESS","Who should be able to reach the dashboards?","local: only this Pi (reach everything through an SSH tunnel). dashboards (recommended): Grafana, Home page, Boat Chat, Home Assistant and SignalK on your boat network, while InfluxDB, Prometheus and MQTT stay on this Pi. all: also InfluxDB, Prometheus (it has no login) and MQTT on the network; turn the firewall on if you choose this. The control panel has a separate access choice.","choice",
     choices=[("local","only this Pi (SSH tunnel for everything)"),("dashboards","dashboards on the boat network (recommended)"),("all","dashboards plus MQTT, InfluxDB, Prometheus on the network")],hint=_lan_hint),
   F("VESSELSTACK_WEB_BIND_ADDRESS","Dashboards (Grafana, Home page) listen on","0.0.0.0 shares them with every device on the boat network (default). 127.0.0.1 keeps them on this Pi only. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
   F("VESSELSTACK_DATA_BIND_ADDRESS","Databases (InfluxDB, Prometheus, MQTT) listen on","127.0.0.1 keeps them private to this Pi (default and recommended). Change it only to a trusted LAN or VPN address. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
+  F("MQTT_BIND_ADDRESS","MQTT listens on","Empty: the same address as the databases above. Set this device's LAN address (or 0.0.0.0) so ESPHome displays can reach MQTT without opening InfluxDB and Prometheus.",advanced=True,check=lambda v: None if not v else _ipv4(v)),
+  F("MQTT_TLS_ENABLE","Also offer MQTT over TLS?","Adds an encrypted MQTT listener with a certificate from a CA created on this Pi (config/mqtt-ca/ca.crt). Same accounts and ACL as plain MQTT. Off by default.","bool",advanced=True),
+  F("MQTT_TLS_PORT","MQTT over TLS port","TCP port of the encrypted MQTT listener.",advanced=True,required=True,check=PORT,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
+  F("MQTT_TLS_BIND_ADDRESS","MQTT over TLS listens on","Empty: the same address as MQTT.",advanced=True,check=lambda v: None if not v else _ipv4(v),when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
+  F("MQTT_TLS_EXTRA_NAMES","Extra certificate names","Comma-separated host names or IP addresses clients use to reach this Pi, beyond its host name, .local name and LAN addresses.",advanced=True,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
   F("HOMEASSISTANT_BIND_ADDRESS","Home Assistant listens on","0.0.0.0 shares it with every device on the boat network (default). 127.0.0.1 keeps it on this Pi only; the installer then manages a delimited http block in Home Assistant's configuration.yaml (see README). (Set by the question above. SignalK has no such setting.)",advanced=True,required=True,check=_ipv4),
   F("CONTROL_PANEL_HOST","Control panel listens on","127.0.0.1 keeps administration on this Pi (use an SSH tunnel). 0.0.0.0 shares the HTTP panel on every interface and requires its access token; keep the firewall rules you have chosen. A specific IP is also accepted for an existing trusted interface.","choice",choices=[("127.0.0.1","this Pi only (SSH tunnel)"),("0.0.0.0","trusted network (token required)")],required=True,check=_any_ip),
   F("CONTROL_PANEL_PORT","Control panel port","TCP port of the control panel.",advanced=True,required=True,check=PORT),
@@ -463,6 +472,8 @@ SECTIONS=[
   F("INFLUXDB_HISTORY_BUCKET","One-minute history bucket","Bucket for one-minute averages.",advanced=True,required=True,check=NAME),
   F("INFLUXDB_HOME_ASSISTANT_BUCKET","Home Assistant bucket","Bucket for Home Assistant data.",advanced=True,required=True,check=NAME),
   F("INFLUXDB_AIS_BUCKET","AIS bucket","Bucket for AIS data.",advanced=True,required=True,check=NAME),
+  F("INFLUXDB_READY_TIMEOUT","Seconds to wait for InfluxDB to start","How long the installer waits for InfluxDB to report healthy. 1 to 3600; default 120.",advanced=True,check=lambda v: None if not v else _number(1,3600,"Timeout")(v)),
+  F("INFLUXDB_READ_TOKEN","InfluxDB read-only token","Created by the installer for Grafana, Boat Chat and the alerts; not edited by hand.",advanced=True,when=lambda s:False),
   _secret("INFLUXDB_PASSWORD","InfluxDB administrator password","The InfluxDB administrator password."),
   _secret("INFLUXDB_TOKEN","InfluxDB API token","The token services use to read and write InfluxDB."),
   _secret("GRAFANA_ADMIN_PASSWORD","Grafana administrator password","The password of the Grafana admin account.")]},

@@ -56,20 +56,32 @@ NOTIFICATION_STATES = {"normal": "ok", "nominal": "ok", "alert": "warn", "warn":
                        "alarm": "alarm", "emergency": "alarm"}
 
 
+def _state_name(value):
+    """The notification ``state`` as ``strip().lower()`` text, or None when it is not a usable string."""
+    state = value.get("state") if isinstance(value, dict) else None
+    return state.strip().lower() if isinstance(state, str) else None
+
+
+def notification_emergency(value) -> bool:
+    """True for a notification whose state is Signal K ``emergency`` (published as ``alarm``, tracked apart)."""
+    return _state_name(value) == "emergency"
+
+
 def notification_sev(value, absent: str = "ok") -> str:
     """Map a SignalK notification value to "ok", "warn", "alarm" or "unknown".
 
     ``value`` is the delta value of a ``notifications.*`` path: an object with a ``state``.
     ``None`` (a cleared notification, or one never raised) follows ``absent``: "ok" reads as
     healthy, "unknown" as not known. An unrecognised state, or anything that is not such an
-    object, is "unknown" (never green). The ``message`` text is never read.
+    object, is "unknown" (never green). States match after ``strip().lower()``. The ``message`` text is never
+    read. ``emergency`` is published as "alarm"; see ``notification_emergency``.
     """
     if value is None:
         return "ok" if absent == "ok" else "unknown"
     if not isinstance(value, dict):
         return "unknown"
-    state = value.get("state")
-    return NOTIFICATION_STATES.get(state, "unknown") if isinstance(state, str) else "unknown"
+    state = _state_name(value)
+    return NOTIFICATION_STATES.get(state, "unknown") if state is not None else "unknown"
 
 
 # Home Assistant ----------------------------------------------------------------------

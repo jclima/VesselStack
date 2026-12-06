@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -88,11 +89,11 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(data["devices"][0]["token_sha256"], auth.token_digest(token))
         self.assertEqual([p.name for p in self.path.parent.iterdir() if p.name.endswith(".tmp")], [])
 
-    def test_existing_mode_is_preserved(self) -> None:
+    def test_loosened_mode_is_not_preserved(self) -> None:
         self.store.set_passphrase(PASS)
         os.chmod(self.path, 0o640)
         self.store.create_device("x", False)
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
     def test_symlinked_store_is_refused(self) -> None:
         self.path.parent.mkdir(parents=True)
@@ -809,7 +810,17 @@ class InstallerImportTests(unittest.TestCase):
 
     def test_scrub_is_per_key_and_follows_each_import(self) -> None:
         """Run the installer's own functions with a stub authctl: a failed import keeps only its own key."""
+        import shutil
         import subprocess
+        # install.sh targets Raspberry Pi OS and uses GNU sed (`sed -i -E`); BSD sed (macOS) reads -E as a backup
+        # suffix, so run the functions with GNU sed when it is available under either name, else skip.
+        gnu = next((tool for tool in ("sed", "gsed") if shutil.which(tool) and subprocess.run(
+            [tool, "--version"], capture_output=True, text=True).returncode == 0), None)
+        if gnu is None:
+            self.skipTest("install.sh needs GNU sed (not installed here)")
+        shim = self.root / "gnu-sed"
+        shim.mkdir()
+        (shim / "sed").symlink_to(shutil.which(gnu))
         text = (ROOT / "install.sh").read_text()
         start, end = text.index("scrub_signin_hash() {"), text.index("import_signin_hash CONTROL_PANEL_PASSPHRASE_HASH")
         functions = text[start:end]
@@ -830,7 +841,7 @@ class InstallerImportTests(unittest.TestCase):
                       'import_signin_hash CONTROL_PANEL_PASSPHRASE_HASH panel "Control Panel" || true\n'
                       'import_signin_hash BOAT_CHAT_PASSPHRASE_HASH chat "Boat Chat" || true\n')
             done = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                                  env={"PATH": os.environ.get("PATH", ""), "STUB_PANEL": str(panel), "STUB_CHAT": str(chat)})
+                                  env={"PATH": f"{shim}:{os.environ.get('PATH', '')}", "STUB_PANEL": str(panel), "STUB_CHAT": str(chat)})
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(config.read_text(), installed.read_text())
             return config.read_text(), done.stdout, done.stderr
@@ -979,6 +990,119 @@ class AdminBindingTests(unittest.TestCase):
         override.symlink_to(base)
         self.assertEqual(auth.effective_chat_setting(key, override, base), "from base", "a symlinked override is ignored")
         self.assertEqual(auth.effective_chat_setting(key, None, None), "")
+
+
+class HardeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.path = self.dir / "store" / "auth.json"
+        self.clock = Clock()
+        self.store = auth.AuthStore(self.path, clock=self.clock)
+
+    def test_host_without_port_matches_default_port_entries(self) -> None:
+        hosts = auth.HostAllowlist("127.0.0.1", 8080, extra=lambda: "boat.example.com, proxy.example.com:443, plain.example.com:80",
+                                   discover=lambda: set())
+        self.assertFalse(hosts.allowed("boat.example.com"), "a bare entry means the configured port, not a default port")
+        self.assertTrue(hosts.allowed("boat.example.com:8080"))
+        self.assertTrue(hosts.allowed("proxy.example.com"), "name:443 admits the portless Host a browser sends for HTTPS")
+        self.assertTrue(hosts.allowed("plain.example.com"), "name:80 admits the portless Host")
+        self.assertTrue(hosts.allowed("proxy.example.com:443"))
+        self.assertFalse(hosts.allowed("proxy.example.com:8443"), "explicit ports still match exactly")
+        self.assertFalse(hosts.allowed("proxy.example.com:80"))
+        self.assertFalse(hosts.allowed("evil.example.net"))
+        self.assertFalse(hosts.allowed("evil.example.net:443"))
+        self.assertTrue(hosts.allowed("localhost:8080"))
+
+    def test_loosened_store_is_repaired_on_read_and_on_every_write(self) -> None:
+        self.store.set_passphrase(PASS)
+        os.chmod(self.path, 0o644)
+        fresh = auth.AuthStore(self.path, clock=self.clock)
+        self.assertTrue(fresh.passphrase_set())
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600, "reading repairs an owned store")
+        os.chmod(self.path, 0o644)
+        fresh.create_device("phone", True)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600, "a write always leaves 0600")
+
+    def test_loosened_store_owned_by_someone_else_is_untrusted(self) -> None:
+        self.store.set_passphrase(PASS)
+        os.chmod(self.path, 0o644)
+        other = auth.AuthStore(self.path, clock=self.clock)
+        with mock.patch.object(other, "_euid", return_value=os.geteuid() + 1):
+            self.assertFalse(other.passphrase_set(), "fails closed like any unsafe store")
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644, "not repaired by a non-owner")
+
+    def test_throttle_uses_monotonic_time_and_survives_wall_clock_steps(self) -> None:
+        self.assertIs(auth.LoginThrottle().clock, time.monotonic)
+        throttle = auth.LoginThrottle()
+        for index in range(auth.LoginThrottle.GLOBAL_LIMIT + 1):
+            throttle.failure(f"192.0.2.{index + 10}")
+        locked = throttle.retry_after("198.51.100.1")
+        self.assertGreater(locked, 0)
+        real = time.time()
+        for step in (86400, -86400 * 30):
+            with mock.patch("time.time", return_value=real + step):
+                self.assertAlmostEqual(throttle.retry_after("198.51.100.1"), locked, delta=2)
+
+    def test_expired_records_are_pruned_by_any_transaction(self) -> None:
+        self.store.set_passphrase(PASS)
+        token, device = self.store.create_device("old", False)
+        code, _ = self.store.create_pairing()
+        self.clock.now += auth.REMEMBER_SECONDS + 10
+        self.store.ensure_binding_key()  # unrelated transaction
+        on_disk = json.loads(self.path.read_text())
+        self.assertEqual(on_disk["devices"], [])
+        self.assertEqual(on_disk["pairings"], [])
+
+    def test_pairing_budget_is_separate_from_passphrase_lockout(self) -> None:
+        self.store.set_passphrase(PASS)
+        code, _ = self.store.create_pairing()
+        throttle = auth.LoginThrottle()
+        for index in range(auth.LoginThrottle.GLOBAL_LIMIT + 1):
+            throttle.failure(f"192.0.2.{index + 10}")
+        self.assertGreater(throttle.retry_after("198.51.100.1"), 0, "passphrase sign-in is locked")
+        self.assertEqual(throttle.retry_after("198.51.100.1", "pairing"), 0)
+        allowed, _, attempt = throttle.begin("198.51.100.1", "pairing")
+        self.assertTrue(allowed)
+        self.assertIsNotNone(self.store.redeem_pairing(code, "phone"))
+        throttle.success(attempt)
+        # the pairing budget itself still trips, and does not lock the passphrase scope
+        fresh = auth.LoginThrottle()
+        for index in range(auth.LoginThrottle.PAIRING_GLOBAL_LIMIT + 1):
+            fresh.failure(f"10.{index // 250}.{index % 250}.1", "pairing")
+        self.assertGreater(fresh.retry_after("203.0.113.9", "pairing"), 0)
+        self.assertEqual(fresh.retry_after("203.0.113.9"), 0)
+        with self.assertRaises(ValueError):
+            fresh.begin("203.0.113.9", "bogus")
+
+    def test_wrong_pairing_code_does_not_rewrite_the_store(self) -> None:
+        self.store.set_passphrase(PASS)
+        self.store.create_pairing()
+        before = self.path.stat()
+        self.assertIsNone(self.store.redeem_pairing("0000000000", "x"))
+        after = self.path.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+
+    def test_malformed_digests_and_far_future_expiry_are_dropped(self) -> None:
+        self.store.set_passphrase(PASS)
+        token, device = self.store.create_device("good", True)
+        data = json.loads(self.path.read_text())
+        good = data["devices"][0]
+        now = int(self.clock.now)
+        data["devices"] = [good,
+                           {**good, "id": "a1", "token_sha256": "\u00e9" * 64},
+                           {**good, "id": "a2", "token_sha256": "abc123"},
+                           {**good, "id": "a3", "token_sha256": "A" * 64},
+                           {**good, "id": "a4", "token_sha256": "b" * 64, "expires": now + 401 * 86400}]
+        data["pairings"] = [{"id": "p1", "code_sha256": "zz", "label": "", "created": now, "expires": now + 60, "role": "access", "binding": ""}]
+        self.path.write_text(json.dumps(data))
+        os.chmod(self.path, 0o600)
+        fresh = auth.AuthStore(self.path, clock=self.clock)
+        self.assertEqual([d["id"] for d in fresh.snapshot()["devices"]], [good["id"]])
+        self.assertEqual(fresh.snapshot()["pairings"], [])
+        self.assertIsNone(fresh.verify_device_token("\u00e9" * 40))
+        self.assertIsNotNone(fresh.verify_device_token(token))
 
 
 class RotationWiringTests(unittest.TestCase):

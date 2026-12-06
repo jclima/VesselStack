@@ -12,10 +12,20 @@ import json
 import os
 import re
 import stat
-import shlex
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping
+
+try:  # package import (common.X) ...
+    from . import env_file as _env_file
+except ImportError:  # ... or imported by file name / run as a script: load the sibling by path
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("vesselstack_env_file", os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_file.py"))
+    _env_file = sys.modules.get("vesselstack_env_file") or _ilu.module_from_spec(_spec)
+    sys.modules["vesselstack_env_file"] = _env_file
+    if not hasattr(_env_file, "parse_all"):
+        _spec.loader.exec_module(_env_file)
 
 SCHEMA_VERSION = 1
 PROFILE_RELATIVE_PATH = Path("config/boat-profile.json")
@@ -238,19 +248,22 @@ def _configured_gid(root: Path) -> int | None:
     env_path = root / "config" / "vesselstack.env"
     if not env_path.exists():
         return None
-    for line in _read_regular(env_path).decode("utf-8", "strict").splitlines():
-        if line.startswith("VESSELSTACK_GID="):
-            try:
-                tokens = shlex.split(line.split("=", 1)[1].strip(), posix=True)
-            except ValueError as exc:
-                _fail(f"invalid VESSELSTACK_GID quoting: {exc}")
-            if len(tokens) != 1:
-                _fail("VESSELSTACK_GID must be numeric")
-            value = tokens[0]
-            if not re.fullmatch(r"[0-9]+", value):
-                _fail("VESSELSTACK_GID must be numeric")
-            gid = int(value)
-            if gid < 0 or gid > 65535:
-                _fail("VESSELSTACK_GID is out of range")
-            return gid
+    # Shared env_file grammar, one line at a time so that only a line for VESSELSTACK_GID can fail this.
+    # The last assignment wins, as for the installer and the shell.
+    value = None
+    for raw in _read_regular(env_path).decode("utf-8", "strict").split("\n"):
+        if not re.match(r"\s*(?:export\s+)?VESSELSTACK_GID=", raw):
+            continue
+        try:
+            records = _env_file.parse_all(raw)
+        except _env_file.EnvFileError as exc:
+            _fail("invalid VESSELSTACK_GID: " + "; ".join(f"{code}: {hint}" for _, _, code, hint in exc.errors))
+        value = records[0].value
+    if value is not None:
+        if not re.fullmatch(r"[0-9]+", value):
+            _fail("VESSELSTACK_GID must be numeric")
+        gid = int(value)
+        if gid < 0 or gid > 65535:
+            _fail("VESSELSTACK_GID is out of range")
+        return gid
     return None

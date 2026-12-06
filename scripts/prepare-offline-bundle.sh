@@ -1,7 +1,7 @@
 #!/bin/bash
 # Prepare (on a connected machine) or load (on the vessel) an offline install bundle.
 #
-#   prepare-offline-bundle.sh [--output DIR] [--platform TAG]... [--python-version X.Y]
+#   prepare-offline-bundle.sh [--output DIR [--force]] [--platform TAG]... [--python-version X.Y]
 #                             [--native] [--image-platform linux/arm64] [--list]
 #   prepare-offline-bundle.sh --verify DIR     check MANIFEST.sha256 and the release version
 #   prepare-offline-bundle.sh --load DIR       verify, then `docker load` every image
@@ -14,6 +14,10 @@
 # refuse a bundle whose files differ from the manifest, that holds unlisted files, or
 # whose lock hash or wheels do not match this release; as root they also refuse a
 # bundle that is not root-owned and free of group/world write access.
+#
+# --output DIR refuses an existing non-empty DIR that has no BUNDLE_INFO (it is not an earlier
+# bundle) unless --force is given. The bundle is built in DIR.tmp.<pid> and renamed into place, so
+# a failed run leaves an earlier bundle untouched.
 
 set -euo pipefail
 
@@ -26,6 +30,7 @@ NATIVE=0
 LIST_ONLY=0
 IMAGE_PLATFORM=${VESSELSTACK_IMAGE_PLATFORM:-linux/arm64}
 MODE=build
+FORCE=0
 BUNDLE=
 LOCK="$ROOT/boat-chat/requirements.lock"
 
@@ -37,6 +42,7 @@ while [ $# -gt 0 ]; do
         --platform) PLATFORMS+=("$2"); shift 2 ;;
         --python-version) PYTHON_VERSION=$2; shift 2 ;;
         --native) NATIVE=1; shift ;;
+        --force) FORCE=1; shift ;;
         --image-platform) IMAGE_PLATFORM=$2; shift 2 ;;
         --list) LIST_ONLY=1; shift ;;
         --verify) MODE=verify; BUNDLE=$2; shift 2 ;;
@@ -154,7 +160,7 @@ verify_bundle() {
         echo "Refusing bundle: MANIFEST.sha256 has malformed lines" >&2
         exit 1
     }
-    if printf '%s\n' "$listed" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+    if printf '%s\n' "$listed" | grep -E '(^|/)\.\.(/|$)|^/' >/dev/null; then
         echo "Refusing bundle: MANIFEST.sha256 lists an unsafe path" >&2
         exit 1
     fi
@@ -197,6 +203,20 @@ IMAGES=$(image_list)
 if [ "$LIST_ONLY" -eq 1 ]; then printf '%s\n' "$IMAGES"; exit 0; fi
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 
+FINAL_OUTPUT=${OUTPUT%/}
+if [ -e "$FINAL_OUTPUT" ] || [ -L "$FINAL_OUTPUT" ]; then
+    if [ -L "$FINAL_OUTPUT" ] || [ ! -d "$FINAL_OUTPUT" ]; then
+        [ "$FORCE" -eq 1 ] || { echo "Refusing to replace $FINAL_OUTPUT: it is not a directory (use --force)" >&2; exit 1; }
+    elif [ -n "$(ls -A "$FINAL_OUTPUT")" ] && [ ! -f "$FINAL_OUTPUT/BUNDLE_INFO" ] && [ "$FORCE" -ne 1 ]; then
+        echo "Refusing to replace $FINAL_OUTPUT: it is not empty and has no BUNDLE_INFO (not an offline bundle). Use --force to replace it." >&2
+        exit 1
+    fi
+fi
+# Build in a temporary sibling. The EXIT trap names only BUILD_DIR (never OUTPUT, which is
+# reassigned to the finished bundle below) and is cleared once the bundle is renamed into place.
+BUILD_DIR="$FINAL_OUTPUT.tmp.$$"
+OUTPUT=$BUILD_DIR
+trap 'rm -rf -- "$BUILD_DIR" "$BUILD_DIR.manifest.tmp"' EXIT
 rm -rf -- "$OUTPUT"
 install -d -m 0755 "$OUTPUT/wheelhouse" "$OUTPUT/images"
 
@@ -233,6 +253,15 @@ done <<<"$IMAGES"
 mv -- "$OUTPUT.manifest.tmp" "$OUTPUT/MANIFEST.sha256"
 
 check_manifest "$OUTPUT" >/dev/null
+if [ -e "$FINAL_OUTPUT" ] || [ -L "$FINAL_OUTPUT" ]; then
+    mv -- "$FINAL_OUTPUT" "$FINAL_OUTPUT.old.$$"
+    mv -- "$OUTPUT" "$FINAL_OUTPUT"
+    rm -rf -- "$FINAL_OUTPUT.old.$$"
+else
+    mv -- "$OUTPUT" "$FINAL_OUTPUT"
+fi
+trap - EXIT
+OUTPUT=$FINAL_OUTPUT
 echo "Offline bundle written to $OUTPUT"
 echo "Copy it to the vessel, then: sudo scripts/prepare-offline-bundle.sh --load $OUTPUT"
 echo "and: sudo VESSELSTACK_WHEELHOUSE=$OUTPUT/wheelhouse ./install.sh --offline --start"

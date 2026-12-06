@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -55,16 +56,6 @@ class TableTests(unittest.TestCase):
                 expected = f"{comp.repository}:${{{comp.setting}:-{comp.default}}}"
             self.assertIn(expected, images, cid)
             self.assertEqual(cv.effective(cid, ""), expected.replace("${" + comp.setting + ":-", "").rstrip("}") if cid == "ais-catcher" else f"{comp.repository}:{comp.default}")
-
-    def test_compose_images_are_unchanged_with_no_overrides(self):
-        """The defaults substituted into the template give the images the template named before this change."""
-        before = subprocess.run(["git", "show", "HEAD:templates/compose.yml"], cwd=ROOT, capture_output=True, text=True)
-        if before.returncode != 0 or "SIGNALK_VERSION:-" in before.stdout:
-            self.skipTest("the previous template is not available")
-        old = re.findall(r"^\s*image:\s*(\S+)\s*$", before.stdout, re.M)
-        old = [i.replace("${SIGNALK_VERSION}", "v2.27.0").replace("${AIS_IMAGE}", "ghcr.io/jvde-github/ais-catcher:v0.70") for i in old]
-        new = [re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", i) for i in re.findall(r"^\s*image:\s*(\S+)\s*$", COMPOSE, re.M)]
-        self.assertEqual(sorted(new), sorted(old))
 
 
 class ValidateTests(unittest.TestCase):
@@ -212,6 +203,15 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("empty", message)
 
 
+class EmptyDigestTests(unittest.TestCase):
+    def test_trailing_at_is_refused_for_every_component(self):
+        for comp in cv.components():
+            value = f"{cv.default(comp)}@"
+            with self.subTest(component=comp):
+                self.assertIsNotNone(cv.validate(comp, value))
+        self.assertIsNotNone(cv.validate("signalk", "2.9.1@"))
+
+
 class EffectiveCompareTests(unittest.TestCase):
     def test_effective(self):
         self.assertEqual(cv.effective("grafana", ""), "grafana/grafana:13.0.1")
@@ -293,14 +293,19 @@ class OneTimeBlankingTests(unittest.TestCase):
 
     def run_guard(self, file_text, inherited):
         source = (ROOT / "install.sh").read_text()
-        first = source[source.index("COMPONENT_VERSION_KEYS=("):source.index('source "$CONFIG_FILE"')]
+        # The real block: drop inherited keys, load the file with the real load_env_file (no source/eval), un-export the keys.
+        start = source.index("load_env_file() {")
+        loader = source[start:source.index("\n}\n", start) + 3]
+        first = source[source.index("COMPONENT_VERSION_KEYS=("):]
+        first = first[:first.index("unset component_key", first.index("export -n")) + len("unset component_key")]
+        self.assertIn('load_env_file "$CONFIG_FILE" || exit 1', first)
         second = source[source.index("if ! config_key_assigned HOMEPAGE_VERSION"):]
         second = second[:second.index("unset component_key") + len("unset component_key")]
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "vesselstack.env"
             config.write_text(file_text)
-            script = ('CONFIG_FILE="$1"\nconfig_key_assigned() { grep -Eq "^(export )?$1=" "$CONFIG_FILE"; }\n'
-                      + first + '. "$CONFIG_FILE"\n' + second + '\nprintf "S=%s|A=%s|H=%s|G=%s\\n" "$SIGNALK_VERSION" "$AIS_IMAGE" "${HOMEPAGE_VERSION-unset}" "${GRAFANA_VERSION-unset}"\n')
+            script = ('CONFIG_FILE="$1"\nSCRIPT_DIR=' + shlex.quote(str(ROOT)) + '\nconfig_key_assigned() { grep -Eq "^(export )?$1=" "$CONFIG_FILE"; }\n'
+                      + loader + "\n" + first + "\n" + second + '\nprintf "S=%s|A=%s|H=%s|G=%s\\n" "$SIGNALK_VERSION" "$AIS_IMAGE" "${HOMEPAGE_VERSION-unset}" "${GRAFANA_VERSION-unset}"\n')
             env = dict(os.environ, **inherited)
             return subprocess.run(["bash", "-c", script, "bash", str(config)], capture_output=True, text=True, env=env)
 
@@ -553,6 +558,26 @@ class ControlCommandTests(unittest.TestCase):
         self.assertEqual(rows["grafana"]["state"], "override (newer)")
         self.assertEqual(rows["influxdb"]["running_state"], "unknown")
         self.assertIn("what is running is unknown", self.run_report(env, [], "table", docker=False).stdout)
+
+
+class SharedEnvGrammarTests(unittest.TestCase):
+    def read(self, text, key="GRAFANA_VERSION"):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "x.env"
+            path.write_text(text, encoding="utf-8")
+            return cv.read_env_setting(str(path), key)
+
+    def test_comment_after_whitespace_and_last_assignment_wins(self):
+        self.assertEqual(self.read("GRAFANA_VERSION=1 # c\nGRAFANA_VERSION='2.0'\n"), "2.0")
+
+    def test_unquoted_hash_is_returned_as_written_for_validation_to_refuse(self):
+        self.assertEqual(self.read("GRAFANA_VERSION=v1#x\n"), "v1#x")
+        self.assertEqual(self.read("GRAFANA_VERSION=a b\n"), "a b")
+        self.assertEqual(self.read("GRAFANA_VERSION='open\n"), "'open")
+
+    def test_unrelated_bad_lines_are_ignored_and_missing_key_is_none(self):
+        self.assertIsNone(self.read("OTHER=a#b\n"))
+        self.assertEqual(self.read("OTHER=a#b\nGRAFANA_VERSION=3\n"), "3")
 
 
 if __name__ == "__main__":

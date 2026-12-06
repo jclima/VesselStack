@@ -385,6 +385,17 @@ if [ -z "$alias_line" ] || [ -z "$set_line" ]; then fail_test "panel-lan alias p
 [ "$alias_line" -gt "$set_line" ] || fail_test "panel-lan alias parser ordering changed"
 expect_rc() { [ "$RC" -eq "$1" ] || fail_test "$2 (exit $RC, wanted $1)"; }
 expect_out() { grep -qE -- "$1" "$OUT" || fail_test "output lacks /$1/"; }
+# The headless summary reads <VESSELSTACK_ROOT>/config/control-panel.env when it is root-controlled, and
+# the saved configuration names the default VESSELSTACK_ROOT=/opt/vesselstack. On a host with a real
+# installation there (a test Pi), the panel hint follows that host's CONTROL_PANEL_HOST, so the
+# loopback tunnel hint is only asserted when no such installation exists.
+expect_panel_tunnel_hint() {
+    if [ -f /opt/vesselstack/config/control-panel.env ]; then
+        expect_out "Control panel \\(administration, port [0-9]+\\):"
+    else
+        expect_out "$1"
+    fi
+}
 refuse_out() { if grep -qE -- "$1" "$OUT"; then fail_test "output must not contain /$1/"; fi; }
 expect_log() { grep -qE -- "$1" "$LOG" || fail_test "calls lack /$1/"; }
 refuse_log() { if grep -qE -- "$1" "$LOG"; then fail_test "calls must not contain /$1/"; fi; }
@@ -681,7 +692,7 @@ expect_out "Grafana \\(history dashboards\\) +http://[^ ]+:43000"
 expect_out "Home Assistant +http://[^ ]+:8123"
 expect_out "Boat Chat +http://[^ ]+:8765"
 expect_out "sudo grep '\\^BOAT_CHAT_ACCESS_TOKEN=' /opt/vesselstack/config/boat-chat.env"
-expect_out "ssh -L 8780:127\\.0\\.0\\.1:8780 [^ ]+@[^ ]+"
+expect_panel_tunnel_hint "ssh -L 8780:127\\.0\\.0\\.1:8780 [^ ]+@[^ ]+"
 expect_out "sudo grep '\\^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env"
 refuse_out 'Open the addresses printed above'
 
@@ -762,7 +773,7 @@ expect_rc 0 "--yes uses the defaults"
 expect_out "Configuring without questions"
 expect_saved "BOAT_NAME='My Boat'"
 expect_no_web_wizard
-expect_out "ssh -L 8780:127\\.0\\.0\\.1:8780"
+expect_panel_tunnel_hint "ssh -L 8780:127\\.0\\.0\\.1:8780"
 reset_state
 run --defaults
 expect_rc 0 "--defaults"
@@ -1921,6 +1932,26 @@ expect_log "^ctl panel-link --for chat "
 refuse_out "$PANEL_PW"; refuse_out "$CHAT_PW"; refuse_log "$PANEL_PW"; refuse_log "$CHAT_PW"
 expect_out "Control Panel: enter the passphrase you chose"
 expect_out "Boat Chat: enter the crew passphrase you chose"
+
+# signin_is_set under pipefail: a controller that keeps writing after the "set" line must still count as set
+# (grep -q used to close the pipe early; the SIGPIPE exit then read as "not set", intermittently).
+cat > "$TEST_ROOT/chatty-ctl" <<'EOF2'
+#!/bin/bash
+echo "$3 passphrase: set"
+for _ in $(seq 1 20000); do echo "$3 signed-in devices: 0"; done
+EOF2
+chmod 0755 "$TEST_ROOT/chatty-ctl"
+# shellcheck disable=SC2016  # $3 expands inside the generated stub
+printf '#!/bin/bash\necho "$3 passphrase: not set"\n' > "$TEST_ROOT/unset-ctl"; chmod 0755 "$TEST_ROOT/unset-ctl"
+# shellcheck disable=SC2016  # $3 expands inside the generated stub
+printf '#!/bin/bash\necho "$3 passphrase: set"; exit 3\n' > "$TEST_ROOT/failing-ctl"; chmod 0755 "$TEST_ROOT/failing-ctl"
+SIGNIN_FN=$(sed -n '/^signin_is_set() {$/,/^}$/p' "$GET")
+[ -n "$SIGNIN_FN" ] || fail_test "signin_is_set not found in get-vesselstack.sh"
+bash -c "set -euo pipefail; $SIGNIN_FN"'
+for _ in 1 2 3 4 5; do signin_is_set "$1" chat || exit 1; done
+! signin_is_set "$2" chat || exit 2
+! signin_is_set "$3" chat || exit 3' _ "$TEST_ROOT/chatty-ctl" "$TEST_ROOT/unset-ctl" "$TEST_ROOT/failing-ctl" \
+    || fail_test "signin_is_set misreads the passphrase status (rc $?)"
 
 # Declining, an empty answer, or a passphrase already set: nothing is set, nothing is asked twice.
 reset_state

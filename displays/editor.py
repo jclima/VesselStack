@@ -130,7 +130,8 @@ def catalog(ctx: lifecycle.Context, live: bool = False) -> dict:
     units = catalog_mod.normalize_units(ctx.env.get("BOAT_UNITS"))
     result = None
     if live:
-        result = catalog_mod.fetch_live(ctx.env.get("SIGNALK_URL", ""), ctx.env.get("DISPLAYS_SIGNALK_TOKEN", ""))
+        token = ctx.env.get("DISPLAYS_SIGNALK_TOKEN", "") or ctx.env.get("SIGNALK_READ_TOKEN", "")
+        result = catalog_mod.fetch_live(ctx.env.get("SIGNALK_URL", ""), token)
     rows = catalog_mod.merged_catalog(data, result, units, config, registry)
     groups = list(dict.fromkeys(row["group"] for row in rows))
     return {
@@ -259,7 +260,8 @@ def _firmware_state(ctx: lifecycle.Context, display_id: str, config: dict, regis
         return base, None
     source_now = None
     try:
-        source_now = firmware.source_hash(render.source_files(config, registry, display_id), display_id)
+        source_now = firmware.source_hash(render.source_files(
+            config, registry, display_id, tls=render.mqtt_tls(ctx, config, registry, display_id)), display_id)
     except render.RenderError:
         pass
     fingerprint = _credentials_fingerprint(config, display_id, secret_data)
@@ -289,7 +291,7 @@ def _firmware_state(ctx: lifecycle.Context, display_id: str, config: dict, regis
 def _readiness(ctx: lifecycle.Context, display_id: str, config: dict, registry: dict, secret_data) -> dict:
     entry = (secret_data or {}).get("displays", {}).get(display_id) if secret_data else None
     wifi = (secret_data or {}).get("wifi") if secret_data else None
-    bind = (ctx.env.get("VESSELSTACK_DATA_BIND_ADDRESS") or "127.0.0.1")
+    bind = (ctx.env.get("MQTT_BIND_ADDRESS") or ctx.env.get("VESSELSTACK_DATA_BIND_ADDRESS") or "127.0.0.1")
     non_loopback = not _is_loopback(bind)
     docker = _run(ctx, ["docker", "info", "--format", "{{.ServerVersion}}"])
     docker_ok = bool(docker and docker.returncode == 0)
@@ -317,9 +319,9 @@ def _readiness(ctx: lifecycle.Context, display_id: str, config: dict, registry: 
         "wifi_stored": (bool(isinstance(wifi, dict) and wifi.get("ssid")) if secret_data is not None else None),
         "data_bind_non_loopback": non_loopback,
         "data_bind_hint": None if non_loopback else (
-            "MQTT only listens on this device (VESSELSTACK_DATA_BIND_ADDRESS is a loopback address), so a "
-            "display on the network cannot connect. Use 'sudo vesselstackctl lan all --yes' to let it connect "
-            "(it also opens InfluxDB and Prometheus; see the LAN section of the README)."),
+            "MQTT only listens on this device (MQTT_BIND_ADDRESS is a loopback address), so a display on the "
+            "network cannot connect. Set MQTT_BIND_ADDRESS to this device's LAN address (or 0.0.0.0) in "
+            "vesselstack.env and rerun the installer; this opens MQTT only, not InfluxDB or Prometheus."),
         "docker_available": docker_ok,
         "esphome_image_present": image_present,
         "toolchain_cache_present": cache_present,
@@ -534,11 +536,18 @@ def acl_inputs(config) -> list:
     return sorted(config["displays"])
 
 
-def _source_hashes(config: dict, registry: dict) -> dict:
+def _source_hashes(ctx: lifecycle.Context, config: dict, registry: dict) -> dict:
     out = {}
     for did in config["displays"]:
         try:
-            out[did] = firmware.source_hash(render.source_files(config, registry, did), did)
+            try:
+                tls = render.mqtt_tls(ctx, config, registry, did)
+            except render.RenderError:
+                # mqtt_tls on but the stack side is not ready: still a distinct, page-sensitive value
+                # (a build would refuse until it is ready).
+                out[did] = "tls-unavailable:" + firmware.source_hash(render.source_files(config, registry, did), did)
+                continue
+            out[did] = firmware.source_hash(render.source_files(config, registry, did, tls=tls), did)
         except render.RenderError:
             out[did] = None
     return out
@@ -637,11 +646,11 @@ def parse_payload(text: str) -> dict:
 
 def _finish_write(ctx: lifecycle.Context, cfg_dir, registry: dict, text: str, config: dict, new: dict) -> dict:
     """Back up the current file, write ``new`` and describe the outcome (config lock held)."""
-    before_sources = _source_hashes(config, registry)
+    before_sources = _source_hashes(ctx, config, registry)
     stamp = write_backup(cfg_dir, text)
     lifecycle.write_config(cfg_dir, new, registry)
     new_text = lifecycle.config_text(new)
-    after_sources = _source_hashes(new, registry)
+    after_sources = _source_hashes(ctx, new, registry)
     return {
         "backup": stamp, "new_text": new_text,
         "rebuild_needed": [did for did in new["displays"] if after_sources[did] != before_sources.get(did)],
@@ -746,10 +755,10 @@ def restore_config(ctx: lifecycle.Context, stamp: str, if_revision: str | None =
                 raise EditError([f"backup {stamp} has a different set of displays ({'; '.join(parts)}). "
                                  "Restore never changes MQTT accounts or the ACL: use 'vesselstackctl display add' "
                                  "or 'display remove' to match, then restore again"], EXIT_INVALID)
-        before_sources = _source_hashes(config, registry) if config and not schema.validate_config(config, registry) else {}
+        before_sources = _source_hashes(ctx, config, registry) if config and not schema.validate_config(config, registry) else {}
         stamp_made = write_backup(cfg_dir, text)
         cfg_dir.write_text(lifecycle.DISPLAYS_NAME, backup_text, lifecycle.DISPLAYS_MODE)
-        after_sources = _source_hashes(restored, registry)
+        after_sources = _source_hashes(ctx, restored, registry)
         bridge_changed = not isinstance(config, dict) or _bridge_view(config) != _bridge_view(restored)
         new_sources = sorted(alarm_sources(restored) - (alarm_sources(config) if isinstance(config, dict) else set()))
         rebuild = [did for did in restored["displays"] if after_sources[did] != before_sources.get(did)]

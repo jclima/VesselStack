@@ -161,6 +161,11 @@
                 <input name="BOAT_CHAT_MAX_TOKENS" id="setting-max-tokens" inputmode="numeric" />
               </label>
               <label>
+                Daily token budget
+                <input name="BOAT_CHAT_DAILY_TOKEN_BUDGET" id="setting-daily-token-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
+                <small class="setting-help">Daily token cap for answer models; 0 = off. Local telemetry answers still work when reached.</small>
+              </label>
+              <label>
                 Context chars
                 <input name="BOAT_CHAT_CONTEXT_CHARS" id="setting-context-chars" inputmode="numeric" />
               </label>

@@ -41,6 +41,7 @@ NODERED_UID = NODERED_GID = 1000
 IMAGE_RE = re.compile(r"^\s*image:\s*(nodered/node-red:\S+)\s*$", re.M)
 HASH_RE = re.compile(r"^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$")
 BUCKET_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SIGNALK_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")  # a Signal K device token (JWT)
 PALETTE = ("node-red-contrib-home-assistant-websocket@0.83.0", "@flowfuse/node-red-dashboard@1.36.1")
 EXIT_CHANGED = 10
 MAX_PACKAGE_JSON = 1024 * 1024
@@ -205,7 +206,10 @@ def build_env(root: Path, env: dict[str, str], previous: dict[str, str]) -> dict
         raise Failure("NODERED_ADMIN_PASSWORD_HASH or NODERED_DASHBOARD_PASSWORD_HASH is not a bcrypt hash")
     if not env.get("NODERED_CREDENTIAL_SECRET"):
         raise Failure("NODERED_CREDENTIAL_SECRET is empty")
-    return {
+    signalk_token = env.get("SIGNALK_READ_TOKEN", "")
+    if signalk_token and (len(signalk_token) > 4096 or not SIGNALK_TOKEN_RE.fullmatch(signalk_token)):
+        raise Failure("SIGNALK_READ_TOKEN is not a Signal K device token; run: sudo vesselstackctl signalk-token request")
+    values = {
         "MQTT_HOST": "mosquitto", "MQTT_PORT": "1883", "MQTT_USER": MQTT_USER,
         "MQTT_PASSWORD": mqtt_password(root),
         "INFLUX_URL": "http://influxdb:8086", "INFLUX_ORG": env.get("INFLUXDB_ORG", ""),
@@ -215,6 +219,9 @@ def build_env(root: Path, env: dict[str, str], previous: dict[str, str]) -> dict
         "NODERED_ADMIN_PASSWORD_HASH": hash_value, "NODERED_DASHBOARD_PASSWORD_HASH": dash_hash,
         "NODERED_CREDENTIAL_SECRET": env["NODERED_CREDENTIAL_SECRET"],
     }
+    if signalk_token:  # only when set: the example flow sends it as "Authorization: Bearer ${SIGNALK_READ_TOKEN}"
+        values["SIGNALK_READ_TOKEN"] = signalk_token
+    return values
 
 
 def config_dir_fd(root: Path) -> int:
@@ -431,6 +438,68 @@ def cmd_token(args) -> int:
     return EXIT_CHANGED if changed else 0
 
 
+STACK_READ_DESCRIPTION = "vesselstack-stack-reader"
+
+
+def _perm_key(perms) -> list:
+    return sorted((p.get("action", ""), (p.get("resource") or {}).get("type", ""), (p.get("resource") or {}).get("id") or "")
+                  for p in perms if isinstance(p, dict))
+
+
+def mint_read_token(dp, base: str, admin: str, org: str, buckets, current: str, description: str = STACK_READ_DESCRIPTION):
+    """Return (token, created): a read-only token (orgs and dbrp read, read on each bucket that exists).
+    The token in `current` is reused while it is the only one with `description`, still active and has exactly
+    these permissions; otherwise every token with `description` is deleted and a new one is created."""
+    q = urllib.parse.quote
+    org_id, bucket_ids = None, []
+    for name in dict.fromkeys(b for b in buckets if b):
+        if not BUCKET_RE.fullmatch(name):
+            raise Failure(f"invalid bucket name {name!r}")
+        found = dp.http_json("GET", f"{base}/api/v2/buckets?name={q(name)}&org={q(org)}", admin).get("buckets", [])
+        match = next((b for b in found if b.get("name") == name and b.get("id") and b.get("orgID")), None)
+        if match:
+            org_id = org_id or match["orgID"]
+            bucket_ids.append(match["id"])
+    if not org_id or not bucket_ids:
+        raise Failure("no InfluxDB bucket found")
+    perms = [{"action": "read", "resource": {"type": "orgs", "id": org_id}},
+             {"action": "read", "resource": {"type": "dbrp", "orgID": org_id}}]
+    perms += [{"action": "read", "resource": {"type": "buckets", "id": bid, "orgID": org_id}} for bid in bucket_ids]
+    listing = dp.http_json("GET", f"{base}/api/v2/authorizations?orgID={q(org_id)}", admin).get("authorizations", [])
+    existing = [a for a in listing if a.get("description") == description]
+    if (current and len(existing) == 1 and existing[0].get("token") == current
+            and existing[0].get("status", "active") == "active"
+            and _perm_key(existing[0].get("permissions") or []) == _perm_key(perms)):
+        return current, False
+    for auth in existing:
+        if auth.get("id"):
+            dp.http_json("DELETE", f"{base}/api/v2/authorizations/{q(auth['id'])}", admin)
+    created = dp.http_json("POST", f"{base}/api/v2/authorizations", admin,
+                           {"orgID": org_id, "description": description, "permissions": perms})
+    token = created.get("token") if isinstance(created, dict) else None
+    if not isinstance(token, str) or not token:
+        raise Failure("InfluxDB returned no token")
+    return token, True
+
+
+def cmd_read_token(args) -> int:
+    """Stack read-only token for Grafana, Boat Chat and the alerts (not Node-RED). Prints only the token on
+    standard output; exit 0 when the stored one was kept, EXIT_CHANGED when a new one was created, 1 on failure."""
+    env = read_env_file(Path(args.env_file))
+    dp = _datapath()
+    admin, org = env.get("INFLUXDB_TOKEN", ""), env.get("INFLUXDB_ORG", "")
+    if not (admin and org):
+        raise Failure("the InfluxDB settings are incomplete")
+    buckets = [env.get(k, "") for k in ("INFLUXDB_RAW_BUCKET", "INFLUXDB_HISTORY_BUCKET",
+                                         "INFLUXDB_HOME_ASSISTANT_BUCKET", "INFLUXDB_AIS_BUCKET")]
+    try:
+        token, created = mint_read_token(dp, dp.influx_base(env), admin, org, buckets, env.get("INFLUXDB_READ_TOKEN", ""))
+    except (urllib.error.URLError, OSError, ValueError, dp.StepFailed) as exc:
+        raise Failure("could not create the read-only InfluxDB token (is InfluxDB running?)") from exc
+    print(token)
+    return EXIT_CHANGED if created else 0
+
+
 def read_package_deps(data: Path) -> dict:
     """Read package.json from the Node-RED data directory (owned by uid 1000, so untrusted by root):
     through the directory descriptor, no symlinks, regular file only, never blocking on a FIFO, 1 MiB cap."""
@@ -486,7 +555,8 @@ def cmd_palette(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, func in (("hash", cmd_hash), ("render", cmd_render), ("token", cmd_token), ("palette", cmd_palette)):
+    for name, func in (("hash", cmd_hash), ("render", cmd_render), ("token", cmd_token), ("palette", cmd_palette),
+                       ("read-token", cmd_read_token)):
         p = sub.add_parser(name)
         p.add_argument("--root", default="/opt/vesselstack")
         p.add_argument("--data", default="/opt/vesselstack-data")

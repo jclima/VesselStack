@@ -1,10 +1,18 @@
 [Unit]
 Description=Refresh VesselStack latest telemetry context
-After=network-online.target
+After=network-online.target boot-vesselstack-restore.service
 Wants=network-online.target
+# Give up after 4 starts in 5 minutes (the first run and 3 retries, about 2 minutes), so a Signal K that
+# never comes up still leaves the unit failed before the next timer run (OnUnitInactiveSec=5min).
+StartLimitIntervalSec=300
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+# Retry a failed sample, for example Signal K still loading 30 s after boot. Restart= on a oneshot needs
+# systemd 244 or newer (Debian 12 has 252).
+Restart=on-failure
+RestartSec=30s
 User=@VESSELSTACK_USER@
 Group=@VESSELSTACK_USER@
 WorkingDirectory=@VESSELSTACK_ROOT@/boat-chat

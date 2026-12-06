@@ -22,6 +22,14 @@ wizard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(wizard)
 
 class WizardTests(unittest.TestCase):
+    def test_validate_refuses_root_account_and_shared_data_folders(self):
+        with self.assertRaisesRegex(ValueError, "VESSELSTACK_USER"):
+            wizard.validate({"VESSELSTACK_USER": "root"})
+        for bad in ("/var/lib", "/srv", "/opt", "/tmp", "/opt/a&b", "/opt/a b", "/opt/a|b", "/opt/%h", "/opt/../x"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "VESSELSTACK_DATA"):
+                wizard.validate({"VESSELSTACK_DATA": bad})
+        self.assertEqual(wizard.validate({"VESSELSTACK_DATA": "/opt/vesselstack-data"})["VESSELSTACK_DATA"], "/opt/vesselstack-data")
+
     def test_units_are_us_customary_or_metric_only_and_default_matches_the_installer(self):
         self.assertEqual(wizard.DEFAULTS["BOAT_UNITS"], "us_customary")
         installer = (ROOT / "install.sh").read_text()
@@ -649,6 +657,11 @@ class CliWizardTests(unittest.TestCase):
         # Strict mode: the note names the allow-list.
         wizard.apply_settings(values, ["LAN_ACCESS=dashboards", "VESSELSTACK_FIREWALL_ENABLE=true", "VESSELSTACK_FIREWALL_STRICT=true", "VESSELSTACK_FIREWALL_ALLOW_TCP=22"])
         self.assertIn("allow-listed ports (22)", wizard.firewall_note(values))
+        # Default mode names every service the firewall drops, identically in the wizard text and the web UI.
+        wizard.apply_settings(values, ["VESSELSTACK_FIREWALL_STRICT=false"])
+        listed = "Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel"
+        self.assertIn("blocked from " + listed, wizard.firewall_note(values))
+        self.assertIn("blocked from " + listed + ".", (ROOT / "wizard/app.js").read_text())
         # The review lists the choice only when it differs from the default.
         values = wizard.DEFAULTS.copy(); wizard.apply_settings(values, ["LAN_ACCESS=local"])
         _, output = drive([], values=values, strict=False)

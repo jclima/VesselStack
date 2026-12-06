@@ -76,6 +76,14 @@ text=${text%) }
 text=${text%)}
 leftover=$text
 for v in launcher stamp RESTORE_CURRENT id; do leftover=${leftover//\"\$$v\"/}; leftover=${leftover//\$$v/}; done
+# The optional backstop (-p RuntimeMaxSec=...) is spliced in from the limit_props array; the fixture gives it a value.
+# shellcheck disable=SC2016  # The literal expansion text, removed before the check below.
+limit_props_text='${limit_props[@]+"${limit_props[@]}"}'
+leftover=${leftover//"$limit_props_text"/}
+# The mounts the worker needs (-p RequiresMountsFor=...) are spliced in from the mount_props array the same way.
+# shellcheck disable=SC2016  # The literal expansion text, removed before the check below.
+mount_props_text='${mount_props[@]+"${mount_props[@]}"}'
+leftover=${leftover//"$mount_props_text"/}
 # shellcheck disable=SC2016  # Literal characters to refuse, not expansions.
 if [[ "$leftover" == *'$'* || "$leftover" == *'`'* || "$leftover" == *';'* || "$leftover" == *'|'* || "$leftover" == *'&'* \
       || "$leftover" == *'<'* || "$leftover" == *'>'* || "$leftover" == *'('* || "$leftover" == *')'* ]]; then
@@ -85,6 +93,12 @@ STAMP="restore-test-stamp"
 ID="test-restore-id"
 # shellcheck disable=SC2034  # Read by the evaluated array text.
 launcher=systemd-run stamp=$STAMP RESTORE_CURRENT=$FIXTURE/current id=$ID
+# What the product asks for with the default limit of 2700 s: 2700 + min(2700, 1800) + 300.
+# shellcheck disable=SC2034  # Read by the evaluated array text.
+limit_props=(-p RuntimeMaxSec=4800)
+# The parents of the application and data folders and the journal folder; here the fixture and /.
+# shellcheck disable=SC2034  # Read by the evaluated array text.
+mount_props=(-p "RequiresMountsFor=$FIXTURE" -p RequiresMountsFor=/)
 declare -a ARGS
 eval "ARGS=($text)"
 (( ${#ARGS[@]} >= 14 )) || fail "extracted launcher array is implausibly short (${#ARGS[@]} words)"
@@ -97,7 +111,7 @@ has_arg "--unit=$UNIT_NAME" || fail "extracted arguments lack --unit=$UNIT_NAME"
 has_arg --collect || fail "extracted arguments lack --collect"
 has_arg --quiet || fail "extracted arguments lack --quiet"
 has_arg "--description=VesselStack restore $STAMP" || fail "extracted arguments lack the description with the stamp"
-for k in Type KillMode TimeoutStopSec After IgnoreOnIsolate; do
+for k in Type KillMode TimeoutStopSec After IgnoreOnIsolate RuntimeMaxSec; do
     prop_arg "$k" >/dev/null || fail "extracted arguments lack -p $k=..."
 done
 [[ "$(prop_arg Type)" == exec ]] || fail "the product no longer asks for Type=exec"
@@ -194,14 +208,15 @@ pass "1. launch exit 0; $UNIT active with the payload (pid $payload_pid) as Main
 
 # 2. properties follow the product's own values
 norm_span() { systemd-analyze timespan "$1" 2>/dev/null | awk '/μs:/ {print $2; exit}'; }
-for k in Type KillMode TimeoutStopSec IgnoreOnIsolate After; do
+for k in Type KillMode TimeoutStopSec IgnoreOnIsolate After RuntimeMaxSec; do
     want=$(prop_arg "$k")
     case "$k" in
-        TimeoutStopSec)
-            got=$(show TimeoutStopUSec)
+        TimeoutStopSec|RuntimeMaxSec)
+            # systemctl show reports these as TimeoutStopUSec and RuntimeMaxUSec.
+            got=$(show "${k%Sec}USec")
             wn=$(norm_span "$want"); gn=$(norm_span "$got")
             if [[ -n "$wn" && "$wn" == "$gn" ]]; then :; elif [[ -z "$wn" && "$got" == "$want" ]]; then :; else
-                fail "2. TimeoutStopUSec is '$got' ($gn), the product asked for '$want' ($wn)"
+                fail "2. ${k%Sec}USec is '$got' ($gn), the product asked for '$want' ($wn)"
             fi ;;
         After)
             got=$(show After)
@@ -212,7 +227,14 @@ for k in Type KillMode TimeoutStopSec IgnoreOnIsolate After; do
     esac
 done
 [[ "$(show KillMode)" == mixed && "$(show IgnoreOnIsolate)" == yes ]] || fail "2. KillMode/IgnoreOnIsolate are not mixed/yes"
-pass "2. unit properties match the product's request (Type=$(show Type) KillMode=$(show KillMode) TimeoutStopUSec=$(show TimeoutStopUSec) IgnoreOnIsolate=$(show IgnoreOnIsolate) After includes docker.service)"
+# Every RequiresMountsFor= path the product asked for is accepted by systemd-run and kept on the unit.
+mounts=$(show RequiresMountsFor)
+for ((i = 0; i < ${#ARGS[@]} - 1; i++)); do
+    [[ "${ARGS[i]}" == -p && "${ARGS[i+1]}" == RequiresMountsFor=* ]] || continue
+    path=${ARGS[i+1]#RequiresMountsFor=}
+    [[ " $mounts " == *" $path "* ]] || fail "2. RequiresMountsFor is '$mounts', lacks $path"
+done
+pass "2. unit properties match the product's request (Type=$(show Type) KillMode=$(show KillMode) TimeoutStopUSec=$(show TimeoutStopUSec) RuntimeMaxUSec=$(show RuntimeMaxUSec) IgnoreOnIsolate=$(show IgnoreOnIsolate) After includes docker.service)"
 
 # 3. no inherited environment or descriptors
 if grep -q 'VESSELSTACK_RESTORE_TEST_MARKER' "$FIXTURE/payload.env"; then

@@ -29,6 +29,10 @@ CONVERSATIONS_FILE = STATE_DIR / "telegram-conversations.json"
 DEFAULT_BOAT_CHAT_URL = "http://127.0.0.1:8765"
 TELEGRAM_MAX_MESSAGE = 3900
 CONVERSATIONS: dict[str, list[dict[str, str]]] = {}
+# Unauthorised chats get at most one reply per hour; chat_id -> last reply time.
+UNAUTHORIZED_REPLY_INTERVAL = 3600
+UNAUTHORIZED_REPLY_MAX_CHATS = 1000
+UNAUTHORIZED_REPLIES: dict[str, float] = {}
 
 SETTING_KEYS = {
     "BOAT_CHAT_URL",
@@ -201,7 +205,9 @@ def send_action(token: str, chat_id: int | str, action: str = "typing", message_
 
 def chat_with_boat(settings: dict[str, str], message: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
     url = boat_chat_url(settings) + "/api/chat"
-    headers = {"X-Boat-Chat-Token": settings["BOAT_CHAT_ACCESS_TOKEN"]} if settings.get("BOAT_CHAT_ACCESS_TOKEN") else {}
+    headers = {"X-Boat-Chat-Bridge": "telegram"}
+    if settings.get("BOAT_CHAT_ACCESS_TOKEN"):
+        headers["X-Boat-Chat-Token"] = settings["BOAT_CHAT_ACCESS_TOKEN"]
     response = http_json(url, payload={"message": message, "history": history or [], "session_id": settings.get("_SESSION_ID", "")}, timeout=240, headers=headers)
     if not isinstance(response, dict):
         return {"answer": str(response), "experience": {}}
@@ -268,6 +274,20 @@ SHORTCUTS = {
 }
 
 
+def unauthorized_reply_due(chat_id: int | str) -> bool:
+    """Record and allow a reply to an unauthorised chat at most once per hour."""
+    key = str(chat_id)
+    now = time.time()
+    last = UNAUTHORIZED_REPLIES.get(key)
+    if last is not None and 0 <= now - last < UNAUTHORIZED_REPLY_INTERVAL:
+        return False
+    UNAUTHORIZED_REPLIES.pop(key, None)
+    UNAUTHORIZED_REPLIES[key] = now
+    while len(UNAUTHORIZED_REPLIES) > UNAUTHORIZED_REPLY_MAX_CHATS:
+        del UNAUTHORIZED_REPLIES[next(iter(UNAUTHORIZED_REPLIES))]
+    return True
+
+
 def handle_message(token: str, settings: dict[str, str], message: dict[str, Any], override_text: str | None = None) -> None:
     chat = message.get("chat") or {}
     chat_id = chat.get("id")
@@ -280,6 +300,23 @@ def handle_message(token: str, settings: dict[str, str], message: dict[str, Any]
     authorized = str(chat_id) in allowed
     command = text.split()[0].split("@", 1)[0].lower()
     log(f"received message chat_id={chat_id} thread_id={message_thread_id} command={command} authorized={authorized}")
+
+    if not authorized:
+        if not unauthorized_reply_due(chat_id):
+            return
+        if command in ("/start", "/help"):
+            send_message(token, chat_id, help_text(chat_id, authorized), message_thread_id)
+        elif command == "/id":
+            send_message(token, chat_id, f"Telegram chat ID: {chat_id}", message_thread_id)
+        else:
+            send_message(
+                token,
+                chat_id,
+                "This chat is not authorized for boat questions.\n"
+                f"Add this ID to TELEGRAM_ALLOWED_CHAT_IDS in Boat Chat Settings: {chat_id}",
+                message_thread_id,
+            )
+        return
 
     if command in ("/start", "/help"):
         send_message(token, chat_id, help_text(chat_id, authorized), message_thread_id)
@@ -295,20 +332,13 @@ def handle_message(token: str, settings: dict[str, str], message: dict[str, Any]
         CONVERSATIONS.pop(conversation_key, None)
         save_conversations()
         try:
-            headers = {"X-Boat-Chat-Token": settings["BOAT_CHAT_ACCESS_TOKEN"]} if settings.get("BOAT_CHAT_ACCESS_TOKEN") else {}
+            headers = {"X-Boat-Chat-Bridge": "telegram"}
+            if settings.get("BOAT_CHAT_ACCESS_TOKEN"):
+                headers["X-Boat-Chat-Token"] = settings["BOAT_CHAT_ACCESS_TOKEN"]
             http_json(boat_chat_url(settings) + "/api/session/clear", payload={"session_id": f"telegram:{conversation_key}"}, timeout=10, headers=headers)
         except Exception as exc:
             log(f"server-side conversation clear failed: {exc}")
         send_message(token, chat_id, "Conversation context cleared.", message_thread_id)
-        return
-    if not authorized:
-        send_message(
-            token,
-            chat_id,
-            "This chat is not authorized for boat questions.\n"
-            f"Add this ID to TELEGRAM_ALLOWED_CHAT_IDS in Boat Chat Settings: {chat_id}",
-            message_thread_id,
-        )
         return
 
     text = SHORTCUTS.get(command, text)

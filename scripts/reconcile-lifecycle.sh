@@ -9,8 +9,16 @@ desired_ais=${VESSELSTACK_DESIRED_AIS_ENABLE:-}
 desired_socketcan=${VESSELSTACK_DESIRED_SOCKETCAN_ENABLE:-}
 SYSTEMD_ROOT=${VESSELSTACK_SYSTEM_ROOT:-${SYSTEM_ROOT:-}}
 SYSTEMD_DIR="$SYSTEMD_ROOT/etc/systemd/system"
+# Pure bash (no dirname), like the parent directory of PATH: "." for a bare name, "/" at the top.
+parent_dir() {
+    case $1 in
+        */*) REPLY=${1%/*}; [ -n "$REPLY" ] || REPLY=/ ;;
+        *) REPLY=. ;;
+    esac
+}
 if [ ! -f "$ENV_FILE" ]; then
-    prospective_root=$(dirname -- "$(dirname -- "$ENV_FILE")")
+    parent_dir "$ENV_FILE"; parent_dir "$REPLY"
+    prospective_root=$REPLY
     if [ ! -f "$prospective_root/compose.yml" ] \
         && [ ! -e "$SYSTEMD_DIR/vesselstack-signalk.service" ] \
         && [ ! -e "$SYSTEMD_DIR/vesselstack-socketcan.service" ]; then
@@ -19,8 +27,10 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "Managed lifecycle artifacts exist but configuration is missing: $ENV_FILE" >&2
     exit 1
 fi
-# shellcheck disable=SC1090
-source "$ENV_FILE" || { echo "Could not load configuration: $ENV_FILE" >&2; exit 1; }
+parent_dir "${BASH_SOURCE[0]}"
+# shellcheck source=scripts/lib/env-load.sh
+source "$REPLY/lib/env-load.sh" || { echo "Cannot find the settings loader next to this script" >&2; exit 1; }
+vs_load_env "$ENV_FILE" || { echo "Could not load configuration: $ENV_FILE" >&2; exit 1; }
 ROOT=${VESSELSTACK_ROOT:?VESSELSTACK_ROOT is required}
 [ -z "$desired_mode" ] || SIGNALK_MODE=$desired_mode
 [ -z "$desired_ais" ] || AIS_ENABLE=$desired_ais
@@ -51,11 +61,14 @@ disable_unit() {
     unit_present "$unit"; case $? in 1) return 0 ;; 2) return 1 ;; esac
     systemctl disable "$unit" || { echo "Could not disable $unit" >&2; return 1; }
 }
+# File presence is the switch: the installer keeps compose.mqtt-tls.yml only while MQTT TLS is on.
+COMPOSE_FILES=(-f "$ROOT/compose.yml")
+[ -f "$ROOT/compose.mqtt-tls.yml" ] && COMPOSE_FILES+=(-f "$ROOT/compose.mqtt-tls.yml")
 compose_has() {
     local service=$1 output rc
     [ -f "$ROOT/compose.yml" ] || return 1
     output=$(docker compose --profile signalk --profile ais --env-file "$ENV_FILE" \
-        -f "$ROOT/compose.yml" ps -q "$service" 2>/dev/null); rc=$?
+        "${COMPOSE_FILES[@]}" ps -q "$service" 2>/dev/null); rc=$?
     [ "$rc" -eq 0 ] || { echo "Could not inspect Compose service $service" >&2; return 2; }
     [ -n "$output" ]
 }
@@ -63,7 +76,7 @@ stop_compose_service() {
     local service=$1
     compose_has "$service"; case $? in 1) return 0 ;; 2) return 1 ;; esac
     docker compose --profile signalk --profile ais --env-file "$ENV_FILE" \
-        -f "$ROOT/compose.yml" stop "$service" || {
+        "${COMPOSE_FILES[@]}" stop "$service" || {
         echo "Could not stop Compose service $service" >&2
         return 1
     }

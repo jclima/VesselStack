@@ -11,8 +11,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from dataclasses import dataclass
+
+try:  # package import (common.X) ...
+    from . import env_file as _env_file
+except ImportError:  # ... or run as a script / imported by file name (python3 -I common/X.py): load the sibling by path
+    import importlib.util as _ilu
+    import sys as _sys
+    _spec = _ilu.spec_from_file_location("vesselstack_env_file", os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_file.py"))
+    _env_file = _sys.modules.get("vesselstack_env_file") or _ilu.module_from_spec(_spec)
+    _sys.modules["vesselstack_env_file"] = _env_file
+    if not hasattr(_env_file, "parse_all"):
+        _spec.loader.exec_module(_env_file)
 
 
 @dataclass(frozen=True)
@@ -145,7 +157,7 @@ def validate(component_id: str, value: str) -> str | None:
     if "\x00" in text or not text.isprintable():
         return f"{name} contains characters that cannot be used." + hint
     repository, tag, digest = _split_reference(comp, text)
-    if digest and not DIGEST_RE.fullmatch(digest):
+    if "@" in text and not DIGEST_RE.fullmatch(digest):
         return f"{name}: the part after @ must be sha256: followed by 64 hexadecimal characters." + hint
     if comp.id == "ais-catcher":
         full = f"Use a full image reference such as {example}, or leave {name} empty to follow the release (default {comp.default})."
@@ -234,27 +246,40 @@ def describe() -> list[dict]:
              "default_image": effective(c.id, ""), "one_way": c.one_way, "service": c.service} for c in COMPONENTS]
 
 
-_ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)")
+_ENV_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+
+
+def _env_lines(text):
+    """Per line: (number, key_or_None, record_or_None, error_or_None) using the shared strict env_file grammar.
+    The grammar is line based, so a line is parsed alone; one bad line never hides the others."""
+    for number, raw in enumerate(text.split("\n"), 1):
+        found = _ENV_KEY_RE.match(raw)
+        key = found.group(1) if found else None
+        try:
+            records = _env_file.parse_all(raw)
+        except _env_file.EnvFileError as exc:
+            yield number, key, None, exc
+        else:
+            yield number, key, (records[0] if records else None), None
 
 
 def read_env_setting(path: str, key: str) -> str | None:
     """The value of KEY in an env file (the last assignment), or None when it has none. No shell evaluation.
-    A value that is not one word is returned as written, so that validation refuses it."""
-    import shlex
+    Read with the shared env_file grammar. A line for KEY that the grammar refuses is returned as written
+    (or "?"), so that validation refuses it; other bad lines are ignored."""
     found = None
     try:
-        with open(path, encoding="utf-8") as handle:
-            for raw in handle:
-                match = _ENV_LINE.fullmatch(raw.rstrip("\n"))
-                if match and match.group(1) == key:
-                    try:
-                        tokens = shlex.split(match.group(2), comments=True, posix=True)
-                    except ValueError:
-                        found = match.group(2).strip() or "?"   # unreadable quoting: kept as written so validation refuses it
-                        continue
-                    found = tokens[0] if len(tokens) == 1 else ("" if not tokens else match.group(2).strip())
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8")
     except OSError:
         return None
+    for number, line_key, record, error in _env_lines(text):
+        if line_key != key:
+            continue
+        if error is not None:
+            found = text.split("\n")[number - 1].split("=", 1)[1].strip() or "?"
+        elif record is not None:
+            found = record.value
     return found
 
 # --- report: what is configured against what is running --------------------------------------

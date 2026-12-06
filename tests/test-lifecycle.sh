@@ -62,8 +62,11 @@ cp "$REPO_ROOT/boat-chat/memory_index.py" "$APP_ROOT/boat-chat/"
 cp "$REPO_ROOT"/boat-chat/knowledge/*.md "$APP_ROOT/boat-chat/knowledge/"
 cp "$REPO_ROOT/scripts/memory-index.sh" "$APP_ROOT/installer/scripts/memory-index.sh"
 cp "$REPO_ROOT/scripts/reconcile-lifecycle.sh" "$APP_ROOT/installer/scripts/reconcile-lifecycle.sh"
-cp "$REPO_ROOT/common/lifecycle_lock.py" "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/boat_profile.py" "$REPO_ROOT/common/boat_profile_cli.py" "$APP_ROOT/common/"
+cp "$REPO_ROOT/common/lifecycle_lock.py" "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/boat_profile.py" "$REPO_ROOT/common/boat_profile_cli.py" "$REPO_ROOT/common/env_file.py" "$APP_ROOT/common/"
 chmod +x "$APP_ROOT/installer/scripts/reconcile-lifecycle.sh"
+# The shared settings loader both scripts source from <scriptdir>/lib, as the installer stages it.
+install -d "$APP_ROOT/installer/scripts/lib"
+cp "$REPO_ROOT/scripts/lib/env-load.sh" "$APP_ROOT/installer/scripts/lib/env-load.sh"
 cp "$REPO_ROOT/scripts/render-homepage.py" "$APP_ROOT/installer/scripts/render-homepage.py"
 install -d "$APP_ROOT/installer/brand"
 cp "$REPO_ROOT/brand/icon.png" "$APP_ROOT/installer/brand/icon.png"
@@ -137,8 +140,33 @@ if [ "$(basename "$0")" = docker ] && [ "${1:-}" = inspect ] && [ -n "${FAKE_COM
     echo "Error: No such object: ${!#}" >&2
     exit 1
 fi
+# FAKE_KILL_ON_DOWN makes `compose down` kill its parent (the controller) with SIGKILL, like a power cut right
+# after the containers were removed: no trap runs and nothing restarts the stack. Like a power cut, the
+# controller and its children are all gone: this fake first closes every descriptor it inherited (the lifecycle
+# lock among them), so the orphan cannot keep the flock and make the next `resume` find the lock busy.
+if [ "${1:-}" = compose ] && [ -n "${FAKE_KILL_ON_DOWN:-}" ] && [[ " $* " == *" down "* ]]; then
+    if [ -d /proc/$$/fd ]; then
+        for fdpath in /proc/$$/fd/*; do
+            fd=${fdpath##*/}
+            [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
+        done
+    else
+        for fd in $(seq 3 255); do eval "exec $fd>&-" 2>/dev/null; done
+    fi
+    kill -9 "$PPID"
+    exit 1
+fi
+if [ "${1:-}" = compose ] && [[ " $* " == *" --status running --services "* || " $* " == *" --status restarting --services "* ]]; then
+    # FAKE_COMPOSE_PS_FAIL makes the service query fail like a Docker daemon that does not answer.
+    [ -z "${FAKE_COMPOSE_PS_FAIL:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+fi
+# FAKE_COMPOSE_RUNNING (space-separated) overrides the running services; the default is every core service.
 if [ "${1:-}" = compose ] && [[ " $* " == *" --status running --services "* ]]; then
-    printf '%s\n' homeassistant influxdb grafana prometheus mosquitto homepage
+    # shellcheck disable=SC2086 # the list is split into one service per line on purpose
+    printf '%s\n' ${FAKE_COMPOSE_RUNNING:-homeassistant influxdb grafana prometheus mosquitto homepage}
+fi
+if [ "${1:-}" = compose ] && [[ " $* " == *" --status restarting --services "* ]]; then
+    [ -z "${FAKE_COMPOSE_RESTARTING:-}" ] || printf '%s\n' "$FAKE_COMPOSE_RESTARTING"
 fi
 if [ "${1:-}" = compose ] && [[ " $* " == *" --status running --quiet "* ]]; then
     echo fake-container-id
@@ -291,6 +319,9 @@ LIBEXEC_TEST="$SYSTEM_ROOT/usr/local/libexec/vesselstack"
 install -d -m 0755 "$LIBEXEC_TEST"
 install -m 0644 "$REPO_ROOT/scripts/lib/remediate.sh" "$LIBEXEC_TEST/remediate.sh"
 install -m 0755 "$REPO_ROOT/scripts/lib/restore_journal.py" "$LIBEXEC_TEST/restore_journal.py"
+# The settings loader and strict parser, where install.sh puts them (the controller reads the settings with them).
+install -m 0644 "$REPO_ROOT/scripts/lib/env-load.sh" "$LIBEXEC_TEST/env-load.sh"
+install -m 0644 "$REPO_ROOT/common/env_file.py" "$LIBEXEC_TEST/env_file.py"
 export FAKE_MOUNT_COUNT="$TEST_ROOT/mount-count"
 : > "$TEST_ROOT/mounts"
 printf 'unit one\n' > "$SYSTEM_ROOT/etc/systemd/system/vesselstack-chat.service"
@@ -299,9 +330,47 @@ printf '#!/bin/sh\n' > "$SYSTEM_ROOT/usr/local/sbin/vesselstack-firewall"
 chmod +x "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl" "$SYSTEM_ROOT/usr/local/sbin/vesselstack-firewall"
 install -d "$SYSTEM_ROOT/etc/vesselstack"
 printf 'UPDATE_KEY=one\n' > "$SYSTEM_ROOT/etc/vesselstack/update.env"
+# Emitted into the fakes that simulate a power cut: kill_caller kills the restore process (vesselstackctl)
+# with SIGKILL. The restore runs bounded steps as `timeout -k 30 <rem>s <cmd>`, so the fake's parent can be
+# `timeout`: walk up past timeout/gtimeout to the controller, close every inherited descriptor above 2 (the
+# lifecycle lock among them) so the orphan cannot hold the flock, then kill the controller and the timeouts.
+# shellcheck disable=SC2016
+KILL_CALLER_FN='
+kill_caller_parent() {
+    local stat
+    if [ -r "/proc/$1/stat" ]; then
+        stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+        kc_comm=${stat#*(}; kc_comm=${kc_comm%)*}
+        stat=${stat##*) }
+        read -r _ kc_ppid _ <<< "$stat"
+    else
+        kc_ppid=$(ps -o ppid= -p "$1" 2>/dev/null | tr -d " ") || return 1
+        kc_comm=$(ps -o comm= -p "$1" 2>/dev/null) || return 1
+        kc_comm=${kc_comm##*/}
+    fi
+    [[ $kc_ppid =~ ^[0-9]+$ ]]
+}
+kill_caller() {
+    local pid=$PPID timeouts="" fdpath fd p
+    while [ "$pid" -gt 1 ] && kill_caller_parent "$pid"; do
+        case "$kc_comm" in timeout|gtimeout) timeouts="$timeouts $pid"; pid=$kc_ppid ;; *) break ;; esac
+    done
+    if [ -d "/proc/$$/fd" ]; then
+        for fdpath in "/proc/$$/fd/"*; do
+            fd=${fdpath##*/}
+            [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
+        done
+    else
+        for fd in $(seq 3 255); do eval "exec $fd>&-" 2>/dev/null; done
+    fi
+    [ "$pid" -gt 1 ] && kill -KILL "$pid"
+    for p in $timeouts; do kill -KILL "$p" 2>/dev/null; done
+    exit 137
+}
+'
 # KILL_ON_INSTALLER lets a test kill the restore (the caller) at the moment the restored installer runs.
 # shellcheck disable=SC2016
-printf '#!/bin/bash\nif [ -n "${KILL_ON_INSTALLER:-}" ]; then [ "$PPID" -gt 1 ] && kill -KILL "$PPID"; exit 137; fi\necho "$@" > "%s/installer-ran"\n' "$TEST_ROOT" > "$APP_ROOT/installer/install.sh"
+printf '#!/bin/bash\n%s\nif [ -n "${KILL_ON_INSTALLER:-}" ]; then kill_caller; fi\necho "$@" > "%s/installer-ran"\n' "$KILL_CALLER_FN" "$TEST_ROOT" > "$APP_ROOT/installer/install.sh"
 chmod +x "$APP_ROOT/installer/install.sh"
 chown 1234:1234 "$DATA_ROOT/state.txt"
 
@@ -456,7 +525,37 @@ mv "$TEST_ROOT/control-panel.env.saved" "$APP_ROOT/config/control-panel.env"
 
 install -d -m 0750 -o 65534 -g 65534 "$DATA_ROOT/prometheus"
 printf 'tsdb\n' > "$DATA_ROOT/prometheus/lifecycle-marker"
+# node_modules/.bin style relative links and a hard link: the backup must keep the link text as it is
+# (0.9.1 and earlier stored "vesselstack-backup/../pkg/..." because GNU tar's transform also hit link targets).
+LINK_NM="$DATA_ROOT/signalk/node_modules"
+install -d "$LINK_NM/js-yaml/bin" "$LINK_NM/.bin"
+printf 'js-yaml\n' > "$LINK_NM/js-yaml/bin/js-yaml.js"
+ln -s ../js-yaml/bin/js-yaml.js "$LINK_NM/.bin/js-yaml"
+ln "$LINK_NM/js-yaml/bin/js-yaml.js" "$LINK_NM/js-yaml/bin/hard.js"
+check_restored_links() {
+    [ "$(readlink "$LINK_NM/.bin/js-yaml")" = ../js-yaml/bin/js-yaml.js ] || {
+        echo "$1: restored .bin link has the wrong target: $(readlink "$LINK_NM/.bin/js-yaml")" >&2; exit 1; }
+    grep -qx 'js-yaml' "$LINK_NM/.bin/js-yaml" || { echo "$1: restored .bin link does not resolve" >&2; exit 1; }
+    if [ "$(stat -c %h "$LINK_NM/js-yaml/bin/hard.js")" != 2 ] || \
+       [ "$(stat -c %i "$LINK_NM/js-yaml/bin/hard.js")" != "$(stat -c %i "$LINK_NM/js-yaml/bin/js-yaml.js")" ]; then
+        echo "$1: the hard link was not restored as a hard link" >&2; exit 1
+    fi
+}
 archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+link_listing=$(tar -tvzf "$archive")
+grep -q '/signalk/node_modules/\.bin/js-yaml -> \.\./js-yaml/bin/js-yaml\.js$' <<<"$link_listing" || {
+    echo 'The backup did not keep the relative symbolic link target' >&2
+    grep -- ' -> ' <<<"$link_listing" >&2 || true
+    exit 1
+}
+if grep -q -- '-> vesselstack-backup/' <<<"$link_listing"; then
+    echo 'The backup prefixed a symbolic link target' >&2
+    exit 1
+fi
+if ! grep -Eq "/signalk/node_modules/js-yaml/bin/(hard|js-yaml)\.js link to vesselstack-backup/${DATA_ROOT#/}/signalk/node_modules/js-yaml/bin/(js-yaml|hard)\.js$" <<<"$link_listing"; then
+    echo 'The backup hard link does not name a prefixed member' >&2
+    exit 1
+fi
 # The listing goes to a variable first: `tar -t | grep -q` under pipefail fails with SIGPIPE whenever grep
 # matches early in a listing longer than one pipe write (which entry comes first depends on the filesystem).
 prometheus_listing=$(tar -tzf "$archive")
@@ -467,6 +566,98 @@ grep -q '/prometheus/lifecycle-marker$' <<<"$prometheus_listing" || {
 [ -s "$archive" ]
 [ -s "$archive.sha256" ]
 run_ctl verify-backup "$archive" | grep -q 'Backup verified'
+
+# NOTE: the next three blocks were written without being executed (they need Linux and root).
+# A failed service query aborts the backup before anything is stopped.
+: > "$FAKE_BIN/calls.log"
+if FAKE_COMPOSE_PS_FAIL=1 run_ctl backup "$BACKUP_ROOT" >/dev/null 2>"$TEST_ROOT/ps-fail.err"; then
+    echo 'Backup succeeded although the running-service query failed' >&2
+    exit 1
+fi
+grep -q 'Nothing was stopped' "$TEST_ROOT/ps-fail.err" || {
+    echo 'The failed service query did not say that nothing was stopped' >&2
+    exit 1
+}
+if grep -Eq 'docker compose.* (down|stop|rm)( |$)' "$FAKE_BIN/calls.log"; then
+    echo 'Backup stopped the stack after the running-service query failed' >&2
+    exit 1
+fi
+# A selected service that is restarting (not running) is brought back; a restarting name the configuration
+# does not select is not (backup_restart_stack keeps only selected components, as resume does).
+: > "$FAKE_BIN/calls.log"
+FAKE_COMPOSE_RUNNING='influxdb grafana prometheus mosquitto homepage' \
+    FAKE_COMPOSE_RESTARTING=$'homeassistant\nflapping-service' run_ctl backup "$BACKUP_ROOT" >/dev/null || {
+    echo 'Backup failed while a service was restarting' >&2
+    exit 1
+}
+grep -Eq 'docker compose.* up -d .*homeassistant' "$FAKE_BIN/calls.log" || {
+    echo 'Backup did not bring back the restarting selected service (homeassistant)' >&2
+    exit 1
+}
+if grep -Eq 'docker compose.* up -d .*flapping-service' "$FAKE_BIN/calls.log"; then
+    echo 'Backup started a restarting service that the configuration does not select (flapping-service)' >&2
+    exit 1
+fi
+# Too little free space refuses before stopping (the newest archive in the folder sets the estimate).
+: > "$FAKE_BIN/calls.log"
+if FAKE_DF_FREE=1 run_ctl backup "$BACKUP_ROOT" >/dev/null 2>"$TEST_ROOT/space.err"; then
+    echo 'Backup ran although the destination had no free space' >&2
+    exit 1
+fi
+grep -q 'Refusing to back up: .* free but the archive needs' "$TEST_ROOT/space.err"
+if grep -Eq 'docker compose.* (down|stop|rm)( |$)' "$FAKE_BIN/calls.log"; then
+    echo 'Backup stopped the stack although the destination was too small' >&2
+    exit 1
+fi
+
+# NOTE: the block below was written without being executed (it needs Linux and root).
+# A normal backup leaves no pending restart record.
+resume_record="$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
+rm -f -- "$resume_record"
+run_ctl backup "$BACKUP_ROOT" >/dev/null
+[ ! -e "$resume_record" ]
+# A backup killed right after `compose down` leaves the record naming what was running (the fake docker lists six
+# services), and `resume` starts exactly those and removes the record.
+: > "$FAKE_BIN/calls.log"
+if FAKE_KILL_ON_DOWN=1 run_ctl backup "$BACKUP_ROOT" >/dev/null 2>&1; then
+    echo 'A killed backup reported success' >&2
+    exit 1
+fi
+[ -f "$resume_record" ]
+grep -qx 'mode=recorded' "$resume_record"
+grep -qx 'operation=backup' "$resume_record"
+grep -qx 'compose_services=homeassistant,influxdb,grafana,prometheus,mosquitto,homepage' "$resume_record"
+if grep -Eq 'docker compose.* up -d' "$FAKE_BIN/calls.log"; then
+    echo 'A killed backup restarted the stack by itself' >&2
+    exit 1
+fi
+: > "$FAKE_BIN/calls.log"
+run_ctl resume >/dev/null
+[ ! -e "$resume_record" ]
+resume_ups=$(grep -E 'docker compose.* up -d' "$FAKE_BIN/calls.log")
+[ "$(printf '%s\n' "$resume_ups" | wc -l)" -eq 1 ]
+case "$resume_ups" in
+    *' up -d homeassistant influxdb grafana prometheus mosquitto homepage') ;;
+    *) echo "resume did not start exactly the recorded services: $resume_ups" >&2; exit 1 ;;
+esac
+nothing_out=$(run_ctl resume 2>&1)  # not a pipe: grep -q would SIGPIPE the controller under pipefail
+grep -q 'Nothing to resume' <<<"$nothing_out"
+# A scheduled run removes an orphaned scheduled archive (no manifest) but never a manual one.
+orphan_dir="$TEST_ROOT/orphan-backups"
+install -d -m 0700 "$orphan_dir"
+orphan="$orphan_dir/vesselstack-scheduled-20200101T000000Z-1.tar.gz"
+manual="$orphan_dir/vesselstack-20200101T000000Z-1.tar.gz"
+printf 'partial' > "$orphan"; printf 'partial' > "$manual"
+touch -d '3 days ago' "$orphan" "$manual"
+# The settings file wins over the environment, so the scratch folder goes into an edited copy of it.
+orphan_env="$TEST_ROOT/orphan-vesselstack.env"
+sed -e "s|^VESSELSTACK_BACKUP=.*|VESSELSTACK_BACKUP=$orphan_dir|" "$APP_ROOT/config/vesselstack.env" > "$orphan_env"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_ROOT="$APP_ROOT" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    VESSELSTACK_ENV="$orphan_env" FAKE_MOUNTS="$TEST_ROOT/mounts" VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK=true \
+    "$REPO_ROOT/scripts/vesselstackctl" backup --scheduled >/dev/null
+test ! -e "$orphan"
+test -e "$manual"
+rm -rf -- "$orphan_dir" "$orphan_env"
 
 # `update` passes offline mode through to the release's install.sh (flag or env).
 UPDATE_SOURCE="$TEST_ROOT/update-source"
@@ -1403,6 +1594,29 @@ sched_ctl() {
         VESSELSTACK_ENV="$SCHED_ENV" FAKE_MOUNTS="$TEST_ROOT/mounts" FAKE_MEMORY_CHUNKS=7 "$REPO_ROOT/scripts/vesselstackctl" "$@"
 }
 sched_doctor() { sched_ctl doctor 2>&1 || true; }
+# Print a PATH in which `command -v NAME` finds nothing, even when the host ships NAME (a real Raspberry Pi has
+# /usr/bin/vcgencmd). A directory holding NAME is replaced by a shadow directory of symlinks to everything else in it,
+# so the other tools of that directory (bash, python3, coreutils) stay available and keep their order.
+path_without() {  # NAME
+    local name=$1 dir entry out="" idx=0 shadow
+    local -a dirs
+    IFS=: read -r -a dirs <<<"$PATH"
+    for dir in "${dirs[@]}"; do
+        if [ -d "$dir" ] && [ -x "$dir/$name" ]; then
+            idx=$((idx + 1))
+            shadow="$TEST_ROOT/path-without-$name-$idx"
+            if [ ! -d "$shadow" ]; then
+                mkdir -p -- "$shadow"
+                for entry in "$dir"/*; do
+                    [ "${entry##*/}" = "$name" ] || ln -s -- "$entry" "$shadow/${entry##*/}"
+                done
+            fi
+            dir=$shadow
+        fi
+        out="${out:+$out:}$dir"
+    done
+    printf '%s\n' "$out"
+}
 record_result() {  # SERVICE_RESULT EXIT_STATUS
     env VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" SERVICE_RESULT="$1" EXIT_STATUS="$2" "$RECORD_HELPER"
 }
@@ -1529,7 +1743,7 @@ if [ "$(id -u)" -eq 0 ]; then
     printf 'sum\n' > "$SCHED_DIR/backups/vesselstack-20190301T000000000Z-5.tar.gz.sha256"
     printf 'pre-update\n' > "$SCHED_DIR/backups/vesselstack-20190302T000000000Z-7-3.tar.gz"
     printf 'sum\n' > "$SCHED_DIR/backups/vesselstack-20190302T000000000Z-7-3.tar.gz.sha256"
-    printf 'no checksum\n' > "$SCHED_DIR/backups/vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz"   # no .sha256: never touched
+    printf 'no checksum\n' > "$SCHED_DIR/backups/vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz"   # no .sha256: KEEP pruning never touches it; orphan cleanup removes it once a newer verified scheduled archive exists
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz"                             # not a stamped name
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz.sha256"
     printf 'x\n' > "$SCHED_DIR/backups/other-20190101.tar.gz"                                # not ours
@@ -1558,12 +1772,30 @@ if [ "$(id -u)" -eq 0 ]; then
         test -e "$SCHED_DIR/backups/$kept"
     done
     # An invalid KEEP (leading zero, zero, octal-looking, too large) warns and prunes nothing.
+    # Orphan cleanup is a separate feature: the checksum-less scheduled fixture above is older than the
+    # archive the previous run wrote, so the first run below legitimately removes it. Every other
+    # pre-existing entry must survive, and exactly the new archive plus its .sha256 must be added.
+    orphan_fixture="$SCHED_DIR/backups/vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz"
     for bad_keep in 08 00 010 400; do
-        before=$(find "$SCHED_DIR/backups" -mindepth 1 | wc -l)
+        listing_before=$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)
         write_sched_env "$SCHED_DIR/backups" "VESSELSTACK_BACKUP_KEEP=$bad_keep"
         sched_ctl backup --scheduled >/dev/null 2>"$TEST_ROOT/keep.err"
-        grep -q 'VESSELSTACK_BACKUP_KEEP is not a whole number from 1 to 365' "$TEST_ROOT/keep.err"
-        test "$(find "$SCHED_DIR/backups" -mindepth 1 | wc -l)" -eq $((before + 2))
+        listing_after=$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)
+        grep -q 'VESSELSTACK_BACKUP_KEEP is not a whole number from 1 to 365' "$TEST_ROOT/keep.err" || {
+            echo "KEEP=$bad_keep: no invalid-KEEP warning" >&2; cat "$TEST_ROOT/keep.err" >&2; exit 1; }
+        removed=$(comm -23 <(printf '%s\n' "$listing_before") <(printf '%s\n' "$listing_after"))
+        added=$(comm -13 <(printf '%s\n' "$listing_before") <(printf '%s\n' "$listing_after"))
+        if [ -n "$removed" ] && [ "$removed" != "$orphan_fixture" ]; then
+            echo "KEEP=$bad_keep pruned entries it must keep:" >&2; echo "$removed" >&2; exit 1
+        fi
+        [ "$(printf '%s\n' "$added" | grep -c .)" -eq 2 ] || {
+            echo "KEEP=$bad_keep did not add exactly an archive and its checksum:" >&2; echo "$added" >&2; ls -la "$SCHED_DIR/backups" >&2; exit 1; }
+        if [ "$bad_keep" = 08 ]; then
+            # Orphan cleanup: older than the newest verified scheduled archive, so it goes.
+            test ! -e "$orphan_fixture" || { echo "orphaned scheduled archive older than the newest verified one was not removed" >&2; exit 1; }
+            grep -q 'Removed incomplete scheduled backup vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz' "$TEST_ROOT/keep.err" || {
+                echo "orphan removal was not reported" >&2; cat "$TEST_ROOT/keep.err" >&2; exit 1; }
+        fi
     done
     write_sched_env "$SCHED_DIR/backups"
     # A run whose tar fails leaves no partial archive or checksum behind, and prunes nothing.
@@ -1612,7 +1844,13 @@ fi
 grep -q 'RESULT healthy' <<<"$power_doctor"
 grep -q 'OK   no power or temperature throttling' <<<"$(FAKE_THROTTLED=0x0 sched_doctor)"
 rm -f -- "$FAKE_BIN/vcgencmd"
-if grep -qi 'throttl' <<<"$(sched_doctor)"; then
+# Hide any vcgencmd the host itself provides (a real Raspberry Pi has one in /usr/bin).
+NO_VCGENCMD_PATH=$(path_without vcgencmd)
+if PATH="$NO_VCGENCMD_PATH" command -v vcgencmd >/dev/null 2>&1; then
+    echo 'a host vcgencmd is still visible' >&2
+    exit 1
+fi
+if grep -qi 'throttl' <<<"$(PATH="$NO_VCGENCMD_PATH" sched_doctor)"; then
     echo 'doctor mentioned power without vcgencmd' >&2
     exit 1
 fi
@@ -1667,7 +1905,7 @@ rm -f -- "$SYSTEM_ROOT/dev/watchdog" "$SYSTEM_ROOT/proc/device-tree/model"
 LAN_ROOT="$TEST_ROOT/lan"
 install -d "$LAN_ROOT/config" "$LAN_ROOT/data/boat-chat"
 install -d "$LAN_ROOT/common"
-cp "$REPO_ROOT/common/lifecycle_lock.py" "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/boat_profile.py" "$REPO_ROOT/common/boat_profile_cli.py" "$LAN_ROOT/common/"
+cp "$REPO_ROOT/common/lifecycle_lock.py" "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/boat_profile.py" "$REPO_ROOT/common/boat_profile_cli.py" "$REPO_ROOT/common/env_file.py" "$LAN_ROOT/common/"
 sed -e "s|^VESSELSTACK_ROOT=.*|VESSELSTACK_ROOT=$LAN_ROOT|" -e "s|^VESSELSTACK_DATA=.*|VESSELSTACK_DATA=$LAN_ROOT/data|" \
     "$APP_ROOT/config/vesselstack.env" > "$LAN_ROOT/config/vesselstack.env"
 printf 'BOAT_CHAT_HOST=0.0.0.0\nBOAT_CHAT_PORT=9876\nOPENAI_API_KEY=keep-this-secret\n' > "$LAN_ROOT/config/boat-chat.env"
@@ -1697,6 +1935,7 @@ dry_output=$(run_lan local --dry-run 2>&1)
 grep -q 'LAN access: dashboards -> local' <<<"$dry_output"
 grep -Eq 'VESSELSTACK_WEB_BIND_ADDRESS +0.0.0.0 +-> 127.0.0.1' <<<"$dry_output"
 grep -Eq 'BOAT_CHAT_HOST \(boat-chat.env\) +0.0.0.0 +-> 127.0.0.1' <<<"$dry_output"
+grep -Eq 'MQTT_BIND_ADDRESS +\(not set\) +-> 127.0.0.1' <<<"$dry_output"
 grep -q 'Dry run: nothing was changed' <<<"$dry_output"
 grep -Eq 'HOMEASSISTANT_BIND_ADDRESS +0.0.0.0 +-> 127.0.0.1' <<<"$dry_output"
 grep -q 'Home Assistant configuration.yaml: add the managed http block (server_host: 127.0.0.1)' <<<"$dry_output"
@@ -1708,7 +1947,7 @@ test ! -s "$TEST_ROOT/lan-calls.log"
 # local: all three bind settings move to loopback, other keys, mode and owner stay, and the
 # stack is re-applied (compose up, chat restart).
 run_lan local >/dev/null 2>&1
-for pair in VESSELSTACK_WEB_BIND_ADDRESS=127.0.0.1 VESSELSTACK_DATA_BIND_ADDRESS=127.0.0.1; do
+for pair in VESSELSTACK_WEB_BIND_ADDRESS=127.0.0.1 VESSELSTACK_DATA_BIND_ADDRESS=127.0.0.1 MQTT_BIND_ADDRESS=127.0.0.1; do
     test "$(lan_value "$LAN_ROOT/config/vesselstack.env" "${pair%%=*}")" = "${pair#*=}"
 done
 test "$(lan_value "$LAN_ROOT/config/boat-chat.env" BOAT_CHAT_HOST)" = 127.0.0.1
@@ -1718,6 +1957,8 @@ test "$(stat -c %a "$LAN_ROOT/config/boat-chat.env")" = 600
 test "$(stat -c %a "$LAN_ROOT/config/vesselstack.env")" = 600
 if [ "$(id -u)" -eq 0 ]; then test "$(stat -c %u:%g "$LAN_ROOT/config/boat-chat.env")" = 1234:1234; fi
 test "$(grep -c '^VESSELSTACK_WEB_BIND_ADDRESS=' "$LAN_ROOT/config/vesselstack.env")" -eq 1
+test "$(grep -c '^MQTT_BIND_ADDRESS=' "$LAN_ROOT/config/vesselstack.env")" -eq 1
+grep -Eq '^  MQTT_BIND_ADDRESS +127.0.0.1$' <<<"$(run_lan)"
 grep -q ' up -d' "$TEST_ROOT/lan-calls.log"
 grep -q 'systemctl restart vesselstack-chat.service' "$TEST_ROOT/lan-calls.log"
 grep -qx 'CONTROL_PANEL_HOST=127.0.0.1' "$LAN_ROOT/config/control-panel.env"
@@ -2122,6 +2363,7 @@ rm -f -- "$SYSTEM_ROOT/etc/systemd/system/vesselstack-custom.service" \
     "$SYSTEM_ROOT/etc/systemd/system/timers.target.wants/vesselstack-custom.service"
 grep -qx 'version one' "$DATA_ROOT/state.txt"
 test ! -e "$DATA_ROOT/created-after-backup.wal"
+check_restored_links 'restore'
 [ "$(stat -c %u:%g "$DATA_ROOT/state.txt")" = 1234:1234 ] || {
     echo 'Restore did not preserve numeric ownership' >&2
     exit 1
@@ -2162,6 +2404,51 @@ grep -Eq '^systemctl stop vesselstack-[a-z-]+\.timer$' "$FAKE_BIN/calls.log" || 
     exit 1
 }
 rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+
+# A backup made by 0.9.1 or earlier: the same trees, archived with the old transform scope, so every symbolic
+# link target carries the prefix. It still verifies, and the restore writes the original link text.
+legacy_archive="$BACKUP_ROOT/vesselstack-legacy.tar.gz"
+# The old form, made from the archive above member by member: only symbolic link targets change, exactly
+# as GNU tar's default transform scope (rsh) wrote them.
+python3 - "$archive" "$legacy_archive" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as src, tarfile.open(sys.argv[2], "w:gz", format=src.format) as out:
+    for member in src.getmembers():
+        if member.issym():
+            member.linkname = "vesselstack-backup/" + member.linkname
+        out.addfile(member, src.extractfile(member) if member.isreg() else None)
+PY
+legacy_listing=$(tar -tvzf "$legacy_archive")
+grep -q '/\.bin/js-yaml -> vesselstack-backup/\.\./js-yaml/bin/js-yaml\.js$' <<<"$legacy_listing" || {
+    echo 'The crafted legacy archive does not have the old link form' >&2; exit 1; }
+(cd "$BACKUP_ROOT" && sha256sum "$(basename "$legacy_archive")" > "$(basename "$legacy_archive").sha256")
+legacy_sum=$(cat "$legacy_archive.sha256")
+run_ctl verify-backup "$legacy_archive" | grep -q 'Backup verified'
+ln -sfn ../nowhere "$LINK_NM/.bin/js-yaml"
+legacy_output=$(run_ctl restore "$legacy_archive" --yes --skip-installer 2>&1)
+grep -q 'Restore completed' <<<"$legacy_output"
+check_restored_links 'legacy restore'
+if [ "$(cat "$legacy_archive.sha256")" != "$legacy_sum" ] || \
+   ! (cd "$BACKUP_ROOT" && sha256sum -c --quiet "$(basename "$legacy_archive").sha256"); then
+    echo 'The legacy archive or its checksum changed' >&2; exit 1
+fi
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+# A legacy link that leaves the tree once the prefix is stripped is still refused.
+legacy_bad="$BACKUP_ROOT/vesselstack-legacy-bad.tar.gz"
+python3 - "$legacy_bad" "${DATA_ROOT#/}" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as bundle:
+    info = tarfile.TarInfo(f"vesselstack-backup/{sys.argv[2]}/escape")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "vesselstack-backup/../../../../etc"
+    bundle.addfile(info)
+PY
+(cd "$BACKUP_ROOT" && sha256sum "$(basename "$legacy_bad")" > "$(basename "$legacy_bad").sha256")
+if run_ctl verify-backup "$legacy_bad" >/dev/null 2>&1; then
+    echo 'A legacy link that escapes after stripping was accepted' >&2
+    exit 1
+fi
+rm -f -- "$legacy_archive" "$legacy_archive.sha256" "$legacy_bad" "$legacy_bad.sha256"
 
 # --skip-installer succeeds and says how to finish: the Python environments are not in a backup.
 skip_output=$(run_ctl restore "$archive" --yes --skip-installer 2>&1)
@@ -2205,8 +2492,8 @@ rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-* "$SYSTEM_ROOT"/va
 # without help from the application folder, and a later restore then works.
 KILL_BIN="$TEST_ROOT/kill-bin"
 install -d "$KILL_BIN"
-cat > "$KILL_BIN/mv" <<'EOF'
-#!/bin/bash
+printf '#!/bin/bash\n%s\n' "$KILL_CALLER_FN" > "$KILL_BIN/mv"
+cat >> "$KILL_BIN/mv" <<'EOF'
 # Counts the restore's four tree renames (mv -T onto a live tree or a *.pre-restore-* name) and kills the
 # shell that called mv, the restore itself, before or after the chosen one.
 if [ -x /usr/bin/mv ]; then real_mv=/usr/bin/mv; else real_mv=/bin/mv; fi
@@ -2216,9 +2503,9 @@ if [ -n "${KILL_AT:-}" ] && [ "${1:-}" = -T ]; then
         "$KILL_APP_ROOT"|"$KILL_DATA_ROOT"|*.pre-restore-*)
             n=$(( $(cat "$KILL_COUNT" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$KILL_COUNT"
-            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = before ]; then [ "$PPID" -gt 1 ] && kill -KILL "$PPID"; exit 137; fi
+            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = before ]; then kill_caller; fi
             "$real_mv" "$@" || exit $?
-            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = after ]; then [ "$PPID" -gt 1 ] && kill -KILL "$PPID"; exit 137; fi
+            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = after ]; then kill_caller; fi
             exit 0 ;;
     esac
 fi
@@ -2232,6 +2519,7 @@ REAL_PYTHON3=$(command -v python3)
 cat > "$KILL_BIN/python3" <<EOF
 #!/bin/bash
 real_python3='$REAL_PYTHON3'
+$KILL_CALLER_FN
 EOF
 cat >> "$KILL_BIN/python3" <<'EOF'
 if [ -n "${KILL_AT:-}" ] && [ "${1:-}" = -I ] && [ "${3:-}" = rename ] && [ "$#" -eq 5 ]; then
@@ -2241,9 +2529,9 @@ if [ -n "${KILL_AT:-}" ] && [ "${1:-}" = -I ] && [ "${3:-}" = rename ] && [ "$#"
             n=$(( $(cat "$KILL_COUNT" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$KILL_COUNT"
             echo "rename $n: $4 -> $5" >> "$KILL_COUNT.log"
-            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = before ]; then [ "$PPID" -gt 1 ] && kill -KILL "$PPID"; exit 137; fi
+            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = before ]; then kill_caller; fi
             "$real_python3" "$@" || exit $?
-            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = after ]; then [ "$PPID" -gt 1 ] && kill -KILL "$PPID"; exit 137; fi
+            if [ "$n" = "$KILL_AT" ] && [ "$KILL_WHEN" = after ]; then kill_caller; fi
             exit 0 ;;
     esac
 fi
@@ -2446,6 +2734,20 @@ cleanup_after_installer_kill
 rm -rf -- "$SYSTEM_ROOT"/var/lib/vesselstack/restore/worker-*
 unset FAKE_SYSTEMCTL_STATE_DIR
 
+# A boot recovery that rolled back but could not start the stack: a successful start resolves its record
+# (status and doctor stop asking for a start); the log stays.
+boot_record_dir="$SYSTEM_ROOT/var/lib/vesselstack/restore"
+install -d -m 0700 "$boot_record_dir"
+printf 'journal_id=old1\nresult=rolled-back-not-started\nrc=3\nfinished=2026-01-01T00:00:00Z\nfinished_epoch=%s\n' "$(date +%s)" > "$boot_record_dir/boot-recovery"
+printf 'log\n' > "$boot_record_dir/boot-recovery.log"
+grep -q 'the stack was not started' <<<"$(run_ctl status 2>&1 || true)" || { echo 'status did not report the unresolved boot recovery' >&2; exit 1; }
+run_ctl start >/dev/null || { echo 'start failed with a boot-recovery record present' >&2; exit 1; }
+test ! -e "$boot_record_dir/boot-recovery" || { echo 'a successful start left the rolled-back-not-started record' >&2; exit 1; }
+test -e "$boot_record_dir/boot-recovery.log"
+if grep -q 'the stack was not started' <<<"$(run_ctl status 2>&1 || true)"; then echo 'status still reports a resolved boot recovery' >&2; exit 1; fi
+# Uninstall removes the record and its log, like the rest of the recovery at boot.
+cp "$boot_record_dir/boot-recovery.log" "$boot_record_dir/boot-recovery"
+
 touch "$SYSTEM_ROOT/etc/systemd/system/vesselstack-chat.service" \
     "$SYSTEM_ROOT/etc/systemd/system/vesselstack-displays-bridge.service"
 install -d "$SYSTEM_ROOT/usr/local/libexec/vesselstack"
@@ -2460,7 +2762,18 @@ if run_ctl uninstall --purge-data >/dev/null 2>&1; then
     exit 1
 fi
 test -e "$SYSTEM_ROOT/etc/systemd/system/vesselstack-chat.service"
+: > "$FAKE_BIN/calls.log"
 uninstall_output=$(run_ctl uninstall)
+test ! -e "$boot_record_dir/boot-recovery" || { echo 'uninstall left the boot-recovery record' >&2; exit 1; }
+test ! -e "$boot_record_dir/boot-recovery.log"
+# Only units whose files exist are disabled (no "does not exist" errors); removed units are reset-failed.
+test ! -e "$SYSTEM_ROOT/etc/systemd/system/vesselstack-backup.timer"
+if grep -Eq '^systemctl disable.* (vesselstack-backup\.timer|vesselstack-socketcan\.service|vesselstack-signalk\.service)( |$)' "$FAKE_BIN/calls.log"; then
+    echo 'uninstall disabled a unit that was never installed' >&2; grep '^systemctl disable' "$FAKE_BIN/calls.log" >&2; exit 1
+fi
+grep -qx 'systemctl disable --now vesselstack-displays-bridge.service' "$FAKE_BIN/calls.log"
+grep -qx 'systemctl disable vesselstack-chat.service' "$FAKE_BIN/calls.log"
+grep -qx 'systemctl reset-failed vesselstack-\*' "$FAKE_BIN/calls.log"
 grep -q 'docker volume rm vesselstack-esphome-cache' <<<"$uninstall_output"
 if grep -q 'volume rm' "$FAKE_BIN/calls.log"; then
     echo 'Plain uninstall removed the ESPHome cache volume' >&2

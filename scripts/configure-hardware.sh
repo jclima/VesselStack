@@ -4,15 +4,15 @@
 set -euo pipefail
 
 ENV_FILE=${1:-/opt/vesselstack/config/vesselstack.env}
-# shellcheck disable=SC1090
-source "$ENV_FILE"
+# Pure bash (no dirname): the directory of this script, "." when it was run by bare name.
+case ${BASH_SOURCE[0]} in */*) vs_script_dir=${BASH_SOURCE[0]%/*} ;; *) vs_script_dir=. ;; esac
+# shellcheck source=scripts/lib/env-load.sh
+source "$vs_script_dir/lib/env-load.sh"
+vs_load_env "$ENV_FILE"
 SYSTEMD_DIR="${VESSELSTACK_SYSTEM_ROOT:-}/etc/systemd/system"
 
 if [ "${SOCKETCAN_ENABLE:-false}" = true ]; then
-    case "${SOCKETCAN_INTERFACE:-}" in
-        can[0-9]*|vcan[0-9]*) ;;
-        *) echo "Invalid SOCKETCAN_INTERFACE" >&2; exit 1 ;;
-    esac
+    [[ "${SOCKETCAN_INTERFACE:-}" =~ ^v?can[0-9]{1,3}$ ]] || { echo "Invalid SOCKETCAN_INTERFACE" >&2; exit 1; }
     case "${VESSELSTACK_CAN_CREATE_VCAN:-false}" in
         true|false) ;;
         *) echo "VESSELSTACK_CAN_CREATE_VCAN must be true or false" >&2; exit 1 ;;

@@ -6,6 +6,9 @@ Before=vesselstack-signalk.service docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# Retry a late or replugged adapter. Restart= on a oneshot needs systemd 244 or newer (Debian 11 has 247, Debian 12 has 252).
+Restart=on-failure
+RestartSec=15
 # Rendered by scripts/configure-hardware.sh. Physical can* interfaces get the
 # bitrate and restart-ms below; virtual vcan* interfaces (home-lab replay) accept
 # neither, so they are only created (opt-in) and brought up.

@@ -1,6 +1,6 @@
 [Unit]
 Description=VesselStack SignalK to MQTT displays bridge
-After=network-online.target docker.service
+After=network-online.target docker.service boot-vesselstack-restore.service
 Wants=network-online.target
 
 [Service]

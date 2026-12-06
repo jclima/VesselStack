@@ -425,3 +425,18 @@ class PrivacyTests(unittest.TestCase):
         result=privacy.findings('fixture.txt',value)
         self.assertEqual(result,['credential pattern'])
         self.assertNotIn(value.decode(),str(result))
+
+
+# Production runs under umask 022. The lock and state trust checks rightly reject the group-writable
+# directories a umask of 002 (the Debian default for users) would give these fixtures.
+_SAVED_UMASK = None
+
+
+def setUpModule():
+    global _SAVED_UMASK
+    _SAVED_UMASK = os.umask(0o022)
+
+
+def tearDownModule():
+    if _SAVED_UMASK is not None:
+        os.umask(_SAVED_UMASK)

@@ -49,14 +49,50 @@ def db_path() -> Path:
     return Path(os.environ.get("BOAT_CHAT_MEMORY_DB", str(DEFAULT_DB_PATH)))
 
 
-def connect(path: Path | None = None) -> sqlite3.Connection:
+def quarantine_corrupt(target: Path) -> Path:
+    """Move a damaged database (and its WAL/SHM files) aside; return the new name."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    dest = target.with_name(f"{target.name}.corrupt-{stamp}")
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = target.with_name(f"{target.name}.corrupt-{stamp}-{n}")
+    target.rename(dest)
+    for suffix in ("-wal", "-shm"):
+        side = target.with_name(target.name + suffix)
+        if side.exists():
+            side.rename(dest.with_name(dest.name + suffix))
+    return dest
+
+
+def is_corruption(exc: BaseException) -> bool:
+    """A damaged file, as opposed to a lock or permission problem (OperationalError)."""
+    return isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError)
+
+
+def _open(target: Path, timeout: float) -> sqlite3.Connection:
+    conn = sqlite3.connect(target, timeout=timeout)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("pragma journal_mode=wal")
+        conn.execute("pragma synchronous=normal")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def connect(path: Path | None = None, timeout: float = 5.0) -> sqlite3.Connection:
+    """Open the database; a damaged file is renamed to <name>.corrupt-<UTC time> and recreated."""
     target = path or db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target)
-    conn.row_factory = sqlite3.Row
-    conn.execute("pragma journal_mode=wal")
-    conn.execute("pragma synchronous=normal")
-    return conn
+    try:
+        return _open(target, timeout)
+    except sqlite3.DatabaseError as exc:
+        if not is_corruption(exc) or not target.exists():
+            raise
+        quarantine_corrupt(target)
+        return _open(target, timeout)
 
 
 def load_sqlite_vec(conn: sqlite3.Connection) -> bool:
@@ -103,6 +139,12 @@ def init_schema(conn: sqlite3.Connection) -> bool:
 
 def tokenize(text: str) -> list[str]:
     return [token.lower() for token in re.findall(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]{1,}", text)]
+
+
+def configured_embedding_backend() -> str:
+    """The backend the operator asked for; unlike embedding_backend() it never flips on a load failure."""
+    model = os.environ.get("BOAT_CHAT_EMBEDDING_MODEL", "").strip()
+    return f"sentence-transformers:{model}" if model else "hashed-token"
 
 
 def embedding_backend() -> str:
@@ -245,7 +287,7 @@ def source_hash(paths: list[Path] | None = None) -> str:
         if doc_path.exists() and doc_path.is_file():
             digest.update(str(doc_path).encode("utf-8") + b"\0")
             digest.update(doc_path.read_bytes() + b"\0")
-    digest.update(embedding_backend().encode("utf-8"))
+    digest.update(configured_embedding_backend().encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -306,7 +348,11 @@ def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[st
     if not target.exists():
         return []
     conn = connect(target)
-    has_vec = init_schema(conn)
+    # Read-only path: never create tables here.  A missing index means no results.
+    if conn.execute("select 1 from sqlite_master where name = 'chunks'").fetchone() is None:
+        conn.close()
+        return []
+    has_vec = load_sqlite_vec(conn)
     scores: dict[int, dict[str, Any]] = {}
 
     fts = fts_query(query)
@@ -336,6 +382,18 @@ def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[st
             pass
 
     if has_vec:
+        query_vector = serialize_vector(embed_text(query))
+        meta_row = conn.execute("select value from index_meta where key = 'last_rebuild'").fetchone() if conn.execute(
+            "select 1 from sqlite_master where name = 'index_meta'").fetchone() else None
+        try:
+            built_with = json.loads(meta_row["value"]).get("embedding_backend") if meta_row else None
+        except (ValueError, AttributeError):
+            built_with = None
+        # Vectors from another backend/model are not comparable: until `ensure` rebuilds
+        # the index (its source hash includes the backend), answer from full-text only.
+        if built_with != embedding_backend():
+            has_vec = False
+    if has_vec:
         try:
             rows = conn.execute(
                 """
@@ -345,7 +403,7 @@ def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[st
                 where v.embedding match ? and k = ?
                 order by v.distance
                 """,
-                (serialize_vector(embed_text(query)), max(limit * 2, 12)),
+                (query_vector, max(limit * 2, 12)),
             ).fetchall()
             for rank, row in enumerate(rows):
                 current = scores.get(row["id"])

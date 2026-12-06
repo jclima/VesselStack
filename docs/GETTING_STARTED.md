@@ -107,6 +107,17 @@ Chat access code, are generated later, during installation.
 `--start` command, then `sudo vesselstackctl doctor`. If the wizard has stopped by itself, that is
 expected.*
 
+On a fresh install `doctor` reports "attention required" until Signal K and Home Assistant have owner
+accounts: whoever opens them first becomes the owner. Run `sudo vesselstackctl claim`, open the printed
+addresses from a trusted device and create both accounts before the boat joins a shared network. See
+[Installation](INSTALLATION.md#6-preflight-install-and-start).
+
+After you claim Signal K, approve VesselStack's access request: in Signal K open **Security > Access
+Requests**, approve **VesselStack read access** with **Read Only** and expiration **NEVER** (within one
+hour). Without it Boat Chat, the displays and the alerts cannot read Signal K. `sudo vesselstackctl
+signalk-token status` exits 0 when reading works; `sudo vesselstackctl signalk-token request` asks again.
+See [Signal K read token](../README.md#signal-k-read-token).
+
 The terminal wizard asks the same things; its wording and values may differ slightly.
 
 ## How to access it
@@ -150,7 +161,9 @@ The SSH tunnel is the recommended default. Direct panel access from the boat net
 opt-in choice: for a deliberate trusted-LAN setup, preview and apply only the panel listener:
 `sudo vesselstackctl panel-access lan --dry-run`, then
 `sudo vesselstackctl panel-access lan`. This is unencrypted HTTP on all
-interfaces; a strict firewall may still block it. Roll back with
+interfaces; with `VESSELSTACK_FIREWALL_ENABLE=true` the firewall still drops the panel port on
+the untrusted interface (default mode always; strict mode unless the port is in
+`VESSELSTACK_FIREWALL_ALLOW_TCP`). Roll back with
 `sudo vesselstackctl panel-access local`. The command prints the token retrieval
 command but never prints the token itself.
 

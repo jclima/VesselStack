@@ -47,7 +47,7 @@ class UpdateCompatibilityTests(unittest.TestCase):
         self.assertEqual(out,['/var/state/boat/memory/boat_memory.sqlite','/var/state/boat/data/power_tracking.sqlite','/var/state/boat/boat-chat.env','/var/state/boat/memory','/var/state/boat/boat-chat.env'])
 
     def test_economy_query_uses_configured_bucket(self):
-        with mock.patch.object(app,'INFLUX_HISTORY_BUCKET','fixture_history'),mock.patch.object(app,'query_influx',return_value=[]) as query,mock.patch.object(app.telemetry_cache,'put_summary'):
+        with mock.patch.object(app,'INFLUX_HISTORY_BUCKET','fixture_history'),mock.patch.object(app,'stream_influx',side_effect=lambda flux: iter([])) as query,mock.patch.object(app.telemetry_cache,'put_summary'):
             app.fuel_economy_summary(use_cache=False)
         self.assertIn('from(bucket: "fixture_history")',query.call_args.args[0])
 

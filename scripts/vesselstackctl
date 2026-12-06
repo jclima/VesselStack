@@ -37,7 +37,7 @@ RESTORE_CURRENT="$RESTORE_DIR/current"
 
 command_needs_lifecycle_lock() {
     case "${1:-}" in
-        status|doctor|urls|version|logs|verify-backup|alerts|restore-recover) return 1 ;;
+        status|doctor|claim|urls|version|logs|verify-backup|alerts|restore-recover) return 1 ;;
         restore)
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
@@ -233,6 +233,15 @@ restore_boot_record_current() {
     age=$((now - br_finished_epoch))
     [ "$age" -ge -300 ] && [ "$age" -lt 172800 ]
 }
+# The stack has been started: a boot recovery that rolled back but could not start the stack
+# (rolled-back-not-started) is resolved, so its record goes (the log stays). Only when no restore is pending,
+# because then the record describes a finished journal; the attempt count it holds is per journal.
+restore_boot_record_resolve() {
+    [ ! -f "$RESTORE_CURRENT/state" ] || return 0
+    restore_boot_record_read || return 0
+    [ "$br_result" = rolled-back-not-started ] || return 0
+    rm -f -- "$RESTORE_DIR/boot-recovery" || true
+}
 # Prints the status line for the last automatic recovery at boot, when there is one to show.
 restore_boot_status_line() {
     local note=''
@@ -274,7 +283,7 @@ restore_status_line() {
 # Prints the one-line "Restore ..." status; fails when the restore blocks other commands. A restore
 # that is committed (or rolled back) and only left its journal behind never blocks anything.
 restore_status_pending_line() {
-    local phase
+    local phase deadline limit budget until_text=''
     [ -f "$RESTORE_CURRENT/state" ] || return 0
     if ! restore_state_readable "$RESTORE_CURRENT"; then
         printf '%-20s %s\n' Restore "INCOMPLETE (journal state unreadable); see: sudo $RESTORE_CURRENT/recover status"
@@ -282,7 +291,19 @@ restore_status_pending_line() {
     fi
     phase=$(restore_state_peek "$RESTORE_CURRENT" phase)
     if restore_worker_running; then
-        printf '%-20s %s\n' Restore "RUNNING (phase ${phase:-unknown}); follow: sudo vesselstackctl restore --status --follow"
+        deadline=$(restore_state_peek "$RESTORE_CURRENT" deadline)
+        limit=$(restore_state_peek "$RESTORE_CURRENT" timeout)
+        if [ -n "$deadline" ]; then
+            budget=0
+            if [[ $limit =~ ^[0-9]{1,6}$ ]]; then budget=$((10#$limit)); [ "$budget" -le 1800 ] || budget=1800; fi
+            # Past the limit and the whole rollback budget: the worker should have ended by now.
+            if restore_utc_passed "$deadline" "$budget"; then
+                printf '%-20s %s\n' Restore "RUNNING PAST ITS TIME LIMIT (phase ${phase:-unknown}); if it stays, run: sudo $RESTORE_CURRENT/recover status"
+                return 1
+            fi
+            [[ $deadline =~ T([0-9]{2}:[0-9]{2}) ]] && until_text=", time limit until ${BASH_REMATCH[1]}Z"
+        fi
+        printf '%-20s %s\n' Restore "RUNNING (phase ${phase:-unknown})${until_text}; follow: sudo vesselstackctl restore --status --follow"
         return 1
     fi
     case "$phase" in
@@ -321,10 +342,23 @@ ensure_lifecycle_lock() {
     # restore records the normalised root in its journal and `recover` locks with that value: use it here too.
     if [ "$1" = restore ]; then lock_root=$(restore_normalize_path "$ROOT"); fi
     [ -r "$helper" ] || { echo "Missing lifecycle lock helper: $helper (rerun the installer)" >&2; exit 1; }
+    # The timer's `signalk-token status --quiet` steps aside silently while another operation holds the lock.
+    if [ "$1" = signalk-token ] && [ "${2:-}" = status ] && [ "${3:-}" = --quiet ] && [ -z "${VESSELSTACK_LIFECYCLE_LOCK_FD:-}" ]; then
+        local busy_rc=0
+        python3 -I "$helper" run --root "$lock_root" --system-root "$system_root" -- /bin/true >/dev/null 2>&1 || busy_rc=$?
+        [ "$busy_rc" -ne 75 ] || exit 0
+    fi
     if [ -n "${VESSELSTACK_LIFECYCLE_LOCK_FD:-}" ]; then
         python3 -I "$helper" check --root "$lock_root" --system-root "$system_root" || exit $?
     else
-        exec python3 -I "$helper" run --root "$lock_root" --system-root "$system_root" -- "$0" "$@"
+        local -a wait_args=()
+        # At boot the lock may be held by a start or backup that is still running: wait for it.
+        if [ "$1" = resume ] && [ "${2:-}" = --boot ]; then wait_args=(--wait 600);
+        # A VesselStack unit that runs this command (homepage refresh, scheduled backup) sets
+        # VESSELSTACK_LIFECYCLE_LOCK_WAIT (seconds): a restore, its rollback or a start that holds the lock
+        # may have just queued it (systemctl start --no-block), so it waits for that lock instead of exiting 75.
+        elif [[ ${VESSELSTACK_LIFECYCLE_LOCK_WAIT:-} =~ ^[1-9][0-9]{0,4}$ ]]; then wait_args=(--wait "$VESSELSTACK_LIFECYCLE_LOCK_WAIT"); fi
+        exec python3 -I "$helper" run --root "$lock_root" --system-root "$system_root" ${wait_args[@]+"${wait_args[@]}"} -- "$0" "$@"
     fi
 }
 
@@ -348,7 +382,21 @@ Commands:
                                what is running (read-only; works while a restore is pending)
   doctor                       Validate config, dependencies, disk, and health (also
                                hardware watchdog, journal cap, scheduled backups and
-                               power/under-voltage warnings)
+                               power/under-voltage warnings; FAIL while Signal K or Home
+                               Assistant has no owner account yet)
+  claim [--wait [SECONDS]]     Show whether Signal K and Home Assistant have an owner account
+                               and, for an unclaimed one, the address to open (the first
+                               visitor becomes the owner); --wait re-checks every 10 s until
+                               all are claimed (default 600 s). Exit 0 all claimed, 1 unclaimed
+                               or security off, 2 unknown. Never creates accounts
+  signalk-token request [--wait SECONDS] | status [--quiet] | clear
+                               Ask Signal K for a read-only device token (the owner approves
+                               it in Security > Access Requests), collect it and save it for
+                               Boat Chat, Node-RED and the displays bridge; status checks it
+                               (vesselstack-signalk-token.timer runs it while a request is
+                               pending); clear removes it. Exit 0 ok or not needed, 3 waiting
+                               for approval, 4 device requests off, 5 denied, 6 request
+                               expired, 7 token rejected or revoked, 8 a token is needed
   urls                         Show who can reach each service (real listening state) and the
                                addresses to use from other devices
   version                      Print installed and command versions
@@ -392,6 +440,8 @@ Commands:
   start                        Start the stack
   stop                         Stop the stack
   restart                      Restart the stack
+  resume [--boot]              Start the stack after an interrupted stop or restart left it down
+                               (a pending-restart record exists; --boot is for the boot unit)
   component add ID             Enable one core component and start it
   component remove ID          Disable one core component and remove its container (data preserved)
   backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]
@@ -463,8 +513,59 @@ profile_command() {
     esac
 }
 
+# The loader (scripts/lib/env-load.sh) and the strict parser (common/env_file.py) come from root-controlled
+# places only, never from anything the settings file says: the installed libexec folder first, then the
+# copies next to this script (a source checkout), and for the parser also the installed application tree.
+resolve_env_loader() {
+    local self_dir
+    self_dir=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || self_dir=''
+    ENV_LOADER=$LIBEXEC_DIR/env-load.sh
+    if [ ! -f "$ENV_LOADER" ] && [ -n "$self_dir" ] && [ -f "$self_dir/lib/env-load.sh" ]; then
+        ENV_LOADER=$self_dir/lib/env-load.sh
+    fi
+    ENV_PARSER=$LIBEXEC_DIR/env_file.py
+    if [ ! -f "$ENV_PARSER" ]; then
+        if [ -f "$ROOT/common/env_file.py" ]; then
+            ENV_PARSER=$ROOT/common/env_file.py
+        elif [ -n "$self_dir" ] && [ -f "$self_dir/../common/env_file.py" ]; then
+            ENV_PARSER=$self_dir/../common/env_file.py
+        fi
+    fi
+    [ -f "$ENV_LOADER" ] && [ ! -L "$ENV_LOADER" ] && [ -f "$ENV_PARSER" ]
+}
+
+# The settings could not be loaded. Every command stops here, except doctor: it still runs the checks that
+# need no settings (the grammar check names the bad line) and reports, so the owner learns what to fix.
+config_load_failed() {
+    if [ "${command:-}" = doctor ]; then
+        local check
+        printf 'VesselStack diagnostics\n\n'
+        check_restore_state || true
+        check_resume_state || true
+        check_env_grammar || true
+        for check in docker curl tar sha256sum python3 systemctl; do
+            if command -v "$check" >/dev/null 2>&1; then printf 'OK   command available: %s\n' "$check"
+            else printf 'FAIL command missing: %s\n' "$check" >&2; fi
+        done
+        printf 'FAIL %s; the other checks need the settings and were skipped\n' "$CONFIG_LOAD_ERROR" >&2
+        printf '     Fix: correct the line named above, or re-run the installer from the release folder (sudo ./install.sh); sudo vesselstackctl update needs the loader too\n' >&2
+        echo 'RESULT attention required' >&2
+        exit 1
+    fi
+    echo "Cannot load the VesselStack settings: $CONFIG_LOAD_ERROR." >&2
+    echo "Fix: correct the line named above (sudo vesselstackctl doctor names it), or re-run the installer from the release folder: sudo ./install.sh" >&2
+    # claim: 3 = could not read the settings.
+    [ "${command:-}" != claim ] || exit 3
+    exit 1
+}
+
 load_config() {
-    [ -r "$ENV_FILE" ] || { echo "Missing installed config: $ENV_FILE" >&2; exit 1; }
+    if [ ! -r "$ENV_FILE" ]; then
+        echo "Missing installed config: $ENV_FILE" >&2
+        # claim: 3 = could not read the settings.
+        if [ "${command:-}" = claim ]; then echo "Run with sudo: sudo vesselstackctl claim" >&2; exit 3; fi
+        exit 1
+    fi
     VESSELSTACK_DISABLED_COMPONENTS=""
     # The component version settings come from the settings file and nowhere else: Docker Compose lets an
     # exported variable win over --env-file, so a value inherited from the caller (the Control Panel keeps the
@@ -476,8 +577,19 @@ load_config() {
     local version_settings=(SIGNALK_VERSION AIS_IMAGE NODERED_VERSION HOMEASSISTANT_VERSION INFLUXDB_VERSION
                             GRAFANA_VERSION PROMETHEUS_VERSION NODE_EXPORTER_VERSION MOSQUITTO_VERSION HOMEPAGE_VERSION)
     for version_setting in ${version_settings[@]+"${version_settings[@]}"}; do unset "$version_setting"; done
-    # shellcheck disable=SC1090
-    source "$ENV_FILE"
+    # The settings file is data, never shell code: the shared loader reads it with the strict parser and
+    # assigns each KEY=value with printf -v (nothing in it is executed or expanded; `export KEY=` still exports).
+    if ! resolve_env_loader; then
+        CONFIG_LOAD_ERROR="the settings loader is missing ($ENV_LOADER and $ENV_PARSER are both needed; an older install, or an update that did not finish)"
+        config_load_failed
+    fi
+    # shellcheck source=scripts/lib/env-load.sh
+    # shellcheck disable=SC1091  # Not followed without -x; scripts/lib/env-load.sh is shellchecked as its own input.
+    source "$ENV_LOADER"
+    if ! vs_load_env "$ENV_FILE" "$ENV_PARSER"; then
+        CONFIG_LOAD_ERROR="the settings file $ENV_FILE could not be read safely (nothing was loaded)"
+        config_load_failed
+    fi
     for version_setting in ${version_settings[@]+"${version_settings[@]}"}; do
         # Set (possibly empty) from the file and never exported, whatever the file's own text did.
         printf -v "$version_setting" '%s' "${!version_setting:-}"
@@ -492,7 +604,13 @@ load_config() {
     [ "${NODE_EXPORTER_ENABLE:-false}" = true ] && COMPOSE+=(--profile metrics)
     # The nodered profile only when prepared: its env_file is required and would break every compose command.
     nodered_ready && COMPOSE+=(--profile nodered)
-    COMPOSE+=(--env-file "$ENV_FILE" -f "$VESSELSTACK_ROOT/compose.yml")
+    # File presence is the switch: the installer keeps compose.mqtt-tls.yml only while MQTT TLS is on
+    # (the same rule as install.sh and reconcile-lifecycle.sh).
+    COMPOSE_FILES=(-f "$VESSELSTACK_ROOT/compose.yml")
+    if [ -f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml" ]; then
+        COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
+    fi
+    COMPOSE+=(--env-file "$ENV_FILE" "${COMPOSE_FILES[@]}")
 }
 
 validate_disabled_components() {
@@ -707,9 +825,11 @@ display_command() {
         MQTT_USERNAME="$MQTT_USERNAME" MQTT_PASSWORD="$MQTT_PASSWORD" \
         DISPLAYS_ENABLE="${DISPLAYS_ENABLE:-false}" NODERED_ENABLE="${NODERED_ENABLE:-false}" \
         DISPLAYS_BRIDGE_MQTT_USERNAME="${DISPLAYS_BRIDGE_MQTT_USERNAME:-vesselstack-bridge}" \
-        SIGNALK_URL="${SIGNALK_URL:-}" DISPLAYS_SIGNALK_TOKEN="${DISPLAYS_SIGNALK_TOKEN:-}" \
+        SIGNALK_URL="${SIGNALK_URL:-}" DISPLAYS_SIGNALK_TOKEN="${DISPLAYS_SIGNALK_TOKEN:-${SIGNALK_READ_TOKEN:-}}" \
         BOAT_UNITS="${BOAT_UNITS:-}" \
         VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}" \
+        MQTT_BIND_ADDRESS="${MQTT_BIND_ADDRESS:-}" \
+        MQTT_TLS_ENABLE="${MQTT_TLS_ENABLE:-false}" MQTT_TLS_PORT="${MQTT_TLS_PORT:-8883}" \
         python3 "$displayctl" "$@"
 }
 
@@ -746,6 +866,9 @@ start_stack() {
     fi
     if [ "${VESSELSTACK_FIREWALL_ENABLE:-false}" = true ]; then
         systemctl enable --now vesselstack-firewall.service
+        # The boot-time unit applies the policy before the network and Docker start; enabled only, since the
+        # service above has just applied the rules.
+        systemctl enable vesselstack-firewall-early.service
     fi
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
         *,mosquitto,*) ;;
@@ -766,8 +889,10 @@ start_stack() {
     if [ "${#services[@]}" -gt 0 ]; then
         "${COMPOSE[@]}" up -d "${services[@]}"
     fi
+    # Older MQTT reloads could leave containers marked as manually stopped (no autostart at boot): clear it.
+    repair_manual_stop_flags
     if [ "${NODE_EXPORTER_ENABLE:-false}" != true ]; then
-        docker compose --env-file "$ENV_FILE" -f "$VESSELSTACK_ROOT/compose.yml" rm --stop --force node-exporter >/dev/null 2>&1 || true
+        docker compose --env-file "$ENV_FILE" "${COMPOSE_FILES[@]}" rm --stop --force node-exporter >/dev/null 2>&1 || true
     fi
     # Do not issue a bare `up`, which would recreate intentionally removed core components.
     # A changed compose definition is recreated by "up -d"; a changed Mosquitto
@@ -815,11 +940,20 @@ start_stack() {
         systemctl start vesselstack-displays-bridge.service
     fi
     systemctl start vesselstack-control-panel.service
+    # A home page refresh that failed at boot (for example while a restore was being rolled back) runs again;
+    # queued, because it waits for the lock this start holds. The page itself was rendered above.
+    local refresh_unit=vesselstack-homepage-refresh.service  # (one unit, not a unit list)
+    if { [ -e "$SYSTEMD_DIR/$refresh_unit" ] || [ -L "$SYSTEMD_DIR/$refresh_unit" ]; } && \
+       systemctl is-failed --quiet "$refresh_unit" 2>/dev/null; then
+        systemctl reset-failed "$refresh_unit" >/dev/null 2>&1 || true
+        systemctl start --no-block "$refresh_unit" || true
+    fi
+    restore_boot_record_resolve
 }
 
 stop_unit_if_present() {
     local unit=$1
-    if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -qx not-found; then
+    if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
         return 0
     fi
     systemctl stop "$unit" || return 1
@@ -847,6 +981,394 @@ stop_stack() {
     if [ "${SOCKETCAN_ENABLE:-false}" = true ]; then
         stop_unit_if_present vesselstack-socketcan.service || return 1
     fi
+}
+
+# ---- durable "bring the stack back" record ---------------------------------------------------------
+# stop_stack removes the containers, so a power cut or a killed process between a stop and the matching start
+# would leave the boat dark (nothing restarts removed containers). Commands that stop and then start the stack
+# write this record first; `vesselstackctl resume` (also run at boot) starts what it names. An explicit `stop`
+# or `uninstall` clears it, so a reboot after one does not resurrect anything.
+# Plain key=value lines, one key per line. A repeated key, an unknown key or a value that fails its pattern
+# makes the record "damaged": nothing acts on it automatically and it is reported.
+RESUME_FILE="$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
+RESUME_ALLOWED_UNITS=(vesselstack-socketcan.service vesselstack-signalk.service vesselstack-chat.service
+                      vesselstack-chat-telegram.service vesselstack-displays-bridge.service
+                      vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer)
+RR_PROBLEM='' RR_id='' RR_operation='' RR_mode='' RR_started='' RR_services='' RR_units='' RR_attempts=0 RR_last_error=''
+
+# Writes the whole record atomically and durably (temp file in the same directory, O_EXCL|O_NOFOLLOW, fsync,
+# rename, fsync of the directory). Arguments: the complete file text.
+resume_record_write() {
+    python3 -I - "$RESUME_FILE" "$1" <<'PY'
+import os, sys
+path, text = sys.argv[1], sys.argv[2]
+directory = os.path.dirname(path)
+os.umask(0o022)
+os.makedirs(directory, exist_ok=True)
+tmp = os.path.join(directory, ".resume-pending.%d.%s" % (os.getpid(), os.urandom(4).hex()))
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+try:
+    try:
+        os.fchmod(fd, 0o644)
+        os.write(fd, text.encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(dfd)
+finally:
+    os.close(dfd)
+PY
+}
+
+# Removes the record durably; succeeds when it is already absent.
+resume_record_clear() {
+    python3 -I - "$RESUME_FILE" <<'PY'
+import os, sys
+path = sys.argv[1]
+directory = os.path.dirname(path)
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+try:
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+except FileNotFoundError:
+    sys.exit(0)
+try:
+    os.fsync(dfd)
+finally:
+    os.close(dfd)
+PY
+}
+
+# Builds the record text from RR_* values and writes it. Arguments: operation mode services units attempts last_error.
+resume_record_save() {
+    local operation=$1 mode=$2 svcs=$3 units=$4 attempts=$5 last_error=${6:-} id=$RR_id started=$RR_started boot_id=''
+    local now
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+    [ -n "$id" ] || id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    [ -n "$started" ] || started=$now
+    if [ -r /proc/sys/kernel/random/boot_id ]; then boot_id=$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true); fi
+    last_error=$(printf '%s' "$last_error" | tr -d '[:cntrl:]' | cut -c1-200)
+    resume_record_write "$(printf 'format=1\nid=%s\noperation=%s\nmode=%s\nstarted=%s\nboot_id=%s\ncompose_services=%s\nunits=%s\nattempts=%s\nlast_error=%s\n' \
+        "$id" "$operation" "$mode" "$started" "$boot_id" "$svcs" "$units" "$attempts" "$last_error")"
+}
+
+# Writes a new record (fresh id) before something is stopped; refuses with "Nothing was changed" when it cannot.
+resume_record_begin() {
+    RR_id='' RR_started=''
+    if ! resume_record_save "$1" "$2" "${3:-}" "${4:-}" 0 ''; then
+        echo "Could not record the pending restart in $RESUME_FILE; refusing to stop the stack. Nothing was changed" >&2
+        return 1
+    fi
+}
+
+# Clears the record before an explicit stop or uninstall; refuses with "Nothing was changed" when it cannot.
+resume_record_clear_before_stop() {
+    if ! resume_record_clear; then
+        echo "Could not clear the pending restart record $RESUME_FILE; refusing to stop the stack. Nothing was changed" >&2
+        return 1
+    fi
+}
+
+# Reads and validates the record. Returns 0 (valid, RR_* set), 1 (absent) or 2 (damaged, RR_PROBLEM says why).
+resume_record_read() {
+    local line key value size seen=' ' unit item ok
+    local -a items=()
+    local name_re='^[a-z0-9][a-z0-9_-]*$'
+    RR_PROBLEM='' RR_id='' RR_operation='' RR_mode='' RR_started='' RR_services='' RR_units='' RR_attempts=0 RR_last_error=''
+    if [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ]; then return 1; fi
+    if [ -L "$RESUME_FILE" ] || [ ! -f "$RESUME_FILE" ] || [ ! -r "$RESUME_FILE" ]; then
+        RR_PROBLEM="$RESUME_FILE is not a readable regular file"; return 2
+    fi
+    size=$(wc -c < "$RESUME_FILE" 2>/dev/null || echo 99999)
+    if [ "${size//[[:space:]]/}" -gt 4096 ]; then RR_PROBLEM="$RESUME_FILE is too large"; return 2; fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        if ! [[ "$line" =~ ^([a-z_]+)=(.*)$ ]]; then RR_PROBLEM="a line is not key=value"; return 2; fi
+        key=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
+        case "$seen" in *" $key "*) RR_PROBLEM="the key $key is repeated"; return 2 ;; esac
+        seen="$seen$key "
+        case "$key" in
+            format) [ "$value" = 1 ] || { RR_PROBLEM="unsupported format"; return 2; } ;;
+            id) [[ "$value" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]] || { RR_PROBLEM="invalid id"; return 2; }; RR_id=$value ;;
+            operation) case "$value" in backup|restart) RR_operation=$value ;; *) RR_PROBLEM="invalid operation"; return 2 ;; esac ;;
+            mode) case "$value" in recorded|full) RR_mode=$value ;; *) RR_PROBLEM="invalid mode"; return 2 ;; esac ;;
+            started) [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { RR_PROBLEM="invalid started time"; return 2; }; RR_started=$value ;;
+            boot_id) [[ "$value" =~ ^([0-9a-fA-F-]{1,64})?$ ]] || { RR_PROBLEM="invalid boot_id"; return 2; };;
+            compose_services)
+                if [ -n "$value" ]; then
+                    IFS=, read -ra items <<< "$value"
+                    for item in ${items[@]+"${items[@]}"}; do [[ "$item" =~ $name_re ]] || { RR_PROBLEM="invalid service name in compose_services"; return 2; }; done
+                fi
+                RR_services=$value ;;
+            units)
+                if [ -n "$value" ]; then
+                    IFS=, read -ra items <<< "$value"
+                    for item in ${items[@]+"${items[@]}"}; do
+                        ok=0
+                        for unit in "${RESUME_ALLOWED_UNITS[@]}"; do [ "$item" = "$unit" ] && ok=1; done
+                        [ "$ok" -eq 1 ] || { RR_PROBLEM="a unit in units is not allowed"; return 2; }
+                    done
+                fi
+                RR_units=$value ;;
+            attempts) [[ "$value" =~ ^[0-9]{1,6}$ ]] || { RR_PROBLEM="invalid attempts"; return 2; }; RR_attempts=$((10#$value)) ;;
+            last_error) [[ "$value" =~ ^[^[:cntrl:]]{0,200}$ ]] || { RR_PROBLEM="invalid last_error"; return 2; }; RR_last_error=$value ;;
+            *) RR_PROBLEM="unknown key $key"; return 2 ;;
+        esac
+    done < "$RESUME_FILE"
+    for key in format id operation mode started attempts; do
+        case "$seen" in *" $key "*) ;; *) RR_PROBLEM="the key $key is missing"; return 2 ;; esac
+    done
+    return 0
+}
+
+# Starts the given compose services (comma list) and units (comma list) in the order cleanup_backup uses.
+# Keeps going after a failure and returns non-zero when anything failed to start.
+start_recorded_stack() {
+    local services_csv=${1:-} units_csv=${2:-} failed=0 unit
+    local -a services=() ordered_units=()
+    [ -z "$services_csv" ] || IFS=, read -ra services <<< "$services_csv"
+    for unit in "${RESUME_ALLOWED_UNITS[@]}"; do
+        case ",$units_csv," in *,"$unit",*) ordered_units+=("$unit") ;; esac
+    done
+    for unit in ${ordered_units[@]+"${ordered_units[@]}"}; do
+        [ "$unit" = vesselstack-socketcan.service ] || continue
+        systemctl start "$unit" || failed=1
+    done
+    if [ "${#services[@]}" -gt 0 ]; then "${COMPOSE[@]}" up -d "${services[@]}" || failed=1; fi
+    [ "${#services[@]}" -eq 0 ] || repair_manual_stop_flags
+    for unit in ${ordered_units[@]+"${ordered_units[@]}"}; do
+        [ "$unit" != vesselstack-socketcan.service ] || continue
+        systemctl start "$unit" || failed=1
+    done
+    return "$failed"
+}
+
+# One WARNING line for lifecycle commands that find a record and carry on.
+resume_warn_if_pending() {
+    if [ -e "$RESUME_FILE" ] || [ -L "$RESUME_FILE" ]; then
+        echo "WARNING: an interrupted stop or restart left a pending restart record; run: sudo vesselstackctl resume" >&2
+    fi
+}
+
+# Comma-joined union of two comma lists: unique names, first list first.
+csv_union() {
+    printf '%s,%s\n' "${1:-}" "${2:-}" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd, -
+}
+
+# What a backup must bring back and the durable record that says so. backup_stack calls this after it has
+# captured what was running (was_compose_services and the *_active flags) and before it stops anything. Sets
+# the globals BK_SERVICES, BK_UNITS, BK_MODE and BK_RECORDED, which backup_restart_stack (the exit trap) reads.
+# A valid record left by an interrupted run is adopted: the set is the union of it and what runs now, and the
+# record is only ever rewritten with that union. A damaged record, or a record that cannot be written, refuses.
+backup_record_begin() {
+    local svcs units rc=0 operation=backup
+    svcs=$(printf '%s\n' ${was_compose_services[@]+"${was_compose_services[@]}"} | paste -sd, -)
+    units=''
+    [ "$socketcan_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-socketcan.service)
+    [ "$signalk_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-signalk.service)
+    [ "$chat_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat.service)
+    [ "$telegram_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat-telegram.service)
+    [ "$displays_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-displays-bridge.service)
+    [ "$sample_timer_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-telemetry-sample.timer)
+    [ "$indexer_timer_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-telemetry-indexer.timer)
+    BK_SERVICES=$svcs BK_UNITS=$units BK_MODE=recorded BK_RECORDED=0
+    resume_record_read || rc=$?
+    case "$rc" in
+        2)
+            echo "Refusing to back up: the pending restart record $RESUME_FILE is damaged ($RR_PROBLEM), so it is not safe to stop the stack. Fix it with: sudo vesselstackctl resume (or remove the file if the stack is already running). Nothing was stopped." >&2
+            return 1 ;;
+        0)
+            BK_SERVICES=$(csv_union "$RR_services" "$svcs")
+            BK_UNITS=$(csv_union "$RR_units" "$units")
+            BK_MODE=$RR_mode BK_RECORDED=1
+            operation=$RR_operation
+            # RR_id and RR_started stay, so the record keeps saying when the interruption began.
+            if ! resume_record_save "$operation" "$BK_MODE" "$BK_SERVICES" "$BK_UNITS" "$RR_attempts" "$RR_last_error"; then
+                echo "Could not update the pending restart record $RESUME_FILE; refusing to stop the stack. Nothing was changed" >&2
+                return 1
+            fi ;;
+        *)
+            [ -n "$svcs$units" ] || return 0
+            resume_record_begin backup recorded "$svcs" "$units" || return 1
+            BK_RECORDED=1 ;;
+    esac
+}
+
+# resume_filter_recorded SERVICES UNITS (comma-separated): keeps only what the current configuration still
+# selects, so a component disabled or removed since the interruption does not come back. Sets RF_SERVICES and
+# RF_UNITS (comma-separated). Shared by resume and backup_restart_stack so the two cannot drift.
+resume_filter_recorded() {
+    local selected svc unit
+    local -a svc_list=() unit_list=()
+    RF_SERVICES='' RF_UNITS=''
+    selected=$(selected_services) || return 1
+    selected=" $(printf '%s' "$selected" | tr '\n' ' ') "
+    IFS=, read -ra svc_list <<< "${1:-}"
+    IFS=, read -ra unit_list <<< "${2:-}"
+    for svc in ${svc_list[@]+"${svc_list[@]}"}; do
+        case "$selected" in *" $svc "*) RF_SERVICES="${RF_SERVICES:+$RF_SERVICES,}$svc" ;; esac
+    done
+    for unit in ${unit_list[@]+"${unit_list[@]}"}; do
+        case "$unit" in
+            vesselstack-socketcan.service) [ "${SOCKETCAN_ENABLE:-false}" = true ] || continue ;;
+            vesselstack-signalk.service) [ "${SIGNALK_MODE:-existing}" = native ] || continue ;;
+            vesselstack-chat-telegram.service) [ "${TELEGRAM_ENABLE:-false}" = true ] || continue ;;
+            vesselstack-displays-bridge.service) [ "${DISPLAYS_ENABLE:-false}" = true ] || continue ;;
+            vesselstack-telemetry-sample.timer|vesselstack-telemetry-indexer.timer) [ "${TELEMETRY_INDEXER_ENABLE:-true}" = true ] || continue ;;
+        esac
+        RF_UNITS="${RF_UNITS:+$RF_UNITS,}$unit"
+    done
+}
+
+# Starts what backup_record_begin collected and clears the record only when every start succeeded. This is the
+# only start sequence of a backup: start_recorded_stack is shared with `resume`, so they cannot drift.
+backup_restart_stack() {
+    local rc=0
+    if [ "${BK_MODE:-recorded}" = full ]; then
+        # An adopted record of an interrupted restart: bring everything back, as resume does.
+        "$0" start || rc=1
+    else
+        # The current selection filter, as resume applies it: a record adopted from an interrupted run can
+        # name a component that was disabled or removed since, and that must not be started again.
+        if resume_filter_recorded "${BK_SERVICES:-}" "${BK_UNITS:-}"; then
+            start_recorded_stack "$RF_SERVICES" "$RF_UNITS" || rc=1
+        else
+            rc=1
+        fi
+    fi
+    if [ "$rc" -eq 0 ] && [ "${BK_RECORDED:-0}" -eq 1 ]; then
+        resume_record_clear || echo "WARNING: the stack is running, but $RESUME_FILE could not be removed" >&2
+    fi
+    return "$rc"
+}
+
+# Doctor: a pending restart record means something stopped the stack and did not finish bringing it back.
+# While an operation holds the lifecycle lock a record is expected, so it is only INFO then.
+resume_lock_busy() {
+    local rc=0
+    python3 -I "$ROOT/common/lifecycle_lock.py" run --root "$ROOT" --system-root "${VESSELSTACK_SYSTEM_ROOT:-}" -- /bin/true >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 75 ]
+}
+check_resume_state() {
+    local rc=0 names
+    resume_record_read || rc=$?
+    case "$rc" in
+        1) return 0 ;;
+        2)
+            if resume_lock_busy; then
+                printf 'INFO the pending restart record %s is not readable (%s) while an operation is running\n' "$RESUME_FILE" "$RR_PROBLEM" >&2
+                return 0
+            fi
+            printf 'FAIL the pending restart record %s is damaged (%s); nothing is restarted from it\n' "$RESUME_FILE" "$RR_PROBLEM" >&2
+            printf '     Fix: sudo vesselstackctl resume (if it stays damaged, check the stack with vesselstackctl status, then remove %s)\n' "$RESUME_FILE" >&2
+            return 1 ;;
+    esac
+    names=$(csv_union "$RR_services" "$RR_units")
+    if [ "$RR_mode" = full ]; then names="the whole stack${names:+ ($names)}"; fi
+    if resume_lock_busy; then
+        printf 'INFO an operation (%s since %s) is in progress and will restart: %s\n' "$RR_operation" "$RR_started" "${names:-nothing}" >&2
+        return 0
+    fi
+    printf 'FAIL an interrupted %s since %s left these not started: %s\n' "$RR_operation" "$RR_started" "${names:-nothing recorded}" >&2
+    printf '     Fix: sudo vesselstackctl resume\n' >&2
+    return 1
+}
+
+# Settings-file grammar: the installed parser names the line and error code, never the value. A release
+# older than the parser has no common/env_file.py; that is a warning, not a failure.
+check_env_grammar() {
+    local parser=$ROOT/common/env_file.py message
+    if [ ! -f "$parser" ]; then
+        printf 'WARN settings-file grammar was not checked: %s is missing (older install). Fix: sudo vesselstackctl update\n' "$parser" >&2
+        return 0
+    fi
+    if message=$(python3 -I "$parser" check "$ENV_FILE" 2>&1); then
+        printf 'OK   settings file %s follows the KEY=value grammar\n' "$ENV_FILE"
+        return 0
+    fi
+    printf 'FAIL settings file %s: %s\n' "$ENV_FILE" "${message:-unreadable}" >&2
+    printf '     Fix: fix the line, then run doctor again\n' >&2
+    return 1
+}
+
+# True (0) and a message when an unfinished restore journal exists. resume does this check itself because it is
+# exempt from restore_pending_check, which exits with status 1.
+resume_restore_pending() {
+    local dir=$RESTORE_CURRENT phase
+    [ -f "$dir/state" ] || return 1
+    if ! restore_state_readable "$dir"; then
+        echo "A restore did not finish and its journal state in $dir cannot be read; the pending restart record is left untouched." >&2
+        return 0
+    fi
+    phase=$(restore_state_peek "$dir" phase)
+    case "$phase" in committed|rolled-back) return 1 ;; esac
+    echo "A restore did not finish (phase: ${phase:-unknown}); the pending restart record is left untouched. See: sudo $dir/recover status" >&2
+    return 0
+}
+
+# resume [--boot]: start what an interrupted stop or restart left stopped. Runs under the lifecycle lock.
+resume_command() {
+    local boot=0 hold_rc=1 rc waited=0 err
+    case "${1:-}" in
+        '') ;;
+        --boot) boot=1; hold_rc=0; shift ;;
+        *) usage; exit 2 ;;
+    esac
+    [ $# -eq 0 ] || { usage; exit 2; }
+    rc=0; resume_record_read || rc=$?
+    case "$rc" in
+        1) [ "$boot" -eq 1 ] || echo "Nothing to resume."; return 0 ;;
+        2) echo "The pending restart record $RESUME_FILE is damaged ($RR_PROBLEM); nothing was started and the record was left in place." >&2; return "$hold_rc" ;;
+    esac
+    if resume_restore_pending; then return "$hold_rc"; fi
+    # "attempts" counts boot runs only (a record from before this rule is read the same way): manual and
+    # post-backup runs neither count nor are capped, so they can never make the next boot skip its retry.
+    if [ "$boot" -eq 1 ] && [ "$RR_attempts" -ge 3 ]; then
+        echo "The pending restart was already tried $RR_attempts times at boot (last error: ${RR_last_error:-none}); not trying again. Run: sudo vesselstackctl resume" >&2
+        return 0
+    fi
+    [ "$boot" -eq 0 ] || RR_attempts=$((RR_attempts + 1))
+    if ! resume_record_save "$RR_operation" "$RR_mode" "$RR_services" "$RR_units" "$RR_attempts" "$RR_last_error"; then
+        echo "Could not update $RESUME_FILE; refusing to continue. Nothing was changed" >&2
+        return 1
+    fi
+    while ! docker info >/dev/null 2>&1; do
+        if [ "$waited" -ge 120 ]; then
+            resume_record_save "$RR_operation" "$RR_mode" "$RR_services" "$RR_units" "$RR_attempts" "Docker did not become ready within 120 seconds" || true
+            echo "Docker did not become ready within 120 seconds; the pending restart record was kept." >&2
+            return 1
+        fi
+        sleep 2; waited=$((waited + 2))
+    done
+    err=''
+    if [ "$RR_mode" = full ]; then
+        # A child process, so every command inside start_stack keeps errexit (it would not inside an "if").
+        "$0" start || err="start failed"
+    else
+        # Only what the current configuration still selects (resume_filter_recorded).
+        if resume_filter_recorded "$RR_services" "$RR_units"; then
+            start_recorded_stack "$RF_SERVICES" "$RF_UNITS" || err="a recorded service or unit did not start"
+        else
+            err="the current component selection could not be read"
+        fi
+    fi
+    if [ -n "$err" ]; then
+        resume_record_save "$RR_operation" "$RR_mode" "$RR_services" "$RR_units" "$RR_attempts" "$err" || true
+        echo "Resume failed: $err. The pending restart record was kept." >&2
+        return 1
+    fi
+    resume_record_clear || { echo "WARNING: started, but could not remove $RESUME_FILE" >&2; return 1; }
+    echo "Resumed the interrupted stack."
 }
 
 # Reads $ROOT/config/install-in-progress, which install.sh keeps from its first change until its start
@@ -919,7 +1441,7 @@ check_restore_pending() {
     case "$phase" in
         committed|rolled-back)
             printf 'WARN restore cleanup pending (phase %s); nothing is blocked\n' "$phase" >&2
-            printf '      finish with: sudo %s/recover rollback (here it only removes leftovers)\n' "$dir" >&2
+            printf '      finish with: sudo %s/recover rollback (here it removes leftovers and starts what the restore left paused)\n' "$dir" >&2
             return 0 ;;
     esac
     printf 'FAIL restore did not finish (phase %s)\n' "${phase:-unknown}" >&2
@@ -935,7 +1457,7 @@ check_restore_leftovers() {
     if [ -f "$RESTORE_CURRENT/state" ]; then stage=$(restore_state_peek "$RESTORE_CURRENT" stage); fi
     for path in "$SYSTEM_ROOT"/var/lib/vesselstack/.restore-journal.* "$RESTORE_DIR"/building.* \
         "$(dirname -- "$VESSELSTACK_DATA")"/.vesselstack-restore.*; do
-        [ -d "$path" ] && [ ! -L "$path" ] || continue
+        if [ ! -d "$path" ] || [ -L "$path" ]; then continue; fi
         [ "$path" != "$stage" ] || continue
         age=$(( (now - $(stat -c %Y "$path" 2>/dev/null || echo "$now")) / 86400 ))
         printf 'WARN leftover restore data %s (%s days old) holds a copy of a backup, including secrets; remove it when it is no longer needed: sudo rm -rf %q\n' \
@@ -948,11 +1470,37 @@ status_unit() {
     if [ "$enabled" != true ]; then
         printf '%-20s %s\n' "$label" disabled
     elif systemctl is-active --quiet "$unit"; then
-        printf '%-20s %s\n' "$label" healthy
+        # An active timer says nothing about its runs: read-only check of the service it starts.
+        if [ "${unit%.timer}" != "$unit" ] && timer_service_failed "${unit%.timer}.service"; then
+            printf '%-20s %s\n' "$label" "attention (last run of ${unit%.timer}.service failed)"
+            printf 'WARN %s is active but its last run of %s failed (%s). See: journalctl -u %s\n' \
+                "$unit" "${unit%.timer}.service" "$TIMER_SERVICE_STATE" "${unit%.timer}.service" >&2
+        else
+            printf '%-20s %s\n' "$label" healthy
+        fi
     else
         printf '%-20s %s\n' "$label" unhealthy
         return 1
     fi
+}
+
+# True when the service a timer starts has failed: ActiveState=failed or a last Result other than
+# success. A service that is activating (running, or waiting to retry under Restart=on-failure, when
+# Result still holds the failed attempt) is not failed yet. Sets TIMER_SERVICE_STATE for the message.
+# Read-only (systemctl show).
+timer_service_failed() {
+    local service=$1 line result='' active=''
+    TIMER_SERVICE_STATE=''
+    while IFS= read -r line; do
+        case $line in
+            Result=*) result=${line#Result=} ;;
+            ActiveState=*) active=${line#ActiveState=} ;;
+        esac
+    done < <(systemctl show -p Result -p ActiveState -- "$service" 2>/dev/null || true)
+    TIMER_SERVICE_STATE="result ${result:-unknown}, state ${active:-unknown}"
+    [ "$active" = failed ] && return 0
+    [ "$active" = activating ] && return 1
+    [ -n "$result" ] && [ "$result" != success ]
 }
 
 check_endpoint() {
@@ -967,7 +1515,7 @@ check_endpoint() {
 
 check_chat_endpoint() {
     local endpoint=$1
-    if curl --connect-timeout 3 --max-time 10 --fail --silent --show-error "$endpoint" | python3 -c '
+    if curl --connect-timeout 3 --max-time 10 --fail --silent --show-error "$endpoint" | python3 -I -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -1074,6 +1622,8 @@ status_stack() {
     check_chat_endpoint "http://127.0.0.1:${chat_port}/health" || failed=1
     check_endpoint 'Control Panel' "http://127.0.0.1:${CONTROL_PANEL_PORT:-8780}/health" || failed=1
     check_endpoint SignalK "${SIGNALK_URL%/}/signalk" || failed=1
+    # doctor prints its own line (check_signalk_data doctor); a WARN only, never a failure.
+    if [ "${1:-}" != quiet ]; then check_signalk_data status; fi
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*) ;; *) check_endpoint 'Home Assistant' "${HOME_ASSISTANT_URL%/}/manifest.json" || failed=1 ;; esac
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,influxdb,*) ;; *) check_endpoint InfluxDB "${INFLUXDB_URL%/}/health" || failed=1 ;; esac
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,grafana,*) ;; *) check_endpoint Grafana "http://127.0.0.1:${GRAFANA_PORT:-43000}/api/health" || failed=1 ;; esac
@@ -1094,13 +1644,13 @@ env_file_value() {
 effective_chat_port() {
     local helper="$ROOT/common/config_registry.py"
     [ -r "$helper" ] || { echo "Missing shared configuration registry: $helper" >&2; return 1; }
-    python3 -I "$helper" --endpoint-root "$ROOT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["port"])'
+    python3 -I "$helper" --endpoint-root "$ROOT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["port"])'
 }
 
 effective_chat_host() {
     local helper="$ROOT/common/config_registry.py"
     [ -r "$helper" ] || { echo "Missing shared configuration registry: $helper" >&2; return 1; }
-    python3 -I "$helper" --endpoint-root "$ROOT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["host"])'
+    python3 -I "$helper" --endpoint-root "$ROOT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["host"])'
 }
 
 # Classify a configured bind address: all | loopback | other.
@@ -1222,12 +1772,22 @@ show_service() {
 
 # Host and port of a URL (no credentials expected): prints "HOST PORT".
 url_host_port() {
-    local rest=${1#*://} default=$2 hostport host port
+    local rest=${1#*://} default=$2 hostport host port after
+    # An https URL without a port uses 443, whatever the caller's default.
+    case "$1" in [Hh][Tt][Tt][Pp][Ss]://*) default=443 ;; esac
     hostport=${rest%%/*}
     hostport=${hostport##*@}
-    host=${hostport%%:*}
-    port=${hostport##*:}
-    [ "$port" != "$hostport" ] || port=$default
+    if [ "${hostport#\[}" != "$hostport" ] && [ "${hostport#*]}" != "$hostport" ]; then
+        # Bracketed IPv6 literal such as [::1]:3000: the host keeps its brackets.
+        host=${hostport%%]*}]
+        after=${hostport#*]}
+        port=${after#:}
+        [ -n "$port" ] && [ "$port" != "$after" ] || port=$default
+    else
+        host=${hostport%%:*}
+        port=${hostport##*:}
+        [ "$port" != "$hostport" ] || port=$default
+    fi
     printf '%s %s\n' "$host" "$port"
 }
 
@@ -1280,7 +1840,7 @@ show_urls() {
     [ "${NODERED_ENABLE:-false}" != true ] || show_service Node-RED "${NODERED_PORT:-1880}" http "${NODERED_BIND_ADDRESS:-127.0.0.1}" no 'sign-in required; the editor can run code' 'to change: set NODERED_BIND_ADDRESS (127.0.0.1 = this computer only, recommended; 0.0.0.0 = whole boat network, plain HTTP)'
     show_service InfluxDB "${INFLUXDB_PORT:-8086}" http "$data_bind" no 'API token required' 'to change: sudo vesselstackctl lan all'
     show_service Prometheus "${PROMETHEUS_PORT:-9090}" http "$data_bind" no 'NO login' 'to change: sudo vesselstackctl lan all'
-    show_service MQTT "${MQTT_PORT:-1883}" mqtt "$data_bind" no 'password required' 'to change: sudo vesselstackctl lan all'
+    show_service MQTT "${MQTT_PORT:-1883}" mqtt "${MQTT_BIND_ADDRESS:-$data_bind}" no 'password required' 'to change: sudo vesselstackctl lan all'
     printf '\nChange who can reach the dashboards with: sudo vesselstackctl lan [local|dashboards|all]\n'
 }
 
@@ -1343,6 +1903,8 @@ lan_current_preset() {
     local web=${VESSELSTACK_WEB_BIND_ADDRESS:-0.0.0.0} data=${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1} chat name
     local ha=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}
     chat=$(lan_current_chat_host)
+    # MQTT follows the data address in every preset; a different MQTT_BIND_ADDRESS is a custom setup.
+    if [ -n "${MQTT_BIND_ADDRESS:-}" ] && [ "$MQTT_BIND_ADDRESS" != "$data" ]; then printf 'custom'; return 0; fi
     for name in $LAN_PRESET_NAMES; do
         if [ "$(lan_values "$name")" = "$web $data $chat $ha" ]; then printf '%s' "$name"; return 0; fi
     done
@@ -1370,6 +1932,499 @@ set_env_key() {
         return 1
     fi
 }
+
+# BEGIN signalk-token
+# --- Signal K read token (device access request) --------------------------------------
+# `signalk-token request` asks Signal K for a read-only device token; the owner approves it in the Signal K
+# admin UI and `signalk-token status` (also run every minute by vesselstack-signalk-token.timer while a
+# request is pending) collects it. Signal K keeps requests in memory only (pruned after an hour, lost on a
+# restart), so polling is the only way to get the token. The token, the request id and its href are secrets:
+# they are never put on a command line or printed. Python reads the token from the environment, bash passes
+# it to awk with ENVIRON and to curl as a config file on stdin (curl -K -).
+SK_TOKEN_DIR="$SYSTEM_ROOT/var/lib/vesselstack/signalk-token"
+SK_TOKEN_DESCRIPTION='VesselStack read access'
+SK_ACCESS_TOOL=$(cat <<'PY'
+import base64
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,8192}$")
+HREF_RE = re.compile(r"^/signalk/v1/requests/[A-Za-z0-9-]{1,64}$")
+LIMIT = 1 << 20
+DESCRIPTION = "VesselStack read access"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None   # a 3xx becomes an HTTPError: never follow it (the token must not go elsewhere)
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+
+def call(url, method="GET", body=None, token=None):
+    headers = {"Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with OPENER.open(request, timeout=10) as response:
+            return response.status, response.read(LIMIT)
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read(LIMIT)
+        except Exception:
+            raw = b""
+        return exc.code, raw
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, b""
+
+
+def parse(raw):
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_private(path, text):
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")   # mode 0600
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def base_url(url):
+    url = url.rstrip("/")
+    if not re.match(r"^https?://[^/?#\s]+$", url):
+        raise SystemExit("invalid Signal K address")
+    return url
+
+
+def client_id(directory):
+    path = os.path.join(directory, "client-id")
+    try:
+        with open(path) as handle:
+            return str(uuid.UUID(handle.read().strip()))
+    except (OSError, ValueError):
+        value = str(uuid.uuid4())
+        write_private(path, value + "\n")
+        return value
+
+
+def login(url):
+    status, raw = call(base_url(url) + "/skServer/loginStatus")
+    if status == 404:
+        return "not-needed"   # no security plugin at all
+    if status != 200:
+        return "unknown"
+    doc = parse(raw)
+    if doc.get("authenticationRequired") is False or doc.get("readOnlyAccess") is True:
+        return "not-needed"
+    if doc.get("allowDeviceAccessRequests") is False:
+        return "disabled"
+    return "needed"
+
+
+def post(url, directory, ident):
+    url = base_url(url)
+    status, raw = call(url + "/signalk/v1/access/requests", "POST",
+                       {"clientId": ident, "description": DESCRIPTION, "permissions": "readonly"})
+    doc = parse(raw)
+    if status in (200, 202):
+        href = doc.get("href")
+        if not isinstance(href, str) or not HREF_RE.match(href):
+            return "error"
+        request_id = doc.get("requestId") if isinstance(doc.get("requestId"), str) else href.rsplit("/", 1)[1]
+        write_private(os.path.join(directory, "pending.json"), json.dumps(
+            {"requestId": request_id, "href": href, "signalkUrl": url, "createdAt": int(time.time())}) + "\n")
+        return "created"
+    return {400: "duplicate", 403: "disabled", 404: "security-off", 429: "rate-limited",
+            503: "busy"}.get(status, "error")
+
+
+def poll(directory):
+    try:
+        with open(os.path.join(directory, "pending.json")) as handle:
+            pending = json.load(handle)
+        href, url = pending["href"], base_url(pending["signalkUrl"])
+    except (OSError, ValueError, KeyError, TypeError, SystemExit):
+        return "error"
+    if not isinstance(href, str) or not HREF_RE.match(href):
+        return "error"
+    status, raw = call(url + href)
+    if status == 429:
+        return "pending"
+    if status in (404, 500) and b"not found" in raw.lower():
+        return "gone"
+    if status not in (200, 202):
+        return "error"
+    doc = parse(raw)
+    if doc.get("state") != "COMPLETED":
+        return "pending"
+    result = doc.get("accessRequest") if isinstance(doc.get("accessRequest"), dict) else {}
+    if result.get("permission") == "DENIED":
+        return "denied"
+    token = result.get("token")
+    if result.get("permission") != "APPROVED" or not isinstance(token, str) or not TOKEN_RE.match(token):
+        return "error"
+    check, _raw = call(url + "/signalk/v1/api/vessels/self", token=token)
+    if check in (401, 403):
+        return "rejected"
+    if check != 200:
+        return "unverified"
+    write_private(os.path.join(directory, "token.new"), token + "\n")
+    return "approved"
+
+
+def expiry():
+    token = os.environ.get("VS_TOKEN", "")
+    parts = token.split(".")
+    if len(parts) != 3:
+        return ""
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+        exp = payload.get("exp") if isinstance(payload, dict) else None
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+            return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp))
+    except Exception:
+        pass
+    return ""
+
+
+def main(argv):
+    action = argv[0] if argv else ""
+    if action == "client-id" and len(argv) == 2:
+        print(client_id(argv[1]))
+    elif action == "login" and len(argv) == 2:
+        print(login(argv[1]))
+    elif action == "post" and len(argv) == 4:
+        print(post(argv[1], argv[2], argv[3]))
+    elif action == "poll" and len(argv) == 2:
+        print(poll(argv[1]))
+    elif action == "exp" and len(argv) == 1:
+        print(expiry())
+    else:
+        return 2
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))
+PY
+)
+sk_access_tool() { python3 -I -c "$SK_ACCESS_TOOL" "$@"; }
+
+# Like set_env_key, for a secret VALUE: awk reads it from its environment (ENVIRON), never from its
+# arguments, so it does not show in the process list. VALUE is checked to be one plain token.
+set_env_key_secret() {
+    local file=$1 key=$2 value=$3 temp
+    if [ ! -f "$file" ] || [ -L "$file" ]; then
+        echo "Refusing to edit $file (missing or a symlink)" >&2
+        return 1
+    fi
+    case "$value" in *[!A-Za-z0-9._-]*) echo "Refusing to write an unexpected value for $key" >&2; return 1 ;; esac
+    temp=$(mktemp "$(dirname "$file")/.$(basename "$file").XXXXXX")
+    if ! VS_VALUE=$value awk -v key="$key" '
+            BEGIN { done = 0; value = ENVIRON["VS_VALUE"] }
+            index($0, key "=") == 1 { if (!done) { print key "=" value; done = 1 }; next }
+            { print }
+            END { if (!done) print key "=" value }' "$file" > "$temp" \
+        || ! chown --reference="$file" "$temp" || ! chmod --reference="$file" "$temp" \
+        || ! mv -f -- "$temp" "$file"; then
+        rm -f -- "$temp"
+        return 1
+    fi
+}
+
+# Remove every KEY= line from FILE (same atomic rewrite, owner and mode kept); nothing to do when absent.
+remove_env_key() {
+    local file=$1 key=$2 temp
+    [ -f "$file" ] && [ ! -L "$file" ] || return 0
+    grep -q "^${key}=" "$file" 2>/dev/null || return 0
+    temp=$(mktemp "$(dirname "$file")/.$(basename "$file").XXXXXX")
+    if ! awk -v key="$key" 'index($0, key "=") != 1 { print }' "$file" > "$temp" \
+        || ! chown --reference="$file" "$temp" || ! chmod --reference="$file" "$temp" \
+        || ! mv -f -- "$temp" "$file"; then
+        rm -f -- "$temp"
+        return 1
+    fi
+}
+
+# HTTP status of GET vessels/self at Signal K URL, with TOKEN when given (000 when unreachable). The header
+# goes to curl as a config file on stdin; printf is a builtin, so the token is never on a command line.
+signalk_data_probe() {
+    local url=${1%/} token=${2:-} code=''
+    if [ -n "$token" ]; then
+        case "$token" in *[!A-Za-z0-9._-]*) printf '401'; return 0 ;; esac
+        code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+            | curl -K - --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+                "$url/signalk/v1/api/vessels/self" 2>/dev/null) || true
+    else
+        code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+            "$url/signalk/v1/api/vessels/self" 2>/dev/null) || true
+    fi
+    printf '%s' "${code:-000}"
+}
+
+# One "Signal K data" line for status (FORMAT status) or doctor (FORMAT doctor). Never a failure: Signal K
+# being unreachable is reported by the endpoint check, and a missing token only limits what is shown.
+check_signalk_data() {
+    local format=${1:-doctor} url=${SIGNALK_URL%/} token=${SIGNALK_READ_TOKEN:-} code state hint=''
+    [ -n "$url" ] || return 0
+    code=$(signalk_data_probe "$url" "$token")
+    case "$code" in
+        200) state=readable ;;
+        401|403)
+            if [ -n "$token" ]; then
+                state='token rejected or revoked'; hint='run: sudo vesselstackctl signalk-token request'
+            elif [ -e "$SK_TOKEN_DIR/pending.json" ]; then
+                state='approval pending'
+                hint="approve '$SK_TOKEN_DESCRIPTION' in Signal K: Security > Access Requests"
+            elif [ -d "$SK_TOKEN_DIR" ] && [ ! -x "$SK_TOKEN_DIR" ]; then
+                state='needs a token (or approval pending; run as root to tell)'
+                hint='run: sudo vesselstackctl signalk-token status'
+            else
+                state='needs token'; hint='run: sudo vesselstackctl signalk-token request'
+            fi ;;
+        *) return 0 ;;
+    esac
+    if [ "$format" = status ]; then
+        printf '%-20s %s\n' 'Signal K data' "$state${hint:+; $hint}"
+    elif [ "$state" = readable ]; then
+        printf 'OK   Signal K data readable\n'
+    else
+        printf 'WARN Signal K data: %s; %s\n' "$state" "$hint"
+    fi
+    return 0
+}
+
+signalk_token_files_dir() { printf '%s/config' "${VESSELSTACK_ROOT:-$ROOT}"; }
+
+signalk_token_prepare_dir() {
+    if ! mkdir -p -- "$SK_TOKEN_DIR" || ! chmod 700 "$SK_TOKEN_DIR" || [ -L "$SK_TOKEN_DIR" ]; then
+        echo "Cannot prepare $SK_TOKEN_DIR (run with sudo)" >&2
+        return 1
+    fi
+}
+
+# Restart only what reads the token, and only what is running or enabled.
+signalk_token_restart() {
+    systemctl try-restart vesselstack-chat.service 2>/dev/null \
+        || echo "WARN: could not restart Boat Chat; run: sudo systemctl restart vesselstack-chat" >&2
+    if systemctl is-enabled --quiet vesselstack-chat-telegram.service 2>/dev/null; then
+        systemctl try-restart vesselstack-chat-telegram.service || echo "WARN: could not restart the Telegram worker" >&2
+    fi
+    if systemctl is-enabled --quiet vesselstack-displays-bridge.service 2>/dev/null; then
+        systemctl try-restart vesselstack-displays-bridge.service || echo "WARN: could not restart the displays bridge" >&2
+    fi
+    if nodered_ready && "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -x nodered >/dev/null; then
+        "${COMPOSE[@]}" up -d --no-deps nodered >/dev/null || echo "WARN: could not restart Node-RED" >&2
+    fi
+    return 0
+}
+
+# Write TOKEN everywhere it is read, then restart the readers.
+signalk_token_apply() {
+    local token=$1 dir
+    dir=$(signalk_token_files_dir)
+    set_env_key_secret "$ENV_FILE" SIGNALK_READ_TOKEN "$token" || return 1
+    if [ -f "$dir/boat-chat.env" ]; then
+        set_env_key_secret "$dir/boat-chat.env" SIGNALK_READ_TOKEN "$token" || return 1
+    fi
+    if [ -f "$dir/displays-bridge.env" ] && [ -z "$(env_file_value "$ENV_FILE" DISPLAYS_SIGNALK_TOKEN)" ]; then
+        set_env_key_secret "$dir/displays-bridge.env" DISPLAYS_SIGNALK_TOKEN "$token" || return 1
+    fi
+    if [ -f "$dir/nodered.env" ]; then
+        set_env_key_secret "$dir/nodered.env" SIGNALK_READ_TOKEN "$token" || return 1
+    fi
+    SIGNALK_READ_TOKEN=$token
+    rm -f -- "$SK_TOKEN_DIR/pending.json" "$SK_TOKEN_DIR/declined"
+    signalk_token_restart
+}
+
+signalk_token_approve_text() {
+    echo "In the Signal K admin UI open Security > Access Requests and approve '$SK_TOKEN_DESCRIPTION' with permission Read Only (expiration NEVER) within one hour."
+}
+
+# Poll the pending request once. 0 approved and installed, 3 pending, 5 denied, 6 expired, 7 rejected, 1 error.
+signalk_token_poll() {
+    local quiet=${1:-0} result token=''
+    result=$(sk_access_tool poll "$SK_TOKEN_DIR") || result=error
+    case "$result" in
+        pending) [ "$quiet" -eq 1 ] || { echo "Waiting for approval."; signalk_token_approve_text; }; return 3 ;;
+        denied)
+            rm -f -- "$SK_TOKEN_DIR/pending.json"; : > "$SK_TOKEN_DIR/declined"
+            echo "The Signal K owner denied '$SK_TOKEN_DESCRIPTION'. To ask again: sudo vesselstackctl signalk-token request" >&2
+            return 5 ;;
+        gone)
+            rm -f -- "$SK_TOKEN_DIR/pending.json"
+            echo "The access request expired or Signal K restarted; run: sudo vesselstackctl signalk-token request" >&2
+            return 6 ;;
+        rejected)
+            rm -f -- "$SK_TOKEN_DIR/pending.json"
+            echo "Signal K approved the request but does not accept the token for reading vessel data; run: sudo vesselstackctl signalk-token request" >&2
+            return 7 ;;
+        approved)
+            IFS= read -r token < "$SK_TOKEN_DIR/token.new" || true
+            rm -f -- "$SK_TOKEN_DIR/token.new"
+            [ -n "$token" ] || { echo "Could not read the new Signal K token" >&2; return 1; }
+            signalk_token_apply "$token" || { echo "Could not save the Signal K token" >&2; return 1; }
+            echo "Signal K read access approved: the token is saved and the services that use it were restarted."
+            return 0 ;;
+        *) echo "Could not check the Signal K access request (is Signal K running?)" >&2; return 1 ;;
+    esac
+}
+
+signalk_token_wait() {
+    local limit=$1 interval=${VESSELSTACK_SIGNALK_TOKEN_INTERVAL:-5} elapsed=0 rc=3
+    while [ "$elapsed" -lt "$limit" ]; do
+        sleep "$interval"
+        elapsed=$((elapsed + interval))
+        rc=0; signalk_token_poll 1 || rc=$?
+        [ "$rc" -eq 3 ] || return "$rc"
+    done
+    echo "Still waiting for approval. Check later with: sudo vesselstackctl signalk-token status"
+    signalk_token_approve_text
+    return 3
+}
+
+signalk_token_request() {
+    local wait=0 url=${SIGNALK_URL%/} state ident result rc
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait) [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "--wait needs a number of seconds" >&2; return 2; }; wait=$2; shift 2 ;;
+            *) echo "Unknown option: $1" >&2; return 2 ;;
+        esac
+    done
+    [ -n "$url" ] || { echo "SIGNALK_URL is not set" >&2; return 1; }
+    signalk_token_prepare_dir || return 1
+    state=$(sk_access_tool login "$url") || state=unknown
+    case "$state" in
+        not-needed) echo "A Signal K token is not needed: Signal K allows reading without signing in."; return 0 ;;
+        disabled)
+            echo "Signal K does not accept device access requests. In the Signal K admin UI open Security > Settings, turn on 'Allow New Device Registration', save, then run: sudo vesselstackctl signalk-token request" >&2
+            return 4 ;;
+        needed) ;;
+        *) echo "Could not reach Signal K at $url" >&2; return 1 ;;
+    esac
+    if [ -f "$SK_TOKEN_DIR/pending.json" ]; then
+        rc=0; signalk_token_poll 1 || rc=$?
+        case "$rc" in
+            0) echo "Signal K read access approved: the token is saved and the services that use it were restarted."; return 0 ;;
+            3) echo "An access request is already waiting for approval."
+               signalk_token_approve_text
+               if [ "$wait" -gt 0 ]; then signalk_token_wait "$wait"; return $?; fi
+               return 3 ;;
+            1|7) return "$rc" ;;
+        esac
+        # 5 (denied) or 6 (expired): this is an explicit new request.
+    fi
+    rm -f -- "$SK_TOKEN_DIR/declined"
+    ident=$(sk_access_tool client-id "$SK_TOKEN_DIR") || { echo "Cannot create $SK_TOKEN_DIR/client-id" >&2; return 1; }
+    result=$(sk_access_tool post "$url" "$SK_TOKEN_DIR" "$ident") || result=error
+    case "$result" in
+        created) ;;
+        duplicate)
+            echo "Signal K already has a pending request from this system that VesselStack no longer tracks. In Security > Access Requests deny the old '$SK_TOKEN_DESCRIPTION' request (or wait about an hour for it to expire), then run this again." >&2
+            return 1 ;;
+        disabled)
+            echo "Signal K does not accept device access requests. Turn on 'Allow New Device Registration' in Security > Settings." >&2
+            return 4 ;;
+        security-off) echo "A Signal K token is not needed: Signal K security is off."; return 0 ;;
+        busy|rate-limited) echo "Signal K is busy with access requests; try again in a minute." >&2; return 1 ;;
+        *) echo "Signal K did not accept the access request." >&2; return 1 ;;
+    esac
+    echo "Requested read access from Signal K at $url."
+    signalk_token_approve_text
+    if [ "$wait" -gt 0 ]; then signalk_token_wait "$wait"; return $?; fi
+    return 3
+}
+
+signalk_token_status() {
+    local quiet=0 url=${SIGNALK_URL%/} token code until
+    case "${1:-}" in --quiet) quiet=1 ;; '') ;; *) echo "Unknown option: $1" >&2; return 2 ;; esac
+    [ $# -le 1 ] || return 2
+    if [ -f "$SK_TOKEN_DIR/pending.json" ]; then
+        signalk_token_poll "$quiet"
+        return $?
+    fi
+    [ -n "$url" ] || { echo "SIGNALK_URL is not set" >&2; return 1; }
+    token=$(env_file_value "$ENV_FILE" SIGNALK_READ_TOKEN)
+    if [ -n "$token" ]; then
+        code=$(signalk_data_probe "$url" "$token")
+        case "$code" in
+            200)
+                [ "$quiet" -eq 1 ] || echo "The Signal K read token works."
+                until=$(VS_TOKEN=$token sk_access_tool exp) || until=''
+                if [ -n "$until" ]; then
+                    echo "WARN: the Signal K token expires on $until; approve it with expiration NEVER (run: sudo vesselstackctl signalk-token request after it expires)" >&2
+                fi
+                return 0 ;;
+            401|403)
+                echo "Signal K rejected the saved token (rejected or revoked); run: sudo vesselstackctl signalk-token request" >&2
+                return 7 ;;
+            *) echo "Could not reach Signal K at $url" >&2; return 1 ;;
+        esac
+    fi
+    code=$(signalk_data_probe "$url")
+    case "$code" in
+        200) [ "$quiet" -eq 1 ] || echo "Signal K data is readable without a token."; return 0 ;;
+        401|403)
+            if [ -e "$SK_TOKEN_DIR/declined" ]; then echo "The last access request was denied." >&2; fi
+            echo "Signal K needs a token to read vessel data; run: sudo vesselstackctl signalk-token request" >&2
+            return 8 ;;
+        *) echo "Could not reach Signal K at $url" >&2; return 1 ;;
+    esac
+}
+
+signalk_token_clear() {
+    local dir old
+    dir=$(signalk_token_files_dir)
+    old=$(env_file_value "$ENV_FILE" SIGNALK_READ_TOKEN)
+    remove_env_key "$ENV_FILE" SIGNALK_READ_TOKEN || return 1
+    remove_env_key "$dir/boat-chat.env" SIGNALK_READ_TOKEN || return 1
+    remove_env_key "$dir/nodered.env" SIGNALK_READ_TOKEN || return 1
+    # The bridge file may hold a token the owner set by hand: remove only the one this command wrote.
+    if [ -n "$old" ] && [ "$(env_file_value "$dir/displays-bridge.env" DISPLAYS_SIGNALK_TOKEN)" = "$old" ]; then
+        remove_env_key "$dir/displays-bridge.env" DISPLAYS_SIGNALK_TOKEN || return 1
+    fi
+    SIGNALK_READ_TOKEN=''
+    rm -f -- "$SK_TOKEN_DIR/pending.json" "$SK_TOKEN_DIR/declined" "$SK_TOKEN_DIR/token.new"
+    signalk_token_restart
+    echo "Removed the Signal K read token from VesselStack."
+    echo "Revoke '$SK_TOKEN_DESCRIPTION' in Signal K: Security > Devices."
+}
+
+signalk_token_command() {
+    local action=${1:-}
+    [ $# -ge 1 ] && shift
+    case "$action" in
+        request) signalk_token_request "$@" ;;
+        status) signalk_token_status "$@" ;;
+        clear) [ $# -eq 0 ] || return 2; signalk_token_clear ;;
+        *) usage >&2; return 2 ;;
+    esac
+}
+# END signalk-token
 
 # --- Home Assistant http bind (managed block) ----------------------------------------
 # Home Assistant (host network) binds the address in `http: server_host`. For a loopback-only
@@ -1702,7 +2757,7 @@ ha_http_apply() {
         done
     fi
     echo "Home Assistant: configuration.yaml updated ($plan, bind $want)."
-    if "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -Fxq homeassistant; then
+    if "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -Fx homeassistant >/dev/null; then
         if ! "${COMPOSE[@]}" exec -T homeassistant python3 -m homeassistant --script check_config -c /config >/dev/null 2>&1; then
             if ha_tool restore configuration.yaml "$HA_BACKUP_DIR"; then
                 echo "Home Assistant rejected the new configuration; the previous file was restored and nothing was restarted." >&2
@@ -1751,7 +2806,7 @@ lan_firewall_report() {
 }
 
 lan_stack() {
-    local preset='' dry_run=0 yes=0 allow_fw=0 argument web data chat ha cur_web cur_data cur_chat cur_ha panel_host ha_plan
+    local preset='' dry_run=0 yes=0 allow_fw=0 argument web data chat ha cur_web cur_data cur_chat cur_ha cur_mqtt panel_host ha_plan
     for argument in "$@"; do
         case "$argument" in
             --dry-run) dry_run=1 ;;
@@ -1765,12 +2820,13 @@ lan_stack() {
     cur_data=${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}
     cur_chat=$(lan_current_chat_host)
     cur_ha=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}
+    cur_mqtt=${MQTT_BIND_ADDRESS:-}
     panel_host=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_HOST)
     panel_host=${panel_host:-127.0.0.1}
     if [ -z "$preset" ]; then
         printf 'Current LAN access: %s\n' "$(lan_current_preset)"
-        printf '  Grafana, Home page listen on   %s\n  InfluxDB, Prometheus, MQTT on   %s\n  Boat Chat listens on            %s\n  Home Assistant listens on       %s\n' \
-            "$cur_web" "$cur_data" "$cur_chat" "$cur_ha"
+        printf '  Grafana, Home page listen on   %s\n  InfluxDB, Prometheus, MQTT on   %s\n  MQTT_BIND_ADDRESS               %s\n  Boat Chat listens on            %s\n  Home Assistant listens on       %s\n' \
+            "$cur_web" "$cur_data" "${cur_mqtt:-(not set)}" "$cur_chat" "$cur_ha"
         printf '  Control panel                   %s (never changed by this command)\n\n' "$panel_host"
         cat <<'EOF'
 Presets (sudo vesselstackctl lan PRESET [--dry-run]):
@@ -1789,6 +2845,7 @@ EOF
     printf 'LAN access: %s -> %s\n' "$(lan_current_preset)" "$preset"
     printf '  %-34s %-12s -> %s\n' VESSELSTACK_WEB_BIND_ADDRESS "$cur_web" "$web" \
         VESSELSTACK_DATA_BIND_ADDRESS "$cur_data" "$data" \
+        MQTT_BIND_ADDRESS "${cur_mqtt:-(not set)}" "$data" \
         'BOAT_CHAT_HOST (boat-chat.env)' "$cur_chat" "$chat" \
         HOMEASSISTANT_BIND_ADDRESS "$cur_ha" "$ha"
     ha_plan=$(ha_http_plan "$ha")
@@ -1827,7 +2884,7 @@ EOF
         echo "Dry run: nothing was changed. Run without --dry-run to apply."
         return 0
     fi
-    if [ "$(lan_current_preset)" = "$preset" ]; then
+    if [ "$(lan_current_preset)" = "$preset" ] && [ "$cur_mqtt" = "$data" ]; then
         # The settings already match; still repair a Home Assistant file that drifted from them.
         case "$ha_plan" in
             add|create|replace|remove) ha_http_apply "$ha" || true ;;
@@ -1845,6 +2902,7 @@ EOF
     cp -p -- "$chat_file" "$backup/boat-chat.env"
     if ! { set_env_key "$ENV_FILE" VESSELSTACK_WEB_BIND_ADDRESS "$web" \
             && set_env_key "$ENV_FILE" VESSELSTACK_DATA_BIND_ADDRESS "$data" \
+            && set_env_key "$ENV_FILE" MQTT_BIND_ADDRESS "$data" \
             && set_env_key "$ENV_FILE" HOMEASSISTANT_BIND_ADDRESS "$ha" \
             && set_env_key "$chat_file" BOAT_CHAT_HOST "$chat"; }; then
         cp -p -- "$backup/vesselstack.env" "$ENV_FILE"
@@ -1858,7 +2916,7 @@ EOF
     # The home page tiles follow the bind addresses; re-render before re-applying.
     homepage_sync || echo "WARN: could not update the home page tiles; run: sudo vesselstackctl homepage sync" >&2
     # Re-apply: compose recreates only the containers whose published ports changed.
-    if "${COMPOSE[@]}" ps --status running --quiet 2>/dev/null | grep -q .; then
+    if "${COMPOSE[@]}" ps --status running --quiet 2>/dev/null | grep . >/dev/null; then
         require_valid_component_versions || return 1
         local -a lan_services=()
         local services_text
@@ -2196,7 +3254,7 @@ check_memory_index() {
     body=$(curl --connect-timeout 3 --max-time 10 --fail --silent \
         "http://127.0.0.1:${chat_port}/health" 2>/dev/null || true)
     if [ -n "$body" ]; then
-        chunks=$(python3 -c '
+        chunks=$(python3 -I -c '
 import json, sys
 try:
     print(int(json.load(sys.stdin)["readiness"]["layers"]["memory"]["chunks"]))
@@ -2255,7 +3313,14 @@ check_watchdog() {
         printf 'INFO watchdog.service owns the hardware watchdog\n'
     elif [ -e "$device" ]; then
         if [ "$want" = true ] || grep -qa 'Raspberry Pi' "$model_file" 2>/dev/null; then
-            printf 'WARN a hardware watchdog device exists but VesselStack has not enabled it, so a hung system will not reboot itself. Fix: rerun the installer (VESSELSTACK_WATCHDOG=%s)\n' "$want" >&2
+            # Same rule as the installer: N = min(10, max_timeout - 1); below 5 s it leaves the watchdog off.
+            local max_timeout
+            max_timeout=$(cat "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout" 2>/dev/null || true)
+            if [[ $max_timeout =~ ^[0-9]+$ ]] && [ "$max_timeout" -lt 6 ]; then
+                printf 'WARN the hardware watchdog is not usable on this board/kernel: it reports a maximum timeout of %ss, too short to use safely, so the installer left it off and a hung system will not reboot itself. Rerunning the installer will not change this; check that the watchdog driver is loaded (on a Raspberry Pi: bcm2835_wdt; ls /dev/watchdog*) and that %s reports a maximum timeout of at least 6s\n' "$max_timeout" "/sys/class/watchdog/watchdog0/max_timeout" >&2
+            else
+                printf 'WARN a hardware watchdog device exists but VesselStack has not enabled it, so a hung system will not reboot itself. Fix: rerun the installer (VESSELSTACK_WATCHDOG=%s)\n' "$want" >&2
+            fi
         else
             printf 'INFO a hardware watchdog device exists, but VESSELSTACK_WATCHDOG=auto only enables it on a Raspberry Pi (set it to true to enable it here)\n'
         fi
@@ -2276,11 +3341,11 @@ check_journald() {
     fi
     command -v journalctl >/dev/null 2>&1 || return 0
     boots=$(timeout 10 journalctl --list-boots --no-pager 2>/dev/null || true)
-    if printf '%s\n' "$boots" | grep -Eq '^[[:space:]]*-1[[:space:]]'; then
+    if printf '%s\n' "$boots" | grep -E '^[[:space:]]*-1[[:space:]]' >/dev/null; then
         tail_text=$(timeout 10 journalctl -b -1 -n 80 --no-pager -o cat 2>/dev/null || true)
         if [ -z "$tail_text" ]; then
             printf '%s\n' "$unknown"
-        elif printf '%s\n' "$tail_text" | grep -Eiq 'Reached target (Shutdown|Final Step|System (Power Off|Reboot|Halt))|Shutting down\.|systemd-shutdown|System Shutdown|Late Shutdown Services|Journal stopped'; then
+        elif printf '%s\n' "$tail_text" | grep -Ei 'Reached target (Shutdown|Final Step|System (Power Off|Reboot|Halt))|Shutting down\.|systemd-shutdown|System Shutdown|Late Shutdown Services|Journal stopped' >/dev/null; then
             printf 'OK   previous boot ended with a clean shutdown\n'
         else
             printf 'INFO previous boot ended without a clean shutdown (power loss, crash or watchdog reset)\n'
@@ -2390,7 +3455,110 @@ check_alerts() {
         printf 'WARN ALERTS_ENABLE=true but vesselstack-alerts.timer is not active. Fix: rerun the installer, or sudo systemctl enable --now vesselstack-alerts.timer\n' >&2
     fi
     run_alerts_script doctor >&2 || true
+    check_alerts_partial_delivery
     return 0
+}
+
+# The last Telegram send counts as delivered when one chat got it; say so when some chats did not.
+# The state file is written by vesselstack-alerts.py; unreadable or absent means nothing to say.
+check_alerts_partial_delivery() {
+    local state=$VESSELSTACK_DATA/alerts/state.json failed
+    [ -r "$state" ] || return 0
+    failed=$(python3 -I -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        last = json.load(f).get("last_send") or {}
+except (OSError, ValueError, AttributeError):
+    sys.exit(0)
+chats = last.get("chats") if isinstance(last, dict) else None
+if last.get("ok") is True and isinstance(chats, dict):
+    bad = [c for c in chats.values() if isinstance(c, dict) and c.get("ok") is False]
+    if bad:
+        print("%d %d" % (len(bad), len(chats)))
+' "$state" 2>/dev/null) || return 0
+    [ -n "$failed" ] || return 0
+    printf 'WARN the last alert reached only some Telegram chats: %s of %s chats failed. Fix: check that each chat id is right and has started the bot, then: sudo vesselstackctl alerts test\n' \
+        "${failed%% *}" "${failed##* }" >&2
+}
+
+# Docker Engine before 28 does not drop traffic from other hosts to ports published on 127.0.0.1, so a
+# loopback-only port (InfluxDB, Prometheus, MQTT, Node-RED) can be reached from the same network segment.
+# Docker records any kill-API call on a running container (such as the `docker kill -s HUP` that older
+# VesselStack versions used to reload Mosquitto) as a manual stop, and does not start a restart: unless-stopped
+# container so marked at the next boot. `docker inspect` does not show the mark; the container's own
+# config.v2.json does. Prints the running vesselstack-* containers that carry it. Best effort: prints nothing
+# when Docker, the file (root only) or its format is unavailable.
+manual_stop_flagged_containers() {
+    local docker_root names
+    docker_root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || return 0
+    [ -n "$docker_root" ] || return 0
+    names=$(docker ps --filter name=vesselstack- --format '{{.Names}}' 2>/dev/null) || return 0
+    [ -n "$names" ] || return 0
+    # shellcheck disable=SC2086  # One container name per word.
+    docker inspect -f '{{.Name}} {{.Id}}' $names 2>/dev/null | python3 -I -c '
+import json, os, re, sys
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) != 2:
+        continue
+    name, cid = parts[0].lstrip("/"), parts[1]
+    if not re.fullmatch(r"vesselstack-[A-Za-z0-9_.-]+", name) or not re.fullmatch(r"[0-9a-f]{64}", cid):
+        continue
+    try:
+        with open(os.path.join(sys.argv[1], "containers", cid, "config.v2.json"), "rb") as config:
+            data = json.load(config)
+    except (OSError, ValueError):
+        continue
+    if isinstance(data, dict) and data.get("HasBeenManuallyStopped") is True:
+        print(name)
+' "$docker_root" 2>/dev/null || true
+}
+
+# Clears the manual-stop mark (see above) with one restart of each marked running container. Never fatal.
+repair_manual_stop_flags() {
+    local name
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        echo "NOTE: Docker had marked $name as manually stopped, so it would not start after a reboot; restarting it once to clear the mark." >&2
+        docker restart "$name" >/dev/null 2>&1 || echo "WARN: could not restart $name; run: sudo docker restart $name" >&2
+    done < <(manual_stop_flagged_containers)
+    return 0
+}
+
+# doctor: a running container that Docker would not start after the next reboot (see manual_stop_flagged_containers).
+check_manual_stop_flags() {
+    local names
+    names=$(manual_stop_flagged_containers | tr '\n' ' ')
+    names=${names% }
+    [ -z "$names" ] || printf 'WARN Docker marked %s as manually stopped, so it will not start after the next reboot. Fix: sudo vesselstackctl start\n' "$names" >&2
+    return 0
+}
+
+check_docker_engine_version() {
+    local version major
+    version=$(docker version -f '{{.Server.Version}}' 2>/dev/null) || return 0
+    major=${version%%.*}
+    case "$major" in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$major" -lt 28 ]; then
+        printf 'WARN Docker Engine %s is older than 28: ports published only on 127.0.0.1 (InfluxDB, Prometheus, MQTT, Node-RED) can be reached by other devices on the same network segment. Fix: update Docker Engine to 28 or later, or enable the firewall (VESSELSTACK_FIREWALL_ENABLE)\n' "$version" >&2
+    else
+        printf 'OK   Docker Engine %s keeps loopback-published ports on this machine\n' "$version"
+    fi
+}
+
+# The installer writes a read-only InfluxDB token; without it Grafana, Boat Chat and alerts use the admin token.
+check_influx_read_token() {
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,influxdb,*) return 0 ;; esac
+    # The installer stores the admin token as INFLUXDB_READ_TOKEN when it cannot mint a read-only one and
+    # leaves this one-line marker, so a present key alone does not prove the token is read-only.
+    local marker="$VESSELSTACK_ROOT/config/.influx-read-token-fallback" line
+    if [ -f "$marker" ]; then
+        IFS= read -r line < "$marker" || true
+        printf 'WARN %s (%s). Fix: re-run the installer once InfluxDB is running\n' "${line:-the InfluxDB admin token is in use as the read token}" "$marker" >&2
+    elif [ -z "${INFLUXDB_READ_TOKEN:-}" ]; then
+        printf 'WARN %s has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts are using the InfluxDB admin token. Fix: re-run the installer\n' "$ENV_FILE" >&2
+    fi
 }
 
 # run_alerts_script SUBCOMMAND: runs the dispatcher as the service user so the state file it
@@ -2561,7 +3729,7 @@ remote_enable() {
     command -v tailscale >/dev/null 2>&1 || remote_install_package || return 1
     command -v tailscale >/dev/null 2>&1 || { echo "Tailscale is still not installed; see the messages above." >&2; return 1; }
     if [ "$key_stdin" -eq 1 ]; then
-        if ! tailscale up --help 2>&1 | grep -A3 -- '--auth-key' | grep -q 'file:'; then
+        if ! tailscale up --help 2>&1 | grep -A3 -- '--auth-key' | grep 'file:' >/dev/null; then
             echo "Refusing --auth-key-stdin: the installed Tailscale cannot read an auth key from a file, and a key on the command line would be visible in the process list. Run without the flag and sign in with the link it prints." >&2
             return 1
         fi
@@ -2634,7 +3802,7 @@ remote_disable() {
     [ ! -f "$REMOTE_HOST_RECORD" ] || recorded=$(head -n 1 "$REMOTE_HOST_RECORD")
     if [ -n "$recorded" ] && [[ "$recorded" =~ ^[a-z0-9.-]+:[0-9]+$ ]]; then
         remote_hosts_edit remove "$recorded" || echo "WARN could not update CONTROL_PANEL_ALLOWED_HOSTS" >&2
-    elif [ -f "$ROOT/config/control-panel.env" ] && env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_ALLOWED_HOSTS | grep -qi "\.ts\.net:$REMOTE_SERVE_PORT"; then
+    elif [ -f "$ROOT/config/control-panel.env" ] && env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_ALLOWED_HOSTS | grep -i "\.ts\.net:$REMOTE_SERVE_PORT" >/dev/null; then
         echo "WARN no record of the tailnet name VesselStack added; removing every *.ts.net:$REMOTE_SERVE_PORT entry from CONTROL_PANEL_ALLOWED_HOSTS" >&2
         remote_hosts_edit remove "*.ts.net:$REMOTE_SERVE_PORT" || echo "WARN could not update CONTROL_PANEL_ALLOWED_HOSTS" >&2
     fi
@@ -2645,7 +3813,7 @@ remote_disable() {
     if command -v tailscale >/dev/null 2>&1; then
         tailscale serve "--https=$REMOTE_SERVE_PORT" off || echo "WARN tailscale serve --https=$REMOTE_SERVE_PORT off failed" >&2
         # Only the Node-RED handler, and only when it is enabled or still published.
-        if [ "${NODERED_ENABLE:-false}" = true ] || timeout 5 tailscale serve status 2>/dev/null | grep -q ":$REMOTE_NODERED_SERVE_PORT"; then
+        if [ "${NODERED_ENABLE:-false}" = true ] || timeout 5 tailscale serve status 2>/dev/null | grep ":$REMOTE_NODERED_SERVE_PORT" >/dev/null; then
             tailscale serve "--https=$REMOTE_NODERED_SERVE_PORT" off || echo "WARN tailscale serve --https=$REMOTE_NODERED_SERVE_PORT off failed" >&2
         fi
     fi
@@ -2742,7 +3910,7 @@ check_remote() {
         return 0
     fi
     printf 'INFO Tailscale connected as %s\n' "${name:-this device}"
-    if [ "${REMOTE_PANEL_SERVE:-true}" = true ] && ! timeout 5 tailscale serve status 2>/dev/null | grep -q ":$REMOTE_SERVE_PORT"; then
+    if [ "${REMOTE_PANEL_SERVE:-true}" = true ] && ! timeout 5 tailscale serve status 2>/dev/null | grep ":$REMOTE_SERVE_PORT" >/dev/null; then
         echo 'WARN the Control Panel is not published on the tailnet (tailscale serve is empty). Fix: sudo vesselstackctl remote enable' >&2
     fi
     return 0
@@ -2753,7 +3921,7 @@ check_nodered() {
     local code bind=${NODERED_BIND_ADDRESS:-127.0.0.1} host=127.0.0.1 dash_code
     [ "${NODERED_ENABLE:-false}" = true ] || return 0
     [ "$bind" = 0.0.0.0 ] || host=$bind
-    if ! docker inspect -f '{{.State.Running}}' vesselstack-nodered 2>/dev/null | grep -qx true; then
+    if ! docker inspect -f '{{.State.Running}}' vesselstack-nodered 2>/dev/null | grep -x true >/dev/null; then
         printf 'WARN Node-RED is enabled but its container is not running. Fix: sudo vesselstackctl start; logs: sudo docker logs vesselstack-nodered\n'
         return 0
     fi
@@ -2775,11 +3943,187 @@ check_nodered() {
     return 0
 }
 
+# First-run owner accounts. Signal K and Home Assistant let the first visitor create the
+# owner/admin account. Read-only: these functions never create accounts or change settings.
+# claim_classify KIND < BODY prints unclaimed, claimed, nosecurity, indeterminate (valid JSON
+# without a usable answer) or unknown (no JSON body). Same field semantics as the installer's
+# firstrun-check block (install.sh); tests/test_claim.py checks that both agree.
+claim_classify() {
+    python3 -I -c '
+import json, sys
+kind = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("unknown"); sys.exit(0)
+if kind == "signalk":
+    if not isinstance(data, dict):
+        print("indeterminate"); sys.exit(0)
+    # Signal K 2.x (tokensecurity getLoginStatus) adds noUsers: true only while security has
+    # no users and otherwise omits it; authenticationRequired is true whenever security is on.
+    # The no-security handler answers authenticationRequired: false without noUsers.
+    value = data.get("noUsers")
+    required = data.get("authenticationRequired")
+    if value is True:
+        print("unclaimed")
+    elif value is False or ("noUsers" not in data and required is True):
+        print("claimed")
+    elif "noUsers" not in data and required is False:
+        print("nosecurity")
+    else:
+        print("indeterminate")
+else:
+    steps = [s for s in data if isinstance(s, dict) and s.get("step") == "user"] if isinstance(data, list) else []
+    if not steps:
+        print("unknown")
+    else:
+        print("claimed" if steps[0].get("done") is True else "unclaimed")
+' "$1" 2>/dev/null || echo unknown
+}
+
+# claim_probe KIND URL: one attempt, no retries; prints the state (unknown when unreachable).
+claim_probe() {
+    local body
+    if body=$(curl --fail --silent --max-time 5 "$2" 2>/dev/null); then
+        printf '%s' "$body" | claim_classify "$1"
+    else
+        echo unknown
+    fi
+}
+
+# claim_services prints one NAME<TAB>URL<TAB>STATE line per service whose owner account matters:
+# Signal K in Docker mode (probed), native mode (state "native": not probed, reminder only),
+# existing mode skipped; Home Assistant unless the component is disabled.
+claim_services() {
+    case "${SIGNALK_MODE:-existing}" in
+        docker)
+            if [ -n "${SIGNALK_URL:-}" ]; then
+                printf 'Signal K\t%s\t%s\n' "${SIGNALK_URL%/}" "$(claim_probe signalk "${SIGNALK_URL%/}/skServer/loginStatus")"
+            fi ;;
+        native) local sk_url=${SIGNALK_URL%/}; printf 'Signal K\t%s\tnative\n' "${sk_url:-the Signal K web UI}" ;;
+    esac
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
+        *,homeassistant,*) ;;
+        *)
+            if [ -n "${HOME_ASSISTANT_URL:-}" ]; then
+                printf 'Home Assistant\t%s\t%s\n' "${HOME_ASSISTANT_URL%/}" "$(claim_probe homeassistant "${HOME_ASSISTANT_URL%/}/api/onboarding")"
+            fi ;;
+    esac
+    return 0
+}
+
+check_firstrun_accounts() {
+    local name url state failed=0
+    while IFS=$'\t' read -r name url state; do
+        case "$state" in
+            claimed) printf 'OK   %s owner account exists (%s)\n' "$name" "$url" ;;
+            unclaimed)
+                printf 'FAIL %s has no owner account yet (%s): the first visitor becomes owner; run: sudo vesselstackctl claim\n' "$name" "$url" >&2
+                failed=1 ;;
+            nosecurity)
+                printf 'FAIL %s has no security enabled (%s): anyone on the network can change settings; open it from a trusted device and enable security with an admin account (see: sudo vesselstackctl claim)\n' "$name" "$url" >&2
+                failed=1 ;;
+            native) printf 'INFO %s (native) owner account not checked: if it has no admin account yet, the first visitor to %s becomes owner\n' "$name" "$url" ;;
+            indeterminate) printf 'WARN could not confirm whether %s has an owner account (%s answered, but not in a form VesselStack recognizes); open it from a trusted device to check; run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
+            *) printf 'WARN could not confirm whether %s has an owner account (%s unreachable or gave no JSON answer); run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
+        esac
+    done < <(claim_services)
+    return "$failed"
+}
+
+# claim_report LINES prints each service's claim status and, for an unclaimed one, the address
+# to open. Returns 0 when nothing is left to claim, 1 when one is unclaimed or has security off,
+# 2 when a status is unknown (and none is unclaimed).
+claim_report() {
+    local name url state host port short rc=0 unknown=0
+    while IFS=$'\t' read -r name url state; do
+        [ -n "$name" ] || continue
+        case "$state" in
+            claimed) printf '%-15s claimed: an owner account exists (%s)\n' "$name" "$url" ;;
+            unclaimed|nosecurity)
+                rc=1
+                if [ "$state" = unclaimed ]; then
+                    printf '%-15s UNCLAIMED: the first visitor becomes the owner. Open it now from a trusted device and create the owner account:\n' "$name"
+                else
+                    printf '%-15s SECURITY OFF: anyone on the network can change settings. Open it now from a trusted device and enable security with an admin account:\n' "$name"
+                fi
+                printf '%-15s   %s\n' '' "$url"
+                read -r host port < <(url_host_port "$url" 80)
+                case "$host" in
+                    127.0.0.1|localhost|'[::1]')
+                        short=$(hostname 2>/dev/null || true)
+                        short=${short%%.*}
+                        if [ -n "$short" ]; then
+                            printf '%-15s   from another device: http://%s.local:%s (that browser must be able to reach this machine)\n' '' "$short" "$port"
+                        fi ;;
+                esac ;;
+            native) printf '%-15s not checked (native server): if it has no admin account yet, the first visitor to %s becomes the owner\n' "$name" "$url" ;;
+            indeterminate) unknown=1
+               printf '%-15s unknown: %s answered, but not in a form VesselStack recognizes; open it from a trusted device to check\n' "$name" "$url" ;;
+            *) unknown=1
+               printf '%-15s unknown: could not read the claim status from %s (not reachable yet, or no JSON answer)\n' "$name" "$url" ;;
+        esac
+    done <<< "$1"
+    [ "$rc" -eq 0 ] && [ "$unknown" -eq 1 ] && rc=2
+    return "$rc"
+}
+
+# vesselstackctl claim [--wait [SECONDS]]: report-only. Never creates accounts or changes settings.
+claim_command() {
+    local wait=0 waiting=0 timeout=600 interval=${VESSELSTACK_CLAIM_INTERVAL:-10} start lines previous='' rc
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait)
+                wait=1
+                if [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]]; then timeout=$2; shift; fi ;;
+            --wait=*)
+                wait=1; timeout=${1#--wait=}
+                [[ "$timeout" =~ ^[0-9]+$ ]] || { echo "Invalid --wait value: $timeout" >&2; return 2; } ;;
+            -h|--help)
+                echo 'Usage: vesselstackctl claim [--wait [SECONDS]]'
+                echo 'Show whether Signal K and Home Assistant have an owner account; --wait re-checks every 10 s'
+                echo '(default 600 s) until all are claimed. Never creates accounts or changes settings.'
+                return 0 ;;
+            *) echo "Unknown claim option: $1" >&2; return 2 ;;
+        esac
+        shift
+    done
+    [[ "$interval" =~ ^[0-9]+$ ]] || interval=10
+    start=$SECONDS
+    while :; do
+        lines=$(claim_services)
+        rc=0
+        if [ "$lines" != "$previous" ]; then
+            claim_report "$lines" || rc=$?
+            previous=$lines
+        else
+            claim_report "$lines" >/dev/null || rc=$?
+        fi
+        if [ -z "$lines" ]; then
+            echo 'Nothing to claim: no managed Signal K or Home Assistant owner account to check.'
+        fi
+        if [ "$rc" -eq 0 ] || [ "$wait" -eq 0 ] || [ $((SECONDS - start)) -ge "$timeout" ]; then break; fi
+        if [ "$waiting" -eq 0 ]; then
+            echo "Waiting up to ${timeout} s for the owner accounts (checking every ${interval} s; Ctrl-C stops waiting)..."
+            waiting=1
+        fi
+        sleep "$interval"
+    done
+    if [ "$rc" -eq 0 ] && [ -n "$lines" ]; then
+        echo 'Nothing left to claim.'
+    elif [ "$wait" -eq 1 ]; then
+        echo "Still not claimed after waiting ${timeout} s." >&2
+    fi
+    return "$rc"
+}
+
 doctor_stack() {
     local failed=0 command free_kib
     printf 'VesselStack diagnostics\n\n'
     check_restore_state || failed=1
     check_restore_leftovers
+    check_resume_state || failed=1
+    check_env_grammar || failed=1
     check_install_state || failed=1
     for command in docker curl tar sha256sum python3 systemctl; do
         if command -v "$command" >/dev/null 2>&1; then
@@ -2789,6 +4133,9 @@ doctor_stack() {
             failed=1
         fi
     done
+    check_docker_engine_version
+    check_manual_stop_flags
+    check_influx_read_token
     if "${COMPOSE[@]}" config --quiet; then
         echo 'OK   Compose configuration is valid'
     else
@@ -2815,6 +4162,8 @@ doctor_stack() {
     check_alerts
     check_nodered
     check_remote
+    check_firstrun_accounts || failed=1
+    check_signalk_data doctor
     check_power
     component_versions_lines doctor || failed=1
     status_stack quiet || failed=1
@@ -2945,10 +4294,13 @@ check_backup_destination() {
                         # The unmounted folder stays empty: the archive goes to the system-disk folder.
                         BACKUP_REDIRECT=${VS_BACKUP_ONCE_TARGET:-$SYSTEM_BACKUP_DIR}
                         destination=$BACKUP_REDIRECT
-                    elif mountpoint -q "$mount_dir"; then
-                        verify_mounted_destination "$destination" "$mount_dir" || return 1
                     fi
                 fi
+            fi
+            # Every backup to a mounted drive is checked, not only one mounted just now: a drive that
+            # was already mounted may carry a folder owned by another user or a symbolic link.
+            if [ -z "$BACKUP_REDIRECT" ] && mountpoint -q "$mount_dir"; then
+                verify_mounted_destination "$destination" "$mount_dir" || return 1
             fi
             ;;
         *) ;;
@@ -3015,7 +4367,7 @@ system_disk_once_target() {
 }
 
 check_backup_tree_overlap() {
-    python3 - "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$1" <<'PY'
+    python3 -I - "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$1" <<'PY'
 import pathlib
 import sys
 
@@ -3025,6 +4377,83 @@ if backup == pathlib.Path("/"):
 if backup == root or root in backup.parents or backup == data or data in backup.parents:
     raise SystemExit("Backup destination must be outside the VesselStack application and data trees")
 PY
+}
+
+# flush_backup_files PATH...: writes each path (and its filesystem) to disk; `sync -f` where available,
+# plain `sync` otherwise. Fails when a flush fails.
+flush_backup_files() {
+    local path
+    for path in "$@"; do
+        sync -f -- "$path" 2>/dev/null || sync || return 1
+    done
+}
+
+# Prints the size in KiB of the newest archive in DIRECTORY that has a manifest, or nothing.
+newest_verified_archive_kib() {
+    local directory=$1 file newest='' bytes
+    while IFS= read -r -d '' file; do
+        { [ -f "$file.sha256" ] && [ ! -L "$file.sha256" ]; } || continue
+        if [ -z "$newest" ] || [ "$file" -nt "$newest" ]; then newest=$file; fi
+    done < <(find "$directory" -maxdepth 1 -type f -name 'vesselstack-*.tar.gz' -print0 2>/dev/null)
+    [ -n "$newest" ] || return 0
+    bytes=$(stat -c %s -- "$newest") || return 0
+    printf '%s\n' $(((bytes + 1023) / 1024))
+}
+
+# check_backup_free_space DIRECTORY: exits 1, before anything is stopped, when DIRECTORY cannot hold
+# an archive about the size of the newest verified one plus 10 percent (or the trees to archive).
+check_backup_free_space() {
+    local directory=$1 base_kib need_kib free_kib line total=0
+    base_kib=$(newest_verified_archive_kib "$directory")
+    if ! [[ $base_kib =~ ^[0-9]+$ ]]; then
+        while read -r line _; do
+            [[ $line =~ ^[0-9]+$ ]] || { total=-1; break; }
+            total=$((total + line))
+        done < <(du -sk -- "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" 2>/dev/null)
+        if [ "$total" -le 0 ]; then
+            echo "WARNING: could not estimate the size of the backup; the free space on ${directory//[![:print:]]/?} was not checked" >&2
+            return 0
+        fi
+        base_kib=$total
+    fi
+    need_kib=$((base_kib + base_kib / 10 + 1))
+    free_kib=$(df -Pk -- "$directory" 2>/dev/null | awk 'NR==2 {print $4}')
+    if ! [[ $free_kib =~ ^[0-9]+$ ]]; then
+        echo "WARNING: could not read the free space on ${directory//[![:print:]]/?}; it was not checked" >&2
+        return 0
+    fi
+    if [ "$free_kib" -lt "$need_kib" ]; then
+        echo "Refusing to back up: ${directory//[![:print:]]/?} has $((free_kib / 1024)) MiB free but the archive needs about $((need_kib / 1024)) MiB. Nothing was stopped." >&2
+        exit 1
+    fi
+}
+
+# remove_orphaned_scheduled_archives DIRECTORY: a scheduled run killed mid-write (power loss) leaves a
+# vesselstack-scheduled-*.tar.gz without .sha256 that retention never sees. Removes such archives older
+# than the newest verified scheduled archive (or older than 24 hours when there is none). Manual and
+# pre-update archives and anything with a manifest are never touched.
+remove_orphaned_scheduled_archives() {
+    local directory=$1 file name newest=''
+    local -a orphans=()
+    while IFS= read -r -d '' file; do
+        name=${file##*/}
+        [[ $name =~ ^vesselstack-scheduled-[0-9]{8}T[0-9]{6}([0-9]{9})?Z(-[0-9]+){1,2}\.tar\.gz$ ]] || continue
+        { [ -f "$file" ] && [ ! -L "$file" ]; } || continue
+        if [ -e "$file.sha256" ] || [ -L "$file.sha256" ]; then
+            if [ -f "$file.sha256" ] && { [ -z "$newest" ] || [ "$file" -nt "$newest" ]; }; then newest=$file; fi
+        else
+            orphans+=("$file")
+        fi
+    done < <(find "$directory" -maxdepth 1 -type f -name 'vesselstack-scheduled-*.tar.gz' -print0 2>/dev/null)
+    for file in ${orphans[@]+"${orphans[@]}"}; do
+        if [ -n "$newest" ]; then
+            [ "$file" -ot "$newest" ] || continue
+        elif [ -z "$(find "$file" -maxdepth 0 -mmin +1440 -print 2>/dev/null)" ]; then
+            continue
+        fi
+        rm -f -- "$file"
+        echo "Removed incomplete scheduled backup ${file##*/}" >&2
+    done
 }
 
 backup_stack() {
@@ -3055,7 +4484,7 @@ backup_stack() {
         fi
     fi
     destination=${destination:-${VESSELSTACK_BACKUP:-/var/backups/vesselstack}}
-    destination=$(python3 - "$destination" <<'PY'
+    destination=$(python3 -I - "$destination" <<'PY'
 import os, sys
 print(os.path.realpath(sys.argv[1]))
 PY
@@ -3083,7 +4512,7 @@ PY
     archive_created=0 archive_verified=0 BK_ARCHIVE='' BK_MANIFEST=''
     sample_timer_active=0 indexer_timer_active=0 chat_active=0 telegram_active=0 displays_active=0 signalk_active=0 socketcan_active=0
     declare -ga was_compose_services=()
-    local stamp archive manifest
+    local stamp archive manifest compose_running compose_restarting
     local -a extras
     check_backup_tree_overlap "$destination"
     check_backup_destination "$destination" "$allow_unmounted"
@@ -3106,8 +4535,20 @@ PY
     fi
     manifest="$archive.sha256"
     BK_ARCHIVE=$archive BK_MANIFEST=$manifest
-    install -d -m 0700 "$destination"
-    mapfile -t was_compose_services < <("${COMPOSE[@]}" ps --status running --services 2>/dev/null || true)
+    # Created private when missing; an existing folder keeps the mode its owner gave it.
+    [ -d "$destination" ] || install -d -m 0700 -- "$destination"
+    if [ "$scheduled" -eq 1 ]; then
+        remove_orphaned_scheduled_archives "$destination"
+    fi
+    check_backup_free_space "$destination"
+    # A failed query must abort now: an empty list would make `compose down` remove everything and the
+    # exit trap restart nothing. Restarting containers belong to the stack too and are brought back.
+    if ! compose_running=$("${COMPOSE[@]}" ps --status running --services 2>/dev/null) || \
+       ! compose_restarting=$("${COMPOSE[@]}" ps --status restarting --services 2>/dev/null); then
+        echo "Refusing to back up: the list of running services could not be read from Docker Compose, so the stack could not be restarted afterwards. Nothing was stopped." >&2
+        exit 1
+    fi
+    mapfile -t was_compose_services < <(printf '%s\n%s\n' "$compose_running" "$compose_restarting" | awk 'NF && !seen[$0]++')
     if systemctl is-active --quiet vesselstack-chat.service; then chat_active=1; fi
     if systemctl is-active --quiet vesselstack-chat-telegram.service; then telegram_active=1; fi
     if systemctl is-active --quiet vesselstack-displays-bridge.service; then displays_active=1; fi
@@ -3115,18 +4556,13 @@ PY
     if systemctl is-active --quiet vesselstack-socketcan.service; then socketcan_active=1; fi
     if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then sample_timer_active=1; fi
     if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then indexer_timer_active=1; fi
+    # Nothing is stopped until the durable record of what to bring back has been written (or refused).
+    BK_SERVICES='' BK_UNITS='' BK_MODE=recorded BK_RECORDED=0
+    backup_record_begin || exit 1
     cleanup_backup() {
-        local rc=$? recovery_failed=0 service
-        if [ "$socketcan_active" -eq 1 ]; then systemctl start vesselstack-socketcan.service || recovery_failed=1; fi
-        if [ "${#was_compose_services[@]}" -gt 0 ]; then
-            "${COMPOSE[@]}" up -d "${was_compose_services[@]}" || recovery_failed=1
-        fi
-        if [ "$signalk_active" -eq 1 ]; then systemctl start vesselstack-signalk.service || recovery_failed=1; fi
-        if [ "$chat_active" -eq 1 ]; then systemctl start vesselstack-chat.service || recovery_failed=1; fi
-        if [ "$telegram_active" -eq 1 ]; then systemctl start vesselstack-chat-telegram.service || recovery_failed=1; fi
-        if [ "$displays_active" -eq 1 ]; then systemctl start vesselstack-displays-bridge.service || recovery_failed=1; fi
-        if [ "$sample_timer_active" -eq 1 ]; then systemctl start vesselstack-telemetry-sample.timer || recovery_failed=1; fi
-        if [ "$indexer_timer_active" -eq 1 ]; then systemctl start vesselstack-telemetry-indexer.timer || recovery_failed=1; fi
+        local rc=$? recovery_failed=0
+        # A failed restart leaves the record in place, so `resume`, the next boot or the next backup finishes it.
+        backup_restart_stack || recovery_failed=1
         [ "$recovery_failed" -eq 1 ] && echo "Backup recovery failed; inspect service state" >&2
         # A failed run must not leave a partial archive behind (a drive sized for KEEP archives would
         # otherwise fill up). Only files this invocation created and has not yet verified are removed.
@@ -3146,6 +4582,9 @@ PY
         exit 1
     fi
     archive_created=1
+    # The S flag keeps symbolic link targets as they are: without it GNU tar also prefixes every link target
+    # (0.9.1 and earlier did, so node_modules/.bin/x -> vesselstack-backup/../pkg/x). Member names and hard
+    # link targets, which name members, get the prefix. Restore strips the prefix from old link targets.
     tar --numeric-owner -czf "$archive" \
         --exclude="${VESSELSTACK_ROOT#/}/boat-chat/.venv" \
         --exclude="${VESSELSTACK_ROOT#/}/boat-chat/__pycache__" \
@@ -3153,9 +4592,14 @@ PY
         --exclude="${VESSELSTACK_ROOT#/}/displays/__pycache__" \
         --exclude="${VESSELSTACK_ROOT#/}/build" \
         --exclude="${VESSELSTACK_ROOT#/}/var/lib/vesselstack" \
-        --transform 's,^,vesselstack-backup/,' \
+        --transform 's,^,vesselstack-backup/,S' \
         "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${extras[@]}"
     sha256sum "$archive" > "$manifest"
+    # Flush before trusting: a verified archive must be on disk, not only in the page cache.
+    if ! flush_backup_files "$archive" "$manifest" "$destination"; then
+        echo "Backup failed: the archive could not be flushed to disk. The partial archive was removed." >&2
+        exit 1
+    fi
     verify_backup "$archive" >/dev/null
     archive_verified=1
     chmod 0600 "$archive" "$manifest"
@@ -3207,9 +4651,10 @@ record_last_archive() {
 # their .sha256) beyond KEEP. Only regular files named exactly like a scheduled archive
 # (vesselstack-scheduled-<UTC stamp>[-suffix].tar.gz) with an adjacent regular .sha256 in DIRECTORY
 # itself are considered; manual and pre-update backups, other files and the archive just written
-# are never touched. The stamp is fixed-width, so name order is age order.
+# are never touched. Age is the file's modification time with the name as tie-break: a Raspberry Pi has
+# no real-time clock, so the UTC stamp in a name written before the clock was set can be wrong.
 prune_scheduled_backups() {
-    local directory=$1 keep=$2 current=$3 file name total excess removed=0 errfile
+    local directory=$1 keep=$2 current=$3 file name total excess removed=0 errfile mtime listing=''
     local -a candidates=()
     if ! [[ $keep =~ ^[1-9][0-9]{0,2}$ ]] || ! [ "$keep" -le 365 ]; then
         echo "WARNING: VESSELSTACK_BACKUP_KEEP is not a whole number from 1 to 365; no old backups were pruned" >&2
@@ -3220,12 +4665,19 @@ prune_scheduled_backups() {
         name=${file##*/}
         [[ $name =~ ^vesselstack-scheduled-[0-9]{8}T[0-9]{6}([0-9]{9})?Z(-[0-9]+){1,2}\.tar\.gz$ ]] || continue
         if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$file.sha256" ] || [ -L "$file.sha256" ]; then continue; fi
-        candidates+=("$file")
-    done < <(find "$directory" -maxdepth 1 -type f -name 'vesselstack-scheduled-*.tar.gz' -print0 2>"$errfile" | LC_ALL=C sort -z)
+        mtime=$(stat -c '%Y' -- "$file" 2>/dev/null) || continue
+        [[ $mtime =~ ^[0-9]+$ ]] || continue
+        listing+="$mtime $name"$'\n'
+    done < <(find "$directory" -maxdepth 1 -type f -name 'vesselstack-scheduled-*.tar.gz' -print0 2>"$errfile")
     if [ -s "$errfile" ]; then
         echo "WARNING: listing $directory for old scheduled backups reported errors: $(head -c 300 "$errfile" | tr -c '[:print:]' '?')" >&2
     fi
     rm -f -- "$errfile"
+    # Oldest first: modification time, then name. Names passed the pattern above, so they hold no spaces.
+    while read -r mtime name; do
+        [ -n "$name" ] || continue
+        candidates+=("$directory/$name")
+    done < <(printf '%s' "$listing" | LC_ALL=C sort -k1,1n -k2,2)
     total=${#candidates[@]}
     excess=$((total - keep))
     [ "$excess" -gt 0 ] || return 0
@@ -3245,7 +4697,7 @@ verify_backup() {
     expected=$(awk 'NF {print $1; exit}' "$archive.sha256")
     actual=$(sha256sum "$archive" | awk '{print $1}')
     [ "$expected" = "$actual" ] || { echo "Backup checksum does not match requested archive" >&2; exit 1; }
-    python3 - "$archive" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$SYSTEMD_DIR" "$SBIN_DIR" \
+    python3 -I - "$archive" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$SYSTEMD_DIR" "$SBIN_DIR" \
         "$SYSTEM_ROOT/etc/vesselstack/update.env" <<'PY'
 import pathlib
 import sys
@@ -3266,7 +4718,49 @@ def contained(path):
     return path.parent == systemd_base and path.name.startswith("vesselstack-")
 
 with tarfile.open(archive, "r:gz") as bundle:
-    for member in bundle.getmembers():
+    members = bundle.getmembers()
+    # A link whose target walks through another link member could leave the tree once both are
+    # extracted, though each looks contained on its own. Such a walk is resolved as the kernel would
+    # (npm link and workspaces under node_modules rely on it) and refused only when it ends outside.
+    # Backups made by 0.9.1 and earlier stored every symbolic link target with the prefix
+    # "vesselstack-backup/" in front. Restore extracts with a transform that strips exactly that one prefix
+    # from symbolic link targets (never from names or hard links), so the text checked here is the text the
+    # restore writes. The string is stripped before any path parsing: "vesselstack-backup//etc" is absolute.
+    legacy = "vesselstack-backup/"
+
+    def sym_target(member):
+        text = member.linkname
+        return text[len(legacy):] if text.startswith(legacy) else text
+
+    symlinks = {pathlib.PurePosixPath(m.name): sym_target(m) for m in members if m.issym()}
+
+    def resolve(member, path):
+        # A symbolic link is relative to its folder; a hard link names a member from the archive root.
+        # The last step of a hard link is not followed: link() makes a hard link to a symbolic link itself.
+        steps = list(((path.parent / sym_target(member)) if member.issym() else pathlib.PurePosixPath(member.linkname)).parts)
+        parts = []
+        hops = 0
+        while steps:
+            part = steps.pop(0)
+            if part == "..":
+                if not parts:
+                    raise SystemExit(f"Unsafe link target: {member.name}")
+                parts.pop()
+            elif part != ".":
+                parts.append(part)
+                here = pathlib.PurePosixPath(*parts)
+                if here in symlinks and (steps or member.issym()):
+                    hops += 1
+                    if hops > 40:
+                        raise SystemExit(f"Unsafe link (a loop or more than 40 links deep): {member.name}")
+                    target = pathlib.PurePosixPath(symlinks[here])
+                    if target.is_absolute():
+                        raise SystemExit(f"Unsafe absolute link: {member.name}")
+                    steps = list((here.parent / target).parts) + steps
+                    parts = []
+        return pathlib.PurePosixPath(*parts)
+
+    for member in members:
         path = pathlib.PurePosixPath(member.name)
         if path.is_absolute() or ".." in path.parts or not contained(path):
             raise SystemExit(f"Unsafe backup member: {member.name}")
@@ -3275,17 +4769,15 @@ with tarfile.open(archive, "r:gz") as bundle:
         if not member.issym() and member.mode & 0o7000:
             raise SystemExit(f"Refusing setuid/setgid/sticky member: {member.name}")
         if member.issym() or member.islnk():
-            target = pathlib.PurePosixPath(member.linkname)
+            target = pathlib.PurePosixPath(sym_target(member) if member.issym() else member.linkname)
             if target.is_absolute():
                 raise SystemExit(f"Unsafe absolute link: {member.name}")
-            parts = []
-            for part in (path.parent / target).parts:
-                if part == "..":
-                    if parts:
-                        parts.pop()
-                elif part != ".":
-                    parts.append(part)
-            if not contained(pathlib.PurePosixPath(*parts)):
+            resolved = resolve(member, path)
+            # On extraction a hard link to a symbolic link becomes a second symbolic link with the same text,
+            # read from the hard link's own folder: refused rather than resolved twice.
+            if member.islnk() and resolved in symlinks:
+                raise SystemExit(f"Unsafe hard link to a symbolic link: {member.name}")
+            if not contained(resolved):
                 raise SystemExit(f"Unsafe link target: {member.name}")
 PY
     root_path=${VESSELSTACK_ROOT#/}
@@ -3322,7 +4814,7 @@ PY
 # The unit names this CLI manages. Restore removes only these when the restored release
 # does not have them; any other vesselstack-* unit (for example one the owner made) is kept.
 restore_known_units() {
-    printf '%s\n' vesselstack-firewall.service vesselstack-homepage-refresh.service \
+    printf '%s\n' vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service \
         vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.service \
         vesselstack-telemetry-indexer.timer vesselstack-telemetry-sample.service vesselstack-telemetry-sample.timer \
         vesselstack-signalk.service vesselstack-socketcan.service vesselstack-displays-bridge.service \
@@ -3353,7 +4845,7 @@ restore_external_candidates() {
         printf '%s\n' "$SYSTEMD_DIR/$unit"
     done <<< "$known"
     printf '%s\n' "$SYSTEMD_DIR/timers.target.wants/vesselstack-backup.timer" "$SYSTEMD_DIR/timers.target.wants/vesselstack-alerts.timer"
-    for unit in vesselstack-firewall.service vesselstack-homepage-refresh.service vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.timer \
+    for unit in vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.timer \
         vesselstack-telemetry-sample.timer vesselstack-signalk.service vesselstack-socketcan.service \
         vesselstack-displays-bridge.service vesselstack-control-panel.service; do
         printf '%s\n' "$SYSTEMD_DIR/multi-user.target.wants/$unit"
@@ -3392,6 +4884,16 @@ restore_external_allowed() {
         "$SYSTEMD_DIR"/*|"$SBIN_DIR"/*|"$LIBEXEC_DIR"/*|"$SYSTEM_ROOT/etc/vesselstack/update.env") return 0 ;;
     esac
     return 1
+}
+# restore_durable_rename JOURNAL TMP TARGET: flushes TMP to disk, renames it onto TARGET and flushes the
+# folder, so a power cut leaves either the old file or the complete new one. A link has no data to flush.
+restore_durable_rename() {
+    local journal=$1 tmp=$2 target=$3
+    if [ ! -L "$tmp" ]; then
+        python3 -I "$journal/restore_journal.py" fsync-tree "$tmp" || return 1
+    fi
+    mv -f -- "$tmp" "$target" || return 1
+    python3 -I "$journal/restore_journal.py" fsync-dir "$(dirname -- "$target")"
 }
 # Make an appended journal file, and its directory entry, durable.
 restore_sync_file() {
@@ -3484,7 +4986,7 @@ restore_restore_externals() {
             rm -f -- "$tmp"
             # A link that points at a directory would take the rename inside the directory.
             if [ -L "$p" ] && [ -d "$p" ]; then rm -f -- "$p" || failed=1; fi
-            if ! cp -a -- "$journal/files/$rel" "$tmp" || ! mv -f -- "$tmp" "$p"; then
+            if ! cp -a -- "$journal/files/$rel" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$p"; then
                 rm -f -- "$tmp"
                 failed=1
             fi
@@ -3513,7 +5015,7 @@ restore_publish_externals() {
         install -d -m 0755 "$(dirname "$target")" || return 1
         tmp=$(mktemp "$(dirname "$target")/.restore-publish.XXXXXX") || return 1
         rm -f -- "$tmp" || return 1
-        if ! cp -a -- "$src" "$tmp" || ! mv -f -- "$tmp" "$target"; then
+        if ! cp -a -- "$src" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$target"; then
             rm -f -- "$tmp"
             return 1
         fi
@@ -3529,15 +5031,19 @@ restore_unit_label() {
         vesselstack-backup.service) printf 'scheduled backup job' ;;
         vesselstack-alerts.timer) printf 'Telegram alerts' ;;
         vesselstack-alerts.service) printf 'Telegram alerts job' ;;
+        vesselstack-signalk-token.timer) printf 'Signal K token check' ;;
+        vesselstack-signalk-token.service) printf 'Signal K token check job' ;;
         vesselstack-chat.service) printf 'Boat Chat' ;;
         vesselstack-chat-telegram.service) printf 'Boat Chat on Telegram' ;;
         vesselstack-displays-bridge.service) printf 'displays' ;;
         vesselstack-control-panel.service) printf 'Control Panel' ;;
         vesselstack-firewall.service) printf 'firewall' ;;
+        vesselstack-firewall-early.service) printf 'firewall (early boot)' ;;
         vesselstack-signalk.service) printf 'Signal K' ;;
         vesselstack-socketcan.service) printf 'CAN bus' ;;
         vesselstack-telemetry-*) printf 'telemetry' ;;
         vesselstack-homepage-refresh.service) printf 'home page refresh' ;;
+        vesselstack-resume.service) printf 'resume after interruption' ;;
     esac
 }
 # Leave the system-level files consistent with the restored release: turn off managed units
@@ -3565,7 +5071,7 @@ restore_sync_system_files() {
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         [ "$archive_units" -gt 0 ] || break
-        [ ! -e "$stage/vesselstack-backup/${SYSTEMD_DIR#/}/$unit" ] && [ ! -L "$stage/vesselstack-backup/${SYSTEMD_DIR#/}/$unit" ] || continue
+        if [ -e "$stage/vesselstack-backup/${SYSTEMD_DIR#/}/$unit" ] || [ -L "$stage/vesselstack-backup/${SYSTEMD_DIR#/}/$unit" ]; then continue; fi
         links=()
         for wants_link in "$SYSTEMD_DIR"/*.wants/"$unit"; do
             if [ -L "$wants_link" ]; then links+=("$wants_link"); fi
@@ -3604,7 +5110,7 @@ restore_sync_system_files() {
             [ -f "$scripts/$source" ] && [ ! -L "$scripts/$source" ] || return 1
             install -d -m 0755 "$(dirname "$target")" || return 1
             tmp=$(mktemp "$(dirname "$target")/.restore-publish.XXXXXX") || return 1
-            if ! install -m "$mode" ${owner[@]+"${owner[@]}"} "$scripts/$source" "$tmp" || ! mv -f -- "$tmp" "$target"; then
+            if ! install -m "$mode" ${owner[@]+"${owner[@]}"} "$scripts/$source" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$target"; then
                 rm -f -- "$tmp"
                 return 1
             fi
@@ -3651,7 +5157,22 @@ restore_quiesce_writers() {
     done <<< "$timers"
     restore_quiesce_unit "$journal" vesselstack-control-panel.service || return 1
     restore_quiesce_unit "$journal" vesselstack-homepage-refresh.service || return 1
+    restore_quiesce_unit "$journal" vesselstack-resume.service || return 1
     restore_sync_file "$journal" "$journal/quiesced-units" || return 1
+}
+# Starts (or restarts, ACTION) a unit the restore paused. A oneshot unit (homepage refresh, a timer's service)
+# may run vesselstackctl, which needs the lifecycle lock that the restore or the recovery holds right now: a
+# blocking start would wait for a job that waits for this process. Such a unit is queued with --no-block and
+# runs once the lock is released (its unit sets VESSELSTACK_LIFECYCLE_LOCK_WAIT); a queued job counts as
+# started. With restore_no_block=1 every unit is queued that way.
+restore_unit_start() {
+    local action=$1 unit=$2 type=''
+    if [ "${restore_no_block:-0}" != 1 ]; then type=$(systemctl show -p Type --value "$unit" 2>/dev/null || true); fi
+    if [ "${restore_no_block:-0}" = 1 ] || [ "$type" = oneshot ]; then
+        systemctl "$action" --no-block "$unit"
+    else
+        systemctl "$action" "$unit"
+    fi
 }
 # Rollback: bring back exactly the units that were stopped. A unit that is already running is restarted
 # so that it runs against the trees that are now in place. Tries every unit; fails, and names the ones
@@ -3662,7 +5183,9 @@ restore_start_quiesced() {
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         if systemctl is-active --quiet "$unit" 2>/dev/null; then action=restart; else action=start; fi
-        if ! systemctl "$action" "$unit"; then
+        # A running oneshot that the restore stopped ended "failed (signal)": clear that mark (only for these units).
+        systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+        if ! restore_unit_start "$action" "$unit"; then
             echo "WARN could not restart $unit after the restore rollback; run: sudo systemctl start $unit" >&2
             restore_unstarted="$restore_unstarted $unit"
         fi
@@ -3671,14 +5194,147 @@ restore_start_quiesced() {
 }
 # Success: the installer normally restarts the panel and enables the timers itself; this
 # covers --skip-installer. Best effort.
+# Only a unit the CLI manages is skipped when the restored release has no file for it (restore removes only
+# those); any other unit that was stopped (an owner's unit, a template instance, a unit under /usr/lib) is
+# started again whatever SYSTEMD_DIR holds.
 restore_resume_quiesced() {
-    local unit
+    local unit known
+    known=$(restore_known_units) || known=
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
-        [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ] || continue
+        case $'\n'"$known"$'\n' in
+            *$'\n'"$unit"$'\n'*) [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ] || continue ;;
+        esac
         systemctl is-active --quiet "$unit" 2>/dev/null && continue
-        systemctl start "$unit" || echo "WARN could not start $unit after the restore; run: sudo systemctl start $unit" >&2
+        # A running oneshot that the restore stopped ended "failed (signal)": clear that mark (only for these units).
+        systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+        restore_unit_start start "$unit" || echo "WARN could not start $unit after the restore; run: sudo systemctl start $unit" >&2
     done <<< "$restore_quiesced"
+    return 0
+}
+# Finishing a journal left in phase committed or rolled-back: the units and containers the restore paused start only
+# after that phase is recorded, and the journal records resumed=1 once they were started. A worker that ended in
+# between (killed, power lost) left them stopped; start them now. Only inactive units are started (a oneshot that
+# already ran on the normal path is not run again) and without waiting for the job: at boot this runs inside
+# boot-vesselstack-restore.service, which a paused unit (vesselstack-resume.service) is ordered after. Best effort:
+# it never keeps the journal from being archived. Needs restore_state_load.
+restore_finish_resume() {
+    local journal=$1
+    [ "$st_resumed" != 1 ] || return 0
+    # This process already started them (the journal could not record it).
+    [ "${restore_resumed_journal:-}" != "$journal" ] || return 0
+    restore_quiesced=$(cat "$journal/quiesced-units" 2>/dev/null || true)
+    if [ -n "$restore_quiesced" ] || [ -s "$journal/quiesced-containers" ]; then
+        echo "The restore ended before it started again the units and containers it had paused; starting them now." >&2
+    fi
+    if [ -n "$restore_quiesced" ]; then
+        if restore_systemd_running; then
+            restore_no_block=1 restore_resume_quiesced
+        else
+            echo "NOTE systemd is not running here, so the units the restore had paused were not started. After booting normally start them: sudo systemctl start ${restore_quiesced//$'\n'/ }" >&2
+        fi
+    fi
+    restore_start_containers "$journal/quiesced-containers"
+    restore_resumed_journal=$journal
+    restore_note "$journal" resumed=1 || true
+}
+# ---------------------------------------------------------------- restore time limit
+# VESSELSTACK_RESTORE_TIMEOUT bounds the transaction (from stopping the stack to starting the restored one),
+# not the extraction: whole seconds, 0 for no limit, otherwise 600 to 86400. Under a test system root any
+# value from 1 is accepted so that the tests can use short limits.
+restore_timeout_ok() {
+    local v
+    [[ $1 =~ ^[0-9]{1,6}$ ]] || return 1
+    v=$((10#$1))
+    [ "$v" -eq 0 ] && return 0
+    [ "$v" -le 86400 ] || return 1
+    [ -n "$SYSTEM_ROOT" ] || [ "$v" -ge 600 ]
+}
+# Whole seconds on a monotonic clock (a clock change does not move the deadline). A function so that tests can replace it.
+restore_now_mono() {
+    local up=''
+    if [ -r /proc/uptime ]; then read -r up _ < /proc/uptime || up=''; fi
+    up=${up%%.*}
+    if [[ $up =~ ^[0-9]+$ ]]; then printf '%s\n' "$up"; else printf '%s\n' "$SECONDS"; fi
+}
+# Arm the deadline SECONDS from now. restore_deadline_limit (the configured limit) is set by the caller.
+restore_deadline_arm() {
+    local now
+    now=$(restore_now_mono)
+    restore_deadline_at=$((now + $1))
+}
+restore_deadline_disarm() {
+    restore_deadline_at=''
+}
+# Seconds left (0 or less once the deadline has passed); empty when no deadline is armed.
+restore_deadline_remaining() {
+    local now
+    [ -n "${restore_deadline_at:-}" ] || return 0
+    now=$(restore_now_mono)
+    printf '%s\n' "$((restore_deadline_at - now))"
+}
+restore_deadline_passed() {
+    local rem
+    rem=$(restore_deadline_remaining)
+    [ -n "$rem" ] && [ "$rem" -le 0 ]
+}
+# The configured limit in words, for messages.
+restore_limit_text() {
+    local t=${restore_deadline_limit:-0}
+    if [ "$t" -ge 60 ] && [ $((t % 60)) -eq 0 ]; then printf '%s minutes' "$((t / 60))"; else printf '%s seconds' "$t"; fi
+}
+# Epoch seconds of a journal UTC time (YYYY-MM-DDTHH:MM:SSZ); fails when it cannot be read.
+restore_utc_epoch() {
+    [[ ${1:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+    date -u -d "$1" +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%SZ "$1" +%s 2>/dev/null
+}
+# True when the journal UTC time $1 lies $2 seconds (default 0) or more in the past.
+restore_utc_passed() {
+    local end
+    end=$(restore_utc_epoch "${1:-}") || return 1
+    [[ $end =~ ^[0-9]+$ ]] || return 1
+    [ "$(date -u +%s)" -ge $((end + ${2:-0})) ]
+}
+# Run a command within what is left of the deadline (unbounded when none is armed). A deadline that has
+# already passed runs nothing. Exit 124 or 137 sets restore_timed_out=1 only when the deadline has passed by then:
+# a SIGKILL from elsewhere before it (out of memory, an operator) sets restore_step_killed=137 instead.
+restore_bounded() {
+    local rem tool rc=0
+    restore_step_killed=0
+    rem=$(restore_deadline_remaining)
+    if [ -z "$rem" ]; then
+        "$@" && rc=0 || rc=$?
+        return "$rc"
+    fi
+    if [ "$rem" -le 0 ]; then
+        restore_timed_out=1
+        return 124
+    fi
+    if command -v timeout >/dev/null 2>&1; then tool=timeout
+    elif command -v gtimeout >/dev/null 2>&1; then tool=gtimeout
+    else
+        if [ "${restore_timeout_warned:-0}" -eq 0 ]; then
+            echo "WARN the timeout command is not installed: the restore time limit (VESSELSTACK_RESTORE_TIMEOUT) is not enforced" >&2
+            restore_timeout_warned=1
+        fi
+        "$@" && rc=0 || rc=$?
+        return "$rc"
+    fi
+    "$tool" -k 30 "${rem}s" "$@" && rc=0 || rc=$?
+    case "$rc" in
+        124|137)
+            if restore_deadline_passed; then restore_timed_out=1
+            elif [ "$rc" -eq 137 ]; then restore_step_killed=137
+            fi ;;
+    esac
+    return "$rc"
+}
+# Record when the time limit runs out, for status only (best effort; the limit itself runs on the monotonic clock).
+restore_note_deadline() {
+    local epoch when=''
+    epoch=$(( $(date -u +%s) + $2 ))
+    when=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || when=''
+    if [ -n "$when" ]; then restore_state_set "$1" "deadline=$when" >/dev/null 2>&1 || true; fi
     return 0
 }
 restore_run_controller() {
@@ -3688,7 +5344,8 @@ restore_run_controller() {
     if [ "${restore_validated:-}" = "$journal" ]; then rid=$st_id; else rid=$(restore_state_get "$journal" id); fi
     if [ -x "$controller" ] && [ -s "$controller" ]; then
         # VESSELSTACK_RESTORE_ID lets the controller (and an installer it runs) work while this restore is pending.
-        VESSELSTACK_RESTORE_ID="$rid" VESSELSTACK_ROOT="$ROOT" VESSELSTACK_ENV="$ENV_FILE" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+        # Bounded by the restore time limit when one is armed (restore_bounded).
+        restore_bounded env VESSELSTACK_RESTORE_ID="$rid" VESSELSTACK_ROOT="$ROOT" VESSELSTACK_ENV="$ENV_FILE" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
             bash "$controller" "$action" || return 1
     else
         echo "Missing or empty controller for restore $action: $controller" >&2
@@ -3721,14 +5378,14 @@ restore_state_load() {
     local journal=$1 dump line key
     st_format='' st_id='' st_stamp='' st_root='' st_data='' st_system_root='' st_stage='' st_archive='' st_started=''
     st_root_live='' st_data_live='' st_root_new='' st_data_new='' st_phase='' st_rollback_from=''
-    st_last_error='' st_last_error_kind='' st_runner='' st_launched='' st_stop_requested='' st_boot_id='' st_firewall_enabled='' st_firewall_active='' st_abandoned_from='' st_skip_installer='' st_keys=$'\n'
+    st_last_error='' st_last_error_kind='' st_runner='' st_launched='' st_stop_requested='' st_boot_id='' st_firewall_enabled='' st_firewall_active='' st_abandoned_from='' st_skip_installer='' st_timeout='' st_deadline='' st_resumed='' st_keys=$'\n'
     dump=$(python3 -I "$journal/restore_journal.py" dump "$journal") || return 1
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         key=${line%%=*}
         st_keys="$st_keys$key"$'\n'
         case "$key" in
-            format|id|stamp|root|data|system_root|stage|archive|started|root_live|data_live|root_new|data_new|phase|rollback_from|last_error|last_error_kind|boot_id|firewall_enabled|firewall_active|abandoned_from|skip_installer|runner|launched|stop_requested)
+            format|id|stamp|root|data|system_root|stage|archive|started|root_live|data_live|root_new|data_new|phase|rollback_from|last_error|last_error_kind|boot_id|firewall_enabled|firewall_active|abandoned_from|skip_installer|runner|launched|stop_requested|timeout|deadline|resumed)
                 printf -v "st_$key" '%s' "${line#*=}" ;;
         esac
     done <<< "$dump"
@@ -3838,6 +5495,15 @@ restore_validate_state() {
         restore_validate_error="its record of when a stop was requested is \"${st_stop_requested//[![:print:]]/?}\", not a UTC time"
         return 1
     fi
+    # The time limit in whole seconds and when it runs out (both optional: a journal written by 0.9.1 has neither).
+    if [ -n "${st_timeout:-}" ] && [[ ! $st_timeout =~ ^[0-9]{1,6}$ ]]; then
+        restore_validate_error="its record of the time limit is \"${st_timeout//[![:print:]]/?}\", not whole seconds"
+        return 1
+    fi
+    if [ -n "${st_deadline:-}" ] && [[ ! $st_deadline =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+        restore_validate_error="its record of when the time limit runs out is \"${st_deadline//[![:print:]]/?}\", not a UTC time"
+        return 1
+    fi
     for value in "$st_root_live" "$st_data_live" "$st_root_new" "$st_data_new"; do
         if [[ ! $value =~ $ino_re ]]; then
             restore_validate_error="it does not record the identity of the application and data trees"
@@ -3897,10 +5563,29 @@ restore_failure_notice() {
 # In-process failure: say what happened, then let restore_reconcile decide how to undo it.
 # restore_exit_status is 3 when the previous system is back but could not be started, otherwise 1.
 restore_abort() {
-    local journal=$1 reason=$2 rc
+    local journal=$1 reason=$2 rc limit
     restore_exit_status=1
+    if [ "${restore_timed_out:-0}" -eq 1 ]; then reason="$reason (time limit reached)"
+    elif [ "${restore_step_killed:-0}" -ne 0 ]; then reason="$reason (the step was killed, exit $restore_step_killed, before the time limit)"
+    fi
+    # During a shutdown a rollback cannot start the previous stack (systemd refuses new starts), and nothing would
+    # start it at the next boot: stop here and leave the rollback to the next boot. A restore that is still
+    # "prepared" changed nothing and is cancelled as before.
+    if [ "$(restore_state_get "$journal" phase)" != prepared ] && restore_shutting_down; then
+        echo "Restore step failed: $reason" >&2
+        restore_suspend_for_shutdown "$journal"
+        return 1
+    fi
     restore_failure_notice "$journal" "$reason"
     restore_state_set "$journal" "last_error=${reason//[$'\n\r']/ }" last_error_kind= || true
+    # A time limit is armed: the rollback gets its own, the configured limit but at most 30 minutes. A rollback
+    # start that runs out of it is a start that failed (the previous trees are back, the stack is not running).
+    if [ -n "${restore_deadline_at:-}" ]; then
+        limit=${restore_deadline_limit:-0}
+        [ "$limit" -le 1800 ] || limit=1800
+        restore_timed_out=0 restore_step_killed=0
+        restore_deadline_arm "$limit"
+    fi
     restore_reconcile "$journal" && rc=0 || rc=$?
     case "$rc" in
         0)
@@ -3911,7 +5596,11 @@ restore_abort() {
             echo "Restore rollback completed; the previous trees were restored, but the stack is not running" >&2
             if [ -n "${restore_archived:-}" ]; then echo "Rollback record: $restore_archived" >&2; fi ;;
         *)
-            echo "RECOVERY ERROR: the rollback did not complete; evidence retained" >&2
+            if [ "${restore_suspended:-0}" -eq 1 ]; then
+                echo "The rollback stopped because the system is shutting down; the next boot finishes it" >&2
+            else
+                echo "RECOVERY ERROR: the rollback did not complete; evidence retained" >&2
+            fi
             echo "See: sudo $journal/recover status" >&2 ;;
     esac
     return 1
@@ -4101,24 +5790,44 @@ restore_probe_renames() {
     return "$rc"
 }
 # Known units that are not writers: oneshot units with RemainAfterExit that hold nothing open in ROOT or
-# DATA. vesselstack-firewall.service has an ExecStop that REMOVES the firewall rules, so stopping it
-# would drop the firewall; vesselstack-socketcan.service only brings a CAN link up or down.
+# DATA. vesselstack-firewall.service and vesselstack-firewall-early.service only load iptables rules (they
+# have no ExecStop; stopping them is pointless and the firewall must stay up while a restore runs);
+# vesselstack-socketcan.service only brings a CAN link up or down.
 # (homepage-refresh also has RemainAfterExit but has no ExecStop and runs vesselstackctl from ROOT, so it
 # is a writer and stays in the list.)
 restore_not_a_writer() {
     case "$1" in
-        vesselstack-firewall.service|vesselstack-socketcan.service) return 0 ;;
+        vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service) return 0 ;;
     esac
     return 1
 }
 # The list is built in full before any of it is printed (no child process is alive while it is written,
 # which bash 3.2 does not survive reliably), and a failure to build it is a failure of the function.
-restore_writer_units() {
-    local unit known
+# The units a restore considers stopping: the known units plus every vesselstack-* unit systemd has loaded
+# (an owner's own unit, or one a newer release added, may also use ROOT or DATA), each once. When systemctl
+# fails or is missing the known list is used alone. The firewall and socketcan units are never added.
+restore_writer_candidate_units() {
+    local known loaded unit out seen re='^vesselstack-[A-Za-z0-9@._-]+\.(service|timer)$'
     known=$(restore_known_units) || return 1
+    loaded=$(systemctl list-units 'vesselstack-*' --all --plain --no-legend 2>/dev/null) || loaded=
+    out=$known
+    seen=$'\n'"$known"$'\n'
+    while read -r unit _; do
+        [[ $unit =~ $re ]] || continue
+        case "$unit" in vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service) continue ;; esac
+        case "$seen" in *$'\n'"$unit"$'\n'*) continue ;; esac
+        seen="$seen$unit"$'\n'
+        if [ -n "$out" ]; then out="$out"$'\n'"$unit"; else out=$unit; fi
+    done <<< "$loaded"
+    [ -z "$out" ] || printf '%s\n' "$out"
+}
+restore_writer_units() {
+    local unit candidates
+    candidates=$(restore_writer_candidate_units) || return 1
     while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
         restore_not_a_writer "$unit" || printf '%s\n' "$unit"
-    done <<< "$known"
+    done <<< "$candidates"
 }
 # Fills restore_writer_list with the writer units, or fails. The stop and the check that follows rely on
 # this list for safety, so it is accepted only when it is complete: it must be non-empty, the known units
@@ -4129,22 +5838,23 @@ restore_load_writer_units() {
     restore_load_writer_units_checked || { restore_writer_list=(); return 1; }
 }
 restore_load_writer_units_checked() {
-    local known writers unit marker expected=0 got=0 seen=$'\n'
+    local known candidates writers unit marker expected=0 got=0 seen=$'\n'
     restore_writer_list=()
     known=$(restore_known_units) || return 1
+    candidates=$(restore_writer_candidate_units) || return 1
     writers=$(restore_writer_units) || return 1
-    [ -n "$known" ] && [ -n "$writers" ] || return 1
+    [ -n "$known" ] && [ -n "$candidates" ] && [ -n "$writers" ] || return 1
     for marker in vesselstack-firewall.service vesselstack-socketcan.service vesselstack-alerts.timer; do
         case $'\n'"$known"$'\n' in *$'\n'"$marker"$'\n'*) ;; *) return 1 ;; esac
     done
     while IFS= read -r unit; do
         [ -n "$unit" ] || continue
         restore_not_a_writer "$unit" || expected=$((expected + 1))
-    done <<< "$known"
+    done <<< "$candidates"
     while IFS= read -r unit; do
         [ -n "$unit" ] || return 1
         if restore_not_a_writer "$unit"; then return 1; fi
-        case $'\n'"$known"$'\n' in *$'\n'"$unit"$'\n'*) ;; *) return 1 ;; esac
+        case $'\n'"$candidates"$'\n' in *$'\n'"$unit"$'\n'*) ;; *) return 1 ;; esac
         case "$seen" in *$'\n'"$unit"$'\n'*) return 1 ;; esac
         seen="$seen$unit"$'\n'
         got=$((got + 1))
@@ -4170,6 +5880,38 @@ restore_verify_refusal() {
 # True when systemd is the running init system (a rescue system, a chroot or a container has none).
 restore_systemd_running() {
     [ -d "$SYSTEM_ROOT/run/systemd/system" ]
+}
+# True only while systemd takes the system down (an orderly shutdown or reboot): `systemctl is-system-running`
+# prints exactly "stopping" (its exit status is not looked at; it is not 0 then). Any other answer, no answer or
+# an error is false, so a check that cannot tell keeps the behaviour of an ordinary failure.
+restore_shutting_down() {
+    local state=''
+    restore_systemd_running || return 1
+    state=$(systemctl is-system-running 2>/dev/null) || true
+    [ "$state" = stopping ]
+}
+# The system is shutting down: the restore stops where it is, without a rollback (its starts would be refused
+# and the stack would stay stopped at the next boot). Only last_error is written; the phase stays, so the next
+# boot (boot-vesselstack-restore.service, which sees a journal from another boot) rolls it back, or holds it.
+# Always returns 0.
+restore_suspend_for_shutdown() {
+    local journal=$1 phase msg
+    phase=$(restore_state_get "$journal" phase)
+    msg="the system is shutting down; the restore stopped in phase ${phase:-unknown} and was not rolled back; the next boot rolls it back, or holds it with VESSELSTACK_RESTORE_AT_BOOT=hold"
+    restore_state_set "$journal" "last_error=$msg" last_error_kind= >/dev/null 2>&1 || restore_journal_ok=0
+    echo "Restore stopped: $msg" >&2
+    echo "See: sudo $journal/recover status" >&2
+    logger -t vesselstack-restore -- "$msg" >/dev/null 2>&1 || true
+    restore_suspended=1
+    restore_exit_status=1
+    return 0
+}
+# A checkpoint between two phases of the transaction: true (after restore_suspend_for_shutdown) when a stop was
+# requested AND the system is shutting down. A stop request without a shutdown is not handled here.
+restore_shutdown_checkpoint() {
+    [ -n "${restore_stop_flag:-}" ] || return 1
+    restore_shutting_down || return 1
+    restore_suspend_for_shutdown "$1"
 }
 # True when the unit is inactive or failed. A unit that is activating (auto-restart), deactivating or
 # reloading is not idle; a unit systemd does not know reports "inactive". Without a running systemd
@@ -4458,7 +6200,7 @@ restore_reapply_firewall() {
     restore_firewall_warning=''
     systemctl is-enabled --quiet vesselstack-firewall.service 2>/dev/null || return 0
     if ! systemctl restart vesselstack-firewall.service; then
-        restore_firewall_warning="the firewall (vesselstack-firewall.service) could not be restarted after the system files were put back; a restart removes the firewall rules before it applies them, so the firewall is DOWN now"
+        restore_firewall_warning="the firewall (vesselstack-firewall.service) could not be restarted after the system files were put back; the rules of the previous release are still in place, but the restored ones were not applied"
         echo "WARN $restore_firewall_warning. Run: sudo systemctl start vesselstack-firewall.service" >&2
     fi
     return 0
@@ -4568,10 +6310,12 @@ restore_reconcile_run() {
     root_live=$st_root_live root_new=$st_root_new data_live=$st_data_live data_new=$st_data_new
     case "$phase" in
         committed)
+            restore_finish_resume "$journal"
             restore_finish_committed "$journal"
             return $? ;;
         rolled-back)
             restore_outcome=rolled-back
+            restore_finish_resume "$journal"
             restore_remove_stage "$journal"
             restore_archive_journal "$journal" rolled-back || {
                 echo "WARN could not archive the journal; run: sudo $journal/recover rollback" >&2
@@ -4674,24 +6418,44 @@ restore_reconcile_run() {
             fi
             need_start=1 ;;
     esac
-    if [ "$need_start" -eq 1 ]; then
-        if [ "$no_systemd" -eq 0 ]; then
-            if ! restore_run_controller "$journal" "$controller" start; then
-                start_error="the previous stack could not be started ($controller start)"
-            fi
-            restore_quiesced=$(cat "$journal/quiesced-units" 2>/dev/null || true)
-            if ! restore_start_quiesced; then
-                start_error="${start_error:+$start_error; }could not start:$restore_unstarted"
+    if [ "$need_start" -eq 1 ] && [ "$no_systemd" -eq 0 ]; then
+        if ! restore_run_controller "$journal" "$controller" start; then
+            start_error="the previous stack could not be started ($controller start)"
+            # A shutdown refuses the start. Recorded as rolled-back and archived, nothing would start the stack at the
+            # next boot; the journal stays "rolling-back" (with its rollback_from), and the boot recovery runs this
+            # again: the folders are decided by inode, so that run only starts what is left to start.
+            if restore_shutting_down; then
+                start_error="the system is shutting down; the previous folders are back, but the previous stack could not be started; the rollback was not recorded as done, and the next boot finishes it (or holds it with VESSELSTACK_RESTORE_AT_BOOT=hold)"
+                restore_note "$journal" "last_error=$start_error" last_error_kind= || true
+                echo "Rollback stopped: $start_error" >&2
+                echo "See: sudo $journal/recover status" >&2
+                logger -t vesselstack-restore -- "$start_error" >/dev/null 2>&1 || true
+                restore_suspended=1
+                return 1
             fi
         fi
-        # Containers that are not part of the stack and were stopped for the swap; a failure is said, not fatal.
-        restore_start_containers "$journal/quiesced-containers"
     fi
     if [ -n "$start_error" ]; then
         restore_note "$journal" phase=rolled-back "last_error=${start_error//[$'\n\r']/ }" last_error_kind= || true
     else
         restore_note "$journal" phase=rolled-back last_error_kind= || true
     fi
+    # The units this restore paused start only once the journal says rolled-back, so that one that runs
+    # vesselstackctl (homepage-refresh) is not refused as "a restore did not finish".
+    if [ "$need_start" -eq 1 ]; then
+        if [ "$no_systemd" -eq 0 ]; then
+            restore_quiesced=$(cat "$journal/quiesced-units" 2>/dev/null || true)
+            if ! restore_start_quiesced; then
+                start_error="${start_error:+$start_error; }could not start:$restore_unstarted"
+                restore_note "$journal" "last_error=${start_error//[$'\n\r']/ }" last_error_kind= || true
+            fi
+        fi
+        # Containers that are not part of the stack and were stopped for the swap; a failure is said, not fatal.
+        restore_start_containers "$journal/quiesced-containers"
+    fi
+    # Finishing this journal later must not start them again (restore_finish_resume).
+    restore_resumed_journal=$journal
+    restore_note "$journal" resumed=1 || true
     restore_outcome=rolled-back
     restore_remove_stage "$journal"
     restore_archive_journal "$journal" rolled-back || {
@@ -4760,14 +6524,23 @@ restore_originals_in_place() {
     return 0
 }
 restore_recover_status() {
-    local journal=$1 path label
+    local journal=$1 path label limit running=0
     if restore_worker_running; then
+        running=1
         echo "A restore is running in the background (phase: ${st_phase:-unknown}). Follow it: sudo vesselstackctl restore --status --follow"
     else
         echo "A restore did not finish."
     fi
     printf 'Phase:     %s (%s)\n' "${st_phase:-unknown}" "$(restore_phase_words "${st_phase:-}")"
     printf 'Started:   %s\n' "$st_started"
+    if [[ ${st_timeout:-} =~ ^[0-9]{1,6}$ ]] && [ "$((10#$st_timeout))" -gt 0 ]; then
+        limit=$((10#$st_timeout))
+        if [ $((limit % 60)) -eq 0 ]; then limit="$((limit / 60)) min"; else limit="$limit s"; fi
+        printf 'Time limit: %s%s\n' "$limit" "${st_deadline:+ (deadline $st_deadline)}"
+        if [ "$running" -eq 1 ] && [ -n "${st_deadline:-}" ] && restore_utc_passed "$st_deadline"; then
+            echo "  the time limit has passed; it is rolling back or stuck"
+        fi
+    fi
     printf 'Archive:   %s\n' "$st_archive"
     printf 'Journal:   %s\n' "$journal"
     if [ -n "$st_stage" ]; then
@@ -5039,15 +6812,19 @@ restore_recover_worker() {
     chmod 0600 "$base.out" "$base.err" "$base.pid" || return 1
     restore_worker_prune "$id"
     exec >> "$base.out" 2>> "$base.err"
-    # A shutdown asks the unit to stop and waits for it (the unit allows ten minutes). Before the first folder
-    # is moved the restore is rolled back at once; after that it goes on to its end, and the boot recovery
-    # handles whatever is left.
+    # A shutdown asks the unit to stop and waits for it (the unit allows ten minutes; RequiresMountsFor keeps the
+    # folders' filesystems mounted until it ends). While the restore is still "prepared" it is cancelled. Once the
+    # transaction started, the worker ends at the next phase boundary (or when a step fails) without rolling back:
+    # systemd refuses new starts during a shutdown, so a rollback would leave the stack stopped with nothing to start
+    # it at the next boot. The journal keeps its phase and the next boot rolls it back (or holds it). A stop request
+    # without a shutdown keeps the older rule: roll back before the first folder moves, go on to the end after.
     trap 'restore_worker_stop_requested "$journal"' TERM
     restore_forward "$journal"
     exit 0
 }
 # Sets the stop flag and notes once in the journal (key stop_requested, not last_error) that a stop was
-# requested. The restore looks at the flag only before it moves the first folder.
+# requested. The restore looks at the flag at each phase boundary: during a shutdown it stops there without a
+# rollback (restore_shutdown_checkpoint); otherwise it acts on it only before it moves the first folder.
 restore_worker_stop_requested() {
     [ -z "${restore_stop_flag:-}" ] || return 0
     restore_stop_flag=1
@@ -5099,7 +6876,7 @@ restore_recover_command() {
 }
 
 restore_config_identity() {
-    python3 - "$1" "$2" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" <<'PY'
+    python3 -I - "$1" "$2" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" <<'PY'
 import shlex, sys
 def read(path):
     values = {}
@@ -5121,18 +6898,25 @@ PY
 }
 
 restore_commit_transaction() {
-    local stage=$1 journal=$2 root=$3 data=$4 stamp=$5 old_controller=$6 new_controller=$7 skip_installer=$8 rid
+    local stage=$1 journal=$2 root=$3 data=$4 stamp=$5 old_controller=$6 new_controller=$7 skip_installer=$8 rid rem reserve
     restore_quiesced=''
     rid=$(restore_state_get "$journal" id)
     # Every phase is written before the step it names; restore_reconcile undoes whatever the
-    # journal and the two trees show, whether this process fails or is killed.
+    # journal and the two trees show, whether this process fails or is killed. Right after each phase is
+    # recorded, restore_shutdown_checkpoint ends the transaction there (no rollback) when a stop was requested
+    # during a shutdown; never between the two renames of a swap.
     # A shutdown asked the worker to stop before anything was stopped: end here (the journal is still
     # "prepared", so the rollback archives it, removes the staged copy and starts nothing).
     if [ -n "${restore_stop_flag:-}" ]; then
         restore_abort "$journal" "stop requested before anything was stopped"
         return 1
     fi
+    if restore_deadline_passed; then
+        restore_abort "$journal" "the restore did not finish within its time limit of $(restore_limit_text) (VESSELSTACK_RESTORE_TIMEOUT) before anything was stopped"
+        return 1
+    fi
     restore_enter "$journal" stopping || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! restore_run_controller "$journal" "$old_controller" stop; then
         restore_abort "$journal" "the running stack could not be stopped"
         return 1
@@ -5151,38 +6935,63 @@ restore_commit_transaction() {
         return 1
     fi
     restore_enter "$journal" stopped || return 1
-    # A shutdown asked the worker to stop and no folder has been moved yet: roll back (this restarts what was stopped).
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
+    # A stop was requested without a shutdown (the checkpoint above handles that) and no folder has been moved yet:
+    # roll back (this restarts what was stopped).
     if [ -n "${restore_stop_flag:-}" ]; then
         restore_abort "$journal" "stop requested before anything was moved"
         return 1
     fi
+    # Once a folder is moved, only the start is bounded: keep enough time for it (a quarter of the limit, at most 10 minutes).
+    rem=$(restore_deadline_remaining)
+    if [ -n "$rem" ]; then
+        reserve=$(( ${restore_deadline_limit:-0} / 4 ))
+        [ "$reserve" -le 600 ] || reserve=600
+        if [ "$rem" -le 0 ] || [ "$rem" -lt "$reserve" ]; then
+            restore_abort "$journal" "the restore did not finish within its time limit of $(restore_limit_text) (VESSELSTACK_RESTORE_TIMEOUT): not enough time left to finish safely; nothing was moved"
+            return 1
+        fi
+    fi
     restore_enter "$journal" data-swap || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! restore_mv_tree "$journal" "$data" "$data.pre-restore-$stamp"; then restore_abort "$journal" "data old-tree rename"; return 1; fi
     if ! restore_mv_tree "$journal" "$stage/vesselstack-backup/${data#/}" "$data"; then restore_abort "$journal" "data publication"; return 1; fi
     restore_enter "$journal" root-swap || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! restore_mv_tree "$journal" "$root" "$root.pre-restore-$stamp"; then restore_abort "$journal" "root old-tree rename"; return 1; fi
     if ! restore_mv_tree "$journal" "$stage/vesselstack-backup/${root#/}" "$root"; then restore_abort "$journal" "root publication"; return 1; fi
     restore_enter "$journal" externals || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! restore_publish_externals "$journal" "$stage"; then restore_abort "$journal" "managed external publication"; return 1; fi
     if ! restore_sync_system_files "$journal" "$stage" "$root"; then restore_abort "$journal" "system file reconciliation"; return 1; fi
     restore_enter "$journal" reloaded || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! systemctl daemon-reload; then restore_abort "$journal" "daemon reload"; return 1; fi
     restore_enter "$journal" starting || return 1
+    if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if [ "$skip_installer" -eq 0 ] && [ -x "$root/installer/install.sh" ]; then
         # The restored installer may be an older release that does not know the journal; a current one
         # recognises this id and does not refuse because the restore is pending.
-        if ! VESSELSTACK_RESTORE_ID="$rid" "$root/installer/install.sh" --config "$root/config/vesselstack.env" --start; then
+        if ! restore_bounded env VESSELSTACK_RESTORE_ID="$rid" "$root/installer/install.sh" --config "$root/config/vesselstack.env" --start; then
             restore_abort "$journal" "restored installer start"
             return 1
         fi
     else
         if ! restore_run_controller "$journal" "$new_controller" start; then restore_abort "$journal" "restored controller start"; return 1; fi
     fi
-    restore_resume_quiesced
-    restore_start_containers "$journal/quiesced-containers"
+    # The restored stack is running: nothing after this aborts on time, and a committed restore is never rolled back.
+    restore_deadline_disarm
     # The restored release may not ship the firewall unit (restore_sync_system_files stops what it removes): say so.
     if restore_state_load "$journal" 2>/dev/null; then restore_firewall_notice commit >&2; fi
     restore_enter "$journal" committed || return 1
+    # Only now, with no restore pending: a paused unit that runs vesselstackctl (homepage-refresh) does not carry
+    # the restore id and would be refused while the phase was still "starting". Resuming only warns, so it never
+    # decided the commit. (Should the commit not be recorded, restore_abort's rollback starts these units.)
+    # A worker that ends before resumed=1 is recorded leaves this to whatever finishes the journal (restore_finish_resume).
+    restore_resume_quiesced
+    restore_start_containers "$journal/quiesced-containers"
+    restore_resumed_journal=$journal
+    restore_state_set "$journal" resumed=1 || echo "WARN could not record in the journal that the paused units were started again" >&2
     return 0
 }
 
@@ -5196,6 +7005,11 @@ restore_finish_failed_commit() {
         if [ "$phase" = rolled-back ]; then
             echo "Restore failed, but the previous trees were restored. Its journal could not be archived: $journal" >&2
             echo "Finish the cleanup with: sudo $journal/recover rollback" >&2
+        elif [ "${restore_suspended:-0}" -eq 1 ]; then
+            echo "The restore stopped because the system is shutting down (phase: ${phase:-unknown}); the next boot rolls it back. Kept for recovery:" >&2
+            echo "  stage:   $stage" >&2
+            echo "  journal: $journal" >&2
+            echo "See: sudo $journal/recover status" >&2
         else
             echo "Restore failed and the rollback did not complete. Kept for recovery:" >&2
             echo "  stage:   $stage" >&2
@@ -5381,10 +7195,26 @@ RECOVER
     fw_enabled=no fw_active=no
     if systemctl is-enabled --quiet vesselstack-firewall.service 2>/dev/null; then fw_enabled=yes; fi
     if systemctl is-active --quiet vesselstack-firewall.service 2>/dev/null; then fw_active=yes; fi
+    # Where each tree is mounted (source, mount point and filesystem UUID, else PARTUUID), so the recovery at boot
+    # waits for a disk that mounts late (nofail) instead of rolling back into a missing tree. The UUID is what boot
+    # matches: a device path can name another disk at the next boot. Empty when findmnt is not available.
+    # An empty column is blank in findmnt's list output (and no value contains a blank: findmnt writes it as
+    # \x20), so the third word is the UUID, or the PARTUUID when the filesystem has no UUID.
+    local root_mount_source='' root_mount_target='' data_mount_source='' data_mount_target=''
+    local root_mount_uuid='' data_mount_uuid=''
+    if command -v findmnt >/dev/null 2>&1; then
+        read -r root_mount_source root_mount_target root_mount_uuid _ < <(findmnt -n -l -o SOURCE,TARGET,UUID,PARTUUID -T "$root" 2>/dev/null | head -n 1) || true
+        read -r data_mount_source data_mount_target data_mount_uuid _ < <(findmnt -n -l -o SOURCE,TARGET,UUID,PARTUUID -T "$data" 2>/dev/null | head -n 1) || true
+        [ -n "$root_mount_target" ] || { root_mount_source=''; root_mount_uuid=''; }
+        [ -n "$data_mount_target" ] || { data_mount_source=''; data_mount_uuid=''; }
+    fi
     python3 -I "$helper" set "$building" format=1 "id=$id" "stamp=$stamp" \
         "firewall_enabled=$fw_enabled" "firewall_active=$fw_active" \
+        "root_mount_source=$root_mount_source" "root_mount_target=$root_mount_target" \
+        "data_mount_source=$data_mount_source" "data_mount_target=$data_mount_target" \
+        "root_mount_uuid=$root_mount_uuid" "data_mount_uuid=$data_mount_uuid" \
         "root=$root" "data=$data" "system_root=$SYSTEM_ROOT" "stage=$stage" "archive=$archive" \
-        "skip_installer=$skip_installer" "root_live=$root_live" "data_live=$data_live" \
+        "skip_installer=$skip_installer" "timeout=${restore_timeout:-}" "root_live=$root_live" "data_live=$data_live" \
         "root_new=$root_new" "data_new=$data_new" "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         last_error= phase=prepared || return 1
 }
@@ -5450,6 +7280,13 @@ restore_forward() {
         0|1) ;;
         *) echo "Refusing to restore: the recovery journal does not record whether the installer is run. Nothing was changed." >&2; return 1 ;;
     esac
+    # The time limit recorded by restore_stack (VESSELSTACK_RESTORE_TIMEOUT); a journal without one, or 0, has none.
+    restore_deadline_at='' restore_deadline_limit=0 restore_timed_out=0 restore_step_killed=0
+    if [ -n "${st_timeout:-}" ] && [ "$((10#$st_timeout))" -gt 0 ]; then
+        restore_deadline_limit=$((10#$st_timeout))
+        restore_deadline_arm "$restore_deadline_limit"
+        restore_note_deadline "$journal" "$restore_deadline_limit"
+    fi
     if restore_commit_transaction "$stage" "$journal" "$root" "$data" "$stamp" "$journal/controller" "$journal/new-controller" "$skip_installer"; then
         if [ -r "$journal/removed-units" ]; then removed_units=$(cat "$journal/removed-units"); fi
         # The phase is "committed": remove the stage and archive the journal (nothing is rolled back).
@@ -5494,11 +7331,30 @@ restore_can_detach() {
 # the worker must not depend on this process. The launcher runs without the lock descriptor, so that
 # nothing started for the worker keeps the lock after this process lets it go.
 restore_launch_worker() {
-    local id=$1 stamp=$2 launcher=systemd-run fd=${VESSELSTACK_LIFECYCLE_LOCK_FD:-} errfile rc=0
-    local -a cmd
+    local id=$1 stamp=$2 launcher=systemd-run fd=${VESSELSTACK_LIFECYCLE_LOCK_FD:-} errfile rc=0 limit=${st_timeout:-} budget
+    local -a cmd limit_props=() mount_props=()
+    local dir
     if [ -n "$SYSTEM_ROOT" ]; then launcher=$VESSELSTACK_TEST_SYSTEMD_RUN; fi
+    # Last resort against a worker that hangs past its own time limit: systemd stops it after the limit, the rollback
+    # budget (the limit, at most 30 minutes) and 5 minutes. That stop does not roll back; the journal stays pending.
+    if [[ $limit =~ ^[0-9]{1,6}$ ]] && [ "$((10#$limit))" -gt 0 ]; then
+        limit=$((10#$limit)); budget=$limit
+        [ "$budget" -le 1800 ] || budget=1800
+        limit_props=(-p "RuntimeMaxSec=$((limit + budget + 300))")
+    fi
+    # During a shutdown the worker may still run a step (up to TimeoutStopSec): keep the filesystems of the folders it
+    # works on (the parents of the application and data folders, and the journal) mounted until it ends.
+    # RequiresMountsFor covers every mount on the way to each path. A path with a blank, a quote or a backslash
+    # would be split or unquoted by systemd: it is left out (the unit then goes without that ordering).
+    for dir in "${st_root%/*}" "${st_data%/*}" "${RESTORE_DIR#"$SYSTEM_ROOT"}"; do
+        dir=${dir:-/}
+        case "$dir" in /*) ;; *) continue ;; esac
+        case "$dir" in *[[:space:]\\\"\']*) continue ;; esac
+        mount_props+=(-p "RequiresMountsFor=$dir")
+    done
     cmd=("$launcher" --unit=run-vesselstack-restore --collect --quiet "--description=VesselStack restore $stamp"
-         -p Type=exec -p KillMode=mixed -p TimeoutStopSec=10min -p After=docker.service -p IgnoreOnIsolate=yes
+         -p Type=exec -p KillMode=mixed -p TimeoutStopSec=10min -p After=docker.service -p IgnoreOnIsolate=yes ${limit_props[@]+"${limit_props[@]}"}
+         ${mount_props[@]+"${mount_props[@]}"}
          /bin/bash "$RESTORE_CURRENT/recover" worker "$id")
     errfile=$(mktemp) || return 1
     if [[ $fd =~ ^[0-9]+$ ]]; then
@@ -5607,7 +7463,7 @@ restore_follow() {
     local id=$1 mode=$2 base=$RESTORE_DIR/worker-$1 journal=$RESTORE_CURRENT
     local interval=${VESSELSTACK_RESTORE_FOLLOW_INTERVAL:-1} launch_wait=${VESSELSTACK_RESTORE_LAUNCH_WAIT:-30}
     local dead_grace=${VESSELSTACK_RESTORE_DEAD_GRACE:-5} phase='' jid='' last_phase='' rc deadline dead_since='' unlaunched_rc
-    local stamp last_stamp='@' had_pid=0 tries=0
+    local stamp last_stamp='@' had_pid=0 tries=0 limit_shown=0 limit dl
     # shellcheck disable=SC2034  # read and written through restore_follow_copy
     local follow_out_off=0 follow_err_off=0
     restore_follow_id=$id
@@ -5633,6 +7489,13 @@ restore_follow() {
             last_stamp=$stamp
             phase=$(restore_state_peek "$journal" phase)
             jid=$(restore_state_peek "$journal" id)
+            if [ "$limit_shown" -eq 0 ] && [ -n "$jid" ]; then
+                limit_shown=1
+                limit=$(restore_state_peek "$journal" timeout)
+                if [[ $limit =~ ^[0-9]{1,6}$ ]] && [ "$((10#$limit))" -gt 0 ]; then
+                    echo "Time limit: $(restore_deadline_limit=$((10#$limit)); restore_limit_text) (VESSELSTACK_RESTORE_TIMEOUT)" >&2
+                fi
+            fi
             if [ -n "$phase" ] && [ "$phase" != "$last_phase" ]; then
                 echo "Restore: $(restore_phase_words "$phase")" >&2
                 last_phase=$phase
@@ -5668,8 +7531,12 @@ restore_follow() {
         else
             [ -n "$dead_since" ] || dead_since=$SECONDS
             if [ $((SECONDS - dead_since)) -ge "$dead_grace" ]; then
+                dl=''
+                [ -z "$phase" ] || dl=$(restore_state_peek "$journal" deadline)
                 if [ -z "$phase" ]; then
                     echo "The restore worker stopped without reporting a result, and no restore is pending. Check the system: sudo vesselstackctl doctor" >&2
+                elif [ -n "$dl" ] && restore_utc_passed "$dl"; then
+                    echo "The restore worker was stopped after its time limit in phase $(restore_phase_words "$phase"). The stack may be stopped. Run: sudo $journal/recover rollback" >&2
                 else
                     echo "The restore worker stopped in phase $(restore_phase_words "$phase"). Run: sudo $journal/recover status" >&2
                 fi
@@ -5774,6 +7641,12 @@ restore_stack() {
         echo "Refusing to restore: $restore_layout_error. Nothing was changed." >&2
         exit 1
     fi
+    restore_timeout=${VESSELSTACK_RESTORE_TIMEOUT:-2700}
+    if ! restore_timeout_ok "$restore_timeout"; then
+        echo "Refusing to restore: VESSELSTACK_RESTORE_TIMEOUT is \"${restore_timeout//[![:print:]]/?}\"; set it to 0 (no time limit) or to whole seconds from 600 to 86400. Nothing was changed." >&2
+        exit 1
+    fi
+    restore_timeout=$((10#$restore_timeout))
     verify_backup "$archive"
     for path in "$root" "$data"; do
         if mountpoint -q "$path" 2>/dev/null; then
@@ -5799,7 +7672,7 @@ restore_stack() {
     done
     # Staging holds a full second copy next to the live trees (same filesystem so the
     # swap is a rename); the old trees are then kept too, so check the space first.
-    need_kib=$(python3 - "$archive" <<'PY'
+    need_kib=$(python3 -I - "$archive" <<'PY'
 import sys, tarfile
 with tarfile.open(sys.argv[1], "r:gz") as bundle:
     print(sum(m.size for m in bundle.getmembers() if m.isreg()) // 1024 + 1)
@@ -5832,7 +7705,11 @@ PY
     done
     # Extract as root with recorded numeric owners (InfluxDB/Grafana/service user data must
     # keep their uid/gid); setuid/setgid/sticky members were already rejected above.
-    if ! tar -xzf "$archive" -C "$stage" --numeric-owner --same-owner --preserve-permissions; then
+    # The transform touches only symbolic link targets (RHs): it strips the "vesselstack-backup/" prefix that
+    # 0.9.1 and earlier wrote in front of every link target, exactly as verify_backup checked it. The archive
+    # itself is never rewritten, so its checksum still matches.
+    if ! tar -xzf "$archive" -C "$stage" --numeric-owner --same-owner --preserve-permissions \
+        --transform 's,^vesselstack-backup/,,RHs'; then
         rm -rf -- "$stage"
         echo "Extraction failed; nothing was changed" >&2
         exit 1
@@ -6107,8 +7984,47 @@ update_stack() {
     fi
 }
 
+# uninstall_purge_guard PATH...: refuses a purge, before anything is changed, when a folder it would delete
+# is a symbolic link or a mount point: rm -rf would delete elsewhere, or empty a whole drive.
+uninstall_purge_guard() {
+    local path parent shown here up
+    for path in "$@"; do
+        shown=${path//[![:print:]]/?}
+        if [ -L "$path" ]; then
+            echo "Refusing to purge: $shown is a symbolic link. Nothing was removed; remove its contents by hand." >&2
+            return 1
+        fi
+        [ -d "$path" ] || continue
+        if command -v mountpoint >/dev/null 2>&1; then
+            if mountpoint -q "$path"; then
+                echo "Refusing to purge: $shown is a mount point (a separate drive or partition). Nothing was removed; unmount it or remove its contents by hand." >&2
+                return 1
+            fi
+        else
+            parent=$(dirname -- "$path")
+            if ! here=$(stat -c %d -- "$path") || ! up=$(stat -c %d -- "$parent") || [ "$here" != "$up" ]; then
+                echo "Refusing to purge: $shown is a mount point or could not be checked. Nothing was removed; unmount it or remove its contents by hand." >&2
+                return 1
+            fi
+        fi
+    done
+}
+
+# Disables (with --now: and stops) the units whose unit file uninstall is about to remove; a unit that was never
+# installed (no file in $SYSTEMD_DIR, e.g. the backup timer, native Signal K, SocketCAN) is skipped, so systemctl
+# prints no "does not exist" error. Best effort.
+uninstall_disable() {
+    local now='' unit
+    local -a units=()
+    if [ "$1" = --now ]; then now=--now; shift; fi
+    for unit in "$@"; do
+        if [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ]; then units+=("$unit"); fi
+    done
+    [ "${#units[@]}" -gt 0 ] || return 0
+    systemctl disable ${now:+"$now"} "${units[@]}" || true
+}
 uninstall_stack() {
-    local purge=0 confirmed=0 argument
+    local purge=0 confirmed=0 argument kept
     for argument in "$@"; do
         case "$argument" in
             --purge-data) purge=1 ;;
@@ -6122,25 +8038,31 @@ uninstall_stack() {
             /opt/vesselstack:/opt/vesselstack-data) ;;
             *) echo "Refusing to purge non-default paths automatically" >&2; exit 1 ;;
         esac
+        uninstall_purge_guard /opt/vesselstack /opt/vesselstack-data "$SYSTEM_ROOT/var/lib/vesselstack" || exit 1
     fi
     if [ -e "$REMOTE_MARKER" ] || [ "${REMOTE_ACCESS:-off}" = tailscale ]; then
         if [ -e "$REMOTE_MARKER" ]; then remote_disable --purge --no-restart || true; else remote_disable --no-restart || true; fi
     fi
-    stop_stack
-    systemctl disable vesselstack-chat.service || true
-    systemctl disable --now vesselstack-chat-telegram.service || true
-    systemctl disable --now vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer || true
-    systemctl disable --now vesselstack-backup.timer || true
-    systemctl disable --now vesselstack-alerts.timer || true
-    systemctl disable --now vesselstack-signalk.service || true
-    systemctl disable --now vesselstack-socketcan.service || true
-    systemctl disable --now vesselstack-control-panel.service || true
-    systemctl disable --now vesselstack-displays-bridge.service || true
+    resume_record_clear_before_stop || exit 1
+    # Uninstall must also work when Docker is already gone or broken.
+    stop_stack || echo "WARNING: the stack could not be stopped completely (is Docker installed and running?); removing the services anyway" >&2
+    uninstall_disable vesselstack-chat.service
+    uninstall_disable --now vesselstack-chat-telegram.service
+    uninstall_disable --now vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
+    uninstall_disable --now vesselstack-backup.timer
+    uninstall_disable --now vesselstack-alerts.timer
+    uninstall_disable --now vesselstack-signalk-token.timer
+    uninstall_disable --now vesselstack-signalk.service
+    uninstall_disable --now vesselstack-socketcan.service
+    uninstall_disable --now vesselstack-control-panel.service
+    uninstall_disable --now vesselstack-displays-bridge.service
     if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
         "$SBIN_DIR/vesselstack-firewall" remove || true
     fi
-    systemctl disable vesselstack-firewall.service || true
-    systemctl disable vesselstack-homepage-refresh.service || true
+    uninstall_disable vesselstack-firewall.service
+    uninstall_disable vesselstack-firewall-early.service
+    uninstall_disable vesselstack-homepage-refresh.service
+    uninstall_disable vesselstack-resume.service
     rm -f -- "$SYSTEMD_DIR/vesselstack-chat.service" \
         "$SYSTEMD_DIR/vesselstack-chat-telegram.service" \
         "$SYSTEMD_DIR/vesselstack-telemetry-indexer.service" \
@@ -6149,20 +8071,37 @@ uninstall_stack() {
         "$SYSTEMD_DIR/vesselstack-telemetry-sample.timer" \
         "$SYSTEMD_DIR/vesselstack-backup.timer" "$SYSTEMD_DIR/vesselstack-backup.service" \
         "$SYSTEMD_DIR/vesselstack-alerts.timer" "$SYSTEMD_DIR/vesselstack-alerts.service" \
+        "$SYSTEMD_DIR/vesselstack-signalk-token.timer" "$SYSTEMD_DIR/vesselstack-signalk-token.service" \
         "$SYSTEMD_DIR/vesselstack-signalk.service" \
         "$SYSTEMD_DIR/vesselstack-socketcan.service" \
         "$SYSTEMD_DIR/vesselstack-displays-bridge.service" \
         "$SYSTEMD_DIR/vesselstack-control-panel.service" "$SBIN_DIR/vesselstackctl"
-    rm -f -- "$SYSTEMD_DIR/vesselstack-firewall.service" "$SYSTEMD_DIR/vesselstack-homepage-refresh.service" "$SBIN_DIR/vesselstack-firewall" \
-        "$SBIN_DIR/vesselstack-update" "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" "$LIBEXEC_DIR/restore_journal.py"
+    rm -f -- "$SYSTEMD_DIR/vesselstack-firewall.service" "$SYSTEMD_DIR/vesselstack-firewall-early.service" "$SYSTEMD_DIR/vesselstack-homepage-refresh.service" "$SYSTEMD_DIR/vesselstack-resume.service" "$SBIN_DIR/vesselstack-firewall" \
+        "$SBIN_DIR/vesselstack-update" "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" "$LIBEXEC_DIR/restore_journal.py" \
+        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py"
     rmdir -- "$LIBEXEC_DIR" 2>/dev/null || true
     # Recovery at boot: its unit is not a vesselstack-* unit on purpose, so it is removed by name.
-    systemctl disable boot-vesselstack-restore.service || true
+    uninstall_disable boot-vesselstack-restore.service
     rm -f -- "$SYSTEMD_DIR/boot-vesselstack-restore.service" "$SYSTEM_ROOT/etc/vesselstack-recovery.conf"
+    # The record (and log) of the last automatic recovery at boot: status and doctor would keep showing it
+    # after a reinstall. A pending restore journal is never touched here.
+    rm -f -- "$RESTORE_DIR/boot-recovery" "$RESTORE_DIR/boot-recovery.log"
+    # A pending-resume record would name a stack that no longer exists.
+    rm -f -- "$RESUME_FILE"
     rm -rf -- "$SYSTEM_ROOT/usr/local/lib/vesselstack-recovery"
+    # The Signal K access request state (client id, pending request): revoke the device in Signal K by hand.
+    rm -rf -- "$SK_TOKEN_DIR"
+    # Installer output outside the trees: update settings, the hardware watchdog and journal size drop-ins.
+    rm -f -- "$SYSTEM_ROOT/etc/vesselstack/update.env" \
+        "$SYSTEM_ROOT/etc/systemd/system.conf.d/60-vesselstack-watchdog.conf" \
+        "$SYSTEM_ROOT/etc/systemd/journald.conf.d/60-vesselstack.conf"
+    rmdir -- "$SYSTEM_ROOT/etc/vesselstack" 2>/dev/null || true
     systemctl daemon-reload
+    # A removed unit that had failed stays listed as "not-found failed" until this.
+    systemctl reset-failed 'vesselstack-*' >/dev/null 2>&1 || true
+    systemctl reset-failed boot-vesselstack-restore.service >/dev/null 2>&1 || true
     if [ "$purge" -eq 1 ]; then
-        rm -rf -- /opt/vesselstack /opt/vesselstack-data
+        rm -rf -- /opt/vesselstack /opt/vesselstack-data "$SYSTEM_ROOT/var/lib/vesselstack"
         # The optional on-host firmware build keeps its toolchain cache (about
         # 2 GB) in a named Docker volume; remove it best-effort.
         if docker volume rm vesselstack-esphome-cache >/dev/null 2>&1; then
@@ -6176,6 +8115,12 @@ uninstall_stack() {
                 "remove it with: docker volume rm vesselstack-esphome-cache"
         fi
     fi
+    echo "Kept: the Docker images VesselStack used (list them with: docker image ls; remove unused ones with: docker image prune -a)"
+    for kept in "$VESSELSTACK_ROOT".pre-restore-* "$VESSELSTACK_ROOT".failed-restore-* \
+        "$VESSELSTACK_DATA".pre-restore-* "$VESSELSTACK_DATA".failed-restore-*; do
+        [ -e "$kept" ] || [ -L "$kept" ] || continue
+        echo "Kept: ${kept//[![:print:]]/?} (a copy left by an earlier restore; delete it by hand when it is no longer needed)"
+    done
 }
 
 # Sign-in management for the Control Panel (passphrase and signed-in devices). The
@@ -6188,8 +8133,8 @@ auth_command() {
     panel_port=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_PORT)
     [ -r "$registry_helper" ] || { echo "Missing shared configuration registry: $registry_helper" >&2; return 1; }
     endpoint=$(python3 -I "$registry_helper" --endpoint-root "$ROOT") || return 1
-    chat_host=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["host"])' <<<"$endpoint")
-    chat_port=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["port"])' <<<"$endpoint")
+    chat_host=$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["host"])' <<<"$endpoint")
+    chat_port=$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["port"])' <<<"$endpoint")
     VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" \
         VS_PANEL_HOST="${panel_host:-${CONTROL_PANEL_HOST:-127.0.0.1}}" VS_PANEL_PORT="${panel_port:-${CONTROL_PANEL_PORT:-8780}}" \
         VS_CHAT_HOST="${chat_host:-${BOAT_CHAT_HOST:-0.0.0.0}}" VS_CHAT_PORT="${chat_port:-${BOAT_CHAT_PORT:-8765}}" \
@@ -6202,12 +8147,25 @@ shift
 case "$command" in
     help|-h|--help) usage; exit 0 ;;
 esac
+# claim exits 3 when it cannot read the settings (as a normal user it cannot), not 1 like a failed check.
+if [ "$command" = claim ] && [ "$(id -u)" -ne 0 ] && [ "${1:-}" != -h ] && [ "${1:-}" != --help ]; then
+    echo "claim could not read the VesselStack settings ($ENV_FILE is readable by root only); run with sudo: sudo vesselstackctl claim" >&2
+    exit 3
+fi
 require_root
 # Recovery has to work when $ROOT is missing (nothing below may need it), so it is dispatched before
 # the lock, the pending-restore refusal and the configuration are touched.
 if [ "$command" = restore-recover ]; then
     restore_recover_command "$@"
     exit $?
+fi
+# Internal: install.sh --start runs this after it has started the stack, so a boot recovery that rolled back but
+# could not start the stack stops being reported (the same resolution `start` does). No lock: the installer may run
+# under `vesselstackctl update`, which holds it; the resolution itself does nothing while a restore is pending.
+if [ "$command" = restore-boot-resolve ]; then
+    [ $# -eq 0 ] || { usage; exit 2; }
+    restore_boot_record_resolve
+    exit 0
 fi
 if [ "$command" = restore ] && [ "${1:-}" = --status ]; then
     if [ $# -eq 2 ] && [ "$2" = --follow ]; then
@@ -6218,7 +8176,12 @@ if [ "$command" = restore ] && [ "${1:-}" = --status ]; then
     restore_recover_command status
     exit $?
 fi
-if command_needs_lifecycle_lock "$command" "$@"; then restore_pending_check; fi
+# resume is exempt: it holds (leaving its record) instead of exiting 1, and exits 0 at boot.
+if [ "$command" = resume ]; then
+    if [ "${1:-}" = --boot ] || [ $# -eq 0 ]; then
+        if resume_restore_pending; then if [ "${1:-}" = --boot ]; then exit 0; else exit 1; fi; fi
+    fi
+elif command_needs_lifecycle_lock "$command" "$@"; then restore_pending_check; fi
 # status and doctor still answer when the restore left no configuration to load.
 if { [ "$command" = status ] || [ "$command" = doctor ]; } && [ ! -r "$ENV_FILE" ] && [ -f "$RESTORE_CURRENT/state" ]; then
     if [ "$command" = doctor ]; then
@@ -6231,6 +8194,10 @@ if { [ "$command" = status ] || [ "$command" = doctor ]; } && [ ! -r "$ENV_FILE"
     exit 1
 fi
 ensure_lifecycle_lock "$command" "$@"
+case "$command" in
+    start|stop|restart|uninstall|resume) ;;
+    *) if command_needs_lifecycle_lock "$command" "$@"; then resume_warn_if_pending; fi ;;
+esac
 if [ "$command" = profile ]; then
     [ "$#" -ge 1 ] || { usage; exit 2; }
     profile_command "$@"
@@ -6243,6 +8210,8 @@ load_config
 case "$command" in
     status) [ $# -eq 0 ] || { usage; exit 2; }; status_stack ;;
     doctor) [ $# -eq 0 ] || { usage; exit 2; }; doctor_stack ;;
+    claim) claim_command "$@" ;;
+    signalk-token) signalk_token_command "$@"; exit $? ;;
     alerts) alerts_command "$@" ;;
     remote) remote_command "$@" ;;
     urls) [ $# -eq 0 ] || { usage; exit 2; }; show_urls ;;
@@ -6253,9 +8222,14 @@ case "$command" in
     ha-http) ha_http_command "$@" ;;
     homepage) homepage_command "$@" ;;
     reindex) [ $# -eq 0 ] || { usage; exit 2; }; memory_index_helper rebuild ;;
-    start) [ $# -eq 0 ] || { usage; exit 2; }; start_stack ;;
-    stop) [ $# -eq 0 ] || { usage; exit 2; }; stop_stack ;;
-    restart) [ $# -eq 0 ] || { usage; exit 2; }; require_valid_component_versions || exit 1; stop_stack; start_stack ;;
+    start) [ $# -eq 0 ] || { usage; exit 2; }; start_stack
+        resume_record_clear || echo "WARNING: could not remove the pending restart record $RESUME_FILE" >&2 ;;
+    stop) [ $# -eq 0 ] || { usage; exit 2; }; resume_record_clear_before_stop || exit 1; stop_stack ;;
+    restart) [ $# -eq 0 ] || { usage; exit 2; }; require_valid_component_versions || exit 1
+        resume_record_begin restart full || exit 1
+        stop_stack; start_stack
+        resume_record_clear || echo "WARNING: could not remove the pending restart record $RESUME_FILE" >&2 ;;
+    resume) resume_command "$@"; exit $? ;;
     component) [ "${1:-}" = versions ] && { shift; component_versions_command "$@"; exit $?; }
         [ "$#" -eq 2 ] || { usage; exit 2; }; case "$1" in add|remove) component_change "$1" "$2" ;; *) echo "Unknown component action: $1" >&2; exit 2 ;; esac ;;
     backup) backup_stack "$@" ;;

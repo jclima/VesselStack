@@ -21,7 +21,7 @@ render() {
     cat > "$TEST_ROOT/env" <<EOF2
 VESSELSTACK_ROOT=$APP_ROOT
 SOCKETCAN_ENABLE=true
-SOCKETCAN_INTERFACE=$1
+SOCKETCAN_INTERFACE='$1'
 SOCKETCAN_BITRATE=250000
 VESSELSTACK_CAN_CREATE_VCAN=$2
 EOF2
@@ -54,6 +54,30 @@ render can0 true
 grep -qx 'ExecStart=/usr/sbin/ip link set can0 up type can bitrate 250000 restart-ms 100' "$UNIT"
 grep -q 'link add' "$UNIT" && fail "physical CAN must not be created"
 if render eth0 false; then fail "invalid interface accepted"; fi
+for hostile in 'vcan0 ; /bin/sh -c id ;' 'can0 up' 'can1234' 'vcan'; do
+    if render "$hostile" true; then fail "hostile interface accepted: $hostile"; fi
+    grep -q 'Invalid SOCKETCAN_INTERFACE' "$TEST_ROOT/err" || fail "no validation error for: $hostile"
+    [ ! -e "$UNIT" ] || fail "unit rendered for hostile interface: $hostile"
+done
 if render vcan0 maybe; then fail "invalid VESSELSTACK_CAN_CREATE_VCAN accepted"; fi
+
+# The settings file is data, never shell code: an unquoted command substitution and a bare command
+# line must be refused by the strict parser and must never run (a sourced file would create MARKER).
+MARKER="$TEST_ROOT/injected-marker"
+rm -f "$UNIT" "$MARKER"
+# shellcheck disable=SC2016  # Deliberately writes a literal $(touch ...) into the settings file.
+printf 'VESSELSTACK_ROOT=%s\nSOCKETCAN_ENABLE=true\nSOCKETCAN_INTERFACE=$(touch %s)\nSOCKETCAN_BITRATE=250000\n' "$APP_ROOT" "$MARKER" > "$TEST_ROOT/env-inject"
+if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" VESSELSTACK_SYS_CLASS_NET="$FAKE_SYS" \
+    "$REPO_ROOT/scripts/configure-hardware.sh" "$TEST_ROOT/env-inject" 2>"$TEST_ROOT/err"; then
+    fail "settings file with a command substitution accepted"
+fi
+[ ! -e "$MARKER" ] || fail "command substitution in the settings file was executed"
+[ ! -e "$UNIT" ] || fail "unit rendered from a refused settings file"
+printf 'VESSELSTACK_ROOT=%s\nSOCKETCAN_ENABLE=true\ntouch %s\n' "$APP_ROOT" "$MARKER" > "$TEST_ROOT/env-inject"
+if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" VESSELSTACK_SYS_CLASS_NET="$FAKE_SYS" \
+    "$REPO_ROOT/scripts/configure-hardware.sh" "$TEST_ROOT/env-inject" 2>"$TEST_ROOT/err"; then
+    fail "settings file with a bare command line accepted"
+fi
+[ ! -e "$MARKER" ] || fail "bare command in the settings file was executed"
 
 echo "socketcan checks passed"

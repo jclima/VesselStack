@@ -60,11 +60,17 @@ def normalize(cached, profile=None):
         cards.append(dict(id=key, label=label, value=value, tone=tone if fresh else 'unknown', prompt=prompt))
     def measured(key, percent=False):
         value = number(values.get(key))
-        if value is None or value < 0 or (percent and value > 100):
+        if value is None or value < 0:
             return None
+        # An over-full reading (tank or battery above 100%) is kept: display() shows
+        # 100% and the raw sensor value instead of hiding it as Unavailable.
         return value
     def display(value, unit, precision='g'):
-        return 'Unavailable' if value is None else f'{value:{precision}}{unit}'
+        if value is None:
+            return 'Unavailable'
+        if unit == '%' and value > 100:
+            return f'100% (sensor reads {value:{precision}}%)'
+        return f'{value:{precision}}{unit}'
     card('health', 'Boat', state('sensor.boat_health_summary'), alerts[0]['severity'], 'Is the boat OK?')
     watch = state('input_select.boat_watch_mode')
     underway = state('input_boolean.underway_mode')

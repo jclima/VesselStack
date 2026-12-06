@@ -37,7 +37,7 @@ for entry in "${IMAGES[@]}"; do
     old_compose "${all_profiles[@]}" "${env_args[@]}" config --quiet
     default_images=$(old_compose "${env_args[@]}" config --images | sort -u)
     all_images=$(old_compose "${all_profiles[@]}" "${env_args[@]}" config --images | sort -u)
-    [ -n "$default_images" ] && [ -n "$all_images" ] || { echo "Compose listed no images" >&2; exit 1; }
+    if [ -z "$default_images" ] || [ -z "$all_images" ]; then echo "Compose listed no images" >&2; exit 1; fi
     # Every profile adds images; none may disappear.
     [ "$(comm -23 <(printf '%s\n' "$default_images") <(printf '%s\n' "$all_images"))" = "" ] \
         || { echo "the default image list is not part of the all-profiles list" >&2; exit 1; }

@@ -23,7 +23,8 @@ class UpdateCommandTests(unittest.TestCase):
         self.config.write_text(f'SOURCE_DIRECTORY="{self.source}"\nTARGET_DIRECTORY="{self.target}"\nCHAT_SERVICE="vesselstack-chat.service"\nTELEGRAM_SERVICE="vesselstack-chat-telegram.service"\n')
         self.bin=self.root/'bin';self.bin.mkdir()
         python=self.bin/'python3'
-        python.write_text('#!/usr/bin/python3\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n');python.chmod(0o755)
+        # Records the helper call; the settings parser (env_file.py) still runs for real so the loader can read update.env.
+        python.write_text('#!/usr/bin/python3\nimport os,sys,json\nif len(sys.argv)>2 and sys.argv[2].endswith("env_file.py"):os.execv(sys.executable,[sys.executable]+sys.argv[1:])\nprint(json.dumps(sys.argv[1:]))\n');python.chmod(0o755)
         self.env=dict(os.environ,PATH=str(self.bin)+':'+os.environ['PATH'],VESSELSTACK_UPDATE_CONFIG=str(self.config))
 
     def tearDown(self):self.temp.cleanup()

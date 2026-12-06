@@ -28,9 +28,110 @@ commissioning on the boat.
 - The launcher that hands a restore to the background unit `run-vesselstack-restore` runs on a real
   systemd with a stand-in payload (`tests/test-restore-detach-systemd.sh`, opt-in). It does not run
   a restore.
+- An orderly reboot or shutdown during a restore (a stop request while `systemctl is-system-running`
+  says `stopping`): the restore stops without a rollback at every phase from `stopping` on, a rollback
+  whose start the shutdown refuses stays `rolling-back`, and the next boot rolls it back or holds it
+  (`tests/test_restore_transaction.py`, `tests/test_restore_boot.py`, with a fake systemctl).
+  Verification on a Raspberry Pi is pending (manual check 23).
 
 Not covered by CI: SocketCAN and NMEA 2000 wiring, SDR/AIS reception, real Raspberry Pi
 hardware and upgrades, and vessel-specific alarm thresholds. Release status for each version is recorded in the CHANGELOG.
+
+## Unreleased changes: what was verified
+
+The audit fixes listed under "Unreleased" in the CHANGELOG were unit-tested on macOS only (about 2,500
+Python tests). The shell suites `tests/test-*.sh` were not run. Nothing was run on a Raspberry Pi, under
+real systemd, with a real firewall or against a real InfluxDB, so the Flux for Boat Chat min, max and
+direction averages and the firewall rules are unproven on hardware.
+
+Checklist to run on a Pi before relying on them:
+
+1. `sudo vesselstackctl doctor` passes (settings file grammar, no pending resume record).
+2. `systemctl is-enabled vesselstack-resume.service` prints `enabled`.
+3. Interrupt a scheduled backup with `sudo systemctl kill -s KILL vesselstack-backup.service` while it
+   runs and confirm the stack comes back (the unit's `ExecStopPost` runs `vesselstackctl resume`).
+4. Get a real record by cutting power, or by sending SIGKILL to `vesselstackctl restart`, while the
+   stack is stopped; then reboot and confirm the stack starts and `/var/lib/vesselstack/resume-pending`
+   is gone. A record written by hand that does not match the format exactly is treated as damaged and
+   starts nothing.
+5. With the firewall on in default mode, confirm ports 3000 and 8123 are blocked from a device on the
+   untrusted interface and still work from the trusted network.
+6. In Boat Chat, ask for a min and max and a wind-direction average against a real InfluxDB. History
+   written by downsample task version 3 should say "raw readings (kept as one-minute minimum and
+   maximum)"; history from before version 3 falls back to "one-minute averages".
+7. `sudo vesselstackctl claim` (and `curl http://PI:3000/skServer/loginStatus`) to see whether Signal K
+   and Home Assistant are still unclaimed; `doctor` must FAIL until both are claimed and pass after.
+8. Save a setting in the Control Panel and confirm it takes effect without restarting the panel.
+9. Run an update behind an HTTP proxy.
+10. All ten containers start and stay up with `no-new-privileges` and the new log options
+    (`docker inspect` shows `SecurityOpt` and `LogConfig`).
+11. With the firewall on in default mode, confirm the Boat Chat and Control Panel ports are blocked from
+    a device on the untrusted interface.
+12. Confirm the AIS viewers (`8100`, `5011`) are reachable, or not, as `VESSELSTACK_WEB_BIND_ADDRESS`
+    intends.
+13. Put a line that breaks the grammar in a copy of the settings file and confirm the installer
+    preflight refuses it with "Nothing was changed".
+14. Change the Boat Chat port, run `sudo systemctl restart vesselstack-firewall`, and confirm the new
+    port is blocked from the untrusted interface.
+
+### Needs a Raspberry Pi
+
+15. First-run check: on a fresh install with Signal K security off, confirm the live
+    `/skServer/loginStatus` answer triggers the "no security enabled" warning; after Home Assistant
+    onboarding, `/api/onboarding` returns 200 with the user step done and `claim` reports it claimed.
+    Confirm `http://<host>.local:<port>` addresses printed by `claim` are reachable from another device.
+16. MQTT TLS (`MQTT_TLS_ENABLE=true`, rerun the installer), from a trusted device:
+    `mosquitto_sub -h <host>.local -p 8883 --cafile <root>/config/mqtt-ca/ca.crt -u <user> -P <pass> -t 'vesselstack/#' -v`
+    and `openssl s_client -connect <ip>:8883 -CAfile <root>/config/mqtt-ca/ca.crt` (use the LAN address,
+    for example 192.0.2.10). Confirm port 8883 is dropped on the untrusted interface with the firewall on,
+    and that `sudo vesselstackctl restart` keeps the TLS listener (the override `compose.mqtt-tls.yml`
+    is passed).
+17. `MQTT_BIND_ADDRESS` set to the LAN address: displays reach MQTT while InfluxDB and Prometheus stay on
+    loopback; `sudo vesselstackctl display show ID` reports MQTT ready.
+21. Boot recovery and a late-mounting disk: put the data folder on a `nofail` USB SSD, reboot in the
+    middle of a restore with the SSD unplugged and confirm boot recovery HELD with "waiting for … to be
+    mounted at …" and the attempt count unchanged. Plug the SSD in and reboot: a normal rollback. Confirm
+    the UUID or PARTUUID recorded in the journal matches `findmnt -T <data folder>`.
+22. Restore time limit (`VESSELSTACK_RESTORE_TIMEOUT`): with a container that ignores SIGTERM and has a
+    long `stop_grace_period`, confirm the stack controller is bounded and the restore rolls back. While a
+    background restore runs, `systemctl show run-vesselstack-restore -p RuntimeMaxUSec` shows the
+    limit plus the rollback budget plus 5 minutes (1h 20min for the default). Time a full restore on an
+    SD card to confirm 45 minutes is enough.
+23. Orderly reboot during a restore (pending): start a background restore, run `sudo systemctl reboot`
+    once `recover status` shows a folder phase (for example `data-swap`), and confirm that after the
+    boot `boot-vesselstack-restore` rolled it back and the stack (and, if enabled, the firewall) runs;
+    `systemctl show run-vesselstack-restore -p RequiresMountsFor` during the restore lists the folders.
+    Repeat with `VESSELSTACK_RESTORE_AT_BOOT=hold`: the restore is held and the stack stays stopped until
+    `recover rollback`.
+
+### Signal K read token (needs a Raspberry Pi with Signal K security on)
+
+- `sudo vesselstackctl signalk-token request`, then approve **VesselStack read access** as **Read Only**,
+  expiration **NEVER**, in Signal K **Security > Access Requests**.
+- Within a minute `sudo vesselstackctl signalk-token status` exits 0.
+- `GET /signalk/v1/api/vessels/self` returns 401 without the token and 200 with
+  `Authorization: Bearer` and the token.
+- `systemctl show vesselstack-telemetry-sample.service -p Result` shows `Result=success` after the next run.
+- The displays bridge (if enabled) receives data; Node-RED's example Signal K WebSocket (if running)
+  connects.
+- `sudo vesselstackctl doctor` shows "Signal K data readable".
+- `sudo journalctl --since today | grep -cF "<token>"` prints 0 (the token is never logged).
+- `sudo vesselstackctl signalk-token clear` removes it from every env file; revoke the device.
+
+### Needs an InfluxDB 2.x container
+
+18. Downsample task version 3: `scripts/bootstrap-influx.sh` replaces the version 2 task in place and a
+    second run changes nothing; after a few minutes the history bucket holds `value`, `min` and `max` for
+    linear fields and `sin`, `cos` and `value` for directions. The Flux has not been executed locally.
+19. Read-only token: `INFLUXDB_READ_TOKEN` is created (description `vesselstack-stack-reader`) and
+    Grafana, Boat Chat and alerts work with it; `config/.influx-read-token-fallback` is absent.
+
+### Needs ESPHome and display hardware
+
+20. A display with `"mqtt_tls": true` on an esp-idf board: `display build` and `flash` succeed, the TLS
+    handshake completes, the certificate matches a DNS name and (with a warning) an IP address in
+    `mqtt_host`, and RAM headroom stays sufficient. No ESPHome config or compile run has been made for
+    this yet.
 
 ## Historical 0.3.0 validation (schema 1.3)
 

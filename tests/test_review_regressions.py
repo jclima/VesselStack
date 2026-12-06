@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,15 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertIsNone(telemetry_cache._optional_float("nan"))
         self.assertIsNone(telemetry_cache._optional_float("inf"))
         self.assertTrue(math.isfinite(telemetry_cache._optional_float("1.5")))
+
+    def test_root_python_helpers_run_isolated(self):
+        # Root helpers must not import from the current directory: every `python3 -` or `python3 -c`
+        # invocation in the lifecycle scripts needs -I.
+        root = Path(__file__).resolve().parents[1] / "scripts"
+        pattern = re.compile(r"python3\s+(?!-I\b)(-c\b|-(?=\s|$))")
+        for name in ("vesselstackctl", "vesselstack-update"):
+            for number, line in enumerate((root / name).read_text(encoding="utf-8").splitlines(), 1):
+                self.assertIsNone(pattern.search(line), f"{name}:{number} runs python3 without -I: {line.strip()}")
 
 
 if __name__ == "__main__":

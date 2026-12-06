@@ -1,7 +1,7 @@
 [Unit]
 Description=Scheduled VesselStack backup
 Documentation=file://@VESSELSTACK_ROOT@/README.md
-After=docker.service local-fs.target
+After=docker.service local-fs.target boot-vesselstack-restore.service
 Wants=docker.service
 
 [Service]
@@ -10,5 +10,8 @@ Type=oneshot
 Environment=VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false
 ExecStart=/usr/local/sbin/vesselstackctl backup --scheduled
 ExecStopPost=/usr/local/libexec/vesselstack/record-backup-result
+# Runs even after SIGKILL, OOM or a timeout (the lifecycle lock is free by then): start the stack again now instead of at the next boot.
+# Nothing to do after a normal backup (no record). The "-" keeps its exit status out of the unit result recorded above.
+ExecStopPost=-/usr/local/sbin/vesselstackctl resume
 TimeoutStartSec=2h
 TimeoutStopSec=15min

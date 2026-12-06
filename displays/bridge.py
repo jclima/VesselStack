@@ -20,6 +20,7 @@ import logging
 import os
 import queue
 import random
+import secrets
 import signal
 import sys
 import tempfile
@@ -39,11 +40,13 @@ import topics  # noqa: E402
 
 LOG = logging.getLogger("vesselstack.displays.bridge")
 
-CLIENT_ID = "vesselstack-displays-bridge"
+CLIENT_ID = "vesselstack-displays-bridge"   # prefix; a random suffix is added per process start (see MqttPublisher)
 EXIT_OK = 0
 EXIT_CONFIG = 2
 EXIT_DEPENDENCY = 3
 TICK_INTERVAL_S = 1.0
+# Connected but no SignalK delta for this long: log one warning (often a missing read token).
+NO_DELTA_WARN_S = 120
 BACKOFF_START_S = 1.0
 BACKOFF_MAX_S = 30.0
 STABLE_CONNECTION_S = 10.0
@@ -343,6 +346,8 @@ class Bridge:
         self._summary_sent = None   # (content, clock time) of the last summary published
         self._alarm_seq = random.getrandbits(31)   # new-alarm counter (uint32, wraps); in memory only
         self._alarm_prev = frozenset()             # ids in alarm (live or lost) at the previous evaluation
+        self._emergency_prev = frozenset()         # ids that were Signal K emergencies at the previous evaluation
+        self._alarm_onset = {}                     # id -> time it entered alarm (live or lost); orders the summary ids
         self._store = StateStore(state_dir)
         self._restore()
         self.self_urn = None
@@ -491,10 +496,15 @@ class Bridge:
         # seq counts alarms that are new since the previous evaluation (evaluated before the retained
         # message is coalesced, so "A clears, B raises" still moves it); alarm <-> lost does not.
         live = {iid for iid, sev in items if sev == "alarm"}
-        self._alarm_seq = (self._alarm_seq + len(live - self._alarm_prev)) % 2 ** 32
+        emergency = frozenset(self.events.emergency_ids()) & (live | {iid for iid, sev in items if sev == "lost"})
+        # an alarm that escalates to emergency re-arms a dismissed banner like a new alarm does
+        escalated = (emergency - self._emergency_prev) & self._alarm_prev
+        self._alarm_seq = (self._alarm_seq + len(live - self._alarm_prev) + len(escalated)) % 2 ** 32
         self._alarm_prev = frozenset(live | {iid for iid, sev in items if sev == "lost"})
+        self._emergency_prev = emergency
+        self._alarm_onset = {iid: self._alarm_onset.get(iid, now) for iid in self._alarm_prev}
         self._persist(now)
-        payload = topics.alarm_summary(items, self._summary_ts(), self._alarm_seq)
+        payload = topics.alarm_summary(items, self._summary_ts(), self._alarm_seq, emergency, self._alarm_onset)
         if payload is None:
             return
         content = json.loads(payload)
@@ -527,6 +537,9 @@ class Bridge:
             self._publish_summary(now)
 
     # -- loop -------------------------------------------------------------
+    _last_delta_at = None   # clock() of the last SignalK delta on this connection
+    _quiet_warned = False   # the no-delta warning was logged for this connection
+
     def run(self, stop) -> None:
         self.publisher.start(self.on_mqtt_connected)
         if self._ha is not None:
@@ -545,7 +558,11 @@ class Bridge:
                 source = self._connect()
                 source.send(self.frame)
             except Exception as exc:  # any connect failure is retried
-                LOG.warning("SignalK connection failed: %s: %s", type(exc).__name__, exc)
+                if getattr(getattr(exc, "response", None), "status_code", None) == 401:
+                    LOG.warning("SignalK refused the stream (HTTP 401): check SIGNALK_READ_TOKEN "
+                                "(sudo vesselstackctl signalk-token status) or DISPLAYS_SIGNALK_TOKEN")
+                else:
+                    LOG.warning("SignalK connection failed: %s: %s", type(exc).__name__, exc)
                 if source is not None:
                     self._close(source)
                 if self._idle(self._jittered(delay), stop):
@@ -554,6 +571,7 @@ class Bridge:
                 continue
             self._set_signalk(SIGNALK_CONNECTED)
             started = self.clock()
+            self._last_delta_at, self._quiet_warned = started, False
             try:
                 self._pump(source, stop)
             except SourceClosed as exc:
@@ -603,6 +621,16 @@ class Bridge:
             message = source.recv(timeout)
             if message is not None:
                 self._handle_safely(message)
+            self._warn_if_quiet()
+
+    def _warn_if_quiet(self):
+        if self._quiet_warned or self._last_delta_at is None:
+            return
+        if self.clock() - self._last_delta_at >= NO_DELTA_WARN_S:
+            self._quiet_warned = True
+            LOG.warning("SignalK is connected but sent no data for %d s; if Signal K security is on, check "
+                        "SIGNALK_READ_TOKEN (sudo vesselstackctl signalk-token status) or DISPLAYS_SIGNALK_TOKEN",
+                        NO_DELTA_WARN_S)
 
     def _handle_safely(self, message):
         """One bad message must not cost the SignalK connection: log it, drop it.
@@ -631,6 +659,8 @@ class Bridge:
             return
         if not isinstance(data, dict):
             return
+        if "updates" in data:
+            self._last_delta_at = self.clock()
         if "updates" not in data and isinstance(data.get("self"), str):  # hello
             self.self_urn = data["self"]
             return
@@ -770,6 +800,8 @@ def make_ha_client(settings: Settings, config: dict):
 class MqttPublisher:
     def __init__(self, settings: Settings):
         self._settings = settings
+        # Unique per start: a fixed ID would let any other authenticated client evict the bridge by reusing it.
+        self.client_id = f"{CLIENT_ID}-{secrets.token_hex(4)}"
         self._client = None
         self._condition = threading.Condition()
         self._commands = deque()
@@ -790,7 +822,7 @@ class MqttPublisher:
         import paho.mqtt.client as mqtt
 
         s = self._settings
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=CLIENT_ID)
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self.client_id, clean_session=True)
         client.username_pw_set(s.mqtt_username, s.mqtt_password)
         # One will per connection: the displays' non-retained, unqueued "offline". bridge/service cannot have
         # one, so after a crash it keeps "online" with an old ts (see docs/MQTT.md).

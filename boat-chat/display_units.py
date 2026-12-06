@@ -75,10 +75,14 @@ def unit_for_measurement(measurement: str, pref: str = "us_customary", source_un
         if "environment" in m or "barometer" in m:
             return "hPa" if p == "metric" else "inHg"
         return "kPa" if p == "metric" else "psi"
+    if "nextpoint" in m or "coursegreatcircle" in m or "courserhumbline" in m:
+        return source_unit if source_unit is not None else ""  # NM or unknown: never relabel as ft/m
     if "depth" in m or "distance" in m:
         return "m" if p == "metric" else "ft"
-    if m.startswith("tanks.") or "currentlevel" in m or "stateofcharge" in m or "state_of_charge" in m:
+    if ("tanks." in m and ("currentlevel" in m or "level" in m)) or "currentlevel" in m or "stateofcharge" in m or "state_of_charge" in m:
         return "%"
+    if m.startswith("tanks."):
+        return source_unit if source_unit is not None else ""  # capacity, remaining ...: not a percentage
     if m.endswith(".fuel.rate") or "fuel_rate" in m:
         return "L/h" if p == "metric" else "gal/h"
     if "nm_per_gallon" in m or "gallons_per_nm" in m:
@@ -99,7 +103,7 @@ def unit_for_measurement(measurement: str, pref: str = "us_customary", source_un
         return "W"
     if "voltage" in m:
         return "V"
-    if "current" in m:
+    if "current" in m and m.startswith("electrical."):
         return "A"
     if "humidity" in m or "stateofcharge" in m or "state_of_charge" in m:
         return "%"
@@ -107,16 +111,21 @@ def unit_for_measurement(measurement: str, pref: str = "us_customary", source_un
 
 
 def convert(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert between two units.  Raises ValueError for a pair with no defined factor
+    (use conversion_supported() first); empty or equal units pass the value through."""
     f, t = from_unit.lower().replace("°", ""), to_unit.lower().replace("°", "")
     if f == t or not f or not t:
         return value
     # Temperature is affine; deltas must use only the scale factor (handled by
     # convert_delta below).
-    if f in {"f", "°f"} and t in {"c", "°c"}:
+    if f == "f" and t == "c":
         return (value - 32.0) * 5.0 / 9.0
-    if f in {"c", "°c"} and t in {"f", "°f"}:
+    if f == "c" and t == "f":
         return value * 9.0 / 5.0 + 32.0
-    return value * _CONVERSION_FACTORS.get((f, t), 1.0)
+    factor = _CONVERSION_FACTORS.get((f, t))
+    if factor is None:
+        raise ValueError(f"unsupported unit conversion {from_unit!r} -> {to_unit!r}")
+    return value * factor
 
 
 def conversion_supported(from_unit: str, to_unit: str) -> bool:
@@ -145,6 +154,8 @@ def display_value(measurement: str, value: float, pref: str = "us_customary", so
         if source_unit.lower() not in recognized:
             return value
         source = {"gph": "gal/h"}.get(source_unit.lower(), source_unit)
+        if not conversion_supported(source, target):
+            return value  # explicit: unconverted, and unit_for_measurement keeps the source label
         return convert(value, source, target)
     # Legacy fallback applies only to known SignalK canonical paths.
     known = lower.startswith(("propulsion.", "environment.", "navigation.", "electrical.", "tanks."))
@@ -154,10 +165,10 @@ def display_value(measurement: str, value: float, pref: str = "us_customary", so
         return convert(value, "F", target)
     if "depth" in lower or "distance" in lower:
         return convert(value, "ft", target)
-    if "oilpressure" in lower or "boostpressure" in lower:
-        return convert(value, "psi", target)
-    if "pressure" in lower or "barometer" in lower:
+    if "environment" in lower and ("pressure" in lower or "barometer" in lower):
         return convert(value, "inHg", target)
+    if "pressure" in lower:
+        return convert(value, "psi", target)  # matches the "psi"/"kPa" label chosen above
     if lower.endswith(".fuel.rate") or "fuel_rate" in lower:
         return convert(value, "gal/h", target)
     return value

@@ -3,6 +3,469 @@
 All notable changes to VesselStack are documented here. The project follows
 Semantic Versioning.
 
+## Unreleased
+
+A review of the whole stack. It tightens how the settings file is read and checked, makes an
+interrupted backup or restart recoverable without a visit to the boat, and closes a number of
+smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. No
+version number is set for these changes yet.
+
+**Verification status.** These changes were unit-tested on macOS only (about 2,500 Python tests).
+The shell suites `tests/test-*.sh` were not run. Nothing here was run on a Raspberry Pi, under real
+systemd, with a real firewall or against a real InfluxDB. See [VALIDATION.md](VALIDATION.md) for the
+checks to run on the boat.
+
+### Security
+
+- **Settings file.** `install.sh`, its preflight and `scripts/migrate.sh` read your settings file
+  with a strict `KEY=value` parser (`common/env_file.py`) without running it; a grammar error stops
+  the install before anything is changed. The wizard, the boat profile, the component-version code,
+  the configuration registry and `vesselstackctl doctor` use the same parser. The Control Panel,
+  Boat Chat, the Telegram bot, the alerts and the Node-RED and Signal K data-path helpers read it
+  with simple line readers of their own. `scripts/configure-hardware.sh`,
+  `scripts/install-signalk-native.sh`, `vesselstackctl`, `vesselstack-firewall`, `vesselstack-update`
+  and the other helper scripts read it through the strict loader `scripts/lib/env-load.sh` (installed
+  with `env_file.py` in `/usr/local/libexec/vesselstack/`) and never `source` it. Keep it writable by
+  root only.
+- **Read-only InfluxDB token.** The installer creates `INFLUXDB_READ_TOKEN` (`vesselstack-stack-reader`,
+  read on orgs, DBRP and each VesselStack bucket only); Grafana, Boat Chat and the alerts use it instead
+  of the admin token. If it cannot be created the installer warns, keeps the admin token for them and
+  writes `config/.influx-read-token-fallback`; `doctor` warns until the installer is rerun.
+- **MQTT bind address.** New `MQTT_BIND_ADDRESS` (empty = `VESSELSTACK_DATA_BIND_ADDRESS`, loopback by
+  default) lets displays reach MQTT without exposing InfluxDB or Prometheus. The installer warns when
+  Docker Engine is older than 28, which lets devices on the same segment reach ports published on
+  `127.0.0.1`.
+- **MQTT over TLS (opt-in).** `MQTT_TLS_ENABLE=true` adds a TLS listener on `MQTT_TLS_PORT` (8883) with
+  a per-install CA in `config/mqtt-ca/` (`MQTT_TLS_BIND_ADDRESS`, `MQTT_TLS_EXTRA_NAMES`), added through
+  `compose.mqtt-tls.yml`. Displays opt in per display with `"mqtt_tls": true` and a rebuild and reflash.
+- **First-run owner accounts.** After `install.sh --start` the installer warns when Signal K (Docker
+  mode) or Home Assistant has no owner yet, or Signal K security is off. `doctor` FAILs until they are
+  claimed, and the new `vesselstackctl claim [--wait [SECONDS]]` shows the address to open. Nothing
+  creates accounts.
+- **Release signatures.** New `scripts/verify-release.sh` checks a maintainer-published detached SSH
+  signature (`vesselstack-X.tar.gz.sig`, namespace `vesselstack-release`; exit 0 valid, 2 no signature,
+  1 failed, 64 usage). The installer preflight prints a reminder. Owner action: the
+  `.github/allowed_signers` entry must allow `namespaces="git,vesselstack-release"`.
+- **Boat Chat budget.** Optional `BOAT_CHAT_DAILY_TOKEN_BUDGET` caps answer-model tokens per boat-local
+  day across all providers and channels; local-telemetry answers keep working when it is reached.
+- **Firewall.** The default mode now drops new connections on the untrusted interface to
+  Grafana, InfluxDB, Prometheus, MQTT, Node-RED, the NMEA 0183 server `10110`, Signal K `3000`, Home Assistant `8123`, Boat Chat and the Control Panel ports. Before, Signal K, Home
+  Assistant, Boat Chat and the Control Panel were left open. SSH stays open; strict mode still drops
+  everything except the allow-listed ports. Only new connections are matched, so one that was
+  already open when the rules were applied (for example a Signal K or Home Assistant websocket) is
+  not cut until it reconnects.
+- **Control Panel child processes.** Commands the panel runs (Compose, the installer,
+  `vesselstackctl`) start from a minimal environment, so the panel's own tokens no longer reach them.
+- **Compose.** All ten services keep their logs to 10 MB in 3 files and run with
+  `no-new-privileges`. AIS-catcher's ports follow `VESSELSTACK_WEB_BIND_ADDRESS`, including the
+  data port `5011`.
+- **Mosquitto.** `max_connections 200`, `max_keepalive 3600` and `persistent_client_expiration 14d`.
+  Plain MQTT is still cleartext; TLS is opt-in (see above).
+- **Sign-in.** The sign-in store is always mode `0600`. The throttle uses a monotonic clock, and
+  passphrase and pairing failures have separate global budgets (20 and 200 per window).
+- **Root helpers.** Root Python helpers run in isolated mode (`-I`).
+- **Telegram bot.** The allow-list is checked before every command. A chat that is not allowed gets
+  at most one reply an hour; `/id`, `/start` and `/help` answer once.
+- **Boat Chat.** The Claude CLI prompt goes in on stdin from a temporary directory.
+- **Repository checks.** CI jobs have time limits and the checkout is pinned to a commit. The
+  privacy check also flags MMSI-like numbers, coordinates and carrier-grade NAT (Tailscale-range) addresses.
+  It and `.gitignore` also reject or ignore SQLite sidecars (`*.db-wal`, `*.db-shm`, `*.sqlite-wal`,
+  `*.sqlite-shm`) and settings backups (`vesselstack.env.*`, `*.env.bak`, `*.env.orig`, `*.env~`);
+  `vesselstack.example.env` stays allowed. A line that carries `public-tree: allow` is exempt from the
+  identifier rules. The check reads tracked files only (`git ls-files`), so add a new file before
+  relying on it.
+
+### Fixed
+
+- `get-vesselstack.sh`: after you set a Boat Chat or Control Panel passphrase during the install, the
+  closing summary sometimes still said to set one. `signin_is_set` piped `vesselstackctl passphrase status`
+  into `grep -q`; under `set -o pipefail` the controller's next output line could die of SIGPIPE once `grep`
+  had stopped reading, so a set passphrase intermittently read as not set (and the installer could also offer
+  to set it again on a later run). The status is now captured before it is searched. Only the summary text
+  and the "set a passphrase now?" offer were affected; nothing was stored wrongly. `tests/test-get-vesselstack.sh`
+  checks the function with a controller that keeps writing after the "set" line. Rollback: revert this change
+  to `scripts/get-vesselstack.sh`; no data to undo.
+
+- The same `| grep -q` under `set -o pipefail` pattern is gone from `install.sh`, `build-package.sh`,
+  `scripts/vesselstackctl`, `scripts/prepare-offline-bundle.sh`, `scripts/verify-release-tag.sh` and
+  `scripts/lib/restore-boot`; each now pipes into `grep … >/dev/null`, which reads all of its input. Effects
+  that could occur, rarely and intermittently, before this fix: `vesselstackctl` could wrongly report Node-RED,
+  Home Assistant or the stack as not running, or a Tailscale Serve port as not served, and act on that; the
+  installer could misjudge whether a unit exists or whether an account is in the `sudo`/`docker` groups; the
+  restore boot check could miss a mounted backup disk; release-tag verification could miss a "no signature"
+  message; and the offline bundle's path-traversal check (`--verify`/`--load`) could let a `../` or absolute
+  entry through when `MANIFEST.sha256` was very large. `tests/test-offline-install.sh` now refuses a >128 KiB
+  manifest with an early `../` entry, and `tests/test-distribution.sh` fails if any `| grep -q`, `--quiet` or
+  `--silent` pipeline returns to `install.sh`, `build-package.sh` or `scripts/`. Rollback: revert these
+  lines; no data or configuration to undo.
+
+- **A failed telemetry sample after every reboot.** The sample timer fires 30 s after boot, often while
+  Signal K is still loading, so the run failed and `vesselstackctl status` showed a WARN until the next run
+  five minutes later. `vesselstack-telemetry-sample.service` now retries every 30 s
+  (`Restart=on-failure`, `RestartSec=30s`) and gives up after 4 starts in 5 minutes
+  (`StartLimitBurst=4`, `StartLimitIntervalSec=300`), so a Signal K that never comes up still leaves the
+  unit failed. `status` no longer reports a timer service as failed while it waits to retry
+  (`activating`).
+- **MQTT broker down after a reboot.** An MQTT access sync (Control Panel **Apply**, `displayctl sync-mqtt`,
+  display commands, `vesselstackctl start`, the installer, the lifecycle reconciler) reloaded Mosquitto with
+  `docker kill -s HUP`. Docker records any kill call as a manual stop although the broker keeps running, so with
+  `restart: unless-stopped` the broker did not start after the next reboot and displays, Home Assistant MQTT and
+  the bridge lost the broker until someone started it. The reload is now `docker exec vesselstack-mosquitto kill
+  -HUP 1` (a failure is reported, with no fallback to `docker kill`). Repair for boats that already carry the
+  mark: `install.sh --start`, `vesselstackctl start` and `resume` restart once each running `vesselstack-*`
+  container that Docker marked as manually stopped (read from its `config.v2.json`, root only; a brief
+  interruption, logged as a `NOTE:`), and `vesselstackctl doctor` warns about such a container with the fix
+  `sudo vesselstackctl start`. No other `docker kill` was used on a long-running container.
+- Boot recovery: every VesselStack service that reads the application or data tree or its env files
+  (Boat Chat, the Telegram bot, the Control Panel, the displays bridge, alerts, the telemetry sampler and
+  indexer, `vesselstack-firewall`, native Signal K) is now ordered `After=boot-vesselstack-restore.service`,
+  so a timer or service no longer fails (`203/EXEC`, "Failed to load environment files") mid-rollback.
+  `vesselstack-firewall-early` and `vesselstack-socketcan` stay unordered (they run before Docker; ordering
+  them would be a cycle). A test checks every unit and that the boot ordering has no cycle.
+- `install.sh --start` now clears a `rolled-back-not-started` boot recovery record (when no restore is
+  pending), as `vesselstackctl start` does, so `status` and `doctor` stop asking for a start; other
+  records are kept.
+- **An orderly reboot during a restore left the stack stopped** (found on a Raspberry Pi). The
+  background restore kept running through `systemctl reboot`; once its first folder had moved, a failed
+  step rolled it back during the shutdown, where systemd refuses every `systemctl start` ("Transaction
+  ... is destructive"). The rollback then recorded `rolled-back` and archived the journal, so at the
+  next boot neither `boot-vesselstack-restore.service` nor `vesselstack-resume.service` started the
+  stack. Now, when a stop was requested and `systemctl is-system-running` says `stopping`, the restore
+  stops at the next phase boundary (or when a step fails) without a rollback: the journal keeps its
+  phase, `last_error` says the system is shutting down, and the next boot rolls it back (or holds it with
+  `VESSELSTACK_RESTORE_AT_BOOT=hold`). A rollback whose start is refused by a shutdown stays
+  `rolling-back` and is not archived, so the boot recovery finishes it. A restore still `prepared` is
+  cancelled as before, and a stop request without a shutdown keeps the previous behaviour. The
+  background unit also gets `RequiresMountsFor=` for the folders it works on, so their filesystems stay
+  mounted until it has stopped. `systemctl soft-reboot` keeps the boot id: run `recover rollback` by hand.
+- **Rollback at boot ended `rolled-back-not-started`** (found on a Raspberry Pi under real systemd,
+  Debian 13). `vesselstack-homepage-refresh.service` started in parallel with the boot recovery and
+  was refused ("A restore did not finish"); when the rollback then started it again, its
+  `vesselstackctl homepage refresh` exited 75 ("lifecycle lock is busy") because the recovery holds
+  that lock while it starts units, and the blocking `systemctl start` failed. The units that run
+  `vesselstackctl` (homepage refresh, backup, Signal K token, resume) are now ordered
+  `After=boot-vesselstack-restore.service`; a restore or rollback queues a paused oneshot with
+  `systemctl start --no-block` (a queued start counts as started), and the homepage refresh waits for
+  the lifecycle lock (`VESSELSTACK_LIFECYCLE_LOCK_WAIT=240`, honoured by `vesselstackctl`) instead of
+  failing. Re-run the installer so the updated unit files are in place.
+- **Stale "stack was not started" after a boot rollback.** A successful `vesselstackctl start` (and
+  `restart`, and `resume` when it starts the whole stack) now deletes a `rolled-back-not-started` record in
+  `/var/lib/vesselstack/restore/boot-recovery` when no restore is pending, and queues again a failed
+  `vesselstack-homepage-refresh.service`; `vesselstackctl uninstall` deletes the record and its log, so
+  `status` and `doctor` no longer repeat it after a start, an uninstall or a reinstall.
+- **`vesselstackctl uninstall` noise.** It disables only units whose unit files exist (no more "Failed
+  to disable unit ... does not exist" for the backup timer, native Signal K or SocketCAN when they were
+  never installed), and runs `systemctl reset-failed` for the removed units, so no `not-found failed`
+  entries stay in `systemctl --failed`.
+- A restore no longer leaves `vesselstack-homepage-refresh.service` failed. The units it paused for the
+  swap were started again while the journal still said `starting`, so a unit that runs `vesselstackctl`
+  was refused ("A restore did not finish"). They now start only after the restore is recorded as
+  `committed`, and a rollback starts them only after it is recorded as `rolled-back`. Before starting
+  them the restore also clears the `failed (signal)` mark left on a oneshot it stopped (such as
+  `vesselstack-telemetry-sample.service`), only for units it stopped itself.
+  Once they are started the journal records `resumed=1`. A restore whose worker ended in the gap after
+  `committed` or `rolled-back` was recorded but before those starts no longer leaves the paused units and
+  the paused containers outside the stack stopped: `recover rollback`, the boot recovery and the next
+  `vesselstackctl restore` start them (inactive units only, `--no-block`) when `resumed=1` is missing,
+  then archive the journal. In `MODE=hold` the boot recovery holds such a journal. `vesselstackctl doctor`
+  now says that finishing a pending cleanup also starts what the restore left paused.
+  The quiesced-restart regression tests (`tests/test_ctl_lowfixes.py`) now load the shared
+  `restore_unit_start` helper that both the rollback and the commit path call.
+- Backups keep symbolic link targets as they are. Backups made by 0.9.1 and earlier stored every symbolic
+  link target with `vesselstack-backup/` in front (GNU tar's `--transform` also rewrote link targets), so
+  `node_modules/.bin/js-yaml -> ../js-yaml/bin/js-yaml.js` was stored as
+  `-> vesselstack-backup/../js-yaml/bin/js-yaml.js`. A restore with 0.9.1 or earlier left those links
+  broken. The backup now prefixes only member names and hard link targets (`--transform ...,S`).
+  `verify-backup` strips that one old prefix from a link target before its link checks (an absolute target,
+  an escape from the tree and a loop are still refused), and `restore` strips it on extraction
+  (`--transform 's,^vesselstack-backup/,,RHs'`), so old archives still verify and restore with working
+  links; the archive and its `.sha256` are never rewritten. Affected paths are typically the
+  `node_modules/.bin` links of Signal K (`$VESSELSTACK_DATA/signalk/node_modules`, and
+  `$VESSELSTACK_ROOT/signalk-server` in native mode) and Node-RED (`$VESSELSTACK_DATA/node-red/node_modules`).
+  If you restored an old backup with an older version, restore it again with this version to repair the
+  links. Rerunning the installer repairs only the native Signal K server (it reruns `npm install` there),
+  not the Signal K plugins or the Node-RED nodes. Limitation: the old prefix also hid absolute symbolic links
+  (`/path` was stored as `vesselstack-backup//path` and passed the checks). They are now refused like any
+  other absolute link: an old archive with one no longer verifies, and a backup fails if the application or
+  data folder holds one (`find "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" -lname '/*'` lists them).
+- The telemetry history indexer no longer fails its systemd unit (and turns `status` to "attention")
+  only because the Signal K read token is missing or pending: when every failed item is
+  `signalk_auth_required` it logs one "skipped N items" line with the `signalk-token request` command and
+  exits 0; other failures still exit 1. A Home Assistant 401/403 (the shore-power history) is now
+  recorded as `ha_auth_required` instead of a raw "HTTP Error 401: Unauthorized".
+- `doctor`, `vesselstackctl claim` and the installer's first-run note now report Signal K as claimed when
+  `/skServer/loginStatus` answers `authenticationRequired: true` without a `noUsers` key, which is how
+  Signal K 2.x reports that users exist (it only sends `noUsers: true` while there are none). A reachable
+  server with an unrecognized answer is no longer called "unreachable".
+- `doctor` no longer tells the owner to rerun the installer when the installer left the hardware watchdog
+  off because the board reports a maximum timeout below 6 seconds; it explains that the watchdog is not
+  usable on this board/kernel and what to check.
+- **Firewall removal with a custom root.** With the firewall disabled, `install.sh` now runs
+  `vesselstack-firewall remove` with its own `VESSELSTACK_ENV`, `VESSELSTACK_ROOT` and
+  `VESSELSTACK_SYSTEM_ROOT`, and `vesselstack-firewall` looks for the settings loader and parser under
+  `$VESSELSTACK_SYSTEM_ROOT/usr/local/libexec/vesselstack/` first. An install to a custom root (or a
+  root test run on a host with a real install) no longer reads the host's `/opt/vesselstack` settings.
+  Unchanged when no system root is set. `tests/test-offline-install.sh` now uses iptables stubs too.
+- **Signal K security no longer silently blocks VesselStack's readers.** With Signal K security on,
+  anonymous reads are off and Boat Chat, the displays bridge, Node-RED and the alerts got HTTP 401 while
+  `/signalk` still answered 200. New optional secret `SIGNALK_READ_TOKEN` (a Signal K device token, set
+  only by `sudo vesselstackctl signalk-token request|status|clear`; collected by
+  `vesselstack-signalk-token.timer`) is rendered into `boat-chat.env`, `nodered.env` (only when set; the
+  example flow sends it as `Authorization: Bearer`) and the displays bridge (fallback after
+  `DISPLAYS_SIGNALK_TOKEN`). The installer starts one request when Signal K requires sign-in. `status` and
+  `doctor` show a WARN-only "Signal K data" line, the alerts report refusal and recovery once, the
+  telemetry sample skips with exit 0 (`signalk_auth_required`) and the displays bridge logs 401 and a
+  120 s no-data warning. See README "Signal K read token".
+- **Control Panel auth module.** The Control Panel loads its shared auth module
+  (`vesselstack_auth.py`) from its own install first.
+- **Offline bundle and `vesselstackctl status`.** `scripts/prepare-offline-bundle.sh` no longer deletes the bundle it
+  has just written when it exits (its cleanup now names only its temporary build directory). `status`
+  shows `attention` and a WARN for a timer component (telemetry indexer, telemetry sample, alerts) whose
+  service failed its last run, instead of `healthy` from the active timer; the exit status is unchanged.
+- **Boot recovery waits for a late-mounting disk.** A restore interrupted by a reboot records which
+  filesystem (UUID, else device) each folder lives on. If that filesystem is not mounted when boot
+  recovery runs (for example a `nofail` USB SSD that mounts late), recovery holds with "waiting for …
+  to be mounted at …", changes nothing, does not count an attempt, and retries at the next boot; once
+  the disk is mounted you can also run `sudo /var/lib/vesselstack/restore/current/recover rollback`.
+  Journals from older releases are unaffected.
+- **`vesselstackctl claim` details.** It exits `3` when it could not read the settings (run it with
+  `sudo`). An `https://` address without a port defaults to 443, and a bracketed IPv6 address such as
+  `http://[::1]:3000` is understood.
+- **An interrupted backup could leave the stack stopped.** Before anything stops the stack, a record
+  is written to `/var/lib/vesselstack/resume-pending`. It is cleared only after the stack is started
+  again. `sudo vesselstackctl resume` starts what the record lists. `vesselstackctl stop` clears the
+  record, so a deliberate stop stays stopped. A leftover record is merged with a new one, never
+  replaced by an emptier one. The scheduled backup unit runs `vesselstackctl resume` when it ends,
+  also when it was killed. The restore and uninstall paths know the record; uninstall removes it.
+- **Backup.** It checks free space first, flushes the archive to disk, removes partial scheduled
+  archives left by an interrupted run, and records restarting as well as running containers so both
+  are started again.
+- **Alerts.** Checks pause only while the backup unit is really active, not on a stale marker. A
+  malformed HTTP reply counts as a failure, each check is guarded so one fault does not stop the
+  others, and a faulted run reports `last_run_ok` false. New held alert `influx-query`. New alert
+  `resume-pending`: it fires when a resume record is older than 15 minutes, fails the heartbeat,
+  stays quiet while a backup runs and sends a recovery message when the record is gone.
+- **Displays.** A malformed notification no longer clears a latched alarm. A notification nobody has
+  reported stays `unknown` until a delta arrives. Emergency ordering is fixed. A repeat means the
+  same timestamp and the same value. The notification subscription uses the instant policy. The
+  MQTT client ID is `vesselstack-displays-bridge-<8 hex>`. Notification states are matched after
+  trimming spaces and lower-casing.
+- **Secrets with symbols.** Passwords containing characters such as `/`, `+`, `:` or spaces survive
+  an update. The installer refuses to generate new InfluxDB or Grafana passwords when their data
+  folders already hold data.
+- **Boat Chat history.** History is read in 31-day chunks with a cap of 100 000 rows. A question
+  that needs more gets a message asking for a shorter period. Indexed summaries are cached for 45
+  minutes. Names of measurements, buckets and paths are escaped in queries, and names with control
+  characters are skipped.
+- **Boat Chat directions.** Heading, course, bearing and wind direction are averaged as vectors
+  (wind angles and yaw in -180 to 180). Directions have no min or max. Below a steadiness of 0.3
+  Boat Chat says there is no steady direction.
+- **Boat Chat min and max.** They come from a separate query over the stored points, with the time
+  of each. The stored history holds one-minute averages, so the text says "min and max are from
+  one-minute averages"; a dip shorter than a minute is not visible. If that query fails, Boat Chat
+  falls back to window averages and says so (for example "15-minute averages"). Battery voltage
+  min and max work the same way. None of this Flux has run against a real InfluxDB.
+- **Control Panel and Boat Chat timeouts.** Both close a connection that stalls on a read for 15 s.
+  Boat Chat reads the request body before it takes the chat slot.
+- **Installer.** `vesselstack-chat.service` is installed with mode `0644`.
+- **Firewall ports.** The firewall dropped a hard-coded Boat Chat port `8765` even when the owner had
+  changed it, and ignored Signal K and Home Assistant on non-default local ports. It now resolves the
+  Boat Chat port the way the installer does (`config/boat-chat.env`, then the Settings-page override
+  under `<VESSELSTACK_DATA>/boat-chat/boat-chat.env`); if that cannot be read it warns and uses `8765`.
+  The ports of `SIGNALK_URL` and `HOME_ASSISTANT_URL` are dropped too when those URLs point at this
+  host (loopback, `localhost` or no host); `3000` and `8123` are always dropped. An invalid explicit
+  `BOAT_CHAT_PORT` or `CONTROL_PANEL_PORT` stops the firewall with exit status 1.
+- **Firewall apply.** The steps run in the order IPv4 `INPUT`, Docker `DOCKER-USER`, IPv6 `INPUT`. A
+  failing step no longer skips the later ones: the script lists the failed steps and exits non-zero,
+  so `systemctl status vesselstack-firewall` shows the failure.
+- **Boat Chat shore-power cache.** The telemetry indexer built the keep-set of the shore-power cache
+  from keys without the profile suffix the cache uses, so they never matched; it now builds them with
+  the same function as the cache.
+- **Installer.** Ports of disabled components no longer count as collisions; the wizard's UID/GID
+  fields are labelled as ignored; scrubbing the sign-in hash handles `export KEY=` lines; during a
+  restore the installer does not rewrite recovery files.
+- **Boat Chat.** State of charge with Signal K units `ratio` is converted per the specification (1.0 =
+  100 %); without metadata a value above 1.2 is read as percent. Over-full tanks and batteries show
+  `100% (sensor reads N%)` instead of Unavailable. `/api/maintenance` returns 400 for malformed input
+  and 503 when the store cannot be written, with no partial save.
+- **Backup and restore.** Hard-link backups verify again (they were wrongly refused); link chains,
+  including link-through-link chains under `node_modules`, are resolved and refused only when they
+  leave the install, loop, exceed 40 steps or climb above the archive root. Restore flushes system
+  files to disk around each rename, also stops loaded `vesselstack-*` units the release does not know
+  (never the firewall or socketcan units), and afterwards starts exactly the units it recorded as
+  stopped.
+- **Uninstall.** Continues with a warning when the stack cannot be stopped; removes
+  `/etc/vesselstack/update.env`, the watchdog and journald drop-ins and the settings loader in
+  `/usr/local/libexec/vesselstack/`; `--purge-data --yes` also removes `/var/lib/vesselstack` and
+  refuses when a removed path is a symlink or mount point. Docker images and `*.pre-restore-*` /
+  `*.failed-restore-*` folders are kept and listed.
+- **Displays README.** The placeholder Wi-Fi note in the generated `README.txt` appears only with the
+  placeholder warning.
+
+### Changed
+
+- **Restore time limit (`VESSELSTACK_RESTORE_TIMEOUT`).** `VESSELSTACK_RESTORE_TIMEOUT` (whole
+  seconds, default 2700 = 45 minutes) limits how long a restore may take from stopping the running
+  stack to starting the restored one. Extraction and verification of the backup are not timed. 0
+  turns the limit off; any other value must be 600 to 86400, and the restore refuses an invalid
+  value before reading the backup. If the limit has already passed before anything is stopped, the
+  restore ends and nothing is changed. A bounded step killed for another reason before the limit
+  (for example out of memory) is reported as killed, not as "time limit reached". If less than a
+  quarter of the limit (at most 10 minutes) is left before the first folder would be moved, the restore rolls back and nothing is moved. Only the
+  stack controller and the restored installer are bounded. Folder renames are never interrupted, and
+  once the restored stack has started the restore commits whatever the time. A restore that runs out
+  of time rolls back with its own budget of the limit, at most 30 minutes. If the previous stack
+  cannot be started within it, the previous folders are back but not running (exit 3): run `sudo
+  vesselstackctl start`, then `sudo vesselstackctl doctor`. As a last resort systemd stops the
+  detached restore worker after the limit plus the rollback budget plus 5 minutes (`RuntimeMaxSec`).
+  That does not roll back: run `sudo /var/lib/vesselstack/restore/current/recover rollback`, or
+  reboot and boot recovery handles it. `recover rollback` and boot-time recovery have no time limit.
+  Without a `timeout` command on the system the limit is not enforced and a warning is printed. In
+  `--foreground` restores, Ctrl-C does not reach a running stack controller or installer step while
+  it is bounded; the journal still recovers. The limit and its deadline are shown by `restore
+  --status`, `recover status`, `status`, `doctor` and the follower. Not verified on a Pi.
+- **New unit `vesselstack-resume.service`.** A oneshot that runs `vesselstackctl resume --boot` at
+  boot, only while a resume record exists. `install.sh` installs and enables it and never starts
+  it. An existing install gets it the next time `install.sh` runs, which `vesselstackctl update`
+  does. Only `resume --boot` runs count as attempts: after 3 failed boot attempts the next boot skips
+  the retry and logs how to run `sudo vesselstackctl resume`. Manual resumes and the resume after a
+  backup neither count nor are capped. A record from an earlier version keeps its count, read as boot
+  attempts. `resume --boot` waits up to 120 s for Docker.
+- **Boat Chat limits.** A message may be at most 4,000 characters. `/api/models` needs access and
+  caches the Ollama list for 60 s; `/health` gives limited detail without access. The host-name
+  check covers `/api/auth/*`, device-credential requests and, in open mode, all `/api/*`.
+- **Sign-in host list.** A request with no port in `Host` is accepted when the extra host list
+  names `name:443` or `name:80` (a reverse proxy).
+- **Settings added or tightened.** `VESSELSTACK_USER` must exist and not be root (a warning if it is
+  in the `sudo` or `docker` group); the browser wizard refuses `root` as the service account name. `VESSELSTACK_ROOT` and
+  `VESSELSTACK_DATA` must be absolute paths of letters, digits, `.`, `_`, `-` and `/`, with no `..`
+  and no trailing slash, not under `/home` or `/root`. When absent, `INFLUXDB_URL`,
+  `HOME_ASSISTANT_URL` and `VESSELSTACK_UNTRUSTED_INTERFACE` default to
+  `http://127.0.0.1:8086`, `http://127.0.0.1:8123` and `wlan0`.
+- **`vesselstackctl doctor`** checks the installed settings file against the grammar (FAIL with the
+  line and an error code; WARN on an older install without `env_file.py`) and reports a pending
+  resume record.
+- **Tests.** New tests cover `common/env_file.py`, the resume record and unit, the install-time
+  settings load, history min and max, and that the three settings readers agree. Run one module
+  from the repo root as `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.<module>`.
+  Run as root, the install suites now install for a non-root `vsstest` account (removed afterwards
+  only if they created it); `tests/test-clean-install.sh` checks that the resume unit is enabled and
+  never started, and `tests/test-lifecycle.sh` gained resume and interrupted-backup blocks. These
+  shell additions have not been run yet and must pass on Linux CI before release.
+  Further new tests: `test_mqtt_tls`, `test_downsample_v3`, `test_history_field_filters`,
+  `test_compose_override_callers`, `test_ctl_lowfixes`, `test_display_mqtt_tls`,
+  `test_firstrun_warning`, `test_verify_release`, `test_chat_budget` and `test_claim`. Stale
+  resume-unit anchor and MQTT bind checks in the shell suites were updated, and shellcheck exemptions
+  were added in `scripts/lib/env-load.sh`, `tests/test-socketcan.sh` and `scripts/vesselstack-update`.
+- **Downsample task version 3.** Each one-minute window now stores `value` plus `min` and `max` for
+  linear fields, and `sin`/`cos` means with a vector-mean `value` for directions and signed angles
+  (no min or max). `bootstrap-influx.sh` replaces the version 2 task in place. Boat Chat uses the
+  stored min, max, sine and cosine and falls back for older history.
+- **Settings documented.** `INFLUXDB_READY_TIMEOUT` (120 s), `VESSELSTACK_DISK_WARN_PERCENT` (80),
+  `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED` (empty/true/false) and `BOAT_CHAT_SHARE_IDENTITY` (false) are
+  now in the README settings table.
+- **Scheduled-backup retention** goes by file modification time (name as tie-break). A manual backup
+  to a mounted drive under `/media` or `/mnt` must be root-owned with no group or world write and no
+  symlinks; a missing backup folder is created `0700`.
+
+### Upgrade notes
+
+- **Signal K read token.** A boat with Signal K security has no token after updating: approve
+  **VesselStack read access** as **Read Only**, expiration **NEVER**, under Signal K **Security > Access
+  Requests** within one hour (the installer starts the request; otherwise run
+  `sudo vesselstackctl signalk-token request`). Rollback: `sudo vesselstackctl signalk-token clear`, then
+  revoke the device under **Security > Devices**; reads fall back to anonymous (401 as before).
+- **Node-RED example flow.** An example flow imported earlier lacks the Signal K header: re-import it or add
+  `Authorization` (env, `Bearer ${SIGNALK_READ_TOKEN}`) to its WebSocket client; the `?token=` hint is retired.
+- **Stricter settings file.** The installer parses `vesselstack.env` and stops at preflight, with
+  "Nothing was changed", if a line breaks the grammar. The message names the line and an error
+  code, never the value. Inside double quotes, `$` and backticks are refused: use single quotes.
+  An unquoted `#` inside a value and an allowed key with two unquoted words are refused. If a key
+  appears twice, the last assignment wins (the boat-profile reader of `VESSELSTACK_GID` used to take
+  the first). Run `sudo vesselstackctl doctor` before an
+  update to see the same result.
+- **Stricter values.** `SOCKETCAN_INTERFACE` must match `can0` style names (`^v?can[0-9]{1,3}$`).
+  `VESSELSTACK_UNTRUSTED_INTERFACE` is 1 to 15 characters of `A-Za-z0-9_.:-` and does not start with
+  `-`. `AIS_DEVICE` must be under `/dev/bus/usb` or `/dev/serial/by-id/`. A trailing `@` in `AIS_IMAGE` is
+  refused wherever the value is checked; a value saved from the Control Panel must also use the
+  default repository.
+- **Data folder deny-list.** `VESSELSTACK_DATA` is refused if it is `/`, `/var/lib`, `/srv`, `/opt`,
+  `/usr`, `/etc`, `/var`, `/mnt`, `/media`, `/tmp`, `/boot` or `/dev`, or an existing non-empty
+  folder that holds none of `influxdb`, `grafana`, `signalk` or `boat-chat`.
+- **Resume unit on by default.** After an update `vesselstack-resume.service` is enabled. To opt out
+  run `sudo systemctl disable vesselstack-resume.service`; the next install or update enables it
+  again. Without it a pending record still raises the `resume-pending` alert and
+  `sudo vesselstackctl resume` still works.
+- **Firewall.** With `VESSELSTACK_FIREWALL_ENABLE=true`, devices on the untrusted interface can no
+  longer open Signal K, Home Assistant, Boat Chat or the Control Panel. If you reached them over
+  that interface, use another network, a VPN or an SSH tunnel. `VESSELSTACK_FIREWALL_ALLOW_TCP` is
+  read in strict mode only: in default mode there is currently no setting that reopens one of those
+  ports. If the wrong interface is marked untrusted, set `VESSELSTACK_UNTRUSTED_INTERFACE` correctly,
+  or set `VESSELSTACK_FIREWALL_ENABLE=false`, and rerun the installer.
+- **Firewall ports are read when it is applied.** After changing the Boat Chat port, the Control
+  Panel port, `SIGNALK_URL` or `HOME_ASSISTANT_URL`, run `sudo systemctl restart vesselstack-firewall`.
+  At boot the rules are applied after Docker has started, which leaves a short window; changing that
+  order needs testing on a Pi.
+- **AIS ports.** They now follow `VESSELSTACK_WEB_BIND_ADDRESS`. If that is `127.0.0.1`, AIS
+  viewers on the boat network no longer connect.
+- **Control Panel children.** A setting you save in the panel takes effect in the next command the
+  panel runs, without restarting the panel. A variable you set only in the panel's own environment
+  no longer reaches `docker` or the installer, except `PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, proxy
+  variables, `DOCKER_HOST`, `DOCKER_CONFIG`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `TZ`,
+  `VESSELSTACK_SYSTEM_ROOT`, the panel's own `VESSELSTACK_ROOT` and `VESSELSTACK_ENV` paths and the
+  hand-off variables the panel names for that command. Put such a setting in
+  `vesselstack.env`.
+- **Boat Chat.** Messages longer than 4,000 characters are refused. A history question over 100 000
+  rows asks you to narrow the period. Logs of the ten services are capped at 3 files of 10 MB.
+- **History bucket fields.** The history bucket now holds `min`, `max`, `sin` and `cos` next to
+  `value`, about three times the points per linear field. Custom Flux, Grafana or Node-RED queries on
+  it must filter `r._field == "value"`; in InfluxQL, select `value` explicitly. Grafana's InfluxDB
+  data source defaults to the history bucket; the bundled dashboards read the raw bucket.
+- **Manual Compose on TLS installs.** Pass `-f $VESSELSTACK_ROOT/compose.mqtt-tls.yml` after
+  `compose.yml`. Release packages refuse to build without `templates/compose.mqtt-tls.yml`.
+- **Displays and MQTT.** To reach MQTT from displays, set `MQTT_BIND_ADDRESS` to the Pi's LAN address
+  and rerun the installer instead of changing `VESSELSTACK_DATA_BIND_ADDRESS`.
+- **Fresh installs report `attention required`** until the Signal K and Home Assistant owner accounts
+  exist; run `sudo vesselstackctl claim`.
+- **Backups to FAT/exFAT drives** auto-mounted for a non-root user are refused until remounted
+  root-owned with mode 755. Archives copied without preserving times count as the newest.
+
+### Rollback
+
+Restore the verified pre-update backup (downgrades are refused). 0.9.1 has no `resume` command and
+does not remove the resume unit, so after any return to 0.9.1, including a restore, run
+`sudo systemctl disable vesselstack-resume.service`, remove
+`/etc/systemd/system/vesselstack-resume.service` and `/var/lib/vesselstack/resume-pending`, then run
+`sudo systemctl daemon-reload`. The default firewall mode cannot be relaxed port by port; to undo it,
+set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer.
+
+- **Read-only token:** remove `INFLUXDB_READ_TOKEN` from the settings file, reinstall the previous
+  release, and delete the `vesselstack-stack-reader` token in the InfluxDB UI.
+- **MQTT TLS:** set `MQTT_TLS_ENABLE=false` and rerun the installer (`config/mqtt-ca/` is kept); for a
+  display, set `"mqtt_tls": false`, rebuild and reflash.
+- **Downsample v3:** restore the version 2 Flux and `TASK_VERSION=2` in `scripts/bootstrap-influx.sh`
+  and rerun it; the extra fields age out with the retention.
+- **Daily token budget:** unset it or set `0`; deleting `chat-budget.json` resets today's count.
+- **First-run check:** remove the first-run check block from `install.sh` in a local copy.
+- **Restore time limit:** set `VESSELSTACK_RESTORE_TIMEOUT=0` in the settings file; restores are then not
+  timed and the detached worker gets no `RuntimeMaxSec`.
+
+### Known limits
+
+- Signal K and Home Assistant first-run accounts are not created for you: whoever reaches them
+  first on a trusted network can claim them. The installer, `doctor` and `vesselstackctl claim` only
+  warn.
+- Display firmware has no signature check. The installer checks no release signature itself;
+  `scripts/verify-release.sh` and `scripts/verify-release-tag.sh` are manual checks. `vesselstack-update`
+  verifies the commit or tag signature of the source it fetches against a root-controlled
+  allowed-signers file or keyring, unless `ALLOW_UNSIGNED_SOURCE=true` is set.
+- Plain MQTT is cleartext; TLS is opt-in and needs displays rebuilt and reflashed.
+- Needs verification on a Pi or real hardware: the downsample version 3 Flux was not executed on
+  InfluxDB; display TLS firmware was not compiled; a real MQTT TLS handshake was not tested; the
+  first-run probes were not run against live Signal K and Home Assistant.
+- The firewall rules are applied after Docker starts at boot, leaving a short window in which the
+  published ports are not yet filtered.
+
 ## 0.9.1 - 2026-11-16
 
 Fixes an install or update that stopped at the installer's check with no reason shown on Docker
@@ -133,8 +596,9 @@ pre-release.
   show an unfinished restore and the rollback steps.
 - A shutdown request before the restore has moved the first folder stops it and rolls it back at
   once. A request before anything was stopped ends it without stopping the stack. Once folders
-  are moving, the shutdown waits up to 10 minutes for the restore to finish. After that, or after
-  a power loss, the recovery at boot rolls it back.
+  are moving, the restore stops at the next step without a rollback during a shutdown (the
+  shutdown may wait up to 10 minutes for a running step), and the recovery at boot rolls it back, as
+  after a power loss.
 - The Control Panel, a browser-started update and the boat profile command report that
   VesselStack is busy while a restore is unfinished, as `vesselstackctl` commands already did.
   `recover rollback` and `recover abandon` are not affected.

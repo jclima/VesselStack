@@ -18,6 +18,31 @@ wizard = load("wizard_registry_test", "vesselstack-wizard.py")
 panel = load("panel_registry_test", "control-panel/app.py")
 
 
+class HostileValueTests(unittest.TestCase):
+    def test_root_reachable_settings_reject_hostile_values(self):
+        bad = {
+            "SOCKETCAN_INTERFACE": ["vcan0 ; /bin/sh -c id ;", "can0 up", "--help", "eth0", "can", "can1234"],
+            "VESSELSTACK_UNTRUSTED_INTERFACE": ["wlan0; $(id)", "--help x", "wlan0 up", "a" * 16],
+            "AIS_DEVICE": ["/dev/mmcblk0", "/dev/bus/usb/../../mmcblk0", "/dev/serial/by-id/../../mmcblk0", "/dev/bus/usbx", "/dev/sda"],
+        }
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    registry.validate_value(key, value)
+
+    def test_normal_values_stay_accepted(self):
+        good = {
+            "SOCKETCAN_INTERFACE": ["can0", "can1", "vcan0", "vcan12"],
+            "VESSELSTACK_UNTRUSTED_INTERFACE": ["", "wlan0", "eth0.100", "br-lan"],
+            "AIS_DEVICE": ["/dev/bus/usb", "/dev/bus/usb/001/004", "/dev/serial/by-id/usb-RTL2838-if00"],
+            "AIS_IMAGE": ["", "ghcr.io/jvde-github/ais-catcher:v0.70"],
+        }
+        for key, values in good.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    registry.validate_value(key, value)
+
+
 class ConfigRegistryTests(unittest.TestCase):
     def test_wizard_defaults_are_registry_defaults_and_legacy_values_explicit(self):
         self.assertEqual(wizard.DEFAULTS, registry.DEFAULTS)
@@ -159,6 +184,23 @@ class ConfigRegistryTests(unittest.TestCase):
                 spec = panel.FIELD_BY_KEY[key]
                 with self.assertRaises(ValueError): panel.validate_value(spec, bad)
 
+    def test_restore_timeout_setting(self):
+        key = "VESSELSTACK_RESTORE_TIMEOUT"
+        self.assertEqual(registry.DEFAULTS[key], "2700"); self.assertEqual(wizard.DEFAULTS[key], "2700")
+        self.assertIn(key, wizard.FIELD_INDEX)
+        for good in ("0", "600", "2700", "86400"):
+            with self.subTest(good=good):
+                self.assertEqual(registry.validate_value(key, good), good)
+                self.assertEqual(wizard.validate({key: good})[key], good)
+        for bad in ("abc", "1", "599", "86401", "-1", "900.5"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError): registry.validate_value(key, bad)
+                with self.assertRaises(ValueError): wizard.validate({key: bad})
+        installer = (ROOT / "install.sh").read_text()
+        self.assertIn(f': "${{{key}:=2700}}"', installer)
+        self.assertIn(f"must be 0 (no time limit) or whole seconds from 600 to 86400", installer)
+        self.assertIn(f'{key}="2700"', (ROOT / "vesselstack.example.env").read_text())
+
     def test_restore_at_boot_setting(self):
         key = "VESSELSTACK_RESTORE_AT_BOOT"
         self.assertEqual(registry.DEFAULTS[key], "rollback")
@@ -205,6 +247,24 @@ class ConfigRegistryTests(unittest.TestCase):
             self.assertEqual(registry.load_effective_chat_endpoint(root, env={"BOAT_CHAT_ENV": str(explicit)})["host"], "127.0.0.2")
             bad = root / "bad.env"; bad.write_text("BOAT_CHAT_PORT=70000\n")
             with self.assertRaises(ValueError): registry.load_effective_chat_endpoint(root, env={"BOAT_CHAT_ENV": str(bad)})
+
+
+class SharedEnvGrammarTests(unittest.TestCase):
+    def read(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "x.env"
+            path.write_text(text, encoding="utf-8")
+            return registry._read_env_file(path)
+
+    def test_value_followed_by_a_comment_and_last_assignment(self):
+        self.assertEqual(self.read("BOAT_CHAT_PORT=1\nBOAT_CHAT_PORT=9000 # c\n"), {"BOAT_CHAT_PORT": "9000"})
+
+    def test_bad_line_for_another_key_is_skipped_but_not_for_an_allowed_key(self):
+        self.assertEqual(self.read("OTHER=a#b\nPATH=x\nnot a line\nBOAT_CHAT_PORT=9000\n"), {"BOAT_CHAT_PORT": "9000"})
+        with self.assertRaises(ValueError) as caught:
+            self.read("BOAT_CHAT_HOST=a#b\n")
+        self.assertIn("line 1", str(caught.exception))
+        self.assertNotIn("a#b", str(caught.exception))
 
 
 if __name__ == "__main__":

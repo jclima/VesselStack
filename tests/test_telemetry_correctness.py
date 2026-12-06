@@ -19,6 +19,19 @@ def fuel_window() -> dict:
     return {"label": "test", "start": start, "stop": stop, "start_local": "start", "stop_local": "stop", "start_utc": "2025-01-01T00:00:00Z", "stop_utc": "2025-01-01T00:02:00Z", "cache_key": "test"}
 
 
+
+def once(rows):
+    """stream_influx stand-in: the rows come back on the first chunk only."""
+    state = {"used": False}
+
+    def fake(flux):
+        if state["used"]:
+            return iter([])
+        state["used"] = True
+        return iter(list(rows))
+    return fake
+
+
 class FuelCorrectnessTests(unittest.TestCase):
     def setUp(self):
         self._put_summary = mock.patch.object(telemetry_cache, "put_summary")
@@ -30,7 +43,7 @@ class FuelCorrectnessTests(unittest.TestCase):
 
     def test_missing_channel_is_partial_not_zero(self):
         rows = self.rows({"propulsion.port.revolutions": 5, "propulsion.port.fuel.rate": 0.001, "propulsion.starboard.revolutions": None})
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             result = app.fuel_usage_summary(fuel_window(), use_cache=False)
         self.assertFalse(result["coverage_complete"])
         self.assertIsNone(result["totals"]["total_gallons"])
@@ -40,18 +53,18 @@ class FuelCorrectnessTests(unittest.TestCase):
         rows = self.rows(
             {"propulsion.port.revolutions": 5, "propulsion.starboard.revolutions": 5, "propulsion.port.fuel.rate": -1, "propulsion.starboard.fuel.rate": True},
         )
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             result = app.fuel_usage_summary(fuel_window(), use_cache=False)
         self.assertFalse(result["coverage_complete"])
         self.assertIsNone(result["observed_partial_consumption"]["total_liters"])
         rows = self.rows({"propulsion.port.revolutions": 5, "propulsion.starboard.revolutions": 5, "propulsion.port.fuel.rate": float("nan"), "propulsion.starboard.fuel.rate": float("inf")})
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             result = app.fuel_usage_summary(fuel_window(), use_cache=False)
         self.assertIsNone(result["observed_partial_consumption"]["total_liters"])
 
     def test_genuine_zero_rate_is_complete(self):
         rows = self.rows({"propulsion.port.revolutions": 5, "propulsion.starboard.revolutions": 5, "propulsion.port.fuel.rate": 0, "propulsion.starboard.fuel.rate": 0})
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             result = app.fuel_usage_summary(fuel_window(), use_cache=False)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["totals"]["total_liters"], 0)
@@ -61,7 +74,7 @@ class FuelCorrectnessTests(unittest.TestCase):
             {"propulsion.port.revolutions": 5, "propulsion.starboard.revolutions": 5, "propulsion.port.fuel.rate": 0.001, "propulsion.starboard.fuel.rate": 0.001},
             {"propulsion.port.revolutions": 5, "propulsion.starboard.revolutions": 5, "propulsion.port.fuel.rate": 0.001, "propulsion.starboard.fuel.rate": 0.001},
         )
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             result = app.fuel_usage_summary(fuel_window(), use_cache=False)
         answer = app.answer_from_fuel_usage({"question_type": {"fuel_usage": True}, "fuel_usage": result})
         self.assertIn("sampled running minutes", answer)
@@ -152,7 +165,7 @@ class DataAgeBatteryVoltageTests(unittest.TestCase):
 
     def test_latest_values_carry_sample_time(self):
         answer = self.answer(self.summary(12.2, 12.9))
-        self.assertIn("latest 12.9 V (hourly mean, Wed 2026-11-11 09:00 UTC)", answer)
+        self.assertIn("latest 12.9 V (hourly mean, Wed 2026-11-11 09:00 UTC; min and max are from hourly averages)", answer)
         self.assertIn("latest 90% (hourly mean, Wed 2026-11-11 09:00 UTC)", answer)
         self.assertIn("No hourly samples were below the configured voltage thresholds.", answer)
         self.assertIn("Resting-voltage estimate", answer)
@@ -199,7 +212,7 @@ class FuelNoDataTests(unittest.TestCase):
     def run_summary(self, rows, minutes=60):
         window = fuel_window()
         window["stop"] = window["start"] + dt.timedelta(minutes=minutes)
-        with mock.patch.object(app, "query_influx", return_value=rows):
+        with mock.patch.object(app, "stream_influx", side_effect=once(rows)):
             return app.fuel_usage_summary(window, use_cache=False)
 
     def answer(self, summary):
@@ -397,6 +410,165 @@ class DataAgeReachesModelTests(unittest.TestCase):
         telemetry = small.get("current_telemetry")
         self.assertTrue(telemetry is None or soc not in telemetry.get("values", {}))
         self.assertTrue(small["context_trimming"]["incomplete"])
+
+
+import io  # noqa: E402
+import re  # noqa: E402
+import tracemalloc  # noqa: E402
+
+
+def _running_row(stamp: dt.datetime) -> dict:
+    return {
+        "_time": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "navigation.speedOverGround": 5.0,
+        "propulsion.port.revolutions": 20.0, "propulsion.starboard.revolutions": 20.0,
+        "propulsion.port.fuel.rate": 0.0001, "propulsion.starboard.fuel.rate": 0.0001,
+    }
+
+
+def _ranged_stream(rows):
+    """stream_influx stand-in that honours the half-open range in the query."""
+    def fake(flux):
+        found = re.findall(r'time\(v: "([^"]+)"\)', flux)
+        start, stop = (dt.datetime.fromisoformat(item.replace("Z", "+00:00")) for item in found[:2])
+        for row in rows:
+            stamp = dt.datetime.fromisoformat(row["_time"].replace("Z", "+00:00"))
+            if start <= stamp < stop:
+                yield dict(row)
+    return fake
+
+
+class StreamedHistoryTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(telemetry_cache, "put_summary")
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _csv_response(text: str):
+        response = io.BytesIO(text.encode("utf-8"))
+        response.__enter__ = lambda self=response: self
+        response.__exit__ = lambda *a: False
+        return response
+
+    def test_stream_parses_multi_table_csv_with_annotations_and_crlf(self):
+        text = (
+            "#datatype,string,long,dateTime:RFC3339,double\r\n"
+            "#group,false,false,false,false\r\n"
+            "#default,_result,,,\r\n"
+            ",result,table,_time,a\r\n"
+            ",,0,2025-01-01T00:00:00Z,1.5\r\n"
+            ",,0,2025-01-01T00:01:00Z,2.5\r\n"
+            "\r\n"
+            "#datatype,string,long,dateTime:RFC3339,double\r\n"
+            ",result,table,_time,b\r\n"
+            ",,1,2025-01-01T00:02:00Z,9\r\n"
+            "\r\n"
+        )
+        with mock.patch.object(app.urllib.request, "urlopen", return_value=self._csv_response(text)):
+            rows = list(app.stream_influx("flux"))
+        self.assertEqual([(r["_time"], r.get("a"), r.get("b")) for r in rows], [
+            ("2025-01-01T00:00:00Z", "1.5", None), ("2025-01-01T00:01:00Z", "2.5", None), ("2025-01-01T00:02:00Z", None, "9")])
+        with mock.patch.object(app.urllib.request, "urlopen", return_value=self._csv_response(text)):
+            self.assertEqual(len(app.query_influx("flux")), 3)
+
+    def test_query_influx_stops_reading_past_row_cap(self):
+        produced = {"n": 0}
+
+        def rows():
+            while True:
+                produced["n"] += 1
+                yield {"_time": "x"}
+        with mock.patch.object(app, "stream_influx", side_effect=lambda flux: rows()):
+            with self.assertRaises(app.HistoryTooLarge) as raised:
+                app.query_influx("flux")
+        self.assertEqual(produced["n"], app.HISTORY_MAX_ROWS + 1)
+        self.assertIn("shorter period", str(raised.exception))
+
+    def test_chat_history_context_asks_for_shorter_period(self):
+        profile = {"schema_version": 1, "engines": [], "battery_banks": [], "fuel_tanks": [], "primary_battery_bank": None}
+        runtime = {"profile": profile, "legacy": False, "fingerprint": "cap", "diagnostic": None}
+        with app.profile_runtime.scope(runtime=runtime), \
+                mock.patch.object(app, "influx_measurements", return_value=["navigation.speedOverGround"]), \
+                mock.patch.object(app, "query_influx", side_effect=app.HistoryTooLarge()):
+            result = app.generic_influx_history_summary("show speed over ground history")
+        errors = [b.get("summary_error", "") for b in result["buckets"].values()]
+        self.assertTrue(any("shorter period" in item for item in errors), errors)
+
+    def test_planner_worst_case_rows_stay_under_cap(self):
+        limit = 24
+        for days in (2, 14, 31, 90, 365):
+            start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+            window = {"start": start, "stop": start + dt.timedelta(days=days)}
+            _label, minutes = app.history_interval_for_window(window)
+            self.assertLessEqual(limit * days * 1440 // minutes, 96_768)
+            self.assertLess(limit * days * 1440 // minutes, app.HISTORY_MAX_ROWS)
+        self.assertEqual(24 * 4032, 96_768)
+
+    def test_chunks_are_half_open_contiguous_and_at_most_31_days(self):
+        start = dt.datetime(2025, 1, 1, 0, 0, 30, tzinfo=dt.timezone.utc)
+        stop = start + dt.timedelta(days=100, seconds=17)
+        chunks = app.history_chunks(start, stop)
+        self.assertEqual(chunks[0][0], start)
+        self.assertEqual(chunks[-1][1], stop)
+        for (_a, end), (begin, _b) in zip(chunks, chunks[1:]):
+            self.assertEqual(end, begin)
+            self.assertEqual(end.second, 0)
+        self.assertTrue(all(b - a <= dt.timedelta(days=31) for a, b in chunks))
+
+    def test_window_spanning_chunks_matches_single_query(self):
+        start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+        stop = start + dt.timedelta(days=75)
+        rows = [_running_row(start + dt.timedelta(minutes=m)) for m in range(0, 75 * 1440, 97)]
+        window = {"label": "x", "start": start, "stop": stop, "start_local": "a", "stop_local": "b", "start_utc": "a", "stop_utc": "b", "cache_key": "x"}
+        with mock.patch.object(app, "stream_influx", side_effect=_ranged_stream(rows)) as chunked_stream:
+            chunked = app.fuel_economy_summary(window=window, use_cache=False)
+            chunked_usage = app.fuel_usage_summary(window, use_cache=False)
+        self.assertGreaterEqual(chunked_stream.call_count, 6)
+        with mock.patch.object(app, "history_chunks", lambda a, b: [(a, b)]), \
+                mock.patch.object(app, "stream_influx", side_effect=_ranged_stream(rows)):
+            single = app.fuel_economy_summary(window=window, use_cache=False)
+            single_usage = app.fuel_usage_summary(window, use_cache=False)
+        for result, expected in ((chunked, single), (chunked_usage, single_usage)):
+            for volatile in ("cache",):
+                result.pop(volatile, None); expected.pop(volatile, None)
+            self.assertEqual(result, expected)
+        self.assertEqual(chunked["running_minutes"], len(rows))
+        self.assertEqual(chunked_usage["running_minutes"], len(rows))
+
+    def test_fold_streams_600000_rows_without_materialising_a_list(self):
+        start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+        total = 600_000
+        window = {"label": "x", "start": start, "stop": start + dt.timedelta(minutes=total), "start_local": "a", "stop_local": "b", "start_utc": "a", "stop_utc": "b", "cache_key": "x"}
+        template = _running_row(start)
+
+        def generate(flux):
+            if "range(start: time(v: \"2025-01-01T00:00:00Z\")" not in flux:
+                return
+            for _ in range(total):
+                yield dict(template)
+        with mock.patch.object(app, "query_influx", side_effect=AssertionError("must stream")), \
+                mock.patch.object(app, "stream_influx", side_effect=generate):
+            tracemalloc.start()
+            try:
+                result = app.fuel_economy_summary(window=window, use_cache=False)
+                _current, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertEqual(result["running_minutes"], total)
+        self.assertLess(peak, 20 * 1024 * 1024)
+
+    def test_fuel_gap_detection_carries_across_chunk_boundary(self):
+        start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+        stop = start + dt.timedelta(days=40)
+        # running on both sides of the 31-day boundary with a 60-minute hole
+        boundary = app.history_chunks(start, stop)[0][1]
+        rows = [_running_row(boundary - dt.timedelta(minutes=m)) for m in range(1, 31)][::-1]
+        rows += [_running_row(boundary + dt.timedelta(minutes=m)) for m in range(30, 60)]
+        window = {"label": "x", "start": start, "stop": stop, "start_local": "a", "stop_local": "b", "start_utc": "a", "stop_utc": "b", "cache_key": "x"}
+        with mock.patch.object(app, "stream_influx", side_effect=_ranged_stream(rows)):
+            result = app.fuel_usage_summary(window, use_cache=False)
+        self.assertEqual(result["running_minutes"], 60)
+        self.assertGreaterEqual(result["largest_gap_minutes"], 29)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,20 @@
 name: vesselstack
 
+# Rotate container logs (Docker's default json-file driver never rotates, so months of
+# unattended running would otherwise fill the SD card): 3 files of 10 MB per container.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   signalk:
     profiles: ["signalk"]
     image: cr.signalk.io/signalk/signalk-server:${SIGNALK_VERSION:-v2.27.0}
     container_name: vesselstack-signalk
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     init: true
     restart: unless-stopped
     # Host networking lets SignalK consume SocketCAN interfaces and local NMEA
@@ -17,19 +27,23 @@ services:
     profiles: ["ais"]
     image: ${AIS_IMAGE:-ghcr.io/jvde-github/ais-catcher:v0.70}
     container_name: vesselstack-ais-catcher
+    logging: *default-logging
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     command: ${AIS_CATCHER_ARGS}
     devices:
       - ${AIS_DEVICE}:${AIS_DEVICE}
     ports:
-      - "${AIS_WEB_PORT:-8100}:8100"
-      - "${AIS_TCP_PORT:-5011}:5011"
+      - "${VESSELSTACK_WEB_BIND_ADDRESS:-0.0.0.0}:${AIS_WEB_PORT:-8100}:8100"
+      - "${VESSELSTACK_WEB_BIND_ADDRESS:-0.0.0.0}:${AIS_TCP_PORT:-5011}:5011"
 
   # Optional (NODERED_ENABLE=true; README "Node-RED (optional)"). Nothing else depends on it.
   nodered:
     profiles: ["nodered"]
     image: nodered/node-red:${NODERED_VERSION:-5.0.9-debian}
     container_name: vesselstack-nodered
+    logging: *default-logging
     restart: unless-stopped
     user: "1000:1000"
     init: true
@@ -62,6 +76,8 @@ services:
   homeassistant:
     image: homeassistant/home-assistant:${HOMEASSISTANT_VERSION:-2026.6.4}
     container_name: vesselstack-homeassistant
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     network_mode: host
     stop_grace_period: 60s
@@ -73,6 +89,8 @@ services:
   influxdb:
     image: influxdb:${INFLUXDB_VERSION:-2.9.1}
     container_name: ${INFLUXDB_CONTAINER_NAME:-vesselstack-influxdb}
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     ports:
       - "${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${INFLUXDB_PORT:-8086}:8086"
@@ -93,6 +111,8 @@ services:
   grafana:
     image: grafana/grafana:${GRAFANA_VERSION:-13.0.1}
     container_name: vesselstack-grafana
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     ports:
       - "${VESSELSTACK_WEB_BIND_ADDRESS:-0.0.0.0}:${GRAFANA_PORT:-43000}:3000"
@@ -102,7 +122,8 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       INFLUXDB_ORG: ${INFLUXDB_ORG}
       INFLUXDB_HISTORY_BUCKET: ${INFLUXDB_HISTORY_BUCKET}
-      INFLUXDB_TOKEN: ${INFLUXDB_TOKEN}
+      # Read-only token minted by the installer (the admin token stands in until then).
+      INFLUXDB_READ_TOKEN: ${INFLUXDB_READ_TOKEN}
     volumes:
       - ${VESSELSTACK_DATA}/grafana:/var/lib/grafana
       - ${VESSELSTACK_ROOT}/config/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -111,6 +132,8 @@ services:
   prometheus:
     image: prom/prometheus:${PROMETHEUS_VERSION:-v2.55.0}
     container_name: vesselstack-prometheus
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     ports:
       - "${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
@@ -131,8 +154,10 @@ services:
     profiles: ["metrics"]
     image: quay.io/prometheus/node-exporter:${NODE_EXPORTER_VERSION:-v1.10.2}
     container_name: vesselstack-node-exporter
+    logging: *default-logging
     restart: unless-stopped
     pid: host
+    user: "65534:65534"
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     read_only: true
@@ -154,9 +179,11 @@ services:
   mosquitto:
     image: eclipse-mosquitto:${MOSQUITTO_VERSION:-2.1.2-alpine}
     container_name: vesselstack-mosquitto
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     ports:
-      - "${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:1883"
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:1883"
     volumes:
       - ${VESSELSTACK_ROOT}/config/mosquitto:/mosquitto/config:ro
       - ${VESSELSTACK_DATA}/mosquitto:/mosquitto/data
@@ -165,6 +192,7 @@ services:
   homepage:
     image: ghcr.io/gethomepage/homepage:${HOMEPAGE_VERSION:-v2.7.0@sha256:19c5c09184458a41b7b5915e71463a39f36cd33540f41bdbed008791b8182d5f}
     container_name: vesselstack-homepage
+    logging: *default-logging
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     # The entrypoint only needs to chown its cache and switch to PUID/PGID (su-exec).

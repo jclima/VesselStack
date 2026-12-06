@@ -14,14 +14,23 @@ set -euo pipefail
 umask 077
 
 ENV_FILE=${1:-/opt/vesselstack/config/vesselstack.env}
-# shellcheck disable=SC1090
-source "$ENV_FILE"
+# Pure bash (no dirname): the directory of this script, "." when it was run by bare name.
+case ${BASH_SOURCE[0]} in */*) vs_script_dir=${BASH_SOURCE[0]%/*} ;; *) vs_script_dir=. ;; esac
+# shellcheck source=scripts/lib/env-load.sh
+source "$vs_script_dir/lib/env-load.sh"
+vs_load_env "$ENV_FILE"
 : "${INFLUXDB_CONTAINER_NAME:=vesselstack-influxdb}"
 : "${INFLUXDB_RAW_RETENTION:=}"
 : "${INFLUXDB_READY_TIMEOUT:=120}"
 : "${INFLUXDB_RETRIES:=5}"
 : "${INFLUXDB_RETRY_DELAY:=2}"
-TASK_VERSION=2
+TASK_VERSION=3
+# Measurements the downsample task averages as directions (Signal K radians).
+# Generated from boat-chat/signalk_units.py (the source of circular_kind) by
+#   cd boat-chat && python3 -c 'import app; print(app.downsample_circular_regexes())'
+# tests/test_downsample_v3.py fails when these drift from that output.
+CIRCULAR_COMPASS_REGEX='^(?:(?:[^.]+\.)*bearingMagnetic|(?:[^.]+\.)*bearingTrue|environment\.current\.setMagnetic|environment\.current\.setTrue|environment\.wind\.directionMagnetic|environment\.wind\.directionTrue|navigation\.courseOverGroundMagnetic|navigation\.courseOverGroundTrue|navigation\.headingMagnetic|navigation\.headingTrue)$'
+CIRCULAR_SIGNED_REGEX='^(?:environment\.wind\.angleApparent|environment\.wind\.angleTrueGround|environment\.wind\.angleTrueWater|navigation\.attitude\.yaw)$'
 
 export INFLUX_TOKEN=$INFLUXDB_TOKEN
 export INFLUX_ORG=$INFLUXDB_ORG
@@ -107,21 +116,77 @@ ensure_bucket "$INFLUXDB_HISTORY_BUCKET" 8760h
 ensure_bucket "$INFLUXDB_AIS_BUCKET" 168h
 
 task_name="vesselstack-downsample-$INFLUXDB_RAW_BUCKET"
-# Only numeric fields can be averaged: mean() on a string or boolean field makes
-# the whole task run fail. types.isType() is evaluated per row, so string/bool
-# fields (e.g. navigation state, relay status) are dropped before aggregation.
+# Downsample task v3, per one-minute window:
+#   * every numeric field except circular "value": mean, under its own field
+#     name (as v2 did);
+#   * linear "value": also "min" and "max" fields (raw extrema);
+#   * circular "value" (headings, COG, wind direction/angle): "sin" and "cos"
+#     means, and "value" = atan2(sin, cos) in radians, [0, 2pi) for compass
+#     directions and (-pi, pi] for signed angles; no min/max.
+# Only numeric fields can be aggregated: mean() on a string or boolean field
+# makes the whole task run fail. types.isType() is evaluated per row, so
+# string/bool fields (e.g. navigation state, relay status) are dropped first.
+# Updating the version marker makes reruns replace an older task in place.
 task_file=$(mktemp)
 trap 'rm -f -- "$task_file"' EXIT
 cat > "$task_file" <<FLUX
 // vesselstack-task-version: $TASK_VERSION
+// Written by scripts/bootstrap-influx.sh. This Flux was not executed when it was
+// written (no InfluxDB there); tests only inspect its text. Verify on InfluxDB 2.x.
+import "math"
 import "types"
 
 option task = {name: "$task_name", every: 1m, offset: 10s}
 
-from(bucket: "$INFLUXDB_RAW_BUCKET")
+compass = /$CIRCULAR_COMPASS_REGEX/
+signed = /$CIRCULAR_SIGNED_REGEX/
+
+numeric = from(bucket: "$INFLUXDB_RAW_BUCKET")
     |> range(start: -task.every)
     |> filter(fn: (r) => types.isType(v: r._value, type: "float") or types.isType(v: r._value, type: "int") or types.isType(v: r._value, type: "uint"))
+    |> toFloat()
+
+isCircular = (r) => r._field == "value" and (r._measurement =~ compass or r._measurement =~ signed)
+linearValue = numeric |> filter(fn: (r) => r._field == "value" and not isCircular(r: r))
+circular = numeric |> filter(fn: (r) => isCircular(r: r))
+
+numeric
+    |> filter(fn: (r) => not isCircular(r: r))
     |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
+    |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
+
+linearValue
+    |> aggregateWindow(every: 1m, fn: min, createEmpty: false)
+    |> set(key: "_field", value: "min")
+    |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
+
+linearValue
+    |> aggregateWindow(every: 1m, fn: max, createEmpty: false)
+    |> set(key: "_field", value: "max")
+    |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
+
+sinMean = circular
+    |> map(fn: (r) => ({r with _value: math.sin(x: r._value)}))
+    |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
+    |> set(key: "_field", value: "sin")
+
+cosMean = circular
+    |> map(fn: (r) => ({r with _value: math.cos(x: r._value)}))
+    |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
+    |> set(key: "_field", value: "cos")
+
+sinMean |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
+cosMean |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
+
+// Vector-mean angle; a window whose components cancel has no direction.
+union(tables: [sinMean, cosMean])
+    |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+    |> filter(fn: (r) => exists r.sin and exists r.cos and (r.sin != 0.0 or r.cos != 0.0))
+    |> map(fn: (r) => {
+        angle = math.atan2(y: r.sin, x: r.cos)
+        return {r with _field: "value", _value: if r._measurement =~ signed or angle >= 0.0 then angle else angle + 2.0 * math.pi}
+    })
+    |> drop(columns: ["sin", "cos"])
     |> to(bucket: "$INFLUXDB_HISTORY_BUCKET", org: "$INFLUXDB_ORG")
 FLUX
 

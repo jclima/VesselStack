@@ -19,7 +19,7 @@ datasources:
       defaultBucket: $INFLUXDB_HISTORY_BUCKET
       tlsSkipVerify: false
     secureJsonData:
-      token: $INFLUXDB_TOKEN
+      token: $INFLUXDB_READ_TOKEN
   - name: VesselStack Prometheus
     uid: vesselstack-prometheus
     type: prometheus

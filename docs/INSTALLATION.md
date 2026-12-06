@@ -322,6 +322,66 @@ sudo vesselstackctl urls
 The dry run must pass before installation. If Docker access is denied, follow
 the Docker post-install guidance or run the documented commands with `sudo`.
 
+**Verify the release first, before running the commands above.** The `.sha256` file only proves the download is intact. If the release
+carries `vesselstack-X.tar.gz.sig`, check it before installing with `scripts/verify-release.sh
+vesselstack-X.tar.gz`, using the script and `.github/allowed_signers` from a trusted clone: exit 0 means
+valid, 2 no signature (the checksum then proves integrity only), 1 failed (do not install), 64 usage
+error. See [SECURITY.md](../SECURITY.md).
+
+**Claim the owner accounts now.** Signal K (Docker mode) and Home Assistant give the owner account to
+whoever opens them first. After `install.sh --start` the installer checks, read-only, whether either still
+has no owner and prints a WARNING with the address to open; for native Signal K it prints a reminder only.
+It also warns "Signal K has no security enabled: anyone on the network can change settings" when that is
+the case. The check never creates accounts and never fails the install; at worst it adds about 60 s
+(`VESSELSTACK_FIRSTRUN_ATTEMPTS` and `VESSELSTACK_FIRSTRUN_DELAY` tune it). Until both are claimed,
+`doctor` reports FAIL and "attention required". Run:
+
+```bash
+sudo vesselstackctl claim            # who has an owner, and the address to open for the rest
+sudo vesselstackctl claim --wait     # re-check every 10 s, up to 600 s by default
+```
+
+Open the printed address (a loopback service is shown as `http://<hostname>.local:<port>`) from a trusted
+device and create the accounts. `claim` exits 0 when everything is claimed or there is nothing to check,
+1 when something is unclaimed or Signal K security is off, 2 when the state is unknown.
+
+Once Signal K has an owner its anonymous reads are off, so VesselStack's readers need a read token. The
+installer has already asked Signal K for one: open Signal K **Security > Access Requests** within one hour
+and approve **VesselStack read access** as **Read Only**, expiration **NEVER**. Check with
+`sudo vesselstackctl signalk-token status` (0 = readable); if the request expired, run
+`sudo vesselstackctl signalk-token request`. See
+[Signal K read token](../README.md#signal-k-read-token).
+
+### What the installer checks before it changes anything
+
+- **Settings file grammar.** The installer reads the settings file with a strict parser
+  (`common/env_file.py`) and does not run it as shell code. A line that breaks the grammar stops
+  the install with one message per line, in the form `line N: KEY: E_CODE: hint` (the value is never
+  printed), followed by `The settings file was not read. Nothing was changed.` Check a file yourself with
+  `python3 -I common/env_file.py check vesselstack.env`; it exits 0 when the file is fine. The installed copy
+  is never `source`d either: `vesselstack-update`, `vesselstackctl`, `vesselstack-firewall`,
+  `scripts/configure-hardware.sh`, `scripts/install-signalk-native.sh` and the other helpers read it through
+  the same strict loader (`scripts/lib/env-load.sh` and `common/env_file.py`, installed in
+  `/usr/local/libexec/vesselstack/`). Keep it writable by root only and limited to plain assignments.
+- **Release verification reminder.** Preflight prints a one-line reminder to check the release with
+  `scripts/verify-release.sh` or `scripts/verify-release-tag.sh`; it does not verify anything itself.
+- **Docker Engine version.** The installer warns, and continues, when Docker Engine is older than 28:
+  older engines let devices on the same network segment reach ports published on `127.0.0.1`.
+- **Service account.** `VESSELSTACK_USER` must exist and must not be root (uid 0). The installer warns when the
+  account is in the `sudo` or `docker` group, because `docker` group membership is root-equivalent; a dedicated
+  account without those groups is safer.
+- **Paths.** `VESSELSTACK_ROOT` and `VESSELSTACK_DATA` must be absolute, must not end with a slash or contain a
+  `..` component, and may contain only letters, numbers, dot, underscore, hyphen and slash.
+- **Data folder.** `VESSELSTACK_DATA` is refused when it is `/`, `/var/lib`, `/srv`, `/opt`, `/usr`, `/etc`, `/var`,
+  `/mnt`, `/media`, `/tmp`, `/boot` or `/dev`, because the installer takes over the folder's ownership and
+  permissions. An existing non-empty folder is refused unless it already holds `influxdb`, `grafana`, `signalk` or
+  `boat-chat`. Use a dedicated folder. The defaults are `/opt/vesselstack` (application), `/opt/vesselstack-data`
+  (data) and `/media/vesselstack-backup/backups` (backups).
+- **Resume unit.** The installer installs and enables `vesselstack-resume.service` but never starts it. At boot it
+  runs `vesselstackctl resume --boot`, and only while `/var/lib/vesselstack/resume-pending` exists. Check with
+  `systemctl is-enabled vesselstack-resume.service`; opt out with `sudo systemctl disable vesselstack-resume.service`
+  (the next install or update enables it again).
+
 ## 7. Connect and commission NMEA 2000
 
 Power down the Pi and the NMEA backbone. Connect one drop cable to a T-piece on
@@ -432,12 +492,13 @@ LAN presets leave the Control Panel setting unchanged; it remains loopback by de
 you explicitly use `vesselstackctl panel-access lan`. `local` also limits Home Assistant (8123) to the
 Pi through a delimited `http:` block the installer manages in its `configuration.yaml` (it never
 touches an `http:` section you wrote yourself and prints the manual step instead). Signal K (3000)
-has no bind-address setting, so no preset restricts it; only the firewall's strict mode can
+has no bind-address setting, so no preset restricts it; with `VESSELSTACK_FIREWALL_ENABLE=true` both the
+default and the strict firewall mode drop it on the untrusted interface
 (see [Network access and security](NETWORK.md)).
 
 If `VESSELSTACK_FIREWALL_ENABLE=true` and the Pi is on your network over the untrusted
-interface (default `wlan0`), other devices are blocked from Grafana and the data services
-whatever the preset says; `vesselstackctl lan` warns and refuses (override:
+interface (default `wlan0`), other devices are blocked from Grafana, the data services, Signal K,
+Home Assistant, Boat Chat and the Control Panel whatever the preset says; `vesselstackctl lan` warns and refuses (override:
 `--allow-firewall-conflict`). Test from a laptop on the same network:
 
 ```bash
@@ -492,3 +553,16 @@ drop at its T-piece, and restore backbone power. For software rollback, stop the
 stack with `sudo vesselstackctl stop`; preserve `/opt/vesselstack-data` and the
 latest verified backup. See the README's backup and uninstall sections and [Updating and offline install](UPDATING.md)
 before changing or removing persistent data.
+
+### Uninstall
+
+`sudo vesselstackctl uninstall` continues with a warning when the stack cannot be stopped (for example
+when Docker was already removed). It removes `/etc/vesselstack/update.env`, the watchdog drop-in
+(`system.conf.d/60-vesselstack-watchdog.conf`; the watchdog stays armed until the next reboot), the
+journald drop-in (`journald.conf.d/60-vesselstack.conf`; the journal cap stays until journald restarts)
+and the settings loader `/usr/local/libexec/vesselstack/env-load.sh` and `env_file.py`.
+`uninstall --purge-data --yes` (default paths only; other paths are refused) also removes `/opt/vesselstack` (including the installer copy and its
+marker), the data folder and `/var/lib/vesselstack`, but refuses, changing nothing, when
+`/opt/vesselstack`, `/opt/vesselstack-data` or `/var/lib/vesselstack` is a symlink or a mount point.
+Uninstall keeps Docker images and any `*.pre-restore-*` or `*.failed-restore-*` folders, and lists
+them so you can remove them yourself.
