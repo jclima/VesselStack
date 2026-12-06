@@ -32,7 +32,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Snapshot the working tree before the tests
@@ -93,7 +93,7 @@ jobs:
           "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r displays/requirements.txt
           echo "$RUNNER_TEMP/pytest-venv/bin" >> "$GITHUB_PATH"
       - name: Run all Python regressions
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |

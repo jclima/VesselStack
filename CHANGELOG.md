@@ -67,7 +67,7 @@ checks to run on the boat.
 - **Telegram bot.** The allow-list is checked before every command. A chat that is not allowed gets
   at most one reply an hour; `/id`, `/start` and `/help` answer once.
 - **Boat Chat.** The Claude CLI prompt goes in on stdin from a temporary directory.
-- **Repository checks.** CI jobs have time limits and the checkout is pinned to a commit. The
+- **Repository checks.** CI jobs have time limits (the `test` job 50 minutes, its Python step 30) and the checkout is pinned to a commit. The
   privacy check also flags MMSI-like numbers, coordinates and carrier-grade NAT (Tailscale-range) addresses.
   It and `.gitignore` also reject or ignore SQLite sidecars (`*.db-wal`, `*.db-shm`, `*.sqlite-wal`,
   `*.sqlite-shm`) and settings backups (`vesselstack.env.*`, `*.env.bak`, `*.env.orig`, `*.env~`);
