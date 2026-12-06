@@ -4,6 +4,8 @@
 # installed on the host. Needs root and Linux (stat -c, setpriv).
 
 set -euo pipefail
+# These runs start the installer with no Home Assistant behind it: skip the wait for its history API.
+export VESSELSTACK_HA_READY_TIMEOUT=0
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }

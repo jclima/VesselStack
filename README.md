@@ -1291,6 +1291,18 @@ releases (`systemctl reset-failed`). Check with `journalctl -u vesselstack-signa
   telemetry sample and indexer timers before it builds the new virtualenv and starts them again only at the end
   (or on failure, or without `--start`), so neither runs against a half-upgraded install; a run of an older
   release during an upgrade could report `refresh_failed` with `ha_auth_required` although no token was set.
+  After the installer (with `--start`) or `sudo vesselstackctl start` recreates the Home Assistant container,
+  it waits up to 150 s (polling every 3 s) for Home Assistant's history API before it starts the timers,
+  because a restarted Home Assistant answers `/api/` (401) before its history integration has loaded, and the
+  first shore-power history refresh would then fail with a 404. The probe is an unauthenticated
+  `GET /api/history/period` on `HOME_ASSISTANT_URL` (no token is sent; 200, 401 or 403 mean ready) and prints
+  `Home Assistant history API ready after N s.`. It is skipped when Home Assistant is a disabled component or
+  telemetry is off. If it times out the installer prints a `WARN` and starts the timers anyway, so an install
+  never fails or hangs on it (worst case: 150 s more on a Home Assistant that is down). In the environment of
+  the command, `VESSELSTACK_HA_READY_TIMEOUT` (seconds, default 150; `0` skips the wait) and
+  `VESSELSTACK_HA_READY_INTERVAL` (default 3) change it. Rollback: set `VESSELSTACK_HA_READY_TIMEOUT=0`, or
+  revert the change; the only effect is that the first telemetry run may again log a Home Assistant 404, which
+  the next run (five minutes later) clears.
   The displays bridge logs a distinct line
   on 401 and warns when it is connected but has had no data for 120 s. Boat Chat says "Signal K
   requires a read token (owner: sudo vesselstackctl signalk-token request)".
