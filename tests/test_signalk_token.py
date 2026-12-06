@@ -6,6 +6,7 @@ scripts/vesselstackctl and run under /bin/bash (3.2 on macOS) against the in-pro
 awk, curl and python3 are wrapped by loggers that record their arguments, so the tests prove the token is
 never on a command line. GNU-only `chmod/chown --reference` are emulated by stubs on macOS.
 """
+import json
 import os
 import re
 import shutil
@@ -190,6 +191,49 @@ class SignalKTokenTests(unittest.TestCase):
         r = self.run_ctl("signalk_token_command status")
         self.assertEqual(r.returncode, 6, r.stderr)
         self.assertIn("expired", r.stderr)
+        self.assertFalse((self.state / "pending.json").exists())
+
+    def test_timer_files_a_new_request_after_a_signalk_restart(self):
+        self.run_ctl("signalk_token_command request")
+        self.access.requests.clear()   # Signal K restarted (a reboot): the request is gone
+        r = self.run_ctl("signalk_token_command status --quiet")
+        self.assertEqual(r.returncode, 3, r.stderr)   # SuccessExitStatus=3: the unit is not failed
+        self.assertIn("filing a new access request", r.stderr)
+        # The journal gets stdout and stderr: no manual instruction that contradicts the new request.
+        journal = r.stdout + r.stderr
+        self.assertNotIn("expired or Signal K restarted", journal)
+        self.assertNotIn("run: sudo vesselstackctl signalk-token request", journal)
+        self.assertTrue((self.state / "pending.json").exists())
+        self.assertEqual(len(self.access.posts), 2)
+        r = self.run_ctl("signalk_token_command status --quiet")   # the next minute: still one request
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(len(self.access.posts), 2)
+
+    def _age_pending(self, seconds):
+        path = self.state / "pending.json"
+        doc = json.loads(path.read_text())
+        doc["createdAt"] -= seconds
+        path.write_text(json.dumps(doc))
+
+    def test_timer_does_not_refile_an_expired_request(self):
+        self.run_ctl("signalk_token_command request")
+        self._age_pending(3700)
+        self.access.requests.clear()
+        r = self.run_ctl("signalk_token_command status --quiet")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("expired", r.stderr)
+        self.assertIn("sudo vesselstackctl signalk-token request", r.stderr)
+        self.assertFalse((self.state / "pending.json").exists())
+        self.assertEqual(len(self.access.posts), 1)
+
+    def test_timer_never_fails_when_the_new_request_cannot_be_filed(self):
+        self.run_ctl("signalk_token_command request")
+        self.access.requests.clear()
+        self.access.allow = False   # the POST answers 403
+        r = self.run_ctl("signalk_token_command status --quiet")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Could not file a new access request", r.stderr)
+        self.assertIn("To ask again: sudo vesselstackctl signalk-token request", r.stderr)
         self.assertFalse((self.state / "pending.json").exists())
 
     def test_request_after_a_restart_asks_again(self):

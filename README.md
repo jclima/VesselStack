@@ -21,13 +21,16 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.9.1 is the stable release** (promoted on 2026-11-17). It was installed, and updated
-> from 0.8.0, on a physical Raspberry Pi running Debian's Docker Compose 2.26.1. Three parts have
-> automated tests only and have not yet been run on a real boat computer or display: the background
-> restore, the recovery at boot after a power loss, and the new display firmware. Before you rely on
-> them, take the pre-update backup and try a restore in harbour. 0.9.0 was published as a
-> pre-release on 2026-11-16 and cannot be installed with Docker Compose older than 2.35: use 0.9.1.
-> Read [Upgrading to 0.9.0](#upgrading-to-090) before you update an installed system.
+> **Status: 0.10.0 is a pre-release; 0.9.1 is the stable release** (Latest since 2026-11-17). 0.10.0
+> was installed, restored and rebooted on a Debian 13 arm64 virtual machine and on a Raspberry Pi, but
+> it has not had a 48-hour soak, so it is not marked Latest. Use it on a lab Pi; a boat stays on 0.9.1
+> (`.../releases/download/v0.9.1/get-vesselstack.sh`) until 0.10.0 is promoted. Before you update to
+> 0.10.0, read its upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K
+> security must approve a new read token. 0.9.1 was installed, and updated from 0.8.0, on a physical
+> Raspberry Pi; the background restore, the recovery at boot and the new display firmware were not run
+> on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
+> rely on them. 0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
+> Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
 
 ## Contents
 
@@ -314,14 +317,14 @@ session), run the pinned release installer and answer the questions in the same 
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
 ```
 
-The same release is also selected by `VESSELSTACK_VERSION=0.9.1` or `--version 0.9.1`:
+The same release is also selected by `VESSELSTACK_VERSION=0.10.0` or `--version 0.10.0`:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.9.1 bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash -s -- --version 0.9.1
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.10.0 bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash -s -- --version 0.10.0
 ```
 
 > [!NOTE]
@@ -365,10 +368,10 @@ Maintainers: how releases are built and signed is in the
 
 ```bash
 # defaults, plus the settings you name (repeat --set; names as in vesselstack.example.env)
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh \
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh \
   | sudo bash -s -- --yes --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
 # every question's own default answer, nothing asked
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash -s -- --defaults
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash -s -- --defaults
 # a ready-made vesselstack.env (optionally with --set overrides)
 sudo bash get-vesselstack.sh --yes --config ./vesselstack.env --set BOAT_NAME=Foo
 ```
@@ -520,8 +523,8 @@ script is wrapped in functions and ends with a single `main "$@"` call, so a
 truncated download cannot half-run. If you prefer to read it first (recommended):
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 less get-vesselstack.sh
 sudo bash get-vesselstack.sh
@@ -543,7 +546,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.9.1
+git checkout v0.10.0
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -838,11 +841,11 @@ git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
 ```
 
-To work from the 0.9.1 release, check out its tag:
+To work from the 0.10.0 release, check out its tag:
 
 ```bash
 git fetch --tags
-git checkout v0.9.1
+git checkout v0.10.0
 ```
 
 `v0.9.0` adds the restore recovery journal, unattended-operation settings, Telegram alerts, Tailscale remote access, Node-RED and the marine essentials bundle; see the [CHANGELOG](CHANGELOG.md). Once
@@ -851,12 +854,12 @@ with OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.9.1
+scripts/verify-release-tag.sh v0.10.0
 # maintainers and owners: also bind the tag to the commit you recorded when it was built
 # (the full 40-character SHA from your release notes, not one read back from the tag itself)
-scripts/verify-release-tag.sh v0.9.1 .github/allowed_signers "$RECORDED_COMMIT"
+scripts/verify-release-tag.sh v0.10.0 .github/allowed_signers "$RECORDED_COMMIT"
 # equivalent plain git command:
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.9.1
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.10.0
 ```
 
 The script prints the signer and key fingerprint, and exits non-zero for an unsigned,
@@ -1247,6 +1250,18 @@ token, pending request or declined request; it never waits and never fails the i
 turned off in Signal K), 5 (denied), 6 (the request expired or Signal K restarted: run `request`
 again), 7 (token rejected or revoked), 8 (a token is needed), 1 (error) or 2 (usage).
 
+The timer runs `status --quiet`, which never leaves `vesselstack-signalk-token.service` failed because Signal K
+forgot the request. When the lost request is younger than one hour (Signal K's own limit), Signal K restarted,
+for example on a reboot while approval was pending: the timer logs `Signal K restarted before 'VesselStack read
+access' was approved; filing a new access request.`, files one new request (only one is ever pending) and keeps
+polling it every minute; approve it as before. An older request expired unanswered and is not filed again: the
+timer logs that nothing is waiting and exits 0, and `status`/`doctor` show `needs token; run: sudo vesselstackctl
+signalk-token request`. If the new request cannot be filed (for example device requests were turned off), it
+logs the same instruction and exits 0. When the timer files a new request it does not also log the manual
+`signalk-token request` instruction; that line appears only when nothing is waiting any more (expired, denied or
+not filed). The installer clears a `failed` state left on this unit by older
+releases (`systemctl reset-failed`). Check with `journalctl -u vesselstack-signalk-token.service`.
+
 - **Where it goes.** `boat-chat.env` (Boat Chat, the Telegram bot, telemetry sample and indexer, the
   alerts), the displays bridge (`DISPLAYS_SIGNALK_TOKEN` when set, otherwise `SIGNALK_READ_TOKEN`) and
   `nodered.env`; the example flow's Signal K WebSocket sends it as `Authorization: Bearer` (`${SIGNALK_READ_TOKEN}`). A changed `nodered.env` needs
@@ -1270,7 +1285,13 @@ again), 7 (token rejected or revoked), 8 (a token is needed), 1 (error) or 2 (us
   the run: replace the Home Assistant token. When `HOME_ASSISTANT_TOKEN` is empty (it is optional), those items
   are a logged skip instead: `telemetry index skipped N items: Home Assistant token not set ...`, `"error_class":
   "ha_token_missing"` and `"skipped": N` in the quiet result, exit 0; see
-  [Home Assistant token for Boat Chat](#home-assistant-token-for-boat-chat). The displays bridge logs a distinct line
+  [Home Assistant token for Boat Chat](#home-assistant-token-for-boat-chat). If the Home Assistant credentials
+  cannot be read at all (only a malformed `.mcp.json` compatibility file does that; unreadable env files read as
+  "not set"), the items are `ha_config_invalid` and the run fails: fix or remove the file. The installer stops the
+  telemetry sample and indexer timers before it builds the new virtualenv and starts them again only at the end
+  (or on failure, or without `--start`), so neither runs against a half-upgraded install; a run of an older
+  release during an upgrade could report `refresh_failed` with `ha_auth_required` although no token was set.
+  The displays bridge logs a distinct line
   on 401 and warns when it is connected but has had no data for 120 s. Boat Chat says "Signal K
   requires a read token (owner: sudo vesselstackctl signalk-token request)".
 - **Not recommended.** Signal K's **Allow Readonly Access** lets anyone on the network read position,
@@ -2040,6 +2061,11 @@ installer; run `sudo vesselstackctl doctor` afterwards to see each one.
 | `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly` (about 03:30). Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
 | `VESSELSTACK_BACKUP_KEEP` | `8` | Scheduled archives to keep (a whole number from 1 to 365, no leading zero). The backup drive needs room for `KEEP`+1 archives. |
 | `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK` | `false` | Allow scheduled backups to a folder on the system disk (not recommended). |
+
+Wi-Fi is not managed by VesselStack. If the Pi joins the boat's network over Wi-Fi, how it reconnects
+after the access point drops out is a setting of the operating system: on Raspberry Pi OS and Debian
+with NetworkManager, check the connection's `connection.autoconnect-retries` (`0` keeps retrying)
+with `nmcli connection show`. Keep network names and passwords out of shared notes and issues.
 
 **Hardware watchdog.** The installer writes
 `/etc/systemd/system.conf.d/60-vesselstack-watchdog.conf` with `RuntimeWatchdogSec=<N>s` and
@@ -3087,7 +3113,7 @@ not mounted (see [Backups](#backups)).
 2. **Re-run the pinned release installer.** On the Pi, over `ssh -t`:
 
    ```bash
-   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash
+   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
    ```
 
    The installer finds the installed system, never overwrites it silently, and offers
@@ -3100,7 +3126,7 @@ not mounted (see [Backups](#backups)).
    before anything is stopped, whether to mount it, pick a USB drive, check again, or back up
    to the system disk once (see [Backups](#backups)); `--yes` and `--defaults` never choose and
    the update stops with the reason. Plain `sudo vesselstackctl update` with no argument fails: the command needs the release
-   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.9.1`.
+   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.10.0`.
    Without internet, use `--offline --bundle ...` as described under
    [Offline install](#offline-install-no-internet-on-the-boat).
 
@@ -3118,9 +3144,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.9.1 |
+| Installed version | Update to 0.10.0 |
 |---|---|
-| 0.9.0 | Control Panel or the pinned installer (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
+| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
+| 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
 | 0.7.0 to 0.7.1 | Control Panel or the pinned installer |
 | 0.6.0 to 0.6.4 | Control Panel or the pinned installer |
@@ -3128,11 +3155,11 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-0.9.1 is a stable release, so the Control Panel lists it without **Include early test releases**. The first update into 0.9.0 or 0.9.1 from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row above, including the Signal K read-token approval. 0.10.0 is a pre-release, so the Control Panel lists it only with **Include early test releases** ticked; 0.9.1, the stable release, is listed without it. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
-A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.9.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
+A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.10.0` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.9.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.10.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:
@@ -3148,7 +3175,7 @@ There is no automatic rollback. To update from a reviewed source checkout with
 ### Offline install (no internet on the boat)
 
 Prepare a bundle on a connected machine, carry it to the boat, and install with
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.9.1.tar.gz`.
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.0.tar.gz`.
 The bundle must be root-owned and not group/world-writable. Steps: [Updating and offline install](docs/UPDATING.md#offline-install-no-internet-on-the-boat).
 The bundle does not include Tailscale: [remote access](#remote-access-with-tailscale) needs internet to install, so run `sudo vesselstackctl remote enable` before going offline.
 

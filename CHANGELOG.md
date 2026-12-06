@@ -5,15 +5,31 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-06
+
 A review of the whole stack. It tightens how the settings file is read and checked, makes an
 interrupted backup or restart recoverable without a visit to the boat, and closes a number of
-smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. No
-version number is set for these changes yet.
+smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. It
+adds settings and commands, so it is a minor release. It is a pre-release; 0.9.1 stays the stable
+release until 0.10.0 is promoted.
 
-**Verification status.** These changes were unit-tested on macOS only (about 2,500 Python tests).
-The shell suites `tests/test-*.sh` were not run. Nothing here was run on a Raspberry Pi, under real
-systemd, with a real firewall or against a real InfluxDB. See [VALIDATION.md](VALIDATION.md) for the
-checks to run on the boat.
+**Verification status.**
+
+- About 2,950 Python unit tests pass.
+- All shell suites (`test-lifecycle`, `test-clean-install`, `test-offline-install`,
+  `test-get-vesselstack`, `test-update-launcher`, `test-displays-mosquitto`, `test-distribution`,
+  `test-build-package`, `test-migrations`, `test-old-compose`) were run as root in Debian containers
+  and in an Ubuntu 26.04 container that matches CI.
+- GitHub CI is green (`test`, `service-integration`, `displays-esphome-config`, `readme-policy`).
+- On a Debian 13 arm64 virtual machine with real systemd and Docker: a fresh install; owner setup
+  (Signal K token approval, Home Assistant claim and token); five reboots, with the firewall on and
+  off; a reboot during a backup, which resumed; backup and restore; an MQTT broker reload; telemetry
+  retry and give-up; and a real InfluxDB.
+- On a Raspberry Pi running Debian 13: install, restore, a reboot in the middle of a restore,
+  uninstall, the MQTT suite as root and a broker reboot.
+
+What is still open is under Known limits below. See [VALIDATION.md](VALIDATION.md) for the checks to
+run on the boat.
 
 ### Security
 
@@ -77,6 +93,24 @@ checks to run on the boat.
 
 ### Fixed
 
+- **`vesselstack-signalk-token.service` stayed failed after a reboot while approval was pending.** Signal K
+  forgets access requests when it restarts, so the timer's `signalk-token status --quiet` exited 6, removed
+  `pending.json` and left the unit failed for good while `status`/`doctor` only said "needs token". The timer
+  now files one new request when the lost request was younger than one hour (Signal K restarted), and exits 0
+  with the manual instruction when it expired or a new one cannot be filed. Interactive `status` still exits 6.
+- **The token timer contradicted itself in the journal when it filed a new request.** Before logging "filing a
+  new access request", `signalk-token status --quiet` also logged "The access request expired or Signal K
+  restarted; run: sudo vesselstackctl signalk-token request". The quiet poll no longer prints that line; the timer
+  prints the manual instruction only when it does not file a new request (expired, denied or not filed), and
+  `signalk-token request --wait` and interactive `status` still print it.
+  The installer runs `systemctl reset-failed` on the unit. No change to what is requested (read only) or to
+  how the token is handled.
+- **The telemetry indexer could report `refresh_failed` (`ha_auth_required`) during an upgrade with no Home
+  Assistant token set.** The installer stopped the telemetry timers only after the multi-minute virtualenv
+  build, so a run of the previous release could fire mid-install. The timers are now stopped before the
+  build (and restarted on failure, as before). Separately, Home Assistant credentials that cannot be read
+  (a malformed `.mcp.json`) are now `ha_config_invalid`, a failure of their own, instead of being counted as
+  a rejected token.
 - **`vesselstackctl claim` and `doctor` lost track of the Home Assistant owner after every Home Assistant
   restart.** Once onboarding is finished, Home Assistant answers 404 on `/api/onboarding` after a restart, so
   `claim` exited 2 ("could not read the claim status") and `doctor` WARNed on every claimed boat after a reboot.
@@ -472,15 +506,29 @@ checks to run on the boat.
 
 ### Rollback
 
-Restore the verified pre-update backup (downgrades are refused). 0.9.1 has no `resume` command and
-does not remove the resume unit, so after any return to 0.9.1, including a restore, run
-`sudo systemctl disable vesselstack-resume.service`, remove
-`/etc/systemd/system/vesselstack-resume.service` and `/var/lib/vesselstack/resume-pending`, then run
-`sudo systemctl daemon-reload`. The default firewall mode cannot be relaxed port by port; to undo it,
-set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer.
+Downgrades are refused: the 0.9.1 installer stops at preflight with "Downgrade from 0.10.0 to 0.9.1 is not
+supported" and changes nothing. The way back to 0.9.1 is restoring the verified pre-update backup that
+`sudo vesselstackctl update` and the Control Panel make before installing (unless you chose to install without
+one). The backup holds the 0.9.1 installer, `vesselstackctl`, units, settings and data, so the restore brings
+0.9.1 back:
 
-- **Read-only token:** remove `INFLUXDB_READ_TOKEN` from the settings file, reinstall the previous
-  release, and delete the `vesselstack-stack-reader` token in the InfluxDB UI.
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+Then clean up what the restore leaves behind. 0.9.1 has no `resume` command and does not remove the resume
+unit: run `sudo systemctl disable vesselstack-resume.service`, remove
+`/etc/systemd/system/vesselstack-resume.service` and `/var/lib/vesselstack/resume-pending`, then run
+`sudo systemctl daemon-reload`. In the InfluxDB UI delete the `vesselstack-stack-reader` token if it is still
+listed (0.9.1 does not use it), and in Signal K revoke the **VesselStack read access** device under
+**Security > Devices**.
+
+To undo one 0.10.0 change while staying on 0.10.0 (no restore), use the steps below. The default firewall mode
+cannot be relaxed port by port; to undo it, set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer. The
+read-only InfluxDB token cannot be turned off on 0.10.0 (the installer recreates it); only the restore above
+takes it out of use.
+
 - **MQTT TLS:** set `MQTT_TLS_ENABLE=false` and rerun the installer (`config/mqtt-ca/` is kept); for a
   display, set `"mqtt_tls": false`, rebuild and reflash.
 - **Downsample v3:** restore the version 2 Flux and `TASK_VERSION=2` in `scripts/bootstrap-influx.sh`
@@ -500,11 +548,23 @@ set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer.
   verifies the commit or tag signature of the source it fetches against a root-controlled
   allowed-signers file or keyring, unless `ALLOW_UNSIGNED_SOURCE=true` is set.
 - Plain MQTT is cleartext; TLS is opt-in and needs displays rebuilt and reflashed.
-- Needs verification on a Pi or real hardware: the downsample version 3 Flux was not executed on
-  InfluxDB; display TLS firmware was not compiled; a real MQTT TLS handshake was not tested; the
-  first-run probes were not run against live Signal K and Home Assistant.
+- Not yet verified: the downsample version 3 Flux task; display TLS firmware was not compiled; a
+  real MQTT TLS handshake was not tested.
+- No 48-hour soak has been run yet.
+- In the default firewall mode, the dropping of Signal K and Home Assistant on the untrusted
+  interface has not been tested against real untrusted traffic.
+- The scheduled-backup unit was not tested across a reboot.
 - The firewall rules are applied after Docker starts at boot, leaving a short window in which the
   published ports are not yet filtered.
+- Whether a Pi on Wi-Fi reconnects after the access point drops out is an operating-system setting,
+  not a VesselStack one: with NetworkManager, check the connection's `autoconnect-retries` (see
+  [Unattended operation and power](README.md#unattended-operation-and-power)).
+
+### Release status
+
+Pre-release. Automated CI passes and the checks above were run on a virtual machine and a Raspberry
+Pi. It is not marked Latest until the 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
+section 7 checks pass; boats stay on 0.9.1, the stable release.
 
 ## 0.9.1 - 2026-11-16
 

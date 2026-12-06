@@ -136,6 +136,27 @@ class TelemetryIndexerTests(unittest.TestCase):
             err = urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b""))
             self.assertEqual(ix._failure(err, source="home_assistant")["error_kind"], "ha_auth_required")
 
+    def test_unreadable_ha_config_is_not_a_rejected_token(self):
+        import urllib.error
+        ix = self.indexer
+        with mock.patch.object(ix.app, "load_auth_headers", side_effect=AttributeError("malformed")):
+            err = urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b"secret"))
+            failure = ix._failure(err, source="home_assistant")
+        self.assertEqual(failure["error_kind"], "ha_config_invalid")
+        self.assertNotIn("secret", failure["error"])
+        self.assertNotIn("ha_config_invalid", ix.SKIP_KINDS)   # persistent: a failed run, not a hidden skip
+        payload = {"items": [{"ok": False, "error_kind": "ha_config_invalid"}]}
+        code, _out, err_text = self.run_history(payload)
+        self.assertEqual(code, 1)
+        self.assertNotIn("skipped", err_text)
+
+    def test_installer_stops_telemetry_before_the_long_venv_build(self):
+        text = (pathlib.Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        quiesce = text.index("trap restore_telemetry_on_exit EXIT\nstop_telemetry_for_migration\n")
+        self.assertLess(text.index('STAGING_DIR=$(mktemp -d'), quiesce)
+        self.assertLess(quiesce, text.index("pip_args=(install"))
+        self.assertLess(quiesce, text.index('mv -f -- "$boat_chat_temp"'))
+
     def test_failure_classification(self):
         import urllib.error
         ix = self.indexer
