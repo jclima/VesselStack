@@ -2833,6 +2833,21 @@ if ! "$SCRIPT_DIR/scripts/memory-index.sh" "$VESSELSTACK_ROOT/config/vesselstack
     echo "WARN: build it manually with: sudo vesselstackctl reindex" >&2
 fi
 
+# Turning the firewall off takes effect on every install, with or without --start: otherwise a firewall that
+# was once enabled keeps vesselstack-firewall-early enabled and its rules come back at every boot.
+if [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then
+    # Quiet when the units do not exist or systemd is not running.
+    systemctl disable --now vesselstack-firewall.service >/dev/null 2>&1 || true
+    systemctl disable --now vesselstack-firewall-early.service >/dev/null 2>&1 || true
+    # Stopping the units leaves the rules in place (no ExecStop), so remove them explicitly. The helper
+    # gets this installation's settings and system root (like vesselstackctl below), so an install to a
+    # custom root never reads the host's /opt/vesselstack settings or the host's libexec loader.
+    if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
+        env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+            VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstack-firewall" remove || true
+    fi
+fi
+
 if [ "$START" -eq 1 ]; then
     "$SCRIPT_DIR/scripts/configure-hardware.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
     if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
@@ -2842,16 +2857,6 @@ if [ "$START" -eq 1 ]; then
         # restart, not just start: rule changes (for example a new Node-RED port) apply on every install.
         # The unit has no ExecStop, so a restart only re-applies (atomically) and never removes the rules first.
         systemctl restart vesselstack-firewall.service
-    else
-        systemctl disable --now vesselstack-firewall.service 2>/dev/null || true
-        systemctl disable --now vesselstack-firewall-early.service 2>/dev/null || true
-        # Stopping the units leaves the rules in place (no ExecStop), so remove them explicitly. The helper
-        # gets this installation's settings and system root (like vesselstackctl below), so an install to a
-        # custom root never reads the host's /opt/vesselstack settings or the host's libexec loader.
-        if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
-            env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
-                VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstack-firewall" remove || true
-        fi
     fi
     # Re-render the home page's allowed hosts at every boot (DHCP addresses change).
     systemctl enable vesselstack-homepage-refresh.service

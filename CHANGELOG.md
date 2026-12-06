@@ -77,6 +77,14 @@ checks to run on the boat.
 
 ### Fixed
 
+- **A firewall switched off could come back at every boot.** The installer disabled the firewall units and
+  removed the rules only with `--start`, `vesselstackctl start` only ever enabled them, and
+  `vesselstack-firewall apply` never read `VESSELSTACK_FIREWALL_ENABLE`. So after an install without `--start`,
+  `vesselstack-firewall-early` stayed enabled and re-applied the rules on every boot. Now every install and every
+  `vesselstackctl start` with the firewall off disables both units and runs `vesselstack-firewall remove`, and
+  `apply` prints "firewall disabled in config; not applying" and exits 0 unless the settings file enables the
+  firewall.
+
 - **Release-archive signatures could never verify.** `.github/allowed_signers` limited the release
   key to `namespaces="git"`, while `scripts/verify-release.sh` checks archive signatures in the
   `vesselstack-release` namespace, so every signed archive failed with exit 1. The release

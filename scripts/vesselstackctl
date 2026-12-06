@@ -869,6 +869,21 @@ start_stack() {
         # The boot-time unit applies the policy before the network and Docker start; enabled only, since the
         # service above has just applied the rules.
         systemctl enable vesselstack-firewall-early.service
+    else
+        # Firewall off (mirrors install.sh): disable units left enabled by an earlier configuration, so the
+        # rules do not come back at boot, and remove the rules (the units have no ExecStop). remove only
+        # deletes VesselStack's own chains and is a no-op when none are present.
+        local fw_unit
+        for fw_unit in vesselstack-firewall.service vesselstack-firewall-early.service; do
+            if systemctl is-enabled --quiet "$fw_unit" 2>/dev/null; then
+                systemctl disable --now "$fw_unit" || echo "WARN: could not disable $fw_unit" >&2
+            fi
+        done
+        if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
+            env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$ENV_FILE" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+                "$SBIN_DIR/vesselstack-firewall" remove || \
+                echo "WARN: could not remove the VesselStack firewall rules; run: sudo vesselstack-firewall remove" >&2
+        fi
     fi
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
         *,mosquitto,*) ;;

@@ -326,7 +326,9 @@ export FAKE_MOUNT_COUNT="$TEST_ROOT/mount-count"
 : > "$TEST_ROOT/mounts"
 printf 'unit one\n' > "$SYSTEM_ROOT/etc/systemd/system/vesselstack-chat.service"
 printf '#!/bin/sh\necho ctl-one\n' > "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
-printf '#!/bin/sh\n' > "$SYSTEM_ROOT/usr/local/sbin/vesselstack-firewall"
+# The firewall stub only logs its arguments next to the other fakes' calls.
+# shellcheck disable=SC2016  # The stub expands $* when it runs, not here.
+printf '#!/bin/sh\necho "vesselstack-firewall $*" >> "%s"\n' "$FAKE_BIN/calls.log" > "$SYSTEM_ROOT/usr/local/sbin/vesselstack-firewall"
 chmod +x "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl" "$SYSTEM_ROOT/usr/local/sbin/vesselstack-firewall"
 install -d "$SYSTEM_ROOT/etc/vesselstack"
 printf 'UPDATE_KEY=one\n' > "$SYSTEM_ROOT/etc/vesselstack/update.env"
@@ -431,6 +433,18 @@ set_telemetry_flag() {
         printf 'TELEMETRY_INDEXER_ENABLE=%s\n' "$1" >> "$APP_ROOT/config/vesselstack.env"
     fi
 }
+# Firewall off: start disables the firewall units that an earlier configuration left enabled (the fake
+# systemctl reports every unit enabled) and removes the rules, so they do not come back at boot.
+sed -i '/^VESSELSTACK_FIREWALL_ENABLE=/d' "$APP_ROOT/config/vesselstack.env"
+printf 'VESSELSTACK_FIREWALL_ENABLE=false\n' >> "$APP_ROOT/config/vesselstack.env"
+: > "$FAKE_BIN/calls.log"
+run_ctl start >/dev/null
+for fw_unit in vesselstack-firewall.service vesselstack-firewall-early.service; do
+    grep -qx "systemctl disable --now $fw_unit" "$FAKE_BIN/calls.log" || { echo "start left $fw_unit enabled with the firewall off" >&2; exit 1; }
+done
+grep -qx 'vesselstack-firewall remove' "$FAKE_BIN/calls.log" || { echo 'start did not remove the firewall rules with the firewall off' >&2; exit 1; }
+if grep -q '^systemctl enable.* vesselstack-firewall' "$FAKE_BIN/calls.log"; then echo 'start enabled the disabled firewall' >&2; exit 1; fi
+sed -i '/^VESSELSTACK_FIREWALL_ENABLE=/d' "$APP_ROOT/config/vesselstack.env"
 set_telemetry_flag true
 : > "$FAKE_BIN/calls.log"
 run_ctl start >/dev/null

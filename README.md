@@ -1982,7 +1982,13 @@ Panel port or those URLs, run `sudo systemctl restart vesselstack-firewall`. Onl
 connection opened before the rules were applied (a Signal K or Home Assistant websocket, for example) is not cut
 until it reconnects. `VESSELSTACK_FIREWALL_ALLOW_TCP` is read in strict mode only; in the default mode the only ways
 to reopen one of these ports are a correct `VESSELSTACK_UNTRUSTED_INTERFACE` or `VESSELSTACK_FIREWALL_ENABLE=false`
-followed by rerunning the installer. With the firewall disabled, the installer runs `vesselstack-firewall remove` with
+followed by rerunning the installer. Turning the firewall off (`VESSELSTACK_FIREWALL_ENABLE` not `true`) takes effect on
+the next install, with or without `--start`, and on the next `sudo vesselstackctl start`: both disable
+`vesselstack-firewall` and `vesselstack-firewall-early` (so the rules no longer come back at boot) and remove the rules.
+`vesselstack-firewall apply` itself refuses while the settings file does not enable the firewall: it prints
+`firewall disabled in config; not applying` and exits 0 without touching any rule (only the settings file counts, not
+the caller's environment), so a unit left enabled cannot bring a disabled firewall back. There is no override; set
+`VESSELSTACK_FIREWALL_ENABLE=true` to apply. With the firewall disabled, the installer runs `vesselstack-firewall remove` with
 its own settings path, `VESSELSTACK_ROOT` and `VESSELSTACK_SYSTEM_ROOT` (as it does for `vesselstackctl`), and the
 helper takes the settings loader from `<system root>/usr/local/libexec/vesselstack/`, so an install to a custom root
 never reads the host's `/opt/vesselstack` settings; a normal install (no system root) behaves as before. The rules are applied in the order IPv4 `INPUT`, Docker `DOCKER-USER`, IPv6

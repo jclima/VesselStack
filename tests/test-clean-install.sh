@@ -1605,6 +1605,18 @@ fi
 grep -q 'is a symlink' "$TEST_ROOT/sk-link.stderr"
 rm -f -- "$DATA3/signalk"
 
+# Firewall off, install WITHOUT --start (the fake systemctl reports every unit enabled, as after an
+# earlier firewall-on install): the units are still disabled and the rules removed, so they never come back at boot.
+: > "$FAKE_BIN/firewall.log"
+: > "$FAKE_BIN/systemctl.log"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null 2>"$TEST_ROOT/nostart-firewall.stderr"
+for fw_unit in vesselstack-firewall.service vesselstack-firewall-early.service; do
+    grep -qx "disable --now $fw_unit" "$FAKE_BIN/systemctl.log" || { echo "install without --start left $fw_unit enabled" >&2; exit 1; }
+done
+grep -q '^fake-iptables ' "$FAKE_BIN/firewall.log" || { echo 'install without --start did not run vesselstack-firewall remove' >&2; cat "$TEST_ROOT/nostart-firewall.stderr" >&2; exit 1; }
+if grep -Eq '^(enable|restart) vesselstack-firewall' "$FAKE_BIN/systemctl.log"; then echo 'install enabled the disabled firewall' >&2; exit 1; fi
+
 # Installer --start honors persisted component exclusions. Influx bootstrap is
 # skipped, and an excluded broker is neither force-recreated nor stamped.
 printf '\nVESSELSTACK_DISABLED_COMPONENTS="influxdb,mosquitto"\n' >> "$CONFIG"

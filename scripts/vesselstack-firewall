@@ -2,7 +2,8 @@
 # Restrict administrative ports on one explicitly untrusted interface.
 #
 # Usage: vesselstack-firewall [apply|remove|print]
-#   apply   install the policy (root)
+#   apply   install the policy (root); a no-op (exit 0) unless the settings file sets
+#           VESSELSTACK_FIREWALL_ENABLE=true, so a unit left enabled never re-applies a disabled firewall
 #   remove  remove the policy (root)
 #   print   render the rules that apply would load, without root or changes
 #
@@ -51,6 +52,8 @@ esac
 # An explicit BOAT_CHAT_PORT in the caller's environment (set before the env file is read) wins over
 # the file lookup below; the systemd unit sets none, so the installed files decide.
 explicit_boat_chat_port=${BOAT_CHAT_PORT-}
+# Only the settings file decides whether the firewall is enabled, never the caller's environment.
+unset VESSELSTACK_FIREWALL_ENABLE
 if [ -r "$ENV_FILE" ]; then
     # The settings file is data, never shell code: the shared loader reads it with the strict parser and
     # assigns each KEY=value with printf -v. Loader and parser come from the installed, root-owned libexec
@@ -80,6 +83,10 @@ if [ -r "$ENV_FILE" ]; then
 elif [ "$action" != print ]; then
     echo "Missing environment file: $ENV_FILE" >&2
     exit 1
+fi
+if [ "$action" = apply ] && [ "${VESSELSTACK_FIREWALL_ENABLE:-false}" != true ]; then
+    echo "firewall disabled in config; not applying"
+    exit 0
 fi
 interface=${VESSELSTACK_UNTRUSTED_INTERFACE:-wlan0}
 strict=${VESSELSTACK_FIREWALL_STRICT:-false}

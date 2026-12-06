@@ -229,7 +229,7 @@ class FirewallApplyOrderTests(unittest.TestCase):
             (stubs / "id").write_text("#!/bin/bash\necho 0\n")
             (stubs / "id").chmod(0o755)
             env_file = Path(directory) / "vesselstack.env"
-            env_file.write_text("")
+            env_file.write_text("VESSELSTACK_FIREWALL_ENABLE=true\n")
             env = {"PATH": f"{stubs}:{os.environ['PATH']}", "STUB_LOG": str(log), "VESSELSTACK_ENV": str(env_file),
                    "VESSELSTACK_FIREWALL_DOCKER_WAIT": "0"}
             for key, name in (("IPTABLES", "iptables"), ("IP6TABLES", "ip6tables"),
@@ -263,7 +263,7 @@ exit 0
 
 
 class FirewallDockerHookTests(unittest.TestCase):
-    def apply(self, docker_active, forward_hook, interface="vsfw-absent0"):
+    def apply(self, docker_active, forward_hook, interface="vsfw-absent0", enable="true", inherited=None):
         with tempfile.TemporaryDirectory() as directory:
             stubs = Path(directory) / "bin"
             stubs.mkdir()
@@ -274,15 +274,25 @@ class FirewallDockerHookTests(unittest.TestCase):
             (stubs / "id").write_text("#!/bin/bash\necho 0\n")
             (stubs / "id").chmod(0o755)
             env_file = Path(directory) / "vesselstack.env"
-            env_file.write_text(f"VESSELSTACK_UNTRUSTED_INTERFACE={interface}\n")
+            enable_line = f"VESSELSTACK_FIREWALL_ENABLE={enable}\n" if enable is not None else ""
+            env_file.write_text(f"VESSELSTACK_UNTRUSTED_INTERFACE={interface}\n{enable_line}")
             env = {"PATH": f"{stubs}:{os.environ['PATH']}", "STUB_LOG": str(log), "VESSELSTACK_ENV": str(env_file),
                    "VESSELSTACK_FIREWALL_DOCKER_WAIT": "0", "DOCKER_ACTIVE": docker_active, "FORWARD_HOOK": forward_hook}
+            if inherited is not None:
+                env["VESSELSTACK_FIREWALL_ENABLE"] = inherited
             for key, name in (("IPTABLES", "iptables"), ("IP6TABLES", "ip6tables"),
                               ("IPTABLES_RESTORE", "iptables-restore"), ("IP6TABLES_RESTORE", "ip6tables-restore")):
                 env[f"VESSELSTACK_{key}"] = str(stubs / name)
             result = subprocess.run([str(SCRIPT), "apply"], env=env, capture_output=True, text=True)
             calls = log.read_text().splitlines() if log.exists() else []
         return result, calls
+
+    def test_apply_is_a_no_op_while_the_firewall_is_disabled(self):
+        for enable, inherited in (("false", None), (None, None), ("false", "true"), (None, "true")):
+            result, calls = self.apply(docker_active="1", forward_hook="1", enable=enable, inherited=inherited)
+            self.assertEqual(result.returncode, 0, (enable, inherited, result.stderr))
+            self.assertIn("firewall disabled in config; not applying", result.stdout)
+            self.assertEqual(calls, [], (enable, inherited))
 
     def test_unhooked_docker_user_fails_while_docker_runs(self):
         result, calls = self.apply(docker_active="1", forward_hook="0")
@@ -338,10 +348,14 @@ class FirewallUnitTests(unittest.TestCase):
         self.assertIn('"$SCRIPT_DIR/systemd/vesselstack-firewall-early.service.in"', text)
         self.assertIn('chmod 0644 "$SYSTEMD_DIR/vesselstack-firewall-early.service"', text)
         start = text.rindex('if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then', 0, text.index("systemctl enable vesselstack-firewall.service"))
-        block = text[start:].split("\n    fi\n", 1)[0]
-        enabled, disabled = block.split("\n    else\n", 1)
+        enabled = text[start:].split("\n    fi\n", 1)[0]
         self.assertIn("systemctl enable vesselstack-firewall-early.service", enabled)
         self.assertIn("systemctl restart vesselstack-firewall.service", enabled)
+        # The off switch runs on every install, outside (before) the --start block.
+        off = text.index('\nif [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then\n')
+        start_block = text.index('\nif [ "$START" -eq 1 ]; then\n    "$SCRIPT_DIR/scripts/configure-hardware.sh"')
+        self.assertLess(off, start_block)
+        disabled = text[off:].split("\nfi\n", 1)[0]
         self.assertNotIn("enable vesselstack-firewall-early", disabled)
         self.assertIn("systemctl disable --now vesselstack-firewall-early.service", disabled)
         self.assertIn('"$SBIN_DIR/vesselstack-firewall" remove', disabled)
