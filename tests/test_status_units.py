@@ -79,8 +79,11 @@ class StatusTimerUnitTest(unittest.TestCase):
         self.assertNotIn("WARN", result.stderr)
 
     def test_service_that_gave_up_retrying_needs_attention(self):
-        result, _ = self.run_status("vesselstack-telemetry-sample.timer", RESULT="start-limit-hit", STATE="failed")
-        self.assertIn("attention", result.stdout)
+        # When an automatic restart hits StartLimitBurst, systemd leaves Result=exit-code (the last attempt's
+        # result), not start-limit-hit, with ActiveState=failed; only a manual start reports start-limit-hit.
+        for result_value in ("exit-code", "start-limit-hit"):
+            result, _ = self.run_status("vesselstack-telemetry-sample.timer", RESULT=result_value, STATE="failed")
+            self.assertIn("attention", result.stdout, result_value)
 
     def test_plain_service_is_not_checked_as_a_timer(self):
         result, calls = self.run_status("vesselstack-chat.service", RESULT="exit-code", STATE="failed")

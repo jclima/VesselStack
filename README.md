@@ -616,9 +616,11 @@ below applies to an update to 0.9.1 from 0.8.0 or earlier; from 0.9.0 there is n
   says `attention (last run of ... failed)` with a WARN naming `journalctl -u <service>`; this does not
   change the exit status. `scripts/prepare-offline-bundle.sh` now keeps the bundle it has written.
 - **The telemetry sample retries after a failure.** `vesselstack-telemetry-sample.service` retries every
-  30 s for about 2 minutes (`Restart=on-failure`, at most 4 starts in 5 minutes), which covers Signal K
+  30 s for about 2-3 minutes (`Restart=on-failure`, at most 4 starts in 5 minutes; each failed attempt can
+  spend about 15 s on Signal K timeouts before the 30 s wait), which covers Signal K
   still starting when the timer first fires 30 s after boot. While it waits to retry, `status` does not
-  show `attention`; if every retry fails, the unit stays `failed` and the WARN above appears until the
+  show `attention`; if every retry fails, the unit stays `failed` (systemd keeps `Result=exit-code`, not
+  `start-limit-hit`, after an automatic restart hits the limit) and the WARN above appears until the
   next timer run succeeds. Needs systemd 244 or newer (Debian 12 has 252). To check after a reboot:
   `systemctl status vesselstack-telemetry-sample.service`. Rollback: remove the `Restart=`,
   `RestartSec=` and `StartLimit*` lines from the unit and run `sudo systemctl daemon-reload`.
@@ -1154,8 +1156,15 @@ A loopback-bound service is shown as `http://<hostname>.local:<port>`. Exit stat
 to check), `1` something unclaimed or Signal K security off, `2` unknown, `3` it could not read the settings (run
 it with `sudo`). An `https://` address without a port means port 443, and a bracketed IPv6 address such as
 `http://[::1]:3000` is understood. `claim` never creates accounts.
-**Not verified on a Pi:** the probes (Signal K `loginStatus` on a fresh install and with security off, Home
-Assistant `/api/onboarding` after onboarding, `.local` reachability) were unit-tested only.
+**Home Assistant after a restart.** Once onboarding is finished, Home Assistant stops serving `/api/onboarding`
+after it restarts (HTTP 404). `claim`, `doctor` and the installer therefore first read the onboarding storage
+`<VESSELSTACK_DATA>/homeassistant/.storage/onboarding` as root (claimed when its `done` list holds `user`). When
+that file cannot be read, a 404 from a Home Assistant that is up (`/api/` answers 401 or `/manifest.json` 200) also
+counts as claimed. A 404 while Home Assistant is down stays "unknown" (exit `2`), and an answer VesselStack cannot
+parse stays "indeterminate". Rollback: reinstall the previous release; the older check reports "unknown" after
+every Home Assistant restart.
+**Not verified on a Pi:** the probes (Signal K `loginStatus` on a fresh install and with security off, `.local`
+reachability) were unit-tested only. The Home Assistant probe after a restart was checked on a Debian test VM.
 
 ### Home Assistant
 
@@ -1205,6 +1214,15 @@ TCP feed on port `5011`. Add a Signal K NMEA 0183 TCP client connection to
 interface and installs a 250-kbit/s-by-default systemd unit; the matching
 Signal K NMEA 2000 connection is added for you (below).
 
+#### Home Assistant token for Boat Chat
+
+`HOME_ASSISTANT_TOKEN` is optional. Without it Boat Chat and the history indexer cannot read Home Assistant
+history (for example shore power), and the indexer logs `telemetry index skipped N items: Home Assistant token not
+set` and exits 0 rather than failing every 30 minutes. To set it, create a long-lived access token in Home Assistant
+(your profile, **Security** tab, **Long-lived access tokens**), put it in Boat Chat **Settings** or set
+`HOME_ASSISTANT_TOKEN=` in the settings file, and run `sudo vesselstackctl restart`. A token that is set but
+rejected (401/403) is recorded as `ha_auth_required` and still fails the run.
+
 #### Signal K read token
 
 When the owner creates the Signal K admin account, Signal K turns security on with anonymous reads
@@ -1247,9 +1265,12 @@ again), 7 (token rejected or revoked), 8 (a token is needed), 1 (error) or 2 (us
   `signalk_auth_required`: it logs `telemetry index skipped N items: Signal K needs a read token; run:
   sudo vesselstackctl signalk-token request`, prints `"skipped": N` in its quiet result and exits 0, so the
   unit and `status` stay green; the items stay `ok: false` in its output. Any other failure still exits 1.
-  A 401/403 from Home Assistant (for example the shore-power history) is recorded as `ha_auth_required`
-  ("Home Assistant rejected VesselStack's API token"), not a raw HTTP error, and still fails the run: replace
-  the Home Assistant token. The displays bridge logs a distinct line
+  A 401/403 from Home Assistant (for example the shore-power history) with a token set is recorded as
+  `ha_auth_required` ("Home Assistant rejected VesselStack's API token"), not a raw HTTP error, and still fails
+  the run: replace the Home Assistant token. When `HOME_ASSISTANT_TOKEN` is empty (it is optional), those items
+  are a logged skip instead: `telemetry index skipped N items: Home Assistant token not set ...`, `"error_class":
+  "ha_token_missing"` and `"skipped": N` in the quiet result, exit 0; see
+  [Home Assistant token for Boat Chat](#home-assistant-token-for-boat-chat). The displays bridge logs a distinct line
   on 401 and warns when it is connected but has had no data for 120 s. Boat Chat says "Signal K
   requires a read token (owner: sudo vesselstackctl signalk-token request)".
 - **Not recommended.** Signal K's **Allow Readonly Access** lets anyone on the network read position,
@@ -3327,11 +3348,22 @@ MQTT interruption for the broker). It changes nothing when no container is marke
 Rollback: none needed; the repair is a plain `docker restart`. **Verify:** `sudo vesselstackctl doctor` shows no
 "manually stopped" warning, then reboot and check `sudo vesselstackctl status`.
 
-### Boat Chat reports "not ready" (memory index empty)
+### Boat Chat reports "not ready"
+
+`vesselstackctl status` prints `Boat Chat unreachable (URL)` when `/health` does not answer, and
+`Boat Chat not ready: REASONS` when it answers but a readiness layer fails, naming each one: the memory index is
+empty, the telemetry index is not built yet (the indexer first runs 2 minutes after boot), was built for another
+boat profile, or is older than its limit (`limit_seconds` in `/health`, 45 minutes: the indexer runs every 30
+minutes, so a healthy index is never older than about 30 minutes; an older one means a missed or failing run, see
+`systemctl status vesselstack-telemetry-indexer.service`), or no supported answer provider is set. Before this
+release the limit was 15 minutes, so a healthy Boat Chat showed `unavailable or not ready` for about half of
+every indexer cycle. Right after a first install, "telemetry index not built yet" is expected for a few minutes.
+
+#### Memory index empty
 
 Symptom: `curl -fsS http://127.0.0.1:8765/health | jq .readiness` shows
 `layers.memory = {"ready": false, "chunks": 0}`, `vesselstackctl status` says
-`Boat Chat unavailable or not ready` and `vesselstackctl doctor` prints `FAIL Boat
+`Boat Chat not ready: memory index is empty ...` and `vesselstackctl doctor` prints `FAIL Boat
 Chat memory index is empty`. Releases before 0.4.3 never built the index on a
 fresh install. 0.4.3 and later build it during installation, on upgrade and on
 `vesselstackctl start`. To fix an install that predates that, or one whose build

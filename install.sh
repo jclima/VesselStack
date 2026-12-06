@@ -3027,10 +3027,12 @@ echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
 # BEGIN firstrun-check
 # Signal K and Home Assistant let the first visitor create the admin/owner account.
 # Read-only probe: report unclaimed services, never create accounts, never fail the
-# installation. Arguments: SIGNALK_MODE SIGNALK_URL HA_ENABLED(true|false) HOME_ASSISTANT_URL.
+# installation. Arguments: SIGNALK_MODE SIGNALK_URL HA_ENABLED(true|false) HOME_ASSISTANT_URL [VESSELSTACK_DATA].
+# Home Assistant counts as claimed when <VESSELSTACK_DATA>/homeassistant/.storage/onboarding has "user" done,
+# or when /api/onboarding answers 404 (gone after a restart once onboarding is finished) while it is up.
 # Retry count and delay can be overridden for tests.
 firstrun_account_check() {
-    local sk_mode=${1:-} sk_url=${2:-} ha_enabled=${3:-false} ha_url=${4:-}
+    local sk_mode=${1:-} sk_url=${2:-} ha_enabled=${3:-false} ha_url=${4:-} ha_data=${5:-}
     local attempts=${VESSELSTACK_FIRSTRUN_ATTEMPTS:-6} delay=${VESSELSTACK_FIRSTRUN_DELAY:-5}
     local body state i
 
@@ -3060,6 +3062,12 @@ if kind == "signalk":
         print("nosecurity")
     else:
         print("indeterminate")
+elif kind == "homeassistant-storage":
+    # <HA config>/.storage/onboarding: {"data": {"done": ["user", ...]}}. Only "user" done proves an owner;
+    # anything else is unknown here and the caller falls back to the HTTP probe.
+    inner = data.get("data") if isinstance(data, dict) else None
+    done = inner.get("done") if isinstance(inner, dict) else None
+    print("claimed" if isinstance(done, list) and "user" in done else "unknown")
 else:
     steps = [s for s in data if isinstance(s, dict) and s.get("step") == "user"] if isinstance(data, list) else []
     if not steps:
@@ -3069,18 +3077,41 @@ else:
 ' "$1" 2>/dev/null || echo unknown
     }
 
+    # True when Home Assistant at BASE is demonstrably up: /api/ answers 401 or 200, or /manifest.json 200.
+    firstrun_ha_up() {
+        local code
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/api/" 2>/dev/null) || true
+        case "$code" in 200|401) return 0 ;; esac
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/manifest.json" 2>/dev/null) || true
+        [ "$code" = 200 ]
+    }
+
     # Probe URL until it answers with a parsed JSON body or the attempts run out; only an
-    # unreachable service or a non-JSON body (unknown) is retried.
+    # unreachable service or a non-JSON body (unknown) is retried. Home Assistant: the onboarding
+    # storage first (readable as root), and a 404 from a Home Assistant that is up means claimed.
     firstrun_probe() {
-        local kind=$1 url=$2
+        local kind=$1 url=$2 out code storage=${ha_data:+$ha_data/homeassistant/.storage/onboarding}
         state=unknown
+        if [ "$kind" = homeassistant ] && [ -n "$storage" ] && [ -r "$storage" ] \
+            && [ "$(firstrun_classify homeassistant-storage < "$storage")" = claimed ]; then
+            state=claimed
+            return 0
+        fi
         i=0
         while [ "$i" -lt "$attempts" ]; do
             i=$((i + 1))
-            if body=$(curl --fail --silent --max-time 5 "$url" 2>/dev/null); then
-                state=$(printf '%s' "$body" | firstrun_classify "$kind")
-                [ "$state" != unknown ] && return 0
-            fi
+            out=$(curl --silent --max-time 5 -w '\n%{http_code}' "$url" 2>/dev/null) || true
+            code=${out##*$'\n'}
+            case "$code" in
+                2??)
+                    state=$(printf '%s' "${out%$'\n'*}" | firstrun_classify "$kind")
+                    [ "$state" != unknown ] && return 0 ;;
+                404)
+                    if [ "$kind" = homeassistant ] && firstrun_ha_up "${url%/api/onboarding}"; then
+                        state=claimed
+                        return 0
+                    fi ;;
+            esac
             [ "$i" -lt "$attempts" ] && sleep "$delay"
         done
         return 0
@@ -3160,6 +3191,6 @@ print("yes" if ok else "no")
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true
     component_disabled homeassistant && firstrun_ha_enabled=false
-    firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" || true
+    firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
     signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
 fi

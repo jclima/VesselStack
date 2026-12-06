@@ -97,6 +97,45 @@ class TelemetryIndexerTests(unittest.TestCase):
             self.assertIn('"failed":2,"error_class":"refresh_failed"', out)
             self.assertNotIn("skipped", err)
 
+    def test_history_only_missing_ha_token_is_a_logged_skip(self):
+        missing = {"ok": False, "error": "x", "error_kind": "ha_token_missing"}
+        payload = {"items": [{"ok": True}, dict(missing), dict(missing), dict(missing)]}
+        code, out, err = self.run_history(payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, '{"ok":true,"count":4,"failed":0,"error_class":"ha_token_missing","skipped":3}\n')
+        self.assertIn("telemetry index skipped 3 items: Home Assistant token not set", err)
+        self.assertIn("README", err)
+
+    def test_history_missing_ha_token_and_signalk_token_both_skip(self):
+        payload = {"items": [{"ok": False, "error": "x", "error_kind": "ha_token_missing"},
+                             {"ok": False, "error": "x", "error_kind": "signalk_auth_required"}]}
+        code, out, err = self.run_history(payload)
+        self.assertEqual(code, 0)
+        self.assertIn('"skipped":2', out)
+        self.assertIn("skipped 1 items: Home Assistant token not set", err)
+        self.assertIn("skipped 1 items: Signal K needs a read token", err)
+
+    def test_history_missing_ha_token_plus_other_failure_still_exits_1(self):
+        payload = {"items": [{"ok": False, "error": "x", "error_kind": "ha_token_missing"},
+                             {"ok": False, "error": "timeout"}]}
+        code, out, err = self.run_history(payload)
+        self.assertEqual(code, 1)
+        self.assertNotIn("skipped", err)
+
+    def test_home_assistant_401_without_a_token_is_token_missing(self):
+        import urllib.error
+        ix = self.indexer
+        for headers in ({}, {"Content-Type": "x"}):
+            with mock.patch.object(ix.app, "load_auth_headers", return_value=headers):
+                err = urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b"secret"))
+                failure = ix._failure(err, source="home_assistant")
+            self.assertEqual(failure["error_kind"], "ha_token_missing")
+            self.assertNotIn("secret", failure["error"])
+        # A token that is set but rejected is still a failure.
+        with mock.patch.object(ix.app, "load_auth_headers", return_value={"Authorization": "Bearer t"}):
+            err = urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b""))
+            self.assertEqual(ix._failure(err, source="home_assistant")["error_kind"], "ha_auth_required")
+
     def test_failure_classification(self):
         import urllib.error
         ix = self.indexer
@@ -104,6 +143,9 @@ class TelemetryIndexerTests(unittest.TestCase):
         def http(code):
             return urllib.error.HTTPError("http://ha.invalid/api/history", code, "Unauthorized", {}, io.BytesIO(b"secret body"))
 
+        token = mock.patch.object(ix.app, "load_auth_headers", return_value={"Authorization": "Bearer t"})
+        token.start()
+        self.addCleanup(token.stop)
         for code in (401, 403):
             ha = ix._failure(http(code), source="home_assistant")
             self.assertEqual(ha["error_kind"], "ha_auth_required")
@@ -171,7 +213,8 @@ class IndexerCacheLifetimeTests(unittest.TestCase):
             raise urllib.error.HTTPError("http://ha.invalid/api/history", 401, "Unauthorized", {}, io.BytesIO(b""))
 
         ok = lambda *a, **k: {"available": True}
-        with mock.patch.object(app, "shore_power_history_summary", side_effect=shore), \
+        with mock.patch.object(app, "load_auth_headers", return_value={"Authorization": "Bearer t"}), \
+                mock.patch.object(app, "shore_power_history_summary", side_effect=shore), \
                 mock.patch.object(app, "engine_run_history_summary", side_effect=ok), \
                 mock.patch.object(app, "fuel_usage_summary", side_effect=ok), \
                 mock.patch.object(app, "fuel_economy_summary", side_effect=ok), \

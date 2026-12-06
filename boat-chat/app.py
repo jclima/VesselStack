@@ -518,6 +518,10 @@ LOCAL_TZ = _local_timezone(os.environ.get("BOAT_TIMEZONE", "UTC") or "UTC")
 ENGINE_RUNNING_RPM = 200.0
 US_GALLONS_PER_LITER = 0.2641720524
 TELEMETRY_CACHE_FRESH_SECONDS = 15 * 60
+# Readiness limit for the history indexer's last run. The indexer timer runs OnUnitInactiveSec=30min after the
+# previous run ends, so a healthy index is up to about 30 min old; 45 min leaves room for a slow run and
+# still reports not ready about 15 min after a run is missed (tests/test_chat_readiness.py checks the timer).
+TELEMETRY_INDEX_READY_SECONDS = 45 * 60
 # Summaries the telemetry indexer precomputes (it runs every 30 minutes after the previous run).
 TELEMETRY_CACHE_INDEXED_SECONDS = 45 * 60
 TELEMETRY_CACHE_STATIC_SECONDS = 24 * 60 * 60
@@ -5356,7 +5360,7 @@ def readiness_status() -> dict[str, Any]:
     layers = {
         "process": {"ready": True},
         "memory": {"ready": bool(memory.get("exists") and memory.get("chunks", 0) > 0), "chunks": memory.get("chunks", 0)},
-        "telemetry_cache": {"ready": cache_age is not None and int(cache_age) <= 15 * 60 and indexer_profile_match, "age_seconds": cache_age, "profile_match": indexer_profile_match},
+        "telemetry_cache": {"ready": cache_age is not None and int(cache_age) <= TELEMETRY_INDEX_READY_SECONDS and indexer_profile_match, "age_seconds": cache_age, "limit_seconds": TELEMETRY_INDEX_READY_SECONDS, "profile_match": indexer_profile_match},
         "answer_provider": {"ready": provider in PROVIDER_OPTIONS, "provider": provider},
     }
     return {"ready": all(layer["ready"] for layer in layers.values()), "layers": layers}

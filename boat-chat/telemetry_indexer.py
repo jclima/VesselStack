@@ -85,6 +85,20 @@ def _error_payload(payload: Any) -> str | None:
 SIGNALK_AUTH_SKIP_HINT = "Signal K needs a read token; run: sudo vesselstackctl signalk-token request"
 HA_AUTH_REQUIRED_ERROR = ("Home Assistant rejected VesselStack's API token (HTTP {code}); "
                           "replace the Home Assistant token in VesselStack's configuration")
+HA_TOKEN_MISSING_ERROR = ("Home Assistant needs an API token and HOME_ASSISTANT_TOKEN is not set "
+                          "(optional; README \"Home Assistant token for Boat Chat\")")
+HA_TOKEN_SKIP_HINT = ("Home Assistant token not set (HOME_ASSISTANT_TOKEN is empty; optional, see README "
+                      "\"Home Assistant token for Boat Chat\")")
+# Failure kinds that are a logged skip (exit 0) rather than a failed run, with the reason logged for each.
+SKIP_KINDS = {"signalk_auth_required": None, "ha_token_missing": HA_TOKEN_SKIP_HINT}
+
+
+def _ha_token_configured() -> bool:
+    """True when VesselStack sends Home Assistant an Authorization header (HOME_ASSISTANT_TOKEN or MCP config)."""
+    try:
+        return "Authorization" in app.load_auth_headers("ha")
+    except Exception:
+        return True   # cannot tell: keep treating a 401/403 as a rejected token (a failure)
 
 
 def _failure(exc: Exception, source: str | None = None) -> dict[str, Any]:
@@ -93,6 +107,9 @@ def _failure(exc: Exception, source: str | None = None) -> dict[str, Any]:
         code = exc.code
         exc.close()
         if source == "home_assistant":
+            if not _ha_token_configured():
+                # No token was sent: the optional token is not set, not rejected. A logged skip (exit 0).
+                return {"error": HA_TOKEN_MISSING_ERROR, "error_class": "HTTPError", "error_kind": "ha_token_missing"}
             return {"error": HA_AUTH_REQUIRED_ERROR.format(code=code), "error_class": "HTTPError",
                     "error_kind": "ha_auth_required"}
         if source == "signalk":
@@ -519,12 +536,19 @@ def main() -> None:
             else:
                 items = payload.get("items", [])
                 failures = [item for item in items if not item.get("ok")]
-                if failures and all(item.get("error_kind") == "signalk_auth_required" for item in failures):
-                    # Only the Signal K read token is missing or pending: a logged skip, not a failed unit.
-                    # The items stay ok:false in the payload; doctor/status report the Signal K data WARN.
-                    print(f"telemetry index skipped {len(failures)} items: {SIGNALK_AUTH_SKIP_HINT}", file=sys.stderr)
-                    result = _safe_result(True, len(items), 0, "signalk_auth_required")
+                if failures and all(item.get("error_kind") in SKIP_KINDS for item in failures):
+                    # Only a missing optional credential (the Signal K read token not approved yet, or no
+                    # HOME_ASSISTANT_TOKEN): a logged skip, not a failed unit. The items stay ok:false in the
+                    # payload; doctor/status report the Signal K data WARN. A rejected token still fails.
+                    kinds = sorted({str(item["error_kind"]) for item in failures})
+                    for kind in kinds:
+                        count = sum(1 for item in failures if item.get("error_kind") == kind)
+                        print(f"telemetry index skipped {count} items: {SKIP_KINDS[kind] or SIGNALK_AUTH_SKIP_HINT}",
+                              file=sys.stderr)
+                    result = _safe_result(True, len(items), 0, kinds[0] if len(kinds) == 1 else "credentials_missing")
                     result["skipped"] = len(failures)
+                    if len(kinds) > 1:
+                        result["error_kinds"] = kinds
                 else:
                     failed = len(failures)
                     result = _safe_result(failed == 0, len(items), failed, "refresh_failed" if failed else None)

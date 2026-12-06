@@ -77,6 +77,24 @@ checks to run on the boat.
 
 ### Fixed
 
+- **`vesselstackctl claim` and `doctor` lost track of the Home Assistant owner after every Home Assistant
+  restart.** Once onboarding is finished, Home Assistant answers 404 on `/api/onboarding` after a restart, so
+  `claim` exited 2 ("could not read the claim status") and `doctor` WARNed on every claimed boat after a reboot.
+  `claim`, `doctor` and the installer now read `<VESSELSTACK_DATA>/homeassistant/.storage/onboarding` first
+  (claimed when `done` holds `user`) and otherwise count a 404 from a Home Assistant that is up (`/api/` 401 or
+  `/manifest.json` 200) as claimed. Unreachable and indeterminate answers stay distinct.
+- **The history indexer failed every run when the optional `HOME_ASSISTANT_TOKEN` was empty.** Home Assistant's
+  401 was recorded as `ha_auth_required` and the unit exited 1. With no token set it is now a logged skip
+  (`telemetry index skipped N items: Home Assistant token not set ...`, `ha_token_missing`, exit 0), like the
+  Signal K read-token skip. A token that is set but rejected still fails the run.
+- **`vesselstackctl status` showed `Boat Chat unavailable or not ready` on a healthy system.** Boat Chat's
+  readiness required the telemetry index to be at most 15 minutes old, but the indexer runs every 30 minutes,
+  so readiness failed for about half of each cycle. The limit is now 45 minutes (`limit_seconds` in `/health`),
+  and `status` says `unreachable (URL)` or `not ready: ...` naming each failing readiness layer.
+- **Wording: the telemetry sample gives up after about 2-3 minutes, not 2.** Each failed attempt can spend about
+  15 s on Signal K timeouts before the 30 s `RestartSec`. When an automatic restart hits the start limit, systemd
+  keeps `Result=exit-code` with `ActiveState=failed` (not `start-limit-hit`); `status` already reports that as
+  `attention`, and its test now uses that combination.
 - **On Ubuntu 26.04 an install to a root whose parent did not exist left Boat Chat without its memory
   index.** uutils `install -d` (the default coreutils there) creates missing parents with the installer's `umask 077`,
   so the new parent was root-only and the service user could not run `boat-chat/.venv/bin/python` ("Permission

@@ -1528,19 +1528,50 @@ check_endpoint() {
     fi
 }
 
+# check_chat_endpoint URL: Boat Chat /health. Prints ready, unreachable (no HTTP answer) or "not ready: REASONS"
+# naming each readiness layer that failed (README "Boat Chat reports not ready").
 check_chat_endpoint() {
-    local endpoint=$1
-    if curl --connect-timeout 3 --max-time 10 --fail --silent --show-error "$endpoint" | python3 -I -c '
+    local endpoint=$1 body reason
+    if ! body=$(curl --connect-timeout 3 --max-time 10 --fail --silent --show-error "$endpoint" 2>/dev/null); then
+        printf '%-20s %s\n' 'Boat Chat' "unreachable ($endpoint)" >&2
+        return 1
+    fi
+    if reason=$(printf '%s' "$body" | python3 -I -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
 except (ValueError, TypeError):
-    raise SystemExit(1)
-raise SystemExit(0 if data.get("ok") is True and data.get("ready") is True else 1)
-'; then
+    data = None
+if not isinstance(data, dict) or data.get("ok") is not True:
+    print("no valid /health answer"); raise SystemExit(1)
+if data.get("ready") is True:
+    raise SystemExit(0)
+layers = (data.get("readiness") or {}).get("layers") or {}
+reasons = []
+for name, layer in layers.items():
+    if not isinstance(layer, dict) or layer.get("ready") is not False:
+        continue
+    if name == "memory":
+        reasons.append("memory index is empty (run: sudo vesselstackctl reindex)")
+    elif name == "telemetry_cache":
+        age, limit = layer.get("age_seconds"), layer.get("limit_seconds")
+        if age is None:
+            reasons.append("telemetry index not built yet (vesselstack-telemetry-indexer runs 2 min after boot, then every 30 min)")
+        elif layer.get("profile_match") is False:
+            reasons.append("telemetry index was built for another boat profile (refreshed at the next indexer run)")
+        else:
+            limit_text = " (limit %d min)" % (int(limit) // 60) if isinstance(limit, (int, float)) else ""
+            reasons.append("telemetry index is %d min old%s; see: systemctl status vesselstack-telemetry-indexer.service" % (int(age) // 60, limit_text))
+    elif name == "answer_provider":
+        reasons.append("no supported answer provider configured (%s)" % (layer.get("provider") or "none"))
+    else:
+        reasons.append("%s not ready" % name)
+print("; ".join(reasons) or "readiness reported false")
+raise SystemExit(1)
+'); then
         printf '%-20s %s\n' 'Boat Chat' ready
     else
-        printf '%-20s %s\n' 'Boat Chat' 'unavailable or not ready' >&2
+        printf '%-20s %s\n' 'Boat Chat' "not ready: ${reason:-no valid /health answer}" >&2
         return 1
     fi
 }
@@ -3987,6 +4018,12 @@ if kind == "signalk":
         print("nosecurity")
     else:
         print("indeterminate")
+elif kind == "homeassistant-storage":
+    # <HA config>/.storage/onboarding: {"data": {"done": ["user", ...]}}. Only "user" done proves an owner;
+    # anything else is unknown here and the caller falls back to the HTTP probe.
+    inner = data.get("data") if isinstance(data, dict) else None
+    done = inner.get("done") if isinstance(inner, dict) else None
+    print("claimed" if isinstance(done, list) and "user" in done else "unknown")
 else:
     steps = [s for s in data if isinstance(s, dict) and s.get("step") == "user"] if isinstance(data, list) else []
     if not steps:
@@ -3996,14 +4033,35 @@ else:
 ' "$1" 2>/dev/null || echo unknown
 }
 
+# claim_ha_up BASE: true when Home Assistant at BASE is demonstrably up (GET /api/ answers 401 or 200, or
+# /manifest.json answers 200). Read-only.
+claim_ha_up() {
+    local code
+    code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/api/" 2>/dev/null) || true
+    case "$code" in 200|401) return 0 ;; esac
+    code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "$1/manifest.json" 2>/dev/null) || true
+    [ "$code" = 200 ]
+}
+
 # claim_probe KIND URL: one attempt, no retries; prints the state (unknown when unreachable).
+# Home Assistant: the onboarding storage (<VESSELSTACK_DATA>/homeassistant/.storage/onboarding, readable as
+# root) with "user" done means claimed. Otherwise /api/onboarding; once onboarding is finished, Home Assistant
+# stops serving it after a restart (404), so a 404 from a Home Assistant that is up also means claimed.
 claim_probe() {
-    local body
-    if body=$(curl --fail --silent --max-time 5 "$2" 2>/dev/null); then
-        printf '%s' "$body" | claim_classify "$1"
-    else
-        echo unknown
+    local out code storage=${VESSELSTACK_DATA:+$VESSELSTACK_DATA/homeassistant/.storage/onboarding}
+    if [ "$1" = homeassistant ] && [ -n "$storage" ] && [ -r "$storage" ] \
+        && [ "$(claim_classify homeassistant-storage < "$storage")" = claimed ]; then
+        echo claimed
+        return 0
     fi
+    out=$(curl --silent --max-time 5 -w '\n%{http_code}' "$2" 2>/dev/null) || true
+    code=${out##*$'\n'}
+    case "$code" in
+        2??) printf '%s' "${out%$'\n'*}" | claim_classify "$1" ;;
+        404)
+            if [ "$1" = homeassistant ] && claim_ha_up "${2%/api/onboarding}"; then echo claimed; else echo unknown; fi ;;
+        *) echo unknown ;;
+    esac
 }
 
 # claim_services prints one NAME<TAB>URL<TAB>STATE line per service whose owner account matters:

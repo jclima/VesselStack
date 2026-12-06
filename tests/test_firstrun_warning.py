@@ -25,16 +25,27 @@ HA_UNCLAIMED = '[{"step":"user","done":false},{"step":"core_config","done":false
 HA_CLAIMED = '[{"step":"user","done":true},{"step":"core_config","done":true}]'
 
 # Fake curl: answers from files named after the probed path; a missing file means unreachable.
-FAKE_CURL = """#!/bin/sh
-for a in "$@"; do url=$a; done
+FAKE_CURL = r"""#!/bin/sh
+w=; o=; prev=
+for a in "$@"; do
+    case "$prev" in -w) w=$a ;; -o) o=$a ;; esac
+    prev=$a; url=$a
+done
 echo "$url" >> "$FAKE_DIR/calls"
 case "$url" in
     */skServer/loginStatus) f=$FAKE_DIR/signalk ;;
     */api/onboarding) f=$FAKE_DIR/homeassistant ;;
+    */api/) f=$FAKE_DIR/ha_api ;;
+    */manifest.json) f=$FAKE_DIR/ha_manifest ;;
     *) exit 22 ;;
 esac
-[ -f "$f" ] || exit 7
-cat "$f"
+n=$(grep -cxF "$url" "$FAKE_DIR/calls")
+if [ "$n" -ge 2 ] && [ -f "$f.second" ]; then f=$f.second; fi
+emit() { [ -n "$w" ] && printf '%b' "$(printf '%s' "$w" | sed "s/%{http_code}/$1/")"; return 0; }
+if [ -f "$f.status" ]; then emit "$(cat "$f.status")"; exit 0; fi
+if [ ! -f "$f" ]; then emit 000; exit 7; fi
+[ -n "$o" ] || cat "$f"
+emit 200
 """
 
 
@@ -57,11 +68,11 @@ class FirstRunCheck(unittest.TestCase):
     def answer(self, name, body):
         (self.dir / name).write_text(body)
 
-    def run_check(self, mode="docker", ha="true"):
+    def run_check(self, mode="docker", ha="true", data=""):
         script = "set -euo pipefail\n" + BLOCK + (
-            'firstrun_account_check "$1" http://127.0.0.1:3000 "$2" http://127.0.0.1:8123\n'
+            'firstrun_account_check "$1" http://127.0.0.1:3000 "$2" http://127.0.0.1:8123 "$3"\n'
             'echo RC=$?\n')
-        proc = subprocess.run([BASH, "-c", script, "_", mode, ha],
+        proc = subprocess.run([BASH, "-c", script, "_", mode, ha, data],
                               capture_output=True, text=True, env=self.env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("RC=0", proc.stdout)
@@ -70,6 +81,31 @@ class FirstRunCheck(unittest.TestCase):
     def sleeps(self):
         path = self.dir / "sleeps"
         return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def test_ha_404_while_up_is_claimed_without_retries(self):
+        self.answer("signalk", SK_CLAIMED)
+        self.answer("homeassistant.status", "404")
+        self.answer("ha_api.status", "401")
+        out = self.run_check()
+        self.assertIn("Home Assistant: owner account already exists.", out)
+        self.assertEqual(self.sleeps(), 0)
+
+    def test_ha_404_while_down_is_retried_and_unknown(self):
+        self.answer("signalk", SK_CLAIMED)
+        self.answer("homeassistant.status", "404")
+        out = self.run_check()
+        self.assertIn("could not confirm whether Home Assistant has an owner account", out)
+        calls = (self.dir / "calls").read_text().splitlines()
+        self.assertEqual(calls.count("http://127.0.0.1:8123/api/onboarding"), 6)
+
+    def test_ha_onboarding_storage_is_read_first(self):
+        self.answer("signalk", SK_CLAIMED)
+        storage = self.dir / "data/homeassistant/.storage"
+        storage.mkdir(parents=True)
+        (storage / "onboarding").write_text('{"data":{"done":["user"]}}')
+        out = self.run_check(data=str(self.dir / "data"))
+        self.assertIn("Home Assistant: owner account already exists.", out)
+        self.assertNotIn("/api/onboarding", (self.dir / "calls").read_text())
 
     def test_both_unclaimed_warn(self):
         self.answer("signalk", SK_UNCLAIMED)

@@ -31,22 +31,31 @@ SK_NO_SECURITY = '{"status":"notLoggedIn","readOnlyAccess":false,"authentication
 HA_UNCLAIMED = '[{"step":"user","done":false},{"step":"core_config","done":false}]'
 HA_CLAIMED = '[{"step":"user","done":true},{"step":"core_config","done":true}]'
 
-FUNCTIONS = ("url_host_port", "claim_classify", "claim_probe", "claim_services", "check_firstrun_accounts",
+FUNCTIONS = ("url_host_port", "claim_classify", "claim_ha_up", "claim_probe", "claim_services", "check_firstrun_accounts",
              "claim_report", "claim_command")
 
 # A file NAME.second (when present) answers from the second probe of that path on.
-FAKE_CURL = """#!/bin/sh
-for a in "$@"; do url=$a; done
+FAKE_CURL = r"""#!/bin/sh
+w=; o=; prev=
+for a in "$@"; do
+    case "$prev" in -w) w=$a ;; -o) o=$a ;; esac
+    prev=$a; url=$a
+done
 echo "$url" >> "$FAKE_DIR/calls"
 case "$url" in
     */skServer/loginStatus) f=$FAKE_DIR/signalk ;;
     */api/onboarding) f=$FAKE_DIR/homeassistant ;;
+    */api/) f=$FAKE_DIR/ha_api ;;
+    */manifest.json) f=$FAKE_DIR/ha_manifest ;;
     *) exit 22 ;;
 esac
 n=$(grep -cxF "$url" "$FAKE_DIR/calls")
 if [ "$n" -ge 2 ] && [ -f "$f.second" ]; then f=$f.second; fi
-[ -f "$f" ] || exit 7
-cat "$f"
+emit() { [ -n "$w" ] && printf '%b' "$(printf '%s' "$w" | sed "s/%{http_code}/$1/")"; return 0; }
+if [ -f "$f.status" ]; then emit "$(cat "$f.status")"; exit 0; fi
+if [ ! -f "$f" ]; then emit 000; exit 7; fi
+[ -n "$o" ] || cat "$f"
+emit 200
 """
 
 
@@ -285,6 +294,62 @@ class ClaimTests(unittest.TestCase):
         for word in ("POST", "-X", "--data", "-d ", "set_env_key"):
             self.assertNotIn(word, body)
 
+    # Home Assistant after a restart: /api/onboarding is gone (404) once onboarding is finished.
+    def ha_state(self, **env):
+        result = self.run_fn("claim_services", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [l.split("\t") for l in result.stdout.splitlines() if l.startswith("Home Assistant")]
+        return lines[0][2]
+
+    def test_ha_404_while_api_answers_401_is_claimed(self):
+        self.answer("homeassistant.status", "404")
+        self.answer("ha_api.status", "401")
+        self.assertEqual(self.ha_state(), "claimed")
+        self.assertEqual(self.calls().count("http://127.0.0.1:8123/api/onboarding"), 1)
+
+    def test_ha_404_while_manifest_answers_is_claimed(self):
+        self.answer("homeassistant.status", "404")
+        self.answer("ha_manifest", "{}")
+        self.assertEqual(self.ha_state(), "claimed")
+
+    def test_ha_404_without_a_running_home_assistant_stays_unknown(self):
+        self.answer("homeassistant.status", "404")
+        self.answer("ha_api.status", "502")
+        self.assertEqual(self.ha_state(), "unknown")
+        self.answer("signalk", SK_CLAIMED)
+        result = self.run_fn("check_firstrun_accounts")
+        self.assertIn("WARN could not confirm whether Home Assistant", result.stderr)
+
+    def test_ha_other_http_errors_stay_unknown(self):
+        self.answer("homeassistant.status", "500")
+        self.answer("ha_api.status", "401")
+        self.assertEqual(self.ha_state(), "unknown")
+
+    def test_ha_onboarding_storage_user_done_is_claimed_without_http(self):
+        storage = self.dir / "data/homeassistant/.storage"
+        storage.mkdir(parents=True)
+        (storage / "onboarding").write_text('{"version":4,"key":"onboarding","data":{"done":["user","core_config"]}}')
+        self.assertEqual(self.ha_state(VESSELSTACK_DATA=str(self.dir / "data")), "claimed")
+        self.assertNotIn("http://127.0.0.1:8123/api/onboarding", self.calls())
+
+    def test_ha_onboarding_storage_without_user_falls_back_to_http(self):
+        storage = self.dir / "data/homeassistant/.storage"
+        storage.mkdir(parents=True)
+        (storage / "onboarding").write_text('{"data":{"done":[]}}')
+        self.answer("homeassistant", HA_UNCLAIMED)
+        self.assertEqual(self.ha_state(VESSELSTACK_DATA=str(self.dir / "data")), "unclaimed")
+        # Missing storage file: HTTP decides.
+        self.answer("homeassistant", HA_CLAIMED)
+        self.assertEqual(self.ha_state(VESSELSTACK_DATA=str(self.dir / "missing")), "claimed")
+
+    def test_claim_after_ha_restart_exits_0(self):
+        self.answer("signalk", SK_CLAIMED)
+        self.answer("homeassistant.status", "404")
+        self.answer("ha_api.status", "401")
+        result = self.run_fn("check_firstrun_accounts")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK   Home Assistant owner account exists", result.stdout)
+
     # The installer and the controller classify the same bodies the same way.
     def test_parser_matches_installer(self):
         bodies = {
@@ -293,6 +358,8 @@ class ClaimTests(unittest.TestCase):
                         "not json", "", '{"authenticationRequired":true}'],
             "homeassistant": [HA_UNCLAIMED, HA_CLAIMED, "[]", "{}", '[{"step":"core_config","done":true}]',
                               '[{"step":"user"}]', "not json", ""],
+            "homeassistant-storage": ['{"data":{"done":["user","core_config"]}}', '{"data":{"done":[]}}',
+                                      '{"data":{"done":"user"}}', '{"data":[]}', "[]", "{}", "not json", ""],
         }
         for kind, samples in bodies.items():
             for body in samples:
