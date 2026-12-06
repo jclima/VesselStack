@@ -396,7 +396,9 @@ Commands:
                                (vesselstack-signalk-token.timer runs it while a request is
                                pending); clear removes it. Exit 0 ok or not needed, 3 waiting
                                for approval, 4 device requests off, 5 denied, 6 request
-                               expired, 7 token rejected or revoked, 8 a token is needed
+                               expired, 7 token rejected or revoked, 8 a token is needed.
+                               status --quiet (the timer) files one new request when Signal K
+                               restarted within the hour and exits 0 when the request expired
   urls                         Show who can reach each service (real listening state) and the
                                addresses to use from other devices
   version                      Print installed and command versions
@@ -2405,13 +2407,51 @@ signalk_token_request() {
     return 3
 }
 
+# createdAt (epoch seconds) of the pending request, 0 when unknown. Not a secret.
+signalk_token_pending_created() {
+    python3 -I -c 'import json, sys
+try:
+    value = json.load(open(sys.argv[1]))["createdAt"]
+    print(value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0)
+except Exception:
+    print(0)' "$SK_TOKEN_DIR/pending.json" 2>/dev/null || echo 0
+}
+
+# Timer path only (status --quiet), after the poll found the pending request gone (it already removed
+# pending.json). Signal K keeps requests in memory for about an hour, so a request younger than that was lost
+# because Signal K restarted (for example a reboot while approval was pending): file one new request, as the
+# installer does. Only one request is ever pending (pending.json), and the timer polls it every minute. An
+# older request expired unanswered and is not filed again. Always returns 0 or 3 (the unit's success
+# statuses), so a lost request never leaves vesselstack-signalk-token.service failed.
+SK_TOKEN_REQUEST_LIFETIME=3600
+signalk_token_rerequest() {
+    local created=$1 now rc=0
+    now=$(date +%s)
+    if ! [[ $created =~ ^[1-9][0-9]*$ ]] || [ $((now - created)) -ge "$SK_TOKEN_REQUEST_LIFETIME" ] \
+        || [ -e "$SK_TOKEN_DIR/declined" ]; then
+        echo "The access request expired before it was approved; nothing is waiting any more. To ask again: sudo vesselstackctl signalk-token request" >&2
+        return 0
+    fi
+    echo "Signal K restarted before '$SK_TOKEN_DESCRIPTION' was approved; filing a new access request." >&2
+    signalk_token_request || rc=$?
+    case "$rc" in
+        0|3) return "$rc" ;;
+    esac
+    echo "Could not file a new access request (exit $rc); nothing is waiting any more. To ask again: sudo vesselstackctl signalk-token request" >&2
+    return 0
+}
+
 signalk_token_status() {
     local quiet=0 url=${SIGNALK_URL%/} token code until
     case "${1:-}" in --quiet) quiet=1 ;; '') ;; *) echo "Unknown option: $1" >&2; return 2 ;; esac
     [ $# -le 1 ] || return 2
     if [ -f "$SK_TOKEN_DIR/pending.json" ]; then
-        signalk_token_poll "$quiet"
-        return $?
+        local created rc=0
+        created=$(signalk_token_pending_created)   # read before the poll removes a lost request
+        signalk_token_poll "$quiet" || rc=$?
+        # The timer (--quiet) never ends failed because Signal K forgot the request (see signalk_token_rerequest).
+        if [ "$rc" -eq 6 ] && [ "$quiet" -eq 1 ]; then signalk_token_rerequest "$created"; return $?; fi
+        return "$rc"
     fi
     [ -n "$url" ] || { echo "SIGNALK_URL is not set" >&2; return 1; }
     token=$(env_file_value "$ENV_FILE" SIGNALK_READ_TOKEN)

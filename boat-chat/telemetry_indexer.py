@@ -93,12 +93,18 @@ HA_TOKEN_SKIP_HINT = ("Home Assistant token not set (HOME_ASSISTANT_TOKEN is emp
 SKIP_KINDS = {"signalk_auth_required": None, "ha_token_missing": HA_TOKEN_SKIP_HINT}
 
 
-def _ha_token_configured() -> bool:
-    """True when VesselStack sends Home Assistant an Authorization header (HOME_ASSISTANT_TOKEN or MCP config)."""
+HA_CONFIG_INVALID_ERROR = ("Home Assistant credentials could not be read from VesselStack's configuration "
+                           "(the .mcp.json compatibility file is malformed); fix or remove it")
+
+
+def _ha_token_configured() -> bool | None:
+    """True when VesselStack sends Home Assistant an Authorization header (HOME_ASSISTANT_TOKEN or MCP config),
+    False when it sends none, None when the configuration cannot be read (unreadable env files already read as
+    "not set"; only a structurally malformed MCP config raises). None is never taken as "token configured"."""
     try:
         return "Authorization" in app.load_auth_headers("ha")
     except Exception:
-        return True   # cannot tell: keep treating a 401/403 as a rejected token (a failure)
+        return None
 
 
 def _failure(exc: Exception, source: str | None = None) -> dict[str, Any]:
@@ -107,7 +113,12 @@ def _failure(exc: Exception, source: str | None = None) -> dict[str, Any]:
         code = exc.code
         exc.close()
         if source == "home_assistant":
-            if not _ha_token_configured():
+            configured = _ha_token_configured()
+            if configured is None:
+                # Not a rejected token, and not transient (env files are replaced atomically and the installer
+                # stops this timer while it rewrites them): a failure of its own kind, not a skip.
+                return {"error": HA_CONFIG_INVALID_ERROR, "error_class": "HTTPError", "error_kind": "ha_config_invalid"}
+            if not configured:
                 # No token was sent: the optional token is not set, not rejected. A logged skip (exit 0).
                 return {"error": HA_TOKEN_MISSING_ERROR, "error_class": "HTTPError", "error_kind": "ha_token_missing"}
             return {"error": HA_AUTH_REQUIRED_ERROR.format(code=code), "error_class": "HTTPError",
@@ -344,7 +355,7 @@ def refresh_latest_context() -> dict[str, Any]:
         ha_states = app.get_ha_states(HEALTH_ENTITY_IDS)
         solar_inference = refresh_solar_inference(current_telemetry, ha_states, runtime=runtime)
     ha_errors = [item.get("error", "") for item in ha_states.values() if isinstance(item, dict) and item.get("error")]
-    ha_configured = bool(app.load_auth_headers("ha").get("Authorization"))
+    ha_configured = bool(_ha_token_configured())
     non_404_ha_error = any(not re.search(r"(?:HTTP Error )?404\b", str(error), re.IGNORECASE) for error in ha_errors)
     payload = {
         "boat_facts": app.load_boat_facts(),

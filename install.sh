@@ -1638,7 +1638,39 @@ install -d -m 0755 "$SYSTEMD_DIR" "$SBIN_DIR"
 # reach its venv or data. GNU install already creates them 0755; existing directories are not changed.
 (umask 022 && install -d -m 0755 "$VESSELSTACK_ROOT")
 STAGING_DIR=$(mktemp -d "$VESSELSTACK_ROOT/.venv-staging.XXXXXX")
-trap 'rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; cleanup_env_temps' EXIT
+# Quiesce the telemetry sample and indexer for the whole install, not only while their code is replaced: the
+# virtualenv build below takes minutes, and an indexer run of the previous release in that window reported
+# the half-upgraded system as failed. The EXIT trap starts the timers again when the install fails
+# or runs without --start; with --start they are started at the end, after every env file is final.
+stop_telemetry_for_migration() {
+    local unit
+    for unit in vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer \
+        vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service; do
+        if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
+            continue
+        fi
+        systemctl stop "$unit"
+    done
+}
+telemetry_sample_was_active=0
+telemetry_indexer_was_active=0
+if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then telemetry_sample_was_active=1; fi
+if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then telemetry_indexer_was_active=1; fi
+restore_telemetry_on_exit() {
+    local rc=$?
+    if ! rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; then
+        echo "Installer staging cleanup failed" >&2
+        if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    cleanup_env_temps
+    if [ "$rc" -ne 0 ] || [ "$START" -eq 0 ]; then
+        if [ "$telemetry_sample_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-sample.timer 2>/dev/null || true; fi
+        if [ "$telemetry_indexer_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-indexer.timer 2>/dev/null || true; fi
+    fi
+    return "$rc"
+}
+trap restore_telemetry_on_exit EXIT
+stop_telemetry_for_migration
 STAGING_VENV="$STAGING_DIR/venv"
 pip_args=(install --disable-pip-version-check --only-binary=:all: --require-hashes)
 if [ "$OFFLINE" = true ]; then
@@ -1917,34 +1949,6 @@ migrate_runtime_path() {
         quarantine_legacy "$old"
     fi
 }
-stop_telemetry_for_migration() {
-    local unit
-    for unit in vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer \
-        vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service; do
-        if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
-            continue
-        fi
-        systemctl stop "$unit"
-    done
-}
-telemetry_sample_was_active=0
-telemetry_indexer_was_active=0
-if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then telemetry_sample_was_active=1; fi
-if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then telemetry_indexer_was_active=1; fi
-restore_telemetry_on_exit() {
-    local rc=$?
-    if ! rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; then
-        echo "Installer staging cleanup failed" >&2
-        if [ "$rc" -eq 0 ]; then rc=1; fi
-    fi
-    cleanup_env_temps
-    if [ "$rc" -ne 0 ] || [ "$START" -eq 0 ]; then
-        if [ "$telemetry_sample_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-sample.timer 2>/dev/null || true; fi
-        if [ "$telemetry_indexer_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-indexer.timer 2>/dev/null || true; fi
-    fi
-    return "$rc"
-}
-trap restore_telemetry_on_exit EXIT
 if [ -e "$VESSELSTACK_ROOT/boat-chat/memory" ] || [ -e "$VESSELSTACK_ROOT/boat-chat/data" ] \
     || [ -e "$VESSELSTACK_ROOT/boat-chat/boat-chat.env" ] \
     || [ -L "$VESSELSTACK_ROOT/boat-chat/memory" ] || [ -L "$VESSELSTACK_ROOT/boat-chat/data" ]; then
@@ -2600,6 +2604,9 @@ else
     systemctl disable vesselstack-alerts.timer 2>/dev/null || true
 fi
 systemctl enable --now vesselstack-signalk-token.timer
+# Before 0.10.0 a request lost to a Signal K restart (a reboot while approval was pending) left the
+# service failed for good; status --quiet no longer fails for that, so clear the stale state.
+systemctl reset-failed vesselstack-signalk-token.service 2>/dev/null || true
 
 # --- Recovery at boot after an interrupted restore (README "If a restore is interrupted") ---------
 # The script lives outside the application folder and outside the helper folder a restore republishes,

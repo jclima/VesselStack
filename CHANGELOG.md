@@ -93,6 +93,19 @@ run on the boat.
 
 ### Fixed
 
+- **`vesselstack-signalk-token.service` stayed failed after a reboot while approval was pending.** Signal K
+  forgets access requests when it restarts, so the timer's `signalk-token status --quiet` exited 6, removed
+  `pending.json` and left the unit failed for good while `status`/`doctor` only said "needs token". The timer
+  now files one new request when the lost request was younger than one hour (Signal K restarted), and exits 0
+  with the manual instruction when it expired or a new one cannot be filed. Interactive `status` still exits 6.
+  The installer runs `systemctl reset-failed` on the unit. No change to what is requested (read only) or to
+  how the token is handled.
+- **The telemetry indexer could report `refresh_failed` (`ha_auth_required`) during an upgrade with no Home
+  Assistant token set.** The installer stopped the telemetry timers only after the multi-minute virtualenv
+  build, so a run of the previous release could fire mid-install. The timers are now stopped before the
+  build (and restarted on failure, as before). Separately, Home Assistant credentials that cannot be read
+  (a malformed `.mcp.json`) are now `ha_config_invalid`, a failure of their own, instead of being counted as
+  a rejected token.
 - **`vesselstackctl claim` and `doctor` lost track of the Home Assistant owner after every Home Assistant
   restart.** Once onboarding is finished, Home Assistant answers 404 on `/api/onboarding` after a restart, so
   `claim` exited 2 ("could not read the claim status") and `doctor` WARNed on every claimed boat after a reboot.

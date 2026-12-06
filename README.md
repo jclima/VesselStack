@@ -1250,6 +1250,16 @@ token, pending request or declined request; it never waits and never fails the i
 turned off in Signal K), 5 (denied), 6 (the request expired or Signal K restarted: run `request`
 again), 7 (token rejected or revoked), 8 (a token is needed), 1 (error) or 2 (usage).
 
+The timer runs `status --quiet`, which never leaves `vesselstack-signalk-token.service` failed because Signal K
+forgot the request. When the lost request is younger than one hour (Signal K's own limit), Signal K restarted,
+for example on a reboot while approval was pending: the timer logs `Signal K restarted before 'VesselStack read
+access' was approved; filing a new access request.`, files one new request (only one is ever pending) and keeps
+polling it every minute; approve it as before. An older request expired unanswered and is not filed again: the
+timer logs that nothing is waiting and exits 0, and `status`/`doctor` show `needs token; run: sudo vesselstackctl
+signalk-token request`. If the new request cannot be filed (for example device requests were turned off), it
+logs the same instruction and exits 0. The installer clears a `failed` state left on this unit by older
+releases (`systemctl reset-failed`). Check with `journalctl -u vesselstack-signalk-token.service`.
+
 - **Where it goes.** `boat-chat.env` (Boat Chat, the Telegram bot, telemetry sample and indexer, the
   alerts), the displays bridge (`DISPLAYS_SIGNALK_TOKEN` when set, otherwise `SIGNALK_READ_TOKEN`) and
   `nodered.env`; the example flow's Signal K WebSocket sends it as `Authorization: Bearer` (`${SIGNALK_READ_TOKEN}`). A changed `nodered.env` needs
@@ -1273,7 +1283,13 @@ again), 7 (token rejected or revoked), 8 (a token is needed), 1 (error) or 2 (us
   the run: replace the Home Assistant token. When `HOME_ASSISTANT_TOKEN` is empty (it is optional), those items
   are a logged skip instead: `telemetry index skipped N items: Home Assistant token not set ...`, `"error_class":
   "ha_token_missing"` and `"skipped": N` in the quiet result, exit 0; see
-  [Home Assistant token for Boat Chat](#home-assistant-token-for-boat-chat). The displays bridge logs a distinct line
+  [Home Assistant token for Boat Chat](#home-assistant-token-for-boat-chat). If the Home Assistant credentials
+  cannot be read at all (only a malformed `.mcp.json` compatibility file does that; unreadable env files read as
+  "not set"), the items are `ha_config_invalid` and the run fails: fix or remove the file. The installer stops the
+  telemetry sample and indexer timers before it builds the new virtualenv and starts them again only at the end
+  (or on failure, or without `--start`), so neither runs against a half-upgraded install; a run of an older
+  release during an upgrade could report `refresh_failed` with `ha_auth_required` although no token was set.
+  The displays bridge logs a distinct line
   on 401 and warns when it is connected but has had no data for 120 s. Boat Chat says "Signal K
   requires a read token (owner: sudo vesselstackctl signalk-token request)".
 - **Not recommended.** Signal K's **Allow Readonly Access** lets anyone on the network read position,
