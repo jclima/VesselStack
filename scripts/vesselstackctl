@@ -2309,11 +2309,18 @@ signalk_token_apply() {
     signalk_token_restart
 }
 
+signalk_token_gone_text() {
+    echo "The access request expired or Signal K restarted; run: sudo vesselstackctl signalk-token request" >&2
+}
+
 signalk_token_approve_text() {
     echo "In the Signal K admin UI open Security > Access Requests and approve '$SK_TOKEN_DESCRIPTION' with permission Read Only (expiration NEVER) within one hour."
 }
 
 # Poll the pending request once. 0 approved and installed, 3 pending, 5 denied, 6 expired, 7 rejected, 1 error.
+# With QUIET=1 nothing is printed while the request is pending, and nothing when it is gone (6): every caller of
+# signalk_token_poll 1 prints its own next step then (signalk_token_wait the manual instruction, the timer path
+# signalk_token_rerequest, which may file a new request, and signalk_token_request, which files one).
 signalk_token_poll() {
     local quiet=${1:-0} result token=''
     result=$(sk_access_tool poll "$SK_TOKEN_DIR") || result=error
@@ -2325,7 +2332,7 @@ signalk_token_poll() {
             return 5 ;;
         gone)
             rm -f -- "$SK_TOKEN_DIR/pending.json"
-            echo "The access request expired or Signal K restarted; run: sudo vesselstackctl signalk-token request" >&2
+            [ "$quiet" -eq 1 ] || signalk_token_gone_text
             return 6 ;;
         rejected)
             rm -f -- "$SK_TOKEN_DIR/pending.json"
@@ -2348,6 +2355,7 @@ signalk_token_wait() {
         sleep "$interval"
         elapsed=$((elapsed + interval))
         rc=0; signalk_token_poll 1 || rc=$?
+        [ "$rc" -ne 6 ] || signalk_token_gone_text
         [ "$rc" -eq 3 ] || return "$rc"
     done
     echo "Still waiting for approval. Check later with: sudo vesselstackctl signalk-token status"

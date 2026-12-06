@@ -1257,7 +1257,9 @@ access' was approved; filing a new access request.`, files one new request (only
 polling it every minute; approve it as before. An older request expired unanswered and is not filed again: the
 timer logs that nothing is waiting and exits 0, and `status`/`doctor` show `needs token; run: sudo vesselstackctl
 signalk-token request`. If the new request cannot be filed (for example device requests were turned off), it
-logs the same instruction and exits 0. The installer clears a `failed` state left on this unit by older
+logs the same instruction and exits 0. When the timer files a new request it does not also log the manual
+`signalk-token request` instruction; that line appears only when nothing is waiting any more (expired, denied or
+not filed). The installer clears a `failed` state left on this unit by older
 releases (`systemctl reset-failed`). Check with `journalctl -u vesselstack-signalk-token.service`.
 
 - **Where it goes.** `boat-chat.env` (Boat Chat, the Telegram bot, telemetry sample and indexer, the
@@ -3144,8 +3146,8 @@ not mounted (see [Backups](#backups)).
 
 | Installed version | Update to 0.10.0 |
 |---|---|
-| 0.9.1 | Control Panel or the pinned installer; read the 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
-| 0.9.0 | Control Panel or the pinned installer (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
+| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
+| 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
 | 0.7.0 to 0.7.1 | Control Panel or the pinned installer |
 | 0.6.0 to 0.6.4 | Control Panel or the pinned installer |

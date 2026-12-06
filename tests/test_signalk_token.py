@@ -199,6 +199,10 @@ class SignalKTokenTests(unittest.TestCase):
         r = self.run_ctl("signalk_token_command status --quiet")
         self.assertEqual(r.returncode, 3, r.stderr)   # SuccessExitStatus=3: the unit is not failed
         self.assertIn("filing a new access request", r.stderr)
+        # The journal gets stdout and stderr: no manual instruction that contradicts the new request.
+        journal = r.stdout + r.stderr
+        self.assertNotIn("expired or Signal K restarted", journal)
+        self.assertNotIn("run: sudo vesselstackctl signalk-token request", journal)
         self.assertTrue((self.state / "pending.json").exists())
         self.assertEqual(len(self.access.posts), 2)
         r = self.run_ctl("signalk_token_command status --quiet")   # the next minute: still one request
@@ -229,6 +233,7 @@ class SignalKTokenTests(unittest.TestCase):
         r = self.run_ctl("signalk_token_command status --quiet")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Could not file a new access request", r.stderr)
+        self.assertIn("To ask again: sudo vesselstackctl signalk-token request", r.stderr)
         self.assertFalse((self.state / "pending.json").exists())
 
     def test_request_after_a_restart_asks_again(self):

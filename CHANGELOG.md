@@ -98,6 +98,11 @@ run on the boat.
   `pending.json` and left the unit failed for good while `status`/`doctor` only said "needs token". The timer
   now files one new request when the lost request was younger than one hour (Signal K restarted), and exits 0
   with the manual instruction when it expired or a new one cannot be filed. Interactive `status` still exits 6.
+- **The token timer contradicted itself in the journal when it filed a new request.** Before logging "filing a
+  new access request", `signalk-token status --quiet` also logged "The access request expired or Signal K
+  restarted; run: sudo vesselstackctl signalk-token request". The quiet poll no longer prints that line; the timer
+  prints the manual instruction only when it does not file a new request (expired, denied or not filed), and
+  `signalk-token request --wait` and interactive `status` still print it.
   The installer runs `systemctl reset-failed` on the unit. No change to what is requested (read only) or to
   how the token is handled.
 - **The telemetry indexer could report `refresh_failed` (`ha_auth_required`) during an upgrade with no Home
@@ -501,15 +506,29 @@ run on the boat.
 
 ### Rollback
 
-Restore the verified pre-update backup (downgrades are refused). 0.9.1 has no `resume` command and
-does not remove the resume unit, so after any return to 0.9.1, including a restore, run
-`sudo systemctl disable vesselstack-resume.service`, remove
-`/etc/systemd/system/vesselstack-resume.service` and `/var/lib/vesselstack/resume-pending`, then run
-`sudo systemctl daemon-reload`. The default firewall mode cannot be relaxed port by port; to undo it,
-set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer.
+Downgrades are refused: the 0.9.1 installer stops at preflight with "Downgrade from 0.10.0 to 0.9.1 is not
+supported" and changes nothing. The way back to 0.9.1 is restoring the verified pre-update backup that
+`sudo vesselstackctl update` and the Control Panel make before installing (unless you chose to install without
+one). The backup holds the 0.9.1 installer, `vesselstackctl`, units, settings and data, so the restore brings
+0.9.1 back:
 
-- **Read-only token:** remove `INFLUXDB_READ_TOKEN` from the settings file, reinstall the previous
-  release, and delete the `vesselstack-stack-reader` token in the InfluxDB UI.
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+Then clean up what the restore leaves behind. 0.9.1 has no `resume` command and does not remove the resume
+unit: run `sudo systemctl disable vesselstack-resume.service`, remove
+`/etc/systemd/system/vesselstack-resume.service` and `/var/lib/vesselstack/resume-pending`, then run
+`sudo systemctl daemon-reload`. In the InfluxDB UI delete the `vesselstack-stack-reader` token if it is still
+listed (0.9.1 does not use it), and in Signal K revoke the **VesselStack read access** device under
+**Security > Devices**.
+
+To undo one 0.10.0 change while staying on 0.10.0 (no restore), use the steps below. The default firewall mode
+cannot be relaxed port by port; to undo it, set `VESSELSTACK_FIREWALL_ENABLE=false` and rerun the installer. The
+read-only InfluxDB token cannot be turned off on 0.10.0 (the installer recreates it); only the restore above
+takes it out of use.
+
 - **MQTT TLS:** set `MQTT_TLS_ENABLE=false` and rerun the installer (`config/mqtt-ca/` is kept); for a
   display, set `"mqtt_tls": false`, rebuild and reflash.
 - **Downsample v3:** restore the version 2 Flux and `TASK_VERSION=2` in `scripts/bootstrap-influx.sh`
