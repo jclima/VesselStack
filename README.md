@@ -3416,6 +3416,14 @@ the installed `vesselstack-firewall remove`, which does not use `PATH`, so a roo
 never touch the host's rules. The installer passes the test's settings file and system root to that helper, so it reads
 the test settings (never the host's `/opt/vesselstack` file); `tests/test-clean-install.sh` checks that the stubs logged
 IPv4 and IPv6 calls and that no `/opt/vesselstack` settings error was printed.
+GitHub `ubuntu-latest` is now Ubuntu 26.04, whose default coreutils are uutils. Its `install -d` creates missing
+parent directories with the umask, so under the installer's `umask 077` a new parent of `VESSELSTACK_ROOT` or
+`VESSELSTACK_DATA` (for example `/srv/boat` for `/srv/boat/vesselstack`) became root-only and the service user
+could not run the Boat Chat venv. The installer now creates those two roots under a local `umask 022`, which
+changes only directories that did not exist yet (GNU `install` already behaved this way); `tests/test-clean-install.sh`
+checks that the new parent is 0755. That suite also prints `FAIL: unexpected exit at line N: <command>` when a bare
+check stops it under `set -e`, instead of exiting silently. To reproduce CI locally, use an `ubuntu:26.04` container
+(an `ubuntu:24.04` or Debian image has GNU coreutils and does not show uutils differences).
 A `NOTICE: container vesselstack-heimdall does not belong ...` line in that suite's output comes from its fake `docker`
 (every `container inspect` succeeds with an empty label), not from the host's Docker.
 This changes tests only, with nothing to roll back at runtime.

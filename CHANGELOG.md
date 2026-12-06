@@ -77,6 +77,12 @@ checks to run on the boat.
 
 ### Fixed
 
+- **On Ubuntu 26.04 an install to a root whose parent did not exist left Boat Chat without its memory
+  index.** uutils `install -d` (the default coreutils there) creates missing parents with the installer's `umask 077`,
+  so the new parent was root-only and the service user could not run `boat-chat/.venv/bin/python` ("Permission
+  denied", then "memory index: 'ensure' failed"). The installer now creates `VESSELSTACK_ROOT` and `VESSELSTACK_DATA`
+  under a local `umask 022`, so new parents are 0755 as with GNU `install`; existing directories are not changed.
+  `tests/test-clean-install.sh` checks the parent mode and now names the line of any silent `set -e` exit.
 - **A firewall switched off could come back at every boot.** The installer disabled the firewall units and
   removed the rules only with `--start`, `vesselstackctl start` only ever enabled them, and
   `vesselstack-firewall apply` never read `VESSELSTACK_FIREWALL_ENABLE`. So after an install without `--start`,

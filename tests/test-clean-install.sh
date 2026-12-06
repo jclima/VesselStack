@@ -1,6 +1,8 @@
 #!/bin/bash
 
 set -euo pipefail
+# A bare check (test, grep -q) that fails under set -e exits without a message; name the line instead.
+trap 'echo "FAIL: unexpected exit at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # Unattended by default: nothing in this file may block on a prompt. The interactive
 # cases below unset it for their own runs and feed answers from a file.
@@ -259,6 +261,9 @@ old_inode=$(stat -c %i "$SBIN/vesselstackctl")
 exec 9< "$SBIN/vesselstackctl"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null
+# Parents the installer had to create stay traversable for the service user (uutils install, the default on
+# Ubuntu 26.04, would otherwise make them root-only under the installer's umask 077).
+[ "$(stat -c %a "$TEST_ROOT/opt")" = 755 ] || { echo "FAIL: $TEST_ROOT/opt is not 0755 after the install" >&2; exit 1; }
 # Node-RED is optional and off by default: no environment file, no data directory, no secrets.
 grep -qx 'NODERED_ENABLE=false' "$APP_ROOT/config/vesselstack.env"
 test ! -e "$APP_ROOT/config/nodered.env"

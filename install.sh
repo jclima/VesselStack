@@ -1633,7 +1633,10 @@ install -d -m 0755 "$SYSTEMD_DIR" "$SBIN_DIR"
 # staging virtualenv. Only when it succeeds is anything else rewritten, and the
 # staged venv is swapped in later. A failed (or offline) run therefore changes
 # nothing: no env, units, code or installed-version are touched.
-install -d -m 0755 "$VESSELSTACK_ROOT"
+# umask 022 only here: uutils install (the default coreutils on Ubuntu 26.04) creates missing parent
+# directories with the umask, and under 077 a new parent would be root-only, so the service user could not
+# reach its venv or data. GNU install already creates them 0755; existing directories are not changed.
+(umask 022 && install -d -m 0755 "$VESSELSTACK_ROOT")
 STAGING_DIR=$(mktemp -d "$VESSELSTACK_ROOT/.venv-staging.XXXXXX")
 trap 'rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; cleanup_env_temps' EXIT
 STAGING_VENV="$STAGING_DIR/venv"
@@ -1773,7 +1776,8 @@ install -d -m 0755 "$VESSELSTACK_ROOT/systemd"
 # Take the data root away from the service user FIRST (upgrades from releases where
 # it was service-owned): it stays traversable by the service group but is not
 # writable. Entries planted before this point are rejected by the checks below.
-install -d -m 0750 -o root -g "$VESSELSTACK_GID" "$VESSELSTACK_DATA"
+# umask 022: missing parents must stay traversable for the service user (see VESSELSTACK_ROOT above).
+(umask 022 && install -d -m 0750 -o root -g "$VESSELSTACK_GID" "$VESSELSTACK_DATA")
 for managed in influxdb grafana prometheus boat-chat signalk mosquitto; do
     safe_data_path "$VESSELSTACK_DATA/$managed" leaf
 done
