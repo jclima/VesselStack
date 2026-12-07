@@ -1,0 +1,8 @@
+# Included by install.sh (and only then) when HOMEASSISTANT_BLUETOOTH=true and Home Assistant is
+# enabled: gives the host-networked Home Assistant container the host system D-Bus, which its
+# Bluetooth integration uses to reach bluetoothd. Read-only mount; with the setting off the
+# definition stays exactly compose.yml.
+services:
+  homeassistant:
+    volumes:
+      - /run/dbus:/run/dbus:ro

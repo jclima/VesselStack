@@ -389,6 +389,8 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${VESSELSTACK_UNTRUSTED_INTERFACE:=wlan0}"
 : "${VESSELSTACK_WEB_BIND_ADDRESS:=0.0.0.0}"
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
+# Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
+: "${HOMEASSISTANT_BLUETOOTH:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
@@ -718,6 +720,28 @@ case "$MQTT_TLS_ENABLE" in
     true|false) ;;
     *) echo "MQTT_TLS_ENABLE must be true or false" >&2; exit 1 ;;
 esac
+case "$HOMEASSISTANT_BLUETOOTH" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
+esac
+# BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
+# Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
+# socket the mount would be empty and no adapter would ever appear, so refuse early. An inactive
+# bluetooth service only warns (it can be started later).
+ha_bluetooth_wanted() { [ "$HOMEASSISTANT_BLUETOOTH" = true ] && ! component_disabled homeassistant; }
+ha_bluetooth_preflight() {
+    ha_bluetooth_wanted || return 0
+    if [ ! -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ]; then
+        echo "HOMEASSISTANT_BLUETOOTH=true needs the host D-Bus socket /run/dbus/system_bus_socket, which is missing: install bluez/dbus or set HOMEASSISTANT_BLUETOOTH=false" >&2
+        return 1
+    fi
+    if ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+        echo "WARN: bluetooth.service is not active on this computer, so Home Assistant will find no Bluetooth adapter until it runs (sudo systemctl enable --now bluetooth)." >&2
+    fi
+    return 0
+}
+# END ha-bluetooth-preflight
+ha_bluetooth_preflight || exit 1
 if ! [[ "$MQTT_TLS_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$MQTT_TLS_PORT))" -lt 1 ] || [ "$((10#$MQTT_TLS_PORT))" -gt 65535 ]; then
     echo "MQTT_TLS_PORT must be a port number from 1 to 65535" >&2
     exit 1
@@ -784,6 +808,11 @@ TEMPLATE_COMPOSE_FILES=(-f "$SCRIPT_DIR/templates/compose.yml")
 if [ "$MQTT_TLS_ENABLE" = true ]; then
     COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.mqtt-tls.yml")
+fi
+# Home Assistant Bluetooth adds a volume to an existing service the same way.
+if ha_bluetooth_wanted; then
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
+    TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml")
 fi
 
 compose() {
@@ -1112,6 +1141,7 @@ MQTT_TLS_EXTRA_NAMES
 VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
+HOMEASSISTANT_BLUETOOTH
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -2162,6 +2192,11 @@ if [ "$MQTT_TLS_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.mqtt-tls.yml" "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
+fi
+if ha_bluetooth_wanted; then
+    install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
+else
+    rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
 fi
 if [ "$NODE_EXPORTER_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/prometheus-node-exporter.yml" "$VESSELSTACK_ROOT/config/prometheus.yml"

@@ -258,7 +258,7 @@ The override file's presence is the switch: the installer keeps `compose.mqtt-tl
 is on, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add
 `-f compose.mqtt-tls.yml` whenever it exists. If you run `docker compose` by hand on a TLS install, pass
 `-f $VESSELSTACK_ROOT/compose.yml -f $VESSELSTACK_ROOT/compose.mqtt-tls.yml`, or the recreated broker
-loses the TLS port. Plain MQTT on `1883` stays available and cleartext.
+loses the TLS port. (Home Assistant Bluetooth, `compose.homeassistant-bluetooth.yml`, follows the same file-presence rule; see the README.) Plain MQTT on `1883` stays available and cleartext.
 
 Check from a trusted device on the Pi (replace the placeholders; for example `192.0.2.10` as the LAN
 address):
