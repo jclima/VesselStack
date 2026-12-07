@@ -14,6 +14,14 @@ Semantic Versioning.
 
 ### Fixed
 
+- **The InfluxDB read token is kept across updates.** InfluxDB 2.9 returns authorizations without token values, so
+  the installer never recognised the stored `vesselstack-stack-reader` token, and every installer run (so every
+  `vesselstackctl update`) deleted and re-created it. Each run therefore issued a new token, rewrote
+  `INFLUXDB_READ_TOKEN` in `vesselstack.env` and the token in `boat-chat.env`, and recreated Grafana to pick it up.
+  When the listing has no token value, the installer now checks the stored token instead: it can read a VesselStack
+  bucket, cannot write to it and cannot list authorizations. Only then is it kept, and nothing is rewritten or
+  recreated. A token that fails a check (rejected, can write, can list) is replaced as before; a server error during
+  a check deletes nothing and the installer warns.
 - **Documentation:** the 0.10.1 notes told users to set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
   `sudo vesselstackctl start`, which does not render the Bluetooth override (only the installer does). They now say to set
   it before `vesselstackctl update`, or to rerun the installer with `--start`.

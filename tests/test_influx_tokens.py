@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -38,7 +39,10 @@ class FakeInflux:
     class StepFailed(Exception):
         pass
 
-    def __init__(self, buckets=("signalk", "signalk_1m", "homeassistant", "ais"), down=False):
+    def __init__(self, buckets=("signalk", "signalk_1m", "homeassistant", "ais"), down=False, hide_tokens=False):
+        self.hide_tokens = hide_tokens  # InfluxDB 2.9: listings carry no token values
+        self.powers: dict[str, set] = {"ADMIN": {"read", "write", "list"}}  # token -> what it can do
+        self.probe_status: dict[tuple[str, str], int] = {}  # (method, url fragment) -> forced HTTP status
         self.buckets = {name: f"b{i}" for i, name in enumerate(buckets)}
         self.auths: list[dict] = []
         self.down = down
@@ -52,13 +56,17 @@ class FakeInflux:
         self.calls.append((method, url))
         if self.down:
             raise OSError("connection refused")
-        assert token == "ADMIN"
+        for (m, fragment), code in self.probe_status.items():
+            if token != "ADMIN" and m == method and fragment in url:
+                raise urllib.error.HTTPError(url, code, "forced", {}, None)
+        if token != "ADMIN":
+            return self.probe(method, url, token)
         if method == "GET" and "/api/v2/buckets?" in url:
             name = re.search(r"name=([^&]+)", url).group(1)
             bid = self.buckets.get(name)
             return {"buckets": [{"name": name, "id": bid, "orgID": "org1"}] if bid else []}
         if method == "GET" and "/api/v2/authorizations?" in url:
-            return {"authorizations": [dict(a) for a in self.auths]}
+            return {"authorizations": [dict(a, token="") if self.hide_tokens else dict(a) for a in self.auths]}
         if method == "DELETE":
             aid = url.rsplit("/", 1)[1]
             self.auths = [a for a in self.auths if a["id"] != aid]
@@ -68,7 +76,23 @@ class FakeInflux:
             auth = {"id": f"a{self.counter}", "token": f"tok{self.counter}", "status": "active",
                     "description": body["description"], "permissions": body["permissions"]}
             self.auths.append(auth)
+            self.powers[auth["token"]] = {"read"}
             return dict(auth)
+        raise AssertionError((method, url))
+
+    def probe(self, method, url, token):
+        """A call made with a stack token (not the admin one): what InfluxDB 2.9.1 answers to each probe."""
+        def deny(code):
+            raise urllib.error.HTTPError(url, code, "denied", {}, None)
+        powers = self.powers.get(token)
+        if powers is None:
+            deny(401)
+        if method == "GET" and "/api/v2/buckets/" in url:
+            return {"id": url.rsplit("/", 1)[1]} if "read" in powers else deny(403)
+        if method == "POST" and "/api/v2/write?" in url:
+            return {} if "write" in powers else deny(403)
+        if method == "GET" and "/api/v2/authorizations?" in url:  # 200 with only what the token may see
+            return {"authorizations": [dict(a, token="") for a in self.auths] if "list" in powers else []}
         raise AssertionError((method, url))
 
 
@@ -112,6 +136,85 @@ class MintTests(unittest.TestCase):
         new, created = self.mint(fake, current=token)
         self.assertTrue(created)
         self.assertEqual(len(fake.auths), 1)
+
+    def hidden(self):
+        fake = FakeInflux(hide_tokens=True)
+        token, _ = self.mint(fake)
+        return fake, token
+
+    @staticmethod
+    def changes(fake, start=0):
+        return [(m, u) for m, u in fake.calls[start:] if m in ("POST", "DELETE")]
+
+    def test_hidden_token_values_valid_reader_is_reused(self):
+        fake, token = self.hidden()
+        before = len(fake.calls)
+        self.assertEqual(self.mint(fake, current=token), (token, False))
+        self.assertEqual(self.changes(fake, before), [(m, u) for m, u in fake.calls[before:] if "/write?" in u])
+        self.assertFalse([c for c in self.changes(fake, before) if "/write?" not in c[1]])  # no DELETE, no new authorization
+        self.assertEqual([a["id"] for a in fake.auths], ["a1"])
+
+    def test_hidden_token_values_writer_is_replaced(self):
+        fake, token = self.hidden()
+        fake.powers[token].add("write")
+        new, created = self.mint(fake, current=token)
+        self.assertTrue(created)
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+
+    def test_hidden_token_values_admin_that_can_list_is_replaced(self):
+        fake, token = self.hidden()
+        fake.powers[token].add("list")
+        self.assertEqual(self.mint(fake, current=token), ("tok2", True))
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+
+    def test_hidden_token_values_unlisting_status_counts_as_reader(self):
+        fake, token = self.hidden()
+        for code in (401, 403, 404):
+            fake.probe_status = {("GET", "/api/v2/authorizations?"): code}
+            self.assertEqual(self.mint(fake, current=token), (token, False), code)
+
+    def test_hidden_token_values_unknown_or_unreadable_token_is_replaced(self):
+        fake, token = self.hidden()
+        self.assertEqual(self.mint(fake, current="not-a-token"), ("tok2", True))
+        fake.powers["tok2"].clear()  # authenticated but cannot read the bucket
+        self.assertEqual(self.mint(fake, current="tok2"), ("tok3", True))
+
+    def test_hidden_token_values_probe_server_error_deletes_nothing(self):
+        for method, fragment in (("GET", "/api/v2/buckets/"), ("POST", "/write?"), ("GET", "/api/v2/authorizations?")):
+            for code in (500, 503, 429):
+                fake, token = self.hidden()
+                fake.probe_status = {(method, fragment): code}
+                before = len(fake.calls)
+                with self.assertRaises(nodered.Failure):
+                    self.mint(fake, current=token)
+                self.assertEqual([a["id"] for a in fake.auths], ["a1"], (method, fragment, code))
+                self.assertFalse([c for c in fake.calls[before:] if c[0] == "DELETE"])
+
+    def test_probe_network_error_is_not_a_replacement(self):
+        fake, token = self.hidden()
+        with mock.patch.object(fake, "probe", side_effect=OSError("reset")):
+            with self.assertRaises(OSError):
+                self.mint(fake, current=token)
+        self.assertEqual([a["id"] for a in fake.auths], ["a1"])
+
+    def test_hidden_token_values_two_authorizations_are_replaced(self):
+        fake, token = self.hidden()
+        fake.auths.append(dict(fake.auths[0], id="dup", token="dup-tok"))
+        before = len(fake.calls)
+        self.assertEqual(self.mint(fake, current=token), ("tok2", True))
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+        self.assertFalse([c for c in fake.calls[before:] if "/write?" in c[1]])  # decided without probing
+
+    def test_hidden_token_values_changed_permissions_are_replaced_without_probing(self):
+        fake, token = self.hidden()
+        fake.buckets["extra"] = "b9"
+        new, created = nodered.mint_read_token(fake, "http://127.0.0.1:8086", "ADMIN", "boat", BUCKETS + ["extra"], token)
+        self.assertTrue(created)
+
+    def test_listing_that_shows_a_different_token_is_replaced(self):
+        fake = FakeInflux()
+        token, _ = self.mint(fake)
+        self.assertEqual(self.mint(fake, current="someone-else"), ("tok2", True))
 
     def test_node_red_tokens_are_left_alone(self):
         fake = FakeInflux()
