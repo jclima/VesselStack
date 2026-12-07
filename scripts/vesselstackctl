@@ -380,10 +380,12 @@ Commands:
                                --purge also removes a Tailscale package VesselStack installed
   component versions [--json] Show each component's release default, the version you chose, and
                                what is running (read-only; works while a restore is pending)
-  doctor                       Validate config, dependencies, disk, and health (also
+  doctor [--wait [SECONDS]]    Validate config, dependencies, disk, and health (also
                                hardware watchdog, journal cap, scheduled backups and
                                power/under-voltage warnings; FAIL while Signal K or Home
-                               Assistant has no owner account yet)
+                               Assistant has no owner account yet). --wait first re-checks
+                               only the service health every 5 s (default 180 s, 1-3600)
+                               while services are still starting, then runs doctor once
   claim [--wait [SECONDS]]     Show whether Signal K and Home Assistant have an owner account
                                and, for an unclaimed one, the address to open (the first
                                visitor becomes the owner); --wait re-checks every 10 s until
@@ -4253,6 +4255,46 @@ claim_command() {
         echo "Still not claimed after waiting ${timeout} s." >&2
     fi
     return "$rc"
+}
+
+# vesselstackctl doctor [--wait [SECONDS]]: without --wait this is doctor_stack unchanged. With it, only the
+# readiness part (status_stack quiet: container health and service probes) is retried, silently, until it is
+# healthy or the deadline passes; then the full doctor runs once and its result is returned.
+doctor_command() {
+    local wait=0 timeout=180 interval=${VESSELSTACK_DOCTOR_INTERVAL:-5} start
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait)
+                wait=1
+                if [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]]; then timeout=$2; shift; fi ;;
+            --wait=*)
+                wait=1; timeout=${1#--wait=} ;;
+            -h|--help)
+                echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]'
+                echo 'Validate configuration, dependencies, disk and health. --wait first re-checks only the service'
+                echo 'health every 5 s (default 180 s, 1-3600) while services are still starting, then runs doctor once.'
+                return 0 ;;
+            *) echo "Unknown doctor option: $1" >&2; echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]' >&2; return 2 ;;
+        esac
+        shift
+    done
+    if [ "$wait" -eq 1 ]; then
+        if ! [[ "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ] || [ "$timeout" -gt 3600 ]; then
+            echo "Invalid --wait value: $timeout (use 1 to 3600 seconds)" >&2
+            echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]' >&2
+            return 2
+        fi
+        [[ "$interval" =~ ^[0-9]+$ ]] && [ "$interval" -ge 1 ] || interval=5
+        start=$SECONDS
+        if ! status_stack quiet >/dev/null 2>&1; then
+            echo "Waiting up to ${timeout} s for the services to become healthy (checking every ${interval} s; Ctrl-C stops waiting)..."
+            while [ $((SECONDS - start)) -lt "$timeout" ]; do
+                sleep "$interval"
+                if status_stack quiet >/dev/null 2>&1; then break; fi
+            done
+        fi
+    fi
+    doctor_stack
 }
 
 doctor_stack() {
@@ -8348,7 +8390,7 @@ fi
 load_config
 case "$command" in
     status) [ $# -eq 0 ] || { usage; exit 2; }; status_stack ;;
-    doctor) [ $# -eq 0 ] || { usage; exit 2; }; doctor_stack ;;
+    doctor) doctor_command "$@" ;;
     claim) claim_command "$@" ;;
     signalk-token) signalk_token_command "$@"; exit $? ;;
     alerts) alerts_command "$@" ;;
