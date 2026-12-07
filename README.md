@@ -1271,7 +1271,8 @@ also locks a sensor's display unit in its entity registry when the entity is fir
 afterwards does not fully fix an existing sensor: run `ha-setup remove`, delete the `vesselstack_*` entities in Settings,
 Devices & services, Entities, then run `apply` again. The Pi CPU temperature sensor now uses
 `cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true` with an availability template, so an unreadable zone shows
-the sensor as unavailable instead of logging an error every minute. The unit is written into the files when they are generated, so changing
+the sensor as unavailable instead of logging an error every minute (checked on Home Assistant 2026.6.4 in a container, with
+Home Assistant on metric and `BOAT_UNITS=us_customary`; see VALIDATION.md). The unit is written into the files when they are generated, so changing
 `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token afterwards makes `ha-setup status` and
 `vesselstackctl doctor` print a WARN with the fix: rerun `sudo vesselstackctl ha-setup apply`. Changing `BOAT_UNITS` and
 re-applying also changes the unit of the existing statistics: Home Assistant may convert the history of sensors that have a

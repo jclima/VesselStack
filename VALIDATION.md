@@ -117,9 +117,11 @@ references exists, and a YAML dashboard reload shows edits without a restart. Th
 accepted, but how it renders was not checked. Duplicate-key behaviour, verified on 2026.6.4 in a container (recheck on the
 Pi): a second top-level `homeassistant:` key only logs a warning, `check_config` passes and the LAST key wins silently.
 Home Assistant's unit system re-converts sensors with a device class (the table in `ha-setup/hasetup_render.py` was read
-from the 2026.6.4 `homeassistant.util.unit_system`); the CPU sensor `availability` template (`{{ value | is_number }}`) on a
-`command_line` sensor was NOT run against Home Assistant: check that an unreadable thermal zone logs no error and shows
-the sensor as unavailable.
+from the 2026.6.4 `homeassistant.util.unit_system`). Also verified on 2026.6.4 in a container with Home Assistant on
+metric and `BOAT_UNITS=us_customary`: depth in ft, coolant in °F, oil pressure in psi and speed over ground in kn in
+`/api/states`; `check_config` passes; the CPU sensor (`command_line`, `availability: "{{ value | is_number }}"`) is
+accepted, shows `unavailable` with no thermal zone, and nothing mentioning vesselstack, template, rest, lovelace or
+command_line is logged over several 60 s scans.
 
 Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), then record the result here:
 
