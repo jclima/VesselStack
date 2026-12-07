@@ -1202,6 +1202,8 @@ sudo vesselstackctl ha-setup status          # what was generated, whether you e
 sudo vesselstackctl ha-setup remove          # take it out again
 ```
 
+When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
+
 **Where the equipment list comes from**, in this order: your saved answers (`config/ha-setup.json`), a live read of
 Signal K (the same read `vesselstackctl display catalog` uses; the token in `SIGNALK_READ_TOKEN` is used when set;
 only numeric readings are looked at, and a position is never read, only whether one exists), the boat profile

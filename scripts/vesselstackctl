@@ -3154,7 +3154,7 @@ ha_setup_apply_run() {
         ha_setup_restart "$restart" || rc=1
     fi
     ha_setup_tool commit || { echo "The files are in place but their record could not be saved; run apply again." >&2; return 1; }
-    echo "Home Assistant starter setup applied. Open the dashboard from the Home Assistant sidebar (title: ${BOAT_NAME:-Boat})."
+    echo "Home Assistant starter setup applied. Dashboard (also in the Home Assistant sidebar): http://$(hostname):8123/vesselstack-boat"
     return "$rc"
 }
 
