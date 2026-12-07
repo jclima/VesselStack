@@ -21,7 +21,9 @@ import catalog  # noqa: E402
 import inventory  # noqa: E402
 import yamlout  # noqa: E402
 
-GENERATOR_REVISION = 1
+GENERATOR_REVISION = 2
+# Always exits 0 (an unreadable zone gives an empty value, which the availability template turns into "unavailable").
+CPU_COMMAND = "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true"
 # Where the YAML dashboard is registered: "package" puts `lovelace: dashboards:` into the generated package
 # (Home Assistant has to merge it with the user's own lovelace section); "config" puts it into the managed
 # block of configuration.yaml instead, which then also treats a user's own top-level `lovelace:` as a conflict.
@@ -120,6 +122,35 @@ class Rendered:
         self.notes: list = []
 
 
+# Units Home Assistant itself converts away when the sensor has this device class, per Home Assistant unit system.
+# Taken from the `_conversions` of homeassistant.util.unit_system (METRIC_SYSTEM / US_CUSTOMARY_SYSTEM) in 2026.6.4.
+# A unit that is NOT listed is displayed as is (kn, nmi in US, bar in metric, V, A, W, h ...), so the device class stays.
+_PRESSURES = ("mPa", "Pa", "hPa", "kPa", "bar", "cbar", "mbar", "mmHg", "inHg", "psi", "inH₂O")
+HA_CONVERTS = {
+    "metric": {
+        "distance": ("ft", "in", "mi", "nmi", "yd"),
+        "pressure": ("psi", "inHg", "inH₂O"),
+        "atmospheric_pressure": tuple(u for u in _PRESSURES if u != "hPa"),
+        "temperature": ("°F",),
+        "speed": ("ft/s", "in/s", "mph"),
+        "volume": ("gal", "ft³", "fl. oz."),
+    },
+    "us_customary": {
+        "distance": ("cm", "km", "m", "mm"),
+        "pressure": ("mPa", "Pa", "hPa", "kPa", "bar", "cbar", "mbar", "inH₂O", "mmHg"),
+        "atmospheric_pressure": tuple(u for u in _PRESSURES if u != "inHg"),
+        "temperature": ("°C",),
+        "speed": ("m/s", "km/h", "mm/s", "m/min"),
+        "volume": ("L", "m³", "mL"),
+    },
+}
+
+
+def ha_converts(ha_units: str, device_class, unit) -> bool:
+    """True when Home Assistant (unit system ``ha_units``) would re-convert a sensor with this device class and unit."""
+    return unit in HA_CONVERTS.get(ha_units, {}).get(device_class, ())
+
+
 def _pins(pins: dict, group: str, ident: str, key: str):
     return pins.get(f"{group}.{ident}.{key}")
 
@@ -169,7 +200,7 @@ def _sensor_row(reg: Registry, readings: dict, entry: dict, name: str, paths: li
 class Build:
     """Everything derived from one inventory."""
 
-    def __init__(self, inv: dict, units: str, boat_name: str, signalk_url: str, token: bool, pins=None):
+    def __init__(self, inv: dict, units: str, boat_name: str, signalk_url: str, token: bool, pins=None, ha_units=None):
         self.inv = inv
         self.units = catalog.normalize_units(units)
         self.boat_name = clean_boat_name(boat_name)
@@ -184,6 +215,21 @@ class Build:
         self._sensors()
         self._templates()
         self.command_line = self._cpu()
+        self.ha_units = ha_units
+        self.dc_omitted = self._match_ha_units() if ha_units else 0
+
+    def _match_ha_units(self) -> int:
+        """Drop ``device_class`` from sensors Home Assistant would re-convert into its own unit system."""
+        rows = list(self.rest_sensors)
+        for group in self.templates:
+            rows += group.get("sensor", [])
+        rows += [item["sensor"] for item in self.command_line]
+        omitted = 0
+        for row in rows:
+            if "device_class" in row and ha_converts(self.ha_units, row["device_class"], row.get("unit_of_measurement")):
+                del row["device_class"]
+                omitted += 1
+        return omitted
 
     # -- REST sensors ---------------------------------------------------------
     def _paths(self, entry: dict, group: str, ident: str, fill: dict) -> list:
@@ -323,7 +369,8 @@ class Build:
         eid, slug = self.reg.add("sensor", name)
         self.ent["cpu"] = eid
         unit = "°C" if self.units == "metric" else "°F"
-        return [{"sensor": {"name": name, "unique_id": slug, "command": "cat /sys/class/thermal/thermal_zone0/temp",
+        return [{"sensor": {"name": name, "unique_id": slug, "command": CPU_COMMAND,
+                            "availability": "{{ value | is_number }}",
                             "unit_of_measurement": unit, "device_class": "temperature", "state_class": "measurement",
                             "scan_interval": 60,
                             "value_template": "{% set x = value | float(0) %}{{ (" + CPU_EXPRESSIONS[self.units] + ") | round(0) | int }}"}}]
@@ -547,9 +594,9 @@ def referenced_entities(value, found=None) -> set:
     return found
 
 
-def render(inv: dict, units: str, boat_name: str, signalk_url: str, token: str = "", pins=None) -> Rendered:
+def render(inv: dict, units: str, boat_name: str, signalk_url: str, token: str = "", pins=None, ha_units=None) -> Rendered:
     """All generated files. ``token`` is only used to write secrets.yaml (empty: no header, no secrets file)."""
-    b = Build(inv, units, boat_name, signalk_url, bool(token), pins)
+    b = Build(inv, units, boat_name, signalk_url, bool(token), pins, ha_units)
     header = HEADER.format(rev=GENERATOR_REVISION, units=b.units)
     out = Rendered()
     out.files[TEMPLATE_FILE] = ((_HERE / "signalk.jinja").read_bytes(), 0o644)

@@ -43,7 +43,12 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token changed since generation; `signalk-token request|clear`
   keeps the generated secrets file in step. Never run by the installer. Rollback: `sudo vesselstackctl ha-setup remove`
   (deletes the block and unedited generated files, lists edited ones). Not yet verified on a real Home Assistant; see
-  VALIDATION.md. `ha-setup status` and `plan` do not take the lifecycle lock.
+  VALIDATION.md. `ha-setup status` and `plan` do not take the lifecycle lock. Home Assistant's unit system (read
+  from `.storage/core.config`, metric assumed before onboarding) is honoured: sensors Home Assistant would re-convert
+  lose their `device_class` when it differs from `BOAT_UNITS` (units kept, noted in `plan`/`apply`, recorded in
+  `config/ha-setup.json`, WARN in `status`/`doctor` when it changes); the Pi CPU temperature command always exits 0 and
+  the sensor is `unavailable` instead of logging an error when the zone is unreadable. Verified on Home Assistant
+  2026.6.4 in a container, see VALIDATION.md. Rollback: `ha-setup remove`, delete the entities, rerun `apply`.
 - **The example Lovelace file is retired.** The installer no longer writes
   `homeassistant/vesselstack-dashboard.example.yaml` (its placeholder entities never existed); a copy from an earlier
   version is left in place and can be deleted. It also installs `ha-setup/` next to `displays/` (code only; nothing is

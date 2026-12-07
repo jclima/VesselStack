@@ -1233,8 +1233,9 @@ homeassistant:
 
 If your `configuration.yaml` already has its own top-level `homeassistant:` section (quoted or not), VesselStack changes
 nothing in it (byte for byte), writes no files and prints the line to add inside your section; run `apply` again
-afterwards. A second `homeassistant:` key would silently override yours (Home Assistant may only warn about a duplicate
-key), which is why VesselStack never adds one. If you already have your own `packages:` key under `homeassistant:`, keep it
+afterwards. A second top-level `homeassistant:` key would silently override yours: verified on Home Assistant 2026.6.4 in a
+container, a duplicate only logs a warning, `check_config` passes and the last key wins without any error, which is why
+VesselStack never adds one. If you already have your own `packages:` key under `homeassistant:`, keep it
 and add this entry under it instead (any non-comment line that mentions `vesselstack/packages` counts as "you wired it
 yourself"):
 
@@ -1257,7 +1258,20 @@ reverted when it still has exactly the bytes `apply` wrote; a file you changed i
 WARN that it did not finish; `sudo vesselstackctl ha-setup apply` or `remove` then rolls it back first (same hash check).
 
 **Units.** Sensors follow `BOAT_UNITS` (`us_customary`: ft, psi, degrees F, gal; `metric`: m, bar, degrees C, L); speed is
-always knots and distance nautical miles. The unit is written into the files when they are generated, so changing
+always knots and distance nautical miles. Home Assistant has its own unit system and re-converts any sensor that has a
+device class (distance, temperature, pressure, atmospheric pressure, speed, volume) into it, so set it to match
+`BOAT_UNITS` before running `ha-setup` (Settings, System, General, Unit system) for full conversion in Home Assistant's own
+graphs and statistics. `plan` and `apply` read Home Assistant's choice read-only from `.storage/core.config` (before
+onboarding, or if the file is unreadable, they assume metric and say so) and, when it differs from `BOAT_UNITS`, keep
+VesselStack's units and leave the `device_class` off the sensors Home Assistant would otherwise convert (the unit and
+`state_class` stay, so history and long-term statistics keep working; the plan prints how many). Sensors Home Assistant
+leaves alone, such as knots, volts and amps, keep their device class. The Home Assistant unit system used is recorded
+in `config/ha-setup.json`, and `status` and `doctor` WARN when it changed since generation: rerun `apply`. Home Assistant
+also locks a sensor's display unit in its entity registry when the entity is first created, so changing the unit system
+afterwards does not fully fix an existing sensor: run `ha-setup remove`, delete the `vesselstack_*` entities in Settings,
+Devices & services, Entities, then run `apply` again. The Pi CPU temperature sensor now uses
+`cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true` with an availability template, so an unreadable zone shows
+the sensor as unavailable instead of logging an error every minute. The unit is written into the files when they are generated, so changing
 `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token afterwards makes `ha-setup status` and
 `vesselstackctl doctor` print a WARN with the fix: rerun `sudo vesselstackctl ha-setup apply`. Changing `BOAT_UNITS` and
 re-applying also changes the unit of the existing statistics: Home Assistant may convert the history of sensors that have a

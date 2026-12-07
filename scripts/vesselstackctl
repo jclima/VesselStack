@@ -3018,8 +3018,8 @@ ha_pkg_manual_help() {
     keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
     cat >&2 <<EOF
 Home Assistant: your configuration.yaml already has its own top-level section VesselStack's packages
-need ($keys), so VesselStack made NO change to it. A second copy of that key could silently override
-yours (Home Assistant may only warn about a duplicate key), so VesselStack never adds one. Add this line
+need ($keys), so VesselStack made NO change to it. A second copy of that key would silently override
+yours (Home Assistant only logs a warning for a duplicate key and the last one wins), so VesselStack never adds one. Add this line
 inside YOUR homeassistant: section:
     packages: !include_dir_named vesselstack/packages
 If you already have your own 'packages:' key there, keep it and add this entry under it instead:

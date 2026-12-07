@@ -111,7 +111,17 @@ Checklist to run on a Pi before relying on them:
 
 ### Home Assistant starter (`vesselstackctl ha-setup`; needs a Raspberry Pi with Home Assistant running)
 
-Not yet verified on real Home Assistant (2026.6 or later); check on a Pi, then record the result here:
+Verified in a Home Assistant 2026.6.4 container (not yet on a Pi): the package-registered YAML dashboard
+(`lovelace: dashboards:`) loads, `!secret` resolves from `vesselstack/secrets.yaml`, every entity id the dashboard
+references exists, and a YAML dashboard reload shows edits without a restart. The card `visibility` `state_not` schema is
+accepted, but how it renders was not checked. Duplicate-key behaviour, verified on 2026.6.4 in a container (recheck on the
+Pi): a second top-level `homeassistant:` key only logs a warning, `check_config` passes and the LAST key wins silently.
+Home Assistant's unit system re-converts sensors with a device class (the table in `ha-setup/hasetup_render.py` was read
+from the 2026.6.4 `homeassistant.util.unit_system`); the CPU sensor `availability` template (`{{ value | is_number }}`) on a
+`command_line` sensor was NOT run against Home Assistant: check that an unreadable thermal zone logs no error and shows
+the sensor as unavailable.
+
+Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), then record the result here:
 
 - [ ] `ha-setup plan` on the boat lists the right engines, banks and tanks and writes nothing.
 - [ ] `ha-setup apply`: `check_config` passes, Home Assistant restarts and the dashboard appears in the sidebar
@@ -123,9 +133,6 @@ Not yet verified on real Home Assistant (2026.6 or later); check on a Pi, then r
 - [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
 - [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
 - [ ] A user-owned `homeassistant:` section is left untouched; `ha-setup remove` restores the original `configuration.yaml`.
-- [ ] Duplicate-key behaviour: with a user `homeassistant:` section AND the managed block (both present, as after a hand edit),
-  see what `check_config` and the running Home Assistant do with the duplicate key (warn, error, or silently keep the last one),
-  and whether `ha-setup remove` still cleans up. The help text only claims a duplicate "could silently override" yours.
 - [ ] Kill `ha-setup apply` (Ctrl-C) after the files are staged: `configuration.yaml` and the files are back; edit a generated file
   after a hard stop and `apply`/`remove` keeps your edit and copies it to `edited-<time>/`.
 

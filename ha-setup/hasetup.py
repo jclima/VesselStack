@@ -383,7 +383,43 @@ def plan_files(tree, rendered, state, force):
     return rows
 
 
-def describe(cfg, inv, live, rows, block_plan, rendered):
+CORE_CONFIG_REL = ".storage/core.config"
+HA_SYSTEMS = ("metric", "us_customary")
+
+
+def ha_unit_system(tree) -> dict:
+    """Home Assistant's unit system, read-only from ``.storage/core.config`` (same no-symlink, size-capped read).
+
+    Returns ``{"system", "source", "note"}``; ``source`` is ``core.config`` or ``assumed`` (metric, the onboarding
+    default outside the US) when the file is missing, unreadable or malformed.
+    """
+    assumed = {"system": "metric", "source": "assumed", "note": ""}
+    try:
+        raw = tree.read(CORE_CONFIG_REL)
+    except (Unsafe, Fail, OSError) as exc:
+        return {**assumed, "note": f"could not read {CORE_CONFIG_REL} ({exc}); assuming Home Assistant uses metric"}
+    if raw is None:
+        return {**assumed, "note": "Home Assistant has no saved unit system yet (not onboarded?); assuming it will use metric"}
+    try:
+        value = json.loads(raw.decode("utf-8"))["data"]["unit_system_v2"]
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        value = None
+    if value not in HA_SYSTEMS:
+        return {**assumed, "note": f"{CORE_CONFIG_REL} has no readable unit system; assuming Home Assistant uses metric"}
+    return {"system": value, "source": "core.config", "note": ""}
+
+
+def unit_note(boat_units: str, ha: dict, omitted: int) -> str:
+    """The sentence shown when Home Assistant's unit system differs from BOAT_UNITS (empty when it matches)."""
+    if ha["system"] == boat_units:
+        return ""
+    names = {"metric": "metric", "us_customary": "US customary"}
+    return (f"Home Assistant is set to {names[ha['system']]}; the boat uses {names[boat_units]}. Sensors keep VesselStack's units "
+            f"(device class omitted for {omitted} sensors). To change, set Settings -> System -> General -> Unit system, "
+            "then rerun ha-setup.")
+
+
+def describe(cfg, inv, live, rows, block_plan, rendered, ha=None):
     kinds = {}
     for entity in rendered.entities:
         kinds[entity.split(".")[0]] = kinds.get(entity.split(".")[0], 0) + 1
@@ -399,6 +435,9 @@ def describe(cfg, inv, live, rows, block_plan, rendered):
         "position": bool(rendered.build.ent["pos"]), "entities": kinds,
         "files": [{"path": r["rel"], "action": r["action"]} for r in rows],
         "configuration_yaml": block_plan,
+        "ha_units": {"system": ha["system"], "source": ha["source"], "note": ha["note"],
+                     "device_class_omitted": rendered.build.dc_omitted,
+                     "differs": unit_note(cfg["units"], ha, rendered.build.dc_omitted)} if ha else None,
         "dashboard": {"path": render.DASHBOARD_FILE, "key": render.DASHBOARD_KEY,
                       "registration": render.DASHBOARD_REGISTRATION},
     }
@@ -419,6 +458,13 @@ def print_plan(info, written=False):
     out = print
     out("Home Assistant starter setup" + ("" if written else " - plan (nothing is written)"))
     out(f"  Units: {info['units']}   Dashboard title: {info['boat_name']}")
+    hu = info.get("ha_units")
+    if hu:
+        out(f"  Home Assistant unit system: {hu['system']}" + ("" if hu["source"] == "core.config" else " (assumed)"))
+        if hu["note"]:
+            out(f"  Note: {hu['note']}.")
+        if hu["differs"]:
+            out(f"  Note: {hu['differs']}")
     probe = info["probe"]
     out(f"  Signal K: {info['signalk_url']}  ({'live data read' if probe['ok'] else 'not reachable: ' + str(probe['error'])};"
         f" read token {'set' if info['token'] else 'not set'})")
@@ -457,9 +503,10 @@ def cmd_plan(args):
     answers_doc = _stdin_answers() if args.answers_stdin else None
     inv, live = gather(args, cfg, state, answers_doc)
     token = cfg["token"] if render.TOKEN_RE.match(cfg["token"] or "") else ""
-    rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"])
+    ha = ha_unit_system(Tree(args.data))
+    rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"], ha["system"])
     rows = plan_files(Tree(args.data), rendered, state, args.force)
-    info = describe(cfg, inv, live, rows, args.block_plan, rendered)
+    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha)
     if cfg["token"] and not token:
         info["token_problem"] = "the configured read token cannot be written safely; fix SIGNALK_READ_TOKEN"
     if args.json:
@@ -499,9 +546,10 @@ def cmd_stage(args):
     token = cfg["token"]
     if token and not render.TOKEN_RE.match(token):
         raise Fail("SIGNALK_READ_TOKEN has characters or a length that cannot be written safely; nothing was changed")
-    rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"])
+    ha = ha_unit_system(tree)
+    rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"], ha["system"])
     rows = plan_files(tree, rendered, state, args.force)
-    info = describe(cfg, inv, live, rows, args.block_plan, rendered)
+    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha)
     print_plan(info, written=True)
     for category in inv["missing"]:
         print(f"  Note: no {category} found or answered; none are generated.")
@@ -548,6 +596,7 @@ def cmd_stage(args):
             files_state.pop(row["rel"], None)
     nxt = {"schema": STATE_SCHEMA, "generator": render.GENERATOR_REVISION, "units": cfg["units"],
            "boat_name": cfg["boat_name"], "signalk_url": cfg["url"], "token": bool(token),
+           "ha_units": ha["system"],
            "dashboard_registration": render.DASHBOARD_REGISTRATION,
            "answers": inventory.answers_of(inv), "pins": inv["pins"], "files": files_state,
            "created_dirs": sorted(set(((state or {}).get("created_dirs") or []) + created)),
@@ -775,6 +824,12 @@ def _warnings(args, cfg, state):
     fix = "sudo vesselstackctl ha-setup apply"
     if state.get("units") != cfg["units"]:
         warn.append(f"BOAT_UNITS is {cfg['units']} but the Home Assistant sensors were generated for {state.get('units')}. Fix: {fix}")
+    if state.get("ha_units"):
+        now = ha_unit_system(Tree(args.data))
+        if now["source"] == "core.config" and now["system"] != state["ha_units"]:
+            warn.append(f"Home Assistant's unit system changed from {state['ha_units']} to {now['system']} since the sensors were "
+                        f"generated (device classes were chosen for the old one, and Home Assistant keeps a sensor's unit from when "
+                        f"it was first created). Fix: {fix}")
     if state.get("boat_name") != cfg["boat_name"]:
         warn.append(f"BOAT_NAME changed since the Home Assistant dashboard was generated. Fix: {fix}")
     if state.get("signalk_url") != cfg["url"]:
@@ -808,7 +863,7 @@ def _warnings(args, cfg, state):
     block = getattr(args, "block_state", "")
     if block == "conflict+managed" and state.get("files"):
         warn.append("Home Assistant's configuration.yaml has your own homeassistant: section AND the VesselStack managed block: a "
-                    "duplicate key may silently override one of them. Remove the block (sudo vesselstackctl ha-setup remove) "
+                    "duplicate key only logs a warning and the last one silently wins. Remove the block (sudo vesselstackctl ha-setup remove) "
                     "and add `packages: !include_dir_named vesselstack/packages` inside your own section")
     elif (block in ("none", "missing") or block.startswith("conflict")) and state.get("files"):
         warn.append("Home Assistant's configuration.yaml no longer includes the VesselStack packages"

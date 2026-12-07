@@ -261,7 +261,10 @@ class RenderTests(unittest.TestCase):
         package = load_yaml(out.files[render.PACKAGE_FILE][0].decode())
         self.assertEqual(package["rest"][0]["resource"], URL + "/signalk/v1/api/vessels/self")
         self.assertEqual(package["lovelace"]["dashboards"]["vesselstack-boat"]["filename"], "vesselstack/dashboard.yaml")
-        self.assertEqual(package["command_line"][0]["sensor"]["command"], "cat /sys/class/thermal/thermal_zone0/temp")
+        cpu = package["command_line"][0]["sensor"]
+        self.assertEqual(cpu["command"], "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true")
+        self.assertEqual(cpu["availability"], "{{ value | is_number }}")
+        self.assertIn("float(0)", cpu["value_template"])
 
     def test_ids_are_generic_and_no_coordinates_leak(self):
         for name in FIXTURES:
@@ -378,6 +381,76 @@ class JinjaTests(unittest.TestCase):
         self.assertNotIn("sensor.vesselstack_x", text)
         self.assertNotIn("sensor.gone", text)
 
+
+
+class HaUnitSystemTests(unittest.TestCase):
+    """Sensors whose unit Home Assistant would re-convert lose their device class; the unit and state class stay."""
+
+    @staticmethod
+    def sensors(out):
+        package = load_yaml(out.files[render.PACKAGE_FILE][0].decode())
+        rows = list(package["rest"][0]["sensor"]) + [c["sensor"] for c in package["command_line"]]
+        for group in package.get("template", []):
+            rows += group.get("sensor", [])
+        return {row["name"]: row for row in rows}
+
+    def classes(self, units, ha_units):
+        inv = inventory_of(FIXTURES[0])
+        out = render.render(inv, units, "Boat", URL, "", inv["pins"], ha_units)
+        by_unit = {}
+        for row in self.sensors(out).values():
+            if row.get("unit_of_measurement"):
+                by_unit.setdefault(row["unit_of_measurement"], set()).add(row.get("device_class"))
+        return out, by_unit
+
+    @need_yaml
+    def test_metric_home_assistant_with_us_customary_boat(self):
+        out, by_unit = self.classes("us_customary", "metric")
+        self.assertEqual(by_unit["ft"], {None})
+        self.assertEqual(by_unit["psi"], {None})
+        self.assertEqual(by_unit["°F"], {None})
+        self.assertEqual(by_unit["kn"], {"speed"})    # Home Assistant leaves knots alone
+        self.assertEqual(by_unit["V"], {"voltage"})
+        self.assertGreater(out.build.dc_omitted, 0)
+        for row in self.sensors(out).values():
+            if row.get("unit_of_measurement") in ("ft", "psi", "°F"):
+                self.assertEqual(row["state_class"], "measurement")
+
+    @need_yaml
+    def test_us_customary_home_assistant_with_us_customary_boat_keeps_device_classes(self):
+        out, by_unit = self.classes("us_customary", "us_customary")
+        self.assertEqual(out.build.dc_omitted, 0)
+        self.assertIn("distance", by_unit["ft"])   # some ft sensors (tank sounding style) never had a class
+        self.assertIn("pressure", by_unit["psi"])
+        self.assertIn("temperature", by_unit["°F"])
+        inv = inventory_of(FIXTURES[0])
+        self.assertEqual(out.files[render.PACKAGE_FILE], render.render(inv, "us_customary", "Boat", URL, "", inv["pins"]).files[render.PACKAGE_FILE])
+
+    @need_yaml
+    def test_metric_matches_and_the_other_way_round(self):
+        out, by_unit = self.classes("metric", "metric")
+        self.assertEqual(out.build.dc_omitted, 0)
+        self.assertTrue("distance" in by_unit["m"] and "pressure" in by_unit["bar"] and "temperature" in by_unit["°C"])
+        out, by_unit = self.classes("metric", "us_customary")
+        self.assertEqual((by_unit["m"], by_unit["bar"], by_unit["°C"]), ({None}, {None}, {None}))
+        self.assertEqual(by_unit["kn"], {"speed"})
+
+    @need_yaml
+    def test_no_ha_unit_system_changes_nothing(self):
+        inv = inventory_of(FIXTURES[0])
+        plain = render.render(inv, "us_customary", "Boat", URL, "", inv["pins"])
+        self.assertEqual(plain.build.dc_omitted, 0)
+
+    def test_table_matches_home_assistant_2026_6_4_examples(self):
+        for ha, dc, unit, converted in (("metric", "distance", "ft", True), ("metric", "distance", "m", False),
+                                        ("metric", "distance", "nmi", True), ("metric", "pressure", "psi", True),
+                                        ("metric", "pressure", "bar", False), ("metric", "atmospheric_pressure", "hPa", False),
+                                        ("us_customary", "distance", "m", True), ("us_customary", "distance", "nmi", False),
+                                        ("us_customary", "pressure", "bar", True), ("us_customary", "speed", "kn", False),
+                                        ("us_customary", "atmospheric_pressure", "hPa", True),
+                                        ("metric", "voltage", "V", False), ("metric", "duration", "h", False)):
+            with self.subTest(ha=ha, dc=dc, unit=unit):
+                self.assertEqual(render.ha_converts(ha, dc, unit), converted)
 
 
 class EmitterEdgeTests(unittest.TestCase):

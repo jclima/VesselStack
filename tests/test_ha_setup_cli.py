@@ -151,6 +151,45 @@ class PlanTests(Base):
         self.assertEqual({f["action"] for f in info["files"]}, {"create"})
         self.assertNotIn("10.5", out)
 
+    def write_core_config(self, text):
+        d = self.ha / ".storage"
+        d.mkdir(mode=0o700, exist_ok=True)
+        (d / "core.config").write_text(text)
+
+    def test_plan_reads_home_assistant_unit_system_and_explains_a_mismatch(self):
+        self.write_core_config(json.dumps({"version": 1, "data": {"unit_system_v2": "metric"}}))
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual((info["ha_units"]["system"], info["ha_units"]["source"]), ("metric", "core.config"))
+        self.assertGreater(info["ha_units"]["device_class_omitted"], 0)
+        _, out, _ = self.run_tool("plan", "--block-plan", "add")
+        self.assertIn("Home Assistant is set to metric; the boat uses US customary. Sensors keep VesselStack's units (device class omitted for", out)
+        self.assertIn("Settings -> System -> General -> Unit system, then rerun ha-setup.", out)
+
+    def test_matching_home_assistant_unit_system_has_no_note(self):
+        self.write_core_config(json.dumps({"data": {"unit_system_v2": "us_customary"}}))
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual((info["ha_units"]["device_class_omitted"], info["ha_units"]["differs"]), (0, ""))
+        self.assertNotIn("Home Assistant is set to", self.run_tool("plan", "--block-plan", "add")[1])
+
+    def test_missing_or_malformed_core_config_assumes_metric_and_says_so(self):
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual((info["ha_units"]["system"], info["ha_units"]["source"]), ("metric", "assumed"))
+        self.assertIn("not onboarded", info["ha_units"]["note"])
+        for text in ("{not json", json.dumps({"data": {}}), json.dumps({"data": {"unit_system_v2": "imperial"}}), "[]"):
+            self.write_core_config(text)
+            code, out, err = self.run_tool("plan", "--block-plan", "add")
+            self.assertEqual(code, 0, err)
+            self.assertIn("Home Assistant unit system: metric (assumed)", out)
+            self.assertIn("no readable unit system", out)
+
+    def test_apply_records_the_unit_system_and_status_warns_when_it_changes(self):
+        self.write_core_config(json.dumps({"data": {"unit_system_v2": "metric"}}))
+        self.apply()
+        self.assertEqual(json.loads((self.root / "config/ha-setup.json").read_text())["ha_units"], "metric")
+        self.assertNotIn("unit system changed", self.run_tool("status")[1])
+        self.write_core_config(json.dumps({"data": {"unit_system_v2": "us_customary"}}))
+        self.assertIn("WARN Home Assistant's unit system changed from metric to us_customary", self.run_tool("status")[1])
+
     def test_plan_text_mentions_next_step(self):
         _, out, _ = self.run_tool("plan", "--block-plan", "conflict")
         self.assertIn("Engines [probe]: port \"Port\"", out)
