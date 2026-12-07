@@ -169,6 +169,9 @@ image, so it is not part of the repository's test layout.
 - [ ] Settings, Repairs shows no InfluxDB repair; restart Home Assistant (`docker restart vesselstack-homeassistant`): the
       entry loads again and points keep arriving.
 - [ ] A second `sudo vesselstackctl ha-influx enable` changes nothing (no token prompt, "already set up").
+- [ ] Delete the InfluxDB entry in Settings, Devices & services, then `sudo vesselstackctl restart`: the guard prints one line that
+      the filters package was moved aside, Home Assistant starts and Settings, Repairs shows no InfluxDB issue; `ha-influx enable`
+      sets it up again.
 - [ ] The token is nowhere: `sudo grep -rF "<the pasted token>" /opt/vesselstack /var/lib/vesselstack /var/log` finds nothing, and
       `ps` while the command waits shows no token.
 - [ ] With the starter applied (`ha-setup apply`), `ha-setup remove` keeps `vesselstack/packages/influxdb.yaml` and the block;

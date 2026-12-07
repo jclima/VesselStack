@@ -29,6 +29,10 @@ Semantic Versioning.
   without control characters, and adopts a lost-answer entry only when it is verifiably VesselStack's.
   "An address of this machine" means an address in the interface list (`ip -o addr`), not one that `bind()` accepts (that is
   fail-open with `net.ipv4.ip_nonlocal_bind=1`); a host name must resolve only to such addresses; anything unparsable is refused.
+  `ha-influx guard` (run before every Home Assistant restart or recreate that VesselStack performs, and at the start of `enable`,
+  `disable` and `rotate`) moves the filters package aside when Home Assistant has no enabled entry for the bucket (for example the
+  owner deleted it in the UI), so a restart cannot raise a failing-YAML-import repair; `enable` now mints the token and checks the
+  configuration before it writes the package, validates the token once, waits for the entry to be saved, and unwinds on SIGTERM/SIGHUP.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in

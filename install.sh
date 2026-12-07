@@ -2950,6 +2950,11 @@ if [ "$START" -eq 1 ]; then
     env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
         VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" homepage remove-heimdall || \
         echo "WARN: could not remove the old Heimdall container; run: sudo vesselstackctl homepage remove-heimdall" >&2
+    # Never let Home Assistant (re)start with the InfluxDB filters package but without its InfluxDB entry (a failing YAML
+    # import and an error repair): the guard moves such a package aside. Quiet, and a no-op when the package does not exist.
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-influx guard || \
+        echo "WARN: could not check the Home Assistant InfluxDB filters package; run: sudo vesselstackctl ha-influx guard" >&2
     # Broker access files were already rendered by sync_mqtt_access above.
     selected_services=()
     for core in "${CORE_COMPONENTS[@]}"; do

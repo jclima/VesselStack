@@ -1405,6 +1405,20 @@ changes nothing and does not ask for the token. `doctor` warns about the dangero
 a missing or edited package, an entry that is not loaded, recent InfluxDB write errors in the Home Assistant log, or no points
 for 15 minutes while Home Assistant has been up longer.
 
+**The guard.** Deleting the InfluxDB entry in Home Assistant's own UI leaves the filters package without its entry, which makes the
+next Home Assistant start try a failing YAML import (an error repair) and lose the filters. So every restart or recreate of Home
+Assistant that VesselStack performs (`start`, `restart`, `ha-setup apply`/`remove` restarts, the secrets restart, `component add
+homeassistant`, resume/restore starts, the installer and `update`) first runs `sudo vesselstackctl ha-influx guard`, and so does every
+`ha-influx enable`, `disable` and `rotate`. If the package exists and there is no enabled InfluxDB entry for VesselStack's bucket in
+`.storage/core.config_entries`, the guard moves the package aside (an edited one keeps a copy, mode 0600, in the root-only backup
+directory; the newest 5 are kept), takes the shared packages block out when nothing else needs it, prints one clear line, and records
+that `ha-influx` is no longer set up (the authorization stays so `disable` can revoke it; run `enable` to set it up again). It is silent, and touches nothing, when the package does
+not exist. It cannot protect against a restart you do yourself (`docker restart vesselstack-homeassistant`, Home Assistant's own
+Restart button, a reboot of Home Assistant outside VesselStack): `doctor` warns about that state and names `enable`. To keep that window
+short, `enable` checks Home Assistant's configuration first, validates the administrator token once, mints the write token, and only then
+writes the package, immediately before it creates the entry and waits until Home Assistant has saved the entry to disk. SIGTERM and SIGHUP unwind
+the tool through the same clean-up as Ctrl-C.
+
 **Security.** The InfluxDB token is write-only for one bucket and is stored in Home Assistant's own entry, in
 `<data>/homeassistant/.storage/core.config_entries` (plain text, as Home Assistant keeps all integration credentials). That
 file is already inside the Home Assistant configuration that the VesselStack backup archives, so a backup of it contains this

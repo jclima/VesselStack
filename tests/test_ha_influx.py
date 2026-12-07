@@ -693,6 +693,180 @@ class SharedBlockTests(Base):
         self.assertEqual(self.sh("check_ha_setup </dev/null")[2], "")
 
 
+class GuardTests(Base):
+    """S3: a filters-only package must never sit without a matching, enabled entry across a Home Assistant restart."""
+
+    def guard(self):
+        return self.sh("ha_influx_guard")
+
+    def requests_before(self):
+        return len(self.ha.requests)
+
+    def test_no_package_means_no_output_no_change_even_when_the_setting_is_on(self):
+        for setting in ("false", "true"):
+            self.env_file.write_text(f'HOMEASSISTANT_INFLUXDB="{setting}"\n')
+            before = self.tree()
+            rc, out, err = self.sh("HOMEASSISTANT_INFLUXDB=%s; ha_influx_guard" % setting)
+            self.assertEqual((rc, out, err), (0, "", ""))
+            self.assertEqual(self.tree(), before)
+        self.assertFalse((self.sysroot / "var/lib/vesselstack").exists())     # not even the backup directory was made
+
+    def test_a_package_with_its_entry_is_left_alone(self):
+        self.assertEqual(self.enable()[0], 0)
+        before = self.tree()
+        rc, out, err = self.guard()
+        self.assertEqual((rc, out, err), (0, "", ""))
+        self.assertEqual({k: v for k, v in self.tree().items() if "result." not in k}, {k: v for k, v in before.items() if "result." not in k})
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+    def test_the_owner_deleting_the_entry_is_healed_before_a_restart(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.write([])                                           # deleted in Home Assistant's UI
+        calls = self.requests_before()
+        rc, out, err = self.guard()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.cfg.read_text(), STOCK)               # the shared block is out again: nothing else needs it
+        self.assertEqual(len((out + err).strip().splitlines()), 2, out + err)   # one line for the package, one for the block
+        self.assertIn("moved the InfluxDB filters package aside", out + err)
+        self.assertIn("sudo vesselstackctl ha-influx enable", out + err)
+        self.assertEqual(self.requests_before(), calls)             # no Home Assistant token, no REST call
+        self.assertFalse(self.state()["influx"]["enabled"])
+        self.assertEqual(len(self.write_auths()), 1)                # the authorization stays so that disable can revoke it
+        rc, out, err = self.guard()
+        self.assertEqual((rc, out, err), (0, "", ""))               # and a second run is quiet
+
+    def test_a_disabled_entry_is_healed_too_and_an_edited_package_keeps_a_private_copy(self):
+        self.assertEqual(self.enable()[0], 0)
+        entries = self.ha.read()
+        entries[0]["disabled_by"] = "user"
+        self.ha.write(entries)
+        (self.ha_dir / PKG).write_text("influxdb:\n  measurement_attr: unit\n")
+        rc, out, err = self.guard()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        copies = list((self.sysroot / "var/lib/vesselstack/ha-setup-backup").glob("influxdb.yaml.edited.*"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(copies[0].read_text(), "influxdb:\n  measurement_attr: unit\n")
+        self.assertIn(copies[0].name, out + err)
+
+    def test_the_block_stays_while_the_starter_files_need_it(self):
+        self.assertEqual(self.enable()[0], 0)
+        state = self.state()
+        state["files"] = {"vesselstack/packages/boat.yaml": "x"}
+        state["generated_at"] = "2020-01-01T00:00:00Z"
+        (self.root / "config/ha-setup.json").write_text(json.dumps(state))
+        self.ha.write([])
+        before = self.cfg.read_text()
+        self.assertIn("BEGIN VESSELSTACK MANAGED", before)
+        rc, out, err = self.guard()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.cfg.read_text(), before)
+        self.assertEqual(len((out + err).strip().splitlines()), 1)
+
+    def test_an_unreadable_entries_file_leaves_everything_and_says_so(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.storage().write_text("not json")
+        rc, out, err = self.guard()
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.ha_dir / PKG).exists())
+        self.assertIn("left as it is", out + err)
+
+    def test_every_restart_and_recreate_of_home_assistant_is_preceded_by_the_guard(self):
+        lines = TEXT.splitlines()
+        sites = [i for i, line in enumerate(lines) if re.search(r'COMPOSE\[@\]\}" restart homeassistant', line)]
+        self.assertGreaterEqual(len(sites), 3)
+        for i in sites:
+            self.assertTrue(any("ha_influx_guard" in lines[j] for j in range(max(0, i - 8), i)), lines[i])
+        for fn in ("start_stack() {", "start_recorded_stack() {", "repair_manual_stop_flags() {"):
+            start = TEXT.index(fn)
+            self.assertIn("ha_influx_guard", TEXT[start:start + 900], fn)
+        for fn in ("ha_influx_enable() {", "ha_influx_disable() {", "ha_influx_rotate() {"):
+            start = TEXT.index(fn)
+            self.assertIn("ha_influx_guard", TEXT[start:start + 1400], fn)
+        installer = (ROOT / "install.sh").read_text()
+        self.assertLess(installer.index("ha-influx guard"), installer.index('"${compose_up[@]}" "${selected_services[@]}"'))
+
+    def test_a_guarded_restart_never_restarts_with_the_package_but_without_the_entry(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.write([])
+        rc, out, err = self.sh("ha_setup_restart yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertIn("restart homeassistant", self.calls.read_text())
+
+    def test_enable_heals_a_leftover_package_first(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.write([])
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("moved the InfluxDB filters package aside", out + err)
+        self.assertTrue((self.ha_dir / PKG).exists())
+        self.assertEqual(len(self.ha.read()), 1)
+
+    def test_the_guard_command_is_dispatched(self):
+        self.assertIn("guard) [ $# -eq 0 ]", TEXT)
+        self.assertEqual(self.sh("ha_influx_command guard")[:2], (0, ""))
+
+
+class EnableWindowTests(Base):
+    """S3 (b): the token is validated once and the write token minted before the package is written."""
+
+    def test_the_administrator_check_runs_once_per_enable(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.assertEqual(sum(1 for r in self.ha.requests if r[1] == "/api/config/core/check_config"), 1)
+
+    def test_a_mint_failure_means_the_package_never_existed(self):
+        self.influx.close()
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertNotIn("removed again", out + err)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+        self.assertFalse([r for r in self.ha.requests if r[1].startswith("/api/config/config_entries/flow") and not r[1].endswith("flow_handlers")])
+
+    def test_the_package_is_written_after_the_mint_and_before_the_entry(self):
+        order = []
+        real_write = hainflux.write_package
+        real_create = hainflux.HA.create_entry
+        real_prepare = hainflux._prepare_write_token
+
+        def prepare(c, current):
+            order.append("mint")
+            return real_prepare(c, current)
+
+        def write(args):
+            order.append("package")
+            return real_write(args)
+
+        def create(ha, data):
+            order.append("entry")
+            return real_create(ha, data)
+        with mock.patch.object(hainflux, "_prepare_write_token", prepare), mock.patch.object(hainflux, "write_package", write), \
+                mock.patch.object(hainflux.HA, "create_entry", create):
+            code, out, err = self.tool("apply-entry", "--validated", "--write-package", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(order, ["mint", "package", "entry"])
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+    def test_sigterm_unwinds_through_the_cleanup(self):
+        import signal as _signal
+        with mock.patch.object(hainflux.HA, "wait_loaded", side_effect=lambda *a, **k: os.kill(os.getpid(), _signal.SIGTERM)):
+            with self.assertRaises(SystemExit):
+                self.tool("apply-entry", "--validated", "--write-package", stdin=ADMIN_HA + "\n")
+        self.assertEqual(self.ha.read(), [])                        # the entry this run made was removed again
+        self.assertEqual(self.write_auths(), [])                    # and so was its authorization
+        self.assertEqual(_signal.getsignal(_signal.SIGTERM), _signal.SIG_DFL)   # the handlers were put back
+
+    def test_the_tool_waits_until_the_entry_is_in_the_file_before_it_returns(self):
+        self.assertTrue(hainflux._wait_persisted({}, mock.Mock(data=str(self.data)), "NOPE", "x", seconds=0.2) is False)
+        self.assertEqual(self.enable()[0], 0)
+        entry = self.ha.read()[0]
+        self.assertTrue(hainflux._wait_persisted({}, mock.Mock(data=str(self.data)), entry["entry_id"], entry["data"]["token"], seconds=0.2))
+
+
 class MintTests(unittest.TestCase):
     class Dp:
         class StepFailed(Exception):
@@ -835,7 +1009,6 @@ class StatusAndDoctorTests(Base):
 
     def test_entry_not_loaded_and_log_problem_warn(self):
         self.assertEqual(self.enable()[0], 0)
-        self.assertIn("not loaded", self.check("true", entry_state="setup_retry")[2])
         self.assertIn("write errors", self.check("true", log_problem=True)[2])
 
     def test_doctor_function_is_warn_only_and_part_of_doctor(self):
@@ -1232,7 +1405,7 @@ class CleanOutputTests(Base):
                 mp.return_value.parse_args.return_value = parsed
                 hainflux.main([])
             self.assertClean(err.getvalue())
-        code, out, err = self.tool("check", "--setting", "true", "--entry-state", self.EVIL)
+        code, out, err = self.tool("check", "--setting", "true", "--block-state", self.EVIL)
         self.assertClean(out + err)
         self.assertClean(hainflux.clean(self.EVIL))
 

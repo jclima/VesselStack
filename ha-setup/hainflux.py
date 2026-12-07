@@ -26,9 +26,11 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -52,6 +54,7 @@ ENTRIES_REL = ".storage/core.config_entries"
 DESCRIPTION = "vesselstack-homeassistant-writer"
 PENDING_REL = Path("config") / ".ha-influx-revoke-pending"
 POINTS_WINDOW_MIN = 15
+PERSIST_WAIT = 25.0   # seconds Home Assistant may take to write a new entry to .storage (it delays the save)
 LOST_ANSWER_WAIT = 6.0   # seconds to wait for Home Assistant to save an entry whose creation answer was lost
 EXIT_USER_MANAGED = 3
 HA_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,4096}$")
@@ -281,9 +284,14 @@ def read_entries(tree) -> list:
     return found
 
 
-def is_ours(entry, c) -> bool:
-    return (entry["api_version"] == "2" and entry["bucket"] == c["bucket"]
-            and norm_url(entry["url"]) == norm_url(c["entry_url"]))
+def is_ours(entry, c, section=None) -> bool:
+    """An API v2 entry for VesselStack's bucket at VesselStack's InfluxDB URL, or the entry this tool recorded (its entry_id in
+    the state) for that bucket even when the URL has changed since (VESSELSTACK_DATA_BIND_ADDRESS)."""
+    if entry["api_version"] != "2" or entry["bucket"] != c["bucket"]:
+        return False
+    if norm_url(entry["url"]) == norm_url(c["entry_url"]):
+        return True
+    return bool(section and section.get("entry_id") and entry["entry_id"] == section["entry_id"])
 
 
 YAML_KEY = re.compile(r"""^\s*["']?influxdb["']?\s*:""")
@@ -566,8 +574,8 @@ def analyse(args, c):
     tree = Tree(args.data)
     section = influx_state(args.root)
     entries = read_entries(tree)
-    ours = [e for e in entries if is_ours(e, c)]
-    foreign = [e for e in entries if not is_ours(e, c)]
+    ours = [e for e in entries if is_ours(e, c, section)]
+    foreign = [e for e in entries if not is_ours(e, c, section)]
     return {"tree": tree, "section": section, "entries": entries, "ours": ours, "foreign": foreign,
             "pkg": package_status(tree, section), "yaml": user_yaml(args.data)}
 
@@ -656,7 +664,7 @@ def cmd_status(args):
     if not entries:
         print("  InfluxDB entry in Home Assistant: none")
     for e in entries:
-        mark = "VesselStack's bucket" if is_ours(e, c) else "NOT VesselStack's bucket"
+        mark = "VesselStack's bucket" if is_ours(e, c, section) else "NOT VesselStack's bucket"
         print(f"  InfluxDB entry: source {clean(e['source']) or '?'}, bucket {clean(e['bucket']) or '?'}, url {clean(e['url']) or '?'} ({mark})"
               + (", disabled" if e["disabled_by"] else ""))
     print(f"  {PKG_REL}: {pkg}")
@@ -686,14 +694,16 @@ def cmd_check(args):
             print(f"WARN Home Assistant history in InfluxDB: {clean(exc, 300)}", file=sys.stderr)
         return 0
     pkg = package_status(tree, section)
-    ours = [e for e in entries if is_ours(e, c)]
+    ours = [e for e in entries if is_ours(e, c, section)]
     warns = []
     fix = "sudo vesselstackctl ha-influx enable"
     if pending:
         warns.append("an InfluxDB token revoke is still pending (InfluxDB was unreachable). Fix: sudo vesselstackctl ha-influx disable")
     if pkg != "missing" and not ours:
         warns.append(f"{PKG_REL} exists but Home Assistant has no InfluxDB entry for VesselStack's bucket: the next Home Assistant "
-                     f"restart would try a broken YAML import and raise a repair. Fix: {fix} (or remove the file: sudo vesselstackctl ha-influx disable)")
+                     f"restart would try a broken YAML import and raise a repair. VesselStack moves the file aside before any restart it "
+                     f"performs itself (it is healed at the next restart or start); a restart you do by hand (docker restart) is not covered. "
+                     f"Fix now: {fix} (or remove the file: sudo vesselstackctl ha-influx disable)")
     elif setting:
         if not ours:
             warns.append(f"HOMEASSISTANT_INFLUXDB=true but Home Assistant has no InfluxDB entry for VesselStack's bucket. Fix: {fix}")
@@ -703,8 +713,6 @@ def cmd_check(args):
             warns.append(f"{PKG_REL} is missing, so measurements would be named by unit instead of entity_id. Fix: {fix}")
         elif pkg == "edited":
             warns.append(f"{PKG_REL} was edited (it is generated). Fix: {fix}")
-        if args.entry_state and args.entry_state != "loaded" and ours:
-            warns.append(f"the InfluxDB entry in Home Assistant is {clean(args.entry_state, 30)}, not loaded. Fix: {fix}")
         if args.log_problem:
             warns.append("Home Assistant's log reports InfluxDB write errors recently. Fix: sudo vesselstackctl logs homeassistant; then " + fix)
         if not warns and args.ha_started_at:
@@ -729,19 +737,51 @@ def cmd_check(args):
     return 0
 
 
-def cmd_package_write(args):
-    """Write the filters package. State is recorded first as pending so a crash leaves a trace the doctor reports."""
+EDITED_KEEP = 5
+
+
+def keep_edited_copy(backup, current) -> str:
+    """A root-only (0600) copy of an edited filters package in the backup directory; only the newest EDITED_KEEP are kept.
+    Returns the file name, or "" when there is no backup directory to put it in."""
+    if not backup or current is None:
+        return ""
+    folder = hasetup.open_backup(backup)
+    name = f"influxdb.yaml.edited.{int(time.time())}"
+    hasetup._write_plain(folder / name, current, 0o600)
+    try:
+        olds = sorted((p for p in folder.glob("influxdb.yaml.edited.*") if p.is_file() and not p.is_symlink()),
+                      key=lambda p: (p.stat().st_mtime, p.name))
+    except OSError:
+        return name
+    for old in olds[:-EDITED_KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return name
+
+
+def _recorded_sha(section) -> str:
+    return (section.get("files") or {}).get(PKG_REL) or sha(package_text().encode())
+
+
+def write_package(args):
+    """Write the filters package. State is recorded first as pending so a crash leaves a trace the doctor reports. A file the
+    owner edited is copied (0600) to the backup directory before it is overwritten."""
     tree = Tree(args.data)
     created: list = []
     data = package_text().encode()
     section = influx_state(args.root)
-    if args.prior_out:   # what is there now, so a rollback can put it back
-        try:
-            prior = tree.read(PKG_REL)
-        except (Unsafe, Fail):
-            prior = None
-        if prior is not None:
-            hasetup._write_plain(Path(args.prior_out), prior, 0o600)
+    try:
+        prior = tree.read(PKG_REL)
+    except (Unsafe, Fail):
+        prior = None
+    if args.prior_out and prior is not None:   # what is there now, so a rollback can put it back
+        hasetup._write_plain(Path(args.prior_out), prior, 0o600)
+    if prior is not None and sha(prior) != _recorded_sha(section) and sha(prior) != sha(data):
+        kept = keep_edited_copy(args.backup, prior)
+        if kept:
+            print(f"  {PKG_REL} had been edited; a copy is in the root-only backup directory ({kept})")
     if not section.get("enabled"):
         section["enabled"] = False
         section["pending"] = True
@@ -752,10 +792,14 @@ def cmd_package_write(args):
     section["created_dirs"] = sorted(set(section["created_dirs"] + created))
     put_influx_state(args.root, section)
     print(f"  Wrote {PKG_REL}")
+
+
+def cmd_package_write(args):
+    write_package(args)
     return 0
 
 
-def cmd_package_remove(args):
+def remove_package(args, keep_state=False, quiet=False):
     """Remove the filters package (a copy of an edited file is kept in the backup directory) and its record."""
     tree = Tree(args.data)
     section = influx_state(args.root)
@@ -763,20 +807,67 @@ def cmd_package_remove(args):
         current = tree.read(PKG_REL)
     except (Unsafe, Fail):
         current = None
-    if current is not None and sha(current) != (section.get("files") or {}).get(PKG_REL, sha(package_text().encode())) and args.backup:
-        backup = hasetup.open_backup(args.backup)
-        hasetup._write_plain(backup / f"influxdb.yaml.edited.{int(time.time())}", current, 0o600)
+    if current is not None and sha(current) != _recorded_sha(section) and args.backup:
+        keep_edited_copy(args.backup, current)
         print(f"  {PKG_REL} had been edited; a copy is in the root-only backup directory {args.backup}")
     tree.remove(PKG_REL)
     for rel in sorted(section.get("created_dirs") or [], key=lambda d: -d.count("/")):
         tree.rmdir_if_empty(rel)
-    if section.get("enabled") and not args.keep_state:
+    if section.get("enabled") and not keep_state:
         section["files"] = {}
         section["pending"] = False
         put_influx_state(args.root, section)
     elif not section.get("enabled"):
         put_influx_state(args.root, None)
-    print(f"  Removed {PKG_REL}")
+    if not quiet:
+        print(f"  Removed {PKG_REL}")
+
+
+def cmd_package_remove(args):
+    remove_package(args, keep_state=args.keep_state)
+    return 0
+
+
+def cmd_guard(args):
+    """Heal the one dangerous state: the filters package without a matching, enabled InfluxDB entry in Home Assistant, which
+    makes Home Assistant try a failing YAML import at its next start (an error repair) and lose the filters and naming.
+    Run before every Home Assistant restart or recreate that VesselStack performs and at the start of every mutating
+    ha-influx command. It does nothing, and prints nothing, when the package does not exist. The package is moved aside (an
+    edited one keeps a 0600 copy); the result file says whether the shared packages block may now go (BLOCK_STRIP=1)."""
+    tree = Tree(args.data)
+    try:
+        current = tree.read(PKG_REL)
+    except (Unsafe, Fail):
+        print(f"WARN Home Assistant history in InfluxDB: {PKG_REL} is not a plain file, so it was left alone; remove it by hand if "
+              "Home Assistant has no InfluxDB entry", file=sys.stderr)
+        return 0
+    if current is None:
+        return 0
+    section = influx_state(args.root)
+    try:
+        c = cfg()
+        entries = read_entries(tree)
+    except Fail as exc:
+        print(f"WARN Home Assistant history in InfluxDB: cannot tell whether {PKG_REL} still has its InfluxDB entry ({clean(exc, 200)}); "
+              "left as it is", file=sys.stderr)
+        return 0
+    if any(not e["disabled_by"] for e in entries if is_ours(e, c, section)):
+        return 0
+    edited = sha(current) != _recorded_sha(section)
+    if edited and not args.backup:
+        print(f"WARN Home Assistant history in InfluxDB: {PKG_REL} has no InfluxDB entry but was edited and there is no backup "
+              "directory for a copy; left as it is", file=sys.stderr)
+        return 0
+    copy = keep_edited_copy(args.backup, current) if edited else ""
+    remove_package(args, keep_state=True, quiet=True)
+    section = influx_state(args.root)
+    if section:   # nothing is set up any more; the authorization id stays so that `disable` can still revoke the token
+        section.update({"enabled": False, "pending": False, "files": {}, "healed": now()})
+        put_influx_state(args.root, section)
+    print("Home Assistant: moved the InfluxDB filters package aside (Home Assistant has no enabled InfluxDB entry for VesselStack's "
+          "bucket, and a restart would raise an error repair)" + (f"; your edited copy is in the root-only backup directory as {copy}" if copy else "")
+          + ". Set it up again with: sudo vesselstackctl ha-influx enable")
+    _result(args, {"BLOCK_STRIP": 1})
     return 0
 
 
@@ -789,7 +880,7 @@ def cmd_package_rollback(args):
     existed = args.before in ("as generated", "edited")
     known = False
     try:
-        known = any(is_ours(e, c) for e in read_entries(tree))
+        known = any(is_ours(e, c, influx_state(args.root)) for e in read_entries(tree))
     except Fail:
         pass   # cannot tell: the safe direction is that no package outlives a missing entry
     entry = known or bool(args.entry_left)
@@ -810,10 +901,15 @@ def cmd_package_rollback(args):
         print(f"  {PKG_REL} was left in place because Home Assistant " + ("has" if known else "may have")
               + " an InfluxDB entry for VesselStack's bucket (check Settings > Devices & services)")
         return 4
-    rc = cmd_package_remove(args)
-    if rc == 0:
-        print("  The filters package was removed again, so nothing is left half-way.")
-    return rc
+    try:
+        present = tree.read(PKG_REL) is not None
+    except (Unsafe, Fail):
+        present = True
+    if not present:
+        return 0   # this run never got as far as writing it
+    remove_package(args)
+    print("  The filters package was removed again, so nothing is left half-way.")
+    return 0
 
 
 def cmd_others_remain(args):
@@ -863,7 +959,8 @@ def cmd_apply_entry(args):
     c = cfg()
     need_influx(c)
     ha = HA(c["ha_url"], read_ha_token())
-    ha.validate()
+    if not args.validated:   # enable validates the token (and Home Assistant's check) once, before anything is written
+        ha.validate()
     a = analyse(args, c)
     if a["yaml"]:
         print_user_managed_yaml(c, a["yaml"])
@@ -883,6 +980,8 @@ def cmd_apply_entry(args):
     entry_id = entry["entry_id"] if entry else ""
     reconfigured = made_entry = uncertain = False
     try:
+        if args.write_package:   # the token is minted: only now does the filters package exist, a moment before its entry
+            write_package(args)
         if entry:
             if minted["created"] or not old_token or norm_url(entry["url"]) != norm_url(c["entry_url"]) \
                     or entry["organization"] != c["org"]:
@@ -905,6 +1004,8 @@ def cmd_apply_entry(args):
         if state != "loaded":
             raise Fail(f"Home Assistant created the InfluxDB entry but it did not start (state {clean(state, 30)}); check "
                        "Settings > Devices & services > InfluxDB, or: sudo vesselstackctl logs homeassistant")
+        if changed:
+            _wait_persisted(c, args, entry_id, token)
     except BaseException:
         left = _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry, uncertain)
         _result(args, {"ENTRY_LEFT": 1 if left else 0})
@@ -932,6 +1033,23 @@ def cmd_apply_entry(args):
               "the InfluxDB UI (Load Data > API Tokens) or with: influx auth delete --id <id>")
     _result(args, {"ENTRY_ID": entry_id, "AUTH_ID": minted["id"], "ADOPTED": 1 if entry else 0, "CHANGED": 1 if changed else 0})
     return 0
+
+
+def _wait_persisted(c, args, entry_id, token, seconds=PERSIST_WAIT):
+    """Home Assistant saves a new entry to .storage a few seconds after it made it. Until then a restart (or a crash) would find the
+    filters package without the entry, so wait until the entry is in the file with this token. Only a warning when it is not."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            if any(e["entry_id"] == entry_id and e["_token"] == token for e in read_entries(Tree(args.data))):
+                return True
+        except Fail:
+            pass
+        if time.monotonic() >= deadline:
+            print("WARN: Home Assistant has not saved the InfluxDB entry to disk yet; do not restart Home Assistant for a few seconds",
+                  file=sys.stderr)
+            return False
+        time.sleep(0.5)
 
 
 def _find_lost_entry(ha, c, args) -> str:
@@ -995,7 +1113,7 @@ def cmd_entry_delete(args):
     if section.get("entry_id"):
         ids.append(section["entry_id"])
     for e in read_entries(Tree(args.data)):
-        if is_ours(e, c) and e["entry_id"] not in ids:
+        if is_ours(e, c, section) and e["entry_id"] not in ids:
             ids.append(e["entry_id"])
     removed = 0
     for entry_id in ids:
@@ -1020,8 +1138,6 @@ def cmd_revoke(args):
         for auth in found:
             if auth.get("id"):
                 _delete_auth(c, auth["id"])
-        if section.get("auth_id") and not any(a.get("id") == section["auth_id"] for a in found):
-            pass   # already gone
         print("InfluxDB: revoked the Home Assistant write token." if found else "InfluxDB: no Home Assistant write token to revoke.")
     except (urllib.error.URLError, OSError):
         hasetup._write_plain(pending, (json.dumps({"description": DESCRIPTION, "since": now()}) + "\n").encode(), 0o600)
@@ -1148,7 +1264,7 @@ def parser():
                      ("apply-entry", cmd_apply_entry), ("entry-delete", cmd_entry_delete), ("revoke", cmd_revoke),
                      ("state-clear", cmd_state_clear), ("rotate", cmd_rotate), ("verify", cmd_verify),
                      ("package-state", cmd_package_state), ("block-wired", cmd_block_wired),
-                     ("validate", cmd_validate), ("ha-url", cmd_ha_url)):
+                     ("validate", cmd_validate), ("ha-url", cmd_ha_url), ("guard", cmd_guard)):
         sp = sub.add_parser(name)
         sp.add_argument("--root", required=True)
         sp.add_argument("--data", required=True)
@@ -1156,11 +1272,12 @@ def parser():
         sp.add_argument("--result", default="")
         sp.add_argument("--block-state", default="")
         sp.add_argument("--setting", default="false")
-        sp.add_argument("--entry-state", default="")
         sp.add_argument("--ha-started-at", default="")
         sp.add_argument("--log-problem", action="store_true")
         sp.add_argument("--who", default="influx", choices=("influx", "starter"))
         sp.add_argument("--keep-state", action="store_true")
+        sp.add_argument("--validated", action="store_true")
+        sp.add_argument("--write-package", action="store_true")
         sp.add_argument("--retry-only", action="store_true")
         sp.add_argument("--prior-out", default="")
         sp.add_argument("--prior", default="")
@@ -1172,8 +1289,16 @@ def parser():
     return p
 
 
+def _terminate(signum, _frame):
+    raise SystemExit(128 + signum)   # unwinds through the `except BaseException` clean-ups, like Ctrl-C
+
+
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
+    saved = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            saved[sig] = signal.signal(sig, _terminate)
     try:
         return args.func(args)
     except Unsafe as exc:
@@ -1185,6 +1310,9 @@ def main(argv=None) -> int:
     except Exception as exc:   # last resort: one sanitised line, never a traceback (install.sh and doctor call this warn-only)
         print(f"error: unexpected {type(exc).__name__} in the Home Assistant InfluxDB tool", file=sys.stderr)
         return 1
+    finally:
+        for sig, old in saved.items():
+            signal.signal(sig, old)
 
 
 if __name__ == "__main__":
