@@ -13,6 +13,15 @@ Semantic Versioning.
   restarted Home Assistant answers `/api/` before its history integration is loaded, so the first
   indexer run logged a 404 for shore-power history. A timeout only prints a warning and the timers
   start anyway. `VESSELSTACK_HA_READY_TIMEOUT=0` skips the wait.
+- **Timers toggled by an installer rerun now start at once.** A plain rerun (no `--start`) on a running
+  system enabled `vesselstack-backup.timer`, `vesselstack-alerts.timer` and the telemetry timers but
+  left them inactive until the next reboot, so scheduled backups and alerts silently never ran. The
+  installer now starts or restarts them (and stops the alerts and telemetry timers when switched off)
+  when the control panel is running; the telemetry timers are started when the installer finishes; a changed backup schedule also takes effect without a reboot. A
+  failure to start warns and does not abort the install. Workaround on 0.10.0:
+  `sudo systemctl start vesselstack-backup.timer`.
+- **Documentation:** the Signal K `existing` mode now states the InfluxDB token permissions an
+  existing `signalk-to-influxdb2` plugin needs (a write-only token makes it write nothing).
 
 ## 0.10.0 - 2026-12-06
 
