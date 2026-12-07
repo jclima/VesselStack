@@ -7,6 +7,22 @@ Semantic Versioning.
 
 ### Added
 
+- **`sudo vesselstackctl ha-influx status|plan|enable|disable|rotate|check`: Home Assistant history in InfluxDB (opt-in).**
+  Makes Home Assistant record its entity states in the `homeassistant` bucket (30 days) that Boat Chat already reads,
+  one measurement per `entity_id`, field `value`. Home Assistant's InfluxDB integration is a UI config entry, so `enable`
+  creates it through Home Assistant's REST API with an administrator's long-lived token that you paste once (hidden
+  prompt, or `--ha-token-stdin`; never stored, never in a command line, env file, log or state). The InfluxDB token is
+  write-only for that one bucket (`vesselstack-homeassistant-writer`, minted by the new `common/influx_tokens.py` that
+  `configure-nodered.py` now shares) and lives only in Home Assistant's own entry
+  (`.storage/core.config_entries`, inside the existing Home Assistant backup); no restart is needed. The naming and
+  filters are a filters-only package `vesselstack/packages/influxdb.yaml` on the same managed `packages:` block as
+  `ha-setup` (`ha-setup remove` and `ha-influx disable` take the block out only when no VesselStack package remains); it is
+  never left in place without the entry and connection keys are never written to YAML. An `influxdb:` section of your own
+  or an entry for another bucket is left alone (exit 3, values printed); an entry already pointing at the bucket is adopted.
+  New setting `HOMEASSISTANT_INFLUXDB` (default `false`, off while Home Assistant or InfluxDB is disabled); the installer
+  only checks it and prints `run: sudo vesselstackctl ha-influx enable`; `doctor` warns about a package without its entry,
+  a missing entry, a pending token revoke, write errors and 15 minutes without points. Undo: `ha-influx disable`; before
+  downgrading below this release run it first. See the README section "Home Assistant history in InfluxDB".
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in
@@ -23,7 +39,8 @@ Semantic Versioning.
   `BOAT_UNITS` changes the unit of existing statistics (fuel volume and flow have no device class to convert); stale
   detection needs the Pi clock to agree with Signal K; sensors stay in Home Assistant's entity registry after `remove`
   (delete them in Settings, Devices & services, Entities). Quoted `"homeassistant":` keys count as yours, and a line that
-  mentions `vesselstack/packages` (for example under your own `packages:`) counts as wired by hand. CI installs
+  mentions `vesselstack/packages` (for example under your own `packages:`) counts as wired by hand (`ha-setup status` then
+  shows `configuration.yaml: manual`). CI installs
   hash-pinned `tests/requirements.txt` (PyYAML, Jinja2) so the round-trip tests fail instead of skipping. `status` and `vesselstackctl doctor` warn when
   `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token changed since generation; `signalk-token request|clear`
   keeps the generated secrets file in step. Never run by the installer. Rollback: `sudo vesselstackctl ha-setup remove`

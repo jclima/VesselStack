@@ -56,6 +56,7 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 - [Backups](#backups), [Scheduled backups](#scheduled-backups), [Updating](#updating) and [Stopping or removing services](#stopping-or-removing-services)
 - [Boat profile](docs/BOAT_PROFILE.md) for shared engine, battery, and tank configuration
 - [Home Assistant starter sensors and dashboard](#starter-sensors-and-dashboard-ha-setup): `vesselstackctl ha-setup plan|apply|status|remove`
+- [Home Assistant history in InfluxDB](#home-assistant-history-in-influxdb-ha-influx): `vesselstackctl ha-influx status|plan|enable|disable|rotate|check`
 - [Troubleshooting](#troubleshooting)
 - [Developer validation](#developer-validation), [Documentation policy](#documentation-policy), [License and security](#license-and-security), [Moved sections](#moved-sections)
 
@@ -904,6 +905,7 @@ nano vesselstack.env
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
 | `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_INFLUXDB` | `false` (default) or `true`: Home Assistant records its history in the InfluxDB bucket `homeassistant` that Boat Chat reads. Set by `sudo vesselstackctl ha-influx enable` / `disable`, not by hand: enabling needs a Home Assistant administrator's token, so the installer only checks it. See [Home Assistant history in InfluxDB](#home-assistant-history-in-influxdb-ha-influx) |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1275,7 +1277,7 @@ The `!include_dir_named` form names each package after its file, so each `name: 
 equivalent. With `!include_dir_merge_named` every file holds one or more named packages, so a file with several packages
 has to be split into one file per package first (an `!include` entry takes one package). Any other file in
 `vesselstack/packages/` needs its own `name: !include vesselstack/packages/FILE.yaml` line. After the edit,
-`ha-setup status` reports the configuration as hand-wired and `apply` writes the files without touching your file.
+`ha-setup status` reports `configuration.yaml: manual` and `apply` writes the files without touching your file.
 Rollback: restore your own line; `ha-setup remove` never changes your section.
 
 The block is unrelated to the `http` bind block (`ha-http`); the two coexist. `apply` and `plan` never overwrite a generated
@@ -1350,6 +1352,85 @@ unit tests, including real Jinja rendering and PyYAML parsing in a test environm
 real Home Assistant: whether it merges `lovelace: dashboards:` from a package, resolves `!secret` from
 `vesselstack/secrets.yaml`, derives the REST sensor entity ids from the names, reloads a YAML dashboard without a restart and
 honours the card `visibility` conditions is checked on a Raspberry Pi before this is relied on (VALIDATION.md).
+
+#### Home Assistant history in InfluxDB (`ha-influx`)
+
+**What.** Off by default. `sudo vesselstackctl ha-influx enable` makes Home Assistant write the states of its entities
+into the InfluxDB bucket `homeassistant` (`INFLUXDB_HOME_ASSISTANT_BUCKET`), which the installer already creates with
+30 days (720 h) of retention and which [Boat Chat](#boat-chat) reads. Each entity becomes one measurement named after its
+`entity_id` (for example `sensor.cabin_temperature`), with the numeric or text state in the field `value`. These are the
+default Home Assistant InfluxDB semantics with `measurement_attr: entity_id`; the domains `persistent_notification`,
+`update` and `event` are left out. History is only recorded from the moment you enable it; nothing is back-filled.
+
+```bash
+sudo vesselstackctl ha-influx status     # entry, filters package and setting; read only, needs root to read Home Assistant's files
+sudo vesselstackctl ha-influx plan       # what enable would do; read only
+sudo vesselstackctl ha-influx enable     # asks for a Home Assistant administrator's token (hidden prompt); no restart (--yes, --ha-token-stdin)
+sudo vesselstackctl ha-influx rotate     # new write token, the old one is deleted (asks for the same token)
+sudo vesselstackctl ha-influx disable    # undo (asks first; --yes, --ha-token-stdin)
+sudo vesselstackctl ha-influx check      # warn-only check used by the installer and `doctor`
+```
+
+**How it is connected.** Home Assistant's InfluxDB integration is set up from the UI (a config entry), so `enable` creates
+that entry through Home Assistant's own REST API, exactly like Settings, Devices & services, Add integration, InfluxDB.
+That needs the token of a Home Assistant administrator: create a long-lived access token on your Home Assistant profile
+page (Security, bottom), paste it at the hidden prompt, and delete it from your profile afterwards if you like. It is
+used for this one command and then discarded: it is never written to disk, never in a command line, the environment
+file, `config/ha-setup.json`, a log or `ps`. For scripts pass it as one line on standard input with `--ha-token-stdin`.
+The token must belong to an administrator and the command checks that before it changes anything. `enable` then:
+
+1. refuses to touch anything you manage yourself (exit status 3, nothing changed, the values to use are printed): an
+   `influxdb:` section of your own in your Home Assistant YAML, or an existing InfluxDB entry that points at another bucket
+   or URL (Home Assistant allows only one). An entry that already points at VesselStack's bucket (made by hand) is adopted;
+2. makes (or reuses) an InfluxDB API token named `vesselstack-homeassistant-writer` with exactly one permission: write to
+   the one `homeassistant` bucket (it cannot read or change anything);
+3. writes `vesselstack/packages/influxdb.yaml` under the Home Assistant configuration directory: **filters only**
+   (`measurement_attr: entity_id` and the excluded domains), with a do-not-edit header. It rides on the same managed
+   `packages:` block in `configuration.yaml` as `ha-setup` (added if missing; with your own hand-wired packages line,
+   `enable` tells you to add `vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml`). Home Assistant's
+   `check_config` runs on the result and everything is rolled back if it is rejected;
+4. creates the InfluxDB entry through the REST config flow (or, for an adopted entry, reconfigures it with the new token).
+   Home Assistant reads the filters again whenever the entry is set up, so **no restart is needed**;
+5. waits up to two minutes for points to arrive (using `INFLUXDB_READ_TOKEN` when it can read the bucket; otherwise it says
+   it skipped the check).
+
+The package is never left in place without the entry: if the entry cannot be created the package is removed again at once,
+because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. For the same reason
+connection settings (host, token) are never written to YAML (those keys are deprecated in Home Assistant). A second `enable`
+changes nothing and does not ask for the token. `doctor` warns about the dangerous state (package without entry) and about
+a missing or edited package, an entry that is not loaded, recent InfluxDB write errors in the Home Assistant log, or no points
+for 15 minutes while Home Assistant has been up longer.
+
+**Security.** The InfluxDB token is write-only for one bucket and is stored in Home Assistant's own entry, in
+`<data>/homeassistant/.storage/core.config_entries` (plain text, as Home Assistant keeps all integration credentials). That
+file is already inside the Home Assistant configuration that the VesselStack backup archives, so a backup of it contains this
+write token; nothing was added to the backup exclusions. It is not stored in `vesselstack.env` or the secrets file, and
+`config/ha-setup.json` only records the entry id and the InfluxDB authorization id. The administrator token is used once and
+not stored. If a hand-made entry was adopted, its old token is not revoked automatically: revoke it in the InfluxDB UI
+(Load Data, API Tokens) when you no longer need it. `rotate` replaces the write token without a restart.
+
+**Setting.** `HOMEASSISTANT_INFLUXDB` (`false` by default) is set to `true` by `enable` and back by `disable`. The installer
+only checks it: it prints `run: sudo vesselstackctl ha-influx enable` when the setting is `true` but the entry is missing, and
+it never creates the entry or writes the filters package itself (that needs the administrator token). The setting counts as
+off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overrides older than the InfluxDB UI setup make
+`enable` fail with a message.
+
+**Undo.** `sudo vesselstackctl ha-influx disable` removes the filters package, takes the packages block out when no other
+VesselStack package (`ha-setup`) still uses it (`ha-setup remove` likewise keeps the block while this package exists), runs
+`check_config`, deletes the InfluxDB entry (needs the administrator token again), deletes the InfluxDB authorization, and sets
+the setting to `false`. No restart is needed and no repair is left. History already recorded stays in the bucket until the
+30-day retention removes it. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
+(`config/.ha-influx-revoke-pending`) makes the next `ha-influx` command retry, and `doctor` warns meanwhile. By hand instead:
+delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/influxdb.yaml`; and revoke the
+`vesselstack-homeassistant-writer` token in the InfluxDB UI.
+
+**Before downgrading** below the release that adds this command (0.11), run `sudo vesselstackctl ha-influx disable`: an older
+release does not know the filters package or the pending marker, and a package without its entry raises a repair in Home Assistant.
+
+**Limits.** A section of your own `influxdb:` in your Home Assistant YAML is detected only in `configuration.yaml` (outside our
+block), the top-level `*.yaml` files and `packages/`; elsewhere it is not seen. The points check needs a read token that can
+read the bucket. Verified so far against a real Home Assistant 2026.6.4 and InfluxDB 2.9 in containers (see VALIDATION.md for
+the on-boat steps); not yet on a boat.
 
 #### Bluetooth for Home Assistant
 
