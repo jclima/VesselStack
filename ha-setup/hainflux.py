@@ -27,6 +27,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -101,24 +102,77 @@ def clean(value, limit=120) -> str:
     return text if len(text) <= limit else text[:max(1, limit - 3)] + "..."
 
 
-def local_address(host: str) -> bool:
-    """True for localhost, a loopback address, or an IP address that is assigned to this machine (it can be bound here)."""
-    if host == "localhost":
-        return True
+LOCAL_ADDRESSES_ENV = "VESSELSTACK_LOCAL_ADDRESSES"
+
+
+def _parse_ip(text):
+    """An ipaddress object for ``text`` (a zone id or a prefix length is dropped; an IPv4-mapped IPv6 address becomes IPv4), or None."""
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(str(text).strip().split("%", 1)[0].split("/", 1)[0].strip("[]"))
     except ValueError:
-        return False
+        return None
+    return ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped else ip
+
+
+def interface_addresses(env=None) -> set:
+    """The addresses assigned to this machine's network interfaces. vesselstackctl passes them (read from ``ip -o addr``) in
+    VESSELSTACK_LOCAL_ADDRESSES; otherwise ``ip -o addr`` is run here. Binding a socket is NOT a test of this: with
+    net.ipv4.ip_nonlocal_bind=1 or IP_FREEBIND a bind to any address succeeds. Fails closed: anything unparsable, or no answer,
+    gives an empty set (so no address except loopback counts as this machine's)."""
+    env = os.environ if env is None else env
+    raw = env.get(LOCAL_ADDRESSES_ENV, "").strip()
+    found = set()
+    if raw:
+        for word in raw.replace(",", " ").split():
+            ip = _parse_ip(word)
+            if ip is None:
+                return set()
+            found.add(ip)
+        return found
+    try:
+        done = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if done.returncode != 0:
+        return set()
+    for line in done.stdout.splitlines():
+        words = line.split()
+        if len(words) >= 4 and words[2] in ("inet", "inet6"):
+            ip = _parse_ip(words[3])
+            if ip is None:
+                return set()
+            found.add(ip)
+    return found
+
+
+def _is_local_ip(ip, addresses) -> bool:
     if ip.is_loopback:
         return True
     if ip.is_unspecified or ip.is_multicast:
         return False
-    try:
-        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.bind((str(ip), 0))
-    except OSError:
+    return ip in addresses
+
+
+def local_address(host: str, env=None) -> bool:
+    """True for localhost, a loopback address, or an address that is in this machine's interface address list. A host name
+    is resolved and EVERY address it resolves to must qualify. Any error is False."""
+    host = (host or "").strip().strip("[]").lower()
+    if not host:
         return False
-    return True
+    if host == "localhost":
+        return True
+    ip = _parse_ip(host)
+    try:
+        if ip is not None:
+            return _is_local_ip(ip, set() if ip.is_loopback else interface_addresses(env))
+        resolved = {info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        ips = [_parse_ip(a) for a in resolved]
+        if not ips or any(i is None for i in ips):
+            return False
+        addresses = interface_addresses(env) if not all(i.is_loopback for i in ips) else set()
+        return all(_is_local_ip(i, addresses) for i in ips)
+    except (OSError, ValueError, UnicodeError):
+        return False
 
 
 def check_ha_url(url: str) -> str:
@@ -136,7 +190,7 @@ def check_ha_url(url: str) -> str:
         raise Fail("HOME_ASSISTANT_URL must not contain a user name or password")
     if parts.query or parts.fragment or parts.path.strip("/"):
         raise Fail("HOME_ASSISTANT_URL must be only the scheme, host and port of Home Assistant")
-    if not local_address(host.lower()):
+    if not local_address(host):
         raise Fail(f"HOME_ASSISTANT_URL ({shown}) is not on this machine; the Home Assistant administrator token and the new "
                    "InfluxDB write token are only sent to a loopback address or an address of this machine. Set HOME_ASSISTANT_URL "
                    "to Home Assistant on this machine (for example http://127.0.0.1:8123)")

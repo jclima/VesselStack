@@ -3447,19 +3447,26 @@ HA_INFLUX_PKG_BEFORE=missing
 HA_INFLUX_PRIOR=''
 HA_INFLUX_ENTRY_LEFT=0
 
+# The addresses assigned to this machine's interfaces (from `ip -o addr`), space separated, for the tool's "is this Home
+# Assistant URL on this machine" test. Binding a socket proves nothing (net.ipv4.ip_nonlocal_bind / IP_FREEBIND).
+ha_influx_local_addresses() {
+    ip -o addr show 2>/dev/null </dev/null | awk '($3 == "inet" || $3 == "inet6") { sub(/\/.*/, "", $4); printf "%s ", $4 }' || true
+}
+
 # Only the subcommands that need an InfluxDB token get one: the administrator token for plan, apply-entry, revoke and rotate,
 # the read token for check and verify. Nothing else (and never the Home Assistant token or a test override) is inherited.
 ha_influx_tool() {
-    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py" envs
+    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py" envs addrs
     shift
     [ -r "$tool" ] || { echo "Missing Home Assistant InfluxDB tool: $tool (rerun the installer)" >&2; return 1; }
     envs=(INFLUXDB_ORG="${INFLUXDB_ORG:-}" INFLUXDB_PORT="${INFLUXDB_PORT:-8086}"
         INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}"
         VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}"
         HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}")
+    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
     case "$action" in plan|apply-entry|revoke|rotate) envs+=(INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}") ;; esac
     case "$action" in check|verify) envs+=(INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}") ;; esac
-    env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS \
+    env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS -u VESSELSTACK_LOCAL_ADDRESSES \
         "${envs[@]}" python3 -I -B "$tool" "$action" --root "$VESSELSTACK_ROOT" --data "$VESSELSTACK_DATA" \
         --backup "$HA_SETUP_BACKUP_DIR" "$@"
 }

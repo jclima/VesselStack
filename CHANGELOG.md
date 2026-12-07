@@ -27,6 +27,8 @@ Semantic Versioning.
   it did not exist before and no matching entry exists; the write token is replaced create-first, delete-last.
   `ha-influx` only talks to Home Assistant at a loopback or local address (`HOME_ASSISTANT_URL`, no user info), prints text from Home Assistant
   without control characters, and adopts a lost-answer entry only when it is verifiably VesselStack's.
+  "An address of this machine" means an address in the interface list (`ip -o addr`), not one that `bind()` accepts (that is
+  fail-open with `net.ipv4.ip_nonlocal_bind=1`); a host name must resolve only to such addresses; anything unparsable is refused.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in

@@ -1047,12 +1047,54 @@ class EndpointAndSecretTests(Base):
     def test_loopback_and_local_addresses_are_accepted(self):
         for url in ("http://127.0.0.1:8123", "http://localhost:8123", "http://127.0.0.2:8123/", "http://[::1]:8123", "https://127.0.0.1"):
             self.assertEqual(hainflux.check_ha_url(url), url)
-        fake = mock.MagicMock()
+        env = {hainflux.LOCAL_ADDRESSES_ENV: "192.168.1.20 fe80::1%eth0 10.0.0.5"}
+        self.assertTrue(hainflux.local_address("192.168.1.20", env))            # a LAN address of this machine
+        self.assertTrue(hainflux.local_address("fe80::1", env))
+        self.assertFalse(hainflux.local_address("192.168.1.21", env))           # not in the interface list
+        self.assertFalse(hainflux.local_address("0.0.0.0", env))
+
+    def test_a_non_local_address_is_rejected_even_when_bind_would_succeed(self):
+        """net.ipv4.ip_nonlocal_bind=1 / IP_FREEBIND make bind() succeed for any address: it is never the test."""
+        fake = mock.MagicMock()                                                    # every bind succeeds
+        env = {hainflux.LOCAL_ADDRESSES_ENV: "192.168.1.20"}
         with mock.patch.object(hainflux.socket, "socket", return_value=fake):
-            self.assertTrue(hainflux.local_address("192.0.2.77"))       # an address that can be bound here is this machine's
-        fake.__enter__.return_value.bind.side_effect = OSError("Cannot assign requested address")
-        with mock.patch.object(hainflux.socket, "socket", return_value=fake):
-            self.assertFalse(hainflux.local_address("192.0.2.77"))
+            self.assertFalse(hainflux.local_address("192.0.2.77", env))
+            self.assertTrue(hainflux.local_address("192.168.1.20", env))
+        fake.__enter__.return_value.bind.assert_not_called()
+        with mock.patch.object(hainflux.socket, "socket", return_value=fake), \
+                mock.patch.object(hainflux, "interface_addresses", return_value=set()):
+            with self.assertRaises(hainflux.Fail):
+                hainflux.check_ha_url("http://192.0.2.77:8123")
+
+    def test_a_host_name_must_resolve_only_to_local_addresses(self):
+        env = {hainflux.LOCAL_ADDRESSES_ENV: "192.168.1.20"}
+
+        def answer(*addrs):
+            return [(2, 1, 6, "", (a, 0)) for a in addrs]
+        with mock.patch.object(hainflux.socket, "getaddrinfo", return_value=answer("127.0.0.1", "192.0.2.9")):
+            self.assertFalse(hainflux.local_address("mixed.example", env))
+        with mock.patch.object(hainflux.socket, "getaddrinfo", return_value=answer("127.0.0.1", "192.168.1.20")):
+            self.assertTrue(hainflux.local_address("boat.local", env))
+        with mock.patch.object(hainflux.socket, "getaddrinfo", side_effect=OSError("no such host")):
+            self.assertFalse(hainflux.local_address("nowhere.example", env))
+
+    def test_an_unparsable_or_missing_interface_list_fails_closed(self):
+        self.assertFalse(hainflux.local_address("192.168.1.20", {hainflux.LOCAL_ADDRESSES_ENV: "192.168.1.20 not-an-address"}))
+        with mock.patch.object(hainflux.subprocess, "run", side_effect=OSError("no ip")):
+            self.assertFalse(hainflux.local_address("192.168.1.20", {}))
+            self.assertTrue(hainflux.local_address("127.0.0.1", {}))
+        out = "2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\n2: eth0    inet6 fe80::1/64 scope link\n"
+        done = mock.Mock(returncode=0, stdout=out)
+        with mock.patch.object(hainflux.subprocess, "run", return_value=done):
+            self.assertTrue(hainflux.local_address("192.168.1.20", {}))
+            self.assertFalse(hainflux.local_address("192.168.1.99", {}))
+        garbled = mock.Mock(returncode=0, stdout="2: eth0    inet junk/24 scope global eth0\n")
+        with mock.patch.object(hainflux.subprocess, "run", return_value=garbled):
+            self.assertFalse(hainflux.local_address("192.168.1.20", {}))
+
+    def test_the_shell_passes_this_machines_addresses_to_the_url_checks(self):
+        rc, out, err = self.sh('ip() { echo "2: eth0    inet 192.168.1.20/24 scope global eth0"; echo "2: eth0    inet6 fe80::1/64 scope link"; }; ha_influx_local_addresses')
+        self.assertEqual(out.split(), ["192.168.1.20", "fe80::1"], out + err)
 
     def test_the_shell_refuses_a_remote_home_assistant_url_before_asking_for_a_token(self):
         for call in ("ha_influx_enable --ha-token-stdin --yes", "ha_influx_rotate --ha-token-stdin --yes"):
