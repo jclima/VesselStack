@@ -676,6 +676,11 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 - **MQTT TLS override.** When `$VESSELSTACK_ROOT/compose.mqtt-tls.yml` exists, the panel adds
   `-f compose.mqtt-tls.yml` to the Compose file list it uses; the file's presence is the switch, and the
   installer keeps it only while `MQTT_TLS_ENABLE=true`. See [MQTT over TLS](MQTT.md#mqtt-over-tls-optional).
+- **Home Assistant Bluetooth override.** Likewise, when `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml` exists
+  (the installer keeps it only while `HOMEASSISTANT_BLUETOOTH=true`) the panel adds it to the Compose file list, so a
+  recreated Home Assistant keeps the host D-Bus mount (which gives Home Assistant root-level control of the host; see
+  [Bluetooth for Home Assistant](../README.md#bluetooth-for-home-assistant)). The setting is not a panel field; change it in
+  `config/vesselstack.env` and rerun the installer.
 
 ## Troubleshooting
 
