@@ -122,6 +122,11 @@ if { [ "${1:-}" = is-active ] || [ "${1:-}" = is-enabled ]; } && [[ " $* " == *"
         is-enabled) [ -n "${FAKE_WATCHDOG_SERVICE_ENABLED:-}" ] || exit 3 ;;
     esac
 fi
+# The control panel counts as running (an installed, started system) only when a test says so; without it a
+# rerun behaves like a render-only first install.
+if [ "${1:-}" = is-active ] && [[ " $* " == *" vesselstack-control-panel.service "* ]]; then
+    [ -n "${FAKE_CONTROL_PANEL_ACTIVE:-}" ] || exit 3
+fi
 exit 0
 EOF
 cat > "$FAKE_BIN/curl" <<'EOF'
@@ -445,6 +450,50 @@ grep -qx 'ALERTS_ENABLE=true' "$APP_ROOT/config/boat-chat.env"
 grep -qx 'ALERT_BATTERY_LOW_V=12.1' "$APP_ROOT/config/boat-chat.env"
 grep -q '^ALERT_HEARTBEAT_URL=' "$APP_ROOT/config/boat-chat.env"
 sed -i '/^ALERT/d' "$UNATTENDED_CONFIG"
+# A plain rerun (no --start) only enables the opt-in timers; "enable" takes effect at the next boot. On a
+# render-only first install (control panel not running) nothing is started or restarted ...
+: > "$FAKE_BIN/systemctl.log"
+run_unattended >/dev/null
+grep -qx 'enable vesselstack-backup.timer' "$FAKE_BIN/systemctl.log"
+if grep -Eq '^(start|restart) .*vesselstack-backup\.timer' "$FAKE_BIN/systemctl.log"; then
+    echo "A rerun started the backup timer while the control panel was not running" >&2
+    exit 1
+fi
+# ... but on a running system the timers are applied at once, so a toggled or re-scheduled timer does not
+# sit inactive until reboot. Backup: restart (also applies a changed OnCalendar).
+: > "$FAKE_BIN/systemctl.log"
+run_unattended FAKE_CONTROL_PANEL_ACTIVE=1 >/dev/null
+grep -qx 'restart vesselstack-backup.timer' "$FAKE_BIN/systemctl.log"
+# Telemetry is on in this config: both telemetry timers are started when the installer finishes. Alerts on: restart; alerts off again: stop.
+printf '\nALERTS_ENABLE="true"\nALERT_TELEGRAM_CHAT_IDS="12345"\n' >> "$UNATTENDED_CONFIG"
+: > "$FAKE_BIN/systemctl.log"
+run_unattended FAKE_CONTROL_PANEL_ACTIVE=1 >/dev/null
+grep -qx 'restart vesselstack-alerts.timer' "$FAKE_BIN/systemctl.log"
+# They are started by the EXIT trap once the install has finished (separate calls, after the enable lines),
+# not mid-install, so the early quiesce holds for the whole run.
+grep -qx 'start vesselstack-telemetry-sample.timer' "$FAKE_BIN/systemctl.log"
+grep -qx 'start vesselstack-telemetry-indexer.timer' "$FAKE_BIN/systemctl.log"
+if [ "$(grep -nx 'enable vesselstack-telemetry-indexer.timer' "$FAKE_BIN/systemctl.log" | tail -n1 | cut -d: -f1)" -ge "$(grep -nx 'start vesselstack-telemetry-indexer.timer' "$FAKE_BIN/systemctl.log" | tail -n1 | cut -d: -f1)" ]; then
+    echo "The telemetry timers were started before the installer finished" >&2
+    exit 1
+fi
+sed -i '/^ALERT/d' "$UNATTENDED_CONFIG"
+: > "$FAKE_BIN/systemctl.log"
+run_unattended FAKE_CONTROL_PANEL_ACTIVE=1 >/dev/null
+grep -qx 'stop vesselstack-alerts.timer' "$FAKE_BIN/systemctl.log"
+if grep -qx 'restart vesselstack-alerts.timer' "$FAKE_BIN/systemctl.log"; then
+    echo "The alerts timer was restarted with ALERTS_ENABLE=false" >&2
+    exit 1
+fi
+# Telemetry off: both timers are stopped.
+cp "$UNATTENDED_CONFIG" "$UNATTENDED_CONFIG.telemetry-on"
+sed -i '/^TELEMETRY_INDEXER_ENABLE=/d' "$UNATTENDED_CONFIG"
+printf '\nTELEMETRY_INDEXER_ENABLE="false"\n' >> "$UNATTENDED_CONFIG"
+: > "$FAKE_BIN/systemctl.log"
+run_unattended FAKE_CONTROL_PANEL_ACTIVE=1 >/dev/null
+grep -qx 'stop vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer' "$FAKE_BIN/systemctl.log"
+mv -f -- "$UNATTENDED_CONFIG.telemetry-on" "$UNATTENDED_CONFIG"
+: > "$FAKE_BIN/systemctl.log"
 grep -qx 'TimeoutStopSec=15min' "$SYSTEM_ROOT/etc/systemd/system/vesselstack-backup.service"
 grep -qx "Documentation=file://$APP_ROOT/README.md" "$SYSTEM_ROOT/etc/systemd/system/vesselstack-backup.service"
 # A second identical run changes nothing, so it neither re-execs systemd nor restarts journald.

@@ -2603,6 +2603,32 @@ if [ "$ALERTS_ENABLE" = true ]; then
 else
     systemctl disable vesselstack-alerts.timer 2>/dev/null || true
 fi
+# "systemctl enable" alone only takes effect at the next boot. On a plain rerun (no --start) of a system
+# that is already running, apply the opt-in timers now so a toggled or re-scheduled timer does not sit
+# inactive until reboot. The --start path starts them itself at the end; a render-only first install
+# (control panel not active) starts nothing.
+if [ "$START" -eq 0 ] && systemctl is-active --quiet vesselstack-control-panel.service; then
+    if [ -n "$backup_oncalendar" ]; then
+        systemctl restart vesselstack-backup.timer \
+            || echo "WARN: could not start vesselstack-backup.timer; run: sudo vesselstackctl restart" >&2
+    fi
+    if [ "$ALERTS_ENABLE" = true ]; then
+        systemctl restart vesselstack-alerts.timer \
+            || echo "WARN: could not start vesselstack-alerts.timer; run: sudo vesselstackctl restart" >&2
+    else
+        systemctl stop vesselstack-alerts.timer 2>/dev/null || true
+    fi
+    if [ "$TELEMETRY_INDEXER_ENABLE" = true ]; then
+        # Not started here: the early quiesce keeps them stopped for the whole install, and the EXIT trap starts them once it has finished.
+        telemetry_sample_was_active=1
+        telemetry_indexer_was_active=1
+    else
+        systemctl stop vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer 2>/dev/null || true
+        # The EXIT trap restarts timers that were active before the install; disabled ones must stay stopped.
+        telemetry_sample_was_active=0
+        telemetry_indexer_was_active=0
+    fi
+fi
 systemctl enable --now vesselstack-signalk-token.timer
 # Before 0.10.0 a request lost to a Signal K restart (a reboot while approval was pending) left the
 # service failed for good; status --quiet no longer fails for that, so clear the stale state.
