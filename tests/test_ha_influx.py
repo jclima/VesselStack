@@ -960,6 +960,73 @@ class RollbackRuleTests(Base):
         self.assertTrue((self.ha_dir / PKG).exists())
 
 
+class LostAnswerTests(Base):
+    """S4: the lost-answer fallback only follows a transport error, and only adopts an entry that is verifiably ours."""
+
+    def lost_after_creating(self):
+        real = hainflux.HA.create_entry
+
+        def create(ha, data):
+            real(ha, data)
+            raise hainflux.Transport("connection reset")
+        return mock.patch.object(hainflux.HA, "create_entry", create)
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(hainflux, "LOST_ANSWER_WAIT", 0.2)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def apply(self):
+        return self.tool("apply-entry", stdin=ADMIN_HA + "\n")
+
+    def test_a_lost_answer_after_the_entry_was_made_adopts_it_and_reconfigures_it_with_the_new_token(self):
+        with self.lost_after_creating():
+            code, out, err = self.apply()
+        self.assertEqual(code, 0, out + err)
+        entries = self.ha.read()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["data"]["token"], self.write_auths()[0]["token"])
+        self.assertTrue(any(r[0] == "POST" and r[1] == "/api/config/config_entries/flow" and r[2] and r[2].get("entry_id") for r in self.ha.requests))
+        self.assertEqual(self.state()["influx"]["entry_id"], entries[0]["entry_id"])
+
+    def test_a_lost_answer_with_a_foreign_entry_that_merely_shares_the_title_prefix_is_not_adopted(self):
+        def create(ha, data):
+            self.ha.add_entry(bucket="homeassistant2", token="FOREIGN-TOKEN-0001")
+            raise hainflux.Transport("connection reset")
+        with mock.patch.object(hainflux.HA, "create_entry", create):
+            code, out, err = self.apply()
+        self.assertNotEqual(code, 0)
+        entries = self.ha.read()
+        self.assertEqual([e["data"]["token"] for e in entries], ["FOREIGN-TOKEN-0001"])
+        self.assertIsNone(self.state())
+        self.assertFalse([r for r in self.ha.requests if r[0] == "DELETE" and "entry/" in r[1]])
+
+    def test_an_unconfirmed_lost_answer_keeps_the_new_token_because_an_entry_may_hold_it(self):
+        with mock.patch.object(hainflux.HA, "create_entry", side_effect=hainflux.Transport("connection reset")):
+            code, out, err = self.apply()
+        self.assertNotEqual(code, 0)
+        self.assertIn("could be confirmed", err)
+        self.assertEqual(len(self.write_auths()), 1)
+
+    def test_an_explicit_abort_is_a_failure_and_never_adopts_or_deletes_an_entry(self):
+        self.assertEqual(self.enable()[0], 0)
+        before_entries = json.dumps(self.ha.read(), sort_keys=True)
+        real_read = hainflux.read_entries
+        calls = []
+
+        def stale(tree):
+            calls.append(1)
+            return [] if len(calls) == 1 else real_read(tree)   # the first look (analyse) misses the entry: Home Assistant saves late
+        with mock.patch.object(hainflux, "read_entries", stale):
+            code, out, err = self.apply()
+        self.assertNotEqual(code, 0)
+        self.assertIn("single_instance_allowed", err)
+        self.assertEqual(json.dumps(self.ha.read(), sort_keys=True), before_entries)
+        self.assertFalse([r for r in self.ha.requests if r[0] == "DELETE" and "entry/" in r[1]])
+        self.assertEqual(len(self.write_auths()), 1)   # the one in use; no new token was left behind
+
+
 class CleanOutputTests(Base):
     """S6: nothing that came from Home Assistant, a file name or an exception reaches a terminal with escapes in it."""
     EVIL = "x\x1b]0;PWN\x07\x1b[2J\r\nFAKE OK line\u202e"

@@ -1390,7 +1390,7 @@ The token must belong to an administrator and the command checks that before it 
    `packages:` block in `configuration.yaml` as `ha-setup` (added if missing; with your own hand-wired packages line,
    `enable` tells you to add `vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml`). Home Assistant's
    `check_config` runs on the result and everything is rolled back if it is rejected;
-4. creates the InfluxDB entry through the REST config flow (or, for an adopted entry, reconfigures it with the new token).
+4. creates the InfluxDB entry through the REST config flow (or, for an adopted entry, reconfigures it with the new token). If Home Assistant does not answer at all while the entry is being made, the entry is looked up and used only when it is verifiably VesselStack's (it is then reconfigured with the new token); a refusal such as `single_instance_allowed` is a failure and never adopts or deletes an entry.
    Home Assistant reads the filters again whenever the entry is set up, so **no restart is needed**;
 5. waits up to two minutes for points to arrive (using `INFLUXDB_READ_TOKEN` when it can read the bucket; otherwise it says
    it skipped the check).

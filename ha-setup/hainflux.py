@@ -49,9 +49,14 @@ ENTRIES_REL = ".storage/core.config_entries"
 DESCRIPTION = "vesselstack-homeassistant-writer"
 PENDING_REL = Path("config") / ".ha-influx-revoke-pending"
 POINTS_WINDOW_MIN = 15
+LOST_ANSWER_WAIT = 6.0   # seconds to wait for Home Assistant to save an entry whose creation answer was lost
 EXIT_USER_MANAGED = 3
 HA_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,4096}$")
 EXCLUDED_DOMAINS = ("persistent_notification", "update", "event")
+
+
+class Transport(Fail):
+    """No HTTP answer at all (connection refused, reset, timeout): the one case where a request may have been carried out."""
 
 
 class Refused(Fail):
@@ -344,7 +349,7 @@ class HA:
         except urllib.error.HTTPError as exc:
             status, raw = exc.code, exc.read(1 << 20)
         except (urllib.error.URLError, OSError) as exc:
-            raise Fail(f"cannot reach Home Assistant at {clean(self.base)}: {clean(getattr(exc, 'reason', exc))}")
+            raise Transport(f"cannot reach Home Assistant at {clean(self.base)}: {clean(getattr(exc, 'reason', exc))}")
         try:
             return status, (json.loads(raw) if raw else {})
         except ValueError:
@@ -683,10 +688,12 @@ def cmd_package_rollback(args):
     c = cfg()
     tree = Tree(args.data)
     existed = args.before in ("as generated", "edited")
+    known = False
     try:
-        entry = bool(args.entry_left) or any(is_ours(e, c) for e in read_entries(tree))
+        known = any(is_ours(e, c) for e in read_entries(tree))
     except Fail:
-        entry = bool(args.entry_left)   # cannot tell: the safe direction is that no package outlives a missing entry
+        pass   # cannot tell: the safe direction is that no package outlives a missing entry
+    entry = known or bool(args.entry_left)
     if existed:
         prior = None
         if args.prior and os.path.exists(args.prior) and os.path.getsize(args.prior):
@@ -701,7 +708,8 @@ def cmd_package_rollback(args):
                   "`sudo vesselstackctl ha-influx enable` again, or `disable` to remove the file, before Home Assistant restarts")
         return 0
     if entry:
-        print(f"  {PKG_REL} was left in place because Home Assistant has an InfluxDB entry for VesselStack's bucket")
+        print(f"  {PKG_REL} was left in place because Home Assistant " + ("has" if known else "may have")
+              + " an InfluxDB entry for VesselStack's bucket (check Settings > Devices & services)")
         return 4
     rc = cmd_package_remove(args)
     if rc == 0:
@@ -774,7 +782,7 @@ def cmd_apply_entry(args):
     adopted_other_token = bool(entry and old_token and old_token != token)
     changed = False
     entry_id = entry["entry_id"] if entry else ""
-    reconfigured = made_entry = False
+    reconfigured = made_entry = uncertain = False
     try:
         if entry:
             if minted["created"] or not old_token or norm_url(entry["url"]) != norm_url(c["entry_url"]) \
@@ -785,19 +793,21 @@ def cmd_apply_entry(args):
         else:
             try:
                 entry_id = ha.create_entry(entry_payload(c, token))
-            except Fail:
-                # The answer may have been lost after the entry was made: look before treating it as a failure.
-                found = [e for e in ha.entries() if (e.get("title") or "").startswith(c["bucket"])]
-                if not found:
-                    raise
-                entry_id = found[0].get("entry_id", "")
-            made_entry = changed = True
+                made_entry = changed = True
+            except Transport:
+                # No answer at all: Home Assistant may have made the entry. Adopt it only when it is verifiably ours,
+                # and always give it the new token before it is recorded. A refusal (an abort, a form error) is a failure.
+                uncertain = True
+                entry_id = _find_lost_entry(ha, c, args)
+                uncertain = False
+                made_entry = changed = True
+                ha.reconfigure(entry_id, entry_payload(c, token))
         state = ha.wait_loaded(entry_id) if changed else "loaded"
         if state != "loaded":
             raise Fail(f"Home Assistant created the InfluxDB entry but it did not start (state {clean(state, 30)}); check "
                        "Settings > Devices & services > InfluxDB, or: sudo vesselstackctl logs homeassistant")
     except BaseException:
-        left = _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry)
+        left = _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry, uncertain)
         _result(args, {"ENTRY_LEFT": 1 if left else 0})
         raise
     kept_old = 0
@@ -825,10 +835,28 @@ def cmd_apply_entry(args):
     return 0
 
 
-def _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry) -> bool:
+def _find_lost_entry(ha, c, args) -> str:
+    """The id of VesselStack's entry that Home Assistant made although its answer was lost, confirmed in both Home Assistant's
+    entry list and its saved entries (is_ours); otherwise a failure."""
+    deadline = time.monotonic() + LOST_ANSWER_WAIT
+    while True:
+        try:
+            listed = {e.get("entry_id") for e in ha.entries() if (e.get("title") or "").startswith(c["bucket"])}
+            ours = [e for e in read_entries(Tree(args.data)) if is_ours(e, c) and e["entry_id"] in listed]
+        except Fail:
+            ours = []
+        if len(ours) == 1:
+            return ours[0]["entry_id"]
+        if time.monotonic() >= deadline:
+            raise Fail("Home Assistant did not answer while the InfluxDB entry was being created, and no entry of VesselStack's "
+                       "could be confirmed afterwards; check Settings > Devices & services > InfluxDB")
+        time.sleep(0.5)
+
+
+def _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry, uncertain=False) -> bool:
     """Undo what a failed apply-entry did. Never deletes an authorization that Home Assistant's entry may still use, and
     never deletes an entry that existed before. Returns True when an entry that this run made could not be removed."""
-    entry_left = False
+    entry_left = bool(uncertain)   # an entry may exist that this run cannot see: keep its token and the package
     if made_entry and entry_id:
         try:
             ha.delete_entry(entry_id)
