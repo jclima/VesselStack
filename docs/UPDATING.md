@@ -8,6 +8,18 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.10.1
+
+0.10.1 is a patch release on 0.10.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.10.1 is promoted, and 0.9.1 is the previous stable release. From 0.10.0,
+update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
+(tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
+[Upgrading to 0.10.0](#upgrading-to-0100) as well. A plain installer rerun now starts or stops the opt-in timers
+(weekly backup, alerts, telemetry) it configured; the update path is still to be exercised on the maintainer's
+boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
+`sudo vesselstackctl start`; it gives Home Assistant root-equivalent control of the host (see the
+[README](../README.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
+[changelog](../CHANGELOG.md#0101---2026-12-07).
+
 ## Upgrading to 0.10.0
 
 0.10.0 is the stable release (Latest since 2026-12-06); the previous stable release is 0.9.1. It was
@@ -78,7 +90,7 @@ Re-run the pinned release installer over `ssh -t`. It finds the installed system
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -92,7 +104,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/<version>`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.10.0
+sudo vesselstackctl update /opt/vesselstack-release/0.10.1
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -515,7 +527,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 Prepare a bundle on the home lab or any connected machine, carry it to the
 boat, then install without any network access. The guided installer does the
 checks, `--verify`, `--load` and install for you:
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.0.tar.gz`
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.1.tar.gz`
 (copy `get-vesselstack.sh`, the tarball with its `.sha256` and the bundle on the
 carry media; the bundle must be root-owned and not group/world-writable, and
 packages and Docker must already be installed). The manual steps follow:
@@ -603,7 +615,7 @@ and `ssh-keygen` (part of OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.10.0
+scripts/verify-release-tag.sh v0.10.1
 ```
 
 The script takes `TAG [ALLOWED_SIGNERS_FILE [EXPECTED_COMMIT]]`. It checks that the tag is

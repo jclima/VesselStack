@@ -5,6 +5,18 @@ Semantic Versioning.
 
 ## Unreleased
 
+### Changed
+
+- Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
+  2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
+  tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
+  on top of 0.10.0, and boats use 0.10.0 (the Latest one-liner) until 0.10.1 is promoted.
+
+## 0.10.1 - 2026-12-07
+
+A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
+Bluetooth setting for Home Assistant (off by default). It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06); 0.9.1 is the previous stable release.
+
 ### Added
 
 - **Bluetooth for Home Assistant (opt-in).** New setting `HOMEASSISTANT_BLUETOOTH` (default `false`, also a
@@ -18,12 +30,6 @@ Semantic Versioning.
   root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
   of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
 
-### Changed
-
-- Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
-  2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
-  tell boats to stay on 0.9.1.
-
 ### Fixed
 
 - **Timers toggled by an installer rerun now start at once.** A plain rerun (no `--start`) on a running
@@ -35,6 +41,42 @@ Semantic Versioning.
   `sudo systemctl start vesselstack-backup.timer`.
 - **Documentation:** the Signal K `existing` mode now states the InfluxDB token permissions an
   existing `signalk-to-influxdb2` plugin needs (a write-only token makes it write nothing).
+
+### Upgrade notes
+
+- **Update from 0.10.0** with the pinned installer, `sudo vesselstackctl update <release dir>` (see
+  [Updating](docs/UPDATING.md#upgrading-to-0101)) or the Control Panel (tick **Include early test releases**). There
+  is no new token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
+- **Timers.** After the update a plain rerun of the installer starts or stops the timers it configures. If you set a
+  backup schedule or enabled alerts on 0.10.0, rerun the installer from this release or run
+  `sudo systemctl start vesselstack-backup.timer` once.
+- **Bluetooth for Home Assistant is off.** To use it after updating, set `HOMEASSISTANT_BLUETOOTH=true` in
+  `config/vesselstack.env`, then run `sudo vesselstackctl start` (a plain rerun does not recreate the container).
+  Home Assistant then has root-equivalent control of the host; read [Bluetooth for Home
+  Assistant](README.md#bluetooth-for-home-assistant) first.
+
+### Rollback
+
+Downgrades are refused: the 0.10.0 installer stops at preflight with "Downgrade from 0.10.1 to 0.10.0 is not
+supported" and changes nothing. The way back to 0.10.0 is restoring the verified pre-update backup that
+`sudo vesselstackctl update` and the Control Panel make before installing (unless you chose to install without one):
+
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+To undo only Bluetooth while staying on 0.10.1, set `HOMEASSISTANT_BLUETOOTH=false`, run the installer, then
+`sudo vesselstackctl start`.
+
+### Release status
+
+Pre-release. Checked by the unit and shell test suites and CI. The update path from 0.10.0 has not yet been
+exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. The Bluetooth override, applied
+by hand, was used on a physical Raspberry Pi; the installer and `doctor` checks are covered by unit tests only.
+It is not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass;
+boats use 0.10.0, the stable release (the Latest one-liner), until 0.10.1 is promoted. 0.10.0 itself was marked
+Latest without the soak or the section 7 acceptance.
 
 ## 0.10.0 - 2026-12-06
 
