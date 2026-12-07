@@ -123,6 +123,11 @@ Not yet verified on real Home Assistant (2026.6 or later); check on a Pi, then r
 - [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
 - [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
 - [ ] A user-owned `homeassistant:` section is left untouched; `ha-setup remove` restores the original `configuration.yaml`.
+- [ ] Duplicate-key behaviour: with a user `homeassistant:` section AND the managed block (both present, as after a hand edit),
+  see what `check_config` and the running Home Assistant do with the duplicate key (warn, error, or silently keep the last one),
+  and whether `ha-setup remove` still cleans up. The help text only claims a duplicate "could silently override" yours.
+- [ ] Kill `ha-setup apply` (Ctrl-C) after the files are staged: `configuration.yaml` and the files are back; edit a generated file
+  after a hard stop and `apply`/`remove` keeps your edit and copies it to `edited-<time>/`.
 
 ### Signal K read token (needs a Raspberry Pi with Signal K security on)
 

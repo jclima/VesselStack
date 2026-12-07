@@ -226,8 +226,13 @@ def build(readings: dict, answers: dict | None, live: dict | None, profile: dict
             return [make(r, True, key_of(r) in detected) for r in answer_rows]
         if detected:
             inv["sources"][category] = "probe"
+            keys = sorted(detected, key=lambda k: ((k[0], _natural(k[1])) if isinstance(k, tuple) else ("", _natural(k))))
+            cap = {"engines": MAX_ENGINES, "batteries": MAX_BATTERIES, "tanks": MAX_TANKS}[category]
+            if len(keys) > cap:
+                inv.setdefault("capped", {})[category] = (len(keys), cap)
+                keys = keys[:cap]
             return [make({"id": k[-1] if isinstance(k, tuple) else k, **({"kind": k[0]} if isinstance(k, tuple) else {})},
-                          False, True) for k in sorted(detected, key=lambda k: ((k[0], _natural(k[1])) if isinstance(k, tuple) else ("", _natural(k))))]
+                          False, True) for k in keys]
         if profile_rows:
             inv["sources"][category] = "profile"
             return [make(r, True, False) for r in profile_rows]

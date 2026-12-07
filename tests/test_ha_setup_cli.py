@@ -347,10 +347,22 @@ class RemoveTests(Base):
         before = world(self.base)
         self.apply()
         result = self.base / "rm-result"
-        code, out, err = self.run_tool("remove-files", result=result)
+        code, out, err = self.run_tool("remove-files", "--purge", result=result)
         self.assertEqual(code, 0, err)
         self.assertEqual(world(self.base), before)
         self.assertIn("REMOVED=4", result.read_text())
+
+    def test_remove_keeps_the_saved_labels_unless_purged(self):
+        self.apply()
+        self.assertEqual(self.run_tool("remove-files")[0], 0)
+        state = json.loads((self.root / "config/ha-setup.json").read_text())
+        self.assertTrue(state["removed"])
+        self.assertEqual(state["files"], {})
+        self.assertTrue(state["answers"]["engines"])
+        code, out, err = self.run_tool("status")
+        self.assertIn("not generated", out)
+        self.assertEqual(self.run_tool("remove-files", "--purge")[0], 0)
+        self.assertFalse((self.root / "config/ha-setup.json").exists())
 
     def test_edited_files_are_kept_and_listed(self):
         self.apply()
@@ -387,11 +399,13 @@ class SyncSecretTests(Base):
     def test_rotating_the_token_updates_the_secrets_file_and_state_hash(self):
         self.apply()
         code, out, err = self.sync("new-token-abcdefghij")
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, hasetup.SECRET_CHANGED, err)
         secrets = self.ha / render.SECRETS_FILE
         self.assertIn("new-token-abcdefghij", secrets.read_text())
         self.assertNotIn(TOKEN, secrets.read_text())
-        self.assertIn("docker restart", out)
+        self.assertIn("Updated the Signal K token", out)
+        again = self.sync("new-token-abcdefghij")
+        self.assertEqual((again[0], again[1]), (0, ""))   # nothing changed: no exit signal, no "Updated"
         state = json.loads((self.root / "config/ha-setup.json").read_text())
         self.assertEqual(state["files"][render.SECRETS_FILE], hasetup.sha(secrets.read_bytes()))
         self.assertNotIn("new-token-abcdefghij", json.dumps(state))
@@ -494,12 +508,14 @@ CONTROLLER = (ROOT / "scripts/vesselstackctl").read_text()
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 REGION = CONTROLLER[CONTROLLER.index("# --- Home Assistant http bind (managed block)"):CONTROLLER.index("lan_firewall_report() {")]
 LOCK_FN = re.search(r"^command_needs_lifecycle_lock\(\) \{\n.*?^\}\n", CONTROLLER, re.S | re.M).group(0)
+RESTART_FN = re.search(r"^signalk_token_restart\(\) \{\n.*?^\}\n", CONTROLLER, re.S | re.M).group(0)
 SYNC_FN = re.search(r"^ha_setup_sync_secret\(\) \{\n.*?^\}\n", CONTROLLER, re.S | re.M).group(0)
 DOCKER = """#!/bin/sh
 echo "docker $*" >> "$CALLS"
 case "$*" in
   *"ps --status running --services"*) [ "${DOCKER_RUNNING:-1}" = 1 ] && echo homeassistant; exit 0 ;;
-  *check_config*) [ -f "$BASE/check-fails" ] && { echo "Invalid config: bogus key"; exit 1; }; exit 0 ;;
+  *check_config*) [ -f "$BASE/kill-on-check" ] && kill -TERM "$(cat "$BASE/shpid")"
+                  [ -f "$BASE/check-fails" ] && { echo "Invalid config: bogus key"; exit 1; }; exit 0 ;;
   *restart*) [ -f "$BASE/restart-fails" ] && exit 1; exit 0 ;;
 esac
 exit 0
@@ -544,7 +560,7 @@ class ControllerTests(unittest.TestCase):
                     "SIGNALK_READ_TOKEN": "", "HOME": str(self.base)}
 
     def sh(self, body, env=None):
-        script = (f'set -euo pipefail\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
+        script = (f'set -euo pipefail\necho $$ > "$BASE/shpid"\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
                   'COMPOSE=(docker)\nusage() { echo usage >&2; }\n' + REGION + "\n" + body + "\n")
         return subprocess.run([BASH, "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                               env={**self.env, **(env or {})}, timeout=120)
@@ -667,10 +683,10 @@ class ControllerTests(unittest.TestCase):
             if applied:
                 self.sh("ha_setup_apply --yes")
             for body in ("ha_setup_plan", "ha_setup_plan --json", "ha_setup_status", "ha_setup_command", "ha_setup_command plan"):
-                before = {k: v for k, v in snapshot(self.base).items() if k != "calls"}
+                before = {k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid")}
                 proc = self.sh(body)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual({k: v for k, v in snapshot(self.base).items() if k != "calls"}, before, body)
+                self.assertEqual({k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid")}, before, body)
 
     def test_usage_errors(self):
         for body in ("ha_setup_command bogus", "ha_setup_apply --bogus", "ha_setup_remove --bogus", "ha_setup_command status extra"):
@@ -680,11 +696,12 @@ class ControllerTests(unittest.TestCase):
     def test_remove_returns_to_the_prior_state(self):
         before = self.world()
         self.sh("ha_setup_apply --yes")
-        proc = self.sh("ha_setup_remove --yes")
+        proc = self.sh("ha_setup_remove --yes --purge")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.world(), before)
         self.assertEqual(self.config.read_text(), USER_CONFIG)
         self.assertIn("restart homeassistant", self.docker_calls()[-1])
+
 
     def test_remove_keeps_edited_files_and_lists_them(self):
         self.sh("ha_setup_apply --yes")
@@ -695,6 +712,8 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("Kept vesselstack/dashboard.yaml", proc.stdout)
         self.assertEqual((self.ha / render.DASHBOARD_FILE).read_text(), "# mine\n")
         self.assertFalse((self.ha / render.PACKAGE_FILE).exists())
+        self.assertTrue((self.vroot / "config/ha-setup.json").is_file())   # saved labels survive a plain remove
+        self.assertIn("saved equipment labels were kept", proc.stdout)
 
     def test_remove_with_a_rejected_configuration_restores_the_block_and_keeps_the_files(self):
         self.sh("ha_setup_apply --yes")
@@ -719,6 +738,80 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), own.encode())
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_an_interrupt_before_the_commit_restores_everything(self):
+        (self.base / "kill-on-check").write_text("")
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 130, proc.stderr)
+        self.assertIn("Interrupted", proc.stderr)
+        self.assertEqual(self.config.read_text(), USER_CONFIG)
+        self.assertFalse((self.vroot / "config/ha-setup.json").exists())
+        self.assertFalse((self.ha / render.PACKAGE_FILE).exists())
+        self.assertFalse((self.sysroot / "var/lib/vesselstack/ha-setup-backup/pending").exists())
+        self.assertFalse(any("restart homeassistant" in c for c in self.docker_calls()))
+
+    def test_the_commit_happens_before_the_restart(self):
+        wrapper = self.base / "bin/restart-order"
+        proc = self.sh("ha_setup_restart() { test -f \"$VESSELSTACK_ROOT/config/ha-setup.json\" && echo COMMITTED-BEFORE-RESTART; }\nha_setup_apply --yes")
+        self.assertIn("COMMITTED-BEFORE-RESTART", proc.stdout, proc.stderr)
+        del wrapper
+
+    def test_remove_rolls_an_unfinished_apply_back_first_and_keeps_edits(self):
+        self.assertEqual(self.sh("ha_setup_tool stage --yes --block-plan none").returncode, 0)
+        self.assertTrue((self.sysroot / "var/lib/vesselstack/ha-setup-backup/pending").is_dir())
+        (self.ha / render.DASHBOARD_FILE).write_text("# mine\n")
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("rolling its files back first", proc.stdout)
+        self.assertFalse((self.sysroot / "var/lib/vesselstack/ha-setup-backup/pending").exists())
+        self.assertEqual((self.ha / render.DASHBOARD_FILE).read_text(), "# mine\n")
+        self.assertFalse((self.ha / render.PACKAGE_FILE).exists())
+
+    def test_status_and_doctor_warn_when_an_apply_is_pending(self):
+        self.sh("ha_setup_tool stage --yes --block-plan none")
+        status = self.sh("ha_setup_status")
+        self.assertIn("did not finish", status.stdout)
+        doctor = self.sh("check_ha_setup")
+        self.assertIn("did not finish", doctor.stderr)
+        self.assertIn("ha-setup apply", doctor.stderr)
+
+    def test_remove_strips_our_block_next_to_the_users_own_section(self):
+        self.sh("ha_setup_apply --yes")
+        own = "homeassistant:\n  name: Mine\n"
+        self.config.write_text(self.config.read_text() + own)
+        self.assertEqual(self.sh("ha_pkg_state").stdout, "conflict+managed")
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.config.read_text(), USER_CONFIG + own)
+
+    def test_conflict_help_shows_the_form_for_a_users_own_packages_key(self):
+        self.config.write_text("homeassistant:\n  name: Mine\n")
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("vesselstack: !include vesselstack/packages/" + Path(render.PACKAGE_FILE).name, proc.stderr)
+        self.assertNotIn("rejects", proc.stderr)
+        self.assertIn("silently override", proc.stderr)
+
+    def test_remove_asks_before_removing_and_refuses_without_a_terminal(self):
+        self.sh("ha_setup_apply --yes")
+        proc = self.sh("ha_setup_remove")
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue((self.ha / render.PACKAGE_FILE).exists())
+        self.assertIn("packages: !include_dir_named", self.config.read_text())
+
+    def test_a_changed_token_restarts_home_assistant_and_an_unchanged_one_does_not(self):
+        self.env["SIGNALK_READ_TOKEN"] = "first-token-0123456789"
+        self.assertEqual(self.sh("ha_setup_apply --yes").returncode, 0)
+        body = (SYNC_FN + RESTART_FN + 'nodered_ready() { return 1; }\nsystemctl() { return 1; }\n'
+                'ha_setup_sync_secret "$1"\nsignalk_token_restart\n')
+        before = len([c for c in self.docker_calls() if "restart homeassistant" in c])
+        proc = self.sh('set +e\n' + body.replace('"$1"', '"second-token-9876543210"'))
+        restarts = [c for c in self.docker_calls() if "restart homeassistant" in c]
+        self.assertEqual(len(restarts), before + 1, proc.stderr)
+        self.assertIn("new Signal K token", proc.stdout)
+        proc = self.sh('set +e\n' + body.replace('"$1"', '"second-token-9876543210"'))
+        self.assertEqual(len([c for c in self.docker_calls() if "restart homeassistant" in c]), before + 1, proc.stderr)
+        self.assertNotIn("Updated", proc.stdout)
+
     # --- the http block keeps working next to it ---------------------------------------------------
     def test_http_state_is_unchanged_and_ignores_the_packages_block(self):
         cases = {
@@ -734,6 +827,10 @@ class ControllerTests(unittest.TestCase):
             for extra in ("", PKG_BLOCK):
                 self.config.write_text(text + extra)
                 self.assertEqual(self.sh("ha_http_state").stdout, want, text + extra)
+        for text, want in ((HTTP_BLOCK.replace("\n", "\r\n"), "conflict"),
+                           (HTTP_BLOCK + PKG_BLOCK[:-len("# END VESSELSTACK MANAGED packages\n")], "managed:127.0.0.1")):
+            self.config.write_bytes(text.encode())
+            self.assertEqual(self.sh("ha_http_state").stdout, want, text)
         self.config.write_text(HTTP_BLOCK + PKG_BLOCK)
         proc = self.sh("ha_http_command status", env={"HOMEASSISTANT_BIND_ADDRESS": "127.0.0.1"})
         self.assertEqual(proc.stdout, "HOMEASSISTANT_BIND_ADDRESS=127.0.0.1\nconfiguration.yaml: managed:127.0.0.1\n")
@@ -742,7 +839,10 @@ class ControllerTests(unittest.TestCase):
         cases = {
             USER_CONFIG: "none", USER_CONFIG + PKG_BLOCK: "managed", USER_CONFIG + HTTP_BLOCK: "none",
             HTTP_BLOCK + PKG_BLOCK: "managed", "homeassistant:\n  name: x\n": "conflict",
-            PKG_BLOCK + "homeassistant:\n  name: x\n": "conflict",
+            PKG_BLOCK + "homeassistant:\n  name: x\n": "conflict+managed",
+            '"homeassistant":\n  name: x\n': "conflict", "'homeassistant' :\n  name: x\n": "conflict",
+            "homeassistant:\n  packages:\n    vesselstack: !include vesselstack/packages/boat.yaml\n": "manual",
+            "homeassistant:\n  # vesselstack/packages is not wired here\n": "conflict",
             "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n": "manual",
             PKG_BLOCK[:-len("# END VESSELSTACK MANAGED packages\n")]: "broken",
         }
@@ -819,6 +919,86 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(subprocess.run([BASH, "-n", str(ROOT / "scripts/vesselstackctl")]).returncode, 0)
         for banned in (r"\$\{[A-Za-z_]+,,\}", r"declare -A", r"\bmapfile\b", r"\[\[ -v "):
             self.assertIsNone(re.search(banned, REGION), banned)
+
+
+
+class PendingJournalTests(Base):
+    """An unfinished apply is rolled back only where the files are still what it wrote."""
+
+    def test_an_edit_made_after_an_interrupted_apply_is_kept_and_copied(self):
+        before = world(self.base)
+        self.assertEqual(self.stage()[0], 0)
+        dashboard = self.ha / render.DASHBOARD_FILE
+        dashboard.write_text("# edited after the interrupted apply\n")
+        code, out, err = self.run_tool("rollback")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(dashboard.read_text(), "# edited after the interrupted apply\n")
+        self.assertIn("vesselstack/dashboard.yaml", out)
+        copies = list(self.backup.glob("edited-*/*dashboard.yaml"))
+        self.assertEqual([c.read_text() for c in copies], ["# edited after the interrupted apply\n"])
+        self.assertFalse((self.ha / render.PACKAGE_FILE).exists())   # the untouched ones are rolled back
+        self.assertFalse((self.backup / "pending").exists())
+        self.assertFalse((self.root / "config/ha-setup.json").exists())
+        dashboard.unlink()
+        for path in sorted(self.ha.rglob("*"), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+        self.assertEqual(world(self.base), before)
+
+    def test_a_file_deleted_after_an_interrupted_apply_does_not_wedge_the_rollback(self):
+        self.apply()
+        self.env["BOAT_UNITS"] = "metric"
+        self.stage()   # updates the package file
+        (self.ha / render.PACKAGE_FILE).unlink()
+        code, out, err = self.run_tool("rollback")
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.backup / "pending").exists())
+        self.assertFalse((self.ha / render.PACKAGE_FILE).exists())
+        self.assertIn("you deleted it", out)
+        self.assertEqual(self.stage()[0], 0)
+
+    def test_the_next_stage_also_keeps_such_an_edit(self):
+        self.stage()
+        package = self.ha / render.PACKAGE_FILE
+        package.write_text("# mine\n")
+        code, out, err, values = self.stage()
+        self.assertEqual(code, 0, err)
+        self.assertIn("rolled back first", out)
+        self.assertIn("Kept vesselstack/packages/boat.yaml", out)
+        self.assertEqual(self.run_tool("commit")[0], 0)
+        self.assertEqual(package.read_text(), "# mine\n")
+
+    def test_only_the_newest_five_edited_copies_are_kept(self):
+        self.backup.mkdir(parents=True, mode=0o700)
+        for n in range(8):
+            folder = self.backup / f"edited-2026010{n}T000000Z"
+            folder.mkdir(mode=0o700)
+            (folder / "x").write_text("x")
+        self.stage()
+        self.apply("--force")   # nothing edited: no new copies, but prune never runs on an empty todo
+        self.stage()
+        dashboard = self.ha / render.DASHBOARD_FILE
+        dashboard.write_text("# edit\n")
+        self.run_tool("rollback")
+        self.assertLessEqual(len(list(self.backup.glob("edited-*"))), 5)
+
+    def test_status_and_check_warn_about_a_pending_apply(self):
+        self.stage()
+        for command in ("status", "check"):
+            code, out, err = self.run_tool(command)
+            self.assertIn("did not finish", out + err, command)
+            self.assertIn("sudo vesselstackctl ha-setup apply", out + err, command)
+
+    def test_corrupt_saved_answers_give_a_clean_error(self):
+        self.apply()
+        path = self.root / "config/ha-setup.json"
+        state = json.loads(path.read_text())
+        state["answers"] = {"engines": "port"}
+        path.write_text(json.dumps(state))
+        code, out, err = self.run_tool("plan")
+        self.assertEqual(code, 1)
+        self.assertIn("saved answers", err)
+        self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ STATE_REL = Path("config") / "ha-setup.json"
 MAX_FILE = 1 << 20
 SECRETS_REL = render.SECRETS_FILE
 HA_DIR = "homeassistant"
+SECRET_CHANGED = 20   # sync-secret exit status: the secrets file was rewritten (Home Assistant must restart to read it)
 
 
 class Unsafe(Exception):
@@ -128,10 +130,14 @@ class Tree:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE:
                 raise Unsafe(f"{name} is not a plain single-link regular file of sane size")
             chunks = []
+            total = 0
             while True:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
+                total += len(chunk)
+                if total > MAX_FILE:
+                    raise Unsafe(f"{name} grew beyond the size this tool will read")
                 chunks.append(chunk)
             return b"".join(chunks)
         finally:
@@ -277,6 +283,10 @@ def settings(env=None) -> dict:
 def gather(args, cfg, state, answers_doc=None, interactive=False):
     """Discover the equipment: (inventory, live probe result, answers used)."""
     saved = (state or {}).get("answers") or {}
+    try:
+        saved = inventory.validate_answers(saved)
+    except inventory.AnswerError as exc:
+        raise Fail(f"the saved answers in {Path(args.root) / STATE_REL} are not valid ({exc}); fix or remove that file")
     answers = dict(saved)
     if answers_doc is not None:
         answers.update(answers_doc)
@@ -381,6 +391,7 @@ def describe(cfg, inv, live, rows, block_plan, rendered):
         "units": cfg["units"], "boat_name": cfg["boat_name"], "signalk_url": cfg["url"],
         "token": bool(cfg["token"]), "probe": {"ok": bool(live.get("ok")), "error": live.get("error")},
         "sources": inv["sources"], "missing": inv["missing"],
+        "capped": {k: {"found": v[0], "kept": v[1]} for k, v in (inv.get("capped") or {}).items()},
         "engines": [{"id": e["id"], "label": e["label"], "detected": e["detected"]} for e in inv["engines"]],
         "batteries": [{"id": b["id"], "label": b["label"], "detected": b["detected"]} for b in inv["batteries"]],
         "tanks": [{"kind": t["kind"], "id": t["id"], "label": t["label"], "detected": t["detected"]} for t in inv["tanks"]],
@@ -416,6 +427,8 @@ def print_plan(info, written=False):
         text = ", ".join((f"{r['kind']}:" if "kind" in r else "") + f"{r['id']} \"{r['label']}\"" + ("" if r["detected"] else " (declared, no data yet)")
                          for r in rows) or "none (left out)"
         out(f"  {category} [{info['sources'].get(key, 'none')}]: {text}")
+    for key, cut in sorted((info.get("capped") or {}).items()):
+        out(f"  Note: {cut['found']} {key} were detected; only the first {cut['kept']} are generated (declare the ones you want with your own answers).")
     out(f"  Navigation: {', '.join(info['navigation']) or 'none'}   Tide: {'yes' if info['tide'] else 'no'}   Position map: {'yes' if info['position'] else 'no'}")
     out("  Entities: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(info["entities"].items())))
     out("  Files under the Home Assistant configuration directory:")
@@ -474,8 +487,9 @@ def cmd_stage(args):
     tree = Tree(args.data)
     pending = Path(args.backup) / "pending"
     if pending.exists():
-        _rollback(args)
+        _restored, edited = _rollback(args)
         print("An earlier apply did not finish; its files were rolled back first.")
+        _print_kept(edited)
     state = load_state(args.root)
     answers_doc = _stdin_answers() if args.answers_stdin else None
     interactive = not (args.yes or args.answers_stdin)
@@ -504,16 +518,16 @@ def cmd_stage(args):
         os.chmod(pending, 0o700)
         os.chmod(pending / "files", 0o700)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        _prune_edited(backup, extra=1 if any(r["action"] == "force" for r in todo) else 0)
         for n, row in enumerate(todo):
-            entry = {"rel": row["rel"], "existed": row["current"] is not None, "mode": row["mode"], "copy": f"{n}.orig"}
+            entry = {"rel": row["rel"], "existed": row["current"] is not None, "mode": row["mode"], "copy": f"{n}.orig",
+                     "wrote": sha(row["data"]) if row["data"] is not None else None}
             if row["current"] is not None:
                 _write_plain(pending / "files" / entry["copy"], row["current"], 0o600)
                 info_mode = _mode_of(tree, row["rel"])
                 entry["mode"] = info_mode if info_mode is not None else row["mode"]
                 if row["action"] == "force":
-                    kept = backup / f"edited-{stamp}"
-                    kept.mkdir(mode=0o700, exist_ok=True)
-                    _write_plain(kept / row["rel"].replace("/", "__"), row["current"], 0o600)
+                    _keep_copy(backup, stamp, row["rel"], row["current"])
             journal["files"].append(entry)
         _write_plain(pending / "journal.json", json.dumps(journal).encode(), 0o600)
     try:
@@ -549,7 +563,8 @@ def cmd_stage(args):
     changed = [r for r in rows if r["action"] in ("create", "update", "force", "delete")]
     for rel in kept:
         print(f"  Kept your edited {rel}; it was not overwritten (use --force to replace it after a backup).")
-    _write_result(args.result, {"RESULT": "ok", "CHANGED": len(changed), "CHECK": 1 if changed else 0, "KEPT": len(kept)})
+    _write_result(args.result, {"RESULT": "ok", "CHANGED": len(changed), "CHECK": 1 if changed else 0, "KEPT": len(kept),
+                                "TITLE": cfg["boat_name"]})
     return 0
 
 
@@ -560,7 +575,7 @@ def _mode_of(tree, rel):
     except Fail:
         return None
     try:
-        return stat.S_IMODE(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode)
+        return stat.S_IMODE(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode) & 0o777
     except OSError:
         return None
     finally:
@@ -591,30 +606,90 @@ def _drop(pending: Path):
         pending.rmdir()
 
 
+def _stamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _keep_copy(backup: Path, stamp: str, rel: str, data: bytes) -> Path:
+    """A root-only copy of a user-edited file under <backup>/edited-<stamp>/."""
+    kept = backup / f"edited-{stamp}"
+    kept.mkdir(mode=0o700, exist_ok=True)
+    _write_plain(kept / rel.replace("/", "__"), data, 0o600)
+    return kept
+
+
+def _prune_edited(backup: Path, keep=5, extra=0):
+    """Keep only the newest ``keep`` (less ``extra`` about to be created) edited-* copy directories."""
+    try:
+        dirs = sorted(p for p in backup.glob("edited-*") if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return
+    limit = max(keep - extra, 0)
+    for old in (dirs[:-limit] if limit else dirs):
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _print_kept(edited):
+    for rel, where in edited:
+        print(f"  Kept {rel}: it changed after the interrupted apply wrote it, so it was NOT touched. Copy: {where}.")
+
+
+def pending_exists(backup) -> bool:
+    try:
+        return (Path(backup) / "pending").exists()
+    except OSError:
+        return False
+
+
 def _rollback(args, quiet=False):
+    """Undo an unfinished apply. A file is only touched when it still has the bytes this tool wrote (the journal
+    records their sha256); anything else was edited since and is kept, with a copy in <backup>/edited-<stamp>/.
+
+    Returns (rolled_back, [(rel, copy directory)] of the files that were kept)."""
     pending = Path(args.backup) / "pending"
     raw = _read_plain(pending / "journal.json")
     if raw is None:
         if pending.is_dir():
             _drop(pending)
-        return False
+        return False, []
     journal = json.loads(raw)
     tree = Tree(args.data)
+    edited: list = []
+    stamp = _stamp()
     for entry in reversed(journal.get("files", [])):
+        rel = entry["rel"]
+        try:
+            current = tree.read(rel)
+        except (Unsafe, Fail):
+            continue   # nothing this tool wrote can sit behind a symlink or an odd file
+        orig = _read_plain(pending / "files" / entry["copy"]) if entry["existed"] else None
+        if entry["existed"] and orig is None:
+            continue
+        cur_sha = sha(current) if current is not None else None
+        if cur_sha == (sha(orig) if orig is not None else None):
+            continue   # already as it was before the apply
+        if cur_sha != entry.get("wrote"):
+            if current is None:   # the user deleted it after the apply wrote it: their choice, nothing to copy
+                edited.append((rel, "nowhere (you deleted it; it stays deleted)"))
+                continue
+            where = _keep_copy(open_backup(args.backup), stamp, rel, current)
+            edited.append((rel, str(where)))
+            continue
         if entry["existed"]:
-            copy = _read_plain(pending / "files" / entry["copy"])
-            if copy is not None:
-                tree.write(entry["rel"], copy, entry["mode"])
+            tree.write(rel, orig, entry["mode"] & 0o777)
         else:
-            tree.remove(entry["rel"])
+            tree.remove(rel)
     for rel in reversed(journal.get("created_dirs", [])):
         tree.rmdir_if_empty(rel)
     _drop(pending)
-    return True
+    if edited:
+        _prune_edited(Path(args.backup))
+    return True, edited
 
 
 def cmd_rollback(args):
-    restored = _rollback(args)
+    restored, edited = _rollback(args)
+    _print_kept(edited)
     if not args.quiet:
         print("Restored the previous Home Assistant files." if restored else "Nothing to roll back.")
     return 0
@@ -645,10 +720,10 @@ def cmd_remove_files(args):
         print(f"  Removed {rel}")
     for rel in kept:
         print(f"  Kept {rel}: you edited it. Delete it yourself when you no longer need it.")
-    if kept:
+    if kept or not args.purge:
         state["files"] = files
         state["removed"] = True
-        save_state(args.root, state)
+        save_state(args.root, state)   # keeps the saved labels (answers) for the next apply
     else:
         try:
             os.unlink(Path(args.root) / STATE_REL)
@@ -676,17 +751,25 @@ def cmd_sync_secret(args):
         print("The new Signal K read token cannot be written safely to the Home Assistant secrets file.", file=sys.stderr)
         return 1
     data = render.secrets_text(token).encode()
-    if data != current:
-        tree.write(SECRETS_REL, data, 0o600)
-        state["files"][SECRETS_REL] = sha(data)
-        state["secret_empty"] = not token
-        save_state(args.root, state)
-    print("Updated the Signal K token in the Home Assistant secrets file. Home Assistant keeps the old token until it restarts: docker restart vesselstack-homeassistant")
-    return 0
+    if data == current:
+        return 0
+    tree.write(SECRETS_REL, data, 0o600)
+    state["files"][SECRETS_REL] = sha(data)
+    state["secret_empty"] = not token
+    save_state(args.root, state)
+    print("Updated the Signal K token in the Home Assistant secrets file.")
+    return SECRET_CHANGED
+
+
+def _pending_warning(args):
+    if pending_exists(args.backup):
+        return ["an earlier ha-setup apply did not finish (its files are not committed). Fix: sudo vesselstackctl ha-setup apply "
+                "(rolls the unfinished files back first, keeping anything you edited since) or: sudo vesselstackctl ha-setup remove"]
+    return []
 
 
 def _warnings(args, cfg, state):
-    warn = []
+    warn = _pending_warning(args)
     if not state or state.get("removed"):
         return warn
     fix = "sudo vesselstackctl ha-setup apply"
@@ -723,10 +806,14 @@ def _warnings(args, cfg, state):
         if current is None:
             warn.append(f"generated file {rel} is missing. Fix: {fix}")
     block = getattr(args, "block_state", "")
-    if block in ("none", "missing", "conflict") and state.get("files"):
+    if block == "conflict+managed" and state.get("files"):
+        warn.append("Home Assistant's configuration.yaml has your own homeassistant: section AND the VesselStack managed block: a "
+                    "duplicate key may silently override one of them. Remove the block (sudo vesselstackctl ha-setup remove) "
+                    "and add `packages: !include_dir_named vesselstack/packages` inside your own section")
+    elif (block in ("none", "missing") or block.startswith("conflict")) and state.get("files"):
         warn.append("Home Assistant's configuration.yaml no longer includes the VesselStack packages"
                     + (" (it has its own homeassistant: section: add the line `packages: !include_dir_named vesselstack/packages` inside it)"
-                       if block == "conflict" else f". Fix: {fix}"))
+                       if block.startswith("conflict") else f". Fix: {fix}"))
     return warn
 
 
@@ -735,6 +822,8 @@ def cmd_status(args):
     state = load_state(args.root)
     if not state or (state.get("removed") and not state.get("files")):
         print("Home Assistant starter setup: not generated. See what it would create: sudo vesselstackctl ha-setup plan")
+        for line in _pending_warning(args):
+            print(f"WARN {line}")
         return 0
     print(f"Home Assistant starter setup: generated {state.get('generated_at', '?')} (units {state.get('units')}, dashboard '{state.get('boat_name')}')")
     if state.get("removed"):
@@ -757,6 +846,8 @@ def cmd_check(args):
     cfg = settings()
     state = load_state(args.root)
     if not state or state.get("removed"):
+        for line in _pending_warning(args):
+            print(f"WARN Home Assistant starter setup: {line}", file=sys.stderr)
         return 0
     warns = _warnings(args, cfg, state)
     for line in warns:
@@ -798,6 +889,7 @@ def parser():
         sp.add_argument("--yes", action="store_true")
         sp.add_argument("--answers-stdin", action="store_true")
         sp.add_argument("--quiet", action="store_true")
+        sp.add_argument("--purge", action="store_true")
         sp.set_defaults(func=fn)
     return p
 
@@ -810,7 +902,7 @@ def main(argv=None) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         _write_result(getattr(args, "result", ""), {"RESULT": "error", "MESSAGE": f"refused: {exc}"})
         return 11
-    except (Fail, inventory.AnswerError, ValueError, OSError) as exc:
+    except (Fail, inventory.AnswerError, ValueError, OSError, KeyError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         _write_result(getattr(args, "result", ""), {"RESULT": "error", "MESSAGE": str(exc)})
         return 1

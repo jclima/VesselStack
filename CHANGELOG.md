@@ -29,7 +29,17 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   questions. The only `configuration.yaml` change is one managed block (`packages: !include_dir_named`); an existing
   top-level `homeassistant:` section is left byte-identical and the line to add is printed. `apply` runs Home
   Assistant's `check_config` first, restores everything on rejection and asks before restarting. Edited files are
-  never overwritten without `--force` (which backs them up root-only). `status` and `vesselstackctl doctor` warn when
+  never overwritten without `--force` (which backs them up root-only); rolling back an unfinished `apply` only reverts
+  files that still have the bytes it wrote (anything you edited meanwhile is kept and copied to `edited-<time>/`, newest
+  five kept), the result is recorded before the restart, and Ctrl-C/`kill` restores the previous configuration. `remove`
+  asks first (`--yes`), keeps your saved labels unless `--purge`, strips our block even next to your own `homeassistant:`
+  section, and rolls a pending apply back first; `status`/`doctor` WARN about a pending apply. A changed Signal K token
+  restarts Home Assistant when it is running. Labels and `BOAT_NAME` are reduced to ASCII and 32 characters; changing
+  `BOAT_UNITS` changes the unit of existing statistics (fuel volume and flow have no device class to convert); stale
+  detection needs the Pi clock to agree with Signal K; sensors stay in Home Assistant's entity registry after `remove`
+  (delete them in Settings, Devices & services, Entities). Quoted `"homeassistant":` keys count as yours, and a line that
+  mentions `vesselstack/packages` (for example under your own `packages:`) counts as wired by hand. CI installs
+  hash-pinned `tests/requirements.txt` (PyYAML, Jinja2) so the round-trip tests fail instead of skipping. `status` and `vesselstackctl doctor` warn when
   `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token changed since generation; `signalk-token request|clear`
   keeps the generated secrets file in step. Never run by the installer. Rollback: `sudo vesselstackctl ha-setup remove`
   (deletes the block and unedited generated files, lists edited ones). Not yet verified on a real Home Assistant; see

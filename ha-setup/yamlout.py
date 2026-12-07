@@ -30,13 +30,18 @@ class Tag:
         return f"!{self.name} {self.value}"
 
 
+_ESCAPE = re.compile("[\x7f-\x9f\u2028\u2029\ufffe\uffff]")
+
+
 def quote(text: str) -> str:
-    """JSON double-quoted scalar; characters YAML treats as line breaks are escaped."""
+    """JSON double-quoted scalar; DEL, C1 controls, line-break and non-character code points are escaped."""
     for char in text:
         if ord(char) > 0xFFFF:
             raise ValueError("characters outside the Basic Multilingual Plane are not supported")
+        if 0xD800 <= ord(char) <= 0xDFFF:
+            raise ValueError("unpaired surrogate")
     out = json.dumps(text, ensure_ascii=False)
-    return out.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").replace("\u0085", "\\u0085")
+    return _ESCAPE.sub(lambda m: "\\u%04x" % ord(m.group()), out)
 
 
 def _key(key) -> str:
@@ -61,7 +66,10 @@ def _scalar(value) -> str:
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError("non-finite number")
-        return repr(value)
+        text = repr(value)
+        if "e" in text and "." not in text:   # YAML 1.1 (PyYAML) reads 1e-05 as a string; 1.0e-05 is a float
+            text = text.replace("e", ".0e", 1)
+        return text
     if isinstance(value, str):
         return quote(value)
     raise TypeError(f"cannot emit {type(value).__name__}")

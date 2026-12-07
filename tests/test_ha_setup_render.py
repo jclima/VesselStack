@@ -1,6 +1,7 @@
 """Generated Home Assistant YAML for `vesselstackctl ha-setup`: valid, consistent, private-name free."""
 import datetime
 import json
+import os
 import math
 import re
 import sys
@@ -49,7 +50,9 @@ try:
 
     def load_yaml(text):
         return yaml.load(text, _Loader)
-except ImportError:  # the host has no PyYAML: the round-trip tests skip
+except ImportError:  # the host has no PyYAML: the round-trip tests skip (CI installs it and must not skip)
+    if os.environ.get("CI"):
+        raise
     yaml = None
 
 
@@ -279,6 +282,8 @@ class JinjaTests(unittest.TestCase):
         try:
             import jinja2
         except ImportError:
+            if os.environ.get("CI"):
+                raise
             raise unittest.SkipTest("jinja2 is not installed")
         cls.jinja2 = jinja2
 
@@ -372,6 +377,30 @@ class JinjaTests(unittest.TestCase):
         self.assertIn("- sensor.room_b: 12 %", text)
         self.assertNotIn("sensor.vesselstack_x", text)
         self.assertNotIn("sensor.gone", text)
+
+
+
+class EmitterEdgeTests(unittest.TestCase):
+    def test_small_floats_keep_a_dot_so_yaml_reads_them_as_numbers(self):
+        for value in (1e-05, 1e16, 2.5e-10):
+            text = yamlout.dump({"v": value})
+            self.assertIn(".", text.split(": ")[1].split("e")[0], text)
+            if yaml:
+                self.assertEqual(yaml.safe_load(text), {"v": value})
+
+    def test_control_and_non_character_code_points_are_escaped(self):
+        for char in ("\x7f", "\x80", "\x9f", "\ufffe", "\uffff", "\u0085"):
+            out = yamlout.quote("a" + char + "b")
+            self.assertNotIn(char, out)
+            self.assertIn("\\u", out)
+            if yaml:
+                self.assertEqual(yaml.safe_load(out), "a" + char + "b")
+
+    def test_fuel_endurance_divisor_is_floored(self):
+        inv, out = rendered("signalk-self-twin")
+        text = "".join(data.decode() for data, _mode in out.files.values())
+        if "fuel endurance" in text:
+            self.assertIn("| max", text)
 
 
 if __name__ == "__main__":

@@ -302,7 +302,7 @@ class Build:
                 eid2, slug2 = self.reg.add("sensor", name)
                 sensors.append({"name": name, "unique_id": slug2, "unit_of_measurement": "h", "device_class": "duration",
                                 "icon": "mdi:timer-outline",
-                                "state": "{{ (states('" + eid + "') | float(0) / states('" + rate_entity + "') | float(1)) | round(1) }}",
+                                "state": "{{ (states('" + eid + "') | float(0) / ([states('" + rate_entity + "') | float(1), 0.5] | max)) | round(1) }}",
                                 "availability": "{{ has_value('" + eid + "') and states('" + rate_entity + "') | float(0) > 0.5 }}"})
                 self.ent["tpl"]["fuel_endurance"] = eid2
                 speed = self.ent["nav"].get("speed_over_ground")

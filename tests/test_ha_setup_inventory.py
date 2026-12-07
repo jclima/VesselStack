@@ -161,5 +161,18 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(inventory.answers_of(again), inventory.answers_of(inv))
 
 
+
+class CapTests(unittest.TestCase):
+    def test_probe_rows_are_capped_like_answers(self):
+        from unittest import mock
+        found = {"engines": {f"e{n:02d}": {} for n in range(inventory.MAX_ENGINES + 3)},
+                 "batteries": {}, "tanks": {}, "singles": set()}
+        with mock.patch.object(inventory, "detect", return_value=found):
+            inv = build(probe={"ok": True, "error": None, "paths": set(), "has_position": False})
+        self.assertEqual(len(inv["engines"]), inventory.MAX_ENGINES)
+        self.assertEqual([e["id"] for e in inv["engines"]][0], "e00")
+        self.assertEqual(inv["capped"]["engines"], (inventory.MAX_ENGINES + 3, inventory.MAX_ENGINES))
+
+
 if __name__ == "__main__":
     unittest.main()

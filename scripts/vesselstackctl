@@ -412,7 +412,7 @@ Commands:
                                or all interfaces (never changes other listeners)
   ha-http sync|status          Re-apply or show the managed Home Assistant http bind block
                                (HOMEASSISTANT_BIND_ADDRESS); used by the installer and lan
-  ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--no-restart]]
+  ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--purge] [--no-restart]]
                                Optional Home Assistant starter: generate Signal K sensors and a
                                dashboard for this boat (units from BOAT_UNITS). plan writes
                                nothing; apply asks about engines, batteries and tanks, adds one
@@ -2300,18 +2300,37 @@ signalk_token_restart() {
     if nodered_ready && "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -x nodered >/dev/null; then
         "${COMPOSE[@]}" up -d --no-deps nodered >/dev/null || echo "WARN: could not restart Node-RED" >&2
     fi
+    # Home Assistant reads its secrets file only at start: restart it when the generated token file changed.
+    if [ "${HA_SECRET_CHANGED:-0}" = 1 ]; then
+        HA_SECRET_CHANGED=0
+        if "${COMPOSE[@]}" ps --status running --services 2>/dev/null </dev/null | grep -Fx homeassistant >/dev/null; then
+            if "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null; then
+                echo "Home Assistant restarted so it loads the new Signal K token."
+            else
+                echo "WARN: could not restart Home Assistant; run: docker restart vesselstack-homeassistant" >&2
+            fi
+        fi
+    fi
     return 0
 }
 
 # Keep the Home Assistant starter's secrets file in step with the Signal K read token (only when `ha-setup apply`
 # generated one). The token travels in the environment, never on a command line; a failure only warns.
+# Sets HA_SECRET_CHANGED=1 when the secrets file was rewritten (sync-secret exits 20), so the caller restarts Home Assistant.
+HA_SECRET_CHANGED=0
 ha_setup_sync_secret() {
-    local tool="${VESSELSTACK_ROOT:-}/ha-setup/hasetup.py"
+    local tool="${VESSELSTACK_ROOT:-}/ha-setup/hasetup.py" rc=0
+    HA_SECRET_CHANGED=0
     [ -r "$tool" ] || return 0
     [ -e "${VESSELSTACK_ROOT:-}/config/ha-setup.json" ] || return 0
     HASETUP_TOKEN=$1 python3 -I -B "$tool" sync-secret --root "$VESSELSTACK_ROOT" --data "${VESSELSTACK_DATA:-}" \
-        --backup "${SYSTEM_ROOT:-}/var/lib/vesselstack/ha-setup-backup" ||
-        echo "WARN: could not update the Home Assistant starter's Signal K token; run: sudo vesselstackctl ha-setup apply" >&2
+        --backup "${SYSTEM_ROOT:-}/var/lib/vesselstack/ha-setup-backup" || rc=$?
+    case "$rc" in
+        0) ;;
+        20) HA_SECRET_CHANGED=1 ;;
+        *) echo "WARN: could not update the Home Assistant starter's Signal K token; run: sudo vesselstackctl ha-setup apply" >&2 ;;
+    esac
+    return 0
 }
 
 # Write TOKEN everywhere it is read, then restart the readers.
@@ -2770,15 +2789,17 @@ ha_tool() { python3 -I -c "$HA_TOOL" "$1" "$VESSELSTACK_DATA" "$2" "${@:3}"; }
 ha_http_state() { ha_block_state http; }
 
 # The state of one managed block (http or packages) in configuration.yaml, read through ha_tool. The scan
-# skips the contents of every managed block (ours and the other one) and looks for the user's own top-level key
-# only outside them. A `packages:` line the user wrote themselves (outside any block) counts as "manual".
-# Prints missing, none, managed:VALUE, manual, conflict, unsafe or broken.
+# skips the contents of the block it manages and looks for the user's own top-level key only outside it (the http
+# scan is exactly what it always was). A line the user wrote themselves that wires vesselstack/packages in (outside
+# any block, not a comment) counts as "manual".
+# Prints missing, none, managed:VALUE, manual, conflict, conflict+managed (their own section AND our block),
+# unsafe or broken.
 ha_block_state() {
     local name=$1 content rc=0 begin end keys field manual=''
     case "$name" in
         http) begin=$HA_BLOCK_BEGIN end=$HA_BLOCK_END keys='^http[[:space:]]*:' field='server_host:' ;;
         packages) begin=$HA_PKG_BEGIN end=$HA_PKG_END keys=$(ha_pkg_keys) field=''
-            manual='^[[:space:]]+packages:[[:space:]]*!include_dir_named[[:space:]]+vesselstack/packages[[:space:]]*(#.*)?$' ;;
+            manual='vesselstack/packages' ;;
         *) printf broken; return 0 ;;
     esac
     content=$(ha_tool get configuration.yaml 2>/dev/null) || rc=$?
@@ -2786,19 +2807,16 @@ ha_block_state() {
         if [ "$rc" -eq 10 ]; then printf missing; else printf unsafe; fi
         return 0
     fi
-    printf '%s\n' "$content" | awk -v begin="$begin" -v end="$end" -v keys="$keys" -v field="$field" -v manual="$manual" \
-        -v mark="$HA_BLOCK_MARK" -v markend="$HA_BLOCK_MARK_END" '
-        $0 == begin { if (inb || inother) bad = 1; inb = 1; nb++; next }
+    printf '%s\n' "$content" | awk -v begin="$begin" -v end="$end" -v keys="$keys" -v field="$field" -v manual="$manual" '
+        $0 == begin { if (inb) bad = 1; inb = 1; nb++; next }
         $0 == end { if (!inb) bad = 1; inb = 0; next }
         inb { if (field != "" && $1 == field) { addr = $2; gsub(/["'"'"']/, "", addr) } ; next }
-        index($0, mark) == 1 { inother = 1; next }
-        index($0, markend) == 1 { inother = 0; next }
-        inother { next }
         $0 ~ keys { user = 1 }
-        manual != "" && $0 ~ manual { man = 1 }
+        manual != "" && $0 !~ /^[ \t]*#/ && index($0, manual) { man = 1 }
         END {
-            if (bad || inb || inother || nb > 1) print "broken"
+            if (bad || inb || nb > 1) print "broken"
             else if (user && man && nb == 0) print "manual"
+            else if (user && nb == 1) print "conflict+managed"
             else if (user) print "conflict"
             else if (nb == 1) print "managed:" addr
             else print "none"
@@ -2942,8 +2960,6 @@ ha_http_command() {
 # The python tool never calls back here and never sees the Signal K token on a command line.
 HA_PKG_BEGIN='# BEGIN VESSELSTACK MANAGED packages - do not edit; remove with: sudo vesselstackctl ha-setup remove'
 HA_PKG_END='# END VESSELSTACK MANAGED packages'
-HA_BLOCK_MARK='# BEGIN VESSELSTACK MANAGED '
-HA_BLOCK_MARK_END='# END VESSELSTACK MANAGED '
 HA_SETUP_BACKUP_DIR="$SYSTEM_ROOT/var/lib/vesselstack/ha-setup-backup"
 
 # Run the python tool with the installed configuration (settings travel in the environment, never as arguments).
@@ -2957,16 +2973,16 @@ ha_setup_tool() {
         --backup "$HA_SETUP_BACKUP_DIR" "$@"
 }
 
-# The top-level configuration.yaml keys that make our block impossible (a second one is a Home Assistant error),
-# as an awk regex.
+# The top-level configuration.yaml keys our block would duplicate (a second copy would override the first or be
+# rejected, depending on the Home Assistant version), as an awk regex. The key may be quoted.
 ha_pkg_keys() {
     local keys
     keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
     [ -n "$keys" ] || keys=homeassistant
-    printf '^(%s)[[:space:]]*:' "$(printf '%s' "$keys" | tr -s ' ' '|')"
+    printf '^["'"'"']?(%s)["'"'"']?[[:space:]]*:' "$(printf '%s' "$keys" | tr -s ' ' '|')"
 }
 
-# missing, none, managed, manual (the user wired the package line themselves), conflict, unsafe or broken.
+# missing, none, managed, manual (the user wired the package line themselves), conflict, conflict+managed, unsafe or broken.
 ha_pkg_state() {
     local state
     state=$(ha_block_state packages)
@@ -2986,6 +3002,7 @@ ha_pkg_plan() {
     state=$(ha_pkg_state)
     case "$state" in
         unsafe|broken|conflict) printf '%s' "$state" ;;
+        conflict+managed) printf conflict ;;
         manual) printf noop ;;
         missing) printf create ;;
         none) printf add ;;
@@ -3001,11 +3018,14 @@ ha_pkg_manual_help() {
     keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
     cat >&2 <<EOF
 Home Assistant: your configuration.yaml already has its own top-level section VesselStack's packages
-need ($keys), so VesselStack made NO change to it (Home Assistant rejects a second one). Add this line
+need ($keys), so VesselStack made NO change to it. A second copy of that key could silently override
+yours (Home Assistant may only warn about a duplicate key), so VesselStack never adds one. Add this line
 inside YOUR homeassistant: section:
     packages: !include_dir_named vesselstack/packages
-(if you already have a 'packages:' key there, merge it by hand), then run this command again: the generated
-files are only written once the line is there.
+If you already have your own 'packages:' key there, keep it and add this entry under it instead:
+    packages:
+      vesselstack: !include vesselstack/packages/boat.yaml
+Then run this command again: the generated files are only written once that line is there.
 File: $(ha_config_file)
 EOF
 }
@@ -3113,8 +3133,33 @@ ha_setup_status() {
     ha_setup_tool status --block-state "$(ha_pkg_state)"
 }
 
+# 1 while an apply has staged files but not committed them; 1 once it may have changed configuration.yaml.
+HA_APPLY_OPEN=0
+HA_APPLY_BLOCK=0
+HA_SETUP_RESULT=''
+
+# Undo the staged files. The tool only touches a file that still has the bytes it wrote; anything the user edited
+# since is kept (with a copy in the root-only backup directory) and listed.
+ha_setup_rollback() {
+    if ha_setup_tool rollback --quiet; then return 0; fi
+    echo "Home Assistant: the generated files could NOT be rolled back automatically; run: sudo vesselstackctl ha-setup apply (it retries the rollback first)." >&2
+    return 1
+}
+
+# INT, TERM or HUP between staging and the commit: put configuration.yaml and the files back.
+ha_setup_on_signal() {
+    trap - INT TERM HUP
+    if [ "$HA_APPLY_OPEN" -eq 1 ]; then
+        echo "Interrupted before the change was committed; restoring the previous Home Assistant configuration." >&2
+        if [ "$HA_APPLY_BLOCK" -eq 1 ]; then ha_pkg_restore; fi
+        ha_setup_rollback || true
+    fi
+    [ -z "$HA_SETUP_RESULT" ] || rm -f -- "$HA_SETUP_RESULT"
+    exit 130
+}
+
 ha_setup_apply_run() {
-    local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 out flags
+    local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 out flags title
     flags=()
     ha_running || {
         echo "Home Assistant is not running; start it first (sudo vesselstackctl start). Apply checks the new configuration inside the container before anything is restarted." >&2
@@ -3130,12 +3175,17 @@ ha_setup_apply_run() {
     [ "$force" -eq 1 ] && flags+=(--force)
     [ "$answers" -eq 1 ] && flags+=(--answers-stdin)
     ha_setup_backup_init || return 1
-    ha_setup_tool stage --block-plan "$plan" --result "$result" ${flags[@]+"${flags[@]}"} || return $?
+    HA_APPLY_OPEN=1
+    HA_APPLY_BLOCK=0
+    ha_setup_tool stage --block-plan "$plan" --result "$result" ${flags[@]+"${flags[@]}"} || { rc=$?; HA_APPLY_OPEN=0; return "$rc"; }
     check=$(ha_setup_result "$result" CHECK)
+    title=$(ha_setup_result "$result" TITLE)
     if [ "$changed_block" -eq 1 ]; then
+        HA_APPLY_BLOCK=1
         ha_pkg_write "$plan" </dev/null || rc=$?
         if [ "$rc" -ne 0 ]; then
-            ha_setup_tool rollback --quiet >/dev/null || true
+            ha_setup_rollback || true
+            HA_APPLY_OPEN=0
             if [ "$rc" -eq 11 ]; then ha_pkg_manual_help_broken; return 3; fi
             echo "Could not update configuration.yaml; the generated files were rolled back." >&2
             return 1
@@ -3145,16 +3195,25 @@ ha_setup_apply_run() {
     if [ "$check" = 1 ]; then
         if ! out=$(ha_check_config 2>&1); then
             [ "$changed_block" -eq 0 ] || ha_pkg_restore
-            ha_setup_tool rollback --quiet >/dev/null || true
             printf '%s\n' "$out" | tail -n 20 >&2
-            echo "Home Assistant rejected the new configuration; the previous files were restored and nothing was restarted." >&2
+            if ha_setup_rollback; then
+                echo "Home Assistant rejected the new configuration; the previous files were restored and nothing was restarted." >&2
+            else
+                echo "Home Assistant rejected the new configuration and nothing was restarted, but the previous files were NOT all restored (see above)." >&2
+            fi
+            HA_APPLY_OPEN=0
             return 1
         fi
+    fi
+    # The configuration passed: record it now, before the restart, so an interruption from here on never rolls
+    # back files that a running Home Assistant may already be reading (or that the user starts editing).
+    ha_setup_tool commit || { HA_APPLY_OPEN=0; echo "The files are in place but their record could not be saved; run apply again." >&2; return 1; }
+    HA_APPLY_OPEN=0
+    if [ "$check" = 1 ]; then
         [ "$changed_block" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
         ha_setup_restart "$restart" || rc=1
     fi
-    ha_setup_tool commit || { echo "The files are in place but their record could not be saved; run apply again." >&2; return 1; }
-    echo "Home Assistant starter setup applied. Dashboard (also in the Home Assistant sidebar): http://$(hostname):8123/vesselstack-boat"
+    echo "Home Assistant starter setup applied${title:+ (dashboard title \"$title\")}. Dashboard (also in the Home Assistant sidebar): http://$(hostname):8123/vesselstack-boat"
     return "$rc"
 }
 
@@ -3170,19 +3229,32 @@ ha_setup_apply() {
         esac
     done
     [ "$yes" -eq 0 ] || [ "$restart" = no ] || restart=yes
-    result=$(mktemp "${TMPDIR:-/tmp}/vesselstack-ha-setup.XXXXXX") || return 1
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    HA_SETUP_RESULT=$result HA_APPLY_OPEN=0 HA_APPLY_BLOCK=0
+    trap ha_setup_on_signal INT TERM HUP
     ha_setup_apply_run "$yes" "$force" "$restart" "$answers" "$result" || rc=$?
+    trap - INT TERM HUP
     rm -f -- "$result"
+    HA_SETUP_RESULT=''
     return "$rc"
 }
 
 ha_setup_remove_run() {
-    local restart=$1 result=$2 state out rc=0 removed_block=0
+    local restart=$1 result=$2 purge=$3 state out rc=0 removed_block=0 pflag
+    pflag=()
+    [ "$purge" -eq 0 ] || pflag+=(--purge)
+    if [ -d "$HA_SETUP_BACKUP_DIR/pending" ]; then
+        echo "An earlier apply did not finish; rolling its files back first (anything you edited since is kept)."
+        ha_setup_rollback || return 1
+    fi
     state=$(ha_pkg_state </dev/null)
     case "$state" in
         unsafe|broken) ha_pkg_manual_help_broken; return 3 ;;
         managed) removed_block=1 ;;
-        manual) echo "Home Assistant: configuration.yaml has the packages line you added yourself; remove 'packages: !include_dir_named vesselstack/packages' from it by hand." ;;
+        conflict+managed) removed_block=1
+            echo "Home Assistant: configuration.yaml also has its own top-level section; only VesselStack's managed block is removed, your section is left as it is." ;;
+        manual) echo "Home Assistant: configuration.yaml has the packages line you added yourself; remove it by hand (the line that mentions vesselstack/packages)." ;;
         conflict) echo "Home Assistant: configuration.yaml has its own top-level section; VesselStack's managed block is not in it, so it was not changed." ;;
     esac
     if [ "$removed_block" -eq 1 ]; then
@@ -3203,7 +3275,11 @@ ha_setup_remove_run() {
         ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
         echo "Home Assistant: removed the managed packages block from configuration.yaml."
     fi
-    ha_setup_tool remove-files --result "$result" || return $?
+    ha_setup_tool remove-files --result "$result" ${pflag[@]+"${pflag[@]}"} || return $?
+    if [ "$purge" -eq 0 ]; then
+        echo "Your saved equipment labels were kept for the next apply (forget them with: sudo vesselstackctl ha-setup remove --purge)."
+    fi
+    echo "The sensors stay in Home Assistant's entity registry until you delete them there (Settings > Devices & services > Entities, filter 'VesselStack', select all, Remove selected). The dashboard is registered from the generated package file, so it leaves the sidebar when Home Assistant restarts."
     if ha_running && { [ "$removed_block" -eq 1 ] || [ "$(ha_setup_result "$result" REMOVED)" != 0 ]; }; then
         ha_setup_restart "$restart" || rc=1
     fi
@@ -3211,23 +3287,29 @@ ha_setup_remove_run() {
 }
 
 ha_setup_remove() {
-    local restart=ask arg result rc=0
+    local restart=ask yes=0 purge=0 arg result reply rc=0
     for arg in "$@"; do
         case "$arg" in
-            --yes) [ "$restart" = no ] || restart=yes ;;
+            --yes) yes=1; [ "$restart" = no ] || restart=yes ;;
+            --purge) purge=1 ;;
             --no-restart) restart=no ;;
-            *) echo "Usage: vesselstackctl ha-setup remove [--yes] [--no-restart]" >&2; return 2 ;;
+            *) echo "Usage: vesselstackctl ha-setup remove [--yes] [--purge] [--no-restart]" >&2; return 2 ;;
         esac
     done
-    result=$(mktemp "${TMPDIR:-/tmp}/vesselstack-ha-setup.XXXXXX") || return 1
-    ha_setup_remove_run "$restart" "$result" || rc=$?
+    if [ "$yes" -eq 0 ] && ! { [ -t 0 ] && read -r -p "Remove the VesselStack Home Assistant sensors and dashboard (files you edited are kept)? [y/N] " reply && case "$reply" in y|Y|yes|YES) true ;; *) false ;; esac; }; then
+        echo "Nothing was removed (answer yes on a terminal, or pass --yes)." >&2
+        return 1
+    fi
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    ha_setup_remove_run "$restart" "$result" "$purge" || rc=$?
     rm -f -- "$result"
     return "$rc"
 }
 
 # doctor: staleness of the generated files against BOAT_UNITS, BOAT_NAME, SIGNALK_URL and the Signal K token.
 check_ha_setup() {
-    [ -e "$VESSELSTACK_ROOT/config/ha-setup.json" ] || return 0
+    [ -e "$VESSELSTACK_ROOT/config/ha-setup.json" ] || [ -d "$HA_SETUP_BACKUP_DIR/pending" ] || return 0
     ha_setup_tool check --block-state "$(ha_pkg_state)" || true
 }
 
@@ -3239,7 +3321,7 @@ ha_setup_command() {
         apply) ha_setup_apply "$@" ;;
         status) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-setup status" >&2; return 2; }; ha_setup_status ;;
         remove) ha_setup_remove "$@" ;;
-        *) echo "Usage: vesselstackctl ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--no-restart]]" >&2
+        *) echo "Usage: vesselstackctl ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--purge] [--no-restart]]" >&2
            return 2 ;;
     esac
 }
