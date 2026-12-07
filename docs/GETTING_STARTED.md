@@ -41,18 +41,18 @@ installer. `-t` gives the session a terminal so the installer can ask questions:
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
 ```
 
-The URL pins release `v0.10.0`, so it installs that release whatever GitHub marks as Latest
-(`--version 0.10.0` selects the same release). The form `.../releases/latest/download/get-vesselstack.sh`
+The URL pins release `v0.10.1`, so it installs that release whatever GitHub marks as Latest
+(`--version 0.10.1` selects the same release). The form `.../releases/latest/download/get-vesselstack.sh`
 points to whichever release GitHub marks Latest, which is not necessarily the newest one. For a
 lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
-**0.10.0 is a pre-release.** It was tested on a Debian 13 arm64 virtual machine and on a Raspberry Pi,
-but the 48-hour soak is still to do, so the stable Latest release is 0.9.1. Use the command above on a
-lab Pi, and read the 0.10.0 upgrade notes in the [changelog](../CHANGELOG.md#0100---2026-12-06) before
-you update. For a boat, install 0.9.1 until 0.10.0 is promoted:
+**0.10.1 is a pre-release.** 0.10.0 was tested on a Debian 13 arm64 virtual machine and on a Raspberry Pi;
+0.10.1 is a patch on it whose update path is still to be exercised on the maintainer's boat Pi, and the 48-hour soak is still to do, so the stable Latest release is 0.9.1. Use the command above on a
+lab Pi, and read the 0.10.0 and 0.10.1 upgrade notes in the [changelog](../CHANGELOG.md#0100---2026-12-06) before
+you update. For a boat, install 0.9.1 until 0.10.x is promoted:
 
 ```bash
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash
