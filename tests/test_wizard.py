@@ -516,7 +516,7 @@ class CliWizardTests(unittest.TestCase):
                    "y", "12345", "123456789", "b", "", "ABCD1", "11.5", "3.8",
                    "2", "http://192.0.2.10:3000",
                    "y", "y", "", "",   # CAN on, vcan on (interface becomes vcan0), interface, bitrate
-                   "n", "", "?", "", "1", "y", "", "", "", "y", "", "n", "22,8080", "-", "14d", "", "", "n", "s"]
+                   "n", "", "", "?", "", "1", "y", "", "", "", "y", "", "n", "22,8080", "-", "14d", "", "", "n", "s"]
         result, output = drive(answers, strict=True)
         self.assertIsInstance(result, dict, output)
         self.assertEqual(result["BOAT_NAME"], "Sea Wolf")
@@ -571,14 +571,14 @@ class CliWizardTests(unittest.TestCase):
         self.assertNotIn("123456789", output); self.assertNotIn("ABCD1", output)
 
     def test_quit_and_ended_input(self):
-        self.assertIsNone(drive([""] * 20 + ["q"], strict=True)[0])
+        self.assertIsNone(drive([""] * 21 + ["q"], strict=True)[0])
         self.assertEqual(drive([""] * 3, strict=True)[0], "aborted")
-        self.assertEqual(drive([""] * 20, strict=True)[0], "aborted")   # no review answer
+        self.assertEqual(drive([""] * 21, strict=True)[0], "aborted")   # no review answer
 
     def test_edit_a_section_from_the_review(self):
-        result, _ = drive([""] * 20 + ["e", "1", "Edited"] + [""] * 5 + ["s"], strict=True)
+        result, _ = drive([""] * 21 + ["e", "1", "Edited"] + [""] * 5 + ["s"], strict=True)
         self.assertEqual(result["BOAT_NAME"], "Edited")
-        result, output = drive([""] * 20 + ["e", "99", "x", "s"], strict=True)
+        result, output = drive([""] * 21 + ["e", "99", "x", "s"], strict=True)
         self.assertIn("Please enter a section number", output)
 
     def test_set_option_uses_the_same_rules(self):
@@ -841,7 +841,7 @@ class CliCommandTests(unittest.TestCase):
     def test_answers_from_a_descriptor_and_early_end(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "vesselstack.env"
-            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 19 + "s\n")
+            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 20 + "s\n")
             with open(answers, "rb") as handle:
                 result = subprocess.run([sys.executable, "-I", str(ROOT / "vesselstack-wizard.py"), "--cli", "--input-fd", str(handle.fileno()), "--output", str(out)],
                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, pass_fds=(handle.fileno(),))

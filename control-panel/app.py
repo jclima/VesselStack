@@ -820,6 +820,10 @@ def compose_base() -> list[str]:
     tls_override = ROOT / "compose.mqtt-tls.yml"
     if tls_override.is_file():
         files += ["-f", str(tls_override)]
+    # Likewise the Home Assistant Bluetooth override: without it a recreated homeassistant loses /run/dbus.
+    bluetooth_override = ROOT / "compose.homeassistant-bluetooth.yml"
+    if bluetooth_override.is_file():
+        files += ["-f", str(bluetooth_override)]
     return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), *files]
 
 
