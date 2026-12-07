@@ -1444,7 +1444,7 @@ off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overri
 VesselStack package (`ha-setup`) still uses it (`ha-setup remove` likewise keeps the block while this package exists), runs
 `check_config`, deletes the InfluxDB entry (needs the administrator token again), deletes the InfluxDB authorization, and sets
 the setting to `false`. No restart is needed and no repair is left. History already recorded stays in the bucket until the
-30-day retention removes it. `disable` first reads the current state and stops with the error (changing nothing) when that fails. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
+30-day retention removes it. `disable` first reads the current state and stops with the error (changing nothing) when that fails. Its prompt says that it deletes the InfluxDB entry that points at VesselStack's bucket even if VesselStack did not create it. With Home Assistant disabled (`VESSELSTACK_DISABLED_COMPONENTS`) and an entry recorded, it cannot reach Home Assistant: it prints the manual steps (Settings > Devices & services > InfluxDB > Delete), still removes the package and block, revokes the token and clears the record. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
 (`config/.ha-influx-revoke-pending`) makes the next `ha-influx` command retry, and `doctor` warns meanwhile. By hand instead:
 delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/influxdb.yaml`; and revoke the
 `vesselstack-homeassistant-writer` token in the InfluxDB UI.
@@ -1452,8 +1452,9 @@ delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/in
 **Before downgrading** below the release that adds this command (0.11), run `sudo vesselstackctl ha-influx disable`: an older
 release does not know the filters package or the pending marker, and a package without its entry raises a repair in Home Assistant.
 
-**Limits.** A section of your own `influxdb:` in your Home Assistant YAML is detected only in `configuration.yaml` (outside our
-block), the top-level `*.yaml` files and `packages/`; elsewhere it is not seen. The points check needs a read token that can
+**Limits.** A section of your own `influxdb:` in your Home Assistant YAML is detected in `configuration.yaml` (outside our
+block), the top-level `*.yaml` files (top-level key), the files in `packages/` and `vesselstack/packages/` (the key at any depth, so a
+package's own `influxdb:` counts), and the plain relative files and directories that `configuration.yaml` includes; elsewhere it is not seen. The points check needs a read token that can
 read the bucket. Verified so far against a real Home Assistant 2026.6.4 and InfluxDB 2.9 in containers (see VALIDATION.md for
 the on-boat steps); not yet on a boat. The tool is `ha-setup/hainflux.py` and needs `common/influx_tokens.py` (both installed by the installer; a missing module gives one error line, and `doctor` and the installer, which are warn-only, never show a traceback).
 

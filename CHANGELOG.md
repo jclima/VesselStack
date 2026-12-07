@@ -36,6 +36,11 @@ Semantic Versioning.
   `plan`/`enable` treat "already set up" as true only while the packages block is in place (otherwise `repair-block`, and `doctor`
   warns); an entry recorded by `enable` is still VesselStack's after its URL or organisation changed (`reconfigure`); a failed
   `rotate` puts the old token back before it deletes the new authorization.
+  Smaller fixes: your own `influxdb:` is also found nested under a package key and in plain relative files/directories that
+  `configuration.yaml` includes; ids are percent-encoded as one path segment; a broken connection or a non-object answer from Home Assistant is
+  a clean failure; the bucket name is validated before any Flux query; the `doctor` log capture is capped (`--tail 2000`); an edited package keeps
+  a 0600 copy (newest 5) before it is overwritten; `disable` works while Home Assistant is disabled (manual steps printed); `ha-setup apply`
+  carries the `influx` state section as it is at commit time.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in

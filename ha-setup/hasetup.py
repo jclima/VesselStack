@@ -722,7 +722,10 @@ def cmd_commit(args):
     if raw is None:
         raise Fail("nothing to commit")
     journal = json.loads(raw)
-    save_state(args.root, journal["next_state"])
+    nxt = journal["next_state"]
+    nxt.pop("influx", None)   # the stage-time copy is stale if ha-influx changed its section since; take the current one
+    _carry_influx(args.root, nxt)
+    save_state(args.root, nxt)
     _drop(pending)
     return 0
 

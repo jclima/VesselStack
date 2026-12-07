@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import ipaddress
+import http.client
 import json
 import os
 import re
@@ -71,6 +72,10 @@ class Refused(Fail):
 
 # --- settings, helpers ------------------------------------------------------------------------
 
+def _q(value) -> str:
+    return urllib.parse.quote(str(value), safe="")
+
+
 def datapath():
     """The InfluxDB helpers (http_json, influx_base, OPENER): common/influx_tokens.py, which every layout has."""
     return influx_tokens
@@ -82,8 +87,11 @@ def cfg(env=None) -> dict:
         base = datapath().influx_base(env)
     except influx_tokens.MintError as exc:
         raise Fail(str(exc))
+    bucket = env.get("INFLUXDB_HOME_ASSISTANT_BUCKET", "") or "homeassistant"
+    if not influx_tokens.BUCKET_RE.fullmatch(bucket):   # before it can reach a Flux query or a URL
+        raise Fail("INFLUXDB_HOME_ASSISTANT_BUCKET is not a usable bucket name")
     return {"env": env, "base": base, "admin": env.get("INFLUXDB_TOKEN", ""), "org": env.get("INFLUXDB_ORG", ""),
-            "bucket": env.get("INFLUXDB_HOME_ASSISTANT_BUCKET", "") or "homeassistant",
+            "bucket": bucket,
             "read_token": env.get("INFLUXDB_READ_TOKEN", ""),
             "ha_url": ((env.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").strip()).rstrip("/"),
             # What Home Assistant (host network) uses to reach InfluxDB. Only the test suite overrides it, and only with the
@@ -315,17 +323,77 @@ def _scan(text, pattern, skip_block=False) -> bool:
     return False
 
 
+INCLUDE_REF = re.compile(r"""!include(?:_dir_(?:merge_)?(?:named|list))?\s+["']?([A-Za-z0-9_][A-Za-z0-9_./-]*)["']?\s*(?:#.*)?$""")
+SCAN_FILES_MAX = 400
+
+
+def _plain_rel(path) -> bool:
+    return bool(path) and not path.startswith("/") and ".." not in path.split("/")
+
+
+def _referenced_files(base, text) -> list:
+    """Relative YAML files that configuration.yaml (outside the managed block) includes, directly or by directory, when the
+    reference is a plain relative path. Directories are walked without following links, to a bounded size."""
+    found = []
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("# BEGIN VESSELSTACK MANAGED"):
+            inside = True
+            continue
+        if line.startswith("# END VESSELSTACK MANAGED"):
+            inside = False
+            continue
+        if inside or line.lstrip().startswith("#"):
+            continue
+        m = INCLUDE_REF.search(line.rstrip())
+        if not m or not _plain_rel(m.group(1).strip("/")):
+            continue
+        rel = m.group(1).strip("/")
+        target = base / rel
+        if target.is_symlink():
+            continue
+        if target.is_file() and rel.endswith((".yaml", ".yml")):
+            found.append(rel)
+        elif target.is_dir():
+            for root, dirs, files in os.walk(target, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())[:50]
+                depth = len(Path(root).relative_to(target).parts)
+                if depth > 4:
+                    dirs[:] = []
+                for name in sorted(files):
+                    if name.endswith((".yaml", ".yml")) and not (Path(root) / name).is_symlink():
+                        found.append(str((Path(root) / name).relative_to(base)))
+                if len(found) > SCAN_FILES_MAX:
+                    break
+    return found[:SCAN_FILES_MAX]
+
+
 def user_yaml(data) -> list:
-    """Files (relative names) where the owner has their own influxdb: key. Best effort: configuration.yaml (outside
-    the managed block), the top-level and packages/ YAML files, and the other files in vesselstack/packages/."""
+    """Files (relative names) where the owner has their own influxdb: key, at any depth (a package key's own key counts).
+    Best effort: configuration.yaml (outside the managed block), the top-level YAML files (top-level key only), the files in
+    packages/ and vesselstack/packages/, and the plain relative files and directories that configuration.yaml includes."""
     base = Path(data) / hasetup.HA_DIR
     hits = []
+    seen = set()
     tree = Tree(data)
+
+    def look(rel, pattern):
+        if rel in seen or rel == PKG_REL:
+            return
+        seen.add(rel)
+        try:
+            raw = tree.read(rel)
+        except (Unsafe, Fail, OSError):
+            return
+        if raw is not None and _scan(raw.decode("utf-8", "replace"), pattern):
+            hits.append(clean(rel, 100))
     try:
         cur = tree.read("configuration.yaml")
     except (Unsafe, Fail, OSError):
         cur = None
-    if cur is not None and _scan(cur.decode("utf-8", "replace"), YAML_KEY, skip_block=True):
+    seen.add("configuration.yaml")
+    text = cur.decode("utf-8", "replace") if cur is not None else ""
+    if cur is not None and _scan(text, YAML_KEY, skip_block=True):
         hits.append("configuration.yaml")
     for sub in ("", "packages", "vesselstack/packages"):
         folder = base / sub if sub else base
@@ -334,15 +402,9 @@ def user_yaml(data) -> list:
         except OSError:
             continue
         for name in names:
-            rel = f"{sub}/{name}" if sub else name
-            if rel in ("configuration.yaml", PKG_REL):
-                continue
-            try:
-                raw = tree.read(rel)
-            except (Unsafe, Fail, OSError):
-                continue
-            if raw is not None and _scan(raw.decode("utf-8", "replace"), YAML_TOP):
-                hits.append(clean(rel, 100))
+            look(f"{sub}/{name}" if sub else name, YAML_KEY if sub else YAML_TOP)
+    for rel in _referenced_files(base, text):
+        look(rel, YAML_KEY)
     return hits
 
 
@@ -385,8 +447,8 @@ def write_probe(c, token) -> bool:
     still the write-only one: a hand-made or administrator token can write too, but it can also read."""
     if not token:
         return False
-    org = urllib.parse.quote(c["org"])
-    req = urllib.request.Request(f"{c['base']}/api/v2/write?org={org}&bucket={urllib.parse.quote(c['bucket'])}",
+    org = _q(c["org"])
+    req = urllib.request.Request(f"{c['base']}/api/v2/write?org={org}&bucket={_q(c['bucket'])}",
                                  data=b"", method="POST", headers={"Authorization": f"Token {token}"})
     try:
         with influx_tokens.OPENER.open(req, timeout=15) as response:
@@ -414,7 +476,7 @@ def count_points(c, minutes):
         return None
     flux = (f'from(bucket: "{c["bucket"]}") |> range(start: -{int(minutes)}m) |> filter(fn: (r) => r._field == "value") '
             f'|> group() |> count()')
-    req = urllib.request.Request(f"{c['base']}/api/v2/query?org={urllib.parse.quote(c['org'])}",
+    req = urllib.request.Request(f"{c['base']}/api/v2/query?org={_q(c['org'])}",
                                  data=json.dumps({"query": flux, "type": "flux"}).encode(), method="POST",
                                  headers={"Authorization": f"Token {token}", "Accept": "application/csv",
                                           "Content-Type": "application/json"})
@@ -443,7 +505,9 @@ class HA:
         self.base, self.token = base, token
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), influx_tokens.NoRedirect)
 
-    def call(self, method, path, body=None, timeout=60):
+    def call(self, method, path, body=None, timeout=60, expect=None):
+        """(status, parsed JSON). A connection that breaks mid-answer (http.client errors) counts as no answer (Transport). With
+        ``expect=dict`` an answer that is not a JSON object is a clean Fail."""
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
         data = None
         if body is not None:
@@ -455,12 +519,15 @@ class HA:
                 status, raw = response.status, response.read(4 << 20)
         except urllib.error.HTTPError as exc:
             status, raw = exc.code, exc.read(1 << 20)
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise Transport(f"cannot reach Home Assistant at {clean(self.base)}: {clean(getattr(exc, 'reason', exc))}")
         try:
-            return status, (json.loads(raw) if raw else {})
+            body = json.loads(raw) if raw else {}
         except ValueError:
-            return status, {}
+            body = {}
+        if expect is not None and not isinstance(body, expect):
+            raise Fail(f"Home Assistant answered {status} with something unexpected instead of a JSON object")
+        return status, body
 
     def validate(self):
         """The token is valid, belongs to an administrator, and Home Assistant has the InfluxDB config flow."""
@@ -499,7 +566,7 @@ class HA:
 
     def drop_flow(self, flow_id):
         try:
-            self.call("DELETE", f"/api/config/config_entries/flow/{flow_id}")
+            self.call("DELETE", f"/api/config/config_entries/flow/{_q(flow_id)}")
         except Fail:
             pass
 
@@ -510,7 +577,7 @@ class HA:
         raise Fail(f"Home Assistant's InfluxDB setup was refused ({clean(reason, 60)})")
 
     def create_entry(self, data) -> str:
-        status, flow = self.call("POST", "/api/config/config_entries/flow", {"handler": "influxdb"})
+        status, flow = self.call("POST", "/api/config/config_entries/flow", {"handler": "influxdb"}, expect=dict)
         if status in (401, 403):
             raise Fail("that Home Assistant token does not belong to an administrator")
         if status != 200 or not isinstance(flow, dict):
@@ -519,10 +586,10 @@ class HA:
             raise Fail(f"Home Assistant's InfluxDB setup was refused ({clean(flow.get('reason', 'aborted'), 60)})")
         fid = flow.get("flow_id", "")
         if flow.get("type") == "menu":
-            status, flow = self.call("POST", f"/api/config/config_entries/flow/{fid}", {"next_step_id": "configure_v2"})
+            status, flow = self.call("POST", f"/api/config/config_entries/flow/{_q(fid)}", {"next_step_id": "configure_v2"}, expect=dict)
         if status != 200 or flow.get("type") != "form":
             self._flow_fail(flow, fid)
-        status, flow = self.call("POST", f"/api/config/config_entries/flow/{fid}", data)
+        status, flow = self.call("POST", f"/api/config/config_entries/flow/{_q(fid)}", data, expect=dict)
         if status != 200 or flow.get("type") != "create_entry":
             self._flow_fail(flow, fid)
         entry_id = ((flow.get("result") or {}).get("entry_id")) if isinstance(flow.get("result"), dict) else None
@@ -531,16 +598,16 @@ class HA:
         return str(entry_id)
 
     def reconfigure(self, entry_id, data):
-        status, flow = self.call("POST", "/api/config/config_entries/flow", {"handler": "influxdb", "entry_id": entry_id})
+        status, flow = self.call("POST", "/api/config/config_entries/flow", {"handler": "influxdb", "entry_id": entry_id}, expect=dict)
         if status != 200 or not isinstance(flow, dict) or flow.get("type") != "form":
             raise Fail(f"Home Assistant refused to reconfigure the InfluxDB entry ({status})")
         fid = flow.get("flow_id", "")
-        status, flow = self.call("POST", f"/api/config/config_entries/flow/{fid}", data)
+        status, flow = self.call("POST", f"/api/config/config_entries/flow/{_q(fid)}", data, expect=dict)
         if status != 200 or flow.get("type") != "abort" or flow.get("reason") != "reconfigure_successful":
             self._flow_fail(flow, fid)
 
     def delete_entry(self, entry_id) -> bool:
-        status, _ = self.call("DELETE", f"/api/config/config_entries/entry/{urllib.parse.quote(entry_id)}")
+        status, _ = self.call("DELETE", f"/api/config/config_entries/entry/{_q(entry_id)}")
         if status in (401, 403):
             raise Fail("that Home Assistant token does not belong to an administrator")
         if status == 404:

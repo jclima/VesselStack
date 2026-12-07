@@ -1000,6 +1000,132 @@ class RotateRestoreTests(Base):
         self.assertEqual(len(self.write_auths()), 2)         # both stay: the entry holds the new token and the old one is the fallback
 
 
+class NitTests(Base):
+    def test_user_yaml_sees_a_nested_influxdb_key_in_a_package_file(self):
+        (self.ha_dir / "packages").mkdir()
+        (self.ha_dir / "packages/mine.yaml").write_text("my_package:\n  influxdb:\n    host: example\n")
+        self.assertEqual(hainflux.user_yaml(self.data), ["packages/mine.yaml"])
+        code, out, err = self.tool("plan")
+        self.assertEqual(code, 3)
+        self.assertIn("packages/mine.yaml", out)
+
+    def test_user_yaml_follows_plain_relative_includes_from_configuration_yaml(self):
+        (self.ha_dir / "extra/sub").mkdir(parents=True)
+        (self.ha_dir / "extra/sub/db.yaml").write_text("influxdb:\n  api_version: 2\n")
+        (self.ha_dir / "single.yaml").write_text("influxdb:\n  host: x\n")
+        self.cfg.write_text(STOCK + "sensor: !include_dir_merge_list extra\nrecorder: !include single.yaml\n"
+                            "template: !include ../outside.yaml\nlight: !include /etc/passwd\n")
+        self.assertEqual(sorted(hainflux.user_yaml(self.data)), ["extra/sub/db.yaml", "single.yaml"])
+
+    def test_includes_inside_the_managed_block_and_comments_are_not_followed(self):
+        (self.ha_dir / "vesselstack/packages").mkdir(parents=True)
+        self.cfg.write_text(STOCK + "# sensor: !include_dir_merge_list extra\n")
+        self.assertEqual(hainflux.user_yaml(self.data), [])
+
+    def test_ids_from_outside_are_percent_encoded_as_one_path_segment(self):
+        ha = hainflux.HA(self.ha.url, ADMIN_HA)
+        ha.delete_entry("a/../b?x=1")
+        ha.drop_flow("f/../g")
+        paths = [r[1] for r in self.ha.requests]
+        self.assertIn("/api/config/config_entries/entry/a%2F..%2Fb%3Fx%3D1", paths)
+        self.assertIn("/api/config/config_entries/flow/f%2F..%2Fg", paths)
+        seen = []
+
+        class Dp:
+            @staticmethod
+            def http_json(method, url, token, body=None, timeout=15):
+                seen.append(url)
+                return {}
+        influx_tokens.delete_authorization(Dp, "http://x", "t", "id/../1")
+        self.assertEqual(seen, ["http://x/api/v2/authorizations/id%2F..%2F1"])
+
+    def test_a_broken_connection_or_a_non_object_answer_is_a_clean_failure(self):
+        import http.client
+        ha = hainflux.HA(self.ha.url, ADMIN_HA)
+        with mock.patch.object(ha.opener, "open", side_effect=http.client.BadStatusLine("garbage")):
+            with self.assertRaises(hainflux.Transport):
+                ha.call("GET", "/api/")
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.status = 200
+        resp.__enter__.return_value.read.return_value = b"[1, 2]"
+        with mock.patch.object(ha.opener, "open", return_value=resp):
+            with self.assertRaises(hainflux.Fail):
+                ha.create_entry({"url": "x"})
+            with self.assertRaises(hainflux.Fail):
+                ha.reconfigure("E1", {"url": "x"})
+        code, out, err = self.tool("validate", stdin=ADMIN_HA + "\n", env={"HOME_ASSISTANT_URL": self.ha.url})
+        self.assertEqual(code, 0)
+
+    def test_package_write_keeps_a_private_copy_of_an_edited_package_and_prunes_to_five(self):
+        self.assertEqual(self.tool("package-write")[0], 0)
+        backup = self.base / "sys/backup"
+        for n in range(7):
+            (self.ha_dir / PKG).write_text(f"influxdb:\n  measurement_attr: edit{n}\n")
+            with mock.patch.object(hainflux.time, "time", return_value=1000 + n):
+                code, out, err = self.tool("package-write")
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("had been edited", out)
+        copies = sorted(backup.glob("influxdb.yaml.edited.*"))
+        self.assertEqual(len(copies), 5)
+        self.assertEqual({c.stat().st_mode & 0o777 for c in copies}, {0o600})
+        self.assertEqual(copies[-1].read_text(), "influxdb:\n  measurement_attr: edit6\n")
+        self.assertEqual((self.ha_dir / PKG).read_text(), hainflux.package_text())
+
+    def test_the_doctor_log_capture_is_capped(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.sh("HOMEASSISTANT_INFLUXDB=true; ha_influx_check")
+        self.assertRegex(self.calls.read_text(), r"logs --no-color --since 30m --tail 2000 homeassistant")
+
+    def test_a_bad_bucket_name_is_refused_before_any_query_is_built(self):
+        for bucket in ('a"b', "x) |> drop()", "a/b", "x" * 70):
+            with self.assertRaises(hainflux.Fail):
+                hainflux.cfg({"INFLUXDB_PORT": "8086", "INFLUXDB_HOME_ASSISTANT_BUCKET": bucket})
+        self.assertEqual(hainflux.cfg({"INFLUXDB_PORT": "8086"})["bucket"], "homeassistant")
+
+    def test_dead_code_is_gone(self):
+        text = (ROOT / "ha-setup/hainflux.py").read_text()
+        self.assertNotIn("entry-state", text)
+        self.assertNotIn("   # already gone", text)
+
+    def test_the_disable_prompt_says_it_deletes_an_entry_vesselstack_did_not_create(self):
+        self.assertIn("even if it was not created by VesselStack", TEXT)
+
+
+class DisableWithoutHomeAssistantTests(Base):
+    def test_disable_with_the_component_disabled_gives_manual_steps_and_still_cleans_up(self):
+        self.assertEqual(self.enable()[0], 0)
+        before = len(self.ha.requests)
+        rc, out, err = self.sh("ha_influx_disable --yes </dev/null", VESSELSTACK_DISABLED_COMPONENTS="homeassistant")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("Settings > Devices & services > InfluxDB > Delete", out + err)
+        self.assertEqual(len(self.ha.requests), before)                 # Home Assistant was never contacted
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.write_auths(), [])                        # the token is revoked
+        self.assertIsNone(self.state())
+        self.assertEqual(self.env_value(), "false")
+        self.assertNotIn("BEGIN VESSELSTACK MANAGED", self.cfg.read_text())
+        self.assertEqual(len(self.ha.read()), 1)                        # the entry itself can only be removed by hand
+
+
+class CommitCarryTests(unittest.TestCase):
+    def test_the_influx_section_is_carried_at_commit_time_not_at_stage_time(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, backup = Path(td) / "root", Path(td) / "backup"
+            (root / "config").mkdir(parents=True)
+            (backup / "pending").mkdir(parents=True)
+            hasetup.save_state(root, {"schema": hasetup.STATE_SCHEMA, "influx": {"enabled": True, "entry_id": "STAGE"}})
+            nxt = {"schema": hasetup.STATE_SCHEMA, "generated_at": "x", "generator": 1, "influx": {"enabled": True, "entry_id": "STAGE"}}
+            hasetup._write_plain(backup / "pending/journal.json", json.dumps({"next_state": nxt}).encode(), 0o600)
+            hasetup.save_state(root, {"schema": hasetup.STATE_SCHEMA, "influx": {"enabled": True, "entry_id": "LATER"}})
+            hasetup.cmd_commit(mock.Mock(root=str(root), backup=str(backup)))
+            self.assertEqual(hasetup.load_state(root)["influx"]["entry_id"], "LATER")
+            (backup / "pending").mkdir(exist_ok=True)
+            hasetup._write_plain(backup / "pending/journal.json", json.dumps({"next_state": nxt}).encode(), 0o600)
+            hasetup.save_state(root, {"schema": hasetup.STATE_SCHEMA, "generated_at": "x", "generator": 1})   # ha-influx disabled meanwhile
+            hasetup.cmd_commit(mock.Mock(root=str(root), backup=str(backup)))
+            self.assertNotIn("influx", hasetup.load_state(root))
+
+
 class MintTests(unittest.TestCase):
     class Dp:
         class StepFailed(Exception):

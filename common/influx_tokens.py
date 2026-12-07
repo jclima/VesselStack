@@ -21,6 +21,11 @@ import urllib.request
 BUCKET_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
+def _q(value) -> str:
+    """Percent-encode a value for a URL path or query, '/' included (an id from outside must never add path segments)."""
+    return urllib.parse.quote(str(value), safe="")
+
+
 class MintError(Exception):
     """A usage problem (bad bucket name, bucket missing, no token returned)."""
 
@@ -66,7 +71,7 @@ def perm_key(perms) -> list:
 
 def find_buckets(dp, base: str, admin: str, org: str, buckets):
     """(org_id, [ids of the buckets that exist, in order])."""
-    q = urllib.parse.quote
+    q = _q
     org_id, ids = None, []
     for name in dict.fromkeys(b for b in buckets if b):
         if not BUCKET_RE.fullmatch(name):
@@ -82,7 +87,7 @@ def find_buckets(dp, base: str, admin: str, org: str, buckets):
 
 
 def list_by_description(dp, base: str, admin: str, org_id: str, description: str) -> list:
-    q = urllib.parse.quote
+    q = _q
     listing = dp.http_json("GET", f"{base}/api/v2/authorizations?orgID={q(org_id)}", admin).get("authorizations", [])
     return [a for a in listing if a.get("description") == description]
 
@@ -100,7 +105,7 @@ def write_permissions(org_id: str, bucket_id: str) -> list:
 
 
 def delete_authorization(dp, base: str, admin: str, auth_id: str) -> None:
-    dp.http_json("DELETE", f"{base}/api/v2/authorizations/{urllib.parse.quote(auth_id)}", admin)
+    dp.http_json("DELETE", f"{base}/api/v2/authorizations/{_q(auth_id)}", admin)
 
 
 def mint(dp, base: str, admin: str, org: str, buckets, current: str, description: str, kind: str = "read", probe=None) -> dict:

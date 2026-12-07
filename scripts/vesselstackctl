@@ -3709,7 +3709,7 @@ ha_influx_enable_run() {
 }
 
 ha_influx_disable() {
-    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr
+    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr ha_off=0
     for arg in "$@"; do
         case "$arg" in
             --ha-token-stdin) from_stdin=1 ;;
@@ -3740,16 +3740,19 @@ ha_influx_disable() {
         echo "Home Assistant history in InfluxDB was not set up; the setting is off."
         return 0
     fi
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*) ha_off=1 ;; esac
     if [ -n "$entry_id$state_id" ]; then
-        ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start) so its InfluxDB entry can be removed." >&2; return 1; }
+        [ "$ha_off" -eq 1 ] || ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start) so its InfluxDB entry can be removed." >&2; return 1; }
         if [ "$yes" -eq 0 ] && [ "$from_stdin" -eq 0 ]; then
             [ -t 0 ] || { echo "Run this on a terminal, or pass --yes together with --ha-token-stdin." >&2; return 1; }
-            read -r -p "Stop recording Home Assistant history in InfluxDB (the data already recorded stays in the bucket)? [y/N] " reply || return 1
+            read -r -p "Stop recording Home Assistant history in InfluxDB? This deletes the InfluxDB entry in Home Assistant that points at VesselStack's bucket even if it was not created by VesselStack (the data already recorded stays in the bucket). [y/N] " reply || return 1
             case "$reply" in y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
         fi
-        ha_influx_tool ha-url </dev/null || return 1
-        ha_influx_read_token "$from_stdin" || return 1
-        ha_influx_with_token validate || { ha_influx_forget_token; return 1; }
+        if [ "$ha_off" -eq 0 ]; then
+            ha_influx_tool ha-url </dev/null || return 1
+            ha_influx_read_token "$from_stdin" || return 1
+            ha_influx_with_token validate || { ha_influx_forget_token; return 1; }
+        fi
     fi
     # 1. Package and (when nothing else needs it) the block out, and Home Assistant's own check, BEFORE the entry goes.
     ha_check_baseline
@@ -3785,6 +3788,9 @@ ha_influx_disable() {
             echo "The filters package is already removed, but the InfluxDB entry could not be deleted. Home Assistant keeps writing (named by unit) until it is: run this command again, or delete InfluxDB in Settings > Devices & services." >&2
             return "$rc"
         fi
+    fi
+    if [ "$ha_off" -eq 1 ] && [ -n "$entry_id$state_id" ]; then
+        echo "Home Assistant is disabled (VESSELSTACK_DISABLED_COMPONENTS), so VesselStack cannot reach it to delete its InfluxDB entry. The filters package is removed and the write token is revoked; the entry itself stays in Home Assistant and would keep failing to write. When you turn Home Assistant on again, delete it by hand: Settings > Devices & services > InfluxDB > Delete." >&2
     fi
     # 3. The InfluxDB authorization, then the setting and the record.
     ha_influx_tool revoke || true
