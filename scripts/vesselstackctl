@@ -3439,6 +3439,7 @@ ha_setup_command() {
 # The filters package must never exist across a Home Assistant restart without the entry (Home Assistant would try a
 # broken YAML import and raise a repair), so any failure after the package was written removes it again first.
 HA_INFLUX_PKG='vesselstack/packages/influxdb.yaml'
+export -n HA_INFLUX_TOKEN 2>/dev/null || true   # never exported, even when the caller's environment had it
 HA_INFLUX_TOKEN=''
 HA_INFLUX_OPEN=0
 HA_INFLUX_BLOCK=0
@@ -3446,16 +3447,20 @@ HA_INFLUX_PKG_BEFORE=missing
 HA_INFLUX_PRIOR=''
 HA_INFLUX_ENTRY_LEFT=0
 
+# Only the subcommands that need an InfluxDB token get one: the administrator token for plan, apply-entry, revoke and rotate,
+# the read token for check and verify. Nothing else (and never the Home Assistant token or a test override) is inherited.
 ha_influx_tool() {
-    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py"
+    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py" envs
     shift
     [ -r "$tool" ] || { echo "Missing Home Assistant InfluxDB tool: $tool (rerun the installer)" >&2; return 1; }
-    INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}" INFLUXDB_ORG="${INFLUXDB_ORG:-}" INFLUXDB_PORT="${INFLUXDB_PORT:-8086}" \
-        INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}" INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}" \
-        VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}" \
-        HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}" \
-        VESSELSTACK_HAINFLUX_ENTRY_URL="${VESSELSTACK_HAINFLUX_ENTRY_URL:-}" \
-        python3 -I -B "$tool" "$action" --root "$VESSELSTACK_ROOT" --data "$VESSELSTACK_DATA" \
+    envs=(INFLUXDB_ORG="${INFLUXDB_ORG:-}" INFLUXDB_PORT="${INFLUXDB_PORT:-8086}"
+        INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}"
+        VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}"
+        HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}")
+    case "$action" in plan|apply-entry|revoke|rotate) envs+=(INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}") ;; esac
+    case "$action" in check|verify) envs+=(INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}") ;; esac
+    env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS \
+        "${envs[@]}" python3 -I -B "$tool" "$action" --root "$VESSELSTACK_ROOT" --data "$VESSELSTACK_DATA" \
         --backup "$HA_SETUP_BACKUP_DIR" "$@"
 }
 
@@ -3479,9 +3484,16 @@ ha_influx_components_ok() {
 # argument) and is passed to the tool on its standard input.
 ha_influx_read_token() {
     local from_stdin=$1
+    export -n HA_INFLUX_TOKEN 2>/dev/null || true
     HA_INFLUX_TOKEN=''
     if [ "$from_stdin" -eq 1 ]; then
-        IFS= read -r HA_INFLUX_TOKEN || true
+        if [ -t 0 ]; then   # a person typing it: no echo
+            printf 'Home Assistant administrator'"'"'s long-lived access token (input is hidden): ' >&2
+            IFS= read -rs HA_INFLUX_TOKEN || true
+            printf '\n' >&2
+        else
+            IFS= read -r HA_INFLUX_TOKEN || true
+        fi
     elif [ -t 0 ]; then
         printf 'Paste a Home Assistant administrator'"'"'s long-lived access token (your profile page > Security). It is used once for this command and not stored: ' >&2
         IFS= read -rs HA_INFLUX_TOKEN || true
@@ -3498,7 +3510,10 @@ ha_influx_with_token() {
     printf '%s\n' "$HA_INFLUX_TOKEN" | ha_influx_tool "$@"
 }
 
-ha_influx_forget_token() { HA_INFLUX_TOKEN=''; }
+ha_influx_forget_token() {
+    export -n HA_INFLUX_TOKEN 2>/dev/null || true
+    HA_INFLUX_TOKEN=''
+}
 
 ha_influx_manual_help() {
     cat >&2 <<EOF
@@ -3582,6 +3597,7 @@ ha_influx_enable() {
         read -r -p "Set up Home Assistant history in InfluxDB now (no restart needed)? [Y/n] " reply || return 1
         case "$reply" in ''|y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
     fi
+    ha_influx_tool ha-url </dev/null || return 1
     ha_influx_read_token "$from_stdin" || return 1
     trap ha_influx_on_signal INT TERM HUP
     ha_influx_enable_run "$action" || rc=$?
@@ -3678,6 +3694,7 @@ ha_influx_disable() {
             read -r -p "Stop recording Home Assistant history in InfluxDB (the data already recorded stays in the bucket)? [y/N] " reply || return 1
             case "$reply" in y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
         fi
+        ha_influx_tool ha-url </dev/null || return 1
         ha_influx_read_token "$from_stdin" || return 1
         ha_influx_with_token validate || { ha_influx_forget_token; return 1; }
     fi
@@ -3737,6 +3754,7 @@ ha_influx_rotate() {
     ha_influx_components_ok || return 1
     ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start)." >&2; return 1; }
     ha_influx_tool revoke --retry-only || true
+    ha_influx_tool ha-url </dev/null || return 1
     ha_influx_read_token "$from_stdin" || return 1
     ha_influx_with_token rotate || rc=$?
     ha_influx_forget_token

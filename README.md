@@ -1377,7 +1377,7 @@ That needs the token of a Home Assistant administrator: create a long-lived acce
 page (Security, bottom), paste it at the hidden prompt, and delete it from your profile afterwards if you like. It is
 used for this one command and then discarded: it is never written to disk, never in a command line, the environment
 file, `config/ha-setup.json`, a log or `ps`. For scripts pass it as one line on standard input with `--ha-token-stdin`.
-The token must belong to an administrator and the command checks that before it changes anything. `enable` then:
+The token must belong to an administrator and the command checks that before it changes anything. The command only talks to Home Assistant on this machine: `HOME_ASSISTANT_URL` must be a loopback address (`127.0.0.1`, `localhost`, `::1`) or an address of this machine, with no user name or password in it; anything else is refused before the token is asked for, because both this token and the new InfluxDB write token are sent to that address. With `--ha-token-stdin` on a terminal the token is read without echo. Only the sub-steps that need an InfluxDB token receive it. `enable` then:
 
 1. refuses to touch anything you manage yourself (exit status 3, nothing changed, the values to use are printed): an
    `influxdb:` section of your own in your Home Assistant YAML, or an existing InfluxDB entry that points at another bucket

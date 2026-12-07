@@ -272,6 +272,7 @@ exit 0
 """
 PYSHIM = """#!/bin/sh
 printf '%s\\n' "$*" >> "$ARGV_LOG"
+printf 'admin=%s read=%s hatoken=%s entry=%s :: %s\\n' "${INFLUXDB_TOKEN+y}" "${INFLUXDB_READ_TOKEN+y}" "${HA_INFLUX_TOKEN+y}" "${VESSELSTACK_HAINFLUX_ENTRY_URL+y}${VESSELSTACK_HAINFLUX_TEST_HOOKS+y}" "$*" >> "$ENV_LOG"
 exec "$REAL_PY" "$@"
 """
 STOCK = "default_config:\n\nfrontend:\n  themes: !include_dir_merge_named themes\n"
@@ -309,7 +310,7 @@ class Base(unittest.TestCase):
                            "INFLUXDB_HOME_ASSISTANT_BUCKET": "homeassistant", "INFLUXDB_READ_TOKEN": INFLUX_READ,
                            "VESSELSTACK_DATA_BIND_ADDRESS": "127.0.0.1", "HOME_ASSISTANT_URL": self.ha.url}
         self.shell_env = {k: v for k, v in os.environ.items() if not k.startswith(("SIGNALK", "VESSELSTACK", "BOAT", "TMPDIR", "INFLUX"))}
-        self.shell_env.update(PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin", CALLS=str(self.calls), ARGV_LOG=str(self.argv_log),
+        self.shell_env.update(PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin", CALLS=str(self.calls), ARGV_LOG=str(self.argv_log), ENV_LOG=str(self.base / "env.log"),
                               REAL_PY=sys.executable, CHECK_FAIL_FILE=str(self.check_fail), BOAT_UNITS="metric", BOAT_NAME="Test Boat",
                               SIGNALK_URL="http://127.0.0.1:9", SIGNALK_READ_TOKEN="")
 
@@ -337,7 +338,7 @@ class Base(unittest.TestCase):
         setter = 'set_env_key() { local f=$1 k=$2 v=$3; { grep -v "^$k=" "$f"; printf \'%s=%s\\n\' "$k" "$v"; } > "$f.new" && mv "$f.new" "$f"; }\n'
         script = prelude + setter + SECTION + "\n" + call + "\n"
         r = subprocess.run([BASH, "-c", script], input=stdin, capture_output=True, text=True,
-                           env=dict(self.shell_env, **self.influx_env, **env), timeout=120)
+                           env={**self.shell_env, **self.influx_env, **env}, timeout=120)
         return r.returncode, r.stdout, r.stderr
 
     def enable(self, token=ADMIN_HA, **env):
@@ -361,7 +362,7 @@ class Base(unittest.TestCase):
     def tree(self):
         out = {}
         for path in sorted(self.base.rglob("*")):
-            if path.is_file() and "bin" not in path.parts and path.name not in ("calls", "argv.log"):
+            if path.is_file() and "bin" not in path.parts and path.name not in ("calls", "argv.log", "env.log"):
                 out[str(path.relative_to(self.base))] = path.read_bytes()
         return out
 
@@ -1025,6 +1026,113 @@ class LostAnswerTests(Base):
         self.assertEqual(json.dumps(self.ha.read(), sort_keys=True), before_entries)
         self.assertFalse([r for r in self.ha.requests if r[0] == "DELETE" and "entry/" in r[1]])
         self.assertEqual(len(self.write_auths()), 1)   # the one in use; no new token was left behind
+
+
+class EndpointAndSecretTests(Base):
+    """S7: the tokens only go to Home Assistant on this machine, and only where they are needed.
+
+    Test-only hook (deliberately not in the README): VESSELSTACK_HAINFLUX_ENTRY_URL overrides the URL that Home Assistant
+    uses to reach InfluxDB, and is honoured only together with VESSELSTACK_HAINFLUX_TEST_HOOKS=1; vesselstackctl never
+    passes either variable to the tool."""
+
+    def test_home_assistant_url_must_be_on_this_machine_and_name_the_setting(self):
+        for url in ("http://evil.example:8123", "http://8.8.8.8:8123", "http://user:pw@127.0.0.1:8123", "http://127.0.0.1:8123@evil.example",
+                    "http://127.0.0.1:8123/x?y=1", "ftp://127.0.0.1:8123", "http://0.0.0.0:8123", "127.0.0.1:8123", "http://[::2]:8123"):
+            code, out, err = self.tool("validate", stdin=ADMIN_HA + "\n", env={"HOME_ASSISTANT_URL": url})
+            self.assertEqual(code, 1, url)
+            self.assertIn("HOME_ASSISTANT_URL", err, url)
+            self.assertNotIn(ADMIN_HA, out + err)
+        self.assertEqual(self.ha.requests, [])   # not even a request, so no token was sent anywhere
+
+    def test_loopback_and_local_addresses_are_accepted(self):
+        for url in ("http://127.0.0.1:8123", "http://localhost:8123", "http://127.0.0.2:8123/", "http://[::1]:8123", "https://127.0.0.1"):
+            self.assertEqual(hainflux.check_ha_url(url), url)
+        fake = mock.MagicMock()
+        with mock.patch.object(hainflux.socket, "socket", return_value=fake):
+            self.assertTrue(hainflux.local_address("192.0.2.77"))       # an address that can be bound here is this machine's
+        fake.__enter__.return_value.bind.side_effect = OSError("Cannot assign requested address")
+        with mock.patch.object(hainflux.socket, "socket", return_value=fake):
+            self.assertFalse(hainflux.local_address("192.0.2.77"))
+
+    def test_the_shell_refuses_a_remote_home_assistant_url_before_asking_for_a_token(self):
+        for call in ("ha_influx_enable --ha-token-stdin --yes", "ha_influx_rotate --ha-token-stdin --yes"):
+            rc, out, err = self.sh(call, stdin=ADMIN_HA + "\n", HOME_ASSISTANT_URL="http://evil.example:8123")
+            self.assertNotEqual(rc, 0, call)
+            self.assertIn("HOME_ASSISTANT_URL", err)
+        self.assertEqual(self.ha.requests, [])
+        self.assertFalse((self.ha_dir / PKG).exists())
+
+    def test_the_entry_url_override_needs_the_test_flag_and_the_shell_never_passes_it(self):
+        env = {"INFLUXDB_PORT": str(self.influx.port), "VESSELSTACK_HAINFLUX_ENTRY_URL": "http://127.0.0.1:1"}
+        self.assertEqual(hainflux.cfg(env)["entry_url"], f"http://127.0.0.1:{self.influx.port}")
+        self.assertEqual(hainflux.cfg({**env, "VESSELSTACK_HAINFLUX_TEST_HOOKS": "1"})["entry_url"], "http://127.0.0.1:1")
+        self.ha.add_entry()
+        rc, out, err = self.sh("ha_influx_tool plan", VESSELSTACK_HAINFLUX_ENTRY_URL="http://127.0.0.1:1", VESSELSTACK_HAINFLUX_TEST_HOOKS="1")
+        self.assertEqual(rc, 0, out + err)          # the override did not reach the tool: the entry is still ours
+        self.assertIn("adopted", out)
+        self.assertNotIn("VESSELSTACK_HAINFLUX_ENTRY_URL=", (ROOT / "scripts/vesselstackctl").read_text())
+
+    def test_influx_tokens_go_only_to_the_subcommands_that_need_them_and_the_ha_token_is_never_exported(self):
+        rc, out, err = self.sh("ha_influx_enable --ha-token-stdin --yes", stdin=ADMIN_HA + "\n", HA_INFLUX_TOKEN="exported-by-the-caller",
+                               VESSELSTACK_HAINFLUX_ENTRY_URL="http://127.0.0.1:1", VESSELSTACK_HAINFLUX_TEST_HOOKS="1")
+        self.assertEqual(rc, 0, out + err)
+        self.sh("ha_influx_check; ha_influx_tool verify --wait 0")
+        seen = {}
+        for line in (self.base / "env.log").read_text().splitlines():
+            if " :: " not in line or "hainflux.py " not in line:
+                continue
+            flags, argv = line.split(" :: ", 1)
+            action = argv.split("hainflux.py ", 1)[1].split()[0]
+            seen.setdefault(action, set()).add(flags)
+        self.assertIn("apply-entry", seen)
+        self.assertIn("check", seen)
+        for action, all_flags in seen.items():
+            for flags in all_flags:
+                self.assertEqual("admin=y" in flags, action in ("plan", "apply-entry", "revoke", "rotate"), (action, flags))
+                self.assertEqual("read=y" in flags, action in ("check", "verify"), (action, flags))
+                self.assertNotIn("hatoken=y", flags)
+                self.assertNotIn("entry=y", flags)
+
+    def test_the_token_variable_is_not_exported_even_when_the_caller_exported_it(self):
+        rc, out, err = self.sh("ha_influx_read_token 1; declare -p HA_INFLUX_TOKEN | cut -c1-12; ha_influx_forget_token; declare -p HA_INFLUX_TOKEN",
+                               stdin=ADMIN_HA + "\n", HA_INFLUX_TOKEN="exported-by-the-caller")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("declare -x", out)
+        self.assertNotIn(ADMIN_HA, out)
+
+    def test_a_token_typed_on_a_terminal_with_ha_token_stdin_is_not_echoed(self):
+        import pty
+        import select
+        import time
+        master, slave = pty.openpty()
+        script = ("set -uo pipefail\n" + SECTION[SECTION.index("HA_INFLUX_TOKEN=''"):SECTION.index("ha_influx_tool() {")]
+                  + SECTION[SECTION.index("ha_influx_read_token() {"):SECTION.index("# Run a tool command that takes the Home Assistant token")]
+                  + '\nha_influx_read_token 1; echo "got ${#HA_INFLUX_TOKEN} chars"\n')
+        proc = subprocess.Popen([BASH, "-c", script], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        os.close(slave)
+        seen, sent = b"", False
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                seen += chunk
+            if not sent and b"input is hidden" in seen:
+                time.sleep(0.5)
+                os.write(master, (ADMIN_HA + "\n").encode())
+                sent = True
+            if proc.poll() is not None and not ready:
+                break
+        proc.wait(timeout=10)
+        os.close(master)
+        self.assertTrue(sent, seen)
+        self.assertIn(b"got " + str(len(ADMIN_HA)).encode() + b" chars", seen)
+        self.assertNotIn(ADMIN_HA.encode(), seen)
 
 
 class CleanOutputTests(Base):

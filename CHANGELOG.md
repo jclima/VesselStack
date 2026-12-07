@@ -25,6 +25,8 @@ Semantic Versioning.
   downgrading below this release run it first. See the README section "Home Assistant history in InfluxDB".
   A disabled InfluxDB entry is refused with exit 3 before anything is made; a failed `enable` removes the filters package only when
   it did not exist before and no matching entry exists; the write token is replaced create-first, delete-last.
+  `ha-influx` only talks to Home Assistant at a loopback or local address (`HOME_ASSISTANT_URL`, no user info), prints text from Home Assistant
+  without control characters, and adopts a lost-answer entry only when it is verifiably VesselStack's.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in

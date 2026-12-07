@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -80,8 +82,10 @@ def cfg(env=None) -> dict:
             "bucket": env.get("INFLUXDB_HOME_ASSISTANT_BUCKET", "") or "homeassistant",
             "read_token": env.get("INFLUXDB_READ_TOKEN", ""),
             "ha_url": ((env.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").strip()).rstrip("/"),
-            # What Home Assistant (host network) uses to reach InfluxDB. Tests and containers on another network override it.
-            "entry_url": (env.get("VESSELSTACK_HAINFLUX_ENTRY_URL") or base).rstrip("/")}
+            # What Home Assistant (host network) uses to reach InfluxDB. Only the test suite overrides it, and only with the
+            # explicit test flag: the override is ignored in every other run.
+            "entry_url": ((env.get("VESSELSTACK_HAINFLUX_ENTRY_URL") if env.get("VESSELSTACK_HAINFLUX_TEST_HOOKS") == "1" else "")
+                          or base).rstrip("/")}
 
 
 _UNSAFE_TEXT = re.compile(r"[\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -95,6 +99,48 @@ def clean(value, limit=120) -> str:
     text = hasetup.CHECK_CONTROL.sub(" ", hasetup.CHECK_ANSI.sub("", text))
     text = " ".join(_UNSAFE_TEXT.sub(" ", text).split())
     return text if len(text) <= limit else text[:max(1, limit - 3)] + "..."
+
+
+def local_address(host: str) -> bool:
+    """True for localhost, a loopback address, or an IP address that is assigned to this machine (it can be bound here)."""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if ip.is_unspecified or ip.is_multicast:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((str(ip), 0))
+    except OSError:
+        return False
+    return True
+
+
+def check_ha_url(url: str) -> str:
+    """HOME_ASSISTANT_URL receives the Home Assistant administrator token and the new InfluxDB write token, so it must be
+    Home Assistant on this machine: http(s) to a loopback host or an address of this machine, no user info, no query."""
+    shown = clean(url, 80)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        raise Fail("HOME_ASSISTANT_URL is not a valid URL")
+    if parts.scheme not in ("http", "https") or not host:
+        raise Fail("HOME_ASSISTANT_URL must start with http:// or https:// and name a host")
+    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+        raise Fail("HOME_ASSISTANT_URL must not contain a user name or password")
+    if parts.query or parts.fragment or parts.path.strip("/"):
+        raise Fail("HOME_ASSISTANT_URL must be only the scheme, host and port of Home Assistant")
+    if not local_address(host.lower()):
+        raise Fail(f"HOME_ASSISTANT_URL ({shown}) is not on this machine; the Home Assistant administrator token and the new "
+                   "InfluxDB write token are only sent to a loopback address or an address of this machine. Set HOME_ASSISTANT_URL "
+                   "to Home Assistant on this machine (for example http://127.0.0.1:8123)")
+    return url
 
 
 def need_influx(c):
@@ -331,8 +377,7 @@ class HA:
     def __init__(self, base, token):
         if not HA_TOKEN_RE.match(token or ""):
             raise Fail("that does not look like a Home Assistant long-lived access token")
-        if not re.match(r"^https?://", base):
-            raise Fail("HOME_ASSISTANT_URL must start with http:// or https://")
+        check_ha_url(base)
         self.base, self.token = base, token
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), influx_tokens.NoRedirect)
 
@@ -1009,6 +1054,12 @@ def cmd_verify(args):
     return 0
 
 
+def cmd_ha_url(args):
+    """Check HOME_ASSISTANT_URL before anyone is asked for a token."""
+    check_ha_url(cfg()["ha_url"])
+    return 0
+
+
 def cmd_validate(args):
     """Check the Home Assistant administrator token (stdin) before anything is changed."""
     c = cfg()
@@ -1043,7 +1094,7 @@ def parser():
                      ("apply-entry", cmd_apply_entry), ("entry-delete", cmd_entry_delete), ("revoke", cmd_revoke),
                      ("state-clear", cmd_state_clear), ("rotate", cmd_rotate), ("verify", cmd_verify),
                      ("package-state", cmd_package_state), ("block-wired", cmd_block_wired),
-                     ("validate", cmd_validate)):
+                     ("validate", cmd_validate), ("ha-url", cmd_ha_url)):
         sp = sub.add_parser(name)
         sp.add_argument("--root", required=True)
         sp.add_argument("--data", required=True)
