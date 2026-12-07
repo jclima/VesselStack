@@ -12,6 +12,15 @@ Semantic Versioning.
   tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
   on top of 0.10.0, and boats use 0.10.0 (the Latest one-liner) until 0.10.1 is promoted.
 
+### Fixed
+
+- **First telemetry run after Home Assistant is recreated.** The installer (`--start`) and
+  `vesselstackctl start` now wait up to 150 s for Home Assistant's history API
+  (`GET /api/history/period`, unauthenticated, no token) before starting the telemetry timers. A
+  restarted Home Assistant answers `/api/` before its history integration is loaded, so the first
+  indexer run logged a 404 for shore-power history. A timeout only prints a warning and the timers
+  start anyway. `VESSELSTACK_HA_READY_TIMEOUT=0` skips the wait.
+
 ## 0.10.1 - 2026-12-07
 
 A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in

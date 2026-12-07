@@ -125,6 +125,17 @@ if [ "$(basename "$0")" = systemctl ] && [ -n "${FAKE_SYSTEMCTL_STATE_DIR:-}" ];
         is-active) [ ! -e "$FAKE_SYSTEMCTL_STATE_DIR/${!#}.stopped" ] || exit 3 ;;
     esac
 fi
+if [ "$(basename "$0")" = curl ] && [[ "$*" == *api/history/period* ]]; then
+    # Home Assistant history probe: FAKE_HA_HISTORY_CODES lists the status codes of successive polls (the last
+    # one repeats); without it the history API is ready at once (401, as an unauthenticated request gets).
+    count_file="$(dirname "$0")/history-probe.count"
+    n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$count_file"
+    read -r -a codes <<< "${FAKE_HA_HISTORY_CODES:-401}"
+    i=$(( n - 1 )); [ "$i" -lt "${#codes[@]}" ] || i=$(( ${#codes[@]} - 1 ))
+    printf '%s' "${codes[$i]}"
+    exit 0
+fi
 if [ "$(basename "$0")" = curl ]; then
     if [ -n "${FAKE_MEMORY_CHUNKS:-}" ]; then
         printf '{"ok":true,"ready":true,"readiness":{"layers":{"memory":{"ready":true,"chunks":%s}}}}\n' "$FAKE_MEMORY_CHUNKS"
@@ -450,8 +461,51 @@ set_telemetry_flag true
 run_ctl start >/dev/null
 grep -qx 'systemctl start vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer' "$FAKE_BIN/calls.log"
 
+# Home Assistant history readiness before the telemetry timers (wait_ha_history_ready). The fake curl above
+# answers the unauthenticated /api/history/period probe from FAKE_HA_HISTORY_CODES.
+history_probes() { cat "$FAKE_BIN/history-probe.count" 2>/dev/null || echo 0; }
+history_reset() { : > "$FAKE_BIN/calls.log"; rm -f "$FAKE_BIN/history-probe.count"; }
+timers_cmd='systemctl start vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer'
+export VESSELSTACK_HA_READY_INTERVAL=0
+# Ready on the first poll: one probe, no WARN, timers started.
+history_reset
+run_ctl start >"$TEST_ROOT/ready.out" 2>"$TEST_ROOT/ready.err"
+test "$(history_probes)" -eq 1
+grep -q 'Home Assistant history API ready' "$TEST_ROOT/ready.out"
+if grep -q 'WARN: Home Assistant' "$TEST_ROOT/ready.err"; then echo 'ready history API warned' >&2; exit 1; fi
+grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
+# Ready after three polls (404 while the history integration loads, then 401).
+history_reset
+FAKE_HA_HISTORY_CODES='404 000 401' run_ctl start >"$TEST_ROOT/ready.out" 2>"$TEST_ROOT/ready.err"
+test "$(history_probes)" -eq 3
+grep -q 'Home Assistant history API ready' "$TEST_ROOT/ready.out"
+grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
+# Never ready: bounded, a WARN on stderr, and the timers are still started (the start itself succeeds).
+history_reset
+VESSELSTACK_HA_READY_TIMEOUT=1 FAKE_HA_HISTORY_CODES=404 run_ctl start >"$TEST_ROOT/ready.out" 2>"$TEST_ROOT/ready.err"
+test "$(history_probes)" -ge 2
+grep -q "WARN: Home Assistant's history API did not answer within 1 s (last HTTP status: 404)" "$TEST_ROOT/ready.err"
+grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
+# Home Assistant disabled as a component, or the wait set to 0: no probe at all.
+history_reset
+VESSELSTACK_HA_READY_TIMEOUT=0 FAKE_HA_HISTORY_CODES=404 run_ctl start >/dev/null 2>&1
+test "$(history_probes)" -eq 0
+grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
+history_reset
+printf 'VESSELSTACK_DISABLED_COMPONENTS=homeassistant\n' >> "$APP_ROOT/config/vesselstack.env"
+FAKE_HA_HISTORY_CODES=404 run_ctl start >/dev/null 2>&1
+sed -i '/^VESSELSTACK_DISABLED_COMPONENTS=/d' "$APP_ROOT/config/vesselstack.env"
+test "$(history_probes)" -eq 0
+grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
+unset VESSELSTACK_HA_READY_INTERVAL
+# install.sh carries the same function as vesselstackctl, and calls it right before starting the timers.
+extract_ha_wait() { sed -n '/^wait_ha_history_ready() {$/,/^}$/p' "$1"; }
+test -n "$(extract_ha_wait "$REPO_ROOT/install.sh")"
+test "$(extract_ha_wait "$REPO_ROOT/install.sh")" = "$(extract_ha_wait "$REPO_ROOT/scripts/vesselstackctl")"
+grep -B1 '^        systemctl start vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer$' "$REPO_ROOT/install.sh" | grep '^        wait_ha_history_ready$' >/dev/null
+
 set_telemetry_flag false
-: > "$FAKE_BIN/calls.log"
+history_reset
 run_ctl start >/dev/null
 telemetry_stops=$(grep '^systemctl stop vesselstack-telemetry-' "$FAKE_BIN/calls.log")
 test "$(printf '%s\n' "$telemetry_stops" | sed -n '1p')" = 'systemctl stop vesselstack-telemetry-sample.timer'
@@ -462,6 +516,7 @@ if grep -q '^systemctl start vesselstack-telemetry-' "$FAKE_BIN/calls.log"; then
     echo 'disabled telemetry start path started a telemetry unit' >&2
     exit 1
 fi
+if [ "$(history_probes)" -ne 0 ]; then echo 'telemetry disabled but Home Assistant history was probed' >&2; exit 1; fi
 
 export FAKE_SYSTEMCTL_NOT_FOUND_UNITS='vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service'
 : > "$FAKE_BIN/calls.log"
