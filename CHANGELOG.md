@@ -22,13 +22,20 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
   root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
   of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
-- **Home Assistant starter generator (library, first part of `sudo vesselstackctl ha-setup`).** New `ha-setup/`
-  directory: a declarative table of Signal K readings (`readings.json`), an equipment inventory (saved answers,
-  live Signal K probe, boat profile, questions), a small YAML emitter and renderers for the Home Assistant package,
-  dashboard and Jinja helper. Units follow `BOAT_UNITS` and are fixed when the files are generated. The
-  displays catalog's live probe now also reports whether `navigation.position` has a value
-  (`has_position`, a yes/no flag; the position itself is never read). Nothing runs it yet in this part: no
-  command, installer step or file on a running system changes. Rollback: none needed.
+- **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
+  sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
+  `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in
+  `custom_templates/`. The equipment comes from saved answers, a live Signal K read, a non-default boat profile, or
+  questions. The only `configuration.yaml` change is one managed block (`packages: !include_dir_named`); an existing
+  top-level `homeassistant:` section is left byte-identical and the line to add is printed. `apply` runs Home
+  Assistant's `check_config` first, restores everything on rejection and asks before restarting. Edited files are
+  never overwritten without `--force` (which backs them up root-only). `status` and `vesselstackctl doctor` warn when
+  `BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token changed since generation; `signalk-token request|clear`
+  keeps the generated secrets file in step. Never run by the installer. Rollback: `sudo vesselstackctl ha-setup remove`
+  (deletes the block and unedited generated files, lists edited ones). Not yet verified on a real Home Assistant; see
+  VALIDATION.md. `ha-setup status` and `plan` do not take the lifecycle lock.
+- The displays catalog's live probe reports whether `navigation.position` has a value (`has_position`, a yes/no flag; the
+  position itself is never read).
 
 ### Fixed
 

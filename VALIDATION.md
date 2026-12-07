@@ -109,6 +109,21 @@ Checklist to run on a Pi before relying on them:
     Repeat with `VESSELSTACK_RESTORE_AT_BOOT=hold`: the restore is held and the stack stays stopped until
     `recover rollback`.
 
+### Home Assistant starter (`vesselstackctl ha-setup`; needs a Raspberry Pi with Home Assistant running)
+
+Not yet verified on real Home Assistant (2026.6 or later); check on a Pi, then record the result here:
+
+- [ ] `ha-setup plan` on the boat lists the right engines, banks and tanks and writes nothing.
+- [ ] `ha-setup apply`: `check_config` passes, Home Assistant restarts and the dashboard appears in the sidebar
+      (the `lovelace: dashboards:` entry in the package is merged; if not, switch `DASHBOARD_REGISTRATION` to `config`).
+- [ ] With Signal K security on, the sensors read data (`!secret` resolves from `vesselstack/secrets.yaml`).
+- [ ] Sensor entity ids are `sensor.vesselstack_*` as listed by `plan` (REST sensor ids derive from the names).
+- [ ] Engines off: sensors `unavailable`, engine cards hidden, hint shown (card `visibility` with `state_not`).
+- [ ] Metric and US units both load; fuel rate in L/h and gal/h is accepted without a unit warning.
+- [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
+- [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
+- [ ] A user-owned `homeassistant:` section is left untouched; `ha-setup remove` restores the original `configuration.yaml`.
+
 ### Signal K read token (needs a Raspberry Pi with Signal K security on)
 
 - `sudo vesselstackctl signalk-token request`, then approve **VesselStack read access** as **Read Only**,

@@ -3,7 +3,10 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -485,6 +488,337 @@ class BlockTests(Base):
         code, out, _ = self.run_tool("block")
         self.assertEqual(out, "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n")
         self.assertEqual(self.run_tool("conflict-keys")[1].split(), ["homeassistant"])
+
+
+CONTROLLER = (ROOT / "scripts/vesselstackctl").read_text()
+BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
+REGION = CONTROLLER[CONTROLLER.index("# --- Home Assistant http bind (managed block)"):CONTROLLER.index("lan_firewall_report() {")]
+LOCK_FN = re.search(r"^command_needs_lifecycle_lock\(\) \{\n.*?^\}\n", CONTROLLER, re.S | re.M).group(0)
+SYNC_FN = re.search(r"^ha_setup_sync_secret\(\) \{\n.*?^\}\n", CONTROLLER, re.S | re.M).group(0)
+DOCKER = """#!/bin/sh
+echo "docker $*" >> "$CALLS"
+case "$*" in
+  *"ps --status running --services"*) [ "${DOCKER_RUNNING:-1}" = 1 ] && echo homeassistant; exit 0 ;;
+  *check_config*) [ -f "$BASE/check-fails" ] && { echo "Invalid config: bogus key"; exit 1; }; exit 0 ;;
+  *restart*) [ -f "$BASE/restart-fails" ] && exit 1; exit 0 ;;
+esac
+exit 0
+"""
+USER_CONFIG = "# my own settings\ndefault_config:\n\nautomation: !include automations.yaml\n"
+PKG_BLOCK = ("# BEGIN VESSELSTACK MANAGED packages - do not edit; remove with: sudo vesselstackctl ha-setup remove\n"
+             "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n# END VESSELSTACK MANAGED packages\n")
+HTTP_BLOCK = ("# BEGIN VESSELSTACK MANAGED http bind - do not edit; remove with: sudo vesselstackctl lan dashboards\n"
+              "http:\n  server_host: 127.0.0.1\n# END VESSELSTACK MANAGED http bind\n")
+
+
+@unittest.skipUnless(BASH, "bash not available")
+class ControllerTests(unittest.TestCase):
+    """The shell side of ha-setup: managed block, check_config, restart, rollback, remove (functions cut from vesselstackctl)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.sysroot = self.base / "sys"
+        self.data = self.base / "data"
+        self.vroot = self.base / "root"
+        (self.vroot / "config").mkdir(parents=True)
+        (self.vroot / "ha-setup").symlink_to(ROOT / "ha-setup")
+        self.ha = self.data / "homeassistant"
+        self.ha.mkdir(parents=True)
+        for path in (self.base, self.data, self.ha, self.vroot, self.vroot / "config"):
+            path.chmod(0o755)
+        self.config = self.ha / "configuration.yaml"
+        self.config.write_text(USER_CONFIG)
+        self.config.chmod(0o644)
+        (self.base / "bin").mkdir()
+        docker = self.base / "bin/docker"
+        docker.write_text(DOCKER)
+        docker.chmod(0o755)
+        self.calls = self.base / "calls"
+        self.calls.write_text("")
+        self.signalk = FakeSignalK(TWIN)
+        self.addCleanup(self.signalk.close)
+        self.env = {"PATH": f"{self.base / 'bin'}:{os.environ['PATH']}", "CALLS": str(self.calls), "BASE": str(self.base),
+                    "BOAT_UNITS": "us_customary", "BOAT_NAME": "Test Boat", "SIGNALK_URL": self.signalk.url,
+                    "SIGNALK_READ_TOKEN": "", "HOME": str(self.base)}
+
+    def sh(self, body, env=None):
+        script = (f'set -euo pipefail\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
+                  'COMPOSE=(docker)\nusage() { echo usage >&2; }\n' + REGION + "\n" + body + "\n")
+        return subprocess.run([BASH, "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env={**self.env, **(env or {})}, timeout=120)
+
+    def docker_calls(self):
+        return self.calls.read_text().splitlines()
+
+    def world(self):
+        """What the user owns: Home Assistant's directory and the install's config directory."""
+        return {k: v for k, v in snapshot(self.base).items() if k.startswith(("data", "root"))}
+
+    # --- apply -------------------------------------------------------------------------------
+    def test_apply_adds_the_block_generates_files_checks_and_restarts(self):
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.config.read_text(), USER_CONFIG + PKG_BLOCK)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
+        for rel in (render.PACKAGE_FILE, render.DASHBOARD_FILE, render.TEMPLATE_FILE):
+            self.assertTrue((self.ha / rel).is_file(), rel)
+        calls = self.docker_calls()
+        check = [i for i, c in enumerate(calls) if "check_config" in c]
+        restart = [i for i, c in enumerate(calls) if "restart homeassistant" in c]
+        self.assertTrue(check and restart and check[0] < restart[0])
+        self.assertTrue((self.vroot / "config/ha-setup.json").is_file())
+        self.assertFalse((self.sysroot / "var/lib/vesselstack/ha-setup-backup/pending").exists())
+        self.assertIn("applied", proc.stdout)
+
+    def test_a_second_apply_is_a_no_op_for_configuration_yaml_and_does_not_restart(self):
+        self.sh("ha_setup_apply --yes")
+        before, calls = self.world(), len(self.docker_calls())
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        after = self.world()
+        for snap in (before, after):
+            snap.pop("root/config/ha-setup.json")   # only its timestamp differs
+        self.assertEqual(after, before)
+        self.assertFalse(any("restart" in c or "check_config" in c for c in self.docker_calls()[calls:]))
+
+    def test_a_users_own_homeassistant_section_is_left_byte_identical(self):
+        own = "homeassistant:\n  name: Mine\n  unit_system: metric\n\ndefault_config:\n"
+        self.config.write_text(own)
+        before = self.world()
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(self.world(), before)
+        self.assertEqual(self.config.read_bytes(), own.encode())
+        self.assertIn("packages: !include_dir_named vesselstack/packages", proc.stderr)
+        self.assertIn("NO change", proc.stderr)
+        self.assertFalse(any("restart" in c for c in self.docker_calls()))
+
+    def test_a_package_line_the_user_added_is_respected(self):
+        own = "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n"
+        self.config.write_text(own)
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.config.read_text(), own)
+        self.assertTrue((self.ha / render.PACKAGE_FILE).is_file())
+        self.assertTrue(any("check_config" in c for c in self.docker_calls()))
+
+    def test_check_config_rejection_restores_everything(self):
+        before = self.world()
+        (self.base / "check-fails").write_text("")
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(self.world(), before)
+        self.assertIn("rejected", proc.stderr)
+        self.assertIn("Invalid config", proc.stderr)
+        self.assertFalse(any("restart" in c for c in self.docker_calls()))
+        self.assertFalse((self.sysroot / "var/lib/vesselstack/ha-setup-backup/pending").exists())
+
+    def test_rejection_of_a_later_change_restores_the_first_generation(self):
+        self.sh("ha_setup_apply --yes")
+        before = self.world()
+        (self.base / "check-fails").write_text("")
+        proc = self.sh("ha_setup_apply --yes", env={"BOAT_UNITS": "metric"})
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(self.world(), before)
+
+    def test_apply_refuses_when_home_assistant_is_not_running(self):
+        before = self.world()
+        proc = self.sh("ha_setup_apply --yes", env={"DOCKER_RUNNING": "0"})
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not running", proc.stderr)
+        self.assertEqual(self.world(), before)
+
+    def test_no_restart_flag_and_a_failed_restart(self):
+        proc = self.sh("ha_setup_apply --yes --no-restart")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("docker restart vesselstack-homeassistant", proc.stdout)
+        self.assertFalse(any("restart homeassistant" in c for c in self.docker_calls()))
+        self.sh("ha_setup_remove --yes --no-restart")
+        (self.base / "restart-fails").write_text("")
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 1)
+        self.assertTrue((self.vroot / "config/ha-setup.json").is_file())   # the files passed check_config and are recorded
+
+    def test_a_missing_configuration_yaml_is_created_like_home_assistant_does(self):
+        self.config.unlink()
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.config.read_text()
+        self.assertTrue(text.startswith("# Loads default set of integrations. Do not remove.\ndefault_config:\n"))
+        self.assertIn("# END VESSELSTACK MANAGED packages", text)
+        for name in ("automations.yaml", "scripts.yaml", "scenes.yaml"):
+            self.assertTrue((self.ha / name).exists())
+
+    def test_an_outdated_block_is_replaced_and_the_rest_kept(self):
+        old = PKG_BLOCK.replace("vesselstack/packages", "somewhere/else")
+        self.config.write_text("before: 1\n" + old + "after: 2\n")
+        self.assertEqual(self.sh("ha_pkg_plan").stdout, "replace")
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.config.read_text()
+        self.assertTrue(text.startswith("before: 1\n") and "after: 2\n" in text)
+        self.assertNotIn("somewhere/else", text)
+        self.assertEqual(text.count("BEGIN VESSELSTACK MANAGED packages"), 1)
+
+    def test_plan_and_status_write_nothing(self):
+        for applied in (False, True):
+            if applied:
+                self.sh("ha_setup_apply --yes")
+            for body in ("ha_setup_plan", "ha_setup_plan --json", "ha_setup_status", "ha_setup_command", "ha_setup_command plan"):
+                before = {k: v for k, v in snapshot(self.base).items() if k != "calls"}
+                proc = self.sh(body)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual({k: v for k, v in snapshot(self.base).items() if k != "calls"}, before, body)
+
+    def test_usage_errors(self):
+        for body in ("ha_setup_command bogus", "ha_setup_apply --bogus", "ha_setup_remove --bogus", "ha_setup_command status extra"):
+            self.assertEqual(self.sh(body).returncode, 2, body)
+
+    # --- remove ------------------------------------------------------------------------------
+    def test_remove_returns_to_the_prior_state(self):
+        before = self.world()
+        self.sh("ha_setup_apply --yes")
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.world(), before)
+        self.assertEqual(self.config.read_text(), USER_CONFIG)
+        self.assertIn("restart homeassistant", self.docker_calls()[-1])
+
+    def test_remove_keeps_edited_files_and_lists_them(self):
+        self.sh("ha_setup_apply --yes")
+        (self.ha / render.DASHBOARD_FILE).write_text("# mine\n")
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.config.read_text(), USER_CONFIG)
+        self.assertIn("Kept vesselstack/dashboard.yaml", proc.stdout)
+        self.assertEqual((self.ha / render.DASHBOARD_FILE).read_text(), "# mine\n")
+        self.assertFalse((self.ha / render.PACKAGE_FILE).exists())
+
+    def test_remove_with_a_rejected_configuration_restores_the_block_and_keeps_the_files(self):
+        self.sh("ha_setup_apply --yes")
+        before = self.world()
+        (self.base / "check-fails").write_text("")
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(self.world(), before)
+
+    def test_remove_never_touches_the_http_block(self):
+        self.config.write_text(USER_CONFIG + HTTP_BLOCK)
+        self.sh("ha_setup_apply --yes")
+        self.assertIn(HTTP_BLOCK, self.config.read_text())
+        self.sh("ha_setup_remove --yes")
+        self.assertEqual(self.config.read_text(), USER_CONFIG + HTTP_BLOCK)
+
+    def test_remove_does_not_edit_a_configuration_without_our_block(self):
+        self.sh("ha_setup_apply --yes")
+        own = "homeassistant:\n  name: Mine\n"
+        self.config.write_text(own)
+        proc = self.sh("ha_setup_remove --yes")
+        self.assertEqual(self.config.read_bytes(), own.encode())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    # --- the http block keeps working next to it ---------------------------------------------------
+    def test_http_state_is_unchanged_and_ignores_the_packages_block(self):
+        cases = {
+            "": "none",
+            "default_config:\n": "none",
+            "http:\n  server_port: 8123\n": "conflict",
+            HTTP_BLOCK: "managed:127.0.0.1",
+            HTTP_BLOCK.replace("127.0.0.1", '"127.0.0.2"'): "managed:127.0.0.2",
+            HTTP_BLOCK.replace("# END VESSELSTACK MANAGED http bind\n", ""): "broken",
+            "# END VESSELSTACK MANAGED http bind\n": "broken",
+        }
+        for text, want in cases.items():
+            for extra in ("", PKG_BLOCK):
+                self.config.write_text(text + extra)
+                self.assertEqual(self.sh("ha_http_state").stdout, want, text + extra)
+        self.config.write_text(HTTP_BLOCK + PKG_BLOCK)
+        proc = self.sh("ha_http_command status", env={"HOMEASSISTANT_BIND_ADDRESS": "127.0.0.1"})
+        self.assertEqual(proc.stdout, "HOMEASSISTANT_BIND_ADDRESS=127.0.0.1\nconfiguration.yaml: managed:127.0.0.1\n")
+
+    def test_packages_state_skips_every_managed_block(self):
+        cases = {
+            USER_CONFIG: "none", USER_CONFIG + PKG_BLOCK: "managed", USER_CONFIG + HTTP_BLOCK: "none",
+            HTTP_BLOCK + PKG_BLOCK: "managed", "homeassistant:\n  name: x\n": "conflict",
+            PKG_BLOCK + "homeassistant:\n  name: x\n": "conflict",
+            "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n": "manual",
+            PKG_BLOCK[:-len("# END VESSELSTACK MANAGED packages\n")]: "broken",
+        }
+        for text, want in cases.items():
+            self.config.write_text(text)
+            self.assertEqual(self.sh("ha_pkg_state").stdout, want, text)
+
+    def test_http_apply_adds_and_removes_only_its_own_block(self):
+        self.config.write_text(USER_CONFIG + PKG_BLOCK)
+        proc = self.sh("ha_http_apply 127.0.0.1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.config.read_text(), USER_CONFIG + PKG_BLOCK + HTTP_BLOCK)
+        self.assertEqual(self.sh("ha_http_apply 0.0.0.0").returncode, 0)
+        self.assertEqual(self.config.read_text(), USER_CONFIG + PKG_BLOCK)
+
+    def test_http_conflict_message_is_unchanged(self):
+        self.config.write_text("http:\n  server_port: 8123\n")
+        proc = self.sh("ha_http_apply 127.0.0.1")
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("already has its own top-level 'http:' section", proc.stderr)
+        self.assertIn("server_host: 127.0.0.1", proc.stderr)
+        self.assertEqual(self.config.read_text(), "http:\n  server_port: 8123\n")
+
+    def test_unsafe_configuration_files_are_refused(self):
+        outside = self.base / "outside.yaml"
+        outside.write_text("keep: 1\n")
+        self.config.unlink()
+        self.config.symlink_to(outside)
+        before = self.world()
+        proc = self.sh("ha_setup_apply --yes")
+        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(outside.read_text(), "keep: 1\n")
+        self.assertEqual(self.world(), before)
+
+    # --- lock exemption, doctor, token -------------------------------------------------------------
+    def test_lifecycle_lock_exemption(self):
+        for args, exempt in ((("ha-setup",), True), (("ha-setup", "status"), True), (("ha-setup", "plan"), True),
+                             (("ha-setup", "plan", "--json"), True), (("ha-setup", "apply"), False),
+                             (("ha-setup", "remove"), False), (("ha-http", "status"), True), (("ha-http", "sync"), False)):
+            proc = subprocess.run([BASH, "-c", LOCK_FN + '\ncommand_needs_lifecycle_lock "$@"', "x", *args])
+            self.assertEqual(proc.returncode == 1, exempt, args)
+
+    def test_doctor_check_warns_when_units_changed_and_is_quiet_otherwise(self):
+        self.assertEqual(self.sh("check_ha_setup").stdout, "")   # nothing generated: nothing to say
+        self.sh("ha_setup_apply --yes")
+        self.assertIn("OK   Home Assistant starter setup", self.sh("check_ha_setup").stdout)
+        loud = self.sh("check_ha_setup", env={"BOAT_UNITS": "metric"})
+        self.assertIn("WARN Home Assistant starter setup: BOAT_UNITS is metric", loud.stderr)
+        self.assertIn("Fix: sudo vesselstackctl ha-setup apply", loud.stderr)
+        self.config.write_text(USER_CONFIG)
+        self.assertIn("no longer includes the VesselStack packages", self.sh("check_ha_setup").stderr)
+
+    def test_token_changes_reach_the_secrets_file_without_argv_exposure(self):
+        self.env["SIGNALK_READ_TOKEN"] = "first-token-0123456789"
+        self.assertEqual(self.sh("ha_setup_apply --yes").returncode, 0)
+        secrets_file = self.ha / render.SECRETS_FILE
+        self.assertIn("first-token-0123456789", secrets_file.read_text())
+        log = self.base / "argv.log"
+        wrapper = self.base / "bin/python3"
+        wrapper.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexec {sys.executable} "$@"\n')
+        wrapper.chmod(0o755)
+        script = (f'set -euo pipefail\nVESSELSTACK_ROOT="{self.vroot}"\nVESSELSTACK_DATA="{self.data}"\nSYSTEM_ROOT="{self.sysroot}"\n'
+                  + SYNC_FN + '\nha_setup_sync_secret "second-token-9876543210"\n')
+        proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=self.env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("second-token-9876543210", secrets_file.read_text())
+        self.assertNotIn("second-token", log.read_text())
+        self.assertIn("sync-secret", log.read_text())
+        (self.vroot / "config/ha-setup.json").unlink()   # nothing generated: nothing happens and nothing fails
+        proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env=self.env)
+        self.assertEqual(proc.returncode, 0)
+
+    def test_no_bash_4_only_syntax_in_the_new_shell(self):
+        self.assertEqual(subprocess.run([BASH, "-n", str(ROOT / "scripts/vesselstackctl")]).returncode, 0)
+        for banned in (r"\$\{[A-Za-z_]+,,\}", r"declare -A", r"\bmapfile\b", r"\[\[ -v "):
+            self.assertIsNone(re.search(banned, REGION), banned)
 
 
 if __name__ == "__main__":
