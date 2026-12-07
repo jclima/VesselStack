@@ -18,10 +18,12 @@ less get-vesselstack.sh
 sudo bash get-vesselstack.sh --help
 ```
 
-0.10.1 release status: `v0.10.1` is prepared as a pre-release. Its update path is still to be exercised on the maintainer's boat Pi. It is not marked Latest until the
-48-hour soak and the [DEPLOYMENT.md](DEPLOYMENT.md) section 7 checks pass; `v0.9.1` stays the stable
-release. The Control Panel lists it only with **Include early test releases** ticked. Check the tag with
-`scripts/verify-release-tag.sh v0.10.1`. The checksum catches a corrupt or
+0.10.1 release status: `v0.10.1` is prepared as a pre-release on top of 0.10.0, the stable release
+(Latest since 2026-12-06, marked Latest without the 48-hour soak or the [DEPLOYMENT.md](DEPLOYMENT.md)
+section 7 acceptance). The 0.10.1 update path is still to be exercised on the maintainer's boat Pi, and it
+is not marked Latest until the 48-hour soak and the section 7 checks pass; `v0.9.1` is the previous
+stable release. The Control Panel lists 0.10.1 only with **Include early test releases** ticked. Check
+the tag with `scripts/verify-release-tag.sh v0.10.1`. The checksum catches a corrupt or
 truncated asset; it does not replace that signature check.
 
 ## Exercise the browser updater
@@ -37,7 +39,7 @@ update to 0.10.1 are in the README table under [Updating](../README.md#updating)
 `0.9.1` (including `0.9.1`, the usual lab source) update from the Control Panel or the pinned
 installer, and `0.5.4` or earlier needs the pinned installer from the CLI once. Tick
 **Include early test releases** to see a pre-release; it is listed as an
-"early test release". 0.10.1 is a pre-release, so it is listed only with that option. The first update into 0.9.0 is run by the previous Control Panel, so
+"early test release". 0.10.1 is a pre-release, so it is listed only with that option; 0.10.0, the stable release, is listed without it. The first update into 0.9.0 is run by the previous Control Panel, so
 the "did not finish" notice and **Finish this update** (see the last step of
 "Exercise the interface") apply from the next update on. CI-controlled fixtures exercise the install
 orchestration, and the actual systemd restart is covered by the backend

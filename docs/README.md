@@ -41,8 +41,8 @@ Boat Chat provider that sends data elsewhere.
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
 | Upgrade to 0.10.1 (pre-release) | [Changelog: 0.10.1](../CHANGELOG.md#0101---2026-12-07), [Updating](UPDATING.md#upgrading-to-0101) |
-| Upgrade to 0.10.0 (pre-release) | [Changelog: 0.10.0](../CHANGELOG.md#0100---2026-12-06), [Updating](UPDATING.md#upgrading-to-0100) |
-| Upgrade to 0.9.1 (stable; see 0.9.0) | [README: Upgrading to 0.9.0](../README.md#upgrading-to-090), [Updating](UPDATING.md#upgrading-to-090) |
+| Upgrade to 0.10.0 (stable) | [Changelog: 0.10.0](../CHANGELOG.md#0100---2026-12-06), [Updating](UPDATING.md#upgrading-to-0100) |
+| Upgrade to 0.9.1 (previous stable; see 0.9.0) | [README: Upgrading to 0.9.0](../README.md#upgrading-to-090), [Updating](UPDATING.md#upgrading-to-090) |
 | Upgrade from 0.6.x or older | [Updating: upgrading from 0.6.x or older](UPDATING.md#upgrading-from-06x-or-older) |
 | Get alerts on Telegram (off by default) | [README: Alerts](../README.md#alerts) |
 | Reach the Control Panel from anywhere with Tailscale (off by default) | [README: Remote access with Tailscale](../README.md#remote-access-with-tailscale) |
