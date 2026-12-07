@@ -249,6 +249,23 @@ def load_state(root):
     return doc
 
 
+def load_starter(root):
+    """The starter's own state; None when only another tool's section (the "influx" key, see hainflux.py) lives in
+    the file."""
+    state = load_state(root)
+    if state is not None and "generated_at" not in state and "generator" not in state:
+        return None
+    return state
+
+
+def _carry_influx(root, nxt):
+    """Keep the InfluxDB section (hainflux.py) when this tool rewrites the state file."""
+    doc = load_state(root)
+    if doc and isinstance(doc.get("influx"), dict):
+        nxt["influx"] = doc["influx"]
+    return nxt
+
+
 def save_state(root, doc):
     _write_plain(Path(root) / STATE_REL, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode(), 0o644)
 
@@ -566,7 +583,7 @@ def _write_result(path, values):
 
 def cmd_plan(args):
     cfg = settings()
-    state = load_state(args.root)
+    state = load_starter(args.root)
     answers_doc = _stdin_answers() if args.answers_stdin else None
     inv, live = gather(args, cfg, state, answers_doc)
     token = cfg["token"] if render.TOKEN_RE.match(cfg["token"] or "") else ""
@@ -604,7 +621,7 @@ def cmd_stage(args):
         _restored, edited = _rollback(args)
         print("An earlier apply did not finish; its files were rolled back first.")
         _print_kept(edited)
-    state = load_state(args.root)
+    state = load_starter(args.root)
     answers_doc = _stdin_answers() if args.answers_stdin else None
     interactive = not (args.yes or args.answers_stdin)
     if interactive and not sys.stdin.isatty():
@@ -668,6 +685,7 @@ def cmd_stage(args):
            "answers": inventory.answers_of(inv), "pins": inv["pins"], "files": files_state,
            "created_dirs": sorted(set(((state or {}).get("created_dirs") or []) + created)),
            "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _carry_influx(args.root, nxt)
     if todo:
         journal["next_state"] = nxt
     else:
@@ -812,7 +830,7 @@ def cmd_rollback(args):
 
 
 def cmd_remove_files(args):
-    state = load_state(args.root)
+    state = load_starter(args.root)
     if state is None:
         print("No generated Home Assistant files are recorded; nothing to remove.")
         _write_result(args.result, {"RESULT": "ok", "REMOVED": 0, "KEPT": 0})
@@ -841,17 +859,21 @@ def cmd_remove_files(args):
         state["removed"] = True
         save_state(args.root, state)   # keeps the saved labels (answers) for the next apply
     else:
-        try:
-            os.unlink(Path(args.root) / STATE_REL)
-        except FileNotFoundError:
-            pass
+        influx = (load_state(args.root) or {}).get("influx")
+        if isinstance(influx, dict):
+            save_state(args.root, {"schema": STATE_SCHEMA, "influx": influx})   # the purge forgets the labels, not the InfluxDB record
+        else:
+            try:
+                os.unlink(Path(args.root) / STATE_REL)
+            except FileNotFoundError:
+                pass
     _write_result(args.result, {"RESULT": "ok", "REMOVED": len(removed), "KEPT": len(kept)})
     return 0
 
 
 def cmd_sync_secret(args):
     """Rewrite the generated secrets file when the Signal K read token changes (token only via the environment)."""
-    state = load_state(args.root)
+    state = load_starter(args.root)
     if not state or state.get("removed") or not state.get("token"):
         if state and not state.get("removed") and os.environ.get("HASETUP_TOKEN"):
             print("Home Assistant sensors were generated without a Signal K token; to use the new one run: sudo vesselstackctl ha-setup apply")
@@ -941,7 +963,7 @@ def _warnings(args, cfg, state):
 
 def cmd_status(args):
     cfg = settings()
-    state = load_state(args.root)
+    state = load_starter(args.root)
     if not state or (state.get("removed") and not state.get("files")):
         print("Home Assistant starter setup: not generated. See what it would create: sudo vesselstackctl ha-setup plan")
         for line in _pending_warning(args):
@@ -966,7 +988,7 @@ def cmd_status(args):
 
 def cmd_check(args):
     cfg = settings()
-    state = load_state(args.root)
+    state = load_starter(args.root)
     if not state or state.get("removed"):
         for line in _pending_warning(args):
             print(f"WARN Home Assistant starter setup: {line}", file=sys.stderr)
