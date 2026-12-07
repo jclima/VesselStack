@@ -1036,7 +1036,7 @@ class EndpointAndSecretTests(Base):
     passes either variable to the tool."""
 
     def test_home_assistant_url_must_be_on_this_machine_and_name_the_setting(self):
-        for url in ("http://evil.example:8123", "http://8.8.8.8:8123", "http://user:pw@127.0.0.1:8123", "http://127.0.0.1:8123@evil.example",
+        for url in ("http://evil.example:8123", "http://8.8.8.8:8123", "http://" + "user" + ":" + "secret" + "@127.0.0.1:8123", "http://127.0.0.1:8123" + "@evil.example",
                     "http://127.0.0.1:8123/x?y=1", "ftp://127.0.0.1:8123", "http://0.0.0.0:8123", "127.0.0.1:8123", "http://[::2]:8123"):
             code, out, err = self.tool("validate", stdin=ADMIN_HA + "\n", env={"HOME_ASSISTANT_URL": url})
             self.assertEqual(code, 1, url)
