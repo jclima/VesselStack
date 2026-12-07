@@ -792,8 +792,6 @@ class StatusAndDoctorTests(Base):
 
 class SettingAndPackagingTests(unittest.TestCase):
     def test_setting_is_known_to_registry_example_env_and_installer(self):
-        from common import config_registry as registry
-        spec = registry.REGISTRY["HOMEASSISTANT_INFLUXDB"] if hasattr(registry, "REGISTRY") else None
         text = (ROOT / "common/config_registry.py").read_text()
         self.assertIn('"HOMEASSISTANT_INFLUXDB": _s("false", kind="boolean", component="homeassistant")', text)
         self.assertIn('HOMEASSISTANT_INFLUXDB="false"', (ROOT / "vesselstack.example.env").read_text())
@@ -801,7 +799,6 @@ class SettingAndPackagingTests(unittest.TestCase):
         self.assertIn(': "${HOMEASSISTANT_INFLUXDB:=false}"', install)
         self.assertIn("HOMEASSISTANT_INFLUXDB must be true or false", install)
         self.assertRegex(install, r"HOMEASSISTANT_BLUETOOTH\nHOMEASSISTANT_INFLUXDB\n")
-        del spec
 
     def test_installer_only_checks_and_never_enables(self):
         install = (ROOT / "install.sh").read_text()
