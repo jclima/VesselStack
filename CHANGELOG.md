@@ -5,23 +5,8 @@ Semantic Versioning.
 
 ## Unreleased
 
-## 0.10.1 - 2026-12-07
-
-A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
-Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.1 stays the stable release.
-
 ### Added
 
-- **Bluetooth for Home Assistant (opt-in).** New setting `HOMEASSISTANT_BLUETOOTH` (default `false`, also a
-  question in the setup wizard). When `true` the installer renders the Compose override
-  `compose.homeassistant-bluetooth.yml`, which mounts the host system D-Bus socket `/run/dbus` into the Home Assistant
-  container so its Bluetooth integration (Govee, Victron BLE, ...) can use the host adapter. The installer fails
-  when `/run/dbus/system_bus_socket` is missing and warns when `bluetooth.service` is not active; `vesselstackctl
-  doctor` reports the same while the override exists. The container is recreated by `install.sh --start` or
-  `vesselstackctl start`, not by a plain rerun. Rollback: set it to `false` and recreate the container. Release
-  packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
-  root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
-  of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in
@@ -55,6 +40,25 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   generated until you run `vesselstackctl ha-setup apply`). Release packages refuse to build without it.
 - The displays catalog's live probe reports whether `navigation.position` has a value (`has_position`, a yes/no flag; the
   position itself is never read).
+
+
+## 0.10.1 - 2026-12-07
+
+A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
+Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.1 stays the stable release.
+
+### Added
+
+- **Bluetooth for Home Assistant (opt-in).** New setting `HOMEASSISTANT_BLUETOOTH` (default `false`, also a
+  question in the setup wizard). When `true` the installer renders the Compose override
+  `compose.homeassistant-bluetooth.yml`, which mounts the host system D-Bus socket `/run/dbus` into the Home Assistant
+  container so its Bluetooth integration (Govee, Victron BLE, ...) can use the host adapter. The installer fails
+  when `/run/dbus/system_bus_socket` is missing and warns when `bluetooth.service` is not active; `vesselstackctl
+  doctor` reports the same while the override exists. The container is recreated by `install.sh --start` or
+  `vesselstackctl start`, not by a plain rerun. Rollback: set it to `false` and recreate the container. Release
+  packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
+  root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
+  of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
 
 ### Fixed
 
