@@ -867,6 +867,139 @@ class EnableWindowTests(Base):
         self.assertTrue(hainflux._wait_persisted({}, mock.Mock(data=str(self.data)), entry["entry_id"], entry["data"]["token"], seconds=0.2))
 
 
+class BlockStateTests(Base):
+    """S8: 'already set up' also needs the packages block that loads the filters package."""
+
+    def plan_action(self, block_state):
+        result = self.base / "plan.result"
+        code, out, err = self.tool("plan", "--block-state", block_state, result=result)
+        return code, out, hasetup._read_plain(result).decode() if hasattr(hasetup, "_read_plain") else result.read_text()
+
+    def test_noop_needs_a_managed_or_manually_wired_block(self):
+        self.assertEqual(self.enable()[0], 0)
+        for state, action in (("managed", "noop"), ("manual-wired", "noop"), ("none", "repair-block"), ("missing", "repair-block"),
+                              ("manual", "repair-block"), ("", "repair-block")):
+            code, out, result = self.plan_action(state)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"ACTION={action}", result, (state, out))
+
+    def test_a_missing_block_is_repaired_by_enable_without_touching_the_entry_or_the_token(self):
+        self.assertEqual(self.enable()[0], 0)
+        entry, auths = json.dumps(self.ha.read(), sort_keys=True), json.dumps(self.influx.auths, sort_keys=True)
+        self.cfg.write_text(STOCK)                                       # the owner took the packages block out
+        rc, out, err = self.sh("ha_influx_plan")
+        self.assertIn("packages block", out)
+        self.assertNotIn("already set up", out)
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("BEGIN VESSELSTACK MANAGED", self.cfg.read_text())
+        self.assertEqual(json.dumps(self.ha.read(), sort_keys=True), entry)
+        self.assertEqual(json.dumps(self.influx.auths, sort_keys=True), auths)
+        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        self.assertIn("already set up", out)
+
+    def test_a_hand_wired_packages_line_that_loads_the_file_is_enough(self):
+        self.ha.add_entry()
+        self.assertEqual(self.enable()[0], 0)
+        self.cfg.write_text("default_config:\nhomeassistant:\n  packages:\n    vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml\n")
+        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("already set up", out)
+
+    def test_doctor_warns_when_the_block_is_missing(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.cfg.write_text(STOCK)
+        rc, out, err = self.sh("HOMEASSISTANT_INFLUXDB=true; ha_influx_check")
+        self.assertIn("packages block", err)
+        self.assertIn("ha-influx enable", err)
+        self.assertEqual(self.check_text("managed"), "")
+
+    def check_text(self, block_state):
+        return self.tool("check", "--setting", "true", "--block-state", block_state)[2]
+
+
+class RecordedEntryTests(Base):
+    """S9: the entry this tool recorded stays ours when its URL (or organisation) changed."""
+    MOVED = {"VESSELSTACK_HAINFLUX_TEST_HOOKS": "1", "VESSELSTACK_HAINFLUX_ENTRY_URL": "http://127.0.0.1:1"}
+
+    def test_a_changed_url_is_reconfigured_not_a_conflict(self):
+        self.assertEqual(self.enable()[0], 0)
+        result = self.base / "plan.result"
+        code, out, err = self.tool("plan", "--block-state", "managed", result=result, env=self.MOVED)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("ACTION=reconfigure", result.read_text())
+        code, out, err = self.tool("apply-entry", "--validated", stdin=ADMIN_HA + "\n", env=self.MOVED)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.ha.read()), 1)
+        self.assertEqual(self.ha.read()[0]["data"]["url"], "http://127.0.0.1:1")
+
+    def test_an_entry_that_is_not_recorded_and_has_another_url_is_still_foreign(self):
+        self.ha.add_entry(url="http://127.0.0.1:1")
+        code, out, err = self.tool("plan", "--block-state", "managed")
+        self.assertEqual(code, 3)
+
+    def test_a_different_bucket_is_never_ours_even_with_the_recorded_id(self):
+        self.assertEqual(self.enable()[0], 0)
+        entries = self.ha.read()
+        entries[0]["data"]["bucket"] = "other"
+        self.ha.write(entries)
+        code, out, err = self.tool("plan", "--block-state", "managed")
+        self.assertEqual(code, 3)
+
+    def test_a_changed_organisation_is_reconfigured(self):
+        self.assertEqual(self.enable()[0], 0)
+        entries = self.ha.read()
+        entries[0]["data"]["organization"] = "oldorg"
+        self.ha.write(entries)
+        result = self.base / "plan.result"
+        self.assertEqual(self.tool("plan", "--block-state", "managed", result=result)[0], 0)
+        self.assertIn("ACTION=reconfigure", result.read_text())
+        code, out, err = self.tool("apply-entry", "--validated", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.ha.read()[0]["data"]["organization"], "boatorg")
+
+    def test_the_guard_keeps_the_package_for_a_recorded_entry_whose_url_changed(self):
+        self.assertEqual(self.enable()[0], 0)
+        rc, out, err = self.sh("ha_influx_guard", **self.MOVED)
+        self.assertEqual((rc, out, err), (0, "", ""))   # the shell never passes the override: the entry is judged at its real URL
+        entries = self.ha.read()
+        entries[0]["data"]["url"] = "http://127.0.0.1:2"
+        self.ha.write(entries)
+        rc, out, err = self.sh("ha_influx_guard")
+        self.assertEqual((rc, out, err), (0, "", ""))
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+
+class RotateRestoreTests(Base):
+    def test_a_load_failure_puts_the_old_token_back_and_deletes_only_the_new_authorization(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        with mock.patch.object(hainflux.HA, "wait_loaded", return_value="setup_error"):
+            code, out, err = self.tool("rotate", stdin=ADMIN_HA + "\n")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.ha.read()[0]["data"]["token"], old["token"])      # the entry holds the old token again
+        self.assertEqual([a["id"] for a in self.write_auths()], [old["id"]])    # only the new authorization went
+
+    def test_when_the_old_token_cannot_be_put_back_the_new_one_is_kept_if_the_entry_may_use_it(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        calls = []
+
+        def reconfigure(ha, entry_id, data):
+            calls.append(data["token"])
+            if len(calls) == 1:                              # the new token is stored, then Home Assistant fails to load it
+                entries = self.ha.read()
+                entries[0]["data"]["token"] = data["token"]
+                self.ha.write(entries)
+                return None
+            raise hainflux.Fail("refused")
+        with mock.patch.object(hainflux.HA, "reconfigure", reconfigure), mock.patch.object(hainflux.HA, "wait_loaded", return_value="setup_error"):
+            code, out, err = self.tool("rotate", stdin=ADMIN_HA + "\n")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.write_auths()), 2)         # both stay: the entry holds the new token and the old one is the fallback
+
+
 class MintTests(unittest.TestCase):
     class Dp:
         class StepFailed(Exception):

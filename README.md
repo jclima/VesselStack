@@ -1401,7 +1401,12 @@ the package is removed only when it did not exist before the run and Home Assist
 (or its previous content is put back) and the command says so, so running `enable` again while InfluxDB is down on a working
 setup changes nothing. For the same reason
 connection settings (host, token) are never written to YAML (those keys are deprecated in Home Assistant). A second `enable`
-changes nothing and does not ask for the token. `doctor` warns about the dangerous state (package without entry) and about
+changes nothing and does not ask for the token, but only while the packages block that loads the filters package is in
+place (managed, or your own line that loads `vesselstack/packages/influxdb.yaml`); with the block missing `plan` says so, `enable`
+adds it again (no change to the entry or the token) and `doctor` warns. An entry that `enable` recorded stays VesselStack's when its
+URL changed (for example `VESSELSTACK_DATA_BIND_ADDRESS`) or its organisation differs: `plan` says "reconfigure" and `enable` updates the
+URL, organisation and a write-only token instead of reporting a conflict.
+`rotate` puts the entry's old token back if the new one is refused or does not load, and then deletes only the new authorization. `doctor` warns about the dangerous state (package without entry) and about
 a missing or edited package, an entry that is not loaded, recent InfluxDB write errors in the Home Assistant log, or no points
 for 15 minutes while Home Assistant has been up longer.
 

@@ -3477,6 +3477,15 @@ ha_influx_tool() {
         --backup "$HA_SETUP_BACKUP_DIR" "$@"
 }
 
+# The state of the shared packages block for the tool: managed, manual-wired (the owner's own packages line also loads
+# vesselstack/packages/influxdb.yaml), or whatever ha_pkg_state says (manual, none, missing, conflict, ...).
+ha_influx_block_state() {
+    local state
+    state=$(ha_pkg_state </dev/null)
+    if [ "$state" = manual ] && ha_influx_tool block-wired </dev/null; then state=manual-wired; fi
+    printf '%s' "$state"
+}
+
 # The setting is off whenever Home Assistant or InfluxDB is disabled.
 ha_influx_wanted() {
     [ "${HOMEASSISTANT_INFLUXDB:-false}" = true ] || return 1
@@ -3619,7 +3628,7 @@ ha_influx_enable() {
     ha_influx_tool revoke --retry-only || true
     ha_setup_backup_init || return 1
     result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
-    ha_influx_tool plan --result "$result" || rc=$?
+    ha_influx_tool plan --block-state "$(ha_influx_block_state)" --result "$result" || rc=$?
     action=$(ha_setup_result "$result" ACTION)
     rm -f -- "$result"
     [ "$rc" -eq 0 ] || return "$rc"
@@ -3809,7 +3818,7 @@ ha_influx_rotate() {
 ha_influx_plan() {
     local plan
     plan=$(ha_pkg_plan </dev/null)
-    ha_influx_tool plan || return $?
+    ha_influx_tool plan --block-state "$(ha_influx_block_state)" || return $?
     case "$plan" in
         add|create) echo "configuration.yaml: the managed packages block would be added" ;;
         replace) echo "configuration.yaml: the managed packages block would be updated" ;;
@@ -3838,7 +3847,7 @@ ha_influx_check() {
             flags+=(--log-problem)
         fi
     fi
-    ha_influx_tool check --setting "$setting" --block-state "$(ha_pkg_state)" ${flags[@]+"${flags[@]}"}
+    ha_influx_tool check --setting "$setting" --block-state "$(ha_influx_block_state)" ${flags[@]+"${flags[@]}"}
 }
 
 # doctor: warn-only; silent when the setting is off and nothing of it is installed.

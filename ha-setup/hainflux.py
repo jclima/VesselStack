@@ -577,7 +577,7 @@ def analyse(args, c):
     ours = [e for e in entries if is_ours(e, c, section)]
     foreign = [e for e in entries if not is_ours(e, c, section)]
     return {"tree": tree, "section": section, "entries": entries, "ours": ours, "foreign": foreign,
-            "pkg": package_status(tree, section), "yaml": user_yaml(args.data)}
+            "pkg": package_status(tree, section), "yaml": user_yaml(args.data), "block": args.block_state}
 
 
 def print_user_managed_yaml(c, files):
@@ -603,8 +603,17 @@ DISABLED_MESSAGE = ("the InfluxDB entry is disabled; enable it in Settings > Dev
                     "(VesselStack made NO change)")
 
 
-def decide(a, c, section_enabled=None):
-    """The action enable would take: conflict-yaml, conflict-entry, conflict-disabled, noop, adopt, create."""
+BLOCK_OK = ("managed", "manual-wired")   # the packages block is ours, or the owner wired vesselstack/packages/influxdb.yaml in themselves
+
+
+def stale_entry(entry, c) -> bool:
+    """The entry's URL or organisation is not what VesselStack uses now (for example VESSELSTACK_DATA_BIND_ADDRESS changed)."""
+    return norm_url(entry["url"]) != norm_url(c["entry_url"]) or entry["organization"] != c["org"]
+
+
+def decide(a, c):
+    """The action enable would take: conflict-yaml, conflict-entry, conflict-disabled, noop, repair-block, reconfigure, adopt,
+    create. Nothing is a noop unless the packages block is in place (a missing block means the filters are never loaded)."""
     if a["yaml"]:
         return "conflict-yaml"
     if a["foreign"] or len(a["ours"]) > 1:
@@ -614,9 +623,11 @@ def decide(a, c, section_enabled=None):
         sec = a["section"]
         if entry["disabled_by"]:
             return "conflict-disabled"
+        if stale_entry(entry, c):
+            return "reconfigure"
         if (a["pkg"] == "as generated" and sec.get("enabled") and sec.get("entry_id") == entry["entry_id"]
                 and influx_ok_for_noop(c, sec, entry)):
-            return "noop"
+            return "noop" if a["block"] in BLOCK_OK else "repair-block"
         return "adopt"
     return "create"
 
@@ -642,6 +653,14 @@ def cmd_plan(args):
         return EXIT_USER_MANAGED
     if action == "noop":
         print("Home Assistant history in InfluxDB is already set up and matches; nothing to change.")
+    elif action == "repair-block":
+        print("Home Assistant history in InfluxDB is set up, but the packages block that loads the filters package is missing from "
+              "configuration.yaml; it will be added again (no change to the entry or the token).")
+    elif action == "reconfigure":
+        e = a["ours"][0]
+        print(f"Home Assistant's InfluxDB entry for bucket {c['bucket']} points at {clean(e['url']) or '?'} (organisation "
+              f"{clean(e['organization']) or '?'}), not at VesselStack's InfluxDB {clean(c['entry_url'], 200)}: it will be reconfigured "
+              "(URL, organisation and a write-only token); the filters package is written.")
     elif action == "adopt":
         e = a["ours"][0]
         print(f"Home Assistant already has an InfluxDB entry for bucket {c['bucket']} (source {clean(e['source']) or '?'}): it will be "
@@ -711,6 +730,9 @@ def cmd_check(args):
             warns.append(f"the InfluxDB entry in Home Assistant is disabled. Fix: enable it in Settings > Devices & services, or {fix}")
         if ours and pkg == "missing":
             warns.append(f"{PKG_REL} is missing, so measurements would be named by unit instead of entity_id. Fix: {fix}")
+        elif ours and args.block_state and args.block_state not in BLOCK_OK:
+            warns.append(f"the packages block that loads {PKG_REL} is missing from configuration.yaml ({clean(args.block_state, 30)}), "
+                         f"so the filters and the entity_id naming are not applied. Fix: {fix}")
         elif pkg == "edited":
             warns.append(f"{PKG_REL} was edited (it is generated). Fix: {fix}")
         if args.log_problem:
@@ -1070,6 +1092,22 @@ def _find_lost_entry(ha, c, args) -> str:
         time.sleep(0.5)
 
 
+def _old_token_back(c, ha, args, entry, old_token) -> bool:
+    """Put the entry's previous token back. True when the entry no longer uses the new one (it was put back, or the entry is seen
+    still holding the old one); False when the new token may still be in use, so it must not be deleted."""
+    if not old_token:
+        return False
+    try:
+        ha.reconfigure(entry["entry_id"], entry_payload(c, old_token))
+        return True
+    except Fail:
+        try:
+            held = [e["_token"] for e in read_entries(Tree(args.data)) if e["entry_id"] == entry["entry_id"]]
+        except Fail:
+            held = []
+        return held == [old_token]
+
+
 def _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry, uncertain=False) -> bool:
     """Undo what a failed apply-entry did. Never deletes an authorization that Home Assistant's entry may still use, and
     never deletes an entry that existed before. Returns True when an entry that this run made could not be removed."""
@@ -1081,18 +1119,7 @@ def _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, m
             entry_left = True
     new_in_use = entry_left
     if reconfigured and entry is not None:
-        if old_token:
-            try:
-                ha.reconfigure(entry["entry_id"], entry_payload(c, old_token))
-            except Fail:
-                # Could not put the old token back: the new one is dropped only when the entry is seen still holding the old one.
-                try:
-                    now_held = [e["_token"] for e in read_entries(Tree(args.data)) if e["entry_id"] == entry["entry_id"]]
-                except Fail:
-                    now_held = []
-                new_in_use = now_held != [old_token]
-        else:
-            new_in_use = True
+        new_in_use = not _old_token_back(c, ha, args, entry, old_token)
     if minted["created"] and not new_in_use:
         try:
             _delete_auth(c, minted["id"])
@@ -1185,10 +1212,12 @@ def cmd_rotate(args):
         if state != "loaded":
             raise Fail(f"the InfluxDB entry did not start with the new token (state {clean(state, 30)})")
     except BaseException:
-        try:
-            _delete_auth(c, new["id"])
-        except Exception:
-            pass
+        # The old token goes back into the entry first; only then is the new authorization (and nothing else) deleted.
+        if _old_token_back(c, ha, args, entry, entry["_token"]):
+            try:
+                _delete_auth(c, new["id"])
+            except Exception:
+                pass
         raise
     failed = 0
     for auth in old:
