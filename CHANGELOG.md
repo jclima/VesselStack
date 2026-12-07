@@ -22,6 +22,13 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
   root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
   of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
+- **Home Assistant starter generator (library, first part of `sudo vesselstackctl ha-setup`).** New `ha-setup/`
+  directory: a declarative table of Signal K readings (`readings.json`), an equipment inventory (saved answers,
+  live Signal K probe, boat profile, questions), a small YAML emitter and renderers for the Home Assistant package,
+  dashboard and Jinja helper. Units follow `BOAT_UNITS` and are fixed when the files are generated. The
+  displays catalog's live probe now also reports whether `navigation.position` has a value
+  (`has_position`, a yes/no flag; the position itself is never read). Nothing runs it yet in this part: no
+  command, installer step or file on a running system changes. Rollback: none needed.
 
 ### Fixed
 

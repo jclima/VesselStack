@@ -1181,6 +1181,11 @@ shore-power-loss blueprints under **Settings → Automations → Blueprints**.
 Create automations from them only after validating the selected entities,
 thresholds, durations, and notification actions.
 
+**Starter sensors and dashboard (in preparation).** The generator behind the upcoming
+`sudo vesselstackctl ha-setup` command lives in `ha-setup/` (readings table `readings.json`, equipment
+inventory, YAML emitter, renderers) and is covered by `tests/test_ha_setup_*.py`. In this part nothing calls it
+yet, so a running system is unchanged; the command, its files and its rollback are described here once it ships.
+
 #### Bluetooth for Home Assistant
 
 **What.** Off by default. With `HOMEASSISTANT_BLUETOOTH=true` the Home Assistant container gets the host's
@@ -3580,6 +3585,8 @@ CI runs the Python regressions with a 30 minute limit (`timeout-minutes: 30`) in
 CI jobs have timeouts, the checkout is pinned to a commit, and a step compares the working tree before and after the
 tests so stray files fail the job. `scripts/check-public-tree.py` also flags MMSI-like numbers, coordinates and
 carrier-grade NAT (Tailscale-range) addresses. Root-run Python helpers use `python3 -I` (isolated mode).
+
+The Home Assistant starter generator tests (`tests/test_ha_setup_units.py`, `_inventory.py`, `_render.py`, `_cli.py`) run on any host; the YAML round-trip and real-Jinja checks skip themselves when PyYAML or jinja2 is not installed (use a virtual environment with both to run them). They use synthetic Signal K documents (`tests/fixtures/signalk-self-*.json`) with no coordinates or identifiers. This changes tests only, with nothing to roll back at runtime.
 
 **Verification status.** The recent audit fixes in this README (settings grammar, installer guard rails, resume,
 alerts, firewall, compose, Mosquitto, Control Panel, Boat Chat, displays and Telegram) were unit-tested on a

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "scan_interval_s": 10,
+  "timeout_s": 8,
+  "device_classes": {
+    "depth": "distance",
+    "temperature": "temperature",
+    "pressure": "pressure",
+    "barometric": "atmospheric_pressure",
+    "speed": "speed",
+    "voltage": "voltage",
+    "current": "current",
+    "power": "power",
+    "duration": "duration",
+    "distance": "distance"
+  },
+  "tank_kinds": {
+    "fuel": "Fuel",
+    "freshWater": "Fresh water",
+    "wasteWater": "Waste water",
+    "blackWater": "Black water"
+  },
+  "navigation": [
+    {"key": "speed_over_ground", "name": "speed over ground", "paths": ["navigation.speedOverGround"],
+     "quantity": "speed", "max_age": 60, "icon": "mdi:speedometer", "core": true},
+    {"key": "course_over_ground", "name": "course over ground",
+     "paths": ["navigation.courseOverGroundTrue", "navigation.courseOverGroundMagnetic"],
+     "quantity": "heading", "max_age": 60, "icon": "mdi:compass-outline", "core": true},
+    {"key": "heading", "name": "heading", "paths": ["navigation.headingMagnetic", "navigation.headingTrue"],
+     "quantity": "heading", "max_age": 60, "icon": "mdi:navigation-variant", "core": true},
+    {"key": "depth", "name": "depth",
+     "paths": ["environment.depth.belowTransducer", "environment.depth.belowKeel", "environment.depth.belowSurface"],
+     "quantity": "depth", "max_age": 60, "icon": "mdi:waves-arrow-up", "core": true}
+  ],
+  "tide": [
+    {"key": "tide_high_height", "name": "next high tide height", "paths": ["environment.tide.heightHigh"],
+     "quantity": "depth", "max_age": 7200, "device_class": "", "icon": "mdi:arrow-up-bold"},
+    {"key": "tide_low_height", "name": "next low tide height", "paths": ["environment.tide.heightLow"],
+     "quantity": "depth", "max_age": 7200, "device_class": "", "icon": "mdi:arrow-down-bold"},
+    {"key": "tide_high_time", "name": "next high tide", "paths": ["environment.tide.timeHigh"],
+     "text": true, "max_age": 7200, "device_class": "timestamp", "icon": "mdi:clock-time-four-outline"},
+    {"key": "tide_low_time", "name": "next low tide", "paths": ["environment.tide.timeLow"],
+     "text": true, "max_age": 7200, "device_class": "timestamp", "icon": "mdi:clock-time-four-outline"},
+    {"key": "tide_state", "name": "tide", "paths": ["environment.tide.state"],
+     "text": true, "max_age": 7200, "icon": "mdi:waves"}
+  ],
+  "engine": [
+    {"key": "rpm", "name": "RPM", "paths": ["propulsion.{i}.revolutions"], "quantity": "rpm", "max_age": 120,
+     "icon": "mdi:engine"},
+    {"key": "coolant", "name": "coolant", "paths": ["propulsion.{i}.temperature", "propulsion.{i}.coolantTemperature"],
+     "quantity": "temperature", "max_age": 120},
+    {"key": "oil_pressure", "name": "oil pressure", "paths": ["propulsion.{i}.oilPressure"],
+     "quantity": "pressure", "max_age": 120},
+    {"key": "load", "name": "load", "paths": ["propulsion.{i}.engineLoad"], "quantity": "ratio", "max_age": 120,
+     "icon": "mdi:gauge"},
+    {"key": "fuel_rate", "name": "fuel rate", "paths": ["propulsion.{i}.fuel.rate"], "quantity": "flow",
+     "max_age": 120, "device_class": "", "icon": "mdi:fuel", "needs": "fuel_rate"},
+    {"key": "alternator", "name": "alternator", "paths": ["propulsion.{i}.alternatorVoltage"],
+     "quantity": "voltage", "max_age": 120},
+    {"key": "hours", "name": "hours", "paths": ["propulsion.{i}.runTime"], "quantity": "duration", "max_age": 0}
+  ],
+  "battery": [
+    {"key": "soc", "name": "charge", "paths": ["electrical.batteries.{i}.capacity.stateOfCharge"],
+     "quantity": "ratio", "max_age": 120, "device_class": "battery"},
+    {"key": "voltage", "name": "voltage", "paths": ["electrical.batteries.{i}.voltage"], "quantity": "voltage",
+     "max_age": 120},
+    {"key": "current", "name": "current", "paths": ["electrical.batteries.{i}.current"], "quantity": "current",
+     "max_age": 120},
+    {"key": "power", "name": "power", "paths": ["electrical.batteries.{i}.power"], "quantity": "power",
+     "max_age": 120},
+    {"key": "time_left", "name": "time left", "paths": ["electrical.batteries.{i}.capacity.timeRemaining"],
+     "quantity": "duration", "max_age": 900, "max_si": 864000}
+  ],
+  "tank": [
+    {"key": "level", "name": "level", "paths": ["tanks.{k}.{i}.currentLevel"], "quantity": "ratio", "max_age": 0,
+     "icon": "mdi:gauge"},
+    {"key": "volume", "name": "volume", "paths": ["tanks.{k}.{i}.currentVolume"], "quantity": "volume",
+     "max_age": 0, "device_class": "", "optional": true}
+  ]
+}
