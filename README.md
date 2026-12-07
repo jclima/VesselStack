@@ -949,7 +949,7 @@ nano vesselstack.env
 | `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) sends external (non-local) providers a minimized context without the boat's identity; `true` sends the full context. A provider with web search never gets identity or position. Changed in Boat Chat Settings |
 | `TELEGRAM_ENABLE` | Run the optional Telegram chat bot worker ("Ask Boat Chat from Telegram" in the Control Panel); requires its token and allowed chat IDs in Boat Chat Settings. It does not send boat alerts; those are `ALERTS_ENABLE` ("Boat alerts to Telegram"). The allow-list is checked before every command; a chat that is not allowed gets at most one reply per hour, and `/id`, `/start` and `/help` answer once.
 | `ALERTS_ENABLE` and `ALERT_*` | Opt-in Telegram alerts, off by default; see [Alerts](#alerts) |
-| `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes |
+| `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes; a plain installer rerun on a running system stops these timers when off, and starts them when it finishes when on |
 | `NODE_EXPORTER_ENABLE` | Optional private host metrics exporter; disabled by default; available in the wizard's advanced settings |
 | `REMOTE_ACCESS`, `REMOTE_PANEL_SERVE` | `off` (default) or `tailscale`, and whether to publish the Control Panel on the tailnet (`true` by default); only record the choice, Tailscale is installed by `sudo vesselstackctl remote enable`; see [Remote access with Tailscale](#remote-access-with-tailscale) |
 | `CONTROL_PANEL_HOST`, `CONTROL_PANEL_PORT` | Administration listener; defaults to loopback on `8780` |
@@ -1197,6 +1197,13 @@ uid/gid 1000, the image's `node` user, so the container can write it). With
 `/opt/vesselstack/signalk-server` and runs it as the locked VesselStack user.
 `SIGNALK_MODE=existing` never modifies Signal K. The managed modes use the same
 first-run admin onboarding at `http://HOST:3000`.
+
+In `existing` mode VesselStack configures no InfluxDB writer. If you point an existing
+`signalk-to-influxdb2` plugin at VesselStack's InfluxDB, give it a token with read on the
+organization, read on the DBRP (v1 database/retention-policy) mappings, and read plus write on its
+bucket or buckets: the permissions `writer_permissions()` in `scripts/configure-signalk-datapath.py`
+grants to the managed modes' writer. A write-only token makes the plugin retry its startup silently
+and write nothing.
 
 Managed Docker and native installs preload the pinned, zero-runtime-dependency
 `signalk-vesseltwin` 0.2.3 package before Signal K starts. The archive is
@@ -2173,7 +2180,8 @@ polls the same bot token. The unit is sandboxed like the other VesselStack servi
 access only to `$VESSELSTACK_DATA/alerts`). The script refuses to run as root
 (`sudo vesselstackctl alerts ...` drops to the service user, or refuses when neither
 `runuser` nor `setpriv` exists). The units are always rendered; the timer is
-enabled only while `ALERTS_ENABLE=true`. Each run has a 90 second deadline (the unit
+enabled only while `ALERTS_ENABLE=true`. A plain installer rerun on a running system starts
+(restarts) the timer when it is on and stops it when it is off, without a reboot. Each run has a 90 second deadline (the unit
 allows 300 s): when it is reached, remaining probes and messages are skipped,
 logged and retried on the next run, and state is saved after every delivered message. Sending messages requires internet access to
 `api.telegram.org`; the boat otherwise stays offline-capable.
@@ -2189,7 +2197,9 @@ logged and retried on the next run, and state is saved after every delivered mes
    (comma separated; a group chat id is negative). Alerts go only to those chats. Send
    your bot one message first so it is allowed to message you.
 4. Set `ALERTS_ENABLE=true`, rerun the installer (or **Apply** in the Control Panel) and run
-   `sudo vesselstackctl alerts test`.
+   `sudo vesselstackctl alerts test`. On a running system the rerun starts the timer at once
+   (`systemctl list-timers vesselstack-alerts.timer` shows a `NEXT` time); 0.10.0 and earlier left it
+   inactive until reboot, workaround: `sudo systemctl start vesselstack-alerts.timer`.
 
 ### Settings
 
@@ -2966,10 +2976,19 @@ checks pass.
 
 Scheduled backups are **off by default** (and stay off when you upgrade). Set
 `VESSELSTACK_BACKUP_SCHEDULE="daily"` or `"weekly"` (the wizard offers this under advanced
-settings) and rerun the installer to create and enable `vesselstack-backup.timer`. It runs at about
+settings) and rerun the installer to create, enable and start `vesselstack-backup.timer`. On a
+system that is already running, a plain rerun (no `--start`) starts the timer immediately, and
+restarts it so a change between `daily` and `weekly` takes effect without a reboot; on a first
+install that has not been started yet, the timer starts with the stack. Check with
+`systemctl list-timers vesselstack-backup.timer`: it must show a `NEXT` time. It runs at about
 03:30 (daily, or Sundays) with up to 15 minutes of random delay. The timer uses `Persistent=false`,
 so a Raspberry Pi that is switched off at 03:30 skips that run and does not make it up when it
 boots; `doctor` warns once the last success is older than twice the interval.
+
+> **Upgrading from 0.10.0 or earlier.** On those releases a plain rerun enabled the timer but left
+> it inactive until the next reboot, so no scheduled backup ran in the meantime
+> (`systemctl list-timers` showed no `NEXT` time). If you set a schedule on 0.10.0, run
+> `sudo systemctl start vesselstack-backup.timer` once, or rerun the installer from this release.
 
 > **A scheduled backup is an outage.** Like every backup it stops the whole stack (Signal K,
 > InfluxDB, Home Assistant, Grafana, Boat Chat and the rest) while it copies the data, then starts it again.
