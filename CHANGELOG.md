@@ -5,10 +5,17 @@ Semantic Versioning.
 
 ## Unreleased
 
+### Fixed
+
+- **Documentation:** the 0.10.1 notes told users to set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
+  `sudo vesselstackctl start`, which does not render the Bluetooth override (only the installer does). They now say to set
+  it before `vesselstackctl update`, or to rerun the installer with `--start`. The release status now says 0.10.1 is a
+  pre-release and 0.10.0 is the Latest release on GitHub (not 0.9.1).
+
 ## 0.10.1 - 2026-12-07
 
 A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
-Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.1 stays the stable release.
+Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.10.0 is the Latest release on GitHub.
 
 ### Added
 
@@ -18,7 +25,7 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   container so its Bluetooth integration (Govee, Victron BLE, ...) can use the host adapter. The installer fails
   when `/run/dbus/system_bus_socket` is missing and warns when `bluetooth.service` is not active; `vesselstackctl
   doctor` reports the same while the override exists. The container is recreated by `install.sh --start` or
-  `vesselstackctl start`, not by a plain rerun. Rollback: set it to `false` and recreate the container. Release
+  `install.sh --start` (which also renders the override), not by a plain rerun or by `vesselstackctl start` alone. Rollback: set it to `false` and recreate the container. Release
   packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
   root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
   of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
@@ -44,7 +51,9 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   backup schedule or enabled alerts on 0.10.0, rerun the installer from this release or run
   `sudo systemctl start vesselstack-backup.timer` once.
 - **Bluetooth for Home Assistant is off.** To use it after updating, set `HOMEASSISTANT_BLUETOOTH=true` in
-  `config/vesselstack.env`, then run `sudo vesselstackctl start` (a plain rerun does not recreate the container).
+  `config/vesselstack.env` before `sudo vesselstackctl update <release dir>` (the update renders the override and
+  recreates Home Assistant), or, after updating, run `sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env
+  --start` from the release directory. `vesselstackctl start` alone does not render the override.
   Home Assistant then has root-equivalent control of the host; read [Bluetooth for Home
   Assistant](README.md#bluetooth-for-home-assistant) first.
 
@@ -68,7 +77,7 @@ Pre-release. Checked by the unit and shell test suites and CI. The update path f
 exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. The Bluetooth override, applied
 by hand, was used on a physical Raspberry Pi; the installer and `doctor` checks are covered by unit tests only.
 It is not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass;
-boats stay on 0.9.1, the stable release.
+0.10.0 is the Latest release on GitHub.
 
 ## 0.10.0 - 2026-12-06
 

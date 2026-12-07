@@ -10,20 +10,22 @@ in the README under [Updating](../README.md#updating). If you are on 0.6.x or ol
 
 ## Upgrading to 0.10.1
 
-0.10.1 is a patch release on 0.10.0 and a pre-release; 0.9.1 stays the stable release (Latest). From 0.10.0,
+0.10.1 is a patch release on 0.10.0 and a pre-release; 0.10.0 is the Latest release on GitHub. From 0.10.0,
 update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. A plain installer rerun now starts or stops the opt-in timers
 (weekly backup, alerts, telemetry) it configured; the update path is still to be exercised on the maintainer's
-boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
-`sudo vesselstackctl start`; it gives Home Assistant root-equivalent control of the host (see the
+boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_BLUETOOTH=true` in
+`/opt/vesselstack/config/vesselstack.env` before `sudo vesselstackctl update <release dir>` (the update then renders the
+override and recreates Home Assistant), or, after updating, set it and run `sudo ./install.sh --config
+/opt/vesselstack/config/vesselstack.env --start` from the release directory (`vesselstackctl start` alone does not
+render the override, only the installer does); it gives Home Assistant root-equivalent control of the host (see the
 [README](../README.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
 [changelog](../CHANGELOG.md#0101---2026-12-07).
 
 ## Upgrading to 0.10.0
 
-0.10.0 is a pre-release; 0.9.1 stays the stable release (Latest) until 0.10.0 has had its 48-hour soak
-and is promoted, so a boat should stay on 0.9.1 until then. From 0.9.0 or 0.9.1, update with the pinned
+0.10.0 was published as a pre-release and is now the Latest release on GitHub; 0.10.1 is a pre-release. From 0.9.0 or 0.9.1, update with the pinned
 installer below, `sudo vesselstackctl update <release dir>` or the Control Panel (tick **Include early
 test releases**); from 0.8.0 or older, read [Upgrading to 0.9.0](#upgrading-to-090) first. Read the
 upgrade notes and rollback steps in the [changelog](../CHANGELOG.md#0100---2026-12-06): a boat with
@@ -32,7 +34,7 @@ describe the new checks.
 
 ## Upgrading to 0.9.0
 
-0.9.1 is the stable release (Latest since 2026-11-17). It was installed and updated on a physical
+0.9.1 was marked Latest from 2026-11-17 until 0.10.0 replaced it. It was installed and updated on a physical
 Raspberry Pi. The background restore, the recovery at boot after a power loss and the new display
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.

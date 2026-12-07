@@ -19,8 +19,8 @@ sudo bash get-vesselstack.sh --help
 ```
 
 0.10.1 release status: `v0.10.1` is prepared as a pre-release. Its update path is still to be exercised on the maintainer's boat Pi. It is not marked Latest until the
-48-hour soak and the [DEPLOYMENT.md](DEPLOYMENT.md) section 7 checks pass; `v0.9.1` stays the stable
-release. The Control Panel lists it only with **Include early test releases** ticked. Check the tag with
+48-hour soak and the [DEPLOYMENT.md](DEPLOYMENT.md) section 7 checks pass; `v0.10.0` stays the Latest
+release on GitHub. The Control Panel lists it only with **Include early test releases** ticked. Check the tag with
 `scripts/verify-release-tag.sh v0.10.1`. The checksum catches a corrupt or
 truncated asset; it does not replace that signature check.
 
