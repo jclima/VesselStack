@@ -23,7 +23,7 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-0.10.0 release status: this branch prepares `v0.10.0` as a pre-release. It is not Latest: the 48 h soak and the section 7 checks are still to do, and `v0.9.1` stays the stable release (Latest) until they pass. Signing, publication and the section 7 acceptance gate remain release-owner steps. `v0.9.0` is a superseded pre-release that cannot be installed with Docker Compose older than 2.35.
+0.10.0 release status: `v0.10.0` was published directly as the Latest (stable) release on 2026-12-06, without a pre-release period. The 48 h soak and the section 7 acceptance were not done before it was marked Latest; `v0.9.1` is the previous stable release. `v0.9.0` is a superseded pre-release that cannot be installed with Docker Compose older than 2.35.
 
 History: `v0.5.7` was published as an unsigned lab pre-release that was not marked latest, and
 `v0.4.4` stayed the release GitHub marks Latest through the 0.5.x series. The `v0.5.1` tag is
@@ -49,7 +49,7 @@ carrying bundles, rollback and the acceptance checklist.
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
 ```
 
-(`.../releases/latest/download/get-vesselstack.sh` points to whichever release GitHub marks Latest, which is 0.9.1 today and becomes 0.10.0 only when it is marked Latest; the pinned URL above always installs 0.10.0.)
+(`.../releases/latest/download/get-vesselstack.sh` points to whichever release GitHub marks Latest, which is 0.10.0 since 2026-12-06; the pinned URL above always installs 0.10.0.)
 Do it over plain SSH (`ssh -t YOUR_USER@LAB_PI`): no screen, browser or tunnel is needed.
 It installs prerequisites, asks before installing Docker, verifies the release
 sha256 (compare it with the value recorded in section 2), asks the configuration

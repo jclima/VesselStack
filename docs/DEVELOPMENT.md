@@ -81,8 +81,8 @@ Do not build and upload files by hand.
    `v0.9.1` was published as a pre-release on 2026-11-16 and promoted to Latest on 2026-11-17 after an
    install and update on a physical Raspberry Pi. The background restore, the recovery at boot and
    the display alarm changes have not yet been run on a real boat computer or display.
-   `v0.10.0` is prepared as a pre-release; it is marked Latest only after the 48 h soak and the
-   DEPLOYMENT.md section 7 checks pass.
+   `v0.10.0` was published directly as Latest on 2026-12-06, without a pre-release period; the 48 h soak
+   and the DEPLOYMENT.md section 7 checks were not done before it was marked Latest.
 4. `.github/workflows/release.yml` then (a) reruns the whole CI workflow on the
    tagged commit, (b) builds with `VESSELSTACK_BUILD_REQUIRE_CLEAN=true` in a
    read-only job and uploads the files as workflow artifacts, and (c) in a separate

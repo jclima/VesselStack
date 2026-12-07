@@ -49,10 +49,10 @@ The URL pins release `v0.10.0`, so it installs that release whatever GitHub mark
 points to whichever release GitHub marks Latest, which is not necessarily the newest one. For a
 lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
-**0.10.0 is a pre-release.** It was tested on a Debian 13 arm64 virtual machine and on a Raspberry Pi,
-but the 48-hour soak is still to do, so the stable Latest release is 0.9.1. Use the command above on a
-lab Pi, and read the 0.10.0 upgrade notes in the [changelog](../CHANGELOG.md#0100---2026-12-06) before
-you update. For a boat, install 0.9.1 until 0.10.0 is promoted:
+**0.10.0 is the stable release** (Latest since 2026-12-06). It was tested on a Debian 13 arm64 virtual
+machine and on a Raspberry Pi, but it was published directly as Latest without the 48-hour soak. Read
+the 0.10.0 upgrade notes in the [changelog](../CHANGELOG.md#0100---2026-12-06) before you update. To
+install the previous stable release, 0.9.1, use its pinned URL:
 
 ```bash
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash

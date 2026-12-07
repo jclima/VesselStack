@@ -5,13 +5,17 @@ Semantic Versioning.
 
 ## Unreleased
 
+- Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
+  2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
+  tell boats to stay on 0.9.1.
+
 ## 0.10.0 - 2026-12-06
 
 A review of the whole stack. It tightens how the settings file is read and checked, makes an
 interrupted backup or restart recoverable without a visit to the boat, and closes a number of
 smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. It
-adds settings and commands, so it is a minor release. It is a pre-release; 0.9.1 stays the stable
-release until 0.10.0 is promoted.
+adds settings and commands, so it is a minor release. It was published directly as the Latest
+(stable) release on 2026-12-06, without a pre-release period; the previous stable release is 0.9.1.
 
 **Verification status.**
 
@@ -562,9 +566,11 @@ takes it out of use.
 
 ### Release status
 
-Pre-release. Automated CI passes and the checks above were run on a virtual machine and a Raspberry
-Pi. It is not marked Latest until the 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
-section 7 checks pass; boats stay on 0.9.1, the stable release.
+Published directly as the Latest (stable) release on 2026-12-06, without a pre-release soak period.
+The 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance were not done
+before it was marked Latest. What was verified is what is listed under Verification status above:
+automated CI passes and the checks were run on a virtual machine and a Raspberry Pi. A boat should
+take the pre-update backup and try a restore in harbour before relying on the new recovery paths.
 
 ## 0.9.1 - 2026-11-16
 
