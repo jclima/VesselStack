@@ -903,6 +903,7 @@ nano vesselstack.env
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
 | `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_BLUETOOTH_RECOVERY` | `false` (default) or `true`; only effective while `HOMEASSISTANT_BLUETOOTH` is effectively `true` (Home Assistant enabled): adds the `NET_ADMIN` and `NET_RAW` capabilities to the Home Assistant container through the Compose override `compose.homeassistant-bluetooth-recovery.yml`, so Home Assistant can reset a stuck Bluetooth adapter itself (and stops logging `Missing required permissions for Bluetooth management`). **On a host-networked container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the D-Bus mount it is root-equivalent already. Off by default; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1198,6 +1199,16 @@ installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetoot
 switch, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add it to their Compose file list
 whenever it exists (a `docker compose` command you run by hand must pass `-f` for it too).
 
+**Adapter auto-recovery (optional extra).** Home Assistant 2026.6 logs `Missing required permissions for Bluetooth
+management. Automatic adapter recovery is unavailable. Add NET_ADMIN and NET_RAW capabilities` at startup. That line is
+expected with the default setup and harmless: scanning and sensors work, only Home Assistant's automatic reset of a
+stuck adapter is unavailable. To allow it, also set `HOMEASSISTANT_BLUETOOTH_RECOVERY="true"` (the setup wizard asks
+this only after you answered yes to Bluetooth) and run the installer again. It is effective only while
+`HOMEASSISTANT_BLUETOOTH` is effectively `true` (same rule: nothing is added while Home Assistant is disabled); the
+installer then renders a second override, `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml`, which
+adds `cap_add: [NET_ADMIN, NET_RAW]` to the `homeassistant` service, and removes it otherwise. The file's presence is
+the switch, exactly like the Bluetooth override, and the same container-recreate rules apply (`--start` or
+`sudo vesselstackctl start`).
 **When the container changes.** A plain installer rerun (`sudo ./install.sh --config ...` without `--start`) only
 renders or removes the override file and leaves the running Home Assistant container as it is. The container is
 recreated, with or without the mount, by `sudo ./install.sh --config ... --start` or by `sudo vesselstackctl start`
@@ -1209,6 +1220,10 @@ Assistant (a short outage); its `/config` is kept.
 discovered integration if asked), then nearby supported devices are offered. On the Pi,
 `docker inspect vesselstack-homeassistant --format '{{range .Mounts}}{{.Source}} {{end}}'` lists `/run/dbus`, and
 `sudo vesselstackctl doctor` prints `OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active`.
+For recovery, doctor prints an `INFO` line that adapter auto-recovery is off and the Home Assistant startup log line is
+expected (never a warning); with recovery on it inspects the container and prints `OK` when `NET_ADMIN` and `NET_RAW`
+are present, or a `WARN` with the fix (`sudo vesselstackctl start`, which recreates the container) when they are not.
+`docker inspect vesselstack-homeassistant --format '{{.HostConfig.CapAdd}}'` shows the capabilities.
 Doctor prints a WARN with the fix when the socket is missing or `bluetooth.service` is not active, and nothing at all
 while the setting is off.
 
@@ -1222,16 +1237,24 @@ devices and you trust what you install into Home Assistant; keep Home Assistant 
 internet. A narrower alternative, a filtered bus proxy (for example `xdg-dbus-proxy` allowing only `org.bluez`), is
 not provided by VesselStack (see Limitations).
 
+**Security: adapter auto-recovery (`HOMEASSISTANT_BLUETOOTH_RECOVERY`).** Off by default. `NET_ADMIN` on a
+host-networked container (Home Assistant uses `network_mode: host`) lets Home Assistant change the host's network
+interfaces, routes and firewall, and `NET_RAW` lets it open raw sockets. Together with the D-Bus mount that
+`HOMEASSISTANT_BLUETOOTH` already requires, Home Assistant is root-equivalent on the computer anyway, so this adds
+little on top, but it is still a deliberate extra: enable it only if your adapter actually gets stuck and you trust
+what you install into Home Assistant. Without it the startup log line about missing permissions is expected.
+
 **Limitations.** The host must run `bluetoothd` (bluez); the container does not bring its own. The Pi's internal
 adapter has short range and shares the radio with Wi-Fi; a boat usually wants a USB adapter near the sensors. Only
 Bluetooth through the host adapter is covered, not Zigbee or Z-Wave sticks. Home Assistant logs
 `Missing required permissions for Bluetooth management ... Add NET_ADMIN and NET_RAW capabilities`: VesselStack
-deliberately does not grant those (on a host-networked container `NET_ADMIN` could change the host's network and
-firewall). Scanning and sensors work without them; only Home Assistant's automatic reset of a stuck adapter is
-unavailable, so if the adapter stops reporting, restart Home Assistant or the computer. A filtered D-Bus proxy that
+does not grant those by default (see `HOMEASSISTANT_BLUETOOTH_RECOVERY` above and Security). Scanning and sensors work
+without them; only Home Assistant's automatic reset of a stuck adapter is unavailable, so if the adapter stops
+reporting, restart Home Assistant or the computer, or opt in to recovery. A filtered D-Bus proxy that
 exposes only `org.bluez` to the container is not implemented.
 
-**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false`, run the installer (this removes the override file), then recreate
+**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false` (this also switches recovery off; to keep Bluetooth and drop only the
+capabilities set `HOMEASSISTANT_BLUETOOTH_RECOVERY=false`), run the installer (this removes the override files), then recreate
 the container with `--start` or `sudo vesselstackctl start`. Home Assistant keeps its configuration; the Bluetooth
 integration simply stops finding devices. **Verification status:** the same override, applied by hand, was used on a
 physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the host Bluetooth adapter, and Govee BLE
@@ -3272,7 +3295,8 @@ sudo docker compose \
 ```
 
 With MQTT TLS on, add `-f /opt/vesselstack/compose.mqtt-tls.yml` after `-f /opt/vesselstack/compose.yml`.
-With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way.
+With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way (and
+`-f /opt/vesselstack/compose.homeassistant-bluetooth-recovery.yml` when `HOMEASSISTANT_BLUETOOTH_RECOVERY` is on).
 
 Remove services while preserving configuration and data:
 

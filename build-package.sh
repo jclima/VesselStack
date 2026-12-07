@@ -63,7 +63,7 @@ done
 for required_runtime in \
     common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py \
     boat-chat/display_units.py boat-chat/signalk_units.py boat-chat/data_age.py boat-chat/profile_runtime.py boat-chat/telemetry_indexer.py \
-    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml \
+    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml \
     systemd/vesselstack-telemetry-indexer.timer systemd/vesselstack-telemetry-sample.service.in \
     systemd/vesselstack-telemetry-sample.timer.in templates/prometheus-node-exporter.yml scripts/render-homepage.py \
     systemd/vesselstack-homepage-refresh.service.in systemd/vesselstack-resume.service.in scripts/reconcile-lifecycle.sh \

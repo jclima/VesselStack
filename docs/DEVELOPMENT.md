@@ -473,7 +473,8 @@ stand-in, not the real `backup_stack`.
 - Release packages refuse to build without `templates/compose.mqtt-tls.yml`, so it must be committed.
 - The same holds for `templates/compose.homeassistant-bluetooth.yml` (`HOMEASSISTANT_BLUETOOTH=true`): the installer renders it, every
   Compose caller adds it when it exists (`tests/test_compose_override_callers.py`), and `tests/test_ha_bluetooth.py` covers the
-  setting, the override, the preflight and the doctor line.
+  setting, the override, the preflight and the doctor line. `templates/compose.homeassistant-bluetooth-recovery.yml`
+  (`HOMEASSISTANT_BLUETOOTH_RECOVERY=true`, only with Bluetooth) follows the same rules and tests.
 - The version 3 Flux is checked only as text: it has not been executed locally. Verify it on an
   InfluxDB 2.x container before release (see [VALIDATION.md](../VALIDATION.md)).
 

@@ -824,6 +824,10 @@ def compose_base() -> list[str]:
     bluetooth_override = ROOT / "compose.homeassistant-bluetooth.yml"
     if bluetooth_override.is_file():
         files += ["-f", str(bluetooth_override)]
+    # And the recovery override (NET_ADMIN/NET_RAW): without it a recreated homeassistant loses the capabilities.
+    recovery_override = ROOT / "compose.homeassistant-bluetooth-recovery.yml"
+    if recovery_override.is_file():
+        files += ["-f", str(recovery_override)]
     return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), *files]
 
 

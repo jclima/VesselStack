@@ -5,6 +5,21 @@ Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- **Opt-in Bluetooth adapter recovery for Home Assistant.** New setting `HOMEASSISTANT_BLUETOOTH_RECOVERY` (default
+  `false`; the setup wizard asks it only after you answer yes to Bluetooth). It is effective only while
+  `HOMEASSISTANT_BLUETOOTH` is effectively `true` (Home Assistant not disabled). When effective, the installer renders the
+  Compose override `compose.homeassistant-bluetooth-recovery.yml`, which adds `cap_add: [NET_ADMIN, NET_RAW]` to the
+  Home Assistant container so Home Assistant 2026.6 can reset a stuck Bluetooth adapter itself; otherwise it removes the
+  file. `vesselstackctl`, the Control Panel and the lifecycle reconciler include it while it exists, and release packages
+  refuse to build without the template. `vesselstackctl doctor` prints an `INFO` line when recovery is off (the Home
+  Assistant log line `Missing required permissions for Bluetooth management` is then expected, never a warning) and,
+  with recovery on, checks that the container really has `NET_ADMIN` and `NET_RAW`. Trade-off: on a host-networked
+  container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the
+  D-Bus mount it is root-equivalent already, and it is off by default. Recreate the container with `install.sh --start`
+  or `vesselstackctl start`. Rollback: set it to `false`, run the installer, recreate the container.
+
 ### Changed
 
 - Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on

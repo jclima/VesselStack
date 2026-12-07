@@ -680,7 +680,8 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
   (the installer keeps it only while `HOMEASSISTANT_BLUETOOTH=true`) the panel adds it to the Compose file list, so a
   recreated Home Assistant keeps the host D-Bus mount (which gives Home Assistant root-level control of the host; see
   [Bluetooth for Home Assistant](../README.md#bluetooth-for-home-assistant)). The setting is not a panel field; change it in
-  `config/vesselstack.env` and rerun the installer.
+  `config/vesselstack.env` and rerun the installer. The same holds for `compose.homeassistant-bluetooth-recovery.yml`
+  (`HOMEASSISTANT_BLUETOOTH_RECOVERY=true`), which keeps the `NET_ADMIN`/`NET_RAW` capabilities on a recreated Home Assistant.
 
 ## Troubleshooting
 

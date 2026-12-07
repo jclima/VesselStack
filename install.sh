@@ -391,6 +391,8 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
 # Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
 : "${HOMEASSISTANT_BLUETOOTH:=false}"
+# Optional, only with Bluetooth: NET_ADMIN/NET_RAW so Home Assistant can reset a stuck adapter itself.
+: "${HOMEASSISTANT_BLUETOOTH_RECOVERY:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
@@ -724,11 +726,17 @@ case "$HOMEASSISTANT_BLUETOOTH" in
     true|false) ;;
     *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
 esac
+case "$HOMEASSISTANT_BLUETOOTH_RECOVERY" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_BLUETOOTH_RECOVERY must be true or false" >&2; exit 1 ;;
+esac
 # BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
 # Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
 # socket the mount would be empty and no adapter would ever appear, so refuse early. An inactive
 # bluetooth service only warns (it can be started later).
 ha_bluetooth_wanted() { [ "$HOMEASSISTANT_BLUETOOTH" = true ] && ! component_disabled homeassistant; }
+# Recovery (NET_ADMIN/NET_RAW) only means something on top of an effective Bluetooth setting.
+ha_bluetooth_recovery_wanted() { ha_bluetooth_wanted && [ "$HOMEASSISTANT_BLUETOOTH_RECOVERY" = true ]; }
 ha_bluetooth_preflight() {
     ha_bluetooth_wanted || return 0
     if [ ! -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ]; then
@@ -813,6 +821,10 @@ fi
 if ha_bluetooth_wanted; then
     COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml")
+fi
+if ha_bluetooth_recovery_wanted; then
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
+    TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml")
 fi
 
 compose() {
@@ -1142,6 +1154,7 @@ VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 HOMEASSISTANT_BLUETOOTH
+HOMEASSISTANT_BLUETOOTH_RECOVERY
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -2197,6 +2210,11 @@ if ha_bluetooth_wanted; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
+fi
+if ha_bluetooth_recovery_wanted; then
+    install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
+else
+    rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
 fi
 if [ "$NODE_EXPORTER_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/prometheus-node-exporter.yml" "$VESSELSTACK_ROOT/config/prometheus.yml"
