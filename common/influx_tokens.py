@@ -2,7 +2,9 @@
 
 Shared by scripts/configure-nodered.py (the stack's read-only token) and ha-setup/hainflux.py (the Home Assistant
 write-only token). Standard library only; the caller supplies ``dp``, an object with ``http_json(method, url,
-token, body=None)`` (scripts/configure-signalk-datapath.py provides it).
+token, body=None)``: scripts/configure-signalk-datapath.py provides one, and this module itself provides the same
+helpers (``http_json``, ``influx_base``, ``NoRedirect``, ``OPENER``) so ha-setup/hainflux.py needs no script loaded by
+path (the installed layout keeps the scripts under installer/scripts, not next to ha-setup).
 
 A token is reused only while it is the single authorization with its description, still active and carrying
 exactly the permissions wanted; otherwise every authorization with that description is deleted and a new one is
@@ -10,14 +12,51 @@ created. Nothing here prints or logs a token.
 """
 from __future__ import annotations
 
+import json
 import re
+import urllib.error
 import urllib.parse
+import urllib.request
 
 BUCKET_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 class MintError(Exception):
     """A usage problem (bad bucket name, bucket missing, no token returned)."""
+
+
+def influx_base(env) -> str:
+    """http://host:port of the stack's InfluxDB, from INFLUXDB_PORT and VESSELSTACK_DATA_BIND_ADDRESS."""
+    port = env.get("INFLUXDB_PORT", "8086")
+    if not re.fullmatch(r"[0-9]{1,5}", port):
+        raise MintError("INFLUXDB_PORT is not a port number")
+    bind = env.get("VESSELSTACK_DATA_BIND_ADDRESS", "127.0.0.1")
+    host = "127.0.0.1" if bind in ("", "0.0.0.0") else bind
+    if not re.fullmatch(r"[0-9.]{7,15}", host):
+        host = "127.0.0.1"
+    return f"http://{host}:{port}"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Every request here carries a token: never follow it to another place."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError(f"redirect refused ({code})")
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+
+def http_json(method: str, url: str, token: str, body=None, timeout: float = 15):
+    headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    with OPENER.open(request, timeout=timeout) as response:
+        raw = response.read(1 << 20)
+    return json.loads(raw) if raw else {}
 
 
 def perm_key(perms) -> list:

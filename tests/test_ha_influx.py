@@ -38,6 +38,28 @@ INFLUX_READ = "SYNTH-INFLUX-READ-0123"
 PKG = "vesselstack/packages/influxdb.yaml"
 
 
+def installed_common_files() -> list:
+    """The common/ files install.sh copies into $VESSELSTACK_ROOT/common (read from install.sh itself, so the list cannot drift)."""
+    text = (ROOT / "install.sh").read_text()
+    block = text[text.index('install -d -m 0755 "$VESSELSTACK_ROOT/common"'):]
+    block = block[:block.index('"$VESSELSTACK_ROOT/common/"\n')]
+    return re.findall(r'\$SOURCE_ROOT/common/([A-Za-z0-9_]+\.py)', block)
+
+
+def build_installed_root(dest: Path) -> None:
+    """Lay out ``dest`` the way install.sh lays out $VESSELSTACK_ROOT: common/ holds only the enumerated files, displays/ and
+    ha-setup/ are whole trees, and the scripts live under installer/scripts (there is no $ROOT/scripts)."""
+    ignore = shutil.ignore_patterns("__pycache__", ".venv", "*.pyc")
+    (dest / "common").mkdir(parents=True, exist_ok=True)
+    for name in installed_common_files():
+        shutil.copy2(ROOT / "common" / name, dest / "common" / name)
+    for name in ("displays", "ha-setup"):
+        shutil.copytree(ROOT / name, dest / name, ignore=ignore)
+    (dest / "installer").mkdir()
+    for name in ("scripts", "common", "displays", "ha-setup"):
+        shutil.copytree(ROOT / name, dest / "installer" / name, ignore=ignore)
+
+
 class FakeInflux:
     def __init__(self, buckets=("signalk", "homeassistant")):
         self.buckets = {name: f"bkt{i}" for i, name in enumerate(buckets)}
@@ -264,8 +286,7 @@ class Base(unittest.TestCase):
         (self.root / "config").mkdir(parents=True)
         (self.data / "homeassistant").mkdir(parents=True)
         self.sysroot.mkdir()
-        for name in ("ha-setup", "displays", "common", "scripts"):
-            shutil.copytree(ROOT / name, self.root / name, ignore=shutil.ignore_patterns("__pycache__", ".venv", "migrations", "lib"))
+        build_installed_root(self.root)
         for p in (self.base, self.root, self.data, self.data / "homeassistant", self.root / "config"):
             p.chmod(0o755)
         self.ha_dir = self.data / "homeassistant"
@@ -801,6 +822,56 @@ class StatusAndDoctorTests(Base):
         self.assertIn("no InfluxDB entry", err)
         rc, out, err = self.sh("check_ha_influx")
         self.assertEqual((rc, out, err), (0, "", ""))
+
+
+class InstalledLayoutTests(Base):
+    """B1: the tool must start from the layout install.sh creates, not only from a source tree."""
+
+    def run_installed(self, *argv, env=None):
+        full = {k: v for k, v in os.environ.items() if not k.startswith(("INFLUX", "VESSELSTACK", "HOME_ASSISTANT"))}
+        full.update(self.influx_env)
+        full.update(env or {})
+        r = subprocess.run([sys.executable, "-I", "-B", str(self.root / "ha-setup/hainflux.py"), argv[0], "--root", str(self.root),
+                            "--data", str(self.data), "--backup", str(self.base / "sys/backup")] + list(argv[1:]),
+                           capture_output=True, text=True, env=full, timeout=60, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout, r.stderr
+
+    def test_the_installed_common_directory_has_influx_tokens(self):
+        self.assertIn("influx_tokens.py", installed_common_files())
+        self.assertTrue((self.root / "common/influx_tokens.py").exists())
+        self.assertFalse((self.root / "scripts").exists())
+
+    def test_check_plan_status_and_others_remain_start_from_the_installed_layout_without_a_traceback(self):
+        for argv in (("check", "--setting", "true"), ("check",), ("plan",), ("status",), ("others-remain",), ("package-state",)):
+            rc, out, err = self.run_installed(*argv)
+            self.assertNotIn("Traceback", out + err, argv)
+            self.assertNotIn("Error", out + err, argv)
+            self.assertIn(rc, (0, 1), (argv, out, err))
+
+    def test_remove_path_others_remain_has_no_traceback_when_off_by_default(self):
+        rc, out, err = self.run_installed("others-remain", "--who", "starter")
+        self.assertEqual((rc, out, err), (1, "", ""))
+
+    def test_a_missing_module_is_one_line_not_a_traceback(self):
+        (self.root / "common/influx_tokens.py").unlink()
+        rc, out, err = self.run_installed("check")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_an_unexpected_exception_is_one_sanitised_line_and_non_zero(self):
+        with mock.patch.object(hainflux, "cmd_status", side_effect=RuntimeError("boom \x1b[31m secret")):
+            args = ["status", "--root", str(self.root), "--data", str(self.data)]
+            parsed = hainflux.parser().parse_args(args)
+            parsed.func = hainflux.cmd_status
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(hainflux, "parser") as mp:
+                mp.return_value.parse_args.return_value = parsed
+                rc = hainflux.main(args)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertNotIn("secret", err.getvalue())
+        self.assertNotIn("\x1b", err.getvalue())
 
 
 class SettingAndPackagingTests(unittest.TestCase):

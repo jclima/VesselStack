@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import importlib.util
 import json
 import os
 import re
@@ -37,9 +36,13 @@ _HERE = Path(__file__).resolve().parent
 for _dir in (_HERE.parent / "common", _HERE.parent / "displays", _HERE):   # python3 -I does not add the script directory
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
-import hasetup  # noqa: E402
-import influx_tokens  # noqa: E402
-from hasetup import Fail, Tree, Unsafe, sha  # noqa: E402
+try:
+    import hasetup  # noqa: E402
+    import influx_tokens  # noqa: E402
+    from hasetup import Fail, Tree, Unsafe, sha  # noqa: E402
+except ImportError as _exc:   # an incomplete install must give one line, never a traceback (callers are warn-only)
+    print(f"error: the Home Assistant InfluxDB tool is incomplete ({type(_exc).__name__}); rerun the installer", file=sys.stderr)
+    sys.exit(1)
 
 PKG_REL = "vesselstack/packages/influxdb.yaml"
 ENTRIES_REL = ".storage/core.config_entries"
@@ -49,7 +52,6 @@ POINTS_WINDOW_MIN = 15
 EXIT_USER_MANAGED = 3
 HA_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,4096}$")
 EXCLUDED_DOMAINS = ("persistent_notification", "update", "event")
-DP = None   # tests may inject an object with http_json/influx_base; otherwise scripts/configure-signalk-datapath.py
 
 
 class Refused(Fail):
@@ -59,17 +61,16 @@ class Refused(Fail):
 # --- settings, helpers ------------------------------------------------------------------------
 
 def datapath():
-    global DP
-    if DP is None:
-        spec = importlib.util.spec_from_file_location("vs_signalk_datapath", _HERE.parent / "scripts" / "configure-signalk-datapath.py")
-        DP = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(DP)
-    return DP
+    """The InfluxDB helpers (http_json, influx_base, OPENER): common/influx_tokens.py, which every layout has."""
+    return influx_tokens
 
 
 def cfg(env=None) -> dict:
     env = dict(os.environ if env is None else env)
-    base = datapath().influx_base(env)
+    try:
+        base = datapath().influx_base(env)
+    except influx_tokens.MintError as exc:
+        raise Fail(str(exc))
     return {"env": env, "base": base, "admin": env.get("INFLUXDB_TOKEN", ""), "org": env.get("INFLUXDB_ORG", ""),
             "bucket": env.get("INFLUXDB_HOME_ASSISTANT_BUCKET", "") or "homeassistant",
             "read_token": env.get("INFLUXDB_READ_TOKEN", ""),
@@ -262,7 +263,7 @@ def write_probe(c, token) -> bool:
     req = urllib.request.Request(f"{c['base']}/api/v2/write?org={org}&bucket={urllib.parse.quote(c['bucket'])}",
                                  data=b"", method="POST", headers={"Authorization": f"Token {token}"})
     try:
-        with datapath()._OPENER.open(req, timeout=15) as response:
+        with influx_tokens.OPENER.open(req, timeout=15) as response:
             if response.status != 204:
                 return False
     except (urllib.error.URLError, OSError, ValueError):
@@ -272,7 +273,7 @@ def write_probe(c, token) -> bool:
                                  method="POST", headers={"Authorization": f"Token {token}", "Accept": "application/csv",
                                                          "Content-Type": "application/json"})
     try:
-        with datapath()._OPENER.open(req, timeout=15):
+        with influx_tokens.OPENER.open(req, timeout=15):
             return False
     except urllib.error.HTTPError as exc:
         return exc.code in (401, 403, 404)   # InfluxDB 2.9 answers 404 (bucket not found) to a write-only token
@@ -292,7 +293,7 @@ def count_points(c, minutes):
                                  headers={"Authorization": f"Token {token}", "Accept": "application/csv",
                                           "Content-Type": "application/json"})
     try:
-        with datapath()._OPENER.open(req, timeout=20) as response:
+        with influx_tokens.OPENER.open(req, timeout=20) as response:
             text = response.read(1 << 20).decode("utf-8", "replace")
     except (urllib.error.URLError, OSError, ValueError):
         return None
@@ -315,7 +316,7 @@ class HA:
         if not re.match(r"^https?://", base):
             raise Fail("HOME_ASSISTANT_URL must start with http:// or https://")
         self.base, self.token = base, token
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), datapath()._NoRedirect)
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), influx_tokens.NoRedirect)
 
     def call(self, method, path, body=None, timeout=60):
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
@@ -666,7 +667,7 @@ def _mint_write(c, current):
                                   probe=lambda tok: write_probe(c, tok))
     except influx_tokens.MintError as exc:
         raise Fail(str(exc))
-    except (urllib.error.URLError, OSError, ValueError, datapath().StepFailed) as exc:
+    except (urllib.error.URLError, OSError, ValueError) as exc:
         raise Fail("could not create the write-only InfluxDB token (is InfluxDB running?)") from exc
 
 
@@ -783,7 +784,7 @@ def cmd_revoke(args):
         if section.get("auth_id") and not any(a.get("id") == section["auth_id"] for a in found):
             pass   # already gone
         print("InfluxDB: revoked the Home Assistant write token." if found else "InfluxDB: no Home Assistant write token to revoke.")
-    except (urllib.error.URLError, OSError, datapath().StepFailed):
+    except (urllib.error.URLError, OSError):
         hasetup._write_plain(pending, (json.dumps({"description": DESCRIPTION, "since": now()}) + "\n").encode(), 0o600)
         print("WARN: InfluxDB is not reachable, so the Home Assistant write token could not be revoked yet. It is retried by the "
               "next ha-influx command; Home Assistant no longer uses it.", file=sys.stderr)
@@ -821,7 +822,7 @@ def cmd_rotate(args):
                                                  influx_tokens.write_permissions(org_id, ids[0]), ids)
     except influx_tokens.MintError as exc:
         raise Fail(str(exc))
-    except (urllib.error.URLError, OSError, dp.StepFailed) as exc:
+    except (urllib.error.URLError, OSError) as exc:
         raise Fail("could not create the write-only InfluxDB token (is InfluxDB running?)") from exc
     try:
         ha.reconfigure(entry["entry_id"], entry_payload(c, new["token"]))
@@ -931,6 +932,9 @@ def main(argv=None) -> int:
         return 11
     except (Fail, ValueError, OSError, KeyError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:   # last resort: one sanitised line, never a traceback (install.sh and doctor call this warn-only)
+        print(f"error: unexpected {type(exc).__name__} in the Home Assistant InfluxDB tool", file=sys.stderr)
         return 1
 
 

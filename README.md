@@ -1432,7 +1432,7 @@ release does not know the filters package or the pending marker, and a package w
 **Limits.** A section of your own `influxdb:` in your Home Assistant YAML is detected only in `configuration.yaml` (outside our
 block), the top-level `*.yaml` files and `packages/`; elsewhere it is not seen. The points check needs a read token that can
 read the bucket. Verified so far against a real Home Assistant 2026.6.4 and InfluxDB 2.9 in containers (see VALIDATION.md for
-the on-boat steps); not yet on a boat.
+the on-boat steps); not yet on a boat. The tool is `ha-setup/hainflux.py` and needs `common/influx_tokens.py` (both installed by the installer; a missing module gives one error line, and `doctor` and the installer, which are warn-only, never show a traceback).
 
 #### Bluetooth for Home Assistant
 
