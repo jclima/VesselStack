@@ -40,7 +40,9 @@ Semantic Versioning.
   !include_dir_named DIR` (or `!include_dir_merge_named DIR`) line gets its own manual recipe (convert to an explicit
   mapping with `vesselstack_boat: !include vesselstack/packages/boat.yaml`); the tool stays read only there. `plan` and
   `apply` read `.storage/core.entity_registry` and WARN when a planned entity id already belongs to another platform or
-  unique id (Home Assistant would suffix it `_2`); warn only. Rollback: remove the block with `ha-setup remove`; the
+  unique id (Home Assistant would suffix it `_2`); warn only. Text read from files Home Assistant or the user owns
+  (registry platform names and ids, the `packages:` include line) is validated before it is printed, else a generic
+  message is shown. Rollback: remove the block with `ha-setup remove`; the
   rest is read only.
 - **The example Lovelace file is retired.** The installer no longer writes
   `homeassistant/vesselstack-dashboard.example.yaml` (its placeholder entities never existed); a copy from an earlier

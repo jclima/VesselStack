@@ -3021,11 +3021,15 @@ ha_pkg_user_include() {
         $0 == begin { inb = 1; next }
         $0 == end { inb = 0; next }
         inb { next }
-        $0 ~ /^[ \t]+["'"'"']?packages["'"'"']?[ \t]*:[ \t]*!include_dir_(named|merge_named)[ \t]+[^ \t#]/ {
-            n = split($0, a, /[ \t]+/)
-            kind = a[3]; sub(/^!include_dir_/, "", kind)
-            dir = a[4]; gsub(/["'"'"']/, "", dir)
-            if (dir ~ /^[A-Za-z0-9_.\/-]+$/ && dir !~ /^\// && dir !~ /\.\./) { print kind, dir; exit }
+        {
+            if (!match($0, /!include_dir_(named|merge_named)[ \t]+/)) next
+            before = substr($0, 1, RSTART - 1)
+            if (before !~ /^[ \t]+["'"'"']?packages["'"'"']?[ \t]*:[ \t]*$/) next
+            kind = substr($0, RSTART, RLENGTH)
+            sub(/^!include_dir_/, "", kind); sub(/[ \t]+$/, "", kind)
+            dir = substr($0, RSTART + RLENGTH)
+            sub(/^[ \t]+/, "", dir); sub(/[ \t#].*$/, "", dir); gsub(/["'"'"']/, "", dir)
+            if (kind ~ /^(named|merge_named)$/ && dir ~ /^[A-Za-z0-9_.\/-]+$/ && dir !~ /^\// && dir !~ /\.\./) { print kind, dir; exit }
         }'
 }
 
@@ -3033,9 +3037,11 @@ ha_pkg_manual_help() {
     local keys inc kind dir
     keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
     inc=$(ha_pkg_user_include) || inc=''
+    kind=${inc%% *}
+    dir=${inc#* }
+    case $kind in named|merge_named) ;; *) inc='' ;; esac
+    case $dir in ''|*[!A-Za-z0-9_./-]*|/*|*..*) inc='' ;; esac
     if [ -n "$inc" ]; then
-        kind=${inc%% *}
-        dir=${inc#* }
         cat >&2 <<EOF
 Home Assistant: your configuration.yaml already has its own homeassistant: section whose packages come from a
 whole directory:

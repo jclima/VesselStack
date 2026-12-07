@@ -257,6 +257,38 @@ class RegistryCollisionTests(Base):
         self.assertEqual(sorted(h["entity_id"] for h in info["collisions"]), sorted([rest["entity_id"], other["entity_id"]]))
         self.assertNotIn("synthetic-0001", json.dumps(info))   # other integrations' unique ids are never echoed
 
+    def test_an_untrusted_platform_name_is_never_echoed(self):
+        rest = next(r for r in self.planned() if r["platform"] == "rest")
+        self.write_registry([{"entity_id": rest["entity_id"], "platform": "\x1b[2Jevil", "unique_id": "u1"}])
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn(f"{rest['entity_id']} is already registered by another platform", out)
+        raw = self.run_tool("plan", "--json", "--block-plan", "add")[1]
+        self.assertNotIn("evil", raw)
+        self.assertIsNone(json.loads(raw)["registry"]["collisions"][0]["platform"])
+
+    def test_a_plain_platform_name_is_kept_and_a_non_string_one_is_not(self):
+        rest, other = [next(r for r in self.planned() if r["platform"] == p) for p in ("rest", "template")]
+        self.write_registry([{"entity_id": rest["entity_id"], "platform": "my_integration2", "unique_id": "u1"},
+                             {"entity_id": other["entity_id"], "platform": ["x"], "unique_id": "u2"}])
+        hits = {h["entity_id"]: h for h in json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"]["collisions"]}
+        self.assertEqual(hits[rest["entity_id"]]["platform"], "my_integration2")
+        self.assertIsNone(hits[other["entity_id"]]["platform"])
+
+    def test_a_malformed_registry_entity_id_is_ignored_and_never_echoed(self):
+        rest = next(r for r in self.planned() if r["platform"] == "rest")
+        bad = f"{rest['entity_id']}_2\x1b[2J"
+        self.write_registry([{"entity_id": bad, "platform": "mqtt", "unique_id": "u1"},
+                             {"entity_id": rest["entity_id"], "platform": "mqtt", "unique_id": "u2"},
+                             {"entity_id": "Sensor.UPPER", "platform": "mqtt", "unique_id": "u3"}])
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("\x1b", out + err)
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"]
+        self.assertEqual([h["would_become"] for h in info["collisions"]], [f"{rest['entity_id']}_2"])
+        self.assertNotIn("\\u001b", json.dumps(info))
+
     def test_the_suffix_skips_ids_that_are_taken_too(self):
         row = self.planned()[0]
         self.write_registry([{"entity_id": row["entity_id"], "platform": "mqtt", "unique_id": "a"},

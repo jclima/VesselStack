@@ -20,6 +20,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -413,6 +414,15 @@ REGISTRY_REL = ".storage/core.entity_registry"
 REGISTRY_LIMIT = 32 << 20
 
 
+_PLATFORM_RE = re.compile(r"[a-z0-9_]{1,64}")
+_ENTITY_ID_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+
+
+def _safe_platform(value):
+    """A registry platform name only when it is plain (the registry is written by any integration: untrusted)."""
+    return value if isinstance(value, str) and _PLATFORM_RE.fullmatch(value) else None
+
+
 def registry_check(tree, planned) -> dict:
     """Warn-only look at Home Assistant's entity registry (read-only, ``.storage/core.entity_registry``).
 
@@ -432,12 +442,15 @@ def registry_check(tree, planned) -> dict:
         entries = json.loads(raw.decode("utf-8"))["data"]["entities"]
         if not isinstance(entries, list):
             raise TypeError("entities is not a list")
-        taken = {e["entity_id"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("entity_id"), str)}
+        taken = {e["entity_id"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("entity_id"), str)
+                 and _ENTITY_ID_RE.fullmatch(e["entity_id"])}
     except (UnicodeDecodeError, ValueError, KeyError, TypeError):
         out["note"] = f"{REGISTRY_REL} is not in the expected format; entity id collisions were not checked"
         return out
     out["checked"] = True
     for row in planned:
+        if not _ENTITY_ID_RE.fullmatch(row["entity_id"]):
+            continue   # never echo an id Home Assistant could not have registered
         have = taken.get(row["entity_id"])
         if have is None:
             continue
@@ -447,9 +460,10 @@ def registry_check(tree, planned) -> dict:
         n = 2
         while f"{row['entity_id']}_{n}" in taken:
             n += 1
-        reason = (f"already registered by the {have.get('platform')!s} platform" if not same_platform
-                  else "already registered with a different unique id")
-        out["collisions"].append({"entity_id": row["entity_id"], "platform": str(have.get("platform")),
+        platform = _safe_platform(have.get("platform"))
+        reason = ((f"already registered by the {platform} platform" if platform else "already registered by another platform")
+                  if not same_platform else "already registered with a different unique id")
+        out["collisions"].append({"entity_id": row["entity_id"], "platform": platform,
                                   "would_become": f"{row['entity_id']}_{n}", "reason": reason})
     return out
 

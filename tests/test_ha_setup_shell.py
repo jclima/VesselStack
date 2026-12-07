@@ -134,6 +134,30 @@ class HaSetupShellTests(unittest.TestCase):
         self.assertNotIn("$(x)", err)
         self.assertIn("packages: !include_dir_named vesselstack/packages", err)
 
+    def include_for(self, line):
+        self.cfg.write_text("homeassistant:\n" + line)
+        return self.run_sh("ha_pkg_user_include")[1].strip()
+
+    def test_user_include_detector_handles_quoting_spacing_and_tabs(self):
+        self.assertEqual(self.include_for('  "packages": !include_dir_named pkgs\n'), "named pkgs")
+        self.assertEqual(self.include_for("  'packages' : !include_dir_merge_named  pkgs/a\n"), "merge_named pkgs/a")
+        self.assertEqual(self.include_for("  packages :   !include_dir_named pkgs\n"), "named pkgs")
+        self.assertEqual(self.include_for("\tpackages:\t!include_dir_merge_named\t\"pkgs\"\t# c\n"), "merge_named pkgs")
+
+    def test_user_include_detector_rejects_lines_whose_tag_is_not_the_packages_value(self):
+        for line in ("  packages: foo !include_dir_named pkgs\n",
+                     "  other: !include_dir_named pkgs\n",
+                     "  packages: !include_dir_list pkgs\n",
+                     "  packages: !include_dir_named\n",
+                     "  packages: !include_dir_named \x1b[2Jx\n",
+                     "  packages: !include_dir_named ../x\n"):
+            self.assertEqual(self.include_for(line), "", line)
+
+    def test_an_escape_sequence_in_the_include_line_never_reaches_the_terminal(self):
+        err = self.conflict_help("homeassistant:\n  packages: !include_dir_named \x1b[2Jevil\n")
+        self.assertNotIn("\x1b", err)
+        self.assertNotIn("explicit mapping", err)
+
     def test_a_directory_include_in_our_own_block_is_not_the_users(self):
         # (not reachable through apply, but the detector must not read our own block as the user's line)
         self.cfg.write_text("homeassistant:\n  name: Home\n  packages:\n    mine: !include a.yaml\n")
