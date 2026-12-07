@@ -1191,7 +1191,7 @@ Govee or Victron BLE) can be found. Without the mount the container sees no adap
 
 **Enable.** Install the Bluetooth stack on the host (`sudo apt install bluez`; Raspberry Pi OS normally has it) and
 make sure it runs (`sudo systemctl enable --now bluetooth`). Answer yes in the setup wizard, or set
-`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again. The installer refuses to
+`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again (`sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env --start`). On an update, set it before `sudo vesselstackctl update <release dir>`, or rerun the installer afterwards; `vesselstackctl start` alone does not render the override. The installer refuses to
 continue if `/run/dbus/system_bus_socket` is missing (install bluez/dbus or set the setting back to `false`) and
 warns when `bluetooth.service` is not active. Nothing is checked or added while Home Assistant is disabled. The
 installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml`; the file's presence is the
