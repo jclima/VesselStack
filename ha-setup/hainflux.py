@@ -253,7 +253,7 @@ def influx_ok_for_noop(c, section, entry) -> bool:
 
 
 def write_probe(c, token) -> bool:
-    """True when ``token`` can write to the bucket (an empty write: 204) and can NOT read it (a query is refused with 401/403).
+    """True when ``token`` can write to the bucket (an empty write: 204) and can NOT read it (a query is refused: 401/403, or 404 because a write-only token cannot see the bucket).
     InfluxDB 2.9 does not return token values in authorization listings, so this is how a stored token is recognised as
     still the write-only one: a hand-made or administrator token can write too, but it can also read."""
     if not token:
@@ -275,7 +275,7 @@ def write_probe(c, token) -> bool:
         with datapath()._OPENER.open(req, timeout=15):
             return False
     except urllib.error.HTTPError as exc:
-        return exc.code in (401, 403)
+        return exc.code in (401, 403, 404)   # InfluxDB 2.9 answers 404 (bucket not found) to a write-only token
     except (urllib.error.URLError, OSError, ValueError):
         return False
 

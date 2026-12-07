@@ -82,7 +82,7 @@ class FakeInflux:
                     return self.reply(204 if token == INFLUX_ADMIN or any(a["token"] == token for a in outer.auths) else 401, b"")
                 if method == "POST" and url.path == "/api/v2/query":
                     if token not in (INFLUX_READ, INFLUX_ADMIN):
-                        return self.reply(403, {"message": "no"})
+                        return self.reply(404, {"code": "not found", "message": "could not find bucket"})   # as InfluxDB 2.9 does
                     return self.reply(200, f",result,table,_value\n,_result,0,{outer.points}\n".encode(), "text/csv")
                 self.reply(404, {})
 
