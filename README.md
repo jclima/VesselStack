@@ -1409,7 +1409,7 @@ for 15 minutes while Home Assistant has been up longer.
 `<data>/homeassistant/.storage/core.config_entries` (plain text, as Home Assistant keeps all integration credentials). That
 file is already inside the Home Assistant configuration that the VesselStack backup archives, so a backup of it contains this
 write token; nothing was added to the backup exclusions. It is not stored in `vesselstack.env` or the secrets file, and
-`config/ha-setup.json` only records the entry id and the InfluxDB authorization id. The administrator token is used once and
+`config/ha-setup.json` only records the entry id and the InfluxDB authorization id. Whatever is printed from Home Assistant's files and answers (bucket, URL, source, state, error reasons) or from file names is shown with escape and control characters removed and its length capped. The administrator token is used once and
 not stored. If a hand-made entry was adopted, its old token is not revoked automatically: revoke it in the InfluxDB UI
 (Load Data, API Tokens) when you no longer need it. `enable` keeps an entry's token only when it is the write-only
 token (InfluxDB 2.9 hides token values, so it is judged by one empty write that must succeed and one query that must be refused);
