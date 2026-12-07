@@ -21,13 +21,16 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.10.0 is a pre-release; 0.9.1 is the stable release** (Latest since 2026-11-17). 0.10.0
-> was installed, restored and rebooted on a Debian 13 arm64 virtual machine and on a Raspberry Pi, but
-> it has not had a 48-hour soak, so it is not marked Latest. Use it on a lab Pi; a boat stays on 0.9.1
-> (`.../releases/download/v0.9.1/get-vesselstack.sh`) until 0.10.0 is promoted. Before you update to
-> 0.10.0, read its upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K
-> security must approve a new read token. 0.9.1 was installed, and updated from 0.8.0, on a physical
-> Raspberry Pi; the background restore, the recovery at boot and the new display firmware were not run
+> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1 is a pre-release on top of it,
+> and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
+> arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
+> pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
+> was not done before it was marked Latest. 0.10.1 (timers started by an installer rerun, opt-in Bluetooth
+> for Home Assistant) has not had a 48-hour soak, and its update path is still to be exercised on the
+> maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.10.1
+> is promoted; try 0.10.1 on a lab Pi. Before you update to 0.10.0 or 0.10.1, read the 0.10.0 upgrade
+> notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
+> new read token. The background restore, the recovery at boot and the new display firmware were not run
 > on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
 > rely on them. 0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
 > Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
@@ -317,14 +320,14 @@ session), run the pinned release installer and answer the questions in the same 
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
 ```
 
-The same release is also selected by `VESSELSTACK_VERSION=0.10.0` or `--version 0.10.0`:
+The same release is also selected by `VESSELSTACK_VERSION=0.10.1` or `--version 0.10.1`:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.10.0 bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash -s -- --version 0.10.0
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.10.1 bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash -s -- --version 0.10.1
 ```
 
 > [!NOTE]
@@ -332,7 +335,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-v
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
 > points to whichever release GitHub marks Latest, which is not necessarily the newest
 > one (every 0.5.x release was published as a pre-release, so that URL kept serving
-> 0.4.4). Since 2026-11-17 the `releases/latest` URL serves 0.9.1, the stable release.
+> 0.4.4). Since 2026-12-06 the `releases/latest` URL serves 0.10.0, the stable release (it served 0.9.1 from 2026-11-17).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -368,10 +371,10 @@ Maintainers: how releases are built and signed is in the
 
 ```bash
 # defaults, plus the settings you name (repeat --set; names as in vesselstack.example.env)
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh \
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh \
   | sudo bash -s -- --yes --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
 # every question's own default answer, nothing asked
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash -s -- --defaults
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash -s -- --defaults
 # a ready-made vesselstack.env (optionally with --set overrides)
 sudo bash get-vesselstack.sh --yes --config ./vesselstack.env --set BOAT_NAME=Foo
 ```
@@ -523,8 +526,8 @@ script is wrapped in functions and ends with a single `main "$@"` call, so a
 truncated download cannot half-run. If you prefer to read it first (recommended):
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 less get-vesselstack.sh
 sudo bash get-vesselstack.sh
@@ -546,7 +549,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.10.0
+git checkout v0.10.1
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -594,15 +597,15 @@ before carrying an update to a boat without internet access.
 ## Upgrading to 0.9.0
 
 Read this before updating an installed system. Update from [Updating](#updating) with a backup on a
-mounted external drive, not while underway. The installer takes a verified backup first. 0.9.1 is the
+mounted external drive, not while underway. The installer takes a verified backup first. 0.10.0 is the
 stable release. The background restore, the recovery at boot after a power loss and the new display
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.
 
-0.9.1 is the release to install and to update to. 0.9.0 was published as a pre-release on 2026-11-16
+0.10.0 is the release to install and to update to (0.9.1 is the previous stable release). 0.9.0 was published as a pre-release on 2026-11-16
 and cannot be installed with Docker Compose older than 2.35 (Debian's packaged 2.26.1 is one): the
 installer's check stopped with no reason shown and nothing was changed. 0.9.1 fixes that, and everything
-below applies to an update to 0.9.1 from 0.8.0 or earlier; from 0.9.0 there is nothing extra to do. See
+below applies to an update to 0.9.1 or newer from 0.8.0 or earlier; from 0.9.0 there is nothing extra to do. See
 ["Compose template validation failed"](#compose-template-validation-failed).
 
 **What you must know or do**
@@ -841,11 +844,11 @@ git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
 ```
 
-To work from the 0.10.0 release, check out its tag:
+To work from the 0.10.1 release, check out its tag:
 
 ```bash
 git fetch --tags
-git checkout v0.10.0
+git checkout v0.10.1
 ```
 
 `v0.9.0` adds the restore recovery journal, unattended-operation settings, Telegram alerts, Tailscale remote access, Node-RED and the marine essentials bundle; see the [CHANGELOG](CHANGELOG.md). Once
@@ -854,12 +857,12 @@ with OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.10.0
+scripts/verify-release-tag.sh v0.10.1
 # maintainers and owners: also bind the tag to the commit you recorded when it was built
 # (the full 40-character SHA from your release notes, not one read back from the tag itself)
-scripts/verify-release-tag.sh v0.10.0 .github/allowed_signers "$RECORDED_COMMIT"
+scripts/verify-release-tag.sh v0.10.1 .github/allowed_signers "$RECORDED_COMMIT"
 # equivalent plain git command:
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.10.0
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.10.1
 ```
 
 The script prints the signer and key fingerprint, and exits non-zero for an unsigned,
@@ -899,6 +902,7 @@ nano vesselstack.env
 | `*_PORT` | Host ports for Grafana, the Homepage front door (`HOMEPAGE_PORT`, default 80), InfluxDB, Prometheus, MQTT, and AIS |
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
+| `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1177,6 +1181,62 @@ Signal K paths. VesselStack installs reusable low-battery, bilge/high-water, and
 shore-power-loss blueprints under **Settings → Automations → Blueprints**.
 Create automations from them only after validating the selected entities,
 thresholds, durations, and notification actions.
+
+#### Bluetooth for Home Assistant
+
+**What.** Off by default. With `HOMEASSISTANT_BLUETOOTH=true` the Home Assistant container gets the host's
+system D-Bus socket (`/run/dbus`) mounted in through the Compose override `compose.homeassistant-bluetooth.yml`.
+Home Assistant's Bluetooth integration then reaches the host's `bluetoothd`, so Bluetooth sensors (for example
+Govee or Victron BLE) can be found. Without the mount the container sees no adapter.
+
+**Enable.** Install the Bluetooth stack on the host (`sudo apt install bluez`; Raspberry Pi OS normally has it) and
+make sure it runs (`sudo systemctl enable --now bluetooth`). Answer yes in the setup wizard, or set
+`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again. The installer refuses to
+continue if `/run/dbus/system_bus_socket` is missing (install bluez/dbus or set the setting back to `false`) and
+warns when `bluetooth.service` is not active. Nothing is checked or added while Home Assistant is disabled. The
+installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml`; the file's presence is the
+switch, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add it to their Compose file list
+whenever it exists (a `docker compose` command you run by hand must pass `-f` for it too).
+
+**When the container changes.** A plain installer rerun (`sudo ./install.sh --config ...` without `--start`) only
+renders or removes the override file and leaves the running Home Assistant container as it is. The container is
+recreated, with or without the mount, by `sudo ./install.sh --config ... --start` or by `sudo vesselstackctl start`
+(both run `docker compose up -d`, which recreates a service whose definition changed). `vesselstackctl restart` and
+a Home Assistant restart from its own UI do not recreate it and do not pick the change up. Recreating restarts Home
+Assistant (a short outage); its `/config` is kept.
+
+**Verify.** In Home Assistant open **Settings → Devices & services**: the Bluetooth adapter appears (accept the
+discovered integration if asked), then nearby supported devices are offered. On the Pi,
+`docker inspect vesselstack-homeassistant --format '{{range .Mounts}}{{.Source}} {{end}}'` lists `/run/dbus`, and
+`sudo vesselstackctl doctor` prints `OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active`.
+Doctor prints a WARN with the fix when the socket is missing or `bluetooth.service` is not active, and nothing at all
+while the setting is off.
+
+**Security.** Enabling this gives Home Assistant root on the computer. Home Assistant runs as root (uid 0) inside
+its container, and root on the host's system bus may call any D-Bus service, including systemd (for example to start
+a transient unit that runs a command). So code running in Home Assistant, such as an integration, a custom component
+from HACS or a compromised add-on install, can run commands as root on the host. The `:ro` mount flag does not
+change that, because a D-Bus socket accepts messages whatever the mount flags say. This is the same trust model as
+Home Assistant OS and the official Home Assistant container instructions. Enable it only if you need Bluetooth
+devices and you trust what you install into Home Assistant; keep Home Assistant updated and its port off the
+internet. A narrower alternative, a filtered bus proxy (for example `xdg-dbus-proxy` allowing only `org.bluez`), is
+not provided by VesselStack (see Limitations).
+
+**Limitations.** The host must run `bluetoothd` (bluez); the container does not bring its own. The Pi's internal
+adapter has short range and shares the radio with Wi-Fi; a boat usually wants a USB adapter near the sensors. Only
+Bluetooth through the host adapter is covered, not Zigbee or Z-Wave sticks. Home Assistant logs
+`Missing required permissions for Bluetooth management ... Add NET_ADMIN and NET_RAW capabilities`: VesselStack
+deliberately does not grant those (on a host-networked container `NET_ADMIN` could change the host's network and
+firewall). Scanning and sensors work without them; only Home Assistant's automatic reset of a stuck adapter is
+unavailable, so if the adapter stops reporting, restart Home Assistant or the computer. A filtered D-Bus proxy that
+exposes only `org.bluez` to the container is not implemented.
+
+**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false`, run the installer (this removes the override file), then recreate
+the container with `--start` or `sudo vesselstackctl start`. Home Assistant keeps its configuration; the Bluetooth
+integration simply stops finding devices. **Verification status:** the same override, applied by hand, was used on a
+physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the host Bluetooth adapter, and Govee BLE
+sensors (H5100) were discovered and reported readings. The installer and doctor checks themselves are covered by unit
+tests only.
 
 The installer also places
 `/opt/vesselstack-data/homeassistant/vesselstack-dashboard.example.yaml` as a
@@ -3144,7 +3204,7 @@ not mounted (see [Backups](#backups)).
 2. **Re-run the pinned release installer.** On the Pi, over `ssh -t`:
 
    ```bash
-   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.0/get-vesselstack.sh | sudo bash
+   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
    ```
 
    The installer finds the installed system, never overwrites it silently, and offers
@@ -3157,7 +3217,7 @@ not mounted (see [Backups](#backups)).
    before anything is stopped, whether to mount it, pick a USB drive, check again, or back up
    to the system disk once (see [Backups](#backups)); `--yes` and `--defaults` never choose and
    the update stops with the reason. Plain `sudo vesselstackctl update` with no argument fails: the command needs the release
-   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.10.0`.
+   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.10.1`.
    Without internet, use `--offline --bundle ...` as described under
    [Offline install](#offline-install-no-internet-on-the-boat).
 
@@ -3175,9 +3235,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.10.0 |
+| Installed version | Update to 0.10.1 |
 |---|---|
-| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
+| 0.10.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.1](docs/UPDATING.md#upgrading-to-0101)); read the 0.10.1 [changelog](CHANGELOG.md#0101---2026-12-07) notes first |
+| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0 and 0.10.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
 | 0.7.0 to 0.7.1 | Control Panel or the pinned installer |
@@ -3186,11 +3247,11 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row above, including the Signal K read-token approval. 0.10.0 is a pre-release, so the Control Panel lists it only with **Include early test releases** ticked; 0.9.1, the stable release, is listed without it. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 is a pre-release, so it is listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
-A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.10.0` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
+A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.10.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.10.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.10.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:
@@ -3206,7 +3267,7 @@ There is no automatic rollback. To update from a reviewed source checkout with
 ### Offline install (no internet on the boat)
 
 Prepare a bundle on a connected machine, carry it to the boat, and install with
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.0.tar.gz`.
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.1.tar.gz`.
 The bundle must be root-owned and not group/world-writable. Steps: [Updating and offline install](docs/UPDATING.md#offline-install-no-internet-on-the-boat).
 The bundle does not include Tailscale: [remote access](#remote-access-with-tailscale) needs internet to install, so run `sudo vesselstackctl remote enable` before going offline.
 
@@ -3223,6 +3284,7 @@ sudo docker compose \
 ```
 
 With MQTT TLS on, add `-f /opt/vesselstack/compose.mqtt-tls.yml` after `-f /opt/vesselstack/compose.yml`.
+With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way.
 
 Remove services while preserving configuration and data:
 

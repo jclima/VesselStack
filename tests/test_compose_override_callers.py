@@ -22,6 +22,7 @@ panel = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(panel)
 
 OVERRIDE = "compose.mqtt-tls.yml"
+BT_OVERRIDE = "compose.homeassistant-bluetooth.yml"
 
 
 def file_args(command: list[str]) -> list[str]:
@@ -41,12 +42,17 @@ class ControlPanelComposeFilesTests(unittest.TestCase):
                 self.assertTrue(all(isinstance(arg, str) for arg in base))
                 # Component lifecycle commands inherit the same file list.
                 self.assertEqual(file_args(panel.component_command("grafana", "restart")), file_args(base))
+                (root / BT_OVERRIDE).write_text("services: {}\n")
+                self.assertEqual(file_args(panel.compose_base()),
+                                 [str(root / "compose.yml"), str(root / OVERRIDE), str(root / BT_OVERRIDE)])
                 (root / OVERRIDE).unlink()
+                self.assertEqual(file_args(panel.compose_base()), [str(root / "compose.yml"), str(root / BT_OVERRIDE)])
+                (root / BT_OVERRIDE).unlink()
                 self.assertEqual(file_args(panel.compose_base()), [str(root / "compose.yml")])
 
 
 class ReconcileLifecycleComposeFilesTests(unittest.TestCase):
-    def run_reconcile(self, with_override: bool) -> list[list[str]]:
+    def run_reconcile(self, with_override: bool, with_bluetooth: bool = False) -> list[list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             root = base / "root"
@@ -54,6 +60,8 @@ class ReconcileLifecycleComposeFilesTests(unittest.TestCase):
             (root / "compose.yml").write_text("services: {}\n")
             if with_override:
                 (root / OVERRIDE).write_text("services: {}\n")
+            if with_bluetooth:
+                (root / BT_OVERRIDE).write_text("services: {}\n")
             env_file = root / "config" / "vesselstack.env"
             env_file.write_text(
                 f"VESSELSTACK_ROOT={root}\nSIGNALK_MODE=native\nAIS_ENABLE=true\nSOCKETCAN_ENABLE=true\n"
@@ -82,7 +90,8 @@ class ReconcileLifecycleComposeFilesTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = [line.split("\x1f")[:-1] for line in log.read_text().splitlines() if line]
             self.assertTrue(calls, "reconcile never invoked docker compose")
-            expected = [str(root / "compose.yml")] + ([str(root / OVERRIDE)] if with_override else [])
+            expected = ([str(root / "compose.yml")] + ([str(root / OVERRIDE)] if with_override else [])
+                        + ([str(root / BT_OVERRIDE)] if with_bluetooth else []))
             for call in calls:
                 self.assertEqual(file_args(call), expected, call)
             return calls
@@ -96,9 +105,15 @@ class ReconcileLifecycleComposeFilesTests(unittest.TestCase):
         self.assertIn("stop", calls[-1])
 
 
+    def test_with_bluetooth_override(self) -> None:
+        calls = self.run_reconcile(with_override=False, with_bluetooth=True)
+        self.assertIn("stop", calls[-1])
+
+
 class PackageRequiresOverrideTemplateTests(unittest.TestCase):
     def test_build_package_requires_template(self) -> None:
         self.assertIn("templates/compose.mqtt-tls.yml", (REPO / "build-package.sh").read_text())
+        self.assertIn("templates/compose.homeassistant-bluetooth.yml", (REPO / "build-package.sh").read_text())
 
 
 if __name__ == "__main__":

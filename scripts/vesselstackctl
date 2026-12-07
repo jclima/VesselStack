@@ -612,6 +612,10 @@ load_config() {
     if [ -f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
     fi
+    # Same rule for compose.homeassistant-bluetooth.yml (HOMEASSISTANT_BLUETOOTH=true).
+    if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ]; then
+        COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
+    fi
     COMPOSE+=(--env-file "$ENV_FILE" "${COMPOSE_FILES[@]}")
 }
 
@@ -3336,6 +3340,19 @@ check_signalk_datapath() {
     return 0
 }
 
+# Only when the installer left compose.homeassistant-bluetooth.yml in place (HOMEASSISTANT_BLUETOOTH=true).
+check_homeassistant_bluetooth() {
+    [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ] || return 0
+    local sock="${VESSELSTACK_SYSTEM_ROOT:-}/run/dbus/system_bus_socket"
+    if [ ! -S "$sock" ]; then
+        printf 'WARN Home Assistant Bluetooth is on but the host D-Bus socket /run/dbus/system_bus_socket is missing. Fix: install bluez/dbus (sudo apt install bluez), or set HOMEASSISTANT_BLUETOOTH=false and rerun the installer\n' >&2
+    elif ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+        printf 'WARN Home Assistant Bluetooth is on but bluetooth.service is not active. Fix: sudo systemctl enable --now bluetooth\n' >&2
+    else
+        printf 'OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active\n'
+    fi
+}
+
 # HOMEASSISTANT_BIND_ADDRESS only means something when configuration.yaml carries our block.
 check_homeassistant_bind() {
     local want=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0} state
@@ -4304,6 +4321,7 @@ doctor_stack() {
     check_signalk_datapath
     check_marine_bundle
     check_homeassistant_bind
+    check_homeassistant_bluetooth
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,prometheus,*) ;; *) check_prometheus_data_dir || failed=1 ;; esac
     check_memory_index || failed=1
     check_watchdog
