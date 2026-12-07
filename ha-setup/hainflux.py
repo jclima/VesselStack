@@ -79,6 +79,19 @@ def cfg(env=None) -> dict:
             "entry_url": (env.get("VESSELSTACK_HAINFLUX_ENTRY_URL") or base).rstrip("/")}
 
 
+_UNSAFE_TEXT = re.compile(r"[\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def clean(value, limit=120) -> str:
+    """Text that came from Home Assistant, a file name or an exception, made safe to print: ANSI/OSC escapes dropped, control
+    and bidirectional-control characters turned into spaces, and the length capped. Everything printed from outside goes
+    through this (install.sh and doctor re-print this tool's output)."""
+    text = "" if value is None else str(value)
+    text = hasetup.CHECK_CONTROL.sub(" ", hasetup.CHECK_ANSI.sub("", text))
+    text = " ".join(_UNSAFE_TEXT.sub(" ", text).split())
+    return text if len(text) <= limit else text[:max(1, limit - 3)] + "..."
+
+
 def need_influx(c):
     if not (c["admin"] and c["org"]):
         raise Fail("the InfluxDB settings are incomplete (INFLUXDB_TOKEN or INFLUXDB_ORG is missing)")
@@ -155,10 +168,10 @@ def read_entries(tree) -> list:
         if not isinstance(item, dict) or item.get("domain") != "influxdb":
             continue
         data = item.get("data") if isinstance(item.get("data"), dict) else {}
-        found.append({"entry_id": str(item.get("entry_id", "")), "source": str(item.get("source", "")),
-                      "disabled_by": item.get("disabled_by"), "api_version": str(data.get("api_version", "")),
-                      "bucket": str(data.get("bucket", "")), "url": str(data.get("url", "")),
-                      "organization": str(data.get("organization", "")), "verify_ssl": data.get("verify_ssl"),
+        found.append({"entry_id": clean(item.get("entry_id", ""), 64), "source": clean(item.get("source", ""), 32),
+                      "disabled_by": item.get("disabled_by"), "api_version": clean(data.get("api_version", ""), 16),
+                      "bucket": clean(data.get("bucket", ""), 80), "url": clean(data.get("url", ""), 200),
+                      "organization": clean(data.get("organization", ""), 80), "verify_ssl": data.get("verify_ssl"),
                       "has_token": bool(data.get("token")), "_token": str(data.get("token", ""))})
     return found
 
@@ -216,7 +229,7 @@ def user_yaml(data) -> list:
             except (Unsafe, Fail, OSError):
                 continue
             if raw is not None and _scan(raw.decode("utf-8", "replace"), YAML_TOP):
-                hits.append(rel)
+                hits.append(clean(rel, 100))
     return hits
 
 
@@ -331,7 +344,7 @@ class HA:
         except urllib.error.HTTPError as exc:
             status, raw = exc.code, exc.read(1 << 20)
         except (urllib.error.URLError, OSError) as exc:
-            raise Fail(f"cannot reach Home Assistant at {self.base}: {getattr(exc, 'reason', exc)}")
+            raise Fail(f"cannot reach Home Assistant at {clean(self.base)}: {clean(getattr(exc, 'reason', exc))}")
         try:
             return status, (json.loads(raw) if raw else {})
         except ValueError:
@@ -382,7 +395,7 @@ class HA:
         errors = body.get("errors") if isinstance(body, dict) else None
         reason = (errors or {}).get("base") or (body.get("reason") if isinstance(body, dict) else "") or "unknown"
         self.drop_flow(flow_id)
-        raise Fail(f"Home Assistant's InfluxDB setup was refused ({reason})")
+        raise Fail(f"Home Assistant's InfluxDB setup was refused ({clean(reason, 60)})")
 
     def create_entry(self, data) -> str:
         status, flow = self.call("POST", "/api/config/config_entries/flow", {"handler": "influxdb"})
@@ -391,7 +404,7 @@ class HA:
         if status != 200 or not isinstance(flow, dict):
             raise Fail(f"Home Assistant refused to start the InfluxDB setup ({status})")
         if flow.get("type") == "abort":
-            raise Fail(f"Home Assistant's InfluxDB setup was refused ({flow.get('reason', 'aborted')})")
+            raise Fail(f"Home Assistant's InfluxDB setup was refused ({clean(flow.get('reason', 'aborted'), 60)})")
         fid = flow.get("flow_id", "")
         if flow.get("type") == "menu":
             status, flow = self.call("POST", f"/api/config/config_entries/flow/{fid}", {"next_step_id": "configure_v2"})
@@ -459,7 +472,7 @@ def print_user_managed_yaml(c, files):
     print("Home Assistant: your configuration has its own influxdb: section ("
           + ", ".join(files) + "), so VesselStack made NO change.\n"
           "Keep it as it is. To record into the VesselStack bucket (what Boat Chat reads), it needs:\n"
-          f"    bucket: {c['bucket']}   (organisation {c['org']}, InfluxDB at {c['entry_url']})\n"
+          f"    bucket: {c['bucket']}   (organisation {clean(c['org'], 80)}, InfluxDB at {clean(c['entry_url'], 200)})\n"
           "    measurement_attr: entity_id\n"
           "and a token with write access to that one bucket (create it in the InfluxDB UI under Load Data > API Tokens).\n"
           "Home Assistant's YAML connection settings are deprecated; prefer removing the section and running this command again.")
@@ -468,7 +481,7 @@ def print_user_managed_yaml(c, files):
 def print_user_managed_entry(c, entries):
     print("Home Assistant: an InfluxDB integration is already set up and it does not point at VesselStack's bucket:")
     for e in entries:
-        print(f"    bucket {e['bucket'] or '?'} at {e['url'] or '?'} (api version {e['api_version'] or '?'})")
+        print(f"    bucket {clean(e['bucket']) or '?'} at {clean(e['url']) or '?'} (api version {clean(e['api_version']) or '?'})")
     print("VesselStack made NO change. Home Assistant allows only one InfluxDB entry. To use VesselStack's bucket instead, "
           "remove that entry in Settings > Devices & services > InfluxDB, then run this command again. VesselStack's bucket is "
           f"{c['bucket']} at {c['entry_url']}.")
@@ -519,7 +532,7 @@ def cmd_plan(args):
         print("Home Assistant history in InfluxDB is already set up and matches; nothing to change.")
     elif action == "adopt":
         e = a["ours"][0]
-        print(f"Home Assistant already has an InfluxDB entry for bucket {c['bucket']} (source {e['source'] or '?'}): it will be "
+        print(f"Home Assistant already has an InfluxDB entry for bucket {c['bucket']} (source {clean(e['source']) or '?'}): it will be "
               "adopted and given a write-only token; the filters package is written (package file: " + a["pkg"] + ").")
     else:
         print(f"Would: write the filters package {PKG_REL}, make a write-only InfluxDB token for bucket {c['bucket']}, and create "
@@ -540,12 +553,12 @@ def cmd_status(args):
         print("  InfluxDB entry in Home Assistant: none")
     for e in entries:
         mark = "VesselStack's bucket" if is_ours(e, c) else "NOT VesselStack's bucket"
-        print(f"  InfluxDB entry: source {e['source'] or '?'}, bucket {e['bucket'] or '?'}, url {e['url'] or '?'} ({mark})"
+        print(f"  InfluxDB entry: source {clean(e['source']) or '?'}, bucket {clean(e['bucket']) or '?'}, url {clean(e['url']) or '?'} ({mark})"
               + (", disabled" if e["disabled_by"] else ""))
     print(f"  {PKG_REL}: {pkg}")
     print(f"  configuration.yaml: {args.block_state or 'unknown'}")
     for name in user_yaml(args.data):
-        print(f"  your own influxdb: section in {name}")
+        print(f"  your own influxdb: section in {clean(name, 100)}")
     if PENDING_PATH(args.root).exists():
         print("  an InfluxDB token revoke is pending (it is retried by the next ha-influx command)")
     return 0
@@ -566,7 +579,7 @@ def cmd_check(args):
         entries = read_entries(tree)
     except Fail as exc:
         if setting or section.get("enabled"):
-            print(f"WARN Home Assistant history in InfluxDB: {exc}", file=sys.stderr)
+            print(f"WARN Home Assistant history in InfluxDB: {clean(exc, 300)}", file=sys.stderr)
         return 0
     pkg = package_status(tree, section)
     ours = [e for e in entries if is_ours(e, c)]
@@ -587,7 +600,7 @@ def cmd_check(args):
         elif pkg == "edited":
             warns.append(f"{PKG_REL} was edited (it is generated). Fix: {fix}")
         if args.entry_state and args.entry_state != "loaded" and ours:
-            warns.append(f"the InfluxDB entry in Home Assistant is {args.entry_state}, not loaded. Fix: {fix}")
+            warns.append(f"the InfluxDB entry in Home Assistant is {clean(args.entry_state, 30)}, not loaded. Fix: {fix}")
         if args.log_problem:
             warns.append("Home Assistant's log reports InfluxDB write errors recently. Fix: sudo vesselstackctl logs homeassistant; then " + fix)
         if not warns and args.ha_started_at:
@@ -781,7 +794,7 @@ def cmd_apply_entry(args):
             made_entry = changed = True
         state = ha.wait_loaded(entry_id) if changed else "loaded"
         if state != "loaded":
-            raise Fail(f"Home Assistant created the InfluxDB entry but it did not start (state {state}); check "
+            raise Fail(f"Home Assistant created the InfluxDB entry but it did not start (state {clean(state, 30)}); check "
                        "Settings > Devices & services > InfluxDB, or: sudo vesselstackctl logs homeassistant")
     except BaseException:
         left = _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry)
@@ -927,7 +940,7 @@ def cmd_rotate(args):
         ha.reconfigure(entry["entry_id"], entry_payload(c, new["token"]))
         state = ha.wait_loaded(entry["entry_id"])
         if state != "loaded":
-            raise Fail(f"the InfluxDB entry did not start with the new token (state {state})")
+            raise Fail(f"the InfluxDB entry did not start with the new token (state {clean(state, 30)})")
     except BaseException:
         try:
             _delete_auth(c, new["id"])
@@ -1031,10 +1044,10 @@ def main(argv=None) -> int:
     try:
         return args.func(args)
     except Unsafe as exc:
-        print(f"refused: {exc}", file=sys.stderr)
+        print(f"refused: {clean(exc, 300)}", file=sys.stderr)
         return 11
     except (Fail, ValueError, OSError, KeyError, TypeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {clean(exc, 300)}", file=sys.stderr)
         return 1
     except Exception as exc:   # last resort: one sanitised line, never a traceback (install.sh and doctor call this warn-only)
         print(f"error: unexpected {type(exc).__name__} in the Home Assistant InfluxDB tool", file=sys.stderr)

@@ -960,6 +960,66 @@ class RollbackRuleTests(Base):
         self.assertTrue((self.ha_dir / PKG).exists())
 
 
+class CleanOutputTests(Base):
+    """S6: nothing that came from Home Assistant, a file name or an exception reaches a terminal with escapes in it."""
+    EVIL = "x\x1b]0;PWN\x07\x1b[2J\r\nFAKE OK line\u202e"
+
+    def assertClean(self, text):
+        for bad in ("\x1b", "\x07", "\r", "\u202e", "\x00"):
+            self.assertNotIn(bad, text)
+        self.assertNotIn("PWN", text)
+        self.assertNotIn("\nFAKE OK line", text)
+
+    def test_clean_helper(self):
+        self.assertEqual(hainflux.clean("a\x1b[31mred\x1b[0m\x1b]0;title\x07b\tc\nd"), "aredb c d")
+        self.assertEqual(hainflux.clean(None), "")
+        self.assertEqual(len(hainflux.clean("y" * 500)), 120)
+        self.assertTrue(hainflux.clean("y" * 500).endswith("..."))
+        self.assertEqual(hainflux.clean("ab\u202ecd\u2028ef"), "ab cd ef")
+
+    def test_entry_fields_in_status_plan_and_enable_are_clean(self):
+        self.ha.add_entry(bucket=self.EVIL, url="http://evil\r\n" + self.EVIL, api="2" + self.EVIL, source="user" + self.EVIL)
+        for argv in (("status",), ("plan",)):
+            code, out, err = self.tool(*argv)
+            self.assertClean(out + err)
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3)
+        self.assertClean(out + err)
+        rc, out, err = self.sh("ha_influx_check")
+        self.assertClean(out + err)
+
+    def test_adopted_entry_source_is_clean(self):
+        self.ha.add_entry(source="user" + self.EVIL)
+        code, out, err = self.tool("plan")
+        self.assertEqual(code, 0)
+        self.assertClean(out + err)
+
+    def test_file_names_of_the_users_yaml_are_clean(self):
+        (self.ha_dir / "packages").mkdir()
+        (self.ha_dir / "packages" / "a\x1b[31m.yaml").write_text("influxdb:\n  host: x\n")
+        for argv in (("plan",), ("status",)):
+            code, out, err = self.tool(*argv)
+            self.assertClean(out + err)
+        self.assertIn("packages/a", self.tool("plan")[1])
+
+    def test_flow_reason_state_and_exceptions_are_clean(self):
+        self.ha.fail_create = self.EVIL
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertClean(out + err)
+        with mock.patch.object(hainflux, "cmd_status", side_effect=RuntimeError(self.EVIL)):
+            parsed = hainflux.parser().parse_args(["status", "--root", str(self.root), "--data", str(self.data)])
+            parsed.func = hainflux.cmd_status
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(hainflux, "parser") as mp:
+                mp.return_value.parse_args.return_value = parsed
+                hainflux.main([])
+            self.assertClean(err.getvalue())
+        code, out, err = self.tool("check", "--setting", "true", "--entry-state", self.EVIL)
+        self.assertClean(out + err)
+        self.assertClean(hainflux.clean(self.EVIL))
+
+
 class InstalledLayoutTests(Base):
     """B1: the tool must start from the layout install.sh creates, not only from a source tree."""
 
