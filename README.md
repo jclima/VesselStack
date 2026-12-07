@@ -899,7 +899,7 @@ nano vesselstack.env
 | `*_PORT` | Host ports for Grafana, the Homepage front door (`HOMEPAGE_PORT`, default 80), InfluxDB, Prometheus, MQTT, and AIS |
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
-| `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus (`/run/dbus`, read-only) into its container; needs `bluez` on the host. See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1182,7 +1182,7 @@ thresholds, durations, and notification actions.
 #### Bluetooth for Home Assistant
 
 **What.** Off by default. With `HOMEASSISTANT_BLUETOOTH=true` the Home Assistant container gets the host's
-system D-Bus (`/run/dbus`, mounted read-only) through the Compose override `compose.homeassistant-bluetooth.yml`.
+system D-Bus socket (`/run/dbus`) mounted in through the Compose override `compose.homeassistant-bluetooth.yml`.
 Home Assistant's Bluetooth integration then reaches the host's `bluetoothd`, so Bluetooth sensors (for example
 Govee or Victron BLE) can be found. Without the mount the container sees no adapter.
 
@@ -1209,10 +1209,15 @@ discovered integration if asked), then nearby supported devices are offered. On 
 Doctor prints a WARN with the fix when the socket is missing or `bluetooth.service` is not active, and nothing at all
 while the setting is off.
 
-**Security.** The container can talk to the host's system D-Bus, as on Home Assistant OS and supervised installs
-(the mount is read-only, but a D-Bus socket accepts messages whatever the mount flags say). Anything inside the
-container that is allowed by the host's D-Bus policy can call those services. Enable it only if you need Bluetooth
-devices in Home Assistant.
+**Security.** Enabling this gives Home Assistant root on the computer. Home Assistant runs as root (uid 0) inside
+its container, and root on the host's system bus may call any D-Bus service, including systemd (for example to start
+a transient unit that runs a command). So code running in Home Assistant, such as an integration, a custom component
+from HACS or a compromised add-on install, can run commands as root on the host. The `:ro` mount flag does not
+change that, because a D-Bus socket accepts messages whatever the mount flags say. This is the same trust model as
+Home Assistant OS and the official Home Assistant container instructions. Enable it only if you need Bluetooth
+devices and you trust what you install into Home Assistant; keep Home Assistant updated and its port off the
+internet. A narrower alternative, a filtered bus proxy (for example `xdg-dbus-proxy` allowing only `org.bluez`), is
+not provided by VesselStack (see Limitations).
 
 **Limitations.** The host must run `bluetoothd` (bluez); the container does not bring its own. The Pi's internal
 adapter has short range and shares the radio with Wi-Fi; a boat usually wants a USB adapter near the sensors. Only
@@ -1220,12 +1225,15 @@ Bluetooth through the host adapter is covered, not Zigbee or Z-Wave sticks. Home
 `Missing required permissions for Bluetooth management ... Add NET_ADMIN and NET_RAW capabilities`: VesselStack
 deliberately does not grant those (on a host-networked container `NET_ADMIN` could change the host's network and
 firewall). Scanning and sensors work without them; only Home Assistant's automatic reset of a stuck adapter is
-unavailable, so if the adapter stops reporting, restart Home Assistant or the computer.
+unavailable, so if the adapter stops reporting, restart Home Assistant or the computer. A filtered D-Bus proxy that
+exposes only `org.bluez` to the container is not implemented.
 
 **Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false`, run the installer (this removes the override file), then recreate
 the container with `--start` or `sudo vesselstackctl start`. Home Assistant keeps its configuration; the Bluetooth
-integration simply stops finding devices. **Not verified:** discovery of a real Bluetooth device from the container
-has not been tested on a Pi; the override and the installer and doctor checks were unit-tested only.
+integration simply stops finding devices. **Verification status:** the same override, applied by hand, was used on a
+physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the host Bluetooth adapter, and Govee BLE
+sensors (H5100) were discovered and reported readings. The installer and doctor checks themselves are covered by unit
+tests only.
 
 The installer also places
 `/opt/vesselstack-data/homeassistant/vesselstack-dashboard.example.yaml` as a

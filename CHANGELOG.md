@@ -9,12 +9,14 @@ Semantic Versioning.
 
 - **Bluetooth for Home Assistant (opt-in).** New setting `HOMEASSISTANT_BLUETOOTH` (default `false`, also a
   question in the setup wizard). When `true` the installer renders the Compose override
-  `compose.homeassistant-bluetooth.yml`, which mounts the host `/run/dbus` read-only into the Home Assistant
+  `compose.homeassistant-bluetooth.yml`, which mounts the host system D-Bus socket `/run/dbus` into the Home Assistant
   container so its Bluetooth integration (Govee, Victron BLE, ...) can use the host adapter. The installer fails
   when `/run/dbus/system_bus_socket` is missing and warns when `bluetooth.service` is not active; `vesselstackctl
   doctor` reports the same while the override exists. The container is recreated by `install.sh --start` or
   `vesselstackctl start`, not by a plain rerun. Rollback: set it to `false` and recreate the container. Release
-  packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`.
+  packages refuse to build without `templates/compose.homeassistant-bluetooth.yml`. Trade-off: Home Assistant runs as
+  root and root on the host system bus can call systemd, so enabling this gives Home Assistant root-equivalent control
+  of the host (the `:ro` flag does not limit a socket); enable it only if you need Bluetooth devices.
 
 ### Fixed
 

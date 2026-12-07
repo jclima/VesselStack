@@ -371,7 +371,7 @@ SECTIONS=[
   F("AIS_WEB_PORT","AIS web port","Port of the decoder's status page.",advanced=True,required=True,check=PORT),
   F("AIS_TCP_PORT","AIS TCP port","Port Signal K reads decoded AIS from.",advanced=True,required=True,check=PORT)]},
  {"title":"Home Assistant, Boat Chat and Telegram","intro":"Optional connections. None of them is needed to get started.","fields":[
-  F("HOMEASSISTANT_BLUETOOTH","Let Home Assistant use this computer's Bluetooth?","Lets Home Assistant use this computer's Bluetooth for sensors such as Govee or Victron. Needs the bluetooth service on the host. Off by default.","bool"),
+  F("HOMEASSISTANT_BLUETOOTH","Let Home Assistant use this computer's Bluetooth?","Lets Home Assistant use this computer's Bluetooth for sensors such as Govee or Victron. Needs the bluetooth service on the host. Gives Home Assistant root-level access to this computer through the system bus, so only enable it if you need Bluetooth devices. Off by default.","bool"),
   F("HOME_ASSISTANT_URL","Home Assistant address","Where your Home Assistant runs; the default is the one VesselStack installs on this Pi.",check=URL,optional=True),
   F("HOME_ASSISTANT_TOKEN","Home Assistant access token (optional)","A long-lived access token from your Home Assistant profile, so Boat Chat can read it. Optional: press Enter to skip, you can add it later in Boat Chat Settings. Input is hidden and never printed.","secret",optional=True,check=TOKEN,generate=False),
   F("BOAT_CHAT_PROVIDER","Boat Chat language model","Boat Chat answers questions about your boat's data. local needs no account and sends nothing out. Other providers need an API key, which you add later in Boat Chat Settings.","choice",choices=BOATCHAT_PROVIDERS),
