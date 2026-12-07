@@ -120,6 +120,7 @@ class Rendered:
         self.files: dict = {}      # relative path -> (bytes, mode)
         self.entities: list = []   # entity ids created
         self.notes: list = []
+        self.planned: list = []    # [{entity_id, unique_id, platform}] the package creates
 
 
 # Units Home Assistant itself converts away when the sensor has this device class, per Home Assistant unit system.
@@ -391,6 +392,27 @@ class Build:
         return doc
 
 
+def planned_entities(doc: dict) -> list:
+    """The entities a package document creates: [{entity_id, unique_id, platform}] (Home Assistant derives the id from the name)."""
+    rows: list = []
+
+    def add(domain, platform, item):
+        if isinstance(item, dict) and item.get("unique_id") and item.get("name"):
+            rows.append({"entity_id": f"{domain}.{slugify(item['name'])}", "unique_id": item["unique_id"], "platform": platform})
+
+    for resource in doc.get("rest") or []:
+        for item in resource.get("sensor") or []:
+            add("sensor", "rest", item)
+    for block in doc.get("template") or []:
+        for domain, items in block.items():
+            for item in items:
+                add(domain, "template", item)
+    for block in doc.get("command_line") or []:
+        for domain, item in block.items():
+            add(domain, "command_line", item)
+    return rows
+
+
 def dashboard_registration(boat_name: str) -> dict:
     return {"dashboards": {DASHBOARD_KEY: {"mode": "yaml", "title": clean_boat_name(boat_name), "icon": "mdi:ferry",
                                           "show_in_sidebar": True, "filename": DASHBOARD_FILE}}}
@@ -607,6 +629,7 @@ def render(inv: dict, units: str, boat_name: str, signalk_url: str, token: str =
             raise ValueError("the Signal K read token has characters or a length that cannot be written safely")
         out.files[SECRETS_FILE] = (secrets_text(token).encode(), 0o600)
     out.entities = list(b.reg.ids)
+    out.planned = planned_entities(b.package())
     out.build = b
     return out
 

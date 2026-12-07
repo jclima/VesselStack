@@ -103,7 +103,7 @@ class Tree:
         parts = rel.split("/")
         return parts[:-1], parts[-1]
 
-    def read(self, rel):
+    def read(self, rel, limit=MAX_FILE):
         """The file's bytes, or None when it does not exist."""
         dirs, name = self._split(rel)
         try:
@@ -111,12 +111,12 @@ class Tree:
         except Fail:
             return None
         try:
-            return self._read_in(dfd, name)
+            return self._read_in(dfd, name, limit)
         finally:
             os.close(dfd)
 
     @staticmethod
-    def _read_in(dfd, name):
+    def _read_in(dfd, name, limit=MAX_FILE):
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
         except FileNotFoundError:
@@ -127,7 +127,7 @@ class Tree:
             raise
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
                 raise Unsafe(f"{name} is not a plain single-link regular file of sane size")
             chunks = []
             total = 0
@@ -136,7 +136,7 @@ class Tree:
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > MAX_FILE:
+                if total > limit:
                     raise Unsafe(f"{name} grew beyond the size this tool will read")
                 chunks.append(chunk)
             return b"".join(chunks)
@@ -409,6 +409,51 @@ def ha_unit_system(tree) -> dict:
     return {"system": value, "source": "core.config", "note": ""}
 
 
+REGISTRY_REL = ".storage/core.entity_registry"
+REGISTRY_LIMIT = 32 << 20
+
+
+def registry_check(tree, planned) -> dict:
+    """Warn-only look at Home Assistant's entity registry (read-only, ``.storage/core.entity_registry``).
+
+    An entity id that is already registered to another platform or unique id would make Home Assistant create the
+    new entity as ``<id>_2``, and the generated dashboard would point at the old entity. Returns
+    ``{"checked": bool, "note": str, "collisions": [{entity_id, platform, would_become, reason}]}``; nothing here fails.
+    """
+    out = {"checked": False, "note": "", "collisions": []}
+    try:
+        raw = tree.read(REGISTRY_REL, REGISTRY_LIMIT)
+    except (Unsafe, Fail, OSError) as exc:
+        out["note"] = f"could not read {REGISTRY_REL} ({exc}); entity id collisions were not checked"
+        return out
+    if raw is None:
+        return out
+    try:
+        entries = json.loads(raw.decode("utf-8"))["data"]["entities"]
+        if not isinstance(entries, list):
+            raise TypeError("entities is not a list")
+        taken = {e["entity_id"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("entity_id"), str)}
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        out["note"] = f"{REGISTRY_REL} is not in the expected format; entity id collisions were not checked"
+        return out
+    out["checked"] = True
+    for row in planned:
+        have = taken.get(row["entity_id"])
+        if have is None:
+            continue
+        same_platform = have.get("platform") == row["platform"]
+        if same_platform and have.get("unique_id") == row["unique_id"]:
+            continue   # our own entity from an earlier apply
+        n = 2
+        while f"{row['entity_id']}_{n}" in taken:
+            n += 1
+        reason = (f"already registered by the {have.get('platform')!s} platform" if not same_platform
+                  else "already registered with a different unique id")
+        out["collisions"].append({"entity_id": row["entity_id"], "platform": str(have.get("platform")),
+                                  "would_become": f"{row['entity_id']}_{n}", "reason": reason})
+    return out
+
+
 def unit_note(boat_units: str, ha: dict, omitted: int) -> str:
     """The sentence shown when Home Assistant's unit system differs from BOAT_UNITS (empty when it matches)."""
     if ha["system"] == boat_units:
@@ -419,7 +464,7 @@ def unit_note(boat_units: str, ha: dict, omitted: int) -> str:
             "then rerun ha-setup.")
 
 
-def describe(cfg, inv, live, rows, block_plan, rendered, ha=None):
+def describe(cfg, inv, live, rows, block_plan, rendered, ha=None, registry=None):
     kinds = {}
     for entity in rendered.entities:
         kinds[entity.split(".")[0]] = kinds.get(entity.split(".")[0], 0) + 1
@@ -438,6 +483,7 @@ def describe(cfg, inv, live, rows, block_plan, rendered, ha=None):
         "ha_units": {"system": ha["system"], "source": ha["source"], "note": ha["note"],
                      "device_class_omitted": rendered.build.dc_omitted,
                      "differs": unit_note(cfg["units"], ha, rendered.build.dc_omitted)} if ha else None,
+        "registry": registry or {"checked": False, "note": "", "collisions": []},
         "dashboard": {"path": render.DASHBOARD_FILE, "key": render.DASHBOARD_KEY,
                       "registration": render.DASHBOARD_REGISTRATION},
     }
@@ -483,6 +529,13 @@ def print_plan(info, written=False):
                 "force": " (edited: replaced after a backup)", "delete": " (no longer needed)"}.get(row["action"], "")
         out(f"    {row['action']:<9} {row['path']}{note}")
     out(f"  configuration.yaml: {BLOCK_TEXT.get(info['configuration_yaml'], info['configuration_yaml'])}")
+    reg = info.get("registry") or {}
+    if reg.get("note"):
+        out(f"  Note: {reg['note']}.")
+    for hit in reg.get("collisions") or []:
+        out(f"  WARNING: {hit['entity_id']} is {hit['reason']} in Home Assistant's entity registry, so the new entity would be "
+            f"created as {hit['would_become']} and the generated dashboard would show the old one. Delete or rename the old entity "
+            "(Settings, Devices & services, Entities), then rerun.")
 
 
 # --- commands -------------------------------------------------------------------------------
@@ -506,7 +559,7 @@ def cmd_plan(args):
     ha = ha_unit_system(Tree(args.data))
     rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"], ha["system"])
     rows = plan_files(Tree(args.data), rendered, state, args.force)
-    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha)
+    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha, registry_check(Tree(args.data), rendered.planned))
     if cfg["token"] and not token:
         info["token_problem"] = "the configured read token cannot be written safely; fix SIGNALK_READ_TOKEN"
     if args.json:
@@ -549,7 +602,7 @@ def cmd_stage(args):
     ha = ha_unit_system(tree)
     rendered = render.render(inv, cfg["units"], cfg["boat_name"], cfg["url"], token, inv["pins"], ha["system"])
     rows = plan_files(tree, rendered, state, args.force)
-    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha)
+    info = describe(cfg, inv, live, rows, args.block_plan, rendered, ha, registry_check(tree, rendered.planned))
     print_plan(info, written=True)
     for category in inv["missing"]:
         print(f"  Note: no {category} found or answered; none are generated.")
@@ -864,10 +917,10 @@ def _warnings(args, cfg, state):
     if block == "conflict+managed" and state.get("files"):
         warn.append("Home Assistant's configuration.yaml has your own homeassistant: section AND the VesselStack managed block: a "
                     "duplicate key only logs a warning and the last one silently wins. Remove the block (sudo vesselstackctl ha-setup remove) "
-                    "and add `packages: !include_dir_named vesselstack/packages` inside your own section")
+                    "and wire the packages into your own section (sudo vesselstackctl ha-setup apply prints the lines for your form)")
     elif (block in ("none", "missing") or block.startswith("conflict")) and state.get("files"):
         warn.append("Home Assistant's configuration.yaml no longer includes the VesselStack packages"
-                    + (" (it has its own homeassistant: section: add the line `packages: !include_dir_named vesselstack/packages` inside it)"
+                    + (" (it has its own homeassistant: section: sudo vesselstackctl ha-setup apply prints the lines to add to it)"
                        if block.startswith("conflict") else f". Fix: {fix}"))
     return warn
 
