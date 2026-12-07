@@ -253,15 +253,29 @@ def influx_ok_for_noop(c, section, entry) -> bool:
 
 
 def write_probe(c, token) -> bool:
-    """True when ``token`` can write to the bucket (an empty write: 204 for a valid token). InfluxDB 2.9 does not
-    return token values in authorization listings, so this is how a stored token is recognised as still good."""
+    """True when ``token`` can write to the bucket (an empty write: 204) and can NOT read it (a query is refused with 401/403).
+    InfluxDB 2.9 does not return token values in authorization listings, so this is how a stored token is recognised as
+    still the write-only one: a hand-made or administrator token can write too, but it can also read."""
     if not token:
         return False
-    req = urllib.request.Request(f"{c['base']}/api/v2/write?org={urllib.parse.quote(c['org'])}&bucket={urllib.parse.quote(c['bucket'])}",
+    org = urllib.parse.quote(c["org"])
+    req = urllib.request.Request(f"{c['base']}/api/v2/write?org={org}&bucket={urllib.parse.quote(c['bucket'])}",
                                  data=b"", method="POST", headers={"Authorization": f"Token {token}"})
     try:
         with datapath()._OPENER.open(req, timeout=15) as response:
-            return response.status == 204
+            if response.status != 204:
+                return False
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    flux = f'from(bucket: "{c["bucket"]}") |> range(start: -1m) |> limit(n: 1)'
+    req = urllib.request.Request(f"{c['base']}/api/v2/query?org={org}", data=json.dumps({"query": flux, "type": "flux"}).encode(),
+                                 method="POST", headers={"Authorization": f"Token {token}", "Accept": "application/csv",
+                                                         "Content-Type": "application/json"})
+    try:
+        with datapath()._OPENER.open(req, timeout=15):
+            return False
+    except urllib.error.HTTPError as exc:
+        return exc.code in (401, 403)
     except (urllib.error.URLError, OSError, ValueError):
         return False
 

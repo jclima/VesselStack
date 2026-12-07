@@ -79,9 +79,9 @@ class FakeInflux:
                     outer.auths.append(auth)
                     return self.reply(201, auth)
                 if method == "POST" and url.path == "/api/v2/write":
-                    return self.reply(204 if any(a["token"] == token for a in outer.auths) else 401, b"")
+                    return self.reply(204 if token == INFLUX_ADMIN or any(a["token"] == token for a in outer.auths) else 401, b"")
                 if method == "POST" and url.path == "/api/v2/query":
-                    if token != INFLUX_READ:
+                    if token not in (INFLUX_READ, INFLUX_ADMIN):
                         return self.reply(403, {"message": "no"})
                     return self.reply(200, f",result,table,_value\n,_result,0,{outer.points}\n".encode(), "text/csv")
                 self.reply(404, {})
@@ -392,12 +392,12 @@ class EnableTests(Base):
     def test_second_enable_is_a_noop_when_influx_hides_token_values(self):
         self.influx.redact = True
         self.assertEqual(self.enable()[0], 0)
-        before, posts = self.tree(), len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and "write" not in e[1]])
+        before, posts = self.tree(), len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and e[1] not in ("/api/v2/write", "/api/v2/query")])
         rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("already set up", out)
         self.assertEqual(self.tree(), before)
-        self.assertEqual(len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and "write" not in e[1]]), posts)
+        self.assertEqual(len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and e[1] not in ("/api/v2/write", "/api/v2/query")]), posts)
 
     def test_adopts_an_entry_that_already_points_at_our_bucket(self):
         eid = self.ha.add_entry(token="HAND-MADE-TOKEN-0001")
@@ -409,6 +409,19 @@ class EnableTests(Base):
         self.assertIn("did not revoke", out)                                  # the old token is not revoked automatically
         self.assertTrue(self.state()["influx"]["adopted"])
         self.assertTrue((self.ha_dir / PKG).exists())
+
+    def test_entry_holding_a_token_that_can_also_read_is_not_taken_for_ours_when_influx_hides_token_values(self):
+        self.influx.redact = True
+        self.assertEqual(self.enable()[0], 0)
+        entries = self.ha.read()
+        entries[0]["data"]["token"] = INFLUX_ADMIN       # someone repointed the entry at a token that writes and reads
+        self.ha.write(entries)
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("reconfigured", out)
+        stored = self.ha.read()[0]["data"]["token"]
+        self.assertNotEqual(stored, INFLUX_ADMIN)
+        self.assertEqual(stored, self.write_auths()[0]["token"])
 
     def test_foreign_entry_is_user_managed_and_nothing_changes(self):
         self.ha.add_entry(bucket="somebody-elses")
