@@ -391,6 +391,9 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
 # Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
 : "${HOMEASSISTANT_BLUETOOTH:=false}"
+# Optional: Home Assistant history in the InfluxDB bucket (set by `vesselstackctl ha-influx enable`; the installer
+# never creates the entry itself: that needs a Home Assistant administrator's token).
+: "${HOMEASSISTANT_INFLUXDB:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
@@ -723,6 +726,10 @@ esac
 case "$HOMEASSISTANT_BLUETOOTH" in
     true|false) ;;
     *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
+esac
+case "$HOMEASSISTANT_INFLUXDB" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_INFLUXDB must be true or false" >&2; exit 1 ;;
 esac
 # BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
 # Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
@@ -1142,6 +1149,7 @@ VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 HOMEASSISTANT_BLUETOOTH
+HOMEASSISTANT_INFLUXDB
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -3259,6 +3267,21 @@ print("yes" if ok else "no")
     return 0
 }
 # END firstrun-check
+
+# Home Assistant history in InfluxDB (`vesselstackctl ha-influx`, opt-in): the installer only checks and reports, warn-only.
+# It cannot create the entry (that needs a Home Assistant administrator's token) and never writes the filters package.
+ha_influx_installer_check() {
+    local ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl} out
+    component_disabled homeassistant && return 0
+    [ -x "$ctl" ] || return 0
+    out=$("$ctl" ha-influx check 2>&1) || true
+    [ -z "$out" ] || printf '%s\n' "$out"
+    if [ "$HOMEASSISTANT_INFLUXDB" = true ] && printf '%s' "$out" | grep -q 'no InfluxDB entry'; then
+        echo "run: sudo vesselstackctl ha-influx enable"
+    fi
+    return 0
+}
+ha_influx_installer_check || true
 
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true

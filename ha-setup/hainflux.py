@@ -465,7 +465,8 @@ def cmd_plan(args):
     need_influx(c)
     a = analyse(args, c)
     action = decide(a, c)
-    values = {"ACTION": action, "PKG": a["pkg"], "ENTRY_ID": (a["ours"][0]["entry_id"] if a["ours"] else "")}
+    values = {"ACTION": action, "PKG": a["pkg"], "ENTRY_ID": (a["ours"][0]["entry_id"] if a["ours"] else ""),
+              "STATE_ENTRY_ID": a["section"].get("entry_id", ""), "ENABLED": 1 if a["section"].get("enabled") else 0}
     if action == "conflict-yaml":
         print_user_managed_yaml(c, a["yaml"])
         _result(args, values)
@@ -577,8 +578,9 @@ def cmd_package_write(args):
     created: list = []
     data = package_text().encode()
     section = influx_state(args.root)
-    section.setdefault("enabled", False)
-    section["pending"] = True
+    if not section.get("enabled"):
+        section["enabled"] = False
+        section["pending"] = True
     section["files"] = {PKG_REL: sha(data)}
     section["created_dirs"] = sorted(set((section.get("created_dirs") or []) + created))
     put_influx_state(args.root, section)
@@ -836,6 +838,13 @@ def cmd_verify(args):
     return 0
 
 
+def cmd_validate(args):
+    """Check the Home Assistant administrator token (stdin) before anything is changed."""
+    c = cfg()
+    HA(c["ha_url"], read_ha_token()).validate()
+    return 0
+
+
 def cmd_package_state(args):
     section = influx_state(args.root)
     tree = Tree(args.data)
@@ -862,7 +871,8 @@ def parser():
                      ("package-remove", cmd_package_remove), ("others-remain", cmd_others_remain),
                      ("apply-entry", cmd_apply_entry), ("entry-delete", cmd_entry_delete), ("revoke", cmd_revoke),
                      ("state-clear", cmd_state_clear), ("rotate", cmd_rotate), ("verify", cmd_verify),
-                     ("package-state", cmd_package_state), ("block-wired", cmd_block_wired)):
+                     ("package-state", cmd_package_state), ("block-wired", cmd_block_wired),
+                     ("validate", cmd_validate)):
         sp = sub.add_parser(name)
         sp.add_argument("--root", required=True)
         sp.add_argument("--data", required=True)
