@@ -3690,14 +3690,15 @@ check_docker_engine_version() {
 # The installer writes a read-only InfluxDB token; without it Grafana, Boat Chat and alerts use the admin token.
 check_influx_read_token() {
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,influxdb,*) return 0 ;; esac
-    # The installer stores the admin token as INFLUXDB_READ_TOKEN when it cannot mint a read-only one and
-    # leaves this one-line marker, so a present key alone does not prove the token is read-only.
+    # The installer leaves this one-line marker when it could not mint or verify the read-only token (it keeps
+    # the stored one, or leaves it empty on a first install; an install from an earlier fallback may still hold
+    # the admin token), so a present key alone does not prove the token is read-only.
     local marker="$VESSELSTACK_ROOT/config/.influx-read-token-fallback" line
     if [ -f "$marker" ]; then
         IFS= read -r line < "$marker" || true
-        printf 'WARN %s (%s). Fix: re-run the installer once InfluxDB is running\n' "${line:-the InfluxDB admin token is in use as the read token}" "$marker" >&2
+        printf 'WARN %s (%s). Fix: re-run the installer or sudo vesselstackctl update once InfluxDB is healthy\n' "${line:-the read-only InfluxDB token could not be verified}" "$marker" >&2
     elif [ -z "${INFLUXDB_READ_TOKEN:-}" ]; then
-        printf 'WARN %s has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts are using the InfluxDB admin token. Fix: re-run the installer\n' "$ENV_FILE" >&2
+        printf 'WARN %s has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts cannot read InfluxDB (older installs use the admin token). Fix: re-run the installer or sudo vesselstackctl update once InfluxDB is healthy\n' "$ENV_FILE" >&2
     fi
 }
 

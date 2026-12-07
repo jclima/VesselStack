@@ -473,9 +473,9 @@ See "Component versions" in the README.
 
 `sudo vesselstackctl doctor` now also reports:
 
-- **Read-only InfluxDB token fallback.** WARN when the installer could not create the read-only token and
-  stored the admin token as `INFLUXDB_READ_TOKEN` (marker `config/.influx-read-token-fallback`). Fix: rerun
-  the installer once InfluxDB is running. Skipped when InfluxDB is disabled.
+- **Read-only InfluxDB token fallback.** WARN when the installer could not create or verify the read-only token
+  (marker `config/.influx-read-token-fallback`): the stored token was kept, or on a first install none exists yet
+  and the admin token is not used. Fix: rerun the installer or `sudo vesselstackctl update` once InfluxDB is healthy. Skipped when InfluxDB is disabled.
 - **First-run owner accounts.** FAIL while Signal K (Docker mode) or Home Assistant has no owner account, or
   Signal K security is off; OK once claimed; WARN when the service cannot be reached (one 5 s try). Native
   Signal K gets an INFO reminder; existing Signal K mode and a disabled Home Assistant are skipped. Run

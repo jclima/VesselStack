@@ -245,15 +245,81 @@ class MintTests(unittest.TestCase):
 
 
 class InstallerTextTests(unittest.TestCase):
-    def test_failure_keeps_the_admin_token_warns_and_leaves_a_doctor_marker(self):
+    def test_failure_never_writes_the_admin_token_and_leaves_a_doctor_marker(self):
         body = INSTALL.split("configure_influx_read_token() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("WARNING: could not create the read-only InfluxDB token", body)
-        self.assertIn("token=$INFLUXDB_TOKEN", body)
+        self.assertNotIn("token=$INFLUXDB_TOKEN", body)
+        self.assertNotIn("token=$INFLUXDB_TOKEN", INSTALL)
+        self.assertNotIn("INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN", INSTALL)
         self.assertIn('> "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
         self.assertIn('rm -f -- "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
         self.assertIn('INFLUX_READ_TOKEN_FALLBACK_MARKER="$VESSELSTACK_ROOT/config/.influx-read-token-fallback"', INSTALL)
         self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/vesselstack.env" INFLUXDB_READ_TOKEN', body)
         self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/boat-chat.env" INFLUXDB_TOKEN', body)
+
+    def run_configure(self, *, rc, minted, stored, admin="ADMINTOKEN", boat="ignored"):
+        """Runs the real configure_influx_read_token with a fake read-token helper; returns (output, files)."""
+        func = INSTALL.split("configure_influx_read_token() {", 1)[1].split("\n}\n", 1)[0]
+        setenv = INSTALL.split("set_env_key() {", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            bindir = root / "bin"
+            bindir.mkdir()
+            (bindir / "python3").write_text(f'#!/bin/sh\n[ -z "{minted}" ] || printf "%s\\n" "{minted}"\nexit {rc}\n')
+            (bindir / "python3").chmod(0o755)
+            sed = shutil.which("gsed") or (shutil.which("sed") if sys.platform.startswith("linux") else None)
+            if sed:
+                (bindir / "sed").write_text(f'#!/bin/sh\nexec "{sed}" "$@"\n')
+                (bindir / "sed").chmod(0o755)
+            main, chat = root / "config/vesselstack.env", root / "config/boat-chat.env"
+            main.write_text(f"INFLUXDB_TOKEN={admin}\nINFLUXDB_READ_TOKEN={stored}\n")
+            chat.write_text(f"INFLUXDB_TOKEN={stored}\nBOAT_NAME=x\n")
+            before = (main.read_bytes(), chat.read_bytes())
+            script = ("env_line() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n"
+                      "set_env_key() {" + setenv + "\n}\n"
+                      "INFLUX_READ_TOKEN_FALLBACK_MARKER=\"$VESSELSTACK_ROOT/config/.influx-read-token-fallback\"\n"
+                      "configure_influx_read_token() {" + func + "\n}\nconfigure_influx_read_token\n")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                               env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "VESSELSTACK_ROOT": tmp,
+                                    "SCRIPT_DIR": tmp, "INFLUXDB_TOKEN": admin, "INFLUXDB_READ_TOKEN": stored})
+            marker = root / "config/.influx-read-token-fallback"
+            return r, before, (main.read_bytes(), chat.read_bytes()), (marker.read_text() if marker.exists() else None), (main.read_text(), chat.read_text())
+
+    def test_failure_with_a_stored_read_token_keeps_it_and_rewrites_nothing(self):
+        r, before, after, marker, _ = self.run_configure(rc=1, minted="", stored="READTOKEN")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(before, after)
+        self.assertNotIn("ADMINTOKEN", after[0].decode().split("INFLUXDB_READ_TOKEN")[1] + after[1].decode())
+        self.assertIn("could not be verified", r.stderr)
+        self.assertIn("kept", marker)
+        self.assertNotIn("READTOKEN", r.stderr + r.stdout + marker)
+
+    def test_failure_with_no_stored_token_leaves_it_empty_and_never_uses_the_admin_token(self):
+        r, before, after, marker, text = self.run_configure(rc=1, minted="", stored="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(before, after)
+        self.assertNotIn("ADMINTOKEN", text[0].split("INFLUXDB_READ_TOKEN", 1)[1] + text[1])
+        self.assertIn("admin token is not used", r.stderr)
+        self.assertIn("cannot read InfluxDB", marker)
+
+    def test_failure_with_the_admin_token_stored_from_an_earlier_fallback_changes_nothing(self):
+        r, before, after, marker, _ = self.run_configure(rc=1, minted="", stored="ADMINTOKEN")
+        self.assertEqual(before, after)
+        self.assertIn("earlier run", marker)
+        self.assertNotIn("ADMINTOKEN", r.stderr + r.stdout + marker)
+
+    @unittest.skipUnless(shutil.which("gsed") or sys.platform.startswith("linux"), "needs GNU sed")
+    def test_success_replaces_a_stored_admin_token_and_clears_the_marker(self):
+        r, before, after, marker, text = self.run_configure(rc=10, minted="NEWREAD", stored="ADMINTOKEN")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(marker)
+        self.assertIn("INFLUXDB_READ_TOKEN=NEWREAD", text[0])
+        self.assertIn("INFLUXDB_TOKEN=NEWREAD", text[1])
+        self.assertNotIn("ADMINTOKEN", text[0].split("INFLUXDB_READ_TOKEN", 1)[1] + text[1])
+
+    def test_a_first_install_does_not_copy_the_admin_token_into_the_read_token(self):
+        self.assertIn("INFLUXDB_READ_TOKEN=\n", INSTALL)
+        self.assertNotIn("|| INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN", INSTALL)
 
     def test_grafana_is_recreated_after_minting(self):
         mint = INSTALL.index('bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"\n        configure_influx_read_token')
