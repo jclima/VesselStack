@@ -667,9 +667,9 @@ expect_no_web_wizard() {
     refuse_out '[Bb]rowser wizard'; refuse_log '^runuser '; refuse_log '^useradd .*vesselstack-wizard'; expect_no_wizard_user
 }
 
-# Full walk with the default answer to every question (Enter): confirmation, 16 prompts, review, install.
+# Full walk with the default answer to every question (Enter): confirmation, 17 prompts, review, install.
 reset_state
-{ printf 'y\n'; blank 23; } > "$ANSWERS"
+{ printf 'y\n'; blank 24; } > "$ANSWERS"
 run_asking
 expect_rc 0 "terminal wizard, all defaults"
 expect_out "Review \\(secrets are never shown\\)"
@@ -704,7 +704,7 @@ SECRET=sekrit-token-value-123
     printf '%s\n' 2 http://192.0.2.10:3000                      # Signal K: existing server
     printf '%s\n' y n '' ''                                      # CAN on, no vcan, interface, bitrate
     printf '%s\n' y ''                                           # AIS on, device
-    printf '%s\n' '' '?' "$SECRET" 1 n n                         # HA url, help, HA token, provider, telegram bot, boat alerts
+    printf '%s\n' n '' '?' "$SECRET" 1 n n                       # HA Bluetooth off, HA url, help, HA token, provider, telegram bot, boat alerts
     printf '%s\n' '' ''                                         # sign-in passphrases: skip both
     printf '%s\n' y '' n 22,8080 -                               # firewall on ...
     printf '%s\n' 14d '' '' n                                    # retention, LAN access, panel access, no advanced
@@ -729,6 +729,7 @@ expect_saved "SIGNALK_URL=http://192.0.2.10:3000"
 expect_saved "SOCKETCAN_ENABLE=true"
 expect_saved "VESSELSTACK_CAN_CREATE_VCAN=false"
 expect_saved "AIS_ENABLE=true"
+expect_saved "HOMEASSISTANT_BLUETOOTH=false"
 expect_saved "HOME_ASSISTANT_TOKEN=$SECRET"
 expect_saved "ALERTS_ENABLE=false"
 expect_saved "VESSELSTACK_FIREWALL_ENABLE=true"
