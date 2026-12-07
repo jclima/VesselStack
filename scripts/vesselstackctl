@@ -3442,6 +3442,9 @@ HA_INFLUX_PKG='vesselstack/packages/influxdb.yaml'
 HA_INFLUX_TOKEN=''
 HA_INFLUX_OPEN=0
 HA_INFLUX_BLOCK=0
+HA_INFLUX_PKG_BEFORE=missing
+HA_INFLUX_PRIOR=''
+HA_INFLUX_ENTRY_LEFT=0
 
 ha_influx_tool() {
     local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py"
@@ -3516,12 +3519,24 @@ then run this command again.
 EOF
 }
 
-# Undo what enable wrote before the entry existed: the package first (so a restart can never see it without the entry),
-# then the packages block when this run added or changed it.
+# Undo what enable wrote, by one rule (hainflux.py package-rollback): the package is removed only when it did not exist
+# before this run AND Home Assistant has no matching InfluxDB entry; otherwise it is left (or its prior content is put back)
+# and the tool says so. The packages block is put back unless the package stays for an entry that exists.
 ha_influx_rollback() {
-    ha_influx_tool package-remove >/dev/null || echo "Home Assistant: could NOT remove $HA_INFLUX_PKG automatically; remove it yourself before restarting Home Assistant: rm '$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG'" >&2
-    if [ "$HA_INFLUX_BLOCK" -eq 1 ]; then ha_pkg_restore; HA_INFLUX_BLOCK=0; fi
+    local rc=0 args
+    args=(--before "$HA_INFLUX_PKG_BEFORE")
+    [ -z "$HA_INFLUX_PRIOR" ] || args+=(--prior "$HA_INFLUX_PRIOR")
+    [ "$HA_INFLUX_ENTRY_LEFT" -eq 0 ] || args+=(--entry-left)
+    ha_influx_tool package-rollback "${args[@]}" >&2 || rc=$?
+    case "$rc" in
+        0) if [ "$HA_INFLUX_BLOCK" -eq 1 ]; then ha_pkg_restore; fi ;;
+        4) ;;
+        *) echo "Home Assistant: could NOT undo $HA_INFLUX_PKG automatically; if Home Assistant has no InfluxDB entry, remove it yourself before restarting Home Assistant: rm '$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG'" >&2 ;;
+    esac
+    HA_INFLUX_BLOCK=0
     HA_INFLUX_OPEN=0
+    [ -z "$HA_INFLUX_PRIOR" ] || rm -f -- "$HA_INFLUX_PRIOR"
+    HA_INFLUX_PRIOR=''
 }
 
 ha_influx_on_signal() {
@@ -3582,8 +3597,12 @@ ha_influx_enable_run() {
     case "$pkgplan" in conflict|unsafe|broken) ha_influx_conflict_help; return 3 ;; esac
     ha_setup_backup_init || return 1
     ha_check_baseline
+    HA_INFLUX_PKG_BEFORE=$(ha_influx_tool package-state </dev/null 2>/dev/null) || HA_INFLUX_PKG_BEFORE=edited
+    case "$HA_INFLUX_PKG_BEFORE" in missing|"as generated"|edited) ;; *) HA_INFLUX_PKG_BEFORE=edited ;; esac
+    HA_INFLUX_PRIOR=$(mktemp "$HA_SETUP_BACKUP_DIR/influxdb.prior.XXXXXX") || return 1
+    HA_INFLUX_ENTRY_LEFT=0
     HA_INFLUX_OPEN=1 HA_INFLUX_BLOCK=0
-    ha_influx_tool package-write || { rc=$?; ha_influx_rollback; return "$rc"; }
+    ha_influx_tool package-write --prior-out "$HA_INFLUX_PRIOR" || { rc=$?; ha_influx_rollback; return "$rc"; }
     case "$pkgplan" in
         add|create|replace)
             HA_INFLUX_BLOCK=1
@@ -3602,13 +3621,16 @@ ha_influx_enable_run() {
     fi
     result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || { ha_influx_rollback; return 1; }
     ha_influx_with_token apply-entry --result "$result" || rc=$?
+    [ "$(ha_setup_result "$result" ENTRY_LEFT)" != 1 ] || HA_INFLUX_ENTRY_LEFT=1
     rm -f -- "$result"
     if [ "$rc" -ne 0 ]; then
         ha_influx_rollback
-        echo "The InfluxDB entry could not be set up; the filters package was removed again, so nothing is left half-way." >&2
+        echo "The InfluxDB entry could not be set up (see above for what happened to the filters package)." >&2
         return "$rc"
     fi
     HA_INFLUX_OPEN=0
+    [ -z "$HA_INFLUX_PRIOR" ] || rm -f -- "$HA_INFLUX_PRIOR"
+    HA_INFLUX_PRIOR=
     [ "$HA_INFLUX_BLOCK" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
     set_env_key "$ENV_FILE" HOMEASSISTANT_INFLUXDB true || echo "Could not save HOMEASSISTANT_INFLUXDB=true in $ENV_FILE; set it yourself." >&2
     HOMEASSISTANT_INFLUXDB=true

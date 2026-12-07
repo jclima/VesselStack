@@ -474,8 +474,12 @@ def print_user_managed_entry(c, entries):
           f"{c['bucket']} at {c['entry_url']}.")
 
 
+DISABLED_MESSAGE = ("the InfluxDB entry is disabled; enable it in Settings > Devices & services, then run this command again "
+                    "(VesselStack made NO change)")
+
+
 def decide(a, c, section_enabled=None):
-    """The action enable would take: conflict-yaml, conflict-entry, noop, adopt, create."""
+    """The action enable would take: conflict-yaml, conflict-entry, conflict-disabled, noop, adopt, create."""
     if a["yaml"]:
         return "conflict-yaml"
     if a["foreign"] or len(a["ours"]) > 1:
@@ -483,8 +487,10 @@ def decide(a, c, section_enabled=None):
     if a["ours"]:
         entry = a["ours"][0]
         sec = a["section"]
+        if entry["disabled_by"]:
+            return "conflict-disabled"
         if (a["pkg"] == "as generated" and sec.get("enabled") and sec.get("entry_id") == entry["entry_id"]
-                and not entry["disabled_by"] and influx_ok_for_noop(c, sec, entry)):
+                and influx_ok_for_noop(c, sec, entry)):
             return "noop"
         return "adopt"
     return "create"
@@ -503,6 +509,10 @@ def cmd_plan(args):
         return EXIT_USER_MANAGED
     if action == "conflict-entry":
         print_user_managed_entry(c, a["foreign"] + (a["ours"] if len(a["ours"]) > 1 else []))
+        _result(args, values)
+        return EXIT_USER_MANAGED
+    if action == "conflict-disabled":
+        print(DISABLED_MESSAGE)
         _result(args, values)
         return EXIT_USER_MANAGED
     if action == "noop":
@@ -608,6 +618,13 @@ def cmd_package_write(args):
     created: list = []
     data = package_text().encode()
     section = influx_state(args.root)
+    if args.prior_out:   # what is there now, so a rollback can put it back
+        try:
+            prior = tree.read(PKG_REL)
+        except (Unsafe, Fail):
+            prior = None
+        if prior is not None:
+            hasetup._write_plain(Path(args.prior_out), prior, 0o600)
     if not section.get("enabled"):
         section["enabled"] = False
         section["pending"] = True
@@ -646,6 +663,39 @@ def cmd_package_remove(args):
     return 0
 
 
+def cmd_package_rollback(args):
+    """Undo the filters package after a failed enable, by ONE rule: remove it only when it did not exist before this run AND
+    Home Assistant has no matching InfluxDB entry. Otherwise leave it, or put its prior content back. Exit 0 when nothing
+    of this run's package is left (removed or restored), 4 when the package stays because the entry exists."""
+    c = cfg()
+    tree = Tree(args.data)
+    existed = args.before in ("as generated", "edited")
+    try:
+        entry = bool(args.entry_left) or any(is_ours(e, c) for e in read_entries(tree))
+    except Fail:
+        entry = bool(args.entry_left)   # cannot tell: the safe direction is that no package outlives a missing entry
+    if existed:
+        prior = None
+        if args.prior and os.path.exists(args.prior) and os.path.getsize(args.prior):
+            prior = Path(args.prior).read_bytes()
+        if prior is not None and (tree.read(PKG_REL) or b"") != prior:
+            tree.write(PKG_REL, prior, 0o644, [])
+            print(f"  {PKG_REL} was put back as it was before this run")
+        else:
+            print(f"  {PKG_REL} existed before this run and was left as it is")
+        if not entry:
+            print("  Home Assistant has no InfluxDB entry for VesselStack's bucket (this was already so): run "
+                  "`sudo vesselstackctl ha-influx enable` again, or `disable` to remove the file, before Home Assistant restarts")
+        return 0
+    if entry:
+        print(f"  {PKG_REL} was left in place because Home Assistant has an InfluxDB entry for VesselStack's bucket")
+        return 4
+    rc = cmd_package_remove(args)
+    if rc == 0:
+        print("  The filters package was removed again, so nothing is left half-way.")
+    return rc
+
+
 def cmd_others_remain(args):
     """Exit 0 when another managed package file than ``--who`` still needs the shared packages block."""
     state = hasetup.load_state(args.root) or {}
@@ -661,22 +711,35 @@ def cmd_others_remain(args):
     return 0 if other else 1
 
 
-def _mint_write(c, current):
-    try:
-        return influx_tokens.mint(datapath(), c["base"], c["admin"], c["org"], [c["bucket"]], current, DESCRIPTION, "write",
-                                  probe=lambda tok: write_probe(c, tok))
-    except influx_tokens.MintError as exc:
-        raise Fail(str(exc))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise Fail("could not create the write-only InfluxDB token (is InfluxDB running?)") from exc
-
-
 def _delete_auth(c, auth_id):
     influx_tokens.delete_authorization(datapath(), c["base"], c["admin"], auth_id)
 
 
+def _prepare_write_token(c, current):
+    """Reuse the single matching authorization, or CREATE a new one without deleting anything (the caller deletes the
+    others once Home Assistant uses the new token). Returns the mint() shape plus ``others``: ids to delete afterwards."""
+    dp = datapath()
+    try:
+        org_id, ids = influx_tokens.find_buckets(dp, c["base"], c["admin"], c["org"], [c["bucket"]])
+        existing = influx_tokens.list_by_description(dp, c["base"], c["admin"], org_id, DESCRIPTION)
+        perms = influx_tokens.write_permissions(org_id, ids[0])
+        if (current and len(existing) == 1 and existing[0].get("status", "active") == "active"
+                and (existing[0].get("token") == current or (not existing[0].get("token") and write_probe(c, current)))
+                and influx_tokens.perm_key(existing[0].get("permissions") or []) == influx_tokens.perm_key(perms)):
+            return {"token": current, "created": False, "id": existing[0].get("id", ""), "org_id": org_id, "bucket_ids": ids,
+                    "others": []}
+        made = influx_tokens.create_authorization(dp, c["base"], c["admin"], org_id, DESCRIPTION, perms, ids)
+    except influx_tokens.MintError as exc:
+        raise Fail(str(exc))
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise Fail("could not create the write-only InfluxDB token (is InfluxDB running?)") from exc
+    made["others"] = [a["id"] for a in existing if a.get("id") and a["id"] != made["id"]]
+    return made
+
+
 def cmd_apply_entry(args):
-    """Mint (or reuse) the write token and create or reconfigure the Home Assistant entry. Admin token on stdin."""
+    """Create (or reuse) the write token and create or reconfigure the Home Assistant entry; only then are the other
+    authorizations with our description deleted. Admin token on stdin."""
     c = cfg()
     need_influx(c)
     ha = HA(c["ha_url"], read_ha_token())
@@ -689,16 +752,21 @@ def cmd_apply_entry(args):
         print_user_managed_entry(c, a["foreign"] + (a["ours"] if len(a["ours"]) > 1 else []))
         return EXIT_USER_MANAGED
     entry = a["ours"][0] if a["ours"] else None
-    minted = _mint_write(c, entry["_token"] if entry else "")
+    if entry and entry["disabled_by"]:
+        print(DISABLED_MESSAGE)
+        return EXIT_USER_MANAGED
+    minted = _prepare_write_token(c, entry["_token"] if entry else "")
     token = minted["token"]
-    adopted_other_token = bool(entry and entry["_token"] and entry["_token"] != token)
+    old_token = entry["_token"] if entry else ""
+    adopted_other_token = bool(entry and old_token and old_token != token)
     changed = False
     entry_id = entry["entry_id"] if entry else ""
+    reconfigured = made_entry = False
     try:
         if entry:
-            entry_id = entry["entry_id"]
-            if minted["created"] or not entry["_token"] or entry["disabled_by"] or norm_url(entry["url"]) != norm_url(c["entry_url"]) \
+            if minted["created"] or not old_token or norm_url(entry["url"]) != norm_url(c["entry_url"]) \
                     or entry["organization"] != c["org"]:
+                reconfigured = True
                 ha.reconfigure(entry_id, entry_payload(c, token))
                 changed = True
         else:
@@ -710,23 +778,21 @@ def cmd_apply_entry(args):
                 if not found:
                     raise
                 entry_id = found[0].get("entry_id", "")
-            changed = True
+            made_entry = changed = True
         state = ha.wait_loaded(entry_id) if changed else "loaded"
         if state != "loaded":
             raise Fail(f"Home Assistant created the InfluxDB entry but it did not start (state {state}); check "
                        "Settings > Devices & services > InfluxDB, or: sudo vesselstackctl logs homeassistant")
     except BaseException:
-        if minted["created"] and not entry:
-            try:
-                if entry_id:
-                    ha.delete_entry(entry_id)
-            except Fail:
-                pass
-            try:
-                _delete_auth(c, minted["id"])
-            except Exception:
-                pass
+        left = _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry)
+        _result(args, {"ENTRY_LEFT": 1 if left else 0})
         raise
+    kept_old = 0
+    for auth_id in minted["others"]:
+        try:
+            _delete_auth(c, auth_id)
+        except Exception:
+            kept_old += 1
     section = influx_state(args.root)
     section.update({"enabled": True, "pending": False, "entry_id": entry_id, "auth_id": minted["id"], "bucket": c["bucket"],
                     "url": c["entry_url"], "org_id": minted["org_id"], "adopted": bool(entry), "since": section.get("since") or now()})
@@ -737,11 +803,44 @@ def cmd_apply_entry(args):
         pass
     print("Home Assistant: the InfluxDB entry " + ("was reconfigured with a new write-only token." if entry and changed else
           "is already set up." if entry else "was created."))
+    if kept_old:
+        print("An older VesselStack write token could not be deleted from InfluxDB; run: sudo vesselstackctl ha-influx rotate")
     if adopted_other_token and minted["created"]:
         print("The entry used a different token before. VesselStack did not revoke it; if you no longer need it, revoke it in "
               "the InfluxDB UI (Load Data > API Tokens) or with: influx auth delete --id <id>")
     _result(args, {"ENTRY_ID": entry_id, "AUTH_ID": minted["id"], "ADOPTED": 1 if entry else 0, "CHANGED": 1 if changed else 0})
     return 0
+
+
+def _undo_apply(c, ha, args, minted, entry, entry_id, old_token, reconfigured, made_entry) -> bool:
+    """Undo what a failed apply-entry did. Never deletes an authorization that Home Assistant's entry may still use, and
+    never deletes an entry that existed before. Returns True when an entry that this run made could not be removed."""
+    entry_left = False
+    if made_entry and entry_id:
+        try:
+            ha.delete_entry(entry_id)
+        except Fail:
+            entry_left = True
+    new_in_use = entry_left
+    if reconfigured and entry is not None:
+        if old_token:
+            try:
+                ha.reconfigure(entry["entry_id"], entry_payload(c, old_token))
+            except Fail:
+                # Could not put the old token back: the new one is dropped only when the entry is seen still holding the old one.
+                try:
+                    now_held = [e["_token"] for e in read_entries(Tree(args.data)) if e["entry_id"] == entry["entry_id"]]
+                except Fail:
+                    now_held = []
+                new_in_use = now_held != [old_token]
+        else:
+            new_in_use = True
+    if minted["created"] and not new_in_use:
+        try:
+            _delete_auth(c, minted["id"])
+        except Exception:
+            pass
+    return entry_left
 
 
 def cmd_entry_delete(args):
@@ -899,7 +998,7 @@ def parser():
     p = argparse.ArgumentParser(prog="hainflux.py", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     for name, fn in (("plan", cmd_plan), ("status", cmd_status), ("check", cmd_check), ("package-write", cmd_package_write),
-                     ("package-remove", cmd_package_remove), ("others-remain", cmd_others_remain),
+                     ("package-remove", cmd_package_remove), ("package-rollback", cmd_package_rollback), ("others-remain", cmd_others_remain),
                      ("apply-entry", cmd_apply_entry), ("entry-delete", cmd_entry_delete), ("revoke", cmd_revoke),
                      ("state-clear", cmd_state_clear), ("rotate", cmd_rotate), ("verify", cmd_verify),
                      ("package-state", cmd_package_state), ("block-wired", cmd_block_wired),
@@ -917,6 +1016,10 @@ def parser():
         sp.add_argument("--who", default="influx", choices=("influx", "starter"))
         sp.add_argument("--keep-state", action="store_true")
         sp.add_argument("--retry-only", action="store_true")
+        sp.add_argument("--prior-out", default="")
+        sp.add_argument("--prior", default="")
+        sp.add_argument("--before", default="missing")
+        sp.add_argument("--entry-left", action="store_true")
         sp.add_argument("--wait", type=float, default=120.0)
         sp.add_argument("--interval", type=float, default=5.0)
         sp.set_defaults(func=fn)

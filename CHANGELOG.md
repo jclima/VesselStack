@@ -23,6 +23,8 @@ Semantic Versioning.
   only checks it and prints `run: sudo vesselstackctl ha-influx enable`; `doctor` warns about a package without its entry,
   a missing entry, a pending token revoke, write errors and 15 minutes without points. Undo: `ha-influx disable`; before
   downgrading below this release run it first. See the README section "Home Assistant history in InfluxDB".
+  A disabled InfluxDB entry is refused with exit 3 before anything is made; a failed `enable` removes the filters package only when
+  it did not exist before and no matching entry exists; the write token is replaced create-first, delete-last.
 - **`sudo vesselstackctl ha-setup plan|apply|status|remove`: a Home Assistant starter (opt-in).** Generates Signal K
   sensors (navigation, engines, batteries, tanks, tide, position, Pi CPU temperature) and a dashboard named after
   `BOAT_NAME`, in the units of `BOAT_UNITS`, under `<data>/homeassistant/vesselstack/` plus a Jinja helper in

@@ -1381,9 +1381,10 @@ The token must belong to an administrator and the command checks that before it 
 
 1. refuses to touch anything you manage yourself (exit status 3, nothing changed, the values to use are printed): an
    `influxdb:` section of your own in your Home Assistant YAML, or an existing InfluxDB entry that points at another bucket
-   or URL (Home Assistant allows only one). An entry that already points at VesselStack's bucket (made by hand) is adopted;
+   or URL (Home Assistant allows only one), or an entry that points at VesselStack's bucket but is disabled (exit 3: "the InfluxDB
+   entry is disabled; enable it in Settings > Devices & services"; no token is made first). An entry that already points at VesselStack's bucket (made by hand) is adopted;
 2. makes (or reuses) an InfluxDB API token named `vesselstack-homeassistant-writer` with exactly one permission: write to
-   the one `homeassistant` bucket (it cannot read or change anything);
+   the one `homeassistant` bucket (it cannot read or change anything) a new token is created first and the old one is deleted only after Home Assistant uses the new one;
 3. writes `vesselstack/packages/influxdb.yaml` under the Home Assistant configuration directory: **filters only**
    (`measurement_attr: entity_id` and the excluded domains), with a do-not-edit header. It rides on the same managed
    `packages:` block in `configuration.yaml` as `ha-setup` (added if missing; with your own hand-wired packages line,
@@ -1395,7 +1396,10 @@ The token must belong to an administrator and the command checks that before it 
    it skipped the check).
 
 The package is never left in place without the entry: if the entry cannot be created the package is removed again at once,
-because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. For the same reason
+because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. One rule covers every failure:
+the package is removed only when it did not exist before the run and Home Assistant has no matching entry; otherwise it is left
+(or its previous content is put back) and the command says so, so running `enable` again while InfluxDB is down on a working
+setup changes nothing. For the same reason
 connection settings (host, token) are never written to YAML (those keys are deprecated in Home Assistant). A second `enable`
 changes nothing and does not ask for the token. `doctor` warns about the dangerous state (package without entry) and about
 a missing or edited package, an entry that is not loaded, recent InfluxDB write errors in the Home Assistant log, or no points

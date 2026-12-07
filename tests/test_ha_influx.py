@@ -824,6 +824,120 @@ class StatusAndDoctorTests(Base):
         self.assertEqual((rc, out, err), (0, "", ""))
 
 
+class RollbackRuleTests(Base):
+    """One rule for every rollback: the package goes only when it did not exist before this run AND no matching entry exists."""
+
+    def snapshot(self):
+        state = self.state()
+        return {"pkg": (self.ha_dir / PKG).read_bytes() if (self.ha_dir / PKG).exists() else None, "cfg": self.cfg.read_bytes(),
+                "entries": json.dumps(self.ha.read(), sort_keys=True), "state": json.dumps(state, sort_keys=True),
+                "auths": json.dumps(self.influx.auths, sort_keys=True), "env": self.env_file.read_bytes()}
+
+    def test_reenable_while_influx_is_down_on_a_healthy_install_changes_nothing(self):
+        self.assertEqual(self.enable()[0], 0)
+        before = self.snapshot()
+        self.influx.close()
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue((self.ha_dir / PKG).exists())
+        self.assertIn("left as it is", out + err)
+        self.assertNotIn("removed again", out + err)
+        code, o, e = self.tool("check", "--setting", "true")
+        self.assertNotIn("exists but Home Assistant has no InfluxDB entry", o + e)
+
+    def test_failed_reconfigure_of_a_hand_made_entry_leaves_the_package_for_that_entry(self):
+        self.ha.add_entry(token="HAND-MADE-TOKEN-0001")
+        self.ha.fail_create = "cannot_connect"
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertTrue((self.ha_dir / PKG).exists())          # the entry exists, so the package matches it
+        self.assertIn("left in place", out + err)
+        self.assertEqual(self.ha.read()[0]["data"]["token"], "HAND-MADE-TOKEN-0001")
+        self.assertEqual(self.write_auths(), [])               # the new authorization is gone again
+
+    def test_failed_create_with_no_entry_and_no_package_before_removes_the_package(self):
+        self.ha.fail_create = "cannot_connect"
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.ha.read(), [])
+        self.assertEqual(self.write_auths(), [])
+
+    def test_package_rollback_command_cases(self):
+        pkg = self.ha_dir / PKG
+        self.assertEqual(self.tool("package-write")[0], 0)
+        code, out, err = self.tool("package-rollback", "--before", "missing")
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse(pkg.exists())
+        self.assertEqual(self.tool("package-write")[0], 0)
+        self.ha.add_entry()
+        code, out, err = self.tool("package-rollback", "--before", "missing")
+        self.assertEqual(code, 4, out + err)
+        self.assertTrue(pkg.exists())
+        self.ha.write([])
+        prior = self.base / "prior"
+        pkg.write_text("influxdb:\n  measurement_attr: mine\n")
+        self.assertEqual(self.tool("package-write", "--prior-out", str(prior))[0], 0)
+        self.assertEqual(pkg.read_text(), hainflux.package_text())
+        code, out, err = self.tool("package-rollback", "--before", "edited", "--prior", str(prior))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(pkg.read_text(), "influxdb:\n  measurement_attr: mine\n")
+        self.assertIn("put back", out)
+
+    def test_a_disabled_entry_is_refused_at_plan_time_before_any_mint_or_write(self):
+        eid = self.ha.add_entry()
+        entries = self.ha.read()
+        entries[0]["disabled_by"] = "user"
+        self.ha.write(entries)
+        before = self.tree()
+        influx_before = list(self.influx.log)
+        code, out, err = self.tool("plan")
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("the InfluxDB entry is disabled; enable it in Settings > Devices & services", out)
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("the InfluxDB entry is disabled", out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.write_auths(), [])
+        self.assertEqual([e for e in self.influx.log[len(influx_before):] if e[0] in ("POST", "DELETE")], [])
+        self.assertEqual({k: v for k, v in self.tree().items() if "backup" not in k}, {k: v for k, v in before.items() if "backup" not in k})
+        self.assertEqual(self.ha.read()[0]["entry_id"], eid)
+        code, out, err = self.tool("apply-entry", stdin=ADMIN_HA + "\n")   # even called directly it mints nothing
+        self.assertEqual(code, 3)
+        self.assertEqual(self.write_auths(), [])
+
+    def tamper_permissions(self):
+        for a in self.influx.auths:
+            if a["description"] == hainflux.DESCRIPTION:
+                a["permissions"] = a["permissions"] + [{"action": "read", "resource": {"type": "orgs", "id": "org1"}}]
+
+    def test_new_authorization_is_created_and_used_before_the_old_one_is_deleted(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        self.tamper_permissions()
+        mark = len(self.influx.log)
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        auths = self.write_auths()
+        self.assertEqual(len(auths), 1)
+        self.assertNotEqual(auths[0]["id"], old["id"])
+        self.assertEqual(self.ha.read()[0]["data"]["token"], auths[0]["token"])
+        ops = [(m, p) for m, p in self.influx.log[mark:] if p.startswith("/api/v2/authorizations") and m in ("POST", "DELETE")]
+        self.assertEqual([m for m, _ in ops], ["POST", "DELETE"])
+
+    def test_failed_reconfigure_keeps_the_in_use_authorization_and_drops_only_the_new_one(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        self.tamper_permissions()
+        self.ha.fail_create = "cannot_connect"
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual([a["id"] for a in self.write_auths()], [old["id"]])
+        self.assertEqual(self.ha.read()[0]["data"]["token"], old["token"])
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+
 class InstalledLayoutTests(Base):
     """B1: the tool must start from the layout install.sh creates, not only from a source tree."""
 
