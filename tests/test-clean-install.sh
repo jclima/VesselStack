@@ -131,6 +131,8 @@ exit 0
 EOF
 cat > "$FAKE_BIN/curl" <<'EOF'
 #!/bin/bash
+# The Home Assistant history probe (wait_ha_history_ready) gets a ready answer; everything else an empty body.
+case "$*" in *api/history/period*) printf 401 ;; esac
 exit 0
 EOF
 cat > "$FAKE_BIN/python3" <<'EOF'

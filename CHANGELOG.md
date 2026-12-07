@@ -17,6 +17,12 @@ Semantic Versioning.
 - **Documentation:** the 0.10.1 notes told users to set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
   `sudo vesselstackctl start`, which does not render the Bluetooth override (only the installer does). They now say to set
   it before `vesselstackctl update`, or to rerun the installer with `--start`.
+- **First telemetry run after Home Assistant is recreated.** The installer (`--start`) and
+  `vesselstackctl start` now wait up to 150 s for Home Assistant's history API
+  (`GET /api/history/period`, unauthenticated, no token) before starting the telemetry timers. A
+  restarted Home Assistant answers `/api/` before its history integration is loaded, so the first
+  indexer run logged a 404 for shore-power history. A timeout only prints a warning and the timers
+  start anyway. `VESSELSTACK_HA_READY_TIMEOUT=0` skips the wait.
 
 ## 0.10.1 - 2026-12-07
 
