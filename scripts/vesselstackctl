@@ -3731,7 +3731,7 @@ ha_influx_status() {
 
 # Read-only check for the installer and `doctor`: warn only, no Home Assistant token needed.
 ha_influx_check() {
-    local setting=false started='' cid flags
+    local setting=false started='' cid flags halogs
     flags=()
     ha_influx_wanted && setting=true
     if [ "$setting" = true ] && ha_running; then
