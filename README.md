@@ -21,15 +21,16 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.10.1 is a pre-release; 0.10.0 is the Latest release on GitHub.** 0.10.1
-> is a patch on 0.10.0 (timers started by an installer rerun, opt-in Bluetooth for Home Assistant).
-> 0.10.0 was installed, restored and rebooted on a Debian 13 arm64 virtual machine and on a Raspberry Pi;
-> 0.10.1 has not had a 48-hour soak, and its update path is still to be exercised on the maintainer's
-> boat Pi, so it is not marked Latest. Use it on a lab Pi; a boat that has not yet moved to 0.10.x stays on 0.9.1
-> (`.../releases/download/v0.9.1/get-vesselstack.sh`) until 0.10.1 is promoted. Before you update to
-> 0.10.1 from 0.9.x, read the 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K
-> security must approve a new read token. 0.9.1 was installed, and updated from 0.8.0, on a physical
-> Raspberry Pi; the background restore, the recovery at boot and the new display firmware were not run
+> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1 is a pre-release on top of it,
+> and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
+> arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
+> pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
+> was not done before it was marked Latest. 0.10.1 (timers started by an installer rerun, opt-in Bluetooth
+> for Home Assistant) has not had a 48-hour soak, and its update path is still to be exercised on the
+> maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.10.1
+> is promoted; try 0.10.1 on a lab Pi. Before you update to 0.10.0 or 0.10.1, read the 0.10.0 upgrade
+> notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
+> new read token. The background restore, the recovery at boot and the new display firmware were not run
 > on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
 > rely on them. 0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
 > Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
@@ -334,7 +335,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-v
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
 > points to whichever release GitHub marks Latest, which is not necessarily the newest
 > one (every 0.5.x release was published as a pre-release, so that URL kept serving
-> 0.4.4). Today the `releases/latest` URL serves 0.10.0 (0.9.1 until 0.10.0 was marked Latest).
+> 0.4.4). Since 2026-12-06 the `releases/latest` URL serves 0.10.0, the stable release (it served 0.9.1 from 2026-11-17).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -596,15 +597,15 @@ before carrying an update to a boat without internet access.
 ## Upgrading to 0.9.0
 
 Read this before updating an installed system. Update from [Updating](#updating) with a backup on a
-mounted external drive, not while underway. The installer takes a verified backup first. 0.9.1 was the
-stable release when this section was written. The background restore, the recovery at boot after a power loss and the new display
+mounted external drive, not while underway. The installer takes a verified backup first. 0.10.0 is the
+stable release. The background restore, the recovery at boot after a power loss and the new display
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.
 
-0.9.1 is the release to install and to update to. 0.9.0 was published as a pre-release on 2026-11-16
+0.10.0 is the release to install and to update to (0.9.1 is the previous stable release). 0.9.0 was published as a pre-release on 2026-11-16
 and cannot be installed with Docker Compose older than 2.35 (Debian's packaged 2.26.1 is one): the
 installer's check stopped with no reason shown and nothing was changed. 0.9.1 fixes that, and everything
-below applies to an update to 0.9.1 from 0.8.0 or earlier; from 0.9.0 there is nothing extra to do. See
+below applies to an update to 0.9.1 or newer from 0.8.0 or earlier; from 0.9.0 there is nothing extra to do. See
 ["Compose template validation failed"](#compose-template-validation-failed).
 
 **What you must know or do**
@@ -3234,7 +3235,7 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.1 is a pre-release, so the Control Panel lists it only with **Include early test releases** ticked; 0.10.0, the Latest release, is listed without it. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 is a pre-release, so it is listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
 A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.10.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 

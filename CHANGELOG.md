@@ -5,17 +5,23 @@ Semantic Versioning.
 
 ## Unreleased
 
+### Changed
+
+- Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
+  2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
+  tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
+  on top of 0.10.0, and boats use 0.10.0 (the Latest one-liner) until 0.10.1 is promoted.
+
 ### Fixed
 
 - **Documentation:** the 0.10.1 notes told users to set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
   `sudo vesselstackctl start`, which does not render the Bluetooth override (only the installer does). They now say to set
-  it before `vesselstackctl update`, or to rerun the installer with `--start`. The release status now says 0.10.1 is a
-  pre-release and 0.10.0 is the Latest release on GitHub (not 0.9.1).
+  it before `vesselstackctl update`, or to rerun the installer with `--start`.
 
 ## 0.10.1 - 2026-12-07
 
 A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
-Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.10.0 is the Latest release on GitHub.
+Bluetooth setting for Home Assistant (off by default). It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06); 0.9.1 is the previous stable release.
 
 ### Added
 
@@ -77,15 +83,16 @@ Pre-release. Checked by the unit and shell test suites and CI. The update path f
 exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. The Bluetooth override, applied
 by hand, was used on a physical Raspberry Pi; the installer and `doctor` checks are covered by unit tests only.
 It is not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass;
-0.10.0 is the Latest release on GitHub.
+boats use 0.10.0, the stable release (the Latest one-liner), until 0.10.1 is promoted. 0.10.0 itself was marked
+Latest without the soak or the section 7 acceptance.
 
 ## 0.10.0 - 2026-12-06
 
 A review of the whole stack. It tightens how the settings file is read and checked, makes an
 interrupted backup or restart recoverable without a visit to the boat, and closes a number of
 smaller gaps in the firewall, the Control Panel, Boat Chat, the displays bridge and the alerts. It
-adds settings and commands, so it is a minor release. It is a pre-release; 0.9.1 stays the stable
-release until 0.10.0 is promoted.
+adds settings and commands, so it is a minor release. It was published directly as the Latest
+(stable) release on 2026-12-06, without a pre-release period; the previous stable release is 0.9.1.
 
 **Verification status.**
 
@@ -636,9 +643,11 @@ takes it out of use.
 
 ### Release status
 
-Pre-release. Automated CI passes and the checks above were run on a virtual machine and a Raspberry
-Pi. It is not marked Latest until the 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
-section 7 checks pass; boats stay on 0.9.1, the stable release.
+Published directly as the Latest (stable) release on 2026-12-06, without a pre-release soak period.
+The 48-hour soak and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance were not done
+before it was marked Latest. What was verified is what is listed under Verification status above:
+automated CI passes and the checks were run on a virtual machine and a Raspberry Pi. A boat should
+take the pre-update backup and try a restore in harbour before relying on the new recovery paths.
 
 ## 0.9.1 - 2026-11-16
 

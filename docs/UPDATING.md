@@ -10,7 +10,7 @@ in the README under [Updating](../README.md#updating). If you are on 0.6.x or ol
 
 ## Upgrading to 0.10.1
 
-0.10.1 is a patch release on 0.10.0 and a pre-release; 0.10.0 is the Latest release on GitHub. From 0.10.0,
+0.10.1 is a patch release on 0.10.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.10.1 is promoted, and 0.9.1 is the previous stable release. From 0.10.0,
 update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. A plain installer rerun now starts or stops the opt-in timers
@@ -25,21 +25,21 @@ render the override, only the installer does); it gives Home Assistant root-equi
 
 ## Upgrading to 0.10.0
 
-0.10.0 was published as a pre-release and is now the Latest release on GitHub; 0.10.1 is a pre-release. From 0.9.0 or 0.9.1, update with the pinned
-installer below, `sudo vesselstackctl update <release dir>` or the Control Panel (tick **Include early
-test releases**); from 0.8.0 or older, read [Upgrading to 0.9.0](#upgrading-to-090) first. Read the
+0.10.0 is the stable release (Latest since 2026-12-06); the previous stable release is 0.9.1. It was
+published directly as Latest, without the 48-hour soak. From 0.9.0 or 0.9.1, update with the pinned
+installer below, `sudo vesselstackctl update <release dir>` or the Control Panel; from 0.8.0 or older, read [Upgrading to 0.9.0](#upgrading-to-090) first. Read the
 upgrade notes and rollback steps in the [changelog](../CHANGELOG.md#0100---2026-12-06): a boat with
 Signal K security has to approve a new read token after the update. The sections marked (0.10.0) below
 describe the new checks.
 
 ## Upgrading to 0.9.0
 
-0.9.1 was marked Latest from 2026-11-17 until 0.10.0 replaced it. It was installed and updated on a physical
+0.9.1 was the stable release from 2026-11-17 until 0.10.0 was published as Latest on 2026-12-06. It was installed and updated on a physical
 Raspberry Pi. The background restore, the recovery at boot after a power loss and the new display
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.
 
-0.9.1 is the release to install and update to. 0.9.0 was published as a pre-release on 2026-11-16
+0.10.0 is the release to install and update to (0.9.1 is the previous stable release). 0.9.0 was published as a pre-release on 2026-11-16
 and cannot be installed with Docker Compose older than 2.35.
 
 - 0.9.0 itself fails the installer's Compose check on Docker Compose older than 2.35, including
