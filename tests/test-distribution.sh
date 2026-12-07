@@ -104,8 +104,12 @@ if grep -rnE "sed .*image:.*\\\\\(" "$ROOT/tests" "$ROOT/scripts" "$ROOT/display
 fi
 test "$(find "$ROOT/templates/homeassistant/blueprints" -name '*.yaml' | wc -l)" -eq 3
 test ! -e "$ROOT/templates/homeassistant/lovelace-vesselstack.example.yaml"
-for f in hasetup.py hasetup_render.py inventory.py yamlout.py readings.json signalk.jinja; do test -s "$ROOT/ha-setup/$f"; done
+for f in hasetup.py hasetup_render.py hainflux.py inventory.py yamlout.py readings.json signalk.jinja; do test -s "$ROOT/ha-setup/$f"; done
 grep -qF 'ha-setup' "$ROOT/build-package.sh"
+grep -qF "ha-setup/hainflux.py" "$ROOT/build-package.sh"
+grep -qF "common/influx_tokens.py" "$ROOT/build-package.sh"
+test -s "$ROOT/common/influx_tokens.py"
+"$ROOT/scripts/vesselstackctl" --help | grep -qF "ha-influx [status|plan|enable|disable|rotate|check]"
 "$ROOT/scripts/vesselstackctl" --help | grep -qF 'backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]'
 "$ROOT/scripts/vesselstackctl" --help | grep -q 'reindex  *Rebuild Boat Chat'
 test -x "$ROOT/scripts/memory-index.sh"

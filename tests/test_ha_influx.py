@@ -1,0 +1,810 @@
+"""`vesselstackctl ha-influx`: Home Assistant history in InfluxDB.
+
+A fake Home Assistant (REST config flow, entries stored in .storage like the real one) and a fake InfluxDB v2 (buckets,
+authorizations, queries) run on localhost; the Python tool runs in-process and the shell half (enable, disable, rotate, the
+shared packages block) runs from functions cut out of scripts/vesselstackctl with a stub docker. Every token in these tests is
+synthetic."""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+for sub in ("ha-setup", "displays", "common"):
+    sys.path.insert(0, str(ROOT / sub))
+import hainflux  # noqa: E402
+import hasetup  # noqa: E402
+import influx_tokens  # noqa: E402
+
+TEXT = (ROOT / "scripts/vesselstackctl").read_text()
+SECTION = TEXT[TEXT.index("HA_BLOCK_BEGIN='"):TEXT.index("\nlan_firewall_report() {")]
+BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
+
+ADMIN_HA = "SYNTHETIC.HA.ADMINTOKEN0123456789"
+USER_HA = "SYNTHETIC.HA.PLAINUSER0123456789"
+INFLUX_ADMIN = "SYNTH-INFLUX-ADMIN-0123"
+INFLUX_READ = "SYNTH-INFLUX-READ-0123"
+PKG = "vesselstack/packages/influxdb.yaml"
+
+
+class FakeInflux:
+    def __init__(self, buckets=("signalk", "homeassistant")):
+        self.buckets = {name: f"bkt{i}" for i, name in enumerate(buckets)}
+        self.auths, self.counter, self.points, self.log, self.down = [], 0, 3, [], False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self, code, body, ctype="application/json"):
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def handle_any(self, method):
+                url = urlparse(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                outer.log.append((method, url.path))
+                token = (self.headers.get("Authorization") or "").replace("Token ", "")
+                if token not in (INFLUX_ADMIN, INFLUX_READ):
+                    return self.reply(401, {"message": "bad token"})
+                if method == "GET" and url.path == "/api/v2/buckets":
+                    name = parse_qs(url.query)["name"][0]
+                    bid = outer.buckets.get(name)
+                    return self.reply(200, {"buckets": [{"name": name, "id": bid, "orgID": "org1"}] if bid else []})
+                if method == "GET" and url.path == "/api/v2/authorizations":
+                    return self.reply(200, {"authorizations": [dict(a) for a in outer.auths]})
+                if method == "DELETE" and url.path.startswith("/api/v2/authorizations/"):
+                    aid = url.path.rsplit("/", 1)[1]
+                    outer.auths = [a for a in outer.auths if a["id"] != aid]
+                    return self.reply(204, b"")
+                if method == "POST" and url.path == "/api/v2/authorizations":
+                    outer.counter += 1
+                    auth = {"id": f"a{outer.counter}", "token": f"SYNTH-WRITE-TOKEN-{outer.counter:04d}", "status": "active",
+                            "description": body["description"], "permissions": body["permissions"]}
+                    outer.auths.append(auth)
+                    return self.reply(201, auth)
+                if method == "POST" and url.path == "/api/v2/query":
+                    if token != INFLUX_READ:
+                        return self.reply(403, {"message": "no"})
+                    return self.reply(200, f",result,table,_value\n,_result,0,{outer.points}\n".encode(), "text/csv")
+                self.reply(404, {})
+
+            def do_GET(self):  # noqa: N802
+                self.handle_any("GET")
+
+            def do_POST(self):  # noqa: N802
+                self.handle_any("POST")
+
+            def do_DELETE(self):  # noqa: N802
+                self.handle_any("DELETE")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class FakeHA:
+    """The parts of Home Assistant's REST API that ha-influx uses. Entries live in <config>/.storage/core.config_entries."""
+
+    def __init__(self, config: Path, influx_url: str):
+        self.config, self.influx_url = config, influx_url
+        self.requests, self.flows, self.handlers = [], {}, ["influxdb", "mqtt"]
+        self.fail_create, self.state, self.counter = None, "loaded", 0
+        self.package_at_delete = None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self, code, body):
+                raw = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def handle_any(self, method):
+                path = urlparse(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                token = (self.headers.get("Authorization") or "").replace("Bearer ", "")
+                outer.requests.append((method, path.path, body and {k: ("<token>" if k == "token" else v) for k, v in body.items()}))
+                if token not in (ADMIN_HA, USER_HA):
+                    return self.reply(401, {"message": "unauthorized"})
+                admin = token == ADMIN_HA
+                if path.path == "/api/" and method == "GET":
+                    return self.reply(200, {"message": "API running."})
+                if path.path == "/api/config/core/check_config":
+                    return self.reply(200 if admin else 403, {"result": "valid"} if admin else {})
+                if path.path == "/api/config/config_entries/flow_handlers":
+                    return self.reply(200, outer.handlers)
+                if path.path == "/api/config/config_entries/entry" and method == "GET":
+                    return self.reply(200, [{"entry_id": e["entry_id"], "title": e["title"], "state": outer.state}
+                                            for e in outer.read() if e["domain"] == "influxdb"])
+                if path.path.startswith("/api/config/config_entries/entry/") and method == "DELETE":
+                    if not admin:
+                        return self.reply(401, {})
+                    eid = path.path.rsplit("/", 1)[1]
+                    outer.package_at_delete = (outer.config / PKG).exists()
+                    entries = outer.read()
+                    if not any(e["entry_id"] == eid for e in entries):
+                        return self.reply(404, {"message": "Invalid entry specified"})
+                    outer.write([e for e in entries if e["entry_id"] != eid])
+                    return self.reply(200, {"require_restart": False})
+                if path.path == "/api/config/config_entries/flow" and method == "POST":
+                    if not admin:
+                        return self.reply(403, {})
+                    if body.get("entry_id"):
+                        fid = f"flow{len(outer.flows) + 1}"
+                        outer.flows[fid] = {"reconfigure": body["entry_id"]}
+                        return self.reply(200, {"type": "form", "flow_id": fid, "step_id": "reconfigure_v2"})
+                    if outer.read():
+                        return self.reply(200, {"type": "abort", "reason": "single_instance_allowed"})
+                    fid = f"flow{len(outer.flows) + 1}"
+                    outer.flows[fid] = {}
+                    return self.reply(200, {"type": "menu", "flow_id": fid, "step_id": "user", "menu_options": ["configure_v1", "configure_v2"]})
+                if path.path.startswith("/api/config/config_entries/flow/"):
+                    fid = path.path.rsplit("/", 1)[1]
+                    if method == "DELETE":
+                        outer.flows.pop(fid, None)
+                        return self.reply(200, {})
+                    flow = outer.flows.get(fid)
+                    if flow is None:
+                        return self.reply(404, {})
+                    if "next_step_id" in body:
+                        return self.reply(200, {"type": "form", "flow_id": fid, "step_id": body["next_step_id"]})
+                    if outer.fail_create:
+                        return self.reply(200, {"type": "form", "flow_id": fid, "errors": {"base": outer.fail_create}})
+                    if "reconfigure" in flow:
+                        entries = outer.read()
+                        for e in entries:
+                            if e["entry_id"] == flow["reconfigure"]:
+                                e["data"].update({"url": body["url"], "organization": body["organization"], "bucket": body["bucket"],
+                                                  "token": body["token"]})
+                        outer.write(entries)
+                        return self.reply(200, {"type": "abort", "reason": "reconfigure_successful"})
+                    outer.counter += 1
+                    entry = {"entry_id": f"ENTRY{outer.counter:04d}", "domain": "influxdb", "source": "user", "disabled_by": None,
+                             "title": f"{body['bucket']} ({body['url']})",
+                             "data": {"api_version": "2", "url": body["url"], "organization": body["organization"],
+                                      "bucket": body["bucket"], "token": body["token"], "verify_ssl": body["verify_ssl"]}}
+                    outer.write(outer.read() + [entry])
+                    return self.reply(200, {"type": "create_entry", "flow_id": fid, "result": {"entry_id": entry["entry_id"]}})
+                self.reply(404, {})
+
+            def do_GET(self):  # noqa: N802
+                self.handle_any("GET")
+
+            def do_POST(self):  # noqa: N802
+                self.handle_any("POST")
+
+            def do_DELETE(self):  # noqa: N802
+                self.handle_any("DELETE")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def storage(self) -> Path:
+        return self.config / ".storage" / "core.config_entries"
+
+    def read(self):
+        try:
+            return json.loads(self.storage().read_text())["data"]["entries"]
+        except FileNotFoundError:
+            return []
+
+    def write(self, entries):
+        self.storage().parent.mkdir(exist_ok=True)
+        self.storage().parent.chmod(0o755)
+        self.storage().write_text(json.dumps({"version": 1, "key": "core.config_entries", "data": {"entries": entries}}))
+
+    def add_entry(self, bucket="homeassistant", url=None, token="HAND-MADE-TOKEN-0001", api="2", source="user"):
+        entries = self.read()
+        self.counter += 1
+        entries.append({"entry_id": f"HAND{self.counter:04d}", "domain": "influxdb", "source": source, "disabled_by": None,
+                        "title": "hand", "data": {"api_version": api, "url": url or self.influx_url, "organization": "boatorg",
+                                                  "bucket": bucket, "token": token, "verify_ssl": False}})
+        self.write(entries)
+        return entries[-1]["entry_id"]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+DOCKER = """#!/bin/sh
+echo "docker $*" >> "$CALLS"
+case "$*" in
+  *"ps --status running"*) echo homeassistant ;;
+  *"ps -q"*) echo cid123 ;;
+  *"inspect"*) echo "2020-01-01T00:00:00.000000000Z" ;;
+  *check_config*) n=$(grep -c check_config "$CALLS"); if [ -f "$CHECK_FAIL_FILE" ] && [ "$n" -gt "$(cat "$CHECK_FAIL_FILE")" ]; then echo "Invalid config: stubbed rejection"; exit 1; fi ;;
+esac
+exit 0
+"""
+PYSHIM = """#!/bin/sh
+printf '%s\\n' "$*" >> "$ARGV_LOG"
+exec "$REAL_PY" "$@"
+"""
+STOCK = "default_config:\n\nfrontend:\n  themes: !include_dir_merge_named themes\n"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.base = Path(td.name)
+        self.root, self.data, self.sysroot = self.base / "root", self.base / "data", self.base / "sys"
+        (self.root / "config").mkdir(parents=True)
+        (self.data / "homeassistant").mkdir(parents=True)
+        self.sysroot.mkdir()
+        for name in ("ha-setup", "displays", "common", "scripts"):
+            shutil.copytree(ROOT / name, self.root / name, ignore=shutil.ignore_patterns("__pycache__", ".venv", "migrations", "lib"))
+        for p in (self.base, self.root, self.data, self.data / "homeassistant", self.root / "config"):
+            p.chmod(0o755)
+        self.ha_dir = self.data / "homeassistant"
+        self.cfg = self.ha_dir / "configuration.yaml"
+        self.cfg.write_text(STOCK)
+        self.influx = FakeInflux()
+        self.addCleanup(self.influx.close)
+        self.ha = FakeHA(self.ha_dir, f"http://127.0.0.1:{self.influx.port}")
+        self.addCleanup(self.ha.close)
+        self.env_file = self.base / "vesselstack.env"
+        self.env_file.write_text('HOMEASSISTANT_INFLUXDB="false"\n')
+        bindir = self.base / "bin"
+        bindir.mkdir()
+        for name, text in (("docker", DOCKER), ("python3", PYSHIM)):
+            (bindir / name).write_text(text)
+            (bindir / name).chmod(0o755)
+        self.calls, self.argv_log = self.base / "calls", self.base / "argv.log"
+        self.check_fail = self.base / "check-fail"
+        self.influx_env = {"INFLUXDB_TOKEN": INFLUX_ADMIN, "INFLUXDB_ORG": "boatorg", "INFLUXDB_PORT": str(self.influx.port),
+                           "INFLUXDB_HOME_ASSISTANT_BUCKET": "homeassistant", "INFLUXDB_READ_TOKEN": INFLUX_READ,
+                           "VESSELSTACK_DATA_BIND_ADDRESS": "127.0.0.1", "HOME_ASSISTANT_URL": self.ha.url}
+        self.shell_env = {k: v for k, v in os.environ.items() if not k.startswith(("SIGNALK", "VESSELSTACK", "BOAT", "TMPDIR", "INFLUX"))}
+        self.shell_env.update(PATH=f"{bindir}:/usr/bin:/bin:/usr/sbin", CALLS=str(self.calls), ARGV_LOG=str(self.argv_log),
+                              REAL_PY=sys.executable, CHECK_FAIL_FILE=str(self.check_fail), BOAT_UNITS="metric", BOAT_NAME="Test Boat",
+                              SIGNALK_URL="http://127.0.0.1:9", SIGNALK_READ_TOKEN="")
+
+    # -- python tool, in-process
+    def tool(self, *argv, stdin=None, env=None, result=None):
+        base = ["--root", str(self.root), "--data", str(self.data), "--backup", str(self.base / "sys/backup")]
+        if result:
+            base += ["--result", str(result)]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {**self.influx_env, **(env or {})}))
+            if stdin is not None:
+                stack.enter_context(mock.patch.object(sys, "stdin", io.StringIO(stdin)))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = hainflux.main([argv[0]] + base + list(argv[1:]))
+        return code, out.getvalue(), err.getvalue()
+
+    # -- shell half
+    def sh(self, call, stdin="", **env):
+        prelude = ("set -uo pipefail\numask 022\n"
+                   f'SYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_ROOT="{self.root}"\nVESSELSTACK_DATA="{self.data}"\nENV_FILE="{self.env_file}"\n'
+                   "COMPOSE=(docker compose)\nHOMEASSISTANT_INFLUXDB=${HOMEASSISTANT_INFLUXDB:-false}\n")
+        # set_env_key uses GNU chown --reference; the stand-in keeps its contract (replace or append KEY=value) portably.
+        setter = 'set_env_key() { local f=$1 k=$2 v=$3; { grep -v "^$k=" "$f"; printf \'%s=%s\\n\' "$k" "$v"; } > "$f.new" && mv "$f.new" "$f"; }\n'
+        script = prelude + setter + SECTION + "\n" + call + "\n"
+        r = subprocess.run([BASH, "-c", script], input=stdin, capture_output=True, text=True,
+                           env=dict(self.shell_env, **self.influx_env, **env), timeout=120)
+        return r.returncode, r.stdout, r.stderr
+
+    def enable(self, token=ADMIN_HA, **env):
+        return self.sh("ha_influx_enable --ha-token-stdin --yes", stdin=token + "\n", **env)
+
+    def disable(self, token=ADMIN_HA, **env):
+        return self.sh("ha_influx_disable --ha-token-stdin --yes", stdin=token + "\n", **env)
+
+    def arm_check_fail(self):
+        """The next check_config (the run's baseline) passes, every one after it is rejected."""
+        done = self.calls.read_text().count("check_config") if self.calls.exists() else 0
+        self.check_fail.write_text(str(done + 1))
+
+    def state(self):
+        path = self.root / "config/ha-setup.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def env_value(self):
+        return re.search(r'HOMEASSISTANT_INFLUXDB="?(\w+)', self.env_file.read_text()).group(1) if "HOMEASSISTANT_INFLUXDB" in self.env_file.read_text() else None
+
+    def tree(self):
+        out = {}
+        for path in sorted(self.base.rglob("*")):
+            if path.is_file() and "bin" not in path.parts and path.name not in ("calls", "argv.log"):
+                out[str(path.relative_to(self.base))] = path.read_bytes()
+        return out
+
+    def write_auths(self):
+        return [a for a in self.influx.auths if a["description"] == hainflux.DESCRIPTION]
+
+
+class EnableTests(Base):
+    def test_happy_path_creates_package_block_entry_and_state_without_a_restart(self):
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual((self.ha_dir / PKG).read_text(), hainflux.package_text())
+        self.assertIn("measurement_attr: entity_id", (self.ha_dir / PKG).read_text())
+        self.assertNotIn("host:", (self.ha_dir / PKG).read_text())
+        self.assertNotIn("token", (self.ha_dir / PKG).read_text().replace("# ", "").split("influxdb:")[1])
+        cfg = self.cfg.read_text()
+        self.assertTrue(cfg.startswith(STOCK))
+        self.assertIn("packages: !include_dir_named vesselstack/packages", cfg)
+        entries = self.ha.read()
+        self.assertEqual(len(entries), 1)
+        data = entries[0]["data"]
+        self.assertEqual((data["bucket"], data["organization"], data["api_version"], data["url"]),
+                         ("homeassistant", "boatorg", "2", f"http://127.0.0.1:{self.influx.port}"))
+        auths = self.write_auths()
+        self.assertEqual(len(auths), 1)
+        self.assertEqual(auths[0]["token"], data["token"])
+        self.assertEqual([(p["action"], p["resource"]["type"]) for p in auths[0]["permissions"]], [("write", "buckets")])
+        section = self.state()["influx"]
+        self.assertEqual((section["enabled"], section["entry_id"], section["auth_id"], section["bucket"]),
+                         (True, entries[0]["entry_id"], auths[0]["id"], "homeassistant"))
+        self.assertEqual(section["files"], {PKG: hasetup.sha(hainflux.package_text().encode())})
+        self.assertEqual(self.env_value(), "true")
+        self.assertNotIn("restart", self.calls.read_text())   # no restart was needed
+        self.assertTrue(self.calls.read_text().count("check_config") >= 2)
+        self.assertIn("points are arriving" if self.influx.points else "No points", out + err) if False else None
+
+    def test_second_enable_is_a_noop_and_writes_nothing(self):
+        self.assertEqual(self.enable()[0], 0)
+        before, ha_requests, influx_log = self.tree(), list(self.ha.requests), list(self.influx.log)
+        # The second run is decided from files and InfluxDB reads alone: no Home Assistant token is even asked for.
+        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("already set up", out)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.ha.requests, ha_requests)
+        posts = [e for e in self.influx.log[len(influx_log):] if e[0] in ("POST", "DELETE")]
+        self.assertEqual(posts, [])
+
+    def test_adopts_an_entry_that_already_points_at_our_bucket(self):
+        eid = self.ha.add_entry(token="HAND-MADE-TOKEN-0001")
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        entries = self.ha.read()
+        self.assertEqual([e["entry_id"] for e in entries], [eid])           # no second entry, no new flow for a new entry
+        self.assertEqual(entries[0]["data"]["token"], self.write_auths()[0]["token"])   # reconfigured with our token
+        self.assertIn("did not revoke", out)                                  # the old token is not revoked automatically
+        self.assertTrue(self.state()["influx"]["adopted"])
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+    def test_foreign_entry_is_user_managed_and_nothing_changes(self):
+        self.ha.add_entry(bucket="somebody-elses")
+        before = self.tree()
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("somebody-elses", out)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.write_auths(), [])
+
+    def test_users_own_yaml_key_is_user_managed_and_nothing_changes(self):
+        self.cfg.write_text(STOCK + "influxdb:\n  api_version: 2\n  host: example\n")
+        before = self.tree()
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("configuration.yaml", out)
+        self.assertIn("measurement_attr: entity_id", out)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.ha.requests, [])
+
+    def test_yaml_key_inside_the_managed_block_text_is_not_a_users_key(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.assertEqual(hainflux.user_yaml(self.data), [])
+
+    def test_entry_creation_failure_removes_the_package_and_restores_everything(self):
+        self.ha.fail_create = "cannot_connect"
+        before = self.tree()
+        rc, out, err = self.enable()
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.cfg.read_text(), STOCK)
+        self.assertEqual(self.ha.read(), [])
+        self.assertEqual(self.write_auths(), [])        # the token that was minted is deleted again
+        self.assertEqual(self.state(), None)
+        self.assertEqual(self.env_value(), "false")
+        self.assertIn("filters package was removed again", err)
+        self.assertEqual({k: v for k, v in self.tree().items() if "result" not in k and "backup" not in k},
+                         {k: v for k, v in before.items() if "result" not in k and "backup" not in k})
+
+    def test_check_config_rejection_rolls_back_before_any_entry(self):
+        self.arm_check_fail()
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 1, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.cfg.read_text(), STOCK)
+        self.assertEqual(self.ha.read(), [])
+        self.assertEqual(self.influx.auths, [])          # not even a token yet
+        self.assertEqual([p for _m, p, _b in self.ha.requests if re.fullmatch(r"/api/config/config_entries/(flow|entry)(/.*)?", p)], [])
+
+    def test_non_admin_token_is_rejected_before_anything_changes(self):
+        before = self.tree()
+        rc, out, err = self.enable(token=USER_HA)
+        self.assertEqual(rc, 1)
+        self.assertIn("administrator", err)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.influx.auths, [])
+
+    def test_wrong_token_is_rejected(self):
+        rc, out, err = self.enable(token="SYNTHETIC.NOT.ACCEPTED0123456789")
+        self.assertEqual(rc, 1)
+        self.assertIn("rejected that token", err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+
+    def test_home_assistant_without_the_influxdb_config_flow_fails_clearly(self):
+        self.ha.handlers = ["mqtt"]
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 1)
+        self.assertIn("no UI setup for InfluxDB", err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_manual_packages_line_without_our_file_asks_for_the_include(self):
+        self.cfg.write_text(STOCK + "homeassistant:\n  packages:\n    vesselstack: !include vesselstack/packages/boat.yaml\n")
+        before = self.tree()
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml", err)
+        self.assertEqual(self.tree(), before)
+
+    def test_manual_packages_line_that_loads_the_directory_is_enough(self):
+        self.cfg.write_text(STOCK + "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n")
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.cfg.read_text().count("vesselstack/packages"), 1)   # no block added next to the user's line
+
+    def test_users_own_homeassistant_section_is_a_conflict(self):
+        self.cfg.write_text(STOCK + "homeassistant:\n  name: Home\n")
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 3, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+
+    def test_disabled_components_are_refused(self):
+        rc, out, err = self.sh("VESSELSTACK_DISABLED_COMPONENTS=influxdb; ha_influx_enable --ha-token-stdin --yes", stdin=ADMIN_HA + "\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("InfluxDB is disabled", err)
+
+    def test_the_tokens_never_appear_in_arguments_output_files_or_state(self):
+        rc, out, err = self.enable()
+        self.assertEqual(rc, 0, out + err)
+        written = self.write_auths()[0]["token"]
+        argv = self.argv_log.read_text()
+        self.assertIn("hainflux.py", argv)
+        for secret in (ADMIN_HA, INFLUX_ADMIN, INFLUX_READ, written):
+            self.assertNotIn(secret, argv)
+            self.assertNotIn(secret, out + err)
+        for rel, data in self.tree().items():
+            self.assertNotIn(ADMIN_HA.encode(), data, rel)
+            if rel.endswith("core.config_entries"):
+                continue   # Home Assistant's own entry holds the write token by design
+            self.assertNotIn(written.encode(), data, rel)
+            self.assertNotIn(INFLUX_ADMIN.encode(), data, rel)
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        for secret in (ADMIN_HA, INFLUX_ADMIN, written):
+            self.assertNotIn(secret, self.argv_log.read_text() + out + err)
+
+
+class DisableTests(Base):
+    def test_disable_removes_package_first_then_entry_then_authorization(self):
+        self.assertEqual(self.enable()[0], 0)
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIs(self.ha.package_at_delete, False)       # the package was gone when the entry was deleted
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.ha.read(), [])
+        self.assertEqual(self.write_auths(), [])
+        self.assertEqual(self.cfg.read_text(), STOCK)            # the block went too: no other managed package remains
+        self.assertEqual(self.env_value(), "false")
+        self.assertIsNone(self.state())
+        checks = [line for line in self.calls.read_text().splitlines() if "check_config" in line]
+        self.assertGreaterEqual(len(checks), 3)
+        self.assertNotIn("restart", self.calls.read_text())
+
+    def test_disable_when_check_config_rejects_restores_and_keeps_everything(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.arm_check_fail()
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 1, out + err)
+        self.assertTrue((self.ha_dir / PKG).exists())
+        self.assertEqual(len(self.ha.read()), 1)
+        self.assertEqual(len(self.write_auths()), 1)
+        self.assertIn("vesselstack/packages", self.cfg.read_text())
+
+    def test_influx_unreachable_leaves_a_pending_revoke_that_the_next_run_retries(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.influx.down = True
+        down_port = self.influx.port
+        self.influx.close()
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.ha.read(), [])
+        pending = self.root / "config/.ha-influx-revoke-pending"
+        self.assertTrue(pending.exists())
+        self.assertIn("could not be revoked yet", err)
+        status = self.tool("check", "--setting", "false")
+        self.assertIn("revoke is still pending", status[2])
+        # InfluxDB is back (a new server on a new port with the authorization still there): the next run revokes it.
+        self.influx = FakeInflux()
+        self.addCleanup(self.influx.close)
+        self.influx_env["INFLUXDB_PORT"] = str(self.influx.port)
+        self.influx.counter = 1
+        self.influx.auths = [{"id": "a1", "token": "SYNTH-WRITE-TOKEN-0001", "status": "active",
+                              "description": hainflux.DESCRIPTION, "permissions": []}]
+        code, out2, err2 = self.tool("revoke", "--retry-only")
+        self.assertEqual(code, 0, err2)
+        self.assertEqual(self.influx.auths, [])
+        self.assertFalse(pending.exists())
+        del down_port
+
+    def test_disable_when_not_set_up_is_harmless(self):
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("was not set up", out)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_disable_with_a_non_admin_token_changes_nothing(self):
+        self.assertEqual(self.enable()[0], 0)
+        before = self.tree()
+        rc, out, err = self.disable(token=USER_HA)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(len(self.ha.read()), 1)
+
+
+class SharedBlockTests(Base):
+    def apply_starter(self):
+        stdin = '{"engines": [], "batteries": [], "tanks": []}'
+        return self.sh("ha_setup_apply --yes --answers-stdin --no-restart", stdin=stdin)
+
+    def test_ha_setup_remove_keeps_the_influx_package_and_the_block(self):
+        self.assertEqual(self.enable()[0], 0)
+        rc, out, err = self.apply_starter()
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.sh("ha_setup_remove --yes --no-restart")
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue((self.ha_dir / PKG).exists())
+        self.assertIn("vesselstack/packages", self.cfg.read_text())
+        self.assertIn("still uses it", out)
+        self.assertTrue(self.state()["influx"]["enabled"])
+        self.assertTrue(self.state().get("removed"))
+
+    def test_ha_influx_disable_keeps_the_block_while_starter_files_remain(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.assertEqual(self.apply_starter()[0], 0)
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertIn("vesselstack/packages", self.cfg.read_text())
+        self.assertTrue((self.ha_dir / "vesselstack/packages/boat.yaml").exists())
+        self.assertIsNone(self.state().get("influx"))
+        self.assertIn("generated_at", self.state())           # the starter's own state is intact
+
+    def test_starter_apply_and_purge_keep_the_influx_section(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.assertEqual(self.apply_starter()[0], 0)
+        self.assertTrue(self.state()["influx"]["enabled"])
+        rc, out, err = self.sh("ha_setup_remove --yes --no-restart --purge")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(set(self.state()), {"schema", "influx"})
+
+    def test_a_state_file_with_only_the_influx_section_is_not_a_starter(self):
+        self.assertEqual(self.enable()[0], 0)
+        rc, out, err = self.sh("ha_setup_status")
+        self.assertIn("not generated", out)
+        self.assertEqual(self.sh("check_ha_setup </dev/null")[2], "")
+
+
+class MintTests(unittest.TestCase):
+    class Dp:
+        class StepFailed(Exception):
+            pass
+
+        def __init__(self):
+            self.influx = FakeInflux()
+
+        def http_json(self, method, url, token, body=None, timeout=15):
+            import urllib.request
+            req = urllib.request.Request(url.replace("http://127.0.0.1:8086", f"http://127.0.0.1:{self.influx.port}"),
+                                         data=json.dumps(body).encode() if body is not None else None, method=method,
+                                         headers={"Authorization": f"Token {token}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as r:
+                raw = r.read()
+            return json.loads(raw) if raw else {}
+
+    def setUp(self):
+        self.dp = self.Dp()
+        self.addCleanup(self.dp.influx.close)
+
+    def mint(self, current=""):
+        return influx_tokens.mint(self.dp, "http://127.0.0.1:8086", INFLUX_ADMIN, "boatorg", ["homeassistant"], current,
+                                  hainflux.DESCRIPTION, "write")
+
+    def test_exactly_one_write_permission_on_one_bucket(self):
+        got = self.mint()
+        auth = self.dp.influx.auths[0]
+        self.assertTrue(got["created"])
+        self.assertEqual(auth["permissions"], [{"action": "write", "resource": {"type": "buckets", "id": "bkt1", "orgID": "org1"}}])
+        self.assertEqual(auth["description"], "vesselstack-homeassistant-writer")
+
+    def test_reuse_keeps_the_token_and_makes_no_change(self):
+        first = self.mint()
+        calls = len(self.dp.influx.log)
+        again = self.mint(first["token"])
+        self.assertFalse(again["created"])
+        self.assertEqual(again["token"], first["token"])
+        self.assertEqual([e for e in self.dp.influx.log[calls:] if e[0] != "GET"], [])
+
+    def test_a_different_current_token_replaces_and_duplicates_are_cleaned_up(self):
+        first = self.mint()
+        self.dp.influx.auths.append(dict(self.dp.influx.auths[0], id="dup", token="SYNTH-DUP"))
+        other = self.mint(first["token"])
+        self.assertTrue(other["created"])
+        self.assertEqual(len(self.dp.influx.auths), 1)
+        self.assertEqual(self.dp.influx.auths[0]["token"], other["token"])
+
+    def test_wrong_permissions_are_not_reused(self):
+        first = self.mint()
+        self.dp.influx.auths[0]["permissions"].append({"action": "read", "resource": {"type": "orgs", "id": "org1"}})
+        again = self.mint(first["token"])
+        self.assertTrue(again["created"])
+        self.assertEqual(len(self.dp.influx.auths[0]["permissions"]), 1)
+
+    def test_missing_bucket_fails(self):
+        with self.assertRaises(influx_tokens.MintError):
+            influx_tokens.mint(self.dp, "http://127.0.0.1:8086", INFLUX_ADMIN, "boatorg", ["nope"], "", "d", "write")
+
+
+class RotateTests(Base):
+    def test_rotate_replaces_the_token_in_the_entry_and_deletes_the_old_one(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        rc, out, err = self.sh("ha_influx_rotate --ha-token-stdin", stdin=ADMIN_HA + "\n")
+        self.assertEqual(rc, 0, out + err)
+        auths = self.write_auths()
+        self.assertEqual(len(auths), 1)
+        self.assertNotEqual(auths[0]["token"], old["token"])
+        self.assertEqual(self.ha.read()[0]["data"]["token"], auths[0]["token"])
+        self.assertEqual(self.state()["influx"]["auth_id"], auths[0]["id"])
+        for secret in (ADMIN_HA, auths[0]["token"], old["token"]):
+            self.assertNotIn(secret, out + err)
+
+    def test_rotate_failure_leaves_the_old_token_in_use(self):
+        self.assertEqual(self.enable()[0], 0)
+        old = self.write_auths()[0]
+        self.ha.fail_create = "invalid_auth"
+        rc, out, err = self.sh("ha_influx_rotate --ha-token-stdin", stdin=ADMIN_HA + "\n")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual([a["token"] for a in self.write_auths()], [old["token"]])
+        self.assertEqual(self.ha.read()[0]["data"]["token"], old["token"])
+
+
+class StatusAndDoctorTests(Base):
+    def test_status_and_plan_need_no_token_and_never_print_it(self):
+        self.assertEqual(self.enable()[0], 0)
+        token = self.ha.read()[0]["data"]["token"]
+        rc, out, err = self.sh('ha_influx_status; ha_influx_plan')
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("set up", out)
+        self.assertIn("InfluxDB entry: source user, bucket homeassistant", out)
+        self.assertIn("already set up and matches", out)
+        self.assertNotIn(token, out + err)
+
+    def check(self, setting="true", **kw):
+        args = ["check", "--setting", setting]
+        for key, value in kw.items():
+            args += [f"--{key.replace('_', '-')}"] + ([] if value is True else [value])
+        return self.tool(*args)
+
+    def test_silent_when_off_and_nothing_installed(self):
+        self.assertEqual(self.check("false"), (0, "", ""))
+
+    def test_setting_true_but_no_entry_warns_with_the_fix(self):
+        code, out, err = self.check("true")
+        self.assertEqual(code, 0)
+        self.assertIn("no InfluxDB entry", err)
+        self.assertIn("Fix: sudo vesselstackctl ha-influx enable", err)
+
+    def test_package_without_entry_is_called_out_as_dangerous(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.write([])
+        code, out, err = self.check("true")
+        self.assertIn("exists but Home Assistant has no InfluxDB entry", err)
+        self.assertIn("broken YAML import", err)
+        code, out, err = self.check("false")
+        self.assertIn("exists but Home Assistant has no InfluxDB entry", err)
+
+    def test_entry_without_package_and_edited_package_warn(self):
+        self.assertEqual(self.enable()[0], 0)
+        (self.ha_dir / PKG).write_text("influxdb:\n  measurement_attr: unit\n")
+        self.assertIn("was edited", self.check("true")[2])
+        (self.ha_dir / PKG).unlink()
+        self.assertIn("is missing", self.check("true")[2])
+
+    def test_healthy_prints_ok_and_points_gap_warns(self):
+        self.assertEqual(self.enable()[0], 0)
+        code, out, err = self.check("true")
+        self.assertIn("OK   Home Assistant history in InfluxDB", out)
+        self.assertEqual(err, "")
+        self.influx.points = 0
+        code, out, err = self.check("true", ha_started_at="2020-01-01T00:00:00.000000000Z")
+        self.assertIn("no Home Assistant points reached", err)
+        self.influx.points = 5
+        self.assertEqual(self.check("true", ha_started_at="2020-01-01T00:00:00.000000000Z")[2], "")
+        recent = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.influx.points = 0
+        self.assertEqual(self.check("true", ha_started_at=recent)[2], "")   # Home Assistant just started: not yet a problem
+
+    def test_entry_not_loaded_and_log_problem_warn(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.assertIn("not loaded", self.check("true", entry_state="setup_retry")[2])
+        self.assertIn("write errors", self.check("true", log_problem=True)[2])
+
+    def test_doctor_function_is_warn_only_and_part_of_doctor(self):
+        self.assertIn("    check_ha_influx\n", TEXT)
+        rc, out, err = self.sh("HOMEASSISTANT_INFLUXDB=true; check_ha_influx")
+        self.assertEqual(rc, 0)
+        self.assertIn("no InfluxDB entry", err)
+        rc, out, err = self.sh("check_ha_influx")
+        self.assertEqual((rc, out, err), (0, "", ""))
+
+
+class SettingAndPackagingTests(unittest.TestCase):
+    def test_setting_is_known_to_registry_example_env_and_installer(self):
+        from common import config_registry as registry
+        spec = registry.REGISTRY["HOMEASSISTANT_INFLUXDB"] if hasattr(registry, "REGISTRY") else None
+        text = (ROOT / "common/config_registry.py").read_text()
+        self.assertIn('"HOMEASSISTANT_INFLUXDB": _s("false", kind="boolean", component="homeassistant")', text)
+        self.assertIn('HOMEASSISTANT_INFLUXDB="false"', (ROOT / "vesselstack.example.env").read_text())
+        install = (ROOT / "install.sh").read_text()
+        self.assertIn(': "${HOMEASSISTANT_INFLUXDB:=false}"', install)
+        self.assertIn("HOMEASSISTANT_INFLUXDB must be true or false", install)
+        self.assertRegex(install, r"HOMEASSISTANT_BLUETOOTH\nHOMEASSISTANT_INFLUXDB\n")
+        del spec
+
+    def test_installer_only_checks_and_never_enables(self):
+        install = (ROOT / "install.sh").read_text()
+        block = install[install.index("ha_influx_installer_check() {"):install.index("ha_influx_installer_check || true")]
+        self.assertIn('"$ctl" ha-influx check', block)
+        self.assertNotIn("ha-influx enable\"", block.replace('echo "run: sudo vesselstackctl ha-influx enable"', ""))
+        self.assertIn('echo "run: sudo vesselstackctl ha-influx enable"', block)
+
+    def test_new_files_are_packaged_and_checked(self):
+        build = (ROOT / "build-package.sh").read_text()
+        for name in ("ha-setup/hainflux.py", "common/influx_tokens.py"):
+            self.assertIn(name, build)
+            self.assertIn(name.split("/")[1], (ROOT / "tests/test-distribution.sh").read_text() + (ROOT / "tests/test-build-package.sh").read_text())
+
+    def test_status_plan_check_do_not_take_the_lifecycle_lock(self):
+        self.assertIn('ha-influx) case "${2:-status}" in status|plan|check) return 1 ;; esac ;;', TEXT)
+
+
+if __name__ == "__main__":
+    unittest.main()

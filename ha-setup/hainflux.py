@@ -561,7 +561,7 @@ def cmd_check(args):
                 if points == 0:
                     warns.append(f"no Home Assistant points reached InfluxDB bucket {c['bucket']} in the last {POINTS_WINDOW_MIN} minutes "
                                  f"although Home Assistant has been up longer. Fix: sudo vesselstackctl logs homeassistant; then {fix}")
-    elif not setting and not section.get("enabled") and not ours and pkg == "missing":
+    elif not setting and not section.get("enabled") and not ours and pkg == "missing" and not warns:
         return 0
     for line in warns:
         print(f"WARN Home Assistant history in InfluxDB: {line}", file=sys.stderr)
