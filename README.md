@@ -1407,7 +1407,9 @@ file is already inside the Home Assistant configuration that the VesselStack bac
 write token; nothing was added to the backup exclusions. It is not stored in `vesselstack.env` or the secrets file, and
 `config/ha-setup.json` only records the entry id and the InfluxDB authorization id. The administrator token is used once and
 not stored. If a hand-made entry was adopted, its old token is not revoked automatically: revoke it in the InfluxDB UI
-(Load Data, API Tokens) when you no longer need it. `rotate` replaces the write token without a restart.
+(Load Data, API Tokens) when you no longer need it. `enable` keeps an entry's token only when it is the write-only
+token (InfluxDB 2.9 hides token values, so it is judged by one empty write that must succeed and one query that must be refused);
+an entry holding any other token, for example an administrator's, is reconfigured. `rotate` replaces the write token without a restart.
 
 **Setting.** `HOMEASSISTANT_INFLUXDB` (`false` by default) is set to `true` by `enable` and back by `disable`. The installer
 only checks it: it prints `run: sudo vesselstackctl ha-influx enable` when the setting is `true` but the entry is missing, and

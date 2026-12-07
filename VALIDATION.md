@@ -146,8 +146,18 @@ Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), the
 
 ### Home Assistant history in InfluxDB (`vesselstackctl ha-influx`; needs a Raspberry Pi with Home Assistant and InfluxDB running)
 
-Not yet run on a Pi. The REST flow, the filters package, the entry removal and the restart behaviour were checked in
-Home Assistant 2026.6.4 and InfluxDB 2.9.1 containers (the end-to-end result is in the pull request).
+Not yet run on a Pi. Run end to end against Home Assistant 2026.6.4 and InfluxDB 2.9.1 containers (bridge network, a
+throwaway administrator token from onboarding, the real `hainflux.py` and the `ha-influx` shell code of `vesselstackctl`
+with a `docker compose` stand-in): `enable` created a `source: user` entry and points arrived under `entity_id`
+measurement names (none for `persistent_notification`); a second `enable` changed nothing and made no second entry; after a
+Home Assistant restart points kept arriving and Repairs held no InfluxDB issue; an entry made by hand through the REST flow
+was adopted and reconfigured with the write-only token (still one entry), and the next `enable` was a no-op; `disable`
+removed the package and the packages block, the entry and the authorization `vesselstack-homeassistant-writer`, and after
+a restart there was no entry, no points and no repair; neither the Home Assistant token nor the InfluxDB tokens appeared in
+any command output, the state file or the package. The run found two bugs in how a stored write token is recognised (InfluxDB
+2.9 hides token values in listings, so a probe is used: the token must write and must not read, and a write-only token's
+query is answered 404); both are fixed with tests. The driver is a throwaway script that needs Docker and a Home Assistant
+image, so it is not part of the repository's test layout.
 
 - [ ] `sudo vesselstackctl ha-influx status` before anything: no entry, package missing, `HOMEASSISTANT_INFLUXDB=false`;
       `vesselstackctl doctor` prints nothing about it.
