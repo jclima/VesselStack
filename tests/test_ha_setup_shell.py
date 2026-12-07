@@ -16,7 +16,14 @@ DOCKER = """#!/bin/sh
 echo "docker $*" >> "$CALLS"
 case "$*" in
   *"ps --status running"*) echo homeassistant ;;
-  *check_config*) if [ -n "$CHECK_FAIL" ]; then echo "Invalid config: stubbed rejection"; exit 1; fi ;;
+  *check_config*)
+    if [ -n "$CHECKDIR" ]; then
+      n=$(cat "$CHECKDIR/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$CHECKDIR/n"
+      [ -f "$CHECKDIR/$n.out" ] && cat "$CHECKDIR/$n.out"
+      [ -f "$CHECKDIR/$n.rc" ] && exit "$(cat "$CHECKDIR/$n.rc")"
+      exit 0
+    fi
+    if [ -n "$CHECK_FAIL" ] && [ "$(grep -c check_config "$CALLS")" -ge 2 ]; then echo "Invalid config: stubbed rejection"; exit 1; fi ;;
 esac
 exit 0
 """
@@ -240,6 +247,84 @@ class HaSetupShellTests(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("restart homeassistant", self.calls_log())
         self.assertIn("was not restarted", out)
+
+    # --- check_config output is summarised with secrets masked; partial failures count; pre-existing ones do not ---
+
+    TOKEN = "synthetic-signalk-token-0123456789"
+    USER_SECRET = "synthetic-user-secret-9876"
+    BEARER = "synthetic.bearer.value.4455"
+    PKG_ERR = "Setup of package 'vesselstack_x' failed: integration 'influxdb' has duplicate key 'api_version'"
+
+    def scripted(self, *calls):
+        d = self.base / "checks"
+        d.mkdir(exist_ok=True)
+        for i, (out, rc) in enumerate(calls, 1):
+            (d / f"{i}.out").write_text(out)
+            (d / f"{i}.rc").write_text(str(rc))
+        return dict(CHECKDIR=str(d), SIGNALK_READ_TOKEN=self.TOKEN)
+
+    def test_rejection_output_never_shows_secrets(self):
+        self.cfg.write_text(STOCK)
+        (self.data / "homeassistant/secrets.yaml").write_text(f"my_key: {self.USER_SECRET}\n")
+        noisy = (f"Invalid config for 'x'\n  token: {self.TOKEN}\n"
+                 f"Failed config\n  Authorization: Bearer {self.BEARER}\n"
+                 f"Integration error: foo - bad {self.USER_SECRET} here\n"
+                 f"Platform error sensor.x - Authorization={self.TOKEN}\n\x1b[31mIncorrect config\x1b[0m {self.TOKEN}\n")
+        rc, out, err = self.apply(**self.scripted(("", 0), (noisy, 1)))
+        self.assertNotEqual(rc, 0)
+        for secret in (self.TOKEN, self.USER_SECRET, self.BEARER):
+            self.assertNotIn(secret, out + err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("***", err)
+        self.assertIn("rejected", err)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_exit_zero_partial_failure_with_a_new_package_error_rolls_back(self):
+        self.cfg.write_text(STOCK)
+        partial = f"Testing configuration at /config\nIncorrect config: {self.PKG_ERR}\nSuccessful config (partial): x\n"
+        rc, out, err = self.apply(**self.scripted(("", 0), (partial, 0)))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("duplicate key", err)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+        self.assertFalse((self.root / "config/ha-setup.json").exists())
+        self.assertNotIn("restart homeassistant", self.calls_log())
+
+    def test_the_same_problem_before_and_after_is_not_a_failure(self):
+        self.cfg.write_text(STOCK)
+        before = "Incorrect config: Invalid config for 'light' at configuration.yaml, line 12\nSuccessful config (partial)\n"
+        after = "Incorrect config: Invalid config for 'light' at configuration.yaml, line 30\nSuccessful config (partial)\n"
+        rc, out, err = self.apply("--no-restart", **self.scripted((before, 0), (after, 0)))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("already reported configuration problems unrelated", out)
+        self.assertIn("packages: !include_dir_named vesselstack/packages", self.cfg.read_text())
+        self.assertTrue((self.root / "config/ha-setup.json").is_file())
+
+    def test_a_new_problem_next_to_an_old_one_is_a_failure(self):
+        self.cfg.write_text(STOCK)
+        old = "Incorrect config: Invalid config for 'light' at configuration.yaml, line 12\n"
+        rc, out, err = self.apply(**self.scripted((old, 0), (old + f"Incorrect config: {self.PKG_ERR}\n", 0)))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("duplicate key", err)
+        self.assertNotIn("Invalid config for 'light'", err)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_without_a_baseline_a_partial_failure_still_fails(self):
+        self.cfg.write_text(STOCK)
+        # the baseline run could not report anything (non-zero exit, no error line): treated as unavailable
+        rc, out, err = self.apply(**self.scripted(("container not usable\n", 125), (f"Incorrect config: {self.PKG_ERR}\n", 0)))
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_remove_summarises_and_masks_too(self):
+        self.cfg.write_text(STOCK)
+        self.assertEqual(self.apply("--no-restart")[0], 0)
+        noisy = f"Incorrect config: bad\n  password: {self.TOKEN}\nSetup of package 'x' failed: key {self.TOKEN}\n"
+        before = self.cfg.read_text()
+        (self.data / "homeassistant/secrets.yaml").write_text(f"k: {self.TOKEN}\n")
+        rc, out, err = self.run_sh("ha_setup_remove --yes --no-restart", **self.scripted(("", 0), (noisy, 0)))
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn(self.TOKEN, out + err)
+        self.assertEqual(self.cfg.read_text(), before)
 
 
 if __name__ == "__main__":

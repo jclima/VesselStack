@@ -979,6 +979,108 @@ def cmd_check(args):
     return 0
 
 
+# --- check_config output: summarised, secrets masked ------------------------------------------
+# `check_config` echoes resolved !secret values in its error text, so its raw output is never printed or stored.
+
+CHECK_HEADERS = re.compile(
+    r"Incorrect config|Setup of package|Invalid config|Integration error|Platform error|"
+    r"Secret\b.*\bnot defined|Failed config|Successful config \(partial\)", re.I)
+CHECK_FAILURE_MARKS = re.compile(r"Incorrect config|Successful config \(partial\)|Setup of package", re.I)
+CHECK_KEYED = re.compile(r"(?i)\b(\w*token|\w*password|api_key|authorization)(\s*[:=]\s*).*")
+CHECK_BEARER = re.compile(r"(?i)\bBearer\s+\S+")
+CHECK_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+CHECK_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CHECK_MAX_LINES = 20
+CHECK_MAX_WIDTH = 300
+CHECK_INPUT_LIMIT = 4 << 20
+CHECK_SECRET_FILES = ("vesselstack/secrets.yaml", "secrets.yaml")
+
+
+def _secret_values(config_dir: Path):
+    """Every value longer than 3 characters in the two secrets files, longest first. Held in memory only."""
+    found = set()
+    for rel in CHECK_SECRET_FILES:
+        try:
+            raw = _read_plain(config_dir / rel)
+        except (Fail, OSError):
+            continue
+        if not raw:
+            continue
+        for line in raw[:1 << 20].decode("utf-8", "replace").splitlines():
+            m = re.match(r"\s*[^\s#:][^:]*:\s*(.+?)\s*$", line)
+            if not m:
+                continue
+            value = m.group(1)
+            if value[:1] in "\"'" and value[-1:] == value[:1] and len(value) > 1:
+                value = value[1:-1]
+            elif " #" in value:
+                value = value.split(" #", 1)[0].strip()
+            candidates = {value}
+            bearer = CHECK_BEARER.search(value)
+            if bearer:
+                candidates.add(bearer.group(0).split(None, 1)[1])
+            found.update(v for v in candidates if len(v) > 3)
+    return sorted(found, key=len, reverse=True)
+
+
+def mask_check_line(line: str, values) -> str:
+    """One output line with terminal escapes and control characters removed and every secret replaced by ***."""
+    line = CHECK_CONTROL.sub(" ", CHECK_ANSI.sub("", line)).strip()
+    for value in values:
+        line = line.replace(value, "***")
+    line = CHECK_BEARER.sub("Bearer ***", line)
+    line = CHECK_KEYED.sub(lambda m: f"{m.group(1)}{m.group(2)}***", line)
+    return line[:CHECK_MAX_WIDTH]
+
+
+def check_error_lines(text: str, values):
+    """The masked error-header lines of check_config output, in order."""
+    out = []
+    for raw in text.replace("\r", "\n").split("\n"):
+        line = mask_check_line(raw, values)
+        if line and CHECK_HEADERS.search(line):
+            out.append(line)
+    return out
+
+
+def normalise_check_line(line: str) -> str:
+    line = re.sub(r"(?i)\b(line|column)\s+\d+", r"\1 N", line)
+    line = re.sub(r"(?<=[\w)]):\d+(?::\d+)?", ":N", line)
+    return re.sub(r"\s+", " ", line)
+
+
+def cmd_check_summary(args):
+    """stdin: check_config output. Exit 0 fine, 3 only problems that already existed, 1 rejected (summary on stdout)."""
+    values = _secret_values(Path(args.data) / "homeassistant")
+    text = sys.stdin.buffer.read(CHECK_INPUT_LIMIT).decode("utf-8", "replace")
+    lines = check_error_lines(text, values)
+    marked = bool(CHECK_FAILURE_MARKS.search(CHECK_CONTROL.sub(" ", CHECK_ANSI.sub("", text))))
+    norm = sorted({normalise_check_line(x) for x in lines})
+    if args.emit_baseline:
+        if args.exit_code != 0 and not lines:
+            return 4          # HA could not report (container not usable): there is no baseline
+        print("\n".join(norm))
+        return 0
+    base_known = args.baseline_state == "ok"
+    baseline = set(filter(None, os.environ.get("HA_CHECK_BASELINE", "").split("\n")))
+    failed = args.exit_code != 0 or marked or bool(lines)
+    if not failed:
+        return 0
+    if base_known:
+        new = [x for x in norm if x not in baseline]
+        unexplained = args.exit_code != 0 and not lines and args.baseline_rc == 0
+        if not new and not unexplained:
+            return 3
+        shown = [x for x in lines if normalise_check_line(x) not in baseline] or lines
+    else:
+        shown = lines
+    for line in shown[:CHECK_MAX_LINES]:
+        print(line)
+    if not shown:
+        print(f"check_config failed (exit {args.exit_code}) without a readable error line")
+    return 1
+
+
 def cmd_block(args):
     sys.stdout.write(render.managed_block_body())
     return 0
@@ -1004,7 +1106,8 @@ def parser():
 
     for name, fn in (("plan", cmd_plan), ("stage", cmd_stage), ("commit", cmd_commit), ("rollback", cmd_rollback),
                      ("remove-files", cmd_remove_files), ("sync-secret", cmd_sync_secret), ("status", cmd_status),
-                     ("check", cmd_check), ("block", cmd_block), ("conflict-keys", cmd_conflict_keys)):
+                     ("check", cmd_check), ("block", cmd_block), ("conflict-keys", cmd_conflict_keys),
+                     ("check-summary", cmd_check_summary)):
         sp = sub.add_parser(name)
         common(sp)
         sp.add_argument("--json", action="store_true")
@@ -1013,6 +1116,11 @@ def parser():
         sp.add_argument("--quiet", action="store_true")
         sp.add_argument("--purge", action="store_true")
         sp.set_defaults(func=fn)
+        if name == "check-summary":
+            sp.add_argument("--exit-code", type=int, default=0)
+            sp.add_argument("--emit-baseline", action="store_true")
+            sp.add_argument("--baseline-state", default="none")
+            sp.add_argument("--baseline-rc", type=int, default=0)
     return p
 
 

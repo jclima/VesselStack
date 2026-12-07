@@ -1285,7 +1285,15 @@ edited (`--force` replaces an edited generated file after copying yours to the r
 `apply` needs Home Assistant running: it writes the files, runs Home Assistant's own `check_config` inside the container
 and, only if that passes, records the result and asks before restarting it (`--yes` restarts, `--no-restart` prints the
 command). If `check_config` rejects the result, `configuration.yaml` and every generated file are put back and nothing is
-restarted. Ctrl-C, `kill` or a hangup before that point does the same. Putting files back is hash-checked: a file is only
+restarted. `check_config` echoes resolved `!secret` values, so its output is never printed as it is: `apply` and `remove`
+show at most 20 error-header lines (`Incorrect config`, `Setup of package`, `Invalid config`, ...) with every value from
+`vesselstack/secrets.yaml` and `secrets.yaml`, `token:`/`password:`/`api_key:`/`Authorization:` values and `Bearer` tokens
+replaced by `***` and control characters removed (handled in memory only, never written to a file or log). Home Assistant
+exits 0 for a package-merge error and prints "Successful config (partial)", so that, "Incorrect config" and "Setup of
+package" count as a rejection too. A run before anything is staged records the problems Home Assistant already has;
+only errors that are new after the change reject it (line numbers ignored), and one line says that Home Assistant
+already reported unrelated problems. If that first run cannot report (container unusable), any such error rejects.
+The `http` bind check of `lan dashboards` only looks at the exit code and discards the output. Ctrl-C, `kill` or a hangup before that point does the same. Putting files back is hash-checked: a file is only
 reverted when it still has exactly the bytes `apply` wrote; a file you changed in the meantime is kept, copied to
 `edited-<time>/` and listed. If an `apply` is ever cut off hard (power loss), `ha-setup status` and `vesselstackctl doctor`
 WARN that it did not finish; `sudo vesselstackctl ha-setup apply` or `remove` then rolls it back first (same hash check).

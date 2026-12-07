@@ -696,7 +696,10 @@ DOCKER = """#!/bin/sh
 echo "docker $*" >> "$CALLS"
 case "$*" in
   *"ps --status running --services"*) [ "${DOCKER_RUNNING:-1}" = 1 ] && echo homeassistant; exit 0 ;;
-  *check_config*) [ -f "$BASE/kill-on-check" ] && kill -TERM "$(cat "$BASE/shpid")"
+  *check_config*) # the first check_config run of a command is the baseline taken before staging: it passes
+                  n=$(cat "$BASE/ncheck" 2>/dev/null || echo 0); echo $((n+1)) > "$BASE/ncheck"
+                  [ "$n" -ge 1 ] || exit 0
+                  [ -f "$BASE/kill-on-check" ] && kill -TERM "$(cat "$BASE/shpid")"
                   [ -f "$BASE/check-fails" ] && { echo "Invalid config: bogus key"; exit 1; }; exit 0 ;;
   *restart*) [ -f "$BASE/restart-fails" ] && exit 1; exit 0 ;;
 esac
@@ -742,7 +745,7 @@ class ControllerTests(unittest.TestCase):
                     "SIGNALK_READ_TOKEN": "", "HOME": str(self.base)}
 
     def sh(self, body, env=None):
-        script = (f'set -euo pipefail\necho $$ > "$BASE/shpid"\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
+        script = (f'set -euo pipefail\necho $$ > "$BASE/shpid"\nrm -f "$BASE/ncheck"\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
                   'COMPOSE=(docker)\nusage() { echo usage >&2; }\n' + REGION + "\n" + body + "\n")
         return subprocess.run([BASH, "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                               env={**self.env, **(env or {})}, timeout=120)
@@ -779,7 +782,9 @@ class ControllerTests(unittest.TestCase):
         for snap in (before, after):
             snap.pop("root/config/ha-setup.json")   # only its timestamp differs
         self.assertEqual(after, before)
-        self.assertFalse(any("restart" in c or "check_config" in c for c in self.docker_calls()[calls:]))
+        again = self.docker_calls()[calls:]
+        self.assertFalse(any("restart" in c for c in again))
+        self.assertLessEqual(sum("check_config" in c for c in again), 1)   # only the baseline taken before staging
 
     def test_a_users_own_homeassistant_section_is_left_byte_identical(self):
         own = "homeassistant:\n  name: Mine\n  unit_system: metric\n\ndefault_config:\n"
@@ -865,10 +870,10 @@ class ControllerTests(unittest.TestCase):
             if applied:
                 self.sh("ha_setup_apply --yes")
             for body in ("ha_setup_plan", "ha_setup_plan --json", "ha_setup_status", "ha_setup_command", "ha_setup_command plan"):
-                before = {k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid")}
+                before = {k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid", "ncheck")}
                 proc = self.sh(body)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual({k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid")}, before, body)
+                self.assertEqual({k: v for k, v in snapshot(self.base).items() if k not in ("calls", "shpid", "ncheck")}, before, body)
 
     def test_usage_errors(self):
         for body in ("ha_setup_command bogus", "ha_setup_apply --bogus", "ha_setup_remove --bogus", "ha_setup_command status extra"):

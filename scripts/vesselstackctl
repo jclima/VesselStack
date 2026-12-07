@@ -3096,9 +3096,47 @@ ha_running() {
     "${COMPOSE[@]}" ps --status running --services 2>/dev/null </dev/null | grep -Fx homeassistant >/dev/null
 }
 
-# Home Assistant's own validation of /config, run inside the container. Prints its output on failure.
+# Home Assistant's own validation of /config, run inside the container. Its raw output can contain secrets: show it only through ha_check_verify.
 ha_check_config() {
     "${COMPOSE[@]}" exec -T homeassistant python3 -m homeassistant --script check_config -c /config </dev/null
+}
+
+# check_config prints resolved !secret values, so its output is never shown as it is: hasetup.py check-summary keeps
+# only the error-header lines, masks every value of the secrets files and strips control characters.
+# Run before anything is staged: the problems Home Assistant already reports, as masked, normalised lines.
+HA_CHECK_BASELINE='' HA_CHECK_BASE_STATE=none HA_CHECK_BASE_RC=0
+ha_check_baseline() {
+    local out rc=0 base brc=0
+    HA_CHECK_BASELINE='' HA_CHECK_BASE_STATE=none HA_CHECK_BASE_RC=0
+    ha_running || return 0
+    out=$(ha_check_config 2>&1) || rc=$?
+    base=$(printf '%s\n' "$out" | ha_setup_tool check-summary --exit-code "$rc" --emit-baseline 2>/dev/null) || brc=$?
+    out=''
+    if [ "$brc" -eq 0 ]; then
+        HA_CHECK_BASELINE=$base HA_CHECK_BASE_STATE=ok HA_CHECK_BASE_RC=$rc
+    fi
+    return 0
+}
+
+# Home Assistant's validation after a change. Returns 0 when it passes (or reports only problems that existed
+# before this change; a one-line note says so) and 1 when the change is rejected, with a masked summary on stderr.
+ha_check_verify() {
+    local out rc=0 summary vrc=0
+    out=$(ha_check_config 2>&1) || rc=$?
+    summary=$(printf '%s\n' "$out" | HA_CHECK_BASELINE=$HA_CHECK_BASELINE ha_setup_tool check-summary \
+        --exit-code "$rc" --baseline-state "$HA_CHECK_BASE_STATE" --baseline-rc "$HA_CHECK_BASE_RC" 2>/dev/null) || vrc=$?
+    out=''
+    case "$vrc" in
+        0) return 0 ;;
+        3) echo "Home Assistant already reported configuration problems unrelated to this change; they were left as they are."
+           return 0 ;;
+    esac
+    if [ -n "$summary" ]; then
+        printf '%s\n' "$summary" | tail -n 20 >&2
+    else
+        echo "Home Assistant's check_config failed (its output is not shown because it can contain secrets)." >&2
+    fi
+    return 1
 }
 
 ha_setup_backup_init() {
@@ -3213,7 +3251,7 @@ ha_setup_on_signal() {
 }
 
 ha_setup_apply_run() {
-    local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 out flags title
+    local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 flags title
     flags=()
     ha_running || {
         echo "Home Assistant is not running; start it first (sudo vesselstackctl start). Apply checks the new configuration inside the container before anything is restarted." >&2
@@ -3229,6 +3267,7 @@ ha_setup_apply_run() {
     [ "$force" -eq 1 ] && flags+=(--force)
     [ "$answers" -eq 1 ] && flags+=(--answers-stdin)
     ha_setup_backup_init || return 1
+    ha_check_baseline
     HA_APPLY_OPEN=1
     HA_APPLY_BLOCK=0
     ha_setup_tool stage --block-plan "$plan" --result "$result" ${flags[@]+"${flags[@]}"} || { rc=$?; HA_APPLY_OPEN=0; return "$rc"; }
@@ -3247,9 +3286,8 @@ ha_setup_apply_run() {
         check=1
     fi
     if [ "$check" = 1 ]; then
-        if ! out=$(ha_check_config 2>&1); then
+        if ! ha_check_verify; then
             [ "$changed_block" -eq 0 ] || ha_pkg_restore
-            printf '%s\n' "$out" | tail -n 20 >&2
             if ha_setup_rollback; then
                 echo "Home Assistant rejected the new configuration; the previous files were restored and nothing was restarted." >&2
             else
@@ -3295,7 +3333,7 @@ ha_setup_apply() {
 }
 
 ha_setup_remove_run() {
-    local restart=$1 result=$2 purge=$3 state out rc=0 removed_block=0 pflag
+    local restart=$1 result=$2 purge=$3 state rc=0 removed_block=0 pflag
     pflag=()
     [ "$purge" -eq 0 ] || pflag+=(--purge)
     if [ -d "$HA_SETUP_BACKUP_DIR/pending" ]; then
@@ -3313,15 +3351,15 @@ ha_setup_remove_run() {
     esac
     if [ "$removed_block" -eq 1 ]; then
         ha_setup_backup_init || return 1
+        ha_check_baseline
         ha_pkg_unwrite </dev/null || rc=$?
         if [ "$rc" -ne 0 ]; then
             [ "$rc" -ne 11 ] || { ha_pkg_manual_help_broken; return 3; }
             return 1
         fi
         if ha_running; then
-            if ! out=$(ha_check_config 2>&1); then
+            if ! ha_check_verify; then
                 ha_pkg_restore
-                printf '%s\n' "$out" | tail -n 20 >&2
                 echo "Home Assistant rejected the configuration without the block; the previous configuration.yaml was restored and nothing was removed." >&2
                 return 1
             fi

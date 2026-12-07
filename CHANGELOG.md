@@ -44,6 +44,11 @@ Semantic Versioning.
   (registry platform names and ids, the `packages:` include line) is validated before it is printed, else a generic
   message is shown. Rollback: remove the block with `ha-setup remove`; the
   rest is read only.
+  `check_config` output is never printed as Home Assistant writes it (it echoes resolved `!secret` values): `apply` and
+  `remove` show at most 20 error-header lines with every value from the secrets files, `token:`/`password:`/`api_key:`/
+  `Authorization:` values and `Bearer` tokens masked as `***` and control characters removed, and an exit-0 "Successful
+  config (partial)" or "Setup of package" error now counts as a rejection; problems Home Assistant already reported
+  before the change (compared by a baseline run before staging) do not block it.
 - **The example Lovelace file is retired.** The installer no longer writes
   `homeassistant/vesselstack-dashboard.example.yaml` (its placeholder entities never existed); a copy from an earlier
   version is left in place and can be deleted. It also installs `ha-setup/` next to `displays/` (code only; nothing is
