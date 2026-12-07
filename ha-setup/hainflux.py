@@ -245,10 +245,25 @@ def influx_ok_for_noop(c, section, entry) -> bool:
     if len(existing) != 1:
         return False
     auth = existing[0]
-    return (auth.get("status", "active") == "active" and bool(entry["_token"]) and auth.get("token") == entry["_token"]
+    return (auth.get("status", "active") == "active" and bool(entry["_token"])
+            and (auth.get("token") == entry["_token"] or (not auth.get("token") and write_probe(c, entry["_token"])))
             and influx_tokens.perm_key(auth.get("permissions") or [])
             == influx_tokens.perm_key(influx_tokens.write_permissions(org_id, ids[0]))
             and (not section.get("auth_id") or section.get("auth_id") == auth.get("id")))
+
+
+def write_probe(c, token) -> bool:
+    """True when ``token`` can write to the bucket (an empty write: 204 for a valid token). InfluxDB 2.9 does not
+    return token values in authorization listings, so this is how a stored token is recognised as still good."""
+    if not token:
+        return False
+    req = urllib.request.Request(f"{c['base']}/api/v2/write?org={urllib.parse.quote(c['org'])}&bucket={urllib.parse.quote(c['bucket'])}",
+                                 data=b"", method="POST", headers={"Authorization": f"Token {token}"})
+    try:
+        with datapath()._OPENER.open(req, timeout=15) as response:
+            return response.status == 204
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
 
 
 def count_points(c, minutes):
@@ -633,7 +648,8 @@ def cmd_others_remain(args):
 
 def _mint_write(c, current):
     try:
-        return influx_tokens.mint(datapath(), c["base"], c["admin"], c["org"], [c["bucket"]], current, DESCRIPTION, "write")
+        return influx_tokens.mint(datapath(), c["base"], c["admin"], c["org"], [c["bucket"]], current, DESCRIPTION, "write",
+                                  probe=lambda tok: write_probe(c, tok))
     except influx_tokens.MintError as exc:
         raise Fail(str(exc))
     except (urllib.error.URLError, OSError, ValueError, datapath().StepFailed) as exc:

@@ -42,6 +42,8 @@ class FakeInflux:
     def __init__(self, buckets=("signalk", "homeassistant")):
         self.buckets = {name: f"bkt{i}" for i, name in enumerate(buckets)}
         self.auths, self.counter, self.points, self.log, self.down = [], 0, 3, [], False
+        self.redact = False   # InfluxDB 2.9 returns no token values when listing authorizations
+        self.written = set()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,14 +60,14 @@ class FakeInflux:
                 body = json.loads(self.rfile.read(length)) if length else None
                 outer.log.append((method, url.path))
                 token = (self.headers.get("Authorization") or "").replace("Token ", "")
-                if token not in (INFLUX_ADMIN, INFLUX_READ):
+                if token not in (INFLUX_ADMIN, INFLUX_READ) and url.path != "/api/v2/write":
                     return self.reply(401, {"message": "bad token"})
                 if method == "GET" and url.path == "/api/v2/buckets":
                     name = parse_qs(url.query)["name"][0]
                     bid = outer.buckets.get(name)
                     return self.reply(200, {"buckets": [{"name": name, "id": bid, "orgID": "org1"}] if bid else []})
                 if method == "GET" and url.path == "/api/v2/authorizations":
-                    return self.reply(200, {"authorizations": [dict(a) for a in outer.auths]})
+                    return self.reply(200, {"authorizations": [dict(a, token="") if outer.redact else dict(a) for a in outer.auths]})
                 if method == "DELETE" and url.path.startswith("/api/v2/authorizations/"):
                     aid = url.path.rsplit("/", 1)[1]
                     outer.auths = [a for a in outer.auths if a["id"] != aid]
@@ -76,6 +78,8 @@ class FakeInflux:
                             "description": body["description"], "permissions": body["permissions"]}
                     outer.auths.append(auth)
                     return self.reply(201, auth)
+                if method == "POST" and url.path == "/api/v2/write":
+                    return self.reply(204 if any(a["token"] == token for a in outer.auths) else 401, b"")
                 if method == "POST" and url.path == "/api/v2/query":
                     if token != INFLUX_READ:
                         return self.reply(403, {"message": "no"})
@@ -384,6 +388,16 @@ class EnableTests(Base):
         self.assertEqual(self.ha.requests, ha_requests)
         posts = [e for e in self.influx.log[len(influx_log):] if e[0] in ("POST", "DELETE")]
         self.assertEqual(posts, [])
+
+    def test_second_enable_is_a_noop_when_influx_hides_token_values(self):
+        self.influx.redact = True
+        self.assertEqual(self.enable()[0], 0)
+        before, posts = self.tree(), len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and "write" not in e[1]])
+        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("already set up", out)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and "write" not in e[1]]), posts)
 
     def test_adopts_an_entry_that_already_points_at_our_bucket(self):
         eid = self.ha.add_entry(token="HAND-MADE-TOKEN-0001")

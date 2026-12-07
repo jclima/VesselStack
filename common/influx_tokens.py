@@ -64,9 +64,11 @@ def delete_authorization(dp, base: str, admin: str, auth_id: str) -> None:
     dp.http_json("DELETE", f"{base}/api/v2/authorizations/{urllib.parse.quote(auth_id)}", admin)
 
 
-def mint(dp, base: str, admin: str, org: str, buckets, current: str, description: str, kind: str = "read") -> dict:
+def mint(dp, base: str, admin: str, org: str, buckets, current: str, description: str, kind: str = "read", probe=None) -> dict:
     """Returns {"token", "created", "id", "org_id", "bucket_ids"}. kind "read": orgs and dbrp read plus read on each
-    existing bucket in ``buckets``; kind "write": write on the one bucket ``buckets[0]``."""
+    existing bucket in ``buckets``; kind "write": write on the one bucket ``buckets[0]``.
+    InfluxDB 2.9 no longer returns token values when listing authorizations; then ``probe(current)`` (a callable that
+    returns True when ``current`` really works) decides whether the single matching authorization can be reused."""
     wanted = list(buckets) if kind == "read" else list(buckets)[:1]
     org_id, ids = find_buckets(dp, base, admin, org, wanted)
     if kind == "read":
@@ -76,7 +78,8 @@ def mint(dp, base: str, admin: str, org: str, buckets, current: str, description
     else:
         raise MintError(f"unknown token kind {kind!r}")
     existing = list_by_description(dp, base, admin, org_id, description)
-    if (current and len(existing) == 1 and existing[0].get("token") == current
+    if (current and len(existing) == 1
+            and (existing[0].get("token") == current or (not existing[0].get("token") and probe is not None and probe(current)))
             and existing[0].get("status", "active") == "active"
             and perm_key(existing[0].get("permissions") or []) == perm_key(perms)):
         return {"token": current, "created": False, "id": existing[0].get("id", ""), "org_id": org_id, "bucket_ids": ids}
