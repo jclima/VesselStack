@@ -3276,7 +3276,7 @@ ha_influx_installer_check() {
     [ -x "$ctl" ] || return 0
     out=$("$ctl" ha-influx check 2>&1) || true
     [ -z "$out" ] || printf '%s\n' "$out"
-    if [ "$HOMEASSISTANT_INFLUXDB" = true ] && printf '%s' "$out" | grep -q 'no InfluxDB entry'; then
+    if [ "$HOMEASSISTANT_INFLUXDB" = true ] && grep -q 'no InfluxDB entry' <<<"$out"; then
         echo "run: sudo vesselstackctl ha-influx enable"
     fi
     return 0

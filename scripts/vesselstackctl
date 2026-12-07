@@ -3660,7 +3660,12 @@ ha_influx_disable() {
             if ha_influx_tool others-remain --who influx </dev/null; then
                 echo "Home Assistant: the managed packages block stays (the starter files still use it)."
             else
-                ha_pkg_unwrite </dev/null && removed_block=1 || { ha_influx_forget_token; return 1; }
+                if ha_pkg_unwrite </dev/null; then
+                    removed_block=1
+                else
+                    ha_influx_forget_token
+                    return 1
+                fi
             fi ;;
         manual) echo "Home Assistant: configuration.yaml has the packages line you added yourself; remove the line that mentions $HA_INFLUX_PKG by hand." ;;
     esac
@@ -3735,8 +3740,8 @@ ha_influx_check() {
             started=$(docker inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null) || started=''
             flags+=(--ha-started-at "$started")
         fi
-        if "${COMPOSE[@]}" logs --no-color --since 30m homeassistant 2>&1 </dev/null \
-                | grep -qiE 'influx.*(error|exception|unable|failed)|(error|exception|failed).*influx'; then
+        halogs=$("${COMPOSE[@]}" logs --no-color --since 30m homeassistant 2>&1 </dev/null) || halogs=''
+        if grep -qiE 'influx.*(error|exception|unable|failed)|(error|exception|failed).*influx' <<<"$halogs"; then
             flags+=(--log-problem)
         fi
     fi
