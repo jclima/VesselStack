@@ -1831,7 +1831,7 @@ safe_data_path() {
 }
 install -d -m 0755 "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config" \
     "$VESSELSTACK_ROOT/boat-chat" "$VESSELSTACK_ROOT/control-panel" \
-    "$VESSELSTACK_ROOT/common" "$VESSELSTACK_ROOT/displays" "$VESSELSTACK_ROOT/installer"
+    "$VESSELSTACK_ROOT/common" "$VESSELSTACK_ROOT/displays" "$VESSELSTACK_ROOT/ha-setup" "$VESSELSTACK_ROOT/installer"
 install -d -m 0755 "$RELEASES_DIR"
 install -d -m 0755 "$VESSELSTACK_ROOT/systemd"
 [ ! -L "$VESSELSTACK_DATA" ] || fail_data_path "$VESSELSTACK_DATA is a symlink"
@@ -2023,11 +2023,18 @@ tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude
 # source checkout (often 0600/0700 under umask 077). The bridge runs as the
 # service user and needs read access; the tree holds no secrets and stays root-owned.
 chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/displays"
+# The Home Assistant starter (`vesselstackctl ha-setup`, opt-in, never run by this installer): root-owned code,
+# replaced as a whole so a removed file does not linger.
+rm -rf -- "$VESSELSTACK_ROOT/ha-setup"
+install -d -m 0755 "$VESSELSTACK_ROOT/ha-setup"
+tar -C "$SOURCE_ROOT/ha-setup" --exclude=__pycache__ --exclude="*.pyc" -cf - . \
+    | tar --no-same-owner -C "$VESSELSTACK_ROOT/ha-setup" -xf -
+chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
 # Keep a bundled, reviewed installer so the control panel can run preflight and
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays \
+        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -2266,14 +2273,11 @@ sed "s/__VESSELSTACK_RAW_BUCKET__/$INFLUXDB_RAW_BUCKET/g" "$SCRIPT_DIR/templates
     > "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 chmod 0644 "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 safe_data_path "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack"
-safe_data_path "$VESSELSTACK_DATA/homeassistant/vesselstack-dashboard.example.yaml" leaf
 install -d -m 0755 "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack"
 for blueprint in "$SCRIPT_DIR"/templates/homeassistant/blueprints/automation/vesselstack/*.yaml; do
     install -m 0644 "$blueprint" \
         "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack/$(basename "$blueprint")"
 done
-install -m 0644 "$SCRIPT_DIR/templates/homeassistant/lovelace-vesselstack.example.yaml" \
-    "$VESSELSTACK_DATA/homeassistant/vesselstack-dashboard.example.yaml"
 # The installed copy defaults to this installation's root, so a custom
 # VESSELSTACK_ROOT works without exporting it (the environment still overrides).
 # Render into a temporary file beside the target and rename it into place. A running
@@ -3261,4 +3265,7 @@ if [ "$START" -eq 1 ]; then
     component_disabled homeassistant && firstrun_ha_enabled=false
     firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
     signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
+    if [ "$firstrun_ha_enabled" = true ]; then
+        echo "Optional: ready-made Home Assistant sensors and a dashboard for this boat: sudo vesselstackctl ha-setup plan (then apply). Never run automatically."
+    fi
 fi

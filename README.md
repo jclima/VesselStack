@@ -1192,7 +1192,7 @@ speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fu
 each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
 provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
 `BOAT_NAME` (views Boat, Underway, Energy & comfort, System). The Comfort card lists every temperature and humidity sensor
-you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. It is never run by the installer
+you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. It is never run by the installer (which only prints a hint at the end of a `--start` run)
 and not part of the setup wizard.
 
 ```bash
@@ -1319,10 +1319,9 @@ physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the h
 sensors (H5100) were discovered and reported readings. The installer and doctor checks themselves are covered by unit
 tests only.
 
-The installer also places
-`/opt/vesselstack-data/homeassistant/vesselstack-dashboard.example.yaml` as a
-starter Lovelace view. Copy it into a dashboard only after replacing every
-`sensor.vesselstack_*` example with a real entity from the vessel. VesselStack
+The installer no longer places an example dashboard (`vesselstack-dashboard.example.yaml`); a copy left by an earlier
+version stays where it is and can be deleted. For ready-made sensors and a dashboard use the optional
+[`vesselstackctl ha-setup`](#starter-sensors-and-dashboard-ha-setup) command, which the installer never runs. VesselStack
 does not silently enable safety alerts or assume thresholds: Telegram alerts
 are [opt-in](#alerts) (`ALERTS_ENABLE=false` by default) and every threshold is asked
 explicitly, with a blank value leaving that alert off. The three Home Assistant
@@ -3663,7 +3662,7 @@ CI jobs have timeouts, the checkout is pinned to a commit, and a step compares t
 tests so stray files fail the job. `scripts/check-public-tree.py` also flags MMSI-like numbers, coordinates and
 carrier-grade NAT (Tailscale-range) addresses. Root-run Python helpers use `python3 -I` (isolated mode).
 
-The Home Assistant starter generator tests (`tests/test_ha_setup_units.py`, `_inventory.py`, `_render.py`, `_cli.py`) run on any host; the YAML round-trip and real-Jinja checks skip themselves when PyYAML or jinja2 is not installed (use a virtual environment with both to run them). They use synthetic Signal K documents (`tests/fixtures/signalk-self-*.json`) with no coordinates or identifiers. This changes tests only, with nothing to roll back at runtime.
+The Home Assistant starter generator tests (`tests/test_ha_setup_units.py`, `_inventory.py`, `_render.py`, `_cli.py`) run on any host; the YAML round-trip and real-Jinja checks skip themselves when PyYAML or jinja2 is not installed (use a virtual environment with both to run them). They use synthetic Signal K documents (`tests/fixtures/signalk-self-*.json`) with no coordinates or identifiers. `tests/test-distribution.sh` also compiles `ha-setup/*.py` and checks the example dashboard is gone; `tests/test-clean-install.sh` checks that the installer copies `ha-setup/` (root-owned, 0755) and generates nothing under `homeassistant/vesselstack` (that suite needs Linux and root and was not run on the development Mac). This changes tests only, with nothing to roll back at runtime.
 
 **Verification status.** The recent audit fixes in this README (settings grammar, installer guard rails, resume,
 alerts, firewall, compose, Mosquitto, Control Panel, Boat Chat, displays and Telegram) were unit-tested on a

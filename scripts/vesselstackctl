@@ -3110,7 +3110,7 @@ ha_setup_plan() {
 }
 
 ha_setup_status() {
-    ha_setup_tool status --block-state "$(ha_pkg_state)" "$@"
+    ha_setup_tool status --block-state "$(ha_pkg_state)"
 }
 
 ha_setup_apply_run() {

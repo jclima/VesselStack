@@ -34,6 +34,10 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release; 0.9.
   keeps the generated secrets file in step. Never run by the installer. Rollback: `sudo vesselstackctl ha-setup remove`
   (deletes the block and unedited generated files, lists edited ones). Not yet verified on a real Home Assistant; see
   VALIDATION.md. `ha-setup status` and `plan` do not take the lifecycle lock.
+- **The example Lovelace file is retired.** The installer no longer writes
+  `homeassistant/vesselstack-dashboard.example.yaml` (its placeholder entities never existed); a copy from an earlier
+  version is left in place and can be deleted. It also installs `ha-setup/` next to `displays/` (code only; nothing is
+  generated until you run `vesselstackctl ha-setup apply`). Release packages refuse to build without it.
 - The displays catalog's live probe reports whether `navigation.position` has a value (`has_position`, a yes/no flag; the
   position itself is never read).
 

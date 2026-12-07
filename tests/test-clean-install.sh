@@ -638,7 +638,10 @@ grep -q '^DISPLAYS_ENABLE=false$' "$APP_ROOT/config/vesselstack.env"
 grep -q '^DISPLAYS_BRIDGE_MQTT_USERNAME=vesselstack-bridge$' "$APP_ROOT/config/vesselstack.env"
 test -s "$APP_ROOT/config/grafana/dashboards/system-health.json"
 test -s "$DATA_ROOT/homeassistant/blueprints/automation/vesselstack/low-battery.yaml"
-test -s "$DATA_ROOT/homeassistant/vesselstack-dashboard.example.yaml"
+test ! -e "$DATA_ROOT/homeassistant/vesselstack-dashboard.example.yaml"
+test -s "$APP_ROOT/ha-setup/hasetup.py" && test -s "$APP_ROOT/ha-setup/readings.json"
+test "$(stat -c '%u:%a' "$APP_ROOT/ha-setup")" = 0:755
+test ! -e "$DATA_ROOT/homeassistant/vesselstack"
 # The data root is root-owned (service group, 0750); only leaf mount roots belong to
 # the accounts that write them.
 test "$(stat -c '%u:%a' "$DATA_ROOT")" = "0:750"
