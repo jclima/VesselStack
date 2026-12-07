@@ -3641,7 +3641,7 @@ ha_influx_enable_run() {
 }
 
 ha_influx_disable() {
-    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply
+    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr
     for arg in "$@"; do
         case "$arg" in
             --ha-token-stdin) from_stdin=1 ;;
@@ -3651,7 +3651,15 @@ ha_influx_disable() {
     done
     ha_setup_backup_init || return 1
     result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
-    ha_influx_tool plan --result "$result" >/dev/null 2>&1 || true
+    # plan exits 0, or 3 when something is user-managed or disabled (the result still names the entry); any other failure stops here.
+    perr=$(ha_influx_tool plan --result "$result" 2>&1 >/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+        rm -f -- "$result"
+        echo "Could not read the state of Home Assistant history in InfluxDB; nothing was changed." >&2
+        [ -z "$perr" ] || printf '%s\n' "$perr" >&2
+        return "$rc"
+    fi
+    rc=0
     entry_id=$(ha_setup_result "$result" ENTRY_ID)
     state_id=$(ha_setup_result "$result" STATE_ENTRY_ID)
     enabled=$(ha_setup_result "$result" ENABLED)

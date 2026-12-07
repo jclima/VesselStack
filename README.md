@@ -1425,7 +1425,7 @@ off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overri
 VesselStack package (`ha-setup`) still uses it (`ha-setup remove` likewise keeps the block while this package exists), runs
 `check_config`, deletes the InfluxDB entry (needs the administrator token again), deletes the InfluxDB authorization, and sets
 the setting to `false`. No restart is needed and no repair is left. History already recorded stays in the bucket until the
-30-day retention removes it. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
+30-day retention removes it. `disable` first reads the current state and stops with the error (changing nothing) when that fails. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
 (`config/.ha-influx-revoke-pending`) makes the next `ha-influx` command retry, and `doctor` warns meanwhile. By hand instead:
 delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/influxdb.yaml`; and revoke the
 `vesselstack-homeassistant-writer` token in the InfluxDB UI.

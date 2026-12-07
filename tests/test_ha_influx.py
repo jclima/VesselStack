@@ -561,6 +561,28 @@ class EnableTests(Base):
 
 
 class DisableTests(Base):
+    def test_disable_stops_with_the_error_when_plan_fails(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.storage().write_text("{not json")
+        before = (self.ha_dir / PKG).read_bytes(), self.cfg.read_bytes(), json.dumps(self.influx.auths, sort_keys=True)
+        rc, out, err = self.disable()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("not readable JSON", err)
+        self.assertIn("nothing was changed", err)
+        self.assertEqual(((self.ha_dir / PKG).read_bytes(), self.cfg.read_bytes(), json.dumps(self.influx.auths, sort_keys=True)), before)
+        self.assertEqual(self.env_value(), "true")
+
+    def test_disable_still_works_when_plan_says_the_entry_is_disabled(self):
+        self.assertEqual(self.enable()[0], 0)
+        entries = self.ha.read()
+        entries[0]["disabled_by"] = "user"
+        self.ha.write(entries)
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.ha.read(), [])
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.write_auths(), [])
+
     def test_disable_removes_package_first_then_entry_then_authorization(self):
         self.assertEqual(self.enable()[0], 0)
         rc, out, err = self.disable()
