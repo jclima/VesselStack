@@ -134,6 +134,12 @@ Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), the
 - [ ] Metric and US units both load; fuel rate in L/h and gal/h is accepted without a unit warning.
 - [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
 - [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
+- [ ] A user-owned `homeassistant: packages: !include_dir_named packages` section: after converting it to the explicit
+      mapping printed by `apply` (`vesselstack_boat: !include vesselstack/packages/boat.yaml`), `check_config` passes, the
+      boat package loads and `ha-setup status` reports the configuration as hand-wired. Unit tests only so far; the
+      `!include_dir_merge_named` variant needs the same check (each file split to one package).
+- [ ] With an entity already registered as `sensor.vesselstack_*` by another integration, `ha-setup plan` warns and Home
+      Assistant really names the new entity `_2` (the registry reading is unit-tested against a synthetic file only).
 - [ ] A user-owned `homeassistant:` section is left untouched; `ha-setup remove` restores the original `configuration.yaml`.
 - [ ] Kill `ha-setup apply` (Ctrl-C) after the files are staged: `configuration.yaml` and the files are back; edit a generated file
   after a hard stop and `apply`/`remove` keeps your edit and copies it to `edited-<time>/`.

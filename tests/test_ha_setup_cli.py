@@ -197,6 +197,117 @@ class PlanTests(Base):
         self.assertIn("add the line shown by apply yourself", out)
 
 
+
+class RegistryCollisionTests(Base):
+    """`plan` and `apply` read .storage/core.entity_registry (never write it) and only warn about id collisions."""
+
+    def planned(self):
+        seen = []
+        real = hasetup.registry_check
+
+        def spy(tree, planned):
+            seen.extend(planned)
+            return real(tree, planned)
+
+        with mock.patch.object(hasetup, "registry_check", spy):
+            self.run_tool("plan", "--block-plan", "add")
+        return seen
+
+    def write_registry(self, entities, raw=None):
+        d = self.ha / ".storage"
+        d.mkdir(mode=0o700, exist_ok=True)
+        text = raw if raw is not None else json.dumps({"version": 1, "minor_version": 17, "key": "core.entity_registry",
+                                                       "data": {"entities": entities, "deleted_entities": []}})
+        (d / "core.entity_registry").write_text(text)
+        return d / "core.entity_registry"
+
+    def test_planned_entities_carry_platform_and_unique_id(self):
+        planned = self.planned()
+        self.assertTrue(planned)
+        self.assertEqual({r["platform"] for r in planned} - {"rest", "template", "command_line"}, set())
+        self.assertIn("command_line", {r["platform"] for r in planned})
+        for row in planned:
+            self.assertTrue(row["entity_id"].startswith(("sensor.vesselstack_", "binary_sensor.vesselstack_")), row)
+            self.assertTrue(row["unique_id"].startswith("vesselstack_"), row)
+
+    def test_no_registry_means_no_warning(self):
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("entity registry", out)
+        self.assertEqual(json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"],
+                         {"checked": False, "note": "", "collisions": []})
+
+    def test_an_id_owned_by_another_platform_or_unique_id_is_warned_about(self):
+        planned = self.planned()
+        rest = next(r for r in planned if r["platform"] == "rest")
+        other = next(r for r in planned if r["platform"] == "template")
+        self.write_registry([
+            {"entity_id": rest["entity_id"], "platform": "mqtt", "unique_id": "synthetic-0001"},
+            {"entity_id": other["entity_id"], "platform": "template", "unique_id": "somebody_elses_template"},
+            {"entity_id": "sensor.unrelated", "platform": "mqtt", "unique_id": "synthetic-0002"},
+        ])
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"WARNING: {rest['entity_id']} is already registered by the mqtt platform", out)
+        self.assertIn(f"created as {rest['entity_id']}_2", out)
+        self.assertIn(f"WARNING: {other['entity_id']} is already registered with a different unique id", out)
+        self.assertNotIn("sensor.unrelated", out)
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"]
+        self.assertTrue(info["checked"])
+        self.assertEqual(sorted(h["entity_id"] for h in info["collisions"]), sorted([rest["entity_id"], other["entity_id"]]))
+        self.assertNotIn("synthetic-0001", json.dumps(info))   # other integrations' unique ids are never echoed
+
+    def test_the_suffix_skips_ids_that_are_taken_too(self):
+        row = self.planned()[0]
+        self.write_registry([{"entity_id": row["entity_id"], "platform": "mqtt", "unique_id": "a"},
+                             {"entity_id": row["entity_id"] + "_2", "platform": "mqtt", "unique_id": "b"}])
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"]
+        self.assertEqual(info["collisions"][0]["would_become"], row["entity_id"] + "_3")
+
+    def test_our_own_entities_from_an_earlier_apply_are_not_a_collision(self):
+        planned = self.planned()
+        self.write_registry([{"entity_id": r["entity_id"], "platform": r["platform"], "unique_id": r["unique_id"]} for r in planned])
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("WARNING", out)
+        self.assertTrue(json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])["registry"]["checked"])
+
+    def test_apply_prints_the_warning_but_still_applies_and_never_touches_the_registry(self):
+        row = self.planned()[0]
+        path = self.write_registry([{"entity_id": row["entity_id"], "platform": "mqtt", "unique_id": "synthetic-0001"}])
+        before = path.read_bytes()
+        code, out, err, values = self.stage()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(values["RESULT"], "ok")
+        self.assertIn(f"WARNING: {row['entity_id']} is already registered", out)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_an_unreadable_registry_is_a_note_not_a_failure(self):
+        for raw in ("{not json", "[]", json.dumps({"data": {}}), json.dumps({"data": {"entities": "x"}})):
+            self.write_registry([], raw=raw)
+            code, out, err = self.run_tool("plan", "--block-plan", "add")
+            self.assertEqual(code, 0, err)
+            self.assertIn("entity id collisions were not checked", out)
+            self.assertNotIn("WARNING", out)
+
+    def test_a_symlinked_registry_is_skipped_with_a_note(self):
+        real = self.base / "elsewhere.json"
+        real.write_text(json.dumps({"data": {"entities": []}}))
+        (self.ha / ".storage").mkdir(mode=0o700)
+        (self.ha / ".storage/core.entity_registry").symlink_to(real)
+        code, out, err = self.run_tool("plan", "--block-plan", "add")
+        self.assertEqual(code, 0, err)
+        self.assertIn("entity id collisions were not checked", out)
+
+    def test_a_registry_larger_than_one_mebibyte_is_still_read(self):
+        row = self.planned()[0]
+        filler = [{"entity_id": f"sensor.synthetic_{i}", "platform": "mqtt", "unique_id": f"synthetic-{i}-" + "x" * 40}
+                  for i in range(15000)]
+        path = self.write_registry(filler + [{"entity_id": row["entity_id"], "platform": "mqtt", "unique_id": "synthetic-z"}])
+        self.assertGreater(path.stat().st_size, 1 << 20)
+        self.assertIn(f"WARNING: {row['entity_id']}", self.run_tool("plan", "--block-plan", "add")[1])
+
+
 class StageTests(Base):
     token = TOKEN
 
@@ -560,7 +671,7 @@ esac
 exit 0
 """
 USER_CONFIG = "# my own settings\ndefault_config:\n\nautomation: !include automations.yaml\n"
-PKG_BLOCK = ("# BEGIN VESSELSTACK MANAGED packages - do not edit; remove with: sudo vesselstackctl ha-setup remove\n"
+PKG_BLOCK = ("# BEGIN VESSELSTACK MANAGED packages (generated by vesselstackctl; do not edit)\n"
              "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n# END VESSELSTACK MANAGED packages\n")
 HTTP_BLOCK = ("# BEGIN VESSELSTACK MANAGED http bind - do not edit; remove with: sudo vesselstackctl lan dashboards\n"
               "http:\n  server_host: 127.0.0.1\n# END VESSELSTACK MANAGED http bind\n")
