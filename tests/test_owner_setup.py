@@ -1,0 +1,75 @@
+import importlib.util
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location("owner_setup", Path(__file__).parents[1] / "control-panel" / "owner_setup.py")
+assert SPEC and SPEC.loader
+owner_setup = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(owner_setup)
+
+
+class OwnerSetupTests(unittest.TestCase):
+    def test_route_is_fixed_and_draft_resumes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            draft = owner_setup.save_draft(root, {"route": "bluetooth", "choices": {"adapter": "sensor", "unsafe": "drop"}})
+            self.assertEqual(draft["route"], "bluetooth")
+            self.assertEqual(draft, {"route": "bluetooth"})
+            self.assertEqual(owner_setup.read(root, directory)["draft"]["route"], "bluetooth")
+            with self.assertRaises(ValueError):
+                owner_setup.save_draft(root, {"route": "run-command"})
+
+    def test_evidence_distinguishes_adapter_from_traffic_and_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            result = owner_setup.read(root, directory)
+            self.assertIn(result["boundaries"]["traffic"], {"verified", "not verified"})
+            self.assertEqual(result["boundaries"]["reading"], "not verified")
+            self.assertEqual(result["history"].get("status"), "not verified")
+            self.assertTrue(result["storage"]["path"])
+            self.assertEqual({item["id"] for item in result["features"]}, {"displays", "bluetooth", "backup", "history"})
+
+    def test_first_can_observation_is_only_a_baseline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); (root / "config").mkdir()
+            owner_setup._RX_BASELINES.clear()
+            with mock.patch.object(owner_setup, "_adapter_evidence", side_effect=[{"serial_links": [], "can_interfaces": ["can0"], "rx_packets": {"can0": 10}, "status": "discovered"}, {"serial_links": [], "can_interfaces": ["can0"], "rx_packets": {"can0": 11}, "status": "discovered"}]):
+                first = owner_setup.read(root, directory, {})
+                second = owner_setup.read(root, directory, {})
+            self.assertEqual(first["boundaries"]["traffic"], "waiting for a change")
+            self.assertEqual(second["boundaries"]["traffic"], "verified")
+
+    def test_last_known_is_not_fresh_and_generator_reading_counts(self):
+        observed = {"observed_at": "2026-12-07T10:00:00Z", "value": 100.5, "unit": "h", "source": "Signal K",
+                    "source_path": "propulsion.generator.runTime", "label": "simulator"}
+        stale = lambda settings: [dict(observed, fresh=False)]
+        generator = lambda settings: [dict(observed, fresh=True)]
+        self.assertEqual(owner_setup._equipment_evidence({}, stale)["status"], "last known")
+        self.assertEqual(owner_setup._equipment_evidence({}, generator)["status"], "fresh")
+
+    def test_display_recommendation_follows_observed_source(self):
+        state = {"reading": {"sources": []}, "history": {"status": "not verified"}}
+        self.assertEqual(owner_setup._features({}, state)[0]["status"], "check-source")
+        state["reading"]["sources"] = ["Signal K"]
+        self.assertEqual(owner_setup._features({}, state)[0]["status"], "available")
+        self.assertEqual(owner_setup._features({"DISPLAYS_ENABLE": "true"}, state)[0]["status"], "enabled")
+
+    def test_history_requires_a_timestamped_equipment_row(self):
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc).isoformat()
+        self.assertTrue(owner_setup._saved_measurement("electrical.batteries.house.voltage", now))
+        self.assertFalse(owner_setup._saved_measurement("navigation.position", now))
+        self.assertFalse(owner_setup._saved_measurement("propulsion.generator.runTime", "not a timestamp"))
+
+    def test_history_never_uses_admin_token_as_read_evidence(self):
+        result = owner_setup._history({"INFLUXDB_RAW_BUCKET": "raw", "INFLUXDB_ORG": "boat", "INFLUXDB_TOKEN": "admin"}, "/tmp/boat-data")
+        self.assertEqual(result["status"], "not verified")
+
+
+if __name__ == "__main__":
+    unittest.main()

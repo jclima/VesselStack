@@ -513,6 +513,10 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
          panel_port, panel_bind,
          tunnel="Open the Control Panel through an SSH tunnel, then its Equipment tab",
          path="/?tab=equipment", monitor_host=False)
+    link("Set up boat data", "Boat", "Check data sources and local storage",
+         panel_port, panel_bind,
+         tunnel="Open the Control Panel through an SSH tunnel, then Set up boat data",
+         path="/?tab=setup", monitor_host=False)
 
     if env.get("NODERED_ENABLE", "false") == "true":
         link("Node-RED", "Data", "Flow editor (sign-in required)", port_of(env.get("NODERED_PORT"), 1880),
