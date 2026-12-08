@@ -270,6 +270,16 @@ class DatapathTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(list(self.signalk.glob("settings.json.vesselstack-*.bak")), [])
 
+    def test_a_provider_with_direct_interface_option_is_left_alone(self):
+        self.install_plugin()
+        owner = {"id": "my-can", "enabled": True, "pipeElements": [{"type": "providers/simple", "options": {"type": "NMEA2000", "interface": "can0"}}]}
+        path = self.signalk / "settings.json"
+        path.write_text(json.dumps({"pipedProviders": [owner]}))
+        before = path.read_bytes()
+        self.run_main()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(self.signalk.glob("settings.json.vesselstack-*.bak")), [])
+
     def test_no_provider_without_socketcan(self):
         self.write_env(SOCKETCAN_ENABLE="false")
         self.run_main()

@@ -14,6 +14,10 @@ connects selected readings to that record. Neither product requires the other.
 See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and the
 [connection guide](docs/VESSELTWIN.md).
 
+The onboard Homepage includes a static **VesselTwin connection guide** link. It is
+only an `href`: loading the local dashboard does not contact VesselTwin, monitor the
+guide, or fetch external widgets.
+
 > [!WARNING]
 > VesselStack is monitoring and diagnostics software.
 > VesselStack is not certified navigation, collision-avoidance, engine-control,
@@ -255,7 +259,7 @@ These features are off or inert until you deliberately enable them. Neither is n
 An optional VesselTwin connection uses the
 [VesselTwin for Signal K plugin](https://github.com/jclima/signalk-vesseltwin),
 pairing, and explicit reading opt-ins. Managed Docker/native Signal K modes preload the pinned
-plugin (version 0.2.3) by default; VesselStack does not enable, pair, or authorize readings for you.
+plugin (version 0.2.4) by default when the npm archive is reachable; VesselStack does not enable, pair, or authorize readings for you.
 See the [VesselTwin integration guide](docs/VESSELTWIN.md)
 for setup and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents,
 equipment and logbook records.
@@ -323,10 +327,10 @@ session), run the pinned release installer and answer the questions in the same 
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-The same release is also selected by `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
+A specific release (for example the 0.11.0 pre-release, on a lab Pi) is selected explicitly with `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
 
 ```bash
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.0 bash
@@ -936,7 +940,7 @@ nano vesselstack.env
 | `INFLUXDB_URL` | InfluxDB address used by Boat Chat and the alerts; default `http://127.0.0.1:8086` when absent |
 | `HOME_ASSISTANT_URL` | Home Assistant address used by Boat Chat and the displays bridge; default `http://127.0.0.1:8123` when absent |
 | `VESSELSTACK_UNTRUSTED_INTERFACE` | Network interface the firewall treats as untrusted; default `wlan0` when absent. 1-15 characters from letters, digits, `_`, `.`, `:` and `-`, not starting with `-` |
-| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` 0.2.3 (default `true`); existing mode ignores it, and `false` skips without uninstalling |
+| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` 0.2.4 when reachable (default `true`); an offline/unreachable optional archive warns and retries on a later run; existing mode ignores it, and `false` skips without uninstalling |
 | `SIGNALK_DATAPATH_AUTOCONFIG` | Managed Docker/native modes install `signalk-to-influxdb2` 2.3.0, add the NMEA 2000 provider and write the plugin's InfluxDB configuration (default `true`, see [Signal K and InfluxDB](#signal-k-and-influxdb)); existing mode ignores it, and `false` skips without removing anything |
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
@@ -1604,10 +1608,12 @@ grants to the managed modes' writer. A write-only token makes the plugin retry i
 and write nothing.
 
 Managed Docker and native installs preload the pinned, zero-runtime-dependency
-`signalk-vesseltwin` 0.2.3 package before Signal K starts. The archive is
-integrity-checked before publication; an existing plugin directory is preserved
-and never overwritten, so a boat that already has the plugin updates it from the
-Signal K App Store. When a re-run newly preloads the plugin into an
+`signalk-vesseltwin` 0.2.4 package before Signal K starts when the npm archive is
+available. The archive is integrity-checked before publication; an existing plugin
+directory is preserved and never overwritten, so a boat that already has the plugin
+updates it from the Signal K App Store. If the optional archive is unavailable, the
+local installation continues with the preload preference retained for a later retry.
+When a re-run newly preloads the plugin into an
 already-running Docker Signal K container, the installer restarts that container
 so the plugin loads. The preload also lists the plugin in
 `signalk/package.json` `dependencies` (created if missing, other keys kept) so a

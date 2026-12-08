@@ -63,7 +63,7 @@ terminal. The Pi needs no screen, keyboard, or browser, and nothing has to be
 opened or tunnelled:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
 The terminal questions come in short sections (boat, Signal K, NMEA 2000 / CAN,
@@ -136,11 +136,12 @@ not upgrade an installed system or remove Docker conflicts). `--config FILE` use
 installer stops before changing anything and lists these options. `--web-wizard` is the
 optional browser wizard (loopback only; needs a browser on the Pi or an `ssh -L` tunnel).
 
-The pinned URL above works for any published release, including a pre-release; add
-`--version 0.11.0` (`| sudo bash -s -- --version 0.11.0`) or set `VESSELSTACK_VERSION=0.11.0` for
-the same effect. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-points to whichever release GitHub marks Latest, which is not necessarily the newest release
-(every 0.5.x release was a pre-release), so it is a secondary option. The script installs the Debian
+The pinned URL above works for any published release, including a pre-release. To pick a release
+explicitly (for example the 0.11.0 pre-release on a lab Pi), use `--version 0.11.0`
+(`| sudo bash -s -- --version 0.11.0`) or set `VESSELSTACK_VERSION=0.11.0`. Pre-releases are for lab
+validation and should be pinned explicitly. The first-install command at the top of this section
+(`.../releases/latest/download/get-vesselstack.sh`) points to whichever release GitHub marks Latest,
+the boat-stable release (0.10.0 until 0.11.0 is promoted). The script installs the Debian
 prerequisites, asks before installing Docker Engine and Compose v2 from Docker's official apt
 repository (see the box above), downloads and checksum-verifies the
 release, asks the configuration questions in the terminal, then runs the installer dry run, the
@@ -518,12 +519,15 @@ doctor`. 0.4.3 and later build the index during installation, on upgrade and on
 
 ## Managed Signal K and VesselTwin preload
 
-Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.2.3 when
-`SIGNALK_VESSELTWIN_PRELOAD=true`. Preload, enablement, pairing, and reading
-permissions are separate steps; see [VESSELTWIN.md](VESSELTWIN.md). Offline
-Docker installs reuse a valid existing plugin and fail before mutation when it
-is missing; native Signal K is unsupported offline. Setting the flag false skips
-future preloads and never removes an existing plugin.
+Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.2.4 when
+`SIGNALK_VESSELTWIN_PRELOAD=true` and the optional npm archive is reachable.
+Preload, enablement, pairing, and reading permissions are separate steps; see
+[VESSELTWIN.md](VESSELTWIN.md). Offline or network-unavailable installs warn and
+continue locally when the plugin is missing, retaining the preference for a later
+retry; existing plugins are preserved. Integrity or unsafe-archive failures stop
+before publication. Setting the flag false skips future preloads and never removes
+an existing plugin. To upgrade an installed plugin, use Signal K's App Store or
+its documented npm upgrade path; VesselStack never overwrites an installed copy.
 
 ## Troubleshooting: Signal K not running / EACCES on package.json
 
