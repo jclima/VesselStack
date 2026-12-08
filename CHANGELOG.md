@@ -105,6 +105,13 @@ Semantic Versioning.
   generated until you run `vesselstackctl ha-setup apply`). Release packages refuse to build without it.
 - The displays catalog's live probe reports whether `navigation.position` has a value (`has_position`, a yes/no flag; the
   position itself is never read).
+- **`vesselstackctl doctor --wait [SECONDS]`.** Right after `update` or `start`, Home Assistant and some
+  containers are still starting, so `doctor` could exit non-zero for a stack that becomes healthy a minute
+  later. With `--wait` (default 180 s when given bare, 1 to 3600) `doctor` first re-checks only the service
+  health (the same probes `status` uses) every 5 s, prints one progress line, then runs the full `doctor`
+  once and returns its result. Plain `doctor` is unchanged. A bad value exits 2. Nothing in VesselStack runs
+  `doctor` itself after an update, so no automatic caller changed. Operational impact: none unless the option
+  is used. Rollback: drop the option.
 
 ### Changed
 

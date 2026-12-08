@@ -368,9 +368,14 @@ old password file lose access unless you add them through VesselStack (see
 
 ```bash
 cat /opt/vesselstack/config/installed-version     # the version you installed
-sudo vesselstackctl doctor                        # RESULT healthy
+sudo vesselstackctl doctor --wait                 # RESULT healthy
 sudo vesselstackctl status
 ```
+
+Home Assistant and other containers can still be starting right after the update, and a plain `doctor` then
+fails on their health probe. `doctor --wait [SECONDS]` (default 180, allowed 1 to 3600) re-checks only the
+service health every 5 seconds, then runs the full `doctor` once and returns its result. A bad value exits 2.
+Plain `doctor` is unchanged.
 
 Open Boat Chat and the Control Panel, and confirm the dashboards show live values. To go back,
 restore the verified pre-update backup (see [Rollback](#rollback)); downgrades are refused.

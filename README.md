@@ -695,9 +695,14 @@ need a local `Host` name: reach Boat Chat through `127.0.0.1` or `localhost`, or
 
 ```bash
 cat /opt/vesselstack/config/installed-version     # 0.9.1
-sudo vesselstackctl doctor                        # RESULT healthy (see note below)
+sudo vesselstackctl doctor --wait                 # RESULT healthy (see note below)
 sudo vesselstackctl status
 ```
+
+Home Assistant can take a minute or two to start after an update, and a plain `doctor` run during that time
+fails on its health probe. `doctor --wait [SECONDS]` (default 180, allowed 1 to 3600) re-checks only the service
+health every 5 seconds until it is healthy or the time is up, then runs the full `doctor` once and returns its
+result; a bad value exits 2, and plain `doctor` behaves as before.
 
 `doctor` now reports `RESULT attention required` while Signal K (Docker mode) or Home Assistant has no owner
 account, or Signal K security is off; run `sudo vesselstackctl claim` (see
@@ -1105,6 +1110,9 @@ sudo vesselstackctl urls
 `status` reports every required and enabled Compose service separately and
 exits nonzero when a required service or endpoint is unhealthy, so one running
 container cannot hide another that failed or stopped.
+Right after an update or start, run `sudo vesselstackctl doctor --wait [SECONDS]` (default 180, 1 to 3600): it
+first re-checks only the service health every 5 s, printing one progress line, then runs the full `doctor` once.
+Without `--wait`, `doctor` is unchanged and fails while a service is still starting.
 `vesselstackctl start` is also a complete first-start path: it configures
 enabled hardware and firewall policy, creates the MQTT ACL and password files when
 either is missing, starts services, and idempotently provisions InfluxDB history.
