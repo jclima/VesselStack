@@ -37,13 +37,11 @@ actual part; do not silently substitute it.
 | Role | Proposed candidate | Qualification note |
 |---|---|---|
 | Computer | Raspberry Pi 5, 8 GB | Confirm the board revision and asset label. |
-| Cooling | Raspberry Pi Active Cooler (official) | Fit and clearance are part of the bench record. |
 | Boot media | SanDisk MAX Endurance 64 GB microSDXC | Nomination only; verify current manufacturer part number and authenticity. |
 | Data disk | Samsung T7 Shield 1 TB USB SSD | Nomination only; record the exact capacity and USB cable. |
-| Data enclosure/cable | StarTech S2510BU33 USB 3.0-to-2.5-inch SATA enclosure | Nomination for a separately purchased SATA SSD if the T7 is not used; never claim both paths were tested. |
 | Bench power | Raspberry Pi 27 W USB-C Power Supply | Dry-land supply only; do not use it as an onboard power design. |
-| Bench enclosure | Raspberry Pi 5 Official Case with fan | Candidate only. Do not fit it over the Active Cooler until physical clearance is measured; a bare-board bench is acceptable. |
-| CAN/NMEA gateway | PEAK PCAN-USB, opto-decoupled/galvanically isolated version | Candidate gateway. Confirm the exact current PEAK SKU, connector adapter, Linux driver path, and Pi 5 behavior before purchase or use. |
+| Bench enclosure | [Official Raspberry Pi 5 Case](https://www.raspberrypi.com/products/raspberry-pi-5-case/) with its supplied fan and heatsink | Record fan operation and clearance. Use only on the dry bench. |
+| CAN/NMEA gateway | [PEAK PCAN-USB IPEH-002022](https://www.peak-system.com/products/hardware/external-pc-interfaces/pcan-usb/?L=1), opto-decoupled | Verify the received SKU, connector adapter and Linux driver on this exact Pi. |
 | CAN stimulus | Private, consented `candump` log replayed to `vcan0` | Keep the log outside the repository and redact/share nothing. A replay is not live-bus evidence. |
 
 The BOM remains the source for alternatives and cautions: [hardware bill of
@@ -104,7 +102,7 @@ its detailed sections. Test only a dock or lab machine with internet blocked:
 | Variant | Required treatment |
 |---|---|
 | Existing managed Docker Signal K | Carry the release tarball, checksum, and verified offline bundle; verify the bundle, load images, start with `VESSELSTACK_OFFLINE=true` and the matching wheelhouse, then check the local reading. |
-| Fresh managed Docker Signal K | Pre-provision any managed Signal K plugin state while online, or set the preload off as the runbook directs. A bundle alone does not create an offline first plugin install. |
+| Fresh managed Docker Signal K | Record the candidate version and its optional plugin behavior. A local-only build must start without the VesselTwin package. The stable baseline may require disabling preload explicitly. Verify the local telemetry path separately from plugin availability. |
 | Existing native Signal K | Test only the already-installed native instance with its documented package state. Do not call a first native offline installation supported; the runbook explicitly says it is not. |
 | Displays bridge enabled | Only test when its virtualenv was provisioned online and carried as directed. Otherwise mark the display path not qualified, not failed. |
 
@@ -123,7 +121,7 @@ mutating warnings, and cleanup.
    [Deployment §0](DEPLOYMENT.md#0-prerequisites-and-read-only-pre-flight),
    then the installation dry-run. Keep the bench data and backup paths on
    separate media where possible.
-2. **Offline startup.** Follow [Deployment §3.5.3](DEPLOYMENT.md#353-offline-install-with-the-internet-blocked)
+2. **Offline startup.** Follow the offline-install rehearsal in [Deployment §3.5](DEPLOYMENT.md#35-rehearsals-do-all-of-these-before-the-boat)
    and [§4](DEPLOYMENT.md#4-the-carry-bundle). Verify the checksum and bundle
    before loading anything. Record the setup timer, not the imaging timer.
 3. **Private replay soak.** Create `vcan0`, replay a private log with the
@@ -132,7 +130,7 @@ mutating warnings, and cleanup.
    Record daily `doctor`, recent logs, disk space, and whether replay data is
    visible. Delete private replay copies after evidence capture.
 4. **Backup and restore.** Use the verified backup and restore commands in
-   [Deployment §3.5.2](DEPLOYMENT.md#352-rehearsals), including the background
+   the backup rehearsal in [Deployment §3.5](DEPLOYMENT.md#35-rehearsals-do-all-of-these-before-the-boat), including the background
    restore with the SSH client killed and `restore --status --follow`. Keep the
    restore archive off the Pi and remove secret-bearing temporary trees only
    after verification.
