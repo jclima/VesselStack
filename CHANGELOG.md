@@ -14,6 +14,20 @@ Semantic Versioning.
 
 ### Fixed
 
+- **The InfluxDB read token is kept across updates.** InfluxDB 2.9 returns authorizations without token values, so
+  the installer never recognised the stored `vesselstack-stack-reader` token, and every installer run (so every
+  `vesselstackctl update`) deleted and re-created it. Each run therefore issued a new token, rewrote
+  `INFLUXDB_READ_TOKEN` in `vesselstack.env` and the token in `boat-chat.env`, and recreated Grafana to pick it up.
+  When the listing has no token value, the installer now checks the stored token instead: it can read a VesselStack
+  bucket, cannot write to it and cannot list authorizations. Only then is it kept, and nothing is rewritten or
+  recreated. A token that fails a check (rejected, can write, can list) is replaced as before; a server error during
+  a check deletes nothing and the installer warns. When the token cannot be created or verified (InfluxDB down,
+  server error, rate limit, network error) the installer no longer hands the admin token to Grafana, Boat Chat and the
+  alerts: a stored read token is kept and nothing is rewritten, a first install leaves the read token empty (those
+  services cannot read InfluxDB until a later run succeeds), and an admin token stored by an earlier fallback is left
+  as it is and replaced by the next good run. In every case the installer warns and writes
+  `config/.influx-read-token-fallback`, and `doctor` warns until you rerun the installer or `sudo vesselstackctl update`
+  once InfluxDB is healthy.
 - **Documentation:** the 0.10.1 notes told users to set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
   `sudo vesselstackctl start`, which does not render the Bluetooth override (only the installer does). They now say to set
   it before `vesselstackctl update`, or to rerun the installer with `--start`.
@@ -134,8 +148,9 @@ run on the boat.
   root only.
 - **Read-only InfluxDB token.** The installer creates `INFLUXDB_READ_TOKEN` (`vesselstack-stack-reader`,
   read on orgs, DBRP and each VesselStack bucket only); Grafana, Boat Chat and the alerts use it instead
-  of the admin token. If it cannot be created the installer warns, keeps the admin token for them and
-  writes `config/.influx-read-token-fallback`; `doctor` warns until the installer is rerun.
+  of the admin token. If it cannot be created the installer warns and writes
+  `config/.influx-read-token-fallback`; `doctor` warns until the installer is rerun (see Unreleased: the admin
+  token is no longer handed out as a fallback).
 - **MQTT bind address.** New `MQTT_BIND_ADDRESS` (empty = `VESSELSTACK_DATA_BIND_ADDRESS`, loopback by
   default) lets displays reach MQTT without exposing InfluxDB or Prometheus. The installer warns when
   Docker Engine is older than 28, which lets devices on the same segment reach ports published on
