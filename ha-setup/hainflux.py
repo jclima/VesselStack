@@ -165,25 +165,28 @@ def _is_local_ip(ip, addresses) -> bool:
 
 
 def local_address(host: str, env=None) -> bool:
-    """True for localhost, a loopback address, or an address that is in this machine's interface address list. A host name
-    is resolved and EVERY address it resolves to must qualify. Any error is False."""
+    """True for the literal name localhost, a loopback IP literal, or an IP literal that is in this machine's interface address
+    list. No other host name is accepted and no name is ever resolved here: a name that resolved to a local address at check
+    time could resolve elsewhere when the connection is made (DNS rebinding). Any error is False."""
     host = (host or "").strip().strip("[]").lower()
-    if not host:
-        return False
     if host == "localhost":
         return True
     ip = _parse_ip(host)
-    try:
-        if ip is not None:
-            return _is_local_ip(ip, set() if ip.is_loopback else interface_addresses(env))
-        resolved = {info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
-        ips = [_parse_ip(a) for a in resolved]
-        if not ips or any(i is None for i in ips):
-            return False
-        addresses = interface_addresses(env) if not all(i.is_loopback for i in ips) else set()
-        return all(_is_local_ip(i, addresses) for i in ips)
-    except (OSError, ValueError, UnicodeError):
+    if ip is None:
         return False
+    try:
+        return _is_local_ip(ip, set() if ip.is_loopback else interface_addresses(env))
+    except (OSError, ValueError):
+        return False
+
+
+def connect_url(url: str) -> str:
+    """The URL to connect to: the literal name localhost becomes the fixed address 127.0.0.1 so no name is ever resolved."""
+    parts = urllib.parse.urlsplit(url)
+    if (parts.hostname or "").lower() == "localhost":
+        port = f":{parts.port}" if parts.port else ""
+        return urllib.parse.urlunsplit((parts.scheme, "127.0.0.1" + port, "", "", ""))
+    return url
 
 
 def check_ha_url(url: str) -> str:
@@ -201,6 +204,10 @@ def check_ha_url(url: str) -> str:
         raise Fail("HOME_ASSISTANT_URL must not contain a user name or password")
     if parts.query or parts.fragment or parts.path.strip("/"):
         raise Fail("HOME_ASSISTANT_URL must be only the scheme, host and port of Home Assistant")
+    if _parse_ip(host) is None and host.strip("[]").lower() != "localhost":
+        raise Fail(f"HOME_ASSISTANT_URL ({shown}) uses a host name; use an IP address of this machine (for example "
+                   "http://127.0.0.1:8123) or the literal name localhost. Host names are refused because the name could resolve "
+                   "elsewhere when the connection is made and the tokens would be sent there")
     if not local_address(host):
         raise Fail(f"HOME_ASSISTANT_URL ({shown}) is not on this machine; the Home Assistant administrator token and the new "
                    "InfluxDB write token are only sent to a loopback address or an address of this machine. Set HOME_ASSISTANT_URL "
@@ -502,7 +509,7 @@ class HA:
         if not HA_TOKEN_RE.match(token or ""):
             raise Fail("that does not look like a Home Assistant long-lived access token")
         check_ha_url(base)
-        self.base, self.token = base, token
+        self.base, self.token = connect_url(base), token
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), influx_tokens.NoRedirect)
 
     def call(self, method, path, body=None, timeout=60, expect=None):

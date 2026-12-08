@@ -180,6 +180,7 @@ image, so it is not part of the repository's test layout.
       InfluxDB authorization `vesselstack-homeassistant-writer` is gone (`influx auth list`), `HOMEASSISTANT_INFLUXDB=false`, and
       after a Home Assistant restart Repairs shows nothing about InfluxDB.
 - [ ] `sudo vesselstackctl ha-influx rotate`: points keep arriving and the old authorization id is gone.
+- [ ] With `HOME_ASSISTANT_URL` set to a host name (not `localhost`), `sudo vesselstackctl ha-influx plan` or `enable` refuses before asking for a token and says to use an IP address.
 - [ ] A hand-made `influxdb:` section, or an entry for another bucket, makes `enable` exit 3 and change nothing.
 - [ ] Stop InfluxDB, run `disable`: the revoke is left pending (`config/.ha-influx-revoke-pending`, a `doctor` WARN) and the next
       `ha-influx` command with InfluxDB running deletes the authorization.

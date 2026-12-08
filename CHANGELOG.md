@@ -25,7 +25,7 @@ Semantic Versioning.
   downgrading below this release run it first. See the README section "Home Assistant history in InfluxDB".
   A disabled InfluxDB entry is refused with exit 3 before anything is made; a failed `enable` removes the filters package only when
   it did not exist before and no matching entry exists; the write token is replaced create-first, delete-last.
-  `ha-influx` only talks to Home Assistant at a loopback or local address (`HOME_ASSISTANT_URL`, no user info), prints text from Home Assistant
+  `ha-influx` only talks to Home Assistant at a loopback or local IP address or the name `localhost` (`HOME_ASSISTANT_URL`, no user info; other host names are refused so a rebinding DNS answer cannot redirect the tokens, and `localhost` is connected as 127.0.0.1), prints text from Home Assistant
   without control characters, and adopts a lost-answer entry only when it is verifiably VesselStack's.
   "An address of this machine" means an address in the interface list (`ip -o addr`), not one that `bind()` accepts (that is
   fail-open with `net.ipv4.ip_nonlocal_bind=1`); a host name must resolve only to such addresses; anything unparsable is refused.

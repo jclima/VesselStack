@@ -925,6 +925,7 @@ start_stack() {
     sync_prometheus_config || return 1
     services_text=$(selected_services) || return 1
     while IFS= read -r service; do [ -z "$service" ] || services+=("$service"); done <<< "$services_text"
+    ha_influx_guard
     if [ "${#services[@]}" -gt 0 ]; then
         "${COMPOSE[@]}" up -d "${services[@]}"
     fi
@@ -3482,7 +3483,7 @@ ha_influx_tool() {
 ha_influx_block_state() {
     local state
     state=$(ha_pkg_state </dev/null)
-    if [ "$state" = manual ] && ha_influx_tool block-wired </dev/null; then state=manual-wired; fi
+    if [ "$state" = manual ] && ha_influx_tool block-wired </dev/null; then state="manual-wired"; fi
     printf '%s' "$state"
 }
 
@@ -4625,7 +4626,6 @@ for line in sys.stdin:
 # Clears the manual-stop mark (see above) with one restart of each marked running container. Never fatal.
 repair_manual_stop_flags() {
     local name
-    ha_influx_guard
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         echo "NOTE: Docker had marked $name as manually stopped, so it would not start after a reboot; restarting it once to clear the mark." >&2
