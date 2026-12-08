@@ -391,6 +391,9 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
 # Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
 : "${HOMEASSISTANT_BLUETOOTH:=false}"
+# Optional: Home Assistant history in the InfluxDB bucket (set by `vesselstackctl ha-influx enable`; the installer
+# never creates the entry itself: that needs a Home Assistant administrator's token).
+: "${HOMEASSISTANT_INFLUXDB:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
@@ -751,6 +754,10 @@ esac
 case "$HOMEASSISTANT_BLUETOOTH" in
     true|false) ;;
     *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
+esac
+case "$HOMEASSISTANT_INFLUXDB" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_INFLUXDB must be true or false" >&2; exit 1 ;;
 esac
 # BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
 # Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
@@ -1170,6 +1177,7 @@ VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 HOMEASSISTANT_BLUETOOTH
+HOMEASSISTANT_INFLUXDB
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -2046,7 +2054,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
     "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
-    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$VESSELSTACK_ROOT/common/"
+    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/influx_tokens.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
 # GNU tar run as root keeps the archive's modes, which are only as readable as the
@@ -2986,6 +2994,11 @@ if [ "$START" -eq 1 ]; then
     env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
         VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" homepage remove-heimdall || \
         echo "WARN: could not remove the old Heimdall container; run: sudo vesselstackctl homepage remove-heimdall" >&2
+    # Never let Home Assistant (re)start with the InfluxDB filters package but without its InfluxDB entry (a failing YAML
+    # import and an error repair): the guard moves such a package aside. Quiet, and a no-op when the package does not exist.
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-influx guard --stop || \
+        echo "WARN: could not check the Home Assistant InfluxDB filters package; run: sudo vesselstackctl ha-influx guard" >&2
     # Broker access files were already rendered by sync_mqtt_access above.
     selected_services=()
     for core in "${CORE_COMPONENTS[@]}"; do
@@ -3304,6 +3317,21 @@ print("yes" if ok else "no")
     return 0
 }
 # END firstrun-check
+
+# Home Assistant history in InfluxDB (`vesselstackctl ha-influx`, opt-in): the installer only checks and reports, warn-only.
+# It cannot create the entry (that needs a Home Assistant administrator's token) and never writes the filters package.
+ha_influx_installer_check() {
+    local ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl} out
+    component_disabled homeassistant && return 0
+    [ -x "$ctl" ] || return 0
+    out=$("$ctl" ha-influx check 2>&1) || true
+    [ -z "$out" ] || printf '%s\n' "$out"
+    if [ "$HOMEASSISTANT_INFLUXDB" = true ] && grep -q 'no InfluxDB entry' <<<"$out"; then
+        echo "run: sudo vesselstackctl ha-influx enable"
+    fi
+    return 0
+}
+ha_influx_installer_check || true
 
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true
