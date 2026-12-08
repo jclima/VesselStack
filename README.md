@@ -3635,7 +3635,8 @@ original store. VesselStack stores the local mappings, pins and draft in
 `config/equipment.json` under the installation root. The normal backup includes
 this file. Changing the dashboard does not enable cloud sharing. If a pin was
 saved but Homepage could not refresh, retry **Pin to dashboard** or run
-`sudo vesselstackctl homepage sync`.
+`sudo vesselstackctl homepage sync`. The Linux browser-update acceptance
+fixture copies the panel and shared Python modules used by the installed service.
 
 ## Set up boat data
 
