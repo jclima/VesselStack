@@ -15,6 +15,8 @@
 
 # shellcheck disable=SC2016  # $SYS topics and jq programs are intentionally literal
 set -euo pipefail
+# These runs start the installer with no Home Assistant behind it: skip the wait for its history API.
+export VESSELSTACK_HA_READY_TIMEOUT=0
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO_ROOT"

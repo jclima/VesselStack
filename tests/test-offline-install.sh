@@ -5,6 +5,8 @@
 # Needs root and Linux (stat -c, chown).
 
 set -euo pipefail
+# These runs start the installer with no Home Assistant behind it: skip the wait for its history API.
+export VESSELSTACK_HA_READY_TIMEOUT=0
 
 # Unattended: no run in this file may wait on a prompt.
 export VESSELSTACK_NONINTERACTIVE=true

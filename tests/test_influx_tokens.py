@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -38,7 +39,10 @@ class FakeInflux:
     class StepFailed(Exception):
         pass
 
-    def __init__(self, buckets=("signalk", "signalk_1m", "homeassistant", "ais"), down=False):
+    def __init__(self, buckets=("signalk", "signalk_1m", "homeassistant", "ais"), down=False, hide_tokens=False):
+        self.hide_tokens = hide_tokens  # InfluxDB 2.9: listings carry no token values
+        self.powers: dict[str, set] = {"ADMIN": {"read", "write", "list"}}  # token -> what it can do
+        self.probe_status: dict[tuple[str, str], int] = {}  # (method, url fragment) -> forced HTTP status
         self.buckets = {name: f"b{i}" for i, name in enumerate(buckets)}
         self.auths: list[dict] = []
         self.down = down
@@ -52,13 +56,17 @@ class FakeInflux:
         self.calls.append((method, url))
         if self.down:
             raise OSError("connection refused")
-        assert token == "ADMIN"
+        for (m, fragment), code in self.probe_status.items():
+            if token != "ADMIN" and m == method and fragment in url:
+                raise urllib.error.HTTPError(url, code, "forced", {}, None)
+        if token != "ADMIN":
+            return self.probe(method, url, token)
         if method == "GET" and "/api/v2/buckets?" in url:
             name = re.search(r"name=([^&]+)", url).group(1)
             bid = self.buckets.get(name)
             return {"buckets": [{"name": name, "id": bid, "orgID": "org1"}] if bid else []}
         if method == "GET" and "/api/v2/authorizations?" in url:
-            return {"authorizations": [dict(a) for a in self.auths]}
+            return {"authorizations": [dict(a, token="") if self.hide_tokens else dict(a) for a in self.auths]}
         if method == "DELETE":
             aid = url.rsplit("/", 1)[1]
             self.auths = [a for a in self.auths if a["id"] != aid]
@@ -68,7 +76,23 @@ class FakeInflux:
             auth = {"id": f"a{self.counter}", "token": f"tok{self.counter}", "status": "active",
                     "description": body["description"], "permissions": body["permissions"]}
             self.auths.append(auth)
+            self.powers[auth["token"]] = {"read"}
             return dict(auth)
+        raise AssertionError((method, url))
+
+    def probe(self, method, url, token):
+        """A call made with a stack token (not the admin one): what InfluxDB 2.9.1 answers to each probe."""
+        def deny(code):
+            raise urllib.error.HTTPError(url, code, "denied", {}, None)
+        powers = self.powers.get(token)
+        if powers is None:
+            deny(401)
+        if method == "GET" and "/api/v2/buckets/" in url:
+            return {"id": url.rsplit("/", 1)[1]} if "read" in powers else deny(403)
+        if method == "POST" and "/api/v2/write?" in url:
+            return {} if "write" in powers else deny(403)
+        if method == "GET" and "/api/v2/authorizations?" in url:  # 200 with only what the token may see
+            return {"authorizations": [dict(a, token="") for a in self.auths] if "list" in powers else []}
         raise AssertionError((method, url))
 
 
@@ -113,6 +137,85 @@ class MintTests(unittest.TestCase):
         self.assertTrue(created)
         self.assertEqual(len(fake.auths), 1)
 
+    def hidden(self):
+        fake = FakeInflux(hide_tokens=True)
+        token, _ = self.mint(fake)
+        return fake, token
+
+    @staticmethod
+    def changes(fake, start=0):
+        return [(m, u) for m, u in fake.calls[start:] if m in ("POST", "DELETE")]
+
+    def test_hidden_token_values_valid_reader_is_reused(self):
+        fake, token = self.hidden()
+        before = len(fake.calls)
+        self.assertEqual(self.mint(fake, current=token), (token, False))
+        self.assertEqual(self.changes(fake, before), [(m, u) for m, u in fake.calls[before:] if "/write?" in u])
+        self.assertFalse([c for c in self.changes(fake, before) if "/write?" not in c[1]])  # no DELETE, no new authorization
+        self.assertEqual([a["id"] for a in fake.auths], ["a1"])
+
+    def test_hidden_token_values_writer_is_replaced(self):
+        fake, token = self.hidden()
+        fake.powers[token].add("write")
+        new, created = self.mint(fake, current=token)
+        self.assertTrue(created)
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+
+    def test_hidden_token_values_admin_that_can_list_is_replaced(self):
+        fake, token = self.hidden()
+        fake.powers[token].add("list")
+        self.assertEqual(self.mint(fake, current=token), ("tok2", True))
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+
+    def test_hidden_token_values_unlisting_status_counts_as_reader(self):
+        fake, token = self.hidden()
+        for code in (401, 403, 404):
+            fake.probe_status = {("GET", "/api/v2/authorizations?"): code}
+            self.assertEqual(self.mint(fake, current=token), (token, False), code)
+
+    def test_hidden_token_values_unknown_or_unreadable_token_is_replaced(self):
+        fake, token = self.hidden()
+        self.assertEqual(self.mint(fake, current="not-a-token"), ("tok2", True))
+        fake.powers["tok2"].clear()  # authenticated but cannot read the bucket
+        self.assertEqual(self.mint(fake, current="tok2"), ("tok3", True))
+
+    def test_hidden_token_values_probe_server_error_deletes_nothing(self):
+        for method, fragment in (("GET", "/api/v2/buckets/"), ("POST", "/write?"), ("GET", "/api/v2/authorizations?")):
+            for code in (500, 503, 429):
+                fake, token = self.hidden()
+                fake.probe_status = {(method, fragment): code}
+                before = len(fake.calls)
+                with self.assertRaises(nodered.Failure):
+                    self.mint(fake, current=token)
+                self.assertEqual([a["id"] for a in fake.auths], ["a1"], (method, fragment, code))
+                self.assertFalse([c for c in fake.calls[before:] if c[0] == "DELETE"])
+
+    def test_probe_network_error_is_not_a_replacement(self):
+        fake, token = self.hidden()
+        with mock.patch.object(fake, "probe", side_effect=OSError("reset")):
+            with self.assertRaises(OSError):
+                self.mint(fake, current=token)
+        self.assertEqual([a["id"] for a in fake.auths], ["a1"])
+
+    def test_hidden_token_values_two_authorizations_are_replaced(self):
+        fake, token = self.hidden()
+        fake.auths.append(dict(fake.auths[0], id="dup", token="dup-tok"))
+        before = len(fake.calls)
+        self.assertEqual(self.mint(fake, current=token), ("tok2", True))
+        self.assertEqual([a["id"] for a in fake.auths], ["a2"])
+        self.assertFalse([c for c in fake.calls[before:] if "/write?" in c[1]])  # decided without probing
+
+    def test_hidden_token_values_changed_permissions_are_replaced_without_probing(self):
+        fake, token = self.hidden()
+        fake.buckets["extra"] = "b9"
+        new, created = nodered.mint_read_token(fake, "http://127.0.0.1:8086", "ADMIN", "boat", BUCKETS + ["extra"], token)
+        self.assertTrue(created)
+
+    def test_listing_that_shows_a_different_token_is_replaced(self):
+        fake = FakeInflux()
+        token, _ = self.mint(fake)
+        self.assertEqual(self.mint(fake, current="someone-else"), ("tok2", True))
+
     def test_node_red_tokens_are_left_alone(self):
         fake = FakeInflux()
         fake.auths.append({"id": "nr", "token": "nrtok", "description": nodered.READ_DESCRIPTION, "permissions": []})
@@ -142,15 +245,81 @@ class MintTests(unittest.TestCase):
 
 
 class InstallerTextTests(unittest.TestCase):
-    def test_failure_keeps_the_admin_token_warns_and_leaves_a_doctor_marker(self):
+    def test_failure_never_writes_the_admin_token_and_leaves_a_doctor_marker(self):
         body = INSTALL.split("configure_influx_read_token() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("WARNING: could not create the read-only InfluxDB token", body)
-        self.assertIn("token=$INFLUXDB_TOKEN", body)
+        self.assertNotIn("token=$INFLUXDB_TOKEN", body)
+        self.assertNotIn("token=$INFLUXDB_TOKEN", INSTALL)
+        self.assertNotIn("INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN", INSTALL)
         self.assertIn('> "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
         self.assertIn('rm -f -- "$INFLUX_READ_TOKEN_FALLBACK_MARKER"', body)
         self.assertIn('INFLUX_READ_TOKEN_FALLBACK_MARKER="$VESSELSTACK_ROOT/config/.influx-read-token-fallback"', INSTALL)
         self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/vesselstack.env" INFLUXDB_READ_TOKEN', body)
         self.assertIn('set_env_key "$VESSELSTACK_ROOT/config/boat-chat.env" INFLUXDB_TOKEN', body)
+
+    def run_configure(self, *, rc, minted, stored, admin="ADMINTOKEN", boat="ignored"):
+        """Runs the real configure_influx_read_token with a fake read-token helper; returns (output, files)."""
+        func = INSTALL.split("configure_influx_read_token() {", 1)[1].split("\n}\n", 1)[0]
+        setenv = INSTALL.split("set_env_key() {", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            bindir = root / "bin"
+            bindir.mkdir()
+            (bindir / "python3").write_text(f'#!/bin/sh\n[ -z "{minted}" ] || printf "%s\\n" "{minted}"\nexit {rc}\n')
+            (bindir / "python3").chmod(0o755)
+            sed = shutil.which("gsed") or (shutil.which("sed") if sys.platform.startswith("linux") else None)
+            if sed:
+                (bindir / "sed").write_text(f'#!/bin/sh\nexec "{sed}" "$@"\n')
+                (bindir / "sed").chmod(0o755)
+            main, chat = root / "config/vesselstack.env", root / "config/boat-chat.env"
+            main.write_text(f"INFLUXDB_TOKEN={admin}\nINFLUXDB_READ_TOKEN={stored}\n")
+            chat.write_text(f"INFLUXDB_TOKEN={stored}\nBOAT_NAME=x\n")
+            before = (main.read_bytes(), chat.read_bytes())
+            script = ("env_line() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n"
+                      "set_env_key() {" + setenv + "\n}\n"
+                      "INFLUX_READ_TOKEN_FALLBACK_MARKER=\"$VESSELSTACK_ROOT/config/.influx-read-token-fallback\"\n"
+                      "configure_influx_read_token() {" + func + "\n}\nconfigure_influx_read_token\n")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                               env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "VESSELSTACK_ROOT": tmp,
+                                    "SCRIPT_DIR": tmp, "INFLUXDB_TOKEN": admin, "INFLUXDB_READ_TOKEN": stored})
+            marker = root / "config/.influx-read-token-fallback"
+            return r, before, (main.read_bytes(), chat.read_bytes()), (marker.read_text() if marker.exists() else None), (main.read_text(), chat.read_text())
+
+    def test_failure_with_a_stored_read_token_keeps_it_and_rewrites_nothing(self):
+        r, before, after, marker, _ = self.run_configure(rc=1, minted="", stored="READTOKEN")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(before, after)
+        self.assertNotIn("ADMINTOKEN", after[0].decode().split("INFLUXDB_READ_TOKEN")[1] + after[1].decode())
+        self.assertIn("could not be verified", r.stderr)
+        self.assertIn("kept", marker)
+        self.assertNotIn("READTOKEN", r.stderr + r.stdout + marker)
+
+    def test_failure_with_no_stored_token_leaves_it_empty_and_never_uses_the_admin_token(self):
+        r, before, after, marker, text = self.run_configure(rc=1, minted="", stored="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(before, after)
+        self.assertNotIn("ADMINTOKEN", text[0].split("INFLUXDB_READ_TOKEN", 1)[1] + text[1])
+        self.assertIn("admin token is not used", r.stderr)
+        self.assertIn("cannot read InfluxDB", marker)
+
+    def test_failure_with_the_admin_token_stored_from_an_earlier_fallback_changes_nothing(self):
+        r, before, after, marker, _ = self.run_configure(rc=1, minted="", stored="ADMINTOKEN")
+        self.assertEqual(before, after)
+        self.assertIn("earlier run", marker)
+        self.assertNotIn("ADMINTOKEN", r.stderr + r.stdout + marker)
+
+    @unittest.skipUnless(shutil.which("gsed") or sys.platform.startswith("linux"), "needs GNU sed")
+    def test_success_replaces_a_stored_admin_token_and_clears_the_marker(self):
+        r, before, after, marker, text = self.run_configure(rc=10, minted="NEWREAD", stored="ADMINTOKEN")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(marker)
+        self.assertIn("INFLUXDB_READ_TOKEN=NEWREAD", text[0])
+        self.assertIn("INFLUXDB_TOKEN=NEWREAD", text[1])
+        self.assertNotIn("ADMINTOKEN", text[0].split("INFLUXDB_READ_TOKEN", 1)[1] + text[1])
+
+    def test_a_first_install_does_not_copy_the_admin_token_into_the_read_token(self):
+        self.assertIn("INFLUXDB_READ_TOKEN=\n", INSTALL)
+        self.assertNotIn("|| INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN", INSTALL)
 
     def test_grafana_is_recreated_after_minting(self):
         mint = INSTALL.index('bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"\n        configure_influx_read_token')

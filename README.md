@@ -945,7 +945,7 @@ nano vesselstack.env
 | `PROMETHEUS_RETENTION` | Prometheus metrics retention: `720h`, `30d` or `8w`; default `30d`; see "Prometheus data and retention" |
 | `INFLUXDB_RAW_RETENTION` | Raw-bucket retention: `720h`, `30d`, `8w`, or `0` (forever). Empty (default) = `30d` on a new install and **no change** to an existing bucket; see "Raw data retention" |
 | `*_PASSWORD`, `*_TOKEN` | Keep `GENERATE` for generated values; every generated secret is preserved from the installed config on re-runs |
-| `INFLUXDB_READ_TOKEN` | Written by the installer: a read-only InfluxDB token (description `vesselstack-stack-reader`; read on orgs, DBRP mappings and each VesselStack bucket only). Grafana, Boat Chat and the alerts use it instead of the admin `INFLUXDB_TOKEN`. Reused on later runs and replaced when a bucket is added; Grafana is recreated when it changes. If it cannot be created, the installer warns, keeps the admin token for these services and writes `config/.influx-read-token-fallback`; `doctor` then warns (skipped when InfluxDB is disabled) until you rerun the installer with InfluxDB running |
+| `INFLUXDB_READ_TOKEN` | Written by the installer: a read-only InfluxDB token (description `vesselstack-stack-reader`; read on orgs, DBRP mappings and each VesselStack bucket only). Grafana, Boat Chat and the alerts use it instead of the admin `INFLUXDB_TOKEN`. Kept across installer runs and `vesselstackctl update`: InfluxDB 2.9 no longer lists token values, so the installer proves the stored token is still the reader (it can read a bucket, cannot write and cannot list authorizations) and then changes nothing: no new token, no `vesselstack.env` or `boat-chat.env` rewrite, no Grafana recreation. It is replaced only when it is missing, rejected, can write or list, a bucket is added, or there is not exactly one `vesselstack-stack-reader`. If InfluxDB answers a check with a server error the token is left alone and the installer warns; rerun it once InfluxDB is healthy. Grafana is recreated when the token changes. If the token cannot be created or verified (InfluxDB down, 5xx, 429, network error) the installer never hands out the admin token and rewrites nothing: a stored read token is kept, a first install leaves it empty (Grafana, Boat Chat and the alerts cannot read InfluxDB until a later run succeeds), and an admin token stored by an earlier version's fallback is left in place until a good run replaces it. Grafana is not recreated for this. The installer warns and writes `config/.influx-read-token-fallback`; `doctor` then warns (skipped when InfluxDB is disabled) until you rerun the installer or `sudo vesselstackctl update` once InfluxDB is healthy. Rollback: none needed; remove the marker only after a successful run |
 | `INFLUXDB_READY_TIMEOUT` | Seconds the InfluxDB bootstrap waits for InfluxDB to report healthy; default `120` |
 | `VESSELSTACK_DISK_WARN_PERCENT` | `doctor` warns when a VesselStack filesystem is fuller than this; default `80` |
 | `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED` | Empty (default), `true` or `false`; whether a backup may be written to a destination that is not a mounted drive; see [Backups](#backups) |
@@ -1360,7 +1360,7 @@ Govee or Victron BLE) can be found. Without the mount the container sees no adap
 
 **Enable.** Install the Bluetooth stack on the host (`sudo apt install bluez`; Raspberry Pi OS normally has it) and
 make sure it runs (`sudo systemctl enable --now bluetooth`). Answer yes in the setup wizard, or set
-`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again. The installer refuses to
+`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again (`sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env --start`). On an update, set it before `sudo vesselstackctl update <release dir>`, or rerun the installer afterwards; `vesselstackctl start` alone does not render the override. The installer refuses to
 continue if `/run/dbus/system_bus_socket` is missing (install bluez/dbus or set the setting back to `false`) and
 warns when `bluetooth.service` is not active. Nothing is checked or added while Home Assistant is disabled. The
 installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml`; the file's presence is the
@@ -1526,6 +1526,18 @@ releases (`systemctl reset-failed`). Check with `journalctl -u vesselstack-signa
   telemetry sample and indexer timers before it builds the new virtualenv and starts them again only at the end
   (or on failure, or without `--start`), so neither runs against a half-upgraded install; a run of an older
   release during an upgrade could report `refresh_failed` with `ha_auth_required` although no token was set.
+  After the installer (with `--start`) or `sudo vesselstackctl start` recreates the Home Assistant container,
+  it waits up to 150 s (polling every 3 s) for Home Assistant's history API before it starts the timers,
+  because a restarted Home Assistant answers `/api/` (401) before its history integration has loaded, and the
+  first shore-power history refresh would then fail with a 404. The probe is an unauthenticated
+  `GET /api/history/period` on `HOME_ASSISTANT_URL` (no token is sent; 200, 401 or 403 mean ready) and prints
+  `Home Assistant history API ready after N s.`. It is skipped when Home Assistant is a disabled component or
+  telemetry is off. If it times out the installer prints a `WARN` and starts the timers anyway, so an install
+  never fails or hangs on it (worst case: 150 s more on a Home Assistant that is down). In the environment of
+  the command, `VESSELSTACK_HA_READY_TIMEOUT` (seconds, default 150; `0` skips the wait) and
+  `VESSELSTACK_HA_READY_INTERVAL` (default 3) change it. Rollback: set `VESSELSTACK_HA_READY_TIMEOUT=0`, or
+  revert the change; the only effect is that the first telemetry run may again log a Home Assistant 404, which
+  the next run (five minutes later) clears.
   The displays bridge logs a distinct line
   on 401 and warns when it is connected but has had no data for 120 s. Boat Chat says "Signal K
   requires a read token (owner: sudo vesselstackctl signalk-token request)".
@@ -2518,8 +2530,8 @@ the message is retried on the next run.
 ### Credentials the alerts use
 
 The Telegram bot token (Boat Chat Settings), `HOME_ASSISTANT_TOKEN` (Home Assistant) and `INFLUXDB_READ_TOKEN`.
-Like Boat Chat and Grafana, the alerts service reads InfluxDB with the installer's read-only token (it holds the
-admin token only when the installer fell back, see `INFLUXDB_READ_TOKEN` in the settings table; read queries only; it can be read by anyone who can read the service environment file,
+Like Boat Chat and Grafana, the alerts service reads InfluxDB with the installer's read-only token (it never
+falls back to the admin token on a new install, see `INFLUXDB_READ_TOKEN` in the settings table; read queries only; it can be read by anyone who can read the service environment file,
 which is owned by the service user and `0600`/`0640`). The chat ids, bot token and heartbeat URL are
 removed from anything the script prints.
 

@@ -467,6 +467,34 @@ fi
 disabled_input=$VESSELSTACK_DISABLED_COMPONENTS
 VESSELSTACK_DISABLED_COMPONENTS=""
 component_disabled() { case ",${VESSELSTACK_DISABLED_COMPONENTS}," in *,"$1",*) return 0 ;; *) return 1 ;; esac; }
+
+# wait_ha_history_ready: before the telemetry timers start, wait (bounded) until Home Assistant's history API
+# is routed. A recreated container answers /api/ (401) before its history integration has loaded, and the
+# history route returns 404 until then; the first indexer run would log that as a failure. The probe is
+# unauthenticated and sends no credential: 200, 401 or 403 mean the route exists. Never fails: on a timeout it
+# warns and returns 0 so the timers start anyway. Skipped (silently) when Home Assistant is disabled, telemetry
+# is off or VESSELSTACK_HA_READY_TIMEOUT is 0. Settings: VESSELSTACK_HA_READY_TIMEOUT (seconds, default 150),
+# VESSELSTACK_HA_READY_INTERVAL (seconds between polls, default 3). The same function is in scripts/vesselstackctl
+# (tests/test-lifecycle.sh checks the two copies are identical).
+wait_ha_history_ready() {
+    local base=${HOME_ASSISTANT_URL:-http://127.0.0.1:8123} limit=${VESSELSTACK_HA_READY_TIMEOUT:-150}
+    local pause=${VESSELSTACK_HA_READY_INTERVAL:-3} code start=$SECONDS
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*) return 0 ;; esac
+    [ "${TELEMETRY_INDEXER_ENABLE:-true}" = true ] || return 0
+    case "$limit" in ''|*[!0-9]*) limit=150 ;; esac
+    case "$pause" in ''|*[!0-9.]*) pause=3 ;; esac
+    [ "$limit" -gt 0 ] || return 0
+    while :; do
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "${base%/}/api/history/period" 2>/dev/null) || true
+        case "$code" in
+            200|401|403) echo "Home Assistant history API ready after $((SECONDS - start)) s."; return 0 ;;
+        esac
+        if [ $((SECONDS - start)) -ge "$limit" ]; then break; fi
+        sleep "$pause"
+    done
+    echo "WARN: Home Assistant's history API did not answer within ${limit} s (last HTTP status: ${code:-none}); starting the telemetry timers anyway. The first shore-power history refresh may log an error and is retried at the next run." >&2
+    return 0
+}
 while [ -n "$disabled_input" ]; do
     case "$disabled_input" in *,*) disabled=${disabled_input%%,*}; disabled_input=${disabled_input#*,} ;; *) disabled=$disabled_input; disabled_input="" ;; esac
     disabled=${disabled//[[:space:]]/}; [ -z "$disabled" ] && continue
@@ -1517,8 +1545,10 @@ secret_data_guard "${VESSELSTACK_DATA:-}/grafana" Grafana GRAFANA_ADMIN_PASSWORD
 INFLUXDB_PASSWORD=$(generate_secret "${INFLUXDB_PASSWORD:-GENERATE}")
 INFLUXDB_TOKEN=$(generate_secret "${INFLUXDB_TOKEN:-GENERATE}")
 # Read-only token for Grafana, Boat Chat and the alerts. It is minted once InfluxDB is up (configure-nodered.py
-# read-token, below); until then, and whenever minting fails, the admin token stands in for it.
-[ -n "${INFLUXDB_READ_TOKEN:-}" ] && [ "$INFLUXDB_READ_TOKEN" != GENERATE ] || INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN
+# read-token, below). Until then, and whenever minting fails on a first install, it stays empty: the admin token
+# is never copied into it.
+[ "${INFLUXDB_READ_TOKEN:-}" != GENERATE ] || INFLUXDB_READ_TOKEN=
+INFLUXDB_READ_TOKEN=${INFLUXDB_READ_TOKEN:-}
 GRAFANA_ADMIN_PASSWORD=$(generate_secret "${GRAFANA_ADMIN_PASSWORD:-GENERATE}")
 BOAT_CHAT_SETTINGS_TOKEN=$(generate_secret "${BOAT_CHAT_SETTINGS_TOKEN:-GENERATE}")
 BOAT_CHAT_ACCESS_TOKEN=$(generate_secret "${BOAT_CHAT_ACCESS_TOKEN:-GENERATE}")
@@ -2482,8 +2512,14 @@ set_env_key() {
     printf '%s\n' "$line" >> "$file"
 }
 # configure_influx_read_token: mint (or keep) the read-only InfluxDB token and write it to vesselstack.env
-# (INFLUXDB_READ_TOKEN: Grafana, alerts) and boat-chat.env (INFLUXDB_TOKEN). On failure the admin token is
-# kept and INFLUX_READ_TOKEN_FALLBACK_MARKER records it for `vesselstackctl doctor`.
+# (INFLUXDB_READ_TOKEN: Grafana, alerts) and boat-chat.env (INFLUXDB_TOKEN). When it cannot be minted or verified
+# (InfluxDB down, 5xx, 429, network error) NOTHING is rewritten and the admin token is never handed out:
+#   - a stored read token (non-empty, not the admin token) is kept;
+#   - no stored token (first install): the read token stays empty, so Grafana, Boat Chat and the alerts cannot
+#     read InfluxDB until a later run succeeds;
+#   - a stored token equal to the admin token (an earlier fallback) is left as it is, so working services are not
+#     broken by a hiccup; the next good run replaces it.
+# INFLUX_READ_TOKEN_FALLBACK_MARKER records the failure for `vesselstackctl doctor`.
 INFLUX_READ_TOKEN_FALLBACK_MARKER="$VESSELSTACK_ROOT/config/.influx-read-token-fallback"
 configure_influx_read_token() {
     local token rc=0
@@ -2495,9 +2531,17 @@ configure_influx_read_token() {
     case $rc in
         0|10) rm -f -- "$INFLUX_READ_TOKEN_FALLBACK_MARKER"
               [ "$rc" = 0 ] || echo "InfluxDB: created a read-only token for Grafana, Boat Chat and the alerts." ;;
-        *) echo "WARNING: could not create the read-only InfluxDB token; Grafana, Boat Chat and the alerts keep the InfluxDB admin token. Rerun the installer once InfluxDB is running." >&2
-           token=$INFLUXDB_TOKEN
-           printf '%s\n' "read-only InfluxDB token could not be created; the admin token is in use" > "$INFLUX_READ_TOKEN_FALLBACK_MARKER" ;;
+        *) if [ -n "${INFLUXDB_READ_TOKEN:-}" ] && [ "$INFLUXDB_READ_TOKEN" != "$INFLUXDB_TOKEN" ]; then
+               echo "WARNING: the read-only InfluxDB token could not be verified; the stored one was kept and nothing was rewritten. Rerun the installer or 'sudo vesselstackctl update' once InfluxDB is healthy." >&2
+               printf '%s\n' "the read-only InfluxDB token could not be verified; the stored token was kept" > "$INFLUX_READ_TOKEN_FALLBACK_MARKER"
+           elif [ -n "${INFLUXDB_READ_TOKEN:-}" ]; then
+               echo "WARNING: could not create the read-only InfluxDB token; Grafana, Boat Chat and the alerts still use the InfluxDB admin token from an earlier run. Rerun the installer or 'sudo vesselstackctl update' once InfluxDB is healthy." >&2
+               printf '%s\n' "the read-only InfluxDB token could not be created; the admin token from an earlier run is still in use" > "$INFLUX_READ_TOKEN_FALLBACK_MARKER"
+           else
+               echo "WARNING: could not create the read-only InfluxDB token; Grafana, Boat Chat and the alerts cannot read InfluxDB until it exists (the admin token is not used). Rerun the installer or 'sudo vesselstackctl update' once InfluxDB is healthy." >&2
+               printf '%s\n' "the read-only InfluxDB token could not be created; Grafana, Boat Chat and the alerts cannot read InfluxDB" > "$INFLUX_READ_TOKEN_FALLBACK_MARKER"
+           fi
+           return 0 ;;
     esac
     [ "$token" != "$INFLUXDB_READ_TOKEN" ] || return 0
     INFLUXDB_READ_TOKEN=$token
@@ -3036,6 +3080,7 @@ if [ "$START" -eq 1 ]; then
         systemctl stop vesselstack-chat-telegram.service 2>/dev/null || true
     fi
     if [ "$TELEMETRY_INDEXER_ENABLE" = true ]; then
+        wait_ha_history_ready
         systemctl start vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
     else
         systemctl stop vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer 2>/dev/null || true

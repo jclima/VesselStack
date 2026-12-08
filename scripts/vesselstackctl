@@ -863,6 +863,34 @@ ensure_memory_index() {
     fi
 }
 
+# wait_ha_history_ready: before the telemetry timers start, wait (bounded) until Home Assistant's history API
+# is routed. A recreated container answers /api/ (401) before its history integration has loaded, and the
+# history route returns 404 until then; the first indexer run would log that as a failure. The probe is
+# unauthenticated and sends no credential: 200, 401 or 403 mean the route exists. Never fails: on a timeout it
+# warns and returns 0 so the timers start anyway. Skipped (silently) when Home Assistant is disabled, telemetry
+# is off or VESSELSTACK_HA_READY_TIMEOUT is 0. Settings: VESSELSTACK_HA_READY_TIMEOUT (seconds, default 150),
+# VESSELSTACK_HA_READY_INTERVAL (seconds between polls, default 3). The same function is in scripts/vesselstackctl
+# (tests/test-lifecycle.sh checks the two copies are identical).
+wait_ha_history_ready() {
+    local base=${HOME_ASSISTANT_URL:-http://127.0.0.1:8123} limit=${VESSELSTACK_HA_READY_TIMEOUT:-150}
+    local pause=${VESSELSTACK_HA_READY_INTERVAL:-3} code start=$SECONDS
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*) return 0 ;; esac
+    [ "${TELEMETRY_INDEXER_ENABLE:-true}" = true ] || return 0
+    case "$limit" in ''|*[!0-9]*) limit=150 ;; esac
+    case "$pause" in ''|*[!0-9.]*) pause=3 ;; esac
+    [ "$limit" -gt 0 ] || return 0
+    while :; do
+        code=$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' "${base%/}/api/history/period" 2>/dev/null) || true
+        case "$code" in
+            200|401|403) echo "Home Assistant history API ready after $((SECONDS - start)) s."; return 0 ;;
+        esac
+        if [ $((SECONDS - start)) -ge "$limit" ]; then break; fi
+        sleep "$pause"
+    done
+    echo "WARN: Home Assistant's history API did not answer within ${limit} s (last HTTP status: ${code:-none}); starting the telemetry timers anyway. The first shore-power history refresh may log an error and is retried at the next run." >&2
+    return 0
+}
+
 start_stack() {
     local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
     require_valid_component_versions || return 1
@@ -962,6 +990,7 @@ start_stack() {
         systemctl start vesselstack-chat-telegram.service
     fi
     if [ "${TELEMETRY_INDEXER_ENABLE:-true}" = true ]; then
+        wait_ha_history_ready
         systemctl start vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
     else
         stop_telemetry || return 1
@@ -4197,14 +4226,15 @@ check_docker_engine_version() {
 # The installer writes a read-only InfluxDB token; without it Grafana, Boat Chat and alerts use the admin token.
 check_influx_read_token() {
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,influxdb,*) return 0 ;; esac
-    # The installer stores the admin token as INFLUXDB_READ_TOKEN when it cannot mint a read-only one and
-    # leaves this one-line marker, so a present key alone does not prove the token is read-only.
+    # The installer leaves this one-line marker when it could not mint or verify the read-only token (it keeps
+    # the stored one, or leaves it empty on a first install; an install from an earlier fallback may still hold
+    # the admin token), so a present key alone does not prove the token is read-only.
     local marker="$VESSELSTACK_ROOT/config/.influx-read-token-fallback" line
     if [ -f "$marker" ]; then
         IFS= read -r line < "$marker" || true
-        printf 'WARN %s (%s). Fix: re-run the installer once InfluxDB is running\n' "${line:-the InfluxDB admin token is in use as the read token}" "$marker" >&2
+        printf 'WARN %s (%s). Fix: re-run the installer or sudo vesselstackctl update once InfluxDB is healthy\n' "${line:-the read-only InfluxDB token could not be verified}" "$marker" >&2
     elif [ -z "${INFLUXDB_READ_TOKEN:-}" ]; then
-        printf 'WARN %s has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts are using the InfluxDB admin token. Fix: re-run the installer\n' "$ENV_FILE" >&2
+        printf 'WARN %s has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts cannot read InfluxDB (older installs use the admin token). Fix: re-run the installer or sudo vesselstackctl update once InfluxDB is healthy\n' "$ENV_FILE" >&2
     fi
 }
 
