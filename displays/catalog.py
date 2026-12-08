@@ -338,12 +338,15 @@ def _numeric(value) -> bool:
 def extract_leaves(tree, now: datetime.datetime | None = None) -> dict:
     """Numeric leaves and active notification paths of a ``vessels/self`` document (pure; nothing is kept).
 
-    Returns ``{"leaves": [{path, si_units, age_s, value}], "notifications": [path], "truncated": bool}``.
+    Returns ``{"leaves": [{path, si_units, age_s, value}], "notifications": [path], "truncated": bool,
+    "has_position": bool}``. ``has_position`` only says that ``navigation.position`` has a value: the
+    position itself is never read into the result.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     leaves: list = []
     notes: list = []
     truncated = False
+    has_position = False
     nodes = 0
     stack = [(tree, ())]
     while stack:
@@ -356,6 +359,8 @@ def extract_leaves(tree, now: datetime.datetime | None = None) -> dict:
             continue
         if segments and "value" in node:
             path = ".".join(segments)
+            if path == "navigation.position":
+                has_position = isinstance(node["value"], dict) and bool(node["value"])   # presence only
             if not schema.SK_PATH.fullmatch(path) or denied_path(path):
                 continue
             value = node["value"]
@@ -373,11 +378,13 @@ def extract_leaves(tree, now: datetime.datetime | None = None) -> dict:
             if isinstance(key, str) and key not in LEAF_METADATA and isinstance(child, dict):
                 stack.append((child, segments + (key,)))
     leaves.sort(key=lambda leaf: leaf["path"])
-    return {"leaves": leaves, "notifications": sorted(set(notes)), "truncated": truncated}
+    return {"leaves": leaves, "notifications": sorted(set(notes)), "truncated": truncated,
+            "has_position": has_position}
 
 
 def live_error(message: str) -> dict:
-    return {"ok": False, "error": message, "leaves": [], "notifications": [], "truncated": False}
+    return {"ok": False, "error": message, "leaves": [], "notifications": [], "truncated": False,
+            "has_position": False}
 
 
 def _socket_of(response):

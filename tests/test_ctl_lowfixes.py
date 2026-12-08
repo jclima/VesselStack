@@ -499,6 +499,18 @@ class ComposeFilesTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), ["-f", f"{root}/compose.yml", "-f", f"{root}/compose.homeassistant-bluetooth.yml"])
 
+    def test_the_recovery_override_follows_its_file(self):
+        root = self.base / "root-btr"; root.mkdir()
+        (root / "compose.yml").write_text("services: {}\n")
+        (root / "compose.homeassistant-bluetooth.yml").write_text("services: {}\n")
+        (root / "compose.homeassistant-bluetooth-recovery.yml").write_text("services: {}\n")
+        script = (f'VESSELSTACK_ROOT="{root}"; ENV_FILE=/x.env; COMPOSE=(docker compose)\n' + self.snippet() +
+                  '\nprintf "%s\\n" "${COMPOSE_FILES[@]}"\n')
+        result = self.bash(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["-f", f"{root}/compose.yml", "-f", f"{root}/compose.homeassistant-bluetooth.yml",
+                                                 "-f", f"{root}/compose.homeassistant-bluetooth-recovery.yml"])
+
     def test_no_compose_call_names_compose_yml_alone(self):
         text = CONTROLLER.read_text()
         self.assertEqual(text.count('"$VESSELSTACK_ROOT/compose.yml"'), 1)

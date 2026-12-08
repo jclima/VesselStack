@@ -286,6 +286,15 @@ class FetchLiveTests(ServerCase):
         self.assertIn("navigation.anchor.maxRadius", paths)
         self.assertIn("propulsion.port.revolutions", paths)
 
+    def test_has_position_is_a_presence_flag_and_never_carries_the_position(self):
+        _server, url = self.serve()
+        live = catalog.fetch_live(url)
+        self.assertIs(live["has_position"], True)
+        self.assertNotIn("latitude", json.dumps(live))
+        none = catalog.extract_leaves({"navigation": {"speedOverGround": {"value": 1.0}}})
+        self.assertIs(none["has_position"], False)
+        self.assertIs(catalog.live_error("down")["has_position"], False)
+
     def test_private_values_never_appear_in_any_output(self):
         _server, url = self.serve()
         live = catalog.fetch_live(url)

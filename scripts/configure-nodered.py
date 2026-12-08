@@ -441,86 +441,28 @@ def cmd_token(args) -> int:
 STACK_READ_DESCRIPTION = "vesselstack-stack-reader"
 
 
-def _perm_key(perms) -> list:
-    return sorted((p.get("action", ""), (p.get("resource") or {}).get("type", ""), (p.get("resource") or {}).get("id") or "")
-                  for p in perms if isinstance(p, dict))
-
-
-def _probe_status(dp, method: str, url: str, token: str, body=None):
-    """HTTP status of one probe made with `token`: 2xx -> 200, an HTTP error -> its code. Network errors propagate."""
-    try:
-        dp.http_json(method, url, token, body)
-    except urllib.error.HTTPError as exc:
-        return exc.code
-    return 200
-
-
-def _is_stack_reader(dp, base: str, org_id: str, bucket_id: str, bucket: str, token: str) -> bool:
-    """True when `token` demonstrably is the read-only token: it can read the bucket, cannot write to it and cannot
-    see any authorization. InfluxDB 2.9 hides token values in listings, so this is the only proof of identity.
-    Clearly not a reader (rejected, cannot read, can write, can list) -> False. A 5xx, 429 or other odd status
-    -> Failure: the stored token is left alone."""
-    q = urllib.parse.quote
-    unclear = Failure("could not tell whether the stored read-only InfluxDB token is still valid; leaving it alone")
-    status = _probe_status(dp, "GET", f"{base}/api/v2/buckets/{q(bucket_id)}", token)
-    if status in (401, 403, 404):
-        return False
-    if status != 200:
-        raise unclear
-    # An empty write: 204 for a token that may write, 403 for a read-only one, 401/404 for an unusable one.
-    status = _probe_status(dp, "POST", f"{base}/api/v2/write?org={q(org_id)}&bucket={q(bucket)}", token)
-    if status in (200, 204):
-        return False
-    if status not in (401, 403, 404):
-        raise unclear
-    # A token with read access to authorizations gets them listed (a read-only one gets 401/403/404 or an empty list).
-    try:
-        listed = dp.http_json("GET", f"{base}/api/v2/authorizations?orgID={q(org_id)}", token)
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404):
-            return True
-        raise unclear from exc
-    return not (isinstance(listed, dict) and listed.get("authorizations"))
+def _influx_tokens():
+    spec = importlib.util.spec_from_file_location("vs_influx_tokens", HERE.parent / "common" / "influx_tokens.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def mint_read_token(dp, base: str, admin: str, org: str, buckets, current: str, description: str = STACK_READ_DESCRIPTION):
     """Return (token, created): a read-only token (orgs and dbrp read, read on each bucket that exists).
     The token in `current` is reused while it is the only one with `description`, still active and has exactly
     these permissions, and is shown to be that token (listed value, or probes when the listing hides values);
-    a probe that cannot decide raises Failure and deletes nothing. Otherwise every token with `description` is deleted and a new one is created."""
-    q = urllib.parse.quote
-    org_id, bucket_ids, bucket_names = None, [], []
-    for name in dict.fromkeys(b for b in buckets if b):
-        if not BUCKET_RE.fullmatch(name):
-            raise Failure(f"invalid bucket name {name!r}")
-        found = dp.http_json("GET", f"{base}/api/v2/buckets?name={q(name)}&org={q(org)}", admin).get("buckets", [])
-        match = next((b for b in found if b.get("name") == name and b.get("id") and b.get("orgID")), None)
-        if match:
-            org_id = org_id or match["orgID"]
-            bucket_ids.append(match["id"])
-            bucket_names.append(name)
-    if not org_id or not bucket_ids:
-        raise Failure("no InfluxDB bucket found")
-    perms = [{"action": "read", "resource": {"type": "orgs", "id": org_id}},
-             {"action": "read", "resource": {"type": "dbrp", "orgID": org_id}}]
-    perms += [{"action": "read", "resource": {"type": "buckets", "id": bid, "orgID": org_id}} for bid in bucket_ids]
-    listing = dp.http_json("GET", f"{base}/api/v2/authorizations?orgID={q(org_id)}", admin).get("authorizations", [])
-    existing = [a for a in listing if a.get("description") == description]
-    if (current and len(existing) == 1 and existing[0].get("status", "active") == "active"
-            and _perm_key(existing[0].get("permissions") or []) == _perm_key(perms)):
-        listed = existing[0].get("token")
-        # Older InfluxDB lists token values; 2.9 does not (empty or missing), so prove it by what the token can do.
-        if listed == current or (not listed and _is_stack_reader(dp, base, org_id, bucket_ids[0], bucket_names[0], current)):
-            return current, False
-    for auth in existing:
-        if auth.get("id"):
-            dp.http_json("DELETE", f"{base}/api/v2/authorizations/{q(auth['id'])}", admin)
-    created = dp.http_json("POST", f"{base}/api/v2/authorizations", admin,
-                           {"orgID": org_id, "description": description, "permissions": perms})
-    token = created.get("token") if isinstance(created, dict) else None
-    if not isinstance(token, str) or not token:
-        raise Failure("InfluxDB returned no token")
-    return token, True
+    a probe that cannot decide raises Failure and deletes nothing. Otherwise every token with `description` is
+    deleted and a new one is created. The minting itself lives in common/influx_tokens.py (shared with the Home Assistant writer token)."""
+    tokens = _influx_tokens()
+    try:
+        def probe(token, org_id, bucket_ids, bucket_names):
+            return tokens.is_stack_reader(dp, base, org_id, bucket_ids[0], bucket_names[0], token)
+
+        result = tokens.mint(dp, base, admin, org, buckets, current, description, "read", probe)
+    except tokens.MintError as exc:
+        raise Failure(str(exc)) from exc
+    return result["token"], result["created"]
 
 
 def cmd_read_token(args) -> int:

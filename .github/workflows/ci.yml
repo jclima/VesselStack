@@ -87,10 +87,12 @@ jobs:
         run: tests/test-old-compose.sh
       - name: Validate Linux ARM64 image manifests
         run: tests/test-image-manifests.sh
-      - name: Install the displays bridge dependencies (so the Paho publisher tests run instead of skipping)
+      - name: Install the displays bridge and test dependencies (so the Paho, PyYAML and Jinja tests run instead of skipping)
         run: |
           python3 -m venv "$RUNNER_TEMP/pytest-venv"
           "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r displays/requirements.txt
+          # PyYAML and jinja2 for the ha-setup round-trip tests (CI=true makes them fail instead of skip)
+          "$RUNNER_TEMP/pytest-venv/bin/pip" install --disable-pip-version-check --require-hashes -r tests/requirements.txt
           echo "$RUNNER_TEMP/pytest-venv/bin" >> "$GITHUB_PATH"
       - name: Run all Python regressions
         timeout-minutes: 30

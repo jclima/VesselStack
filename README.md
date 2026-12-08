@@ -21,14 +21,14 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1 is a pre-release on top of it,
+> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1 and 0.11.0 are pre-releases on top of it,
 > and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
 > arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
 > pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
-> was not done before it was marked Latest. 0.10.1 (timers started by an installer rerun, opt-in Bluetooth
-> for Home Assistant) has not had a 48-hour soak, and its update path is still to be exercised on the
-> maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.10.1
-> is promoted; try 0.10.1 on a lab Pi. Before you update to 0.10.0 or 0.10.1, read the 0.10.0 upgrade
+> was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
+> `doctor --wait`, opt-in Bluetooth adapter recovery) has not had a 48-hour soak, and its update path is still to be
+> exercised on the maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.0
+> is promoted; try 0.11.0 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
 > notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
 > new read token. The background restore, the recovery at boot and the new display firmware were not run
 > on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
@@ -55,6 +55,8 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 - [Alerts](#alerts): opt-in Telegram push for battery, stale data, stack failures, restarts and backups; Home Assistant blueprints
 - [Backups](#backups), [Scheduled backups](#scheduled-backups), [Updating](#updating) and [Stopping or removing services](#stopping-or-removing-services)
 - [Boat profile](docs/BOAT_PROFILE.md) for shared engine, battery, and tank configuration
+- [Home Assistant starter sensors and dashboard](#starter-sensors-and-dashboard-ha-setup): `vesselstackctl ha-setup plan|apply|status|remove`
+- [Home Assistant history in InfluxDB](#home-assistant-history-in-influxdb-ha-influx): `vesselstackctl ha-influx status|plan|enable|disable|rotate|check`
 - [Troubleshooting](#troubleshooting)
 - [Developer validation](#developer-validation), [Documentation policy](#documentation-policy), [License and security](#license-and-security), [Moved sections](#moved-sections)
 
@@ -320,14 +322,14 @@ session), run the pinned release installer and answer the questions in the same 
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
 ```
 
-The same release is also selected by `VESSELSTACK_VERSION=0.10.1` or `--version 0.10.1`:
+The same release is also selected by `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.10.1 bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash -s -- --version 0.10.1
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.0 bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash -s -- --version 0.11.0
 ```
 
 > [!NOTE]
@@ -371,10 +373,10 @@ Maintainers: how releases are built and signed is in the
 
 ```bash
 # defaults, plus the settings you name (repeat --set; names as in vesselstack.example.env)
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh \
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh \
   | sudo bash -s -- --yes --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
 # every question's own default answer, nothing asked
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash -s -- --defaults
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash -s -- --defaults
 # a ready-made vesselstack.env (optionally with --set overrides)
 sudo bash get-vesselstack.sh --yes --config ./vesselstack.env --set BOAT_NAME=Foo
 ```
@@ -526,8 +528,8 @@ script is wrapped in functions and ends with a single `main "$@"` call, so a
 truncated download cannot half-run. If you prefer to read it first (recommended):
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 less get-vesselstack.sh
 sudo bash get-vesselstack.sh
@@ -549,7 +551,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.10.1
+git checkout v0.11.0
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -693,9 +695,14 @@ need a local `Host` name: reach Boat Chat through `127.0.0.1` or `localhost`, or
 
 ```bash
 cat /opt/vesselstack/config/installed-version     # 0.9.1
-sudo vesselstackctl doctor                        # RESULT healthy (see note below)
+sudo vesselstackctl doctor --wait                 # RESULT healthy (see note below)
 sudo vesselstackctl status
 ```
+
+Home Assistant can take a minute or two to start after an update, and a plain `doctor` run during that time
+fails on its health probe. `doctor --wait [SECONDS]` (default 180, allowed 1 to 3600) re-checks only the service
+health every 5 seconds until it is healthy or the time is up, then runs the full `doctor` once and returns its
+result; a bad value exits 2, and plain `doctor` behaves as before.
 
 `doctor` now reports `RESULT attention required` while Signal K (Docker mode) or Home Assistant has no owner
 account, or Signal K security is off; run `sudo vesselstackctl claim` (see
@@ -844,11 +851,11 @@ git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
 ```
 
-To work from the 0.10.1 release, check out its tag:
+To work from the 0.11.0 release, check out its tag:
 
 ```bash
 git fetch --tags
-git checkout v0.10.1
+git checkout v0.11.0
 ```
 
 `v0.9.0` adds the restore recovery journal, unattended-operation settings, Telegram alerts, Tailscale remote access, Node-RED and the marine essentials bundle; see the [CHANGELOG](CHANGELOG.md). Once
@@ -857,12 +864,12 @@ with OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.10.1
+scripts/verify-release-tag.sh v0.11.0
 # maintainers and owners: also bind the tag to the commit you recorded when it was built
 # (the full 40-character SHA from your release notes, not one read back from the tag itself)
-scripts/verify-release-tag.sh v0.10.1 .github/allowed_signers "$RECORDED_COMMIT"
+scripts/verify-release-tag.sh v0.11.0 .github/allowed_signers "$RECORDED_COMMIT"
 # equivalent plain git command:
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.10.1
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.11.0
 ```
 
 The script prints the signer and key fingerprint, and exits non-zero for an unsigned,
@@ -903,6 +910,8 @@ nano vesselstack.env
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
 | `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_INFLUXDB` | `false` (default) or `true`: Home Assistant records its history in the InfluxDB bucket `homeassistant` that Boat Chat reads. Set by `sudo vesselstackctl ha-influx enable` / `disable`, not by hand: enabling needs a Home Assistant administrator's token, so the installer only checks it. See [Home Assistant history in InfluxDB](#home-assistant-history-in-influxdb-ha-influx) |
+| `HOMEASSISTANT_BLUETOOTH_RECOVERY` | `false` (default) or `true`; only effective while `HOMEASSISTANT_BLUETOOTH` is effectively `true` (Home Assistant enabled): adds the `NET_ADMIN` and `NET_RAW` capabilities to the Home Assistant container through the Compose override `compose.homeassistant-bluetooth-recovery.yml`, so Home Assistant can reset a stuck Bluetooth adapter itself (and stops logging `Missing required permissions for Bluetooth management`). **On a host-networked container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the D-Bus mount it is root-equivalent already. Off by default; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1102,6 +1111,9 @@ sudo vesselstackctl urls
 `status` reports every required and enabled Compose service separately and
 exits nonzero when a required service or endpoint is unhealthy, so one running
 container cannot hide another that failed or stopped.
+Right after an update or start, run `sudo vesselstackctl doctor --wait [SECONDS]` (default 180, 1 to 3600): it
+first re-checks only the service health every 5 s, printing one progress line, then runs the full `doctor` once.
+Without `--wait`, `doctor` is unchanged and fails while a service is still starting.
 `vesselstackctl start` is also a complete first-start path: it configures
 enabled hardware and firewall policy, creates the MQTT ACL and password files when
 either is missing, starts services, and idempotently provisions InfluxDB history.
@@ -1182,6 +1194,310 @@ shore-power-loss blueprints under **Settings → Automations → Blueprints**.
 Create automations from them only after validating the selected entities,
 thresholds, durations, and notification actions.
 
+To get ready-made sensors and a dashboard for the boat's Signal K data, run the optional
+`sudo vesselstackctl ha-setup plan` and then `apply` (see [Starter sensors and dashboard](#starter-sensors-and-dashboard-ha-setup)).
+
+#### Starter sensors and dashboard (`ha-setup`)
+
+**What.** An optional, opt-in helper that gives a new Home Assistant the boat's Signal K data: sensors for
+speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fuel rate, alternator, hours),
+each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
+provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
+`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). The Comfort card lists every temperature and humidity sensor
+you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. It is never run by the installer (which only prints a hint at the end of a `--start` run)
+and not part of the setup wizard.
+
+```bash
+sudo vesselstackctl ha-setup plan            # show what would be generated; writes nothing (--json for scripts)
+sudo vesselstackctl ha-setup apply           # ask about engines, batteries and tanks, then generate (--yes, --force, --no-restart)
+sudo vesselstackctl ha-setup status          # what was generated, whether you edited it, whether it is out of date
+sudo vesselstackctl ha-setup remove          # take it out again (asks first; --yes skips the question, --purge also forgets your labels)
+```
+
+When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
+The port comes from `HOME_ASSISTANT_URL` when that is set (for `http://127.0.0.1:18123` the address is
+`http://<this machine's host name>:18123/vesselstack-boat`; a non-loopback address in the URL is used as the host), else 8123.
+
+**Entity id collisions.** `plan` and `apply` read Home Assistant's `.storage/core.entity_registry` (read only, never
+changed) when it exists and warn when an entity id they would create is already registered to another platform or unique
+id (for example an older `sensor.vesselstack_*` from your own YAML or MQTT): Home Assistant would create the new entity
+as `<id>_2` and the generated dashboard would show the old one. It is a warning only: nothing fails, nothing is skipped.
+Delete or rename the old entity in Settings, Devices & services, Entities, then rerun. Our own entities from an earlier
+`apply` (same platform and unique id) are not reported. An unreadable or unexpected registry file only adds a note that
+the check was skipped.
+
+**Where the equipment list comes from**, in this order: your saved answers (`config/ha-setup.json`), a live read of
+Signal K (the same read `vesselstackctl display catalog` uses; the token in `SIGNALK_READ_TOKEN` is used when set;
+only numeric readings are looked at, and a position is never read, only whether one exists), the boat profile
+(`config/boat-profile.json`, only when it differs from the built-in two-engine default), and finally questions.
+Equipment you declare but Signal K is not reporting (engines off) is still generated: its sensors show
+`unavailable`, its dashboard cards stay hidden and a hint says the engine is off. Equipment neither declared nor seen is
+left out. `apply --yes` uses those sources without asking; `apply --answers-stdin` takes the answers as JSON
+(`{"engines":[{"id":"port","label":"Port"}],"batteries":[{"id":"shunt","label":"House"}],"tanks":[{"kind":"fuel","id":"0","label":"Fuel"}]}`),
+for a future Control Panel page. Labels, ids and the dashboard title (`BOAT_NAME`) are reduced to ASCII letters, digits, space,
+`.`, `_` and `-`, and to 32 characters; `apply` prints the cleaned title it used. At most 8 engines, 16 battery banks and 16
+tanks are generated: when Signal K reports more, the first ones are kept and the plan says so.
+
+**What it writes**, under the Home Assistant configuration directory (`<VESSELSTACK_DATA>/homeassistant/`), owned by
+root, mode 0644 (the secrets file 0600), each starting with a "generated by vesselstackctl ha-setup - do not edit" header:
+`vesselstack/packages/boat.yaml` (one REST resource polling Signal K every 10 s, the sensors, template sensors and the
+dashboard registration), `vesselstack/dashboard.yaml`, `custom_templates/vesselstack_signalk.jinja` (the helper that
+returns a reading or nothing when it is missing or stale) and, only when Signal K needs a token,
+`vesselstack/secrets.yaml` (the token as an `Authorization` header). The only change to `configuration.yaml` is one managed
+block:
+
+```yaml
+# BEGIN VESSELSTACK MANAGED packages (generated by vesselstackctl; do not edit)
+homeassistant:
+  packages: !include_dir_named vesselstack/packages
+# END VESSELSTACK MANAGED packages
+```
+
+The marker lines are matched verbatim and are the same whichever VesselStack feature uses the block, so their wording
+is fixed from 0.11.0 on (other VesselStack commands may add their own package file to `vesselstack/packages/`). Take the
+block out with `sudo vesselstackctl ha-setup remove`, not by hand; if you damage a marker line, `ha-setup` reports
+"damaged markers" and changes nothing until you fix it.
+
+If your `configuration.yaml` already has its own top-level `homeassistant:` section (quoted or not), VesselStack changes
+nothing in it (byte for byte), writes no files and prints the line to add inside your section; run `apply` again
+afterwards. A second top-level `homeassistant:` key would silently override yours: verified on Home Assistant 2026.6.4 in a
+container, a duplicate only logs a warning, `check_config` passes and the last key wins without any error, which is why
+VesselStack never adds one. If you already have your own `packages:` key under `homeassistant:`, keep it
+and add this entry under it instead (any non-comment line that mentions `vesselstack/packages` counts as "you wired it
+yourself"):
+
+```yaml
+homeassistant:
+  packages:
+    vesselstack: !include vesselstack/packages/boat.yaml
+```
+
+If your section instead pulls its packages from a whole directory, `packages: !include_dir_named packages` (or
+`!include_dir_merge_named packages`), that line cannot take one more entry, and a second `packages:` key would silently
+override it. `apply` recognises this form (read only; it never rewrites your section) and prints the steps. Turn your
+line into an explicit mapping by hand, with one `!include` per file of yours plus VesselStack's file:
+
+```yaml
+homeassistant:
+  packages:
+    vesselstack_boat: !include vesselstack/packages/boat.yaml
+    my_package: !include packages/my_package.yaml   # one line per file that was in your directory
+```
+
+The `!include_dir_named` form names each package after its file, so each `name: !include dir/name.yaml` line is
+equivalent. With `!include_dir_merge_named` every file holds one or more named packages, so a file with several packages
+has to be split into one file per package first (an `!include` entry takes one package). Any other file in
+`vesselstack/packages/` needs its own `name: !include vesselstack/packages/FILE.yaml` line. After the edit,
+`ha-setup status` reports `configuration.yaml: manual` and `apply` writes the files without touching your file.
+Rollback: restore your own line; `ha-setup remove` never changes your section. Until you convert it, `apply` refuses (exit 3,
+nothing changed). If you also use [`ha-influx`](#home-assistant-history-in-influxdb-ha-influx) with your own mapping, add the
+`vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` line yourself before `ha-influx enable` and remove it before `ha-influx disable`.
+
+The block is unrelated to the `http` bind block (`ha-http`); the two coexist. `apply` and `plan` never overwrite a generated
+file you edited, a file that existed before and was never generated, or anything an interrupted `apply` wrote that you then
+edited (`--force` replaces an edited generated file after copying yours to the root-only
+`/var/lib/vesselstack/ha-setup-backup/edited-<time>/`; only the newest five such copies are kept).
+`apply` needs Home Assistant running: it writes the files, runs Home Assistant's own `check_config` inside the container
+and, only if that passes, records the result and asks before restarting it (`--yes` restarts, `--no-restart` prints the
+command). If `check_config` rejects the result, `configuration.yaml` and every generated file are put back and nothing is
+restarted. `check_config` echoes resolved `!secret` values, so its output is never printed as it is: `apply` and `remove`
+show at most 20 error-header lines (`Incorrect config`, `Setup of package`, `Invalid config`, ...) with every value from
+`vesselstack/secrets.yaml` and `secrets.yaml`, `token:`/`password:`/`api_key:`/`Authorization:` values and `Bearer` tokens
+replaced by `***` and control characters removed (handled in memory only, never written to a file or log). Home Assistant
+exits 0 for a package-merge error and prints "Successful config (partial)", so that, "Incorrect config" and "Setup of
+package" count as a rejection too. A run before anything is staged records the problems Home Assistant already has;
+only errors that are new after the change reject it (line numbers ignored), and one line says that Home Assistant
+already reported unrelated problems. If that first run cannot report (container unusable), any such error rejects.
+The `http` bind check of `lan dashboards` only looks at the exit code and discards the output. Ctrl-C, `kill` or a hangup before that point does the same. Putting files back is hash-checked: a file is only
+reverted when it still has exactly the bytes `apply` wrote; a file you changed in the meantime is kept, copied to
+`edited-<time>/` and listed. If an `apply` is ever cut off hard (power loss), `ha-setup status` and `vesselstackctl doctor`
+WARN that it did not finish; `sudo vesselstackctl ha-setup apply` or `remove` then rolls it back first (same hash check).
+
+**Units.** Sensors follow `BOAT_UNITS` (`us_customary`: ft, psi, degrees F, gal; `metric`: m, bar, degrees C, L); speed is
+always knots and distance nautical miles. Home Assistant has its own unit system and re-converts any sensor that has a
+device class (distance, temperature, pressure, atmospheric pressure, speed, volume) into it, so set it to match
+`BOAT_UNITS` before running `ha-setup` (Settings, System, General, Unit system) for full conversion in Home Assistant's own
+graphs and statistics. `plan` and `apply` read Home Assistant's choice read-only from `.storage/core.config` (before
+onboarding, or if the file is unreadable, they assume metric and say so) and, when it differs from `BOAT_UNITS`, keep
+VesselStack's units and leave the `device_class` off the sensors Home Assistant would otherwise convert (the unit and
+`state_class` stay, so history and long-term statistics keep working; the plan prints how many). Sensors Home Assistant
+leaves alone, such as knots, volts and amps, keep their device class. The Home Assistant unit system used is recorded
+in `config/ha-setup.json`, and `status` and `doctor` WARN when it changed since generation: rerun `apply`. Home Assistant
+also locks a sensor's display unit in its entity registry when the entity is first created, so changing the unit system
+afterwards does not fully fix an existing sensor: run `ha-setup remove`, delete the `vesselstack_*` entities in Settings,
+Devices & services, Entities, then run `apply` again. The Pi CPU temperature sensor now uses
+`cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true` with an availability template, so an unreadable zone shows
+the sensor as unavailable instead of logging an error every minute (checked on Home Assistant 2026.6.4 in a container, with
+Home Assistant on metric and `BOAT_UNITS=us_customary`; see VALIDATION.md). The unit is written into the files when they are generated, so changing
+`BOAT_UNITS`, `BOAT_NAME`, `SIGNALK_URL` or the Signal K token afterwards makes `ha-setup status` and
+`vesselstackctl doctor` print a WARN with the fix: rerun `sudo vesselstackctl ha-setup apply`. Changing `BOAT_UNITS` and
+re-applying also changes the unit of the existing statistics: Home Assistant may convert the history of sensors that have a
+device class, but fuel volume and fuel flow have none, so their history keeps the old unit and the numbers no longer
+line up; fix or delete those statistics (Developer tools, Statistics) if the mixed history bothers you. A new Signal K token from
+`signalk-token request|clear` is written into the secrets file automatically and, when the file changed and Home Assistant
+is running, Home Assistant is restarted so it reads it. The token itself is never stored in `config/ha-setup.json`
+or printed; `status` and `doctor` compare it with the secrets file only as root. Stale-reading detection compares Signal K's
+timestamps with the Pi's clock, so the Pi's clock must be right (a boat without internet needs a battery-backed clock or GPS
+time), or every reading looks stale or fresh by the size of the error.
+
+**Customise.** The generated files are replaced by `apply`, so to change the dashboard copy `vesselstack/dashboard.yaml`
+into a dashboard of your own (Settings, Dashboards, Add dashboard, raw configuration editor) and edit that copy; the
+generated one keeps working. Sensors you add yourself in Home Assistant appear in the Comfort card without changes.
+
+**Limitations.** Signal K path variants are handled for coolant temperature (`temperature` or `coolantTemperature`), depth
+and a few navigation readings; other paths need your own sensors. Fuel remaining, endurance and range appear only when
+Signal K reports `currentVolume` for every fuel tank. No alarms, watch mode, anchor or dock helpers, or automations are
+generated (use the blueprints). The tool does not read or write Home Assistant's UI storage. Rounding in Home Assistant
+templates differs from the displays by at most one unit in the last place on exact halves.
+
+**Rollback.** `sudo vesselstackctl ha-setup remove` asks for confirmation (`--yes` skips it), deletes the managed block (also
+when you have your own `homeassistant:` section next to it; yours is left as it is), runs `check_config`, deletes the generated
+files that are still as generated and lists those you edited (kept), then offers to restart Home Assistant. Directories it
+created are removed when empty. `configuration.yaml` outside the block is never touched. Your saved equipment labels stay in
+`config/ha-setup.json` for the next `apply` unless you pass `--purge`. The sensors and dashboard entities stay in Home
+Assistant's entity registry after `remove`: delete them in Settings, Devices & services, Entities (search "VesselStack",
+select all, Remove selected). The dashboard is registered from the generated package file, so it leaves the sidebar once Home
+Assistant restarts without it. If an unfinished `apply` is pending, `remove`
+rolls it back first.
+
+**Verification status.** The generator, the file handling, the managed block, `check_config` rollback and removal are covered by
+unit tests, including real Jinja rendering and PyYAML parsing in a test environment that has them. They have not run against a
+real Home Assistant: whether it merges `lovelace: dashboards:` from a package, resolves `!secret` from
+`vesselstack/secrets.yaml`, derives the REST sensor entity ids from the names, reloads a YAML dashboard without a restart and
+honours the card `visibility` conditions is checked on a Raspberry Pi before this is relied on (VALIDATION.md).
+
+#### Home Assistant history in InfluxDB (`ha-influx`)
+
+**What.** Off by default. `sudo vesselstackctl ha-influx enable` makes Home Assistant write the states of its entities
+into the InfluxDB bucket `homeassistant` (`INFLUXDB_HOME_ASSISTANT_BUCKET`), which the installer already creates with
+30 days (720 h) of retention and which [Boat Chat](#boat-chat) reads. Each entity becomes one measurement named after its
+`entity_id` (for example `sensor.cabin_temperature`), with the numeric or text state in the field `value`. These are the
+default Home Assistant InfluxDB semantics with `measurement_attr: entity_id`; the domains `persistent_notification`,
+`update` and `event` are left out. History is only recorded from the moment you enable it; nothing is back-filled.
+
+```bash
+sudo vesselstackctl ha-influx status     # entry, filters package and setting; read only, needs root to read Home Assistant's files
+sudo vesselstackctl ha-influx plan       # what enable would do; read only
+sudo vesselstackctl ha-influx enable     # asks for a Home Assistant administrator's token (hidden prompt); no restart (--yes, --ha-token-stdin)
+sudo vesselstackctl ha-influx rotate     # new write token, the old one is deleted (asks for the same token)
+sudo vesselstackctl ha-influx disable    # undo (asks first; --yes, --ha-token-stdin)
+sudo vesselstackctl ha-influx check      # warn-only check used by the installer and `doctor`
+```
+
+**How it is connected.** Home Assistant's InfluxDB integration is set up from the UI (a config entry), so `enable` creates
+that entry through Home Assistant's own REST API, exactly like Settings, Devices & services, Add integration, InfluxDB.
+That needs the token of a Home Assistant administrator: create a long-lived access token on your Home Assistant profile
+page (Security, bottom), paste it at the hidden prompt, and delete it from your profile afterwards if you like. It is
+used for this one command and then discarded: it is never written to disk, never in a command line, the environment
+file, `config/ha-setup.json`, a log or `ps`. For scripts pass it as one line on standard input with `--ha-token-stdin`.
+The token must belong to an administrator and the command checks that before it changes anything. The command only talks to Home Assistant on this machine: `HOME_ASSISTANT_URL` must be a loopback IP address (`127.0.0.1`, `::1`), the name `localhost`, or an IP address that is assigned to one of this machine's network interfaces (read from `ip -o addr`; binding a socket is not used as the test). Host names other than the literal `localhost` are refused (the name could resolve elsewhere when the connection is made and the tokens would go there, a DNS rebinding risk), so use an IP address written in full (`0x7f.1`, `127.1`, decimal or octal forms and IPv4-mapped IPv6 are refused); `localhost` is connected as the fixed address `127.0.0.1`, with no user name or password in it. The URL is parsed once and every request to Home Assistant uses only the canonical URL rebuilt from the parsed address (scheme, the address with brackets for IPv6, port; no path, query or fragment), never the text that was checked. A `%interface` suffix is accepted only on a bracketed IPv6 link-local address (for example `http://[fe80::1%eth0]:8123`) whose interface name (up to 15 letters, digits, `_`, `.`, `-`) carries that address on this machine; a `%` or `/` anywhere else in the host is refused; anything else is refused before the token is asked for, because both this token and the new InfluxDB write token are sent to that address. With `--ha-token-stdin` on a terminal the token is read without echo. Only the sub-steps that need an InfluxDB token receive it. `enable` then:
+
+1. refuses to touch anything you manage yourself (exit status 3, nothing changed, the values to use are printed): an
+   `influxdb:` section of your own in your Home Assistant YAML, or an existing InfluxDB entry that points at another bucket
+   or URL (Home Assistant allows only one), or an entry that points at VesselStack's bucket but is disabled (exit 3: "the InfluxDB
+   entry is disabled; enable it in Settings > Devices & services"; no token is made first). An entry that already points at VesselStack's bucket (made by hand) is adopted;
+2. makes (or reuses) an InfluxDB API token named `vesselstack-homeassistant-writer` with exactly one permission: write to
+   the one `homeassistant` bucket (it cannot read or change anything) a new token is created first and the old one is deleted only after Home Assistant uses the new one;
+3. writes `vesselstack/packages/influxdb.yaml` under the Home Assistant configuration directory: **filters only**
+   (`measurement_attr: entity_id` and the excluded domains), with a do-not-edit header. It rides on the same managed
+   `packages:` block in `configuration.yaml` as `ha-setup` (added if missing; with your own hand-wired packages line,
+   `enable` refuses, before it asks for any token and with nothing changed (exit 3), until you have added
+   `vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` under your `packages:` mapping; `plan` prints that line
+   and says to add it right before `enable`). Home Assistant's
+   `check_config` runs on the result and everything is rolled back if it is rejected;
+4. creates the InfluxDB entry through the REST config flow (or, for an adopted entry, reconfigures it with the new token). If Home Assistant does not answer at all while the entry is being made, the entry is looked up and used only when it is verifiably VesselStack's (it is then reconfigured with the new token); a refusal such as `single_instance_allowed` is a failure and never adopts or deletes an entry.
+   Home Assistant reads the filters again whenever the entry is set up, so **no restart is needed**;
+5. waits up to two minutes for points to arrive (using `INFLUXDB_READ_TOKEN` when it can read the bucket; otherwise it says
+   it prints "Skipped the check for new points: no readable InfluxDB read token (INFLUXDB_READ_TOKEN)" and goes on).
+
+The package is never left in place without the entry: if the entry cannot be created the package is removed again at once,
+because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. One rule covers every failure:
+the package is removed only when it did not exist before the run and Home Assistant has no matching entry; otherwise it is left
+(or its previous content is put back) and the command says so, so running `enable` again while InfluxDB is down on a working
+setup changes nothing. "Home Assistant has a matching entry" is judged from Home Assistant's live entry list (the administrator token is already held); only when Home Assistant cannot be asked is the saved `.storage/core.config_entries` used, and the command says so, because that file lags a minute or two behind a create or a delete. Reading it retries up to 5 times, 1 s apart, when Home Assistant is in the middle of saving it (a transient second link or swapped file); a symlink, an unusual file or one over the size cap is refused at once. For the same reason
+connection settings (host, token) are never written to YAML (those keys are deprecated in Home Assistant). A second `enable`
+changes nothing and does not ask for the token, but only while the packages block that loads the filters package is in
+place (managed, or your own line that loads `vesselstack/packages/influxdb.yaml`); with the block missing `plan` says so, `enable`
+adds it again (no change to the entry or the token) and `doctor` warns. An entry that `enable` recorded stays VesselStack's when its
+URL changed (for example `VESSELSTACK_DATA_BIND_ADDRESS`) or its organisation differs: `plan` says "reconfigure" and `enable` updates the
+URL, organisation and a write-only token instead of reporting a conflict.
+`rotate` puts the entry's old token back if the new one is refused or does not load, and then deletes only the new authorization. `doctor` warns about the dangerous state (package without entry) and about
+a missing or edited package, an entry that is not loaded, recent InfluxDB write errors in the Home Assistant log, or no points
+for 15 minutes while Home Assistant has been up longer.
+
+**The guard.** Deleting the InfluxDB entry in Home Assistant's own UI leaves the filters package without its entry, which makes the
+next Home Assistant start try a failing YAML import (an error repair) and lose the filters. So every restart or recreate of Home
+Assistant that VesselStack performs (`start`, `restart`, `ha-setup apply`/`remove` restarts, the secrets restart, `component add
+homeassistant`, resume/restore starts, the installer and `update`) first runs `sudo vesselstackctl ha-influx guard`, and so does every
+`ha-influx enable`, `disable` and `rotate`. If the package exists and there is no enabled InfluxDB entry for VesselStack's bucket in
+`.storage/core.config_entries`, the guard moves the package aside (an edited one keeps a copy, mode 0600, in the root-only backup
+directory; the newest 5 are kept), takes the shared packages block out when nothing else needs it, prints one clear line, and records
+that `ha-influx` is no longer set up (the authorization stays so `disable` can revoke it; run `enable` to set it up again). It is silent, and touches nothing, when the package does
+not exist. Home Assistant writes `.storage/core.config_entries` a few seconds AFTER an entry is created or deleted, but it flushes it on a clean stop, so
+every restart or recreate VesselStack performs is ordered stop, guard, start: when the package exists and Home Assistant is running it is
+stopped first, the guard judges the flushed file, then Home Assistant is started (`docker compose restart` becomes stop, guard, start; `up -d`
+is preceded by the stop). With no package there is no extra stop and the plain restart is used. The installer calls `ha-influx guard --stop`
+for the same reason. `enable`, `disable` and `rotate` (and `ha-influx plan --ha-token-stdin`) read what exists from Home Assistant's REST API
+(so `enable` always asks for the administrator token, even when the answer is "already set up") and only read the entry's URL, bucket,
+organisation and token from `.storage`; if the two disagree they wait up to 15 s for the file to catch up and otherwise stop, changing nothing,
+with "Home Assistant has not saved its configuration yet; run again in a minute". `doctor` counts InfluxDB write errors only from the log
+since the Home Assistant container's current start (still capped at 2000 lines), so an error from before a restart no longer warns.
+Rollback: `git revert` of this change restores the file-only reads and the guard-before-restart order. It cannot protect against a restart you do yourself (`docker restart vesselstack-homeassistant`, Home Assistant's own
+Restart button, a reboot of Home Assistant outside VesselStack): `doctor` warns about that state and names `enable`. To keep that window
+short, `enable` checks Home Assistant's configuration first, validates the administrator token once, mints the write token, and only then
+writes the package, immediately before it creates the entry and waits until Home Assistant has saved the entry to disk. SIGTERM and SIGHUP unwind
+the tool through the same clean-up as Ctrl-C.
+
+**Security.** The InfluxDB token is write-only for one bucket and is stored in Home Assistant's own entry, in
+`<data>/homeassistant/.storage/core.config_entries` (plain text, as Home Assistant keeps all integration credentials). That
+file is already inside the Home Assistant configuration that the VesselStack backup archives, so a backup of it contains this
+write token; nothing was added to the backup exclusions. It is not stored in `vesselstack.env` or the secrets file, and
+`config/ha-setup.json` only records the entry id and the InfluxDB authorization id. Whatever is printed from Home Assistant's files and answers (bucket, URL, source, state, error reasons) or from file names is shown with escape and control characters removed and its length capped. The administrator token is used once and
+not stored. If a hand-made entry was adopted, its old token is not revoked automatically: revoke it in the InfluxDB UI
+(Load Data, API Tokens) when you no longer need it. `enable` keeps an entry's token only when it is the write-only
+token (InfluxDB 2.9 hides token values, so it is judged by one empty write that must succeed and one query that must be refused);
+an entry holding any other token, for example an administrator's, is reconfigured. `rotate` replaces the write token without a restart.
+
+**Setting.** `HOMEASSISTANT_INFLUXDB` (`false` by default) is set to `true` by `enable` and back by `disable`. The setup wizard asks
+"Record Home Assistant history in InfluxDB?" (default no) in the Home Assistant section, only while Home Assistant and InfluxDB
+are both enabled; answering yes only sets the setting, you still run `sudo vesselstackctl ha-influx enable` afterwards. The installer
+only checks it: it prints `run: sudo vesselstackctl ha-influx enable` when the setting is `true` but the entry is missing, and
+it never creates the entry or writes the filters package itself (that needs the administrator token). The setting counts as
+off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overrides older than the InfluxDB UI setup make
+`enable` fail with a message.
+
+**Undo.** `sudo vesselstackctl ha-influx disable` removes the filters package, takes the packages block out when no other
+VesselStack package (`ha-setup`) still uses it (`ha-setup remove` likewise keeps the block while this package exists), runs
+`check_config`, deletes the InfluxDB entry (needs the administrator token again), deletes the InfluxDB authorization, and sets
+the setting to `false`. No restart is needed and no repair is left. History already recorded stays in the bucket until the
+30-day retention removes it. With your own packages mapping (no managed block) that still has the
+`vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` line, `disable` refuses up front (exit 3, nothing changed,
+no token asked) and prints the line: remove it from `configuration.yaml` yourself, then run `disable` again. `disable` first reads the current state and stops with the error (changing nothing) when that fails. Its prompt says that it deletes the InfluxDB entry that points at VesselStack's bucket even if VesselStack did not create it. With Home Assistant disabled (`VESSELSTACK_DISABLED_COMPONENTS`) and an entry recorded, it cannot reach Home Assistant: it prints the manual steps (Settings > Devices & services > InfluxDB > Delete), still removes the package and block, revokes the token and clears the record. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
+(`config/.ha-influx-revoke-pending`) makes the next `ha-influx` command retry, and `doctor` warns meanwhile. By hand instead:
+delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/influxdb.yaml`; and revoke the
+`vesselstack-homeassistant-writer` token in the InfluxDB UI.
+
+**Moving an existing hand-made setup.** If you already wired Home Assistant to InfluxDB yourself:
+
+- A YAML `influxdb:` section blocks `ha-influx` (`plan` and `enable` say so, exit 3) until you remove it. Remove it, restart
+  Home Assistant if you want the YAML import gone at once, then run `plan` and `enable`. An existing InfluxDB entry that
+  points at VesselStack's bucket is adopted and given a new write-only token. The old hand-made token is NOT revoked: revoke
+  it in the InfluxDB UI (Load Data, API Tokens).
+- `ha-setup` refuses `packages: !include_dir_named packages` (and `!include_dir_merge_named`): turn it into an explicit mapping by
+  hand, one `!include` per file of yours, for example
+  `my_package: !include packages/my_package.yaml`, see [Starter sensors and dashboard](#starter-sensors-and-dashboard-ha-setup).
+- With a mapping of your own, VesselStack never edits it: add the `vesselstack_influxdb` line before `enable`, and remove it
+  before `disable`.
+
+**Before downgrading** below the release that adds this command (0.11), run `sudo vesselstackctl ha-influx disable`: an older
+release does not know the filters package or the pending marker, and a package without its entry raises a repair in Home Assistant.
+
+**Limits.** A section of your own `influxdb:` in your Home Assistant YAML is detected in `configuration.yaml` (outside our
+block), the top-level `*.yaml` files (top-level key), the files in `packages/` and `vesselstack/packages/` (the key at any depth, so a
+package's own `influxdb:` counts), and the plain relative files and directories that `configuration.yaml` includes; elsewhere it is not seen. The points check needs a read token that can
+read the bucket. Verified so far against a real Home Assistant 2026.6.4 and InfluxDB 2.9 in containers (see VALIDATION.md for
+the on-boat steps) and, for the 0.11.0 release candidate, on a Raspberry Pi 4/5 test boat computer in a separate scratch Home Assistant and InfluxDB (VALIDATION.md, "0.11.0 release candidate: real-hardware scratch validation"); not yet on a boat. The tool is `ha-setup/hainflux.py` and needs `common/influx_tokens.py` (both installed by the installer; a missing module gives one error line, and `doctor` and the installer, which are warn-only, never show a traceback).
+
 #### Bluetooth for Home Assistant
 
 **What.** Off by default. With `HOMEASSISTANT_BLUETOOTH=true` the Home Assistant container gets the host's
@@ -1198,6 +1514,16 @@ installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetoot
 switch, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add it to their Compose file list
 whenever it exists (a `docker compose` command you run by hand must pass `-f` for it too).
 
+**Adapter auto-recovery (optional extra).** Home Assistant 2026.6 logs `Missing required permissions for Bluetooth
+management. Automatic adapter recovery is unavailable. Add NET_ADMIN and NET_RAW capabilities` at startup. That line is
+expected with the default setup and harmless: scanning and sensors work, only Home Assistant's automatic reset of a
+stuck adapter is unavailable. To allow it, also set `HOMEASSISTANT_BLUETOOTH_RECOVERY="true"` (the setup wizard asks
+this only after you answered yes to Bluetooth) and run the installer again. It is effective only while
+`HOMEASSISTANT_BLUETOOTH` is effectively `true` (same rule: nothing is added while Home Assistant is disabled); the
+installer then renders a second override, `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml`, which
+adds `cap_add: [NET_ADMIN, NET_RAW]` to the `homeassistant` service, and removes it otherwise. The file's presence is
+the switch, exactly like the Bluetooth override, and the same container-recreate rules apply (`--start` or
+`sudo vesselstackctl start`).
 **When the container changes.** A plain installer rerun (`sudo ./install.sh --config ...` without `--start`) only
 renders or removes the override file and leaves the running Home Assistant container as it is. The container is
 recreated, with or without the mount, by `sudo ./install.sh --config ... --start` or by `sudo vesselstackctl start`
@@ -1209,6 +1535,10 @@ Assistant (a short outage); its `/config` is kept.
 discovered integration if asked), then nearby supported devices are offered. On the Pi,
 `docker inspect vesselstack-homeassistant --format '{{range .Mounts}}{{.Source}} {{end}}'` lists `/run/dbus`, and
 `sudo vesselstackctl doctor` prints `OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active`.
+For recovery, doctor prints an `INFO` line that adapter auto-recovery is off and the Home Assistant startup log line is
+expected (never a warning); with recovery on it inspects the container and prints `OK` when `NET_ADMIN` and `NET_RAW`
+are present, or a `WARN` with the fix (`sudo vesselstackctl start`, which recreates the container) when they are not.
+`docker inspect vesselstack-homeassistant --format '{{.HostConfig.CapAdd}}'` shows the capabilities.
 Doctor prints a WARN with the fix when the socket is missing or `bluetooth.service` is not active, and nothing at all
 while the setting is off.
 
@@ -1222,26 +1552,33 @@ devices and you trust what you install into Home Assistant; keep Home Assistant 
 internet. A narrower alternative, a filtered bus proxy (for example `xdg-dbus-proxy` allowing only `org.bluez`), is
 not provided by VesselStack (see Limitations).
 
+**Security: adapter auto-recovery (`HOMEASSISTANT_BLUETOOTH_RECOVERY`).** Off by default. `NET_ADMIN` on a
+host-networked container (Home Assistant uses `network_mode: host`) lets Home Assistant change the host's network
+interfaces, routes and firewall, and `NET_RAW` lets it open raw sockets. Together with the D-Bus mount that
+`HOMEASSISTANT_BLUETOOTH` already requires, Home Assistant is root-equivalent on the computer anyway, so this adds
+little on top, but it is still a deliberate extra: enable it only if your adapter actually gets stuck and you trust
+what you install into Home Assistant. Without it the startup log line about missing permissions is expected.
+
 **Limitations.** The host must run `bluetoothd` (bluez); the container does not bring its own. The Pi's internal
 adapter has short range and shares the radio with Wi-Fi; a boat usually wants a USB adapter near the sensors. Only
 Bluetooth through the host adapter is covered, not Zigbee or Z-Wave sticks. Home Assistant logs
 `Missing required permissions for Bluetooth management ... Add NET_ADMIN and NET_RAW capabilities`: VesselStack
-deliberately does not grant those (on a host-networked container `NET_ADMIN` could change the host's network and
-firewall). Scanning and sensors work without them; only Home Assistant's automatic reset of a stuck adapter is
-unavailable, so if the adapter stops reporting, restart Home Assistant or the computer. A filtered D-Bus proxy that
+does not grant those by default (see `HOMEASSISTANT_BLUETOOTH_RECOVERY` above and Security). Scanning and sensors work
+without them; only Home Assistant's automatic reset of a stuck adapter is unavailable, so if the adapter stops
+reporting, restart Home Assistant or the computer, or opt in to recovery. A filtered D-Bus proxy that
 exposes only `org.bluez` to the container is not implemented.
 
-**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false`, run the installer (this removes the override file), then recreate
+**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false` (this also switches recovery off; to keep Bluetooth and drop only the
+capabilities set `HOMEASSISTANT_BLUETOOTH_RECOVERY=false`), run the installer (this removes the override files), then recreate
 the container with `--start` or `sudo vesselstackctl start`. Home Assistant keeps its configuration; the Bluetooth
 integration simply stops finding devices. **Verification status:** the same override, applied by hand, was used on a
 physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the host Bluetooth adapter, and Govee BLE
 sensors (H5100) were discovered and reported readings. The installer and doctor checks themselves are covered by unit
 tests only.
 
-The installer also places
-`/opt/vesselstack-data/homeassistant/vesselstack-dashboard.example.yaml` as a
-starter Lovelace view. Copy it into a dashboard only after replacing every
-`sensor.vesselstack_*` example with a real entity from the vessel. VesselStack
+The installer no longer places an example dashboard (`vesselstack-dashboard.example.yaml`); a copy left by an earlier
+version stays where it is and can be deleted. For ready-made sensors and a dashboard use the optional
+[`vesselstackctl ha-setup`](#starter-sensors-and-dashboard-ha-setup) command, which the installer never runs. VesselStack
 does not silently enable safety alerts or assume thresholds: Telegram alerts
 are [opt-in](#alerts) (`ALERTS_ENABLE=false` by default) and every threshold is asked
 explicitly, with a blank value leaving that alert off. The three Home Assistant
@@ -3204,7 +3541,7 @@ not mounted (see [Backups](#backups)).
 2. **Re-run the pinned release installer.** On the Pi, over `ssh -t`:
 
    ```bash
-   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
+   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
    ```
 
    The installer finds the installed system, never overwrites it silently, and offers
@@ -3217,7 +3554,7 @@ not mounted (see [Backups](#backups)).
    before anything is stopped, whether to mount it, pick a USB drive, check again, or back up
    to the system disk once (see [Backups](#backups)); `--yes` and `--defaults` never choose and
    the update stops with the reason. Plain `sudo vesselstackctl update` with no argument fails: the command needs the release
-   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.10.1`.
+   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.11.0`.
    Without internet, use `--offline --bundle ...` as described under
    [Offline install](#offline-install-no-internet-on-the-boat).
 
@@ -3235,10 +3572,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.10.1 |
+| Installed version | Update to 0.11.0 |
 |---|---|
-| 0.10.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.1](docs/UPDATING.md#upgrading-to-0101)); read the 0.10.1 [changelog](CHANGELOG.md#0101---2026-12-07) notes first |
-| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0 and 0.10.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
+| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0 [changelog](CHANGELOG.md#0110---2026-12-07) notes first |
+| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1 and 0.11.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
 | 0.7.0 to 0.7.1 | Control Panel or the pinned installer |
@@ -3247,11 +3584,11 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 is a pre-release, so it is listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 and 0.11.0 are pre-releases, so they are listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
-A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.10.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
+A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.0` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.10.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.11.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:
@@ -3267,7 +3604,7 @@ There is no automatic rollback. To update from a reviewed source checkout with
 ### Offline install (no internet on the boat)
 
 Prepare a bundle on a connected machine, carry it to the boat, and install with
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.10.1.tar.gz`.
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.0.tar.gz`.
 The bundle must be root-owned and not group/world-writable. Steps: [Updating and offline install](docs/UPDATING.md#offline-install-no-internet-on-the-boat).
 The bundle does not include Tailscale: [remote access](#remote-access-with-tailscale) needs internet to install, so run `sudo vesselstackctl remote enable` before going offline.
 
@@ -3284,7 +3621,8 @@ sudo docker compose \
 ```
 
 With MQTT TLS on, add `-f /opt/vesselstack/compose.mqtt-tls.yml` after `-f /opt/vesselstack/compose.yml`.
-With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way.
+With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way (and
+`-f /opt/vesselstack/compose.homeassistant-bluetooth-recovery.yml` when `HOMEASSISTANT_BLUETOOTH_RECOVERY` is on).
 
 Remove services while preserving configuration and data:
 
@@ -3593,6 +3931,8 @@ CI runs the Python regressions with a 30 minute limit (`timeout-minutes: 30`) in
 CI jobs have timeouts, the checkout is pinned to a commit, and a step compares the working tree before and after the
 tests so stray files fail the job. `scripts/check-public-tree.py` also flags MMSI-like numbers, coordinates and
 carrier-grade NAT (Tailscale-range) addresses. Root-run Python helpers use `python3 -I` (isolated mode).
+
+The Home Assistant starter generator tests (`tests/test_ha_setup_units.py`, `_inventory.py`, `_render.py`, `_cli.py`) run on any host; the YAML round-trip and real-Jinja checks skip themselves when PyYAML or jinja2 is not installed (use a virtual environment with both to run them, for example `pip install --require-hashes -r tests/requirements.txt`). When the `CI` environment variable is set they fail instead of skipping, and the CI workflow installs the hash-pinned `tests/requirements.txt` (PyYAML, Jinja2, MarkupSafe; regenerate with `scripts/pin-test-requirements.py`). They use synthetic Signal K documents (`tests/fixtures/signalk-self-*.json`) with no coordinates or identifiers. `tests/test-distribution.sh` also compiles `ha-setup/*.py` and checks the example dashboard is gone; `tests/test-clean-install.sh` checks that the installer copies `ha-setup/` (root-owned, 0755) and generates nothing under `homeassistant/vesselstack` (that suite needs Linux and root and was not run on the development Mac). This changes tests only, with nothing to roll back at runtime.
 
 **Verification status.** The recent audit fixes in this README (settings grammar, installer guard rails, resume,
 alerts, firewall, compose, Mosquitto, Control Panel, Boat Chat, displays and Telegram) were unit-tested on a

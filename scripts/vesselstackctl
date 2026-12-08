@@ -44,6 +44,8 @@ command_needs_lifecycle_lock() {
         profile) case "${2:-}" in show|validate) return 1 ;; esac ;;
         component) [ "${2:-}" = versions ] && return 1 ;;
         ha-http) [ "${2:-}" = status ] && return 1 ;;
+        ha-setup) case "${2:-status}" in status|plan) return 1 ;; esac ;;
+        ha-influx) case "${2:-status}" in status|plan|check) return 1 ;; esac ;;
         backup-drive) [ "${2:-}" = list ] && return 1 ;;
         display)
             case "${2:-}" in list|status|render|export|themes|catalog|show|serial-ports|validate) return 1 ;; esac ;;
@@ -380,10 +382,12 @@ Commands:
                                --purge also removes a Tailscale package VesselStack installed
   component versions [--json] Show each component's release default, the version you chose, and
                                what is running (read-only; works while a restore is pending)
-  doctor                       Validate config, dependencies, disk, and health (also
+  doctor [--wait [SECONDS]]    Validate config, dependencies, disk, and health (also
                                hardware watchdog, journal cap, scheduled backups and
                                power/under-voltage warnings; FAIL while Signal K or Home
-                               Assistant has no owner account yet)
+                               Assistant has no owner account yet). --wait first re-checks
+                               only the service health every 5 s (default 180 s, 1-3600)
+                               while services are still starting, then runs doctor once
   claim [--wait [SECONDS]]     Show whether Signal K and Home Assistant have an owner account
                                and, for an unclaimed one, the address to open (the first
                                visitor becomes the owner); --wait re-checks every 10 s until
@@ -411,6 +415,20 @@ Commands:
                                or all interfaces (never changes other listeners)
   ha-http sync|status          Re-apply or show the managed Home Assistant http bind block
                                (HOMEASSISTANT_BIND_ADDRESS); used by the installer and lan
+  ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--purge] [--no-restart]]
+                               Optional Home Assistant starter: generate Signal K sensors and a
+                               dashboard for this boat (units from BOAT_UNITS). plan writes
+                               nothing; apply asks about engines, batteries and tanks, adds one
+                               managed block to configuration.yaml, checks the configuration and
+                               restarts Home Assistant; status shows what was generated; remove
+                               takes it out again (files you edited are kept). Never run by the
+                               installer
+  ha-influx [status|plan|enable|disable|rotate|check] [--ha-token-stdin] [--yes]
+                               Optional: record Home Assistant's history in the InfluxDB bucket
+                               Boat Chat reads. enable asks for a Home Assistant administrator's
+                               long-lived token (used once, never stored), makes a write-only
+                               InfluxDB token and creates Home Assistant's InfluxDB entry; no
+                               restart. disable undoes it; rotate replaces the token
   homepage sync|refresh|remove-heimdall
                                Re-render the home page (Homepage) tiles and allowed hosts
                                from the installed settings; or remove the old Heimdall
@@ -616,6 +634,10 @@ load_config() {
     if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     fi
+    # And for compose.homeassistant-bluetooth-recovery.yml (HOMEASSISTANT_BLUETOOTH_RECOVERY=true).
+    if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
+        COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
+    fi
     COMPOSE+=(--env-file "$ENV_FILE" "${COMPOSE_FILES[@]}")
 }
 
@@ -799,6 +821,7 @@ component_change() {
             "${COMPOSE[@]}" up -d "$component"
             "$VESSELSTACK_ROOT/installer/scripts/bootstrap-influx.sh" "$ENV_FILE"
         else
+            [ "$component" != homeassistant ] || ha_influx_stop_and_guard
             "${COMPOSE[@]}" up -d "$component"
         fi
     fi
@@ -885,6 +908,7 @@ wait_ha_history_ready() {
 start_stack() {
     local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
     require_valid_component_versions || return 1
+    ha_influx_stop_and_guard
     if [ -x "$installer_scripts/reconcile-lifecycle.sh" ]; then
         "$installer_scripts/reconcile-lifecycle.sh" "$ENV_FILE" apply || return 1
     else
@@ -935,6 +959,7 @@ start_stack() {
     sync_prometheus_config || return 1
     services_text=$(selected_services) || return 1
     while IFS= read -r service; do [ -z "$service" ] || services+=("$service"); done <<< "$services_text"
+    ha_influx_stop_and_guard
     if [ "${#services[@]}" -gt 0 ]; then
         "${COMPOSE[@]}" up -d "${services[@]}"
     fi
@@ -1194,6 +1219,7 @@ start_recorded_stack() {
         [ "$unit" = vesselstack-socketcan.service ] || continue
         systemctl start "$unit" || failed=1
     done
+    ha_influx_stop_and_guard
     if [ "${#services[@]}" -gt 0 ]; then "${COMPOSE[@]}" up -d "${services[@]}" || failed=1; fi
     [ "${#services[@]}" -eq 0 ] || repair_manual_stop_flags
     for unit in ${ordered_units[@]+"${ordered_units[@]}"}; do
@@ -2320,6 +2346,36 @@ signalk_token_restart() {
     if nodered_ready && "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -x nodered >/dev/null; then
         "${COMPOSE[@]}" up -d --no-deps nodered >/dev/null || echo "WARN: could not restart Node-RED" >&2
     fi
+    # Home Assistant reads its secrets file only at start: restart it when the generated token file changed.
+    if [ "${HA_SECRET_CHANGED:-0}" = 1 ]; then
+        HA_SECRET_CHANGED=0
+        if "${COMPOSE[@]}" ps --status running --services 2>/dev/null </dev/null | grep -Fx homeassistant >/dev/null; then
+            if ha_influx_restart_homeassistant; then
+                echo "Home Assistant restarted so it loads the new Signal K token."
+            else
+                echo "WARN: could not restart Home Assistant; run: docker restart vesselstack-homeassistant" >&2
+            fi
+        fi
+    fi
+    return 0
+}
+
+# Keep the Home Assistant starter's secrets file in step with the Signal K read token (only when `ha-setup apply`
+# generated one). The token travels in the environment, never on a command line; a failure only warns.
+# Sets HA_SECRET_CHANGED=1 when the secrets file was rewritten (sync-secret exits 20), so the caller restarts Home Assistant.
+HA_SECRET_CHANGED=0
+ha_setup_sync_secret() {
+    local tool="${VESSELSTACK_ROOT:-}/ha-setup/hasetup.py" rc=0
+    HA_SECRET_CHANGED=0
+    [ -r "$tool" ] || return 0
+    [ -e "${VESSELSTACK_ROOT:-}/config/ha-setup.json" ] || return 0
+    HASETUP_TOKEN=$1 python3 -I -B "$tool" sync-secret --root "$VESSELSTACK_ROOT" --data "${VESSELSTACK_DATA:-}" \
+        --backup "${SYSTEM_ROOT:-}/var/lib/vesselstack/ha-setup-backup" || rc=$?
+    case "$rc" in
+        0) ;;
+        20) HA_SECRET_CHANGED=1 ;;
+        *) echo "WARN: could not update the Home Assistant starter's Signal K token; run: sudo vesselstackctl ha-setup apply" >&2 ;;
+    esac
     return 0
 }
 
@@ -2339,6 +2395,7 @@ signalk_token_apply() {
     fi
     SIGNALK_READ_TOKEN=$token
     rm -f -- "$SK_TOKEN_DIR/pending.json" "$SK_TOKEN_DIR/declined"
+    ha_setup_sync_secret "$token"
     signalk_token_restart
 }
 
@@ -2536,6 +2593,7 @@ signalk_token_clear() {
     fi
     SIGNALK_READ_TOKEN=''
     rm -f -- "$SK_TOKEN_DIR/pending.json" "$SK_TOKEN_DIR/declined" "$SK_TOKEN_DIR/token.new"
+    ha_setup_sync_secret ""
     signalk_token_restart
     echo "Removed the Signal K read token from VesselStack."
     echo "Revoke '$SK_TOKEN_DESCRIPTION' in Signal K: Security > Devices."
@@ -2578,8 +2636,10 @@ import os
 import secrets
 import stat
 import sys
+import time
 
 MAX = 1 << 20
+STORAGE_RETRIES = 5   # Home Assistant's atomic save of a .storage file can show a second link or swap the inode for a moment
 
 
 class Unsafe(Exception):
@@ -2621,29 +2681,40 @@ def open_dir(root, parts, create=False):
 
 
 def open_file(dirfd, name):
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
-    except FileNotFoundError:
-        return None, None
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.EMLINK):
-            raise Unsafe("%s is a symlink" % name)
-        raise
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX:
-            raise Unsafe("%s is not a plain single-link regular file of sane size" % name)
-        data = b""
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > MAX:
-                raise Unsafe("%s is too large" % name)
-    finally:
-        os.close(fd)
-    return data, info
+    storage = name.startswith(".storage/")   # only Home Assistant's own atomically-saved files may clear up by themselves
+    for attempt in range(STORAGE_RETRIES + 1 if storage else 1):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
+        except FileNotFoundError:
+            if storage and attempt:   # it was there a moment ago: the save is swapping it
+                time.sleep(1)
+                continue
+            return None, None
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EMLINK):
+                raise Unsafe("%s is a symlink" % name)
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX:
+                raise Unsafe("%s is not a plain single-link regular file of sane size" % name)
+            if info.st_nlink != 1:
+                if storage and attempt < STORAGE_RETRIES:
+                    time.sleep(1)
+                    continue
+                raise Unsafe("%s is not a plain single-link regular file of sane size%s" % (name, " (retried %d times)" % STORAGE_RETRIES if storage else ""))
+            data = b""
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > MAX:
+                    raise Unsafe("%s is too large" % name)
+        finally:
+            os.close(fd)
+        return data, info
+    return None, None
 
 
 def write_atomic(dirfd, name, data, mode, owner=None):
@@ -2774,24 +2845,56 @@ ha_tool() { python3 -I -c "$HA_TOOL" "$1" "$VESSELSTACK_DATA" "$2" "${@:3}"; }
 # Prints one of: missing (no configuration.yaml), none (no http: at all), managed:ADDRESS,
 # conflict (an http: key that is not ours), unsafe (symlink, hard link, unusual file or
 # directory), broken (unbalanced markers).
-ha_http_state() {
-    local content rc=0
+ha_http_state() { ha_block_state http; }
+
+# The state of one managed block (http or packages) in configuration.yaml, read through ha_tool. The scan
+# skips the contents of the block it manages and looks for the user's own top-level key only outside it (the http
+# scan is exactly what it always was). A line the user wrote themselves that wires vesselstack/packages in (outside
+# any block, not a comment) counts as "manual".
+# Prints missing, none, managed:VALUE, manual, conflict, conflict+managed (their own section AND our block),
+# unsafe or broken.
+ha_block_state() {
+    local name=$1 content rc=0 begin end keys field manual=''
+    case "$name" in
+        http) begin=$HA_BLOCK_BEGIN end=$HA_BLOCK_END keys='^http[[:space:]]*:' field='server_host:' ;;
+        packages) begin=$HA_PKG_BEGIN end=$HA_PKG_END keys=$(ha_pkg_keys) field=''
+            manual='vesselstack/packages' ;;
+        *) printf broken; return 0 ;;
+    esac
     content=$(ha_tool get configuration.yaml 2>/dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
         if [ "$rc" -eq 10 ]; then printf missing; else printf unsafe; fi
         return 0
     fi
-    printf '%s\n' "$content" | awk -v begin="$HA_BLOCK_BEGIN" -v end="$HA_BLOCK_END" '
+    printf '%s\n' "$content" | awk -v begin="$begin" -v end="$end" -v keys="$keys" -v field="$field" -v manual="$manual" '
         $0 == begin { if (inb) bad = 1; inb = 1; nb++; next }
         $0 == end { if (!inb) bad = 1; inb = 0; next }
-        inb { if ($1 == "server_host:") { addr = $2; gsub(/["'"'"']/, "", addr) } ; next }
-        /^http[ \t]*:/ { user = 1 }
+        inb { if (field != "" && $1 == field) { addr = $2; gsub(/["'"'"']/, "", addr) } ; next }
+        $0 ~ keys { user = 1 }
+        manual != "" && $0 !~ /^[ \t]*#/ && index($0, manual) { man = 1 }
         END {
             if (bad || inb || nb > 1) print "broken"
+            else if (user && man && nb == 0) print "manual"
+            else if (user && nb == 1) print "conflict+managed"
             else if (user) print "conflict"
             else if (nb == 1) print "managed:" addr
             else print "none"
         }' | tr -d '\n'
+}
+
+# stdin without the lines from BEGIN to END (the markers included).
+ha_block_strip() {
+    awk -v begin="$1" -v end="$2" '
+        $0 == begin { skip = 1; next }
+        $0 == end { skip = 0; next }
+        !skip { print }'
+}
+
+# The text Home Assistant writes for a new installation, so its UI editors keep working.
+ha_default_config() {
+    printf '%s\n' '# Loads default set of integrations. Do not remove.' 'default_config:' '' \
+        '# Load frontend themes from the themes folder' 'frontend:' '  themes: !include_dir_merge_named themes' '' \
+        'automation: !include automations.yaml' 'script: !include scripts.yaml' 'scene: !include scenes.yaml'
 }
 
 # What applying ADDRESS would do: prints "noop", "add", "replace", "remove", "create" or
@@ -2848,9 +2951,7 @@ ha_http_apply() {
     esac
     if [ "$plan" = create ]; then
         # Same text Home Assistant writes for a new installation, so its UI editors keep working.
-        cur=$(printf '%s\n' '# Loads default set of integrations. Do not remove.' 'default_config:' '' \
-            '# Load frontend themes from the themes folder' 'frontend:' '  themes: !include_dir_merge_named themes' '' \
-            'automation: !include automations.yaml' 'script: !include scripts.yaml' 'scene: !include scenes.yaml'; printf x)
+        cur=$(ha_default_config; printf x)
         cur=${cur%x}
     else
         if ! cur=$(ha_tool get configuration.yaml && printf x); then
@@ -2860,10 +2961,7 @@ ha_http_apply() {
     fi
     new=$cur
     if [ "$plan" = remove ] || [ "$plan" = replace ]; then
-        new=$(printf '%s' "$cur" | awk -v begin="$HA_BLOCK_BEGIN" -v end="$HA_BLOCK_END" '
-            $0 == begin { skip = 1; next }
-            $0 == end { skip = 0; next }
-            !skip { print }'; printf x)
+        new=$(printf '%s' "$cur" | ha_block_strip "$HA_BLOCK_BEGIN" "$HA_BLOCK_END"; printf x)
         new=${new%x}
     fi
     if [ "$plan" != remove ]; then
@@ -2893,7 +2991,7 @@ ha_http_apply() {
             fi
             return 1
         fi
-        "${COMPOSE[@]}" restart homeassistant >/dev/null
+        ha_influx_restart_homeassistant
         echo "Home Assistant restarted."
     else
         echo "Home Assistant is not running; the new bind address applies at its next start."
@@ -2908,6 +3006,1006 @@ ha_http_command() {
             printf 'HOMEASSISTANT_BIND_ADDRESS=%s\nconfiguration.yaml: %s\n' \
                 "${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}" "$(ha_http_state)" ;;
         *) echo "Usage: vesselstackctl ha-http sync|status" >&2; exit 2 ;;
+    esac
+}
+
+# --- Home Assistant starter setup (vesselstackctl ha-setup) ---------------------------------
+# `ha-setup/hasetup.py` generates sensors and a dashboard under the Home Assistant configuration directory.
+# This shell part owns everything that touches configuration.yaml, check_config and the restart:
+#   apply:  hasetup.py stage (prompts, writes files, keeps rollback copies)  ->  managed packages block  ->
+#           check_config  ->  restart  ->  hasetup.py commit; a check_config rejection restores the block and
+#           the files (hasetup.py rollback)
+#   remove: managed block out  ->  check_config  ->  hasetup.py remove-files  ->  restart
+# The python tool never calls back here and never sees the Signal K token on a command line.
+HA_PKG_BEGIN='# BEGIN VESSELSTACK MANAGED packages (generated by vesselstackctl; do not edit)'
+HA_PKG_END='# END VESSELSTACK MANAGED packages'
+HA_SETUP_BACKUP_DIR="$SYSTEM_ROOT/var/lib/vesselstack/ha-setup-backup"
+
+# Run the python tool with the installed configuration (settings travel in the environment, never as arguments).
+ha_setup_tool() {
+    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hasetup.py"
+    shift
+    [ -r "$tool" ] || { echo "Missing Home Assistant setup tool: $tool (rerun the installer)" >&2; return 1; }
+    BOAT_UNITS="${BOAT_UNITS:-}" BOAT_NAME="${BOAT_NAME:-}" SIGNALK_URL="${SIGNALK_URL:-}" \
+        SIGNALK_READ_TOKEN="${SIGNALK_READ_TOKEN:-}" \
+        python3 -I -B "$tool" "$action" --root "$VESSELSTACK_ROOT" --data "$VESSELSTACK_DATA" \
+        --backup "$HA_SETUP_BACKUP_DIR" "$@"
+}
+
+# The top-level configuration.yaml keys our block would duplicate (a second copy would override the first or be
+# rejected, depending on the Home Assistant version), as an awk regex. The key may be quoted.
+ha_pkg_keys() {
+    local keys
+    keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
+    [ -n "$keys" ] || keys=homeassistant
+    printf '^["'"'"']?(%s)["'"'"']?[[:space:]]*:' "$(printf '%s' "$keys" | tr -s ' ' '|')"
+}
+
+# missing, none, managed, manual (the user wired the package line themselves), conflict, conflict+managed, unsafe or broken.
+ha_pkg_state() {
+    local state
+    state=$(ha_block_state packages)
+    case "$state" in managed:*) printf managed ;; *) printf '%s' "$state" ;; esac
+}
+
+ha_pkg_current_body() {
+    ha_tool get configuration.yaml 2>/dev/null | awk -v begin="$HA_PKG_BEGIN" -v end="$HA_PKG_END" '
+        $0 == begin { inb = 1; next }
+        $0 == end { inb = 0; next }
+        inb { print }'
+}
+
+# What apply would do to configuration.yaml: noop, add, replace, create, or conflict / unsafe / broken.
+ha_pkg_plan() {
+    local state body
+    state=$(ha_pkg_state)
+    case "$state" in
+        unsafe|broken|conflict) printf '%s' "$state" ;;
+        conflict+managed) printf conflict ;;
+        manual) printf noop ;;
+        missing) printf create ;;
+        none) printf add ;;
+        managed)
+            body=$(ha_setup_tool block 2>/dev/null) || { printf broken; return 0; }
+            if [ "$(ha_pkg_current_body)" = "$body" ]; then printf noop; else printf replace; fi ;;
+        *) printf broken ;;
+    esac
+}
+
+# Prints "KIND DIR" (KIND is named or merge_named) when the user's own configuration.yaml has an indented
+# `packages: !include_dir_named DIR` or `packages: !include_dir_merge_named DIR` line outside our block, else nothing.
+# Read only. DIR is printed only when it is plain relative path characters (it ends up on a terminal).
+ha_pkg_user_include() {
+    ha_tool get configuration.yaml 2>/dev/null | awk -v begin="$HA_PKG_BEGIN" -v end="$HA_PKG_END" '
+        $0 == begin { inb = 1; next }
+        $0 == end { inb = 0; next }
+        inb { next }
+        {
+            if (!match($0, /!include_dir_(named|merge_named)[ \t]+/)) next
+            before = substr($0, 1, RSTART - 1)
+            if (before !~ /^[ \t]+["'"'"']?packages["'"'"']?[ \t]*:[ \t]*$/) next
+            kind = substr($0, RSTART, RLENGTH)
+            sub(/^!include_dir_/, "", kind); sub(/[ \t]+$/, "", kind)
+            dir = substr($0, RSTART + RLENGTH)
+            sub(/^[ \t]+/, "", dir); sub(/[ \t#].*$/, "", dir); gsub(/["'"'"']/, "", dir)
+            if (kind ~ /^(named|merge_named)$/ && dir ~ /^[A-Za-z0-9_.\/-]+$/ && dir !~ /^\// && dir !~ /\.\./) { print kind, dir; exit }
+        }'
+}
+
+ha_pkg_manual_help() {
+    local keys inc kind dir
+    keys=$(ha_setup_tool conflict-keys 2>/dev/null) || keys=homeassistant
+    inc=$(ha_pkg_user_include) || inc=''
+    kind=${inc%% *}
+    dir=${inc#* }
+    case $kind in named|merge_named) ;; *) inc='' ;; esac
+    case $dir in ''|*[!A-Za-z0-9_./-]*|/*|*..*) inc='' ;; esac
+    if [ -n "$inc" ]; then
+        cat >&2 <<EOF
+Home Assistant: your configuration.yaml already has its own homeassistant: section whose packages come from a
+whole directory:
+    packages: !include_dir_$kind $dir
+VesselStack made NO change to it. That form cannot take one more entry (it is a directory, not a mapping), and a
+second 'packages:' or 'homeassistant:' key would silently override yours (Home Assistant only logs a warning for a
+duplicate key and the last one wins), so VesselStack never adds one. By hand, turn your line into an explicit mapping
+and add VesselStack's file as one more entry:
+    homeassistant:
+      packages:
+        vesselstack_boat: !include vesselstack/packages/boat.yaml
+        # then one line per file that is in $dir/, named like the file, for example:
+        # my_package: !include $dir/my_package.yaml
+EOF
+        if [ "$kind" = merge_named ]; then
+            cat >&2 <<EOF
+Your line is !include_dir_merge_named, so each file in $dir/ holds one or more named packages. An !include entry
+takes a file whose whole content is ONE package, so a file with several packages has to be split first.
+EOF
+        fi
+        cat >&2 <<EOF
+Give any other file in vesselstack/packages/ its own 'name: !include vesselstack/packages/FILE.yaml' line (today only
+boat.yaml is there). Then run this command again: the generated files are only written once a line mentioning
+vesselstack/packages is in place.
+File: $(ha_config_file)
+EOF
+        return 0
+    fi
+    cat >&2 <<EOF
+Home Assistant: your configuration.yaml already has its own top-level section VesselStack's packages
+need ($keys), so VesselStack made NO change to it. A second copy of that key would silently override
+yours (Home Assistant only logs a warning for a duplicate key and the last one wins), so VesselStack never adds one. Add this line
+inside YOUR homeassistant: section:
+    packages: !include_dir_named vesselstack/packages
+If you already have your own 'packages:' key there, keep it and add this entry under it instead:
+    packages:
+      vesselstack: !include vesselstack/packages/boat.yaml
+Then run this command again: the generated files are only written once that line is there.
+File: $(ha_config_file)
+EOF
+}
+
+ha_pkg_manual_help_broken() {
+    cat >&2 <<EOF
+Home Assistant: $(ha_config_file) is a symlink, a hard link, not a plain file (or its directory is a symlink or writable by others) or contains damaged VesselStack markers
+('$HA_PKG_BEGIN' / '$HA_PKG_END'), so VesselStack made NO change. Fix or remove the
+markers by hand, then run this command again.
+EOF
+}
+
+ha_running() {
+    "${COMPOSE[@]}" ps --status running --services 2>/dev/null </dev/null | grep -Fx homeassistant >/dev/null
+}
+
+# Home Assistant's own validation of /config, run inside the container. Its raw output can contain secrets: show it only through ha_check_verify.
+ha_check_config() {
+    "${COMPOSE[@]}" exec -T homeassistant python3 -m homeassistant --script check_config -c /config </dev/null
+}
+
+# check_config prints resolved !secret values, so its output is never shown as it is: hasetup.py check-summary keeps
+# only the error-header lines, masks every value of the secrets files and strips control characters.
+# Run before anything is staged: the problems Home Assistant already reports, as masked, normalised lines.
+HA_CHECK_BASELINE='' HA_CHECK_BASE_STATE=none HA_CHECK_BASE_RC=0
+ha_check_baseline() {
+    local out rc=0 base brc=0
+    HA_CHECK_BASELINE='' HA_CHECK_BASE_STATE=none HA_CHECK_BASE_RC=0
+    ha_running || return 0
+    out=$(ha_check_config 2>&1) || rc=$?
+    base=$(printf '%s\n' "$out" | ha_setup_tool check-summary --exit-code "$rc" --emit-baseline 2>/dev/null) || brc=$?
+    out=''
+    if [ "$brc" -eq 0 ]; then
+        HA_CHECK_BASELINE=$base HA_CHECK_BASE_STATE=ok HA_CHECK_BASE_RC=$rc
+    fi
+    return 0
+}
+
+# Home Assistant's validation after a change. Returns 0 when it passes (or reports only problems that existed
+# before this change; a one-line note says so) and 1 when the change is rejected, with a masked summary on stderr.
+ha_check_verify() {
+    local out rc=0 summary vrc=0
+    out=$(ha_check_config 2>&1) || rc=$?
+    summary=$(printf '%s\n' "$out" | HA_CHECK_BASELINE=$HA_CHECK_BASELINE ha_setup_tool check-summary \
+        --exit-code "$rc" --baseline-state "$HA_CHECK_BASE_STATE" --baseline-rc "$HA_CHECK_BASE_RC" 2>/dev/null) || vrc=$?
+    out=''
+    case "$vrc" in
+        0) return 0 ;;
+        3) echo "Home Assistant already reported configuration problems unrelated to this change; they were left as they are."
+           return 0 ;;
+    esac
+    if [ -n "$summary" ]; then
+        printf '%s\n' "$summary" | tail -n 20 >&2
+    else
+        echo "Home Assistant's check_config failed (its output is not shown because it can contain secrets)." >&2
+    fi
+    return 1
+}
+
+ha_setup_backup_init() {
+    mkdir -p "$(dirname "$HA_SETUP_BACKUP_DIR")" && install -d -m 0700 "$HA_SETUP_BACKUP_DIR"
+}
+
+# Add (add|create) or replace the managed packages block. Returns 11 for an unsafe file.
+ha_pkg_write() {
+    local plan=$1 cur new base body rc=0 name
+    if [ "$plan" = create ]; then
+        cur=$(ha_default_config; printf x)
+        cur=${cur%x}
+    else
+        cur=$(ha_tool get configuration.yaml && printf x) || return 11
+        cur=${cur%x}
+    fi
+    new=$cur
+    if [ "$plan" = replace ]; then
+        new=$(printf '%s' "$cur" | ha_block_strip "$HA_PKG_BEGIN" "$HA_PKG_END"; printf x)
+        new=${new%x}
+    fi
+    body=$(ha_setup_tool block && printf x) || return 1
+    body=${body%x}
+    base=$new
+    if [ -n "$base" ] && [ "${base: -1}" != $'\n' ]; then base=$base$'\n'; fi
+    new=$base$HA_PKG_BEGIN$'\n'$body$HA_PKG_END$'\n'
+    printf '%s' "$new" | ha_tool put configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    if [ "$plan" = create ]; then
+        for name in automations.yaml scripts.yaml scenes.yaml; do ha_tool touch "$name" || true; done
+    fi
+    return 0
+}
+
+# Take the managed packages block out of configuration.yaml.
+ha_pkg_unwrite() {
+    local cur new rc=0
+    cur=$(ha_tool get configuration.yaml && printf x) || return 11
+    cur=${cur%x}
+    new=$(printf '%s' "$cur" | ha_block_strip "$HA_PKG_BEGIN" "$HA_PKG_END"; printf x)
+    new=${new%x}
+    printf '%s' "$new" | ha_tool put configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || rc=$?
+    return "$rc"
+}
+
+# Put configuration.yaml back as it was before ha_pkg_write / ha_pkg_unwrite.
+ha_pkg_restore() {
+    if ha_tool restore configuration.yaml "$HA_SETUP_BACKUP_DIR/config"; then
+        echo "Home Assistant: the previous configuration.yaml was restored." >&2
+    else
+        echo "Home Assistant: the previous configuration.yaml could NOT be restored automatically; the backup is in $HA_SETUP_BACKUP_DIR/config (root-only)." >&2
+    fi
+}
+
+ha_setup_result() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+
+ha_setup_confirm() {
+    local reply
+    [ -t 0 ] || return 1
+    read -r -p "$1 [Y/n] " reply || return 1
+    case "$reply" in ''|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# Restart Home Assistant: --yes restarts, --no-restart only prints the command, otherwise ask on a terminal.
+ha_setup_restart() {
+    local mode=$1
+    if [ "$mode" = no ] || { [ "$mode" != yes ] && ! ha_setup_confirm "Restart Home Assistant now so it loads the change?"; }; then
+        echo "Home Assistant was not restarted. Restart it to load the change: docker restart vesselstack-homeassistant"
+        return 0
+    fi
+    if ha_influx_restart_homeassistant; then
+        echo "Home Assistant restarted."
+    else
+        echo "Could not restart Home Assistant; restart it yourself: docker restart vesselstack-homeassistant" >&2
+        return 1
+    fi
+}
+
+ha_setup_plan() {
+    local plan
+    plan=$(ha_pkg_plan)
+    ha_setup_tool plan --block-plan "$plan" "$@"
+}
+
+ha_setup_status() {
+    ha_setup_tool status --block-state "$(ha_pkg_state)"
+}
+
+# 1 while an apply has staged files but not committed them; 1 once it may have changed configuration.yaml.
+HA_APPLY_OPEN=0
+HA_APPLY_BLOCK=0
+HA_SETUP_RESULT=''
+
+# Undo the staged files. The tool only touches a file that still has the bytes it wrote; anything the user edited
+# since is kept (with a copy in the root-only backup directory) and listed.
+ha_setup_rollback() {
+    if ha_setup_tool rollback --quiet; then return 0; fi
+    echo "Home Assistant: the generated files could NOT be rolled back automatically; run: sudo vesselstackctl ha-setup apply (it retries the rollback first)." >&2
+    return 1
+}
+
+# INT, TERM or HUP between staging and the commit: put configuration.yaml and the files back.
+ha_setup_on_signal() {
+    trap - INT TERM HUP
+    if [ "$HA_APPLY_OPEN" -eq 1 ]; then
+        echo "Interrupted before the change was committed; restoring the previous Home Assistant configuration." >&2
+        if [ "$HA_APPLY_BLOCK" -eq 1 ]; then ha_pkg_restore; fi
+        ha_setup_rollback || true
+    fi
+    [ -z "$HA_SETUP_RESULT" ] || rm -f -- "$HA_SETUP_RESULT"
+    exit 130
+}
+
+# The address of the starter dashboard: the port of HOME_ASSISTANT_URL (else 8123), and its host unless that is loopback.
+ha_dashboard_url() {
+    local host port
+    read -r host port < <(url_host_port "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" 8123)
+    case "$(bind_kind "$host")" in loopback|all) host=$(hostname) ;; esac
+    printf 'http://%s:%s/vesselstack-boat' "$host" "$port"
+}
+
+ha_setup_apply_run() {
+    local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 flags title
+    flags=()
+    ha_running || {
+        echo "Home Assistant is not running; start it first (sudo vesselstackctl start). Apply checks the new configuration inside the container before anything is restarted." >&2
+        return 1
+    }
+    plan=$(ha_pkg_plan </dev/null)
+    case "$plan" in
+        conflict) ha_pkg_manual_help; return 3 ;;
+        unsafe|broken) ha_pkg_manual_help_broken; return 3 ;;
+    esac
+    case "$plan" in add|create|replace) changed_block=1 ;; esac
+    [ "$yes" -eq 1 ] && flags+=(--yes)
+    [ "$force" -eq 1 ] && flags+=(--force)
+    [ "$answers" -eq 1 ] && flags+=(--answers-stdin)
+    ha_setup_backup_init || return 1
+    ha_check_baseline
+    HA_APPLY_OPEN=1
+    HA_APPLY_BLOCK=0
+    ha_setup_tool stage --block-plan "$plan" --result "$result" ${flags[@]+"${flags[@]}"} || { rc=$?; HA_APPLY_OPEN=0; return "$rc"; }
+    check=$(ha_setup_result "$result" CHECK)
+    title=$(ha_setup_result "$result" TITLE)
+    if [ "$changed_block" -eq 1 ]; then
+        HA_APPLY_BLOCK=1
+        ha_pkg_write "$plan" </dev/null || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            ha_setup_rollback || true
+            HA_APPLY_OPEN=0
+            if [ "$rc" -eq 11 ]; then ha_pkg_manual_help_broken; return 3; fi
+            echo "Could not update configuration.yaml; the generated files were rolled back." >&2
+            return 1
+        fi
+        check=1
+    fi
+    if [ "$check" = 1 ]; then
+        if ! ha_check_verify; then
+            [ "$changed_block" -eq 0 ] || ha_pkg_restore
+            if ha_setup_rollback; then
+                echo "Home Assistant rejected the new configuration; the previous files were restored and nothing was restarted." >&2
+            else
+                echo "Home Assistant rejected the new configuration and nothing was restarted, but the previous files were NOT all restored (see above)." >&2
+            fi
+            HA_APPLY_OPEN=0
+            return 1
+        fi
+    fi
+    # The configuration passed: record it now, before the restart, so an interruption from here on never rolls
+    # back files that a running Home Assistant may already be reading (or that the user starts editing).
+    ha_setup_tool commit || { HA_APPLY_OPEN=0; echo "The files are in place but their record could not be saved; run apply again." >&2; return 1; }
+    HA_APPLY_OPEN=0
+    if [ "$check" = 1 ]; then
+        [ "$changed_block" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
+        ha_setup_restart "$restart" || rc=1
+    fi
+    echo "Home Assistant starter setup applied${title:+ (dashboard title \"$title\")}. Dashboard (also in the Home Assistant sidebar): $(ha_dashboard_url)"
+    return "$rc"
+}
+
+ha_setup_apply() {
+    local yes=0 force=0 restart=ask answers=0 arg result rc=0
+    for arg in "$@"; do
+        case "$arg" in
+            --yes) yes=1 ;;
+            --force) force=1 ;;
+            --no-restart) restart=no ;;
+            --answers-stdin) answers=1 ;;
+            *) echo "Usage: vesselstackctl ha-setup apply [--yes] [--force] [--no-restart] [--answers-stdin]" >&2; return 2 ;;
+        esac
+    done
+    [ "$yes" -eq 0 ] || [ "$restart" = no ] || restart=yes
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    HA_SETUP_RESULT=$result HA_APPLY_OPEN=0 HA_APPLY_BLOCK=0
+    trap ha_setup_on_signal INT TERM HUP
+    ha_setup_apply_run "$yes" "$force" "$restart" "$answers" "$result" || rc=$?
+    trap - INT TERM HUP
+    rm -f -- "$result"
+    HA_SETUP_RESULT=''
+    return "$rc"
+}
+
+ha_setup_remove_run() {
+    local restart=$1 result=$2 purge=$3 state rc=0 removed_block=0 pflag
+    pflag=()
+    [ "$purge" -eq 0 ] || pflag+=(--purge)
+    if [ -d "$HA_SETUP_BACKUP_DIR/pending" ]; then
+        echo "An earlier apply did not finish; rolling its files back first (anything you edited since is kept)."
+        ha_setup_rollback || return 1
+    fi
+    state=$(ha_pkg_state </dev/null)
+    case "$state" in
+        unsafe|broken) ha_pkg_manual_help_broken; return 3 ;;
+        managed|conflict+managed)
+            if ha_influx_tool others-remain --who starter </dev/null; then
+                echo "Home Assistant: the managed packages block stays in configuration.yaml: the InfluxDB filters package (ha-influx) still uses it (sudo vesselstackctl ha-influx disable removes it)."
+            else
+                removed_block=1
+                [ "$state" != conflict+managed ] || echo "Home Assistant: configuration.yaml also has its own top-level section; only VesselStack's managed block is removed, your section is left as it is."
+            fi ;;
+        manual) echo "Home Assistant: configuration.yaml has the packages line you added yourself; remove it by hand (the line that mentions vesselstack/packages)." ;;
+        conflict) echo "Home Assistant: configuration.yaml has its own top-level section; VesselStack's managed block is not in it, so it was not changed." ;;
+    esac
+    if [ "$removed_block" -eq 1 ]; then
+        ha_setup_backup_init || return 1
+        ha_check_baseline
+        ha_pkg_unwrite </dev/null || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            [ "$rc" -ne 11 ] || { ha_pkg_manual_help_broken; return 3; }
+            return 1
+        fi
+        if ha_running; then
+            if ! ha_check_verify; then
+                ha_pkg_restore
+                echo "Home Assistant rejected the configuration without the block; the previous configuration.yaml was restored and nothing was removed." >&2
+                return 1
+            fi
+        fi
+        ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
+        echo "Home Assistant: removed the managed packages block from configuration.yaml."
+    fi
+    ha_setup_tool remove-files --result "$result" ${pflag[@]+"${pflag[@]}"} || return $?
+    if [ "$purge" -eq 0 ]; then
+        echo "Your saved equipment labels were kept for the next apply (forget them with: sudo vesselstackctl ha-setup remove --purge)."
+    fi
+    echo "The sensors stay in Home Assistant's entity registry until you delete them there (Settings > Devices & services > Entities, filter 'VesselStack', select all, Remove selected). The dashboard is registered from the generated package file, so it leaves the sidebar when Home Assistant restarts."
+    if ha_running && { [ "$removed_block" -eq 1 ] || [ "$(ha_setup_result "$result" REMOVED)" != 0 ]; }; then
+        ha_setup_restart "$restart" || rc=1
+    fi
+    return "$rc"
+}
+
+ha_setup_remove() {
+    local restart=ask yes=0 purge=0 arg result reply rc=0
+    for arg in "$@"; do
+        case "$arg" in
+            --yes) yes=1; [ "$restart" = no ] || restart=yes ;;
+            --purge) purge=1 ;;
+            --no-restart) restart=no ;;
+            *) echo "Usage: vesselstackctl ha-setup remove [--yes] [--purge] [--no-restart]" >&2; return 2 ;;
+        esac
+    done
+    if [ "$yes" -eq 0 ] && ! { [ -t 0 ] && read -r -p "Remove the VesselStack Home Assistant sensors and dashboard (files you edited are kept)? [y/N] " reply && case "$reply" in y|Y|yes|YES) true ;; *) false ;; esac; }; then
+        echo "Nothing was removed (answer yes on a terminal, or pass --yes)." >&2
+        return 1
+    fi
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    ha_setup_remove_run "$restart" "$result" "$purge" || rc=$?
+    rm -f -- "$result"
+    return "$rc"
+}
+
+# doctor: staleness of the generated files against BOAT_UNITS, BOAT_NAME, SIGNALK_URL and the Signal K token.
+check_ha_setup() {
+    [ -e "$VESSELSTACK_ROOT/config/ha-setup.json" ] || [ -d "$HA_SETUP_BACKUP_DIR/pending" ] || return 0
+    ha_setup_tool check --block-state "$(ha_pkg_state)" || true
+}
+
+ha_setup_command() {
+    local action=${1:-status}
+    [ $# -ge 1 ] && shift
+    case "$action" in
+        plan) ha_setup_plan "$@" ;;
+        apply) ha_setup_apply "$@" ;;
+        status) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-setup status" >&2; return 2; }; ha_setup_status ;;
+        remove) ha_setup_remove "$@" ;;
+        *) echo "Usage: vesselstackctl ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--purge] [--no-restart]]" >&2
+           return 2 ;;
+    esac
+}
+
+# --- Home Assistant history in InfluxDB (vesselstackctl ha-influx) ----------------------------
+# `ha-setup/hainflux.py` does the parts that need Python (state, Home Assistant's REST config flow, the scoped InfluxDB
+# write token); this shell part owns the order of the steps and everything that touches configuration.yaml, check_config
+# and the restart question (none is needed: Home Assistant re-reads the filters when the entry is set up).
+#   enable:  plan -> administrator token (prompt, never stored) -> filters package -> packages block -> check_config ->
+#            entry (REST flow) -> points arrive
+#   disable: package and block out -> check_config -> entry deleted -> InfluxDB authorization deleted -> setting false
+# The filters package must never exist across a Home Assistant restart without the entry (Home Assistant would try a
+# broken YAML import and raise a repair), so any failure after the package was written removes it again first.
+HA_INFLUX_PKG='vesselstack/packages/influxdb.yaml'
+export -n HA_INFLUX_TOKEN 2>/dev/null || true   # never exported, even when the caller's environment had it
+HA_INFLUX_TOKEN=''
+HA_INFLUX_OPEN=0
+HA_INFLUX_BLOCK=0
+HA_INFLUX_PKG_BEFORE=missing
+HA_INFLUX_PRIOR=''
+HA_INFLUX_ENTRY_LEFT=0
+
+# The addresses assigned to this machine's interfaces (from `ip -o addr`), space separated, for the tool's "is this Home
+# Assistant URL on this machine" test. Binding a socket proves nothing (net.ipv4.ip_nonlocal_bind / IP_FREEBIND).
+ha_influx_local_addresses() {
+    ip -o addr show 2>/dev/null </dev/null | awk '($3 == "inet" || $3 == "inet6") { sub(/\/.*/, "", $4); printf "%s ", $4 }' || true
+}
+
+# Only the subcommands that need an InfluxDB token get one: the administrator token for plan, apply-entry, revoke and rotate,
+# the read token for check and verify. Nothing else (and never the Home Assistant token or a test override) is inherited.
+ha_influx_tool() {
+    local action=$1 tool="$VESSELSTACK_ROOT/ha-setup/hainflux.py" envs addrs
+    shift
+    [ -r "$tool" ] || { echo "Missing Home Assistant InfluxDB tool: $tool (rerun the installer)" >&2; return 1; }
+    envs=(INFLUXDB_ORG="${INFLUXDB_ORG:-}" INFLUXDB_PORT="${INFLUXDB_PORT:-8086}"
+        INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}"
+        VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}"
+        HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}")
+    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete|plan|package-rollback) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
+    case "$action" in plan|apply-entry|revoke|rotate) envs+=(INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}") ;; esac
+    case "$action" in check|verify) envs+=(INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}") ;; esac
+    env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS -u VESSELSTACK_LOCAL_ADDRESSES \
+        "${envs[@]}" python3 -I -B "$tool" "$action" --root "$VESSELSTACK_ROOT" --data "$VESSELSTACK_DATA" \
+        --backup "$HA_SETUP_BACKUP_DIR" "$@"
+}
+
+# The state of the shared packages block for the tool: managed, manual-wired (the owner's own packages line also loads
+# vesselstack/packages/influxdb.yaml), or whatever ha_pkg_state says (manual, none, missing, conflict, ...).
+ha_influx_block_state() {
+    local state
+    state=$(ha_pkg_state </dev/null)
+    if [ "$state" = manual ] && ha_influx_tool block-wired </dev/null; then state="manual-wired"; fi
+    printf '%s' "$state"
+}
+
+# The setting is off whenever Home Assistant or InfluxDB is disabled.
+ha_influx_wanted() {
+    [ "${HOMEASSISTANT_INFLUXDB:-false}" = true ] || return 1
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*|*,influxdb,*) return 1 ;; esac
+    return 0
+}
+
+ha_influx_components_ok() {
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
+        *,homeassistant,*) echo "Home Assistant is disabled (VESSELSTACK_DISABLED_COMPONENTS); there is nothing to connect." >&2; return 1 ;;
+        *,influxdb,*) echo "InfluxDB is disabled (VESSELSTACK_DISABLED_COMPONENTS); there is nowhere to record to." >&2; return 1 ;;
+    esac
+    return 0
+}
+
+# Read the Home Assistant administrator's long-lived access token into HA_INFLUX_TOKEN: hidden prompt on the terminal, or
+# one line on standard input with --ha-token-stdin. It is only held in this shell variable (never exported, never an
+# argument) and is passed to the tool on its standard input.
+ha_influx_read_token() {
+    local from_stdin=$1
+    export -n HA_INFLUX_TOKEN 2>/dev/null || true
+    HA_INFLUX_TOKEN=''
+    if [ "$from_stdin" -eq 1 ]; then
+        if [ -t 0 ]; then   # a person typing it: no echo
+            printf 'Home Assistant administrator'"'"'s long-lived access token (input is hidden): ' >&2
+            IFS= read -rs HA_INFLUX_TOKEN || true
+            printf '\n' >&2
+        else
+            IFS= read -r HA_INFLUX_TOKEN || true
+        fi
+    elif [ -t 0 ]; then
+        printf 'Paste a Home Assistant administrator'"'"'s long-lived access token (your profile page > Security). It is used once for this command and not stored: ' >&2
+        IFS= read -rs HA_INFLUX_TOKEN || true
+        printf '\n' >&2
+    else
+        echo "This needs a terminal to ask for the Home Assistant token, or pass it on standard input with --ha-token-stdin." >&2
+        return 1
+    fi
+    [ -n "$HA_INFLUX_TOKEN" ] || { echo "No Home Assistant token was given." >&2; return 1; }
+}
+
+# Run a tool command that takes the Home Assistant token on standard input.
+ha_influx_with_token() {
+    printf '%s\n' "$HA_INFLUX_TOKEN" | ha_influx_tool "$@"
+}
+
+ha_influx_forget_token() {
+    export -n HA_INFLUX_TOKEN 2>/dev/null || true
+    HA_INFLUX_TOKEN=''
+}
+
+# The one offline precondition for enable (and what plan reports): when configuration.yaml has the owner's own packages mapping
+# (no managed block), it must already load the filters package. Succeeds when that line is MISSING. Needs no token.
+ha_influx_manual_line_missing() {
+    [ "$(ha_pkg_state </dev/null)" = manual ] || return 1
+    ! ha_influx_tool block-wired </dev/null
+}
+
+# Prints on standard output (enable sends it to standard error).
+ha_influx_manual_help() {
+    cat <<EOF
+Home Assistant: configuration.yaml has the packages mapping you added yourself, and it does not load
+$HA_INFLUX_PKG. VesselStack made NO change and will not edit your mapping. Add this line under your packages: mapping:
+    vesselstack_influxdb: !include $HA_INFLUX_PKG
+then run this command again.
+EOF
+}
+
+ha_influx_conflict_help() {
+    cat >&2 <<EOF
+Home Assistant: your configuration.yaml already has its own top-level homeassistant: section, so VesselStack's packages block
+cannot be added (a second copy would silently override yours). VesselStack made NO change. Wire the packages into your own
+section first (sudo vesselstackctl ha-setup apply prints the lines for your form), including:
+    vesselstack_influxdb: !include $HA_INFLUX_PKG
+then run this command again.
+EOF
+}
+
+# Undo what enable wrote, by one rule (hainflux.py package-rollback): the package is removed only when it did not exist
+# before this run AND Home Assistant has no matching InfluxDB entry; otherwise it is left (or its prior content is put back)
+# and the tool says so. The packages block is put back unless the package stays for an entry that exists.
+ha_influx_rollback() {
+    local rc=0 args
+    args=(--before "$HA_INFLUX_PKG_BEFORE")
+    [ -z "$HA_INFLUX_PRIOR" ] || args+=(--prior "$HA_INFLUX_PRIOR")
+    [ "$HA_INFLUX_ENTRY_LEFT" -eq 0 ] || args+=(--entry-left)
+    if [ -n "${HA_INFLUX_TOKEN:-}" ]; then   # the live entry list decides when Home Assistant can be asked; the saved file lags behind it
+        ha_influx_with_token package-rollback --ha-token-stdin "${args[@]}" >&2 || rc=$?
+    else
+        ha_influx_tool package-rollback "${args[@]}" >&2 </dev/null || rc=$?
+    fi
+    case "$rc" in
+        0) if [ "$HA_INFLUX_BLOCK" -eq 1 ]; then ha_pkg_restore; fi ;;
+        4) ;;
+        *) echo "Home Assistant: could NOT undo $HA_INFLUX_PKG automatically; if Home Assistant has no InfluxDB entry, remove it yourself before restarting Home Assistant: rm '$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG'" >&2 ;;
+    esac
+    HA_INFLUX_BLOCK=0
+    HA_INFLUX_OPEN=0
+    [ -z "$HA_INFLUX_PRIOR" ] || rm -f -- "$HA_INFLUX_PRIOR"
+    HA_INFLUX_PRIOR=''
+}
+
+ha_influx_on_signal() {
+    trap - INT TERM HUP
+    ha_influx_forget_token
+    if [ "$HA_INFLUX_OPEN" -eq 1 ]; then
+        echo "Interrupted before the InfluxDB entry existed; removing the filters package again." >&2
+        ha_influx_rollback
+    fi
+    exit 130
+}
+
+# The invariant: the filters-only package must never sit without a matching, enabled Home Assistant InfluxDB entry across a
+# Home Assistant restart (Home Assistant would try a failing YAML import and raise an error repair). Called before every
+# restart or recreate of Home Assistant that VesselStack performs, and at the start of every mutating ha-influx command.
+# Quiet and fast (one stat) when the package does not exist; never touches anything then. Never fatal.
+ha_influx_guard() {
+    local pkg="$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG" result strip=''
+    [ -e "$pkg" ] || [ -L "$pkg" ] || return 0
+    ha_setup_backup_init 2>/dev/null || return 0
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 0
+    ha_influx_tool guard --result "$result" </dev/null >&2 || true
+    strip=$(ha_setup_result "$result" BLOCK_STRIP)
+    rm -f -- "$result"
+    [ "$strip" = 1 ] || return 0
+    # The shared packages block goes only when no other VesselStack package needs it (the same rule as `disable`).
+    ha_influx_tool others-remain --who influx </dev/null && return 0
+    case "$(ha_pkg_state </dev/null)" in
+        managed|conflict+managed)
+            if ha_pkg_unwrite </dev/null; then
+                ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
+                echo "Home Assistant: the managed packages block was taken out of configuration.yaml again (nothing else uses it)." >&2
+            else
+                echo "WARN: could not take the managed packages block out of configuration.yaml; remove it by hand, or run: sudo vesselstackctl ha-influx disable" >&2
+            fi ;;
+    esac
+    return 0
+}
+
+# Stop first, judge second, start third. Home Assistant writes .storage/core.config_entries a few seconds after an entry is created
+# or deleted, but it flushes it on a clean stop, so the guard only judges the file once Home Assistant is down. Used before every
+# VesselStack-initiated restart or recreate of Home Assistant: it stops a RUNNING Home Assistant only when the filters package
+# exists (nothing to judge otherwise: the fast path has no extra stop), then runs the guard. The caller starts it again.
+ha_influx_stop_and_guard() {
+    local pkg="$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG"
+    if [ -e "$pkg" ] || [ -L "$pkg" ]; then
+        if ha_running; then
+            "${COMPOSE[@]}" stop homeassistant >/dev/null </dev/null || echo "WARN: could not stop Home Assistant cleanly before checking its InfluxDB entry" >&2
+        fi
+    fi
+    ha_influx_guard
+}
+
+ha_influx_restart_homeassistant() {
+    ha_influx_stop_and_guard
+    if ha_running; then   # nothing was stopped (no filters package): the plain, fast restart
+        "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null
+    else                  # stopped above so .storage was flushed before the guard judged it: now start it
+        "${COMPOSE[@]}" start homeassistant >/dev/null </dev/null
+    fi
+}
+
+ha_influx_enable() {
+    local from_stdin=0 yes=0 arg rc=0
+    for arg in "$@"; do
+        case "$arg" in
+            --ha-token-stdin) from_stdin=1 ;;
+            --yes) yes=1 ;;
+            *) echo "Usage: vesselstackctl ha-influx enable [--ha-token-stdin] [--yes]" >&2; return 2 ;;
+        esac
+    done
+    ha_influx_components_ok || return 1
+    # Offline check first: it needs no Home Assistant token, so a missing line is refused before anything is asked or read.
+    if ha_influx_manual_line_missing; then ha_influx_manual_help >&2; return 3; fi
+    ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start)." >&2; return 1; }
+    ha_influx_guard
+    ha_influx_tool revoke --retry-only || true
+    # Home Assistant saves .storage a few seconds after an entry changes, so what exists is read from its REST API: that needs the
+    # administrator's token before the plan (the noop answer included), and the plan waits for .storage to agree with the API.
+    ha_influx_tool ha-url </dev/null || return 1
+    ha_influx_read_token "$from_stdin" || return 1
+    ha_influx_enable_planned "$yes" "$from_stdin" || rc=$?
+    ha_influx_forget_token
+    return "$rc"
+}
+
+ha_influx_enable_planned() {
+    local yes=$1 from_stdin=$2 result action state rc=0 reply
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    ha_influx_with_token plan --ha-token-stdin --block-state "$(ha_influx_block_state)" --result "$result" || rc=$?
+    action=$(ha_setup_result "$result" ACTION)
+    rm -f -- "$result"
+    [ "$rc" -eq 0 ] || return "$rc"
+    if [ "$action" = noop ]; then
+        [ "${HOMEASSISTANT_INFLUXDB:-false}" = true ] || set_env_key "$ENV_FILE" HOMEASSISTANT_INFLUXDB true || true
+        return 0
+    fi
+    state=$(ha_pkg_state </dev/null)
+    case "$state" in
+        unsafe|broken) ha_pkg_manual_help_broken; return 3 ;;
+        conflict) ha_influx_conflict_help; return 3 ;;
+        manual) ha_influx_tool block-wired </dev/null || { ha_influx_manual_help >&2; return 3; } ;;
+    esac
+    if [ "$yes" -eq 0 ] && [ "$from_stdin" -eq 0 ]; then
+        [ -t 0 ] || { echo "Run this on a terminal, or pass --yes together with --ha-token-stdin." >&2; return 1; }
+        read -r -p "Set up Home Assistant history in InfluxDB now (no restart needed)? [Y/n] " reply || return 1
+        case "$reply" in ''|y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
+    fi
+    trap ha_influx_on_signal INT TERM HUP
+    ha_influx_enable_run "$action" || rc=$?
+    trap - INT TERM HUP
+    return "$rc"
+}
+
+ha_influx_enable_run() {
+    local action=$1 pkgplan rc=0 result   # the plan has run and the token is held (ha_influx_enable_planned)
+    ha_influx_with_token validate || return 1
+    pkgplan=$(ha_pkg_plan </dev/null)
+    case "$pkgplan" in conflict|unsafe|broken) ha_influx_conflict_help; return 3 ;; esac
+    ha_setup_backup_init || return 1
+    ha_check_baseline
+    HA_INFLUX_PKG_BEFORE=$(ha_influx_tool package-state </dev/null 2>/dev/null) || HA_INFLUX_PKG_BEFORE=edited
+    case "$HA_INFLUX_PKG_BEFORE" in missing|"as generated"|edited) ;; *) HA_INFLUX_PKG_BEFORE=edited ;; esac
+    HA_INFLUX_PRIOR=$(mktemp "$HA_SETUP_BACKUP_DIR/influxdb.prior.XXXXXX") || return 1
+    HA_INFLUX_ENTRY_LEFT=0
+    HA_INFLUX_OPEN=1 HA_INFLUX_BLOCK=0   # from here on a failure or signal undoes the block and, if apply-entry got that far, the package
+    case "$pkgplan" in
+        add|create|replace)
+            HA_INFLUX_BLOCK=1
+            ha_pkg_write "$pkgplan" </dev/null || rc=$?
+            if [ "$rc" -ne 0 ]; then
+                ha_influx_rollback
+                [ "$rc" -ne 11 ] || { ha_pkg_manual_help_broken; return 3; }
+                echo "Could not update configuration.yaml; nothing was changed." >&2
+                return 1
+            fi ;;
+    esac
+    # Home Assistant's own check, before the filters package exists at all. The package is written by apply-entry only after the
+    # administrator token is validated and the InfluxDB write token is minted, a moment before the entry is created, so the
+    # window in which the package exists without its entry is as short as it can be.
+    if ! ha_check_verify; then
+        ha_influx_rollback
+        echo "Home Assistant rejected the new configuration; the previous files were restored and nothing was changed." >&2
+        return 1
+    fi
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || { ha_influx_rollback; return 1; }
+    ha_influx_with_token apply-entry --validated --write-package --prior-out "$HA_INFLUX_PRIOR" --result "$result" || rc=$?
+    [ "$(ha_setup_result "$result" ENTRY_LEFT)" != 1 ] || HA_INFLUX_ENTRY_LEFT=1
+    rm -f -- "$result"
+    if [ "$rc" -ne 0 ]; then
+        ha_influx_rollback
+        echo "The InfluxDB entry could not be set up (see above for what happened to the filters package)." >&2
+        return "$rc"
+    fi
+    HA_INFLUX_OPEN=0
+    [ -z "$HA_INFLUX_PRIOR" ] || rm -f -- "$HA_INFLUX_PRIOR"
+    HA_INFLUX_PRIOR=
+    [ "$HA_INFLUX_BLOCK" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
+    set_env_key "$ENV_FILE" HOMEASSISTANT_INFLUXDB true || echo "Could not save HOMEASSISTANT_INFLUXDB=true in $ENV_FILE; set it yourself." >&2
+    HOMEASSISTANT_INFLUXDB=true
+    echo "Home Assistant now records its history in InfluxDB bucket ${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant} (no restart was needed)."
+    echo "Undo with: sudo vesselstackctl ha-influx disable"
+    ha_influx_tool verify || true
+    return 0
+}
+
+ha_influx_disable() {
+    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr ha_off=0 line
+    for arg in "$@"; do
+        case "$arg" in
+            --ha-token-stdin) from_stdin=1 ;;
+            --yes) yes=1 ;;
+            *) echo "Usage: vesselstackctl ha-influx disable [--ha-token-stdin] [--yes]" >&2; return 2 ;;
+        esac
+    done
+    # Your own packages mapping that still loads the filters package: Home Assistant's check_config would fail without the file,
+    # so refuse before anything is changed or any token is asked for.
+    if [ "$(ha_pkg_state </dev/null)" = manual ] && line=$(ha_influx_tool block-wired --explicit </dev/null) && [ -n "$line" ]; then
+        echo "Home Assistant: your own packages mapping in configuration.yaml still loads the filters package. Nothing was changed; remove this line from configuration.yaml: $line, then run disable again." >&2
+        return 3
+    fi
+    ha_influx_guard
+    ha_setup_backup_init || return 1
+    result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
+    # plan exits 0, or 3 when something is user-managed or disabled (the result still names the entry); any other failure stops here.
+    perr=$(ha_influx_tool plan --result "$result" 2>&1 >/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+        rm -f -- "$result"
+        echo "Could not read the state of Home Assistant history in InfluxDB; nothing was changed." >&2
+        [ -z "$perr" ] || printf '%s\n' "$perr" >&2
+        return "$rc"
+    fi
+    rc=0
+    entry_id=$(ha_setup_result "$result" ENTRY_ID)
+    state_id=$(ha_setup_result "$result" STATE_ENTRY_ID)
+    enabled=$(ha_setup_result "$result" ENABLED)
+    rm -f -- "$result"
+    if [ -z "$entry_id" ] && [ -z "$state_id" ] && [ "$(ha_influx_tool package-state 2>/dev/null)" = missing ] && [ "$enabled" != 1 ]; then
+        ha_influx_tool revoke || true
+        set_env_key "$ENV_FILE" HOMEASSISTANT_INFLUXDB false || true
+        HOMEASSISTANT_INFLUXDB=false
+        echo "Home Assistant history in InfluxDB was not set up; the setting is off."
+        return 0
+    fi
+    case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,homeassistant,*) ha_off=1 ;; esac
+    if [ -n "$entry_id$state_id" ]; then
+        [ "$ha_off" -eq 1 ] || ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start) so its InfluxDB entry can be removed." >&2; return 1; }
+        if [ "$yes" -eq 0 ] && [ "$from_stdin" -eq 0 ]; then
+            [ -t 0 ] || { echo "Run this on a terminal, or pass --yes together with --ha-token-stdin." >&2; return 1; }
+            read -r -p "Stop recording Home Assistant history in InfluxDB? This deletes the InfluxDB entry in Home Assistant that points at VesselStack's bucket even if it was not created by VesselStack (the data already recorded stays in the bucket). [y/N] " reply || return 1
+            case "$reply" in y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
+        fi
+        if [ "$ha_off" -eq 0 ]; then
+            ha_influx_tool ha-url </dev/null || return 1
+            ha_influx_read_token "$from_stdin" || return 1
+            ha_influx_with_token validate || { ha_influx_forget_token; return 1; }
+        fi
+    fi
+    # 1. Package and (when nothing else needs it) the block out, and Home Assistant's own check, BEFORE the entry goes.
+    ha_check_baseline
+    blockstate=$(ha_pkg_state </dev/null)
+    ha_influx_tool package-remove --keep-state || { ha_influx_forget_token; return 1; }
+    case "$blockstate" in
+        managed|conflict+managed)
+            if ha_influx_tool others-remain --who influx </dev/null; then
+                echo "Home Assistant: the managed packages block stays (the starter files still use it)."
+            else
+                if ha_pkg_unwrite </dev/null; then
+                    removed_block=1
+                else
+                    ha_influx_forget_token
+                    return 1
+                fi
+            fi ;;
+    esac
+    if ha_running && ! ha_check_verify; then
+        [ "$removed_block" -eq 0 ] || ha_pkg_restore
+        ha_influx_tool package-write >/dev/null || true
+        ha_influx_forget_token
+        echo "Home Assistant rejected the configuration without the package; the files were restored and nothing was removed." >&2
+        return 1
+    fi
+    [ "$removed_block" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
+    # 2. The entry.
+    if [ -n "$HA_INFLUX_TOKEN" ]; then
+        ha_influx_with_token entry-delete || rc=$?
+        ha_influx_forget_token
+        if [ "$rc" -ne 0 ]; then
+            echo "The filters package is already removed, but the InfluxDB entry could not be deleted. Home Assistant keeps writing (named by unit) until it is: run this command again, or delete InfluxDB in Settings > Devices & services." >&2
+            return "$rc"
+        fi
+    fi
+    if [ "$ha_off" -eq 1 ] && [ -n "$entry_id$state_id" ]; then
+        echo "Home Assistant is disabled (VESSELSTACK_DISABLED_COMPONENTS), so VesselStack cannot reach it to delete its InfluxDB entry. The filters package is removed and the write token is revoked; the entry itself stays in Home Assistant and would keep failing to write. When you turn Home Assistant on again, delete it by hand: Settings > Devices & services > InfluxDB > Delete." >&2
+    fi
+    # 3. The InfluxDB authorization, then the setting and the record.
+    ha_influx_tool revoke || true
+    set_env_key "$ENV_FILE" HOMEASSISTANT_INFLUXDB false || echo "Could not save HOMEASSISTANT_INFLUXDB=false in $ENV_FILE; set it yourself." >&2
+    HOMEASSISTANT_INFLUXDB=false
+    ha_influx_tool state-clear || true
+    echo "Home Assistant history in InfluxDB is off (no restart needed). The history already recorded stays in the bucket until its retention ends."
+    return 0
+}
+
+ha_influx_rotate() {
+    local from_stdin=0 arg rc=0
+    for arg in "$@"; do
+        case "$arg" in
+            --ha-token-stdin) from_stdin=1 ;;
+            --yes) ;;
+            *) echo "Usage: vesselstackctl ha-influx rotate [--ha-token-stdin] [--yes]" >&2; return 2 ;;
+        esac
+    done
+    ha_influx_components_ok || return 1
+    ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start)." >&2; return 1; }
+    ha_influx_guard
+    ha_influx_tool revoke --retry-only || true
+    ha_influx_tool ha-url </dev/null || return 1
+    ha_influx_read_token "$from_stdin" || return 1
+    ha_influx_with_token rotate || rc=$?
+    ha_influx_forget_token
+    return "$rc"
+}
+
+ha_influx_plan() {
+    local plan from_stdin=0 rc=0
+    [ "${1:-}" != --ha-token-stdin ] || from_stdin=1
+    plan=$(ha_pkg_plan </dev/null)
+    if [ "$from_stdin" -eq 1 ]; then   # with a token the plan is made from Home Assistant's live entry list
+        ha_influx_tool ha-url </dev/null || return 1
+        ha_influx_read_token 1 || return 1
+        ha_influx_with_token plan --ha-token-stdin --block-state "$(ha_influx_block_state)" || rc=$?
+        ha_influx_forget_token
+        [ "$rc" -eq 0 ] || return "$rc"
+    else
+        ha_influx_tool plan --block-state "$(ha_influx_block_state)" || return $?
+    fi
+    case "$plan" in
+        add|create) echo "configuration.yaml: the managed packages block would be added" ;;
+        replace) echo "configuration.yaml: the managed packages block would be updated" ;;
+        noop)
+            if ha_influx_manual_line_missing; then
+                echo "configuration.yaml: your own packages mapping does not load the filters package yet. VesselStack will not edit it."
+                echo "  Add this line under your packages: mapping right before you run enable:"
+                echo "      vesselstack_influxdb: !include $HA_INFLUX_PKG"
+                echo "  enable refuses (exit 3, before it asks for a token) until that line is there."
+            else
+                echo "configuration.yaml: no change needed"
+            fi ;;
+        conflict|unsafe|broken) echo "configuration.yaml: needs a manual step first ($plan); enable prints it" ;;
+    esac
+}
+
+ha_influx_status() {
+    ha_influx_tool status --block-state "$(ha_pkg_state)"
+}
+
+# Read-only check for the installer and `doctor`: warn only, no Home Assistant token needed.
+ha_influx_check() {
+    local setting=false started='' cid flags halogs
+    flags=()
+    ha_influx_wanted && setting=true
+    if [ "$setting" = true ] && ha_running; then
+        cid=$("${COMPOSE[@]}" ps -q homeassistant 2>/dev/null </dev/null | head -n 1) || cid=''
+        if [ -n "$cid" ]; then
+            started=$(docker inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null) || started=''
+            flags+=(--ha-started-at "$started")
+        fi
+        # Only errors logged since THIS start of the container count: an error from before a restart (for example the one a repair
+        # raised before VesselStack moved the package aside) is history, not a current problem. Still capped with --tail.
+        if [ -n "$cid" ] && [ -n "$started" ]; then
+            halogs=$(docker logs --since "$started" --tail 2000 "$cid" 2>&1 </dev/null) || halogs=''
+        else
+            halogs=$("${COMPOSE[@]}" logs --no-color --since 30m --tail 2000 homeassistant 2>&1 </dev/null) || halogs=''
+        fi
+        if grep -qiE 'influx.*(error|exception|unable|failed)|(error|exception|failed).*influx' <<<"$halogs"; then
+            flags+=(--log-problem)
+        fi
+    fi
+    ha_influx_tool check --setting "$setting" --block-state "$(ha_influx_block_state)" ${flags[@]+"${flags[@]}"}
+}
+
+# doctor: warn-only; silent when the setting is off and nothing of it is installed.
+check_ha_influx() {
+    ha_influx_check || true
+}
+
+ha_influx_command() {
+    local action=${1:-status}
+    [ $# -ge 1 ] && shift
+    case "$action" in
+        status) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx status" >&2; return 2; }; ha_influx_status ;;
+        plan) { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --ha-token-stdin ]; }; } || { echo "Usage: vesselstackctl ha-influx plan [--ha-token-stdin]" >&2; return 2; }; ha_influx_plan "$@" ;;
+        check) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx check" >&2; return 2; }; ha_influx_check ;;
+        enable) ha_influx_enable "$@" ;;
+        disable) ha_influx_disable "$@" ;;
+        rotate) ha_influx_rotate "$@" ;;
+        guard)
+            case "${1:-}" in
+                "") ha_influx_guard ;;
+                --stop) [ $# -eq 1 ] || { echo "Usage: vesselstackctl ha-influx guard [--stop]" >&2; return 2; }; ha_influx_stop_and_guard ;;
+                *) echo "Usage: vesselstackctl ha-influx guard [--stop]" >&2; return 2 ;;
+            esac ;;
+        *) echo "Usage: vesselstackctl ha-influx [status|plan|enable|disable|rotate|check] [--ha-token-stdin] [--yes]" >&2
+           return 2 ;;
     esac
 }
 
@@ -3049,6 +4147,7 @@ EOF
         local services_text
         services_text=$(selected_services) || return 1
         while IFS= read -r service; do [ -z "$service" ] || lan_services+=("$service"); done <<< "$services_text"
+        ha_influx_stop_and_guard
         [ "${#lan_services[@]}" -eq 0 ] || "${COMPOSE[@]}" up -d "${lan_services[@]}"
     else
         echo "The containers are not running; the new addresses apply at the next start."
@@ -3351,6 +4450,30 @@ check_homeassistant_bluetooth() {
     else
         printf 'OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active\n'
     fi
+}
+
+# Adapter auto-recovery (NET_ADMIN/NET_RAW) only while Bluetooth itself is on. Off is a choice, never a WARN:
+# Home Assistant 2026.6 then logs "Missing required permissions for Bluetooth management" at startup.
+check_homeassistant_bluetooth_recovery() {
+    [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ] || return 0
+    if [ ! -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
+        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is off (HOMEASSISTANT_BLUETOOTH_RECOVERY=false): the startup log line "Missing required permissions for Bluetooth management" is expected and harmless; scanning and sensors work\n'
+        return 0
+    fi
+    local caps
+    if ! caps=$(docker inspect -f '{{range .HostConfig.CapAdd}}{{.}} {{end}}' vesselstack-homeassistant 2>/dev/null); then
+        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is on, but the vesselstack-homeassistant container could not be inspected (not created yet?), so its capabilities were not checked\n'
+        return 0
+    fi
+    case " $caps " in
+        *" NET_ADMIN "*|*" CAP_NET_ADMIN "*)
+            case " $caps " in
+                *" NET_RAW "*|*" CAP_NET_RAW "*)
+                    printf 'OK   Home Assistant Bluetooth adapter auto-recovery: the container has NET_ADMIN and NET_RAW\n'
+                    return 0 ;;
+            esac ;;
+    esac
+    printf 'WARN Home Assistant Bluetooth adapter auto-recovery is on but the container lacks NET_ADMIN/NET_RAW. Fix: sudo vesselstackctl start (recreates the container with the override)\n' >&2
 }
 
 # HOMEASSISTANT_BIND_ADDRESS only means something when configuration.yaml carries our block.
@@ -4285,6 +5408,46 @@ claim_command() {
     return "$rc"
 }
 
+# vesselstackctl doctor [--wait [SECONDS]]: without --wait this is doctor_stack unchanged. With it, only the
+# readiness part (status_stack quiet: container health and service probes) is retried, silently, until it is
+# healthy or the deadline passes; then the full doctor runs once and its result is returned.
+doctor_command() {
+    local wait=0 timeout=180 interval=${VESSELSTACK_DOCTOR_INTERVAL:-5} start
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait)
+                wait=1
+                if [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]]; then timeout=$2; shift; fi ;;
+            --wait=*)
+                wait=1; timeout=${1#--wait=} ;;
+            -h|--help)
+                echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]'
+                echo 'Validate configuration, dependencies, disk and health. --wait first re-checks only the service'
+                echo 'health every 5 s (default 180 s, 1-3600) while services are still starting, then runs doctor once.'
+                return 0 ;;
+            *) echo "Unknown doctor option: $1" >&2; echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]' >&2; return 2 ;;
+        esac
+        shift
+    done
+    if [ "$wait" -eq 1 ]; then
+        if ! [[ "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ] || [ "$timeout" -gt 3600 ]; then
+            echo "Invalid --wait value: $timeout (use 1 to 3600 seconds)" >&2
+            echo 'Usage: vesselstackctl doctor [--wait [SECONDS]]' >&2
+            return 2
+        fi
+        [[ "$interval" =~ ^[0-9]+$ ]] && [ "$interval" -ge 1 ] || interval=5
+        start=$SECONDS
+        if ! status_stack quiet >/dev/null 2>&1; then
+            echo "Waiting up to ${timeout} s for the services to become healthy (checking every ${interval} s; Ctrl-C stops waiting)..."
+            while [ $((SECONDS - start)) -lt "$timeout" ]; do
+                sleep "$interval"
+                if status_stack quiet >/dev/null 2>&1; then break; fi
+            done
+        fi
+    fi
+    doctor_stack
+}
+
 doctor_stack() {
     local failed=0 command free_kib
     printf 'VesselStack diagnostics\n\n'
@@ -4323,6 +5486,9 @@ doctor_stack() {
     check_marine_bundle
     check_homeassistant_bind
     check_homeassistant_bluetooth
+    check_ha_setup
+    check_ha_influx
+    check_homeassistant_bluetooth_recovery
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,prometheus,*) ;; *) check_prometheus_data_dir || failed=1 ;; esac
     check_memory_index || failed=1
     check_watchdog
@@ -8378,7 +9544,7 @@ fi
 load_config
 case "$command" in
     status) [ $# -eq 0 ] || { usage; exit 2; }; status_stack ;;
-    doctor) [ $# -eq 0 ] || { usage; exit 2; }; doctor_stack ;;
+    doctor) doctor_command "$@" ;;
     claim) claim_command "$@" ;;
     signalk-token) signalk_token_command "$@"; exit $? ;;
     alerts) alerts_command "$@" ;;
@@ -8389,6 +9555,8 @@ case "$command" in
     lan) lan_stack "$@" ;;
     panel-access) panel_access "$@" ;;
     ha-http) ha_http_command "$@" ;;
+    ha-setup) ha_setup_command "$@" ;;
+    ha-influx) ha_influx_command "$@" ;;
     homepage) homepage_command "$@" ;;
     reindex) [ $# -eq 0 ] || { usage; exit 2; }; memory_index_helper rebuild ;;
     start) [ $# -eq 0 ] || { usage; exit 2; }; start_stack

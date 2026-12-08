@@ -61,9 +61,9 @@ for required_asset in \
     }
 done
 for required_runtime in \
-    common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py \
+    common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py common/influx_tokens.py \
     boat-chat/display_units.py boat-chat/signalk_units.py boat-chat/data_age.py boat-chat/profile_runtime.py boat-chat/telemetry_indexer.py \
-    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml \
+    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml \
     systemd/vesselstack-telemetry-indexer.timer systemd/vesselstack-telemetry-sample.service.in \
     systemd/vesselstack-telemetry-sample.timer.in templates/prometheus-node-exporter.yml scripts/render-homepage.py \
     systemd/vesselstack-homepage-refresh.service.in systemd/vesselstack-resume.service.in scripts/reconcile-lifecycle.sh \
@@ -74,7 +74,8 @@ for required_runtime in \
     systemd/vesselstack-backup.service.in systemd/vesselstack-backup.timer.in systemd/vesselstack-firewall-early.service.in \
     scripts/vesselstack-alerts.py systemd/vesselstack-alerts.service.in systemd/vesselstack-alerts.timer.in \
     systemd/vesselstack-signalk-token.service.in systemd/vesselstack-signalk-token.timer.in \
-    scripts/verify-release.sh; do
+    scripts/verify-release.sh ha-setup/hasetup.py ha-setup/hasetup_render.py ha-setup/inventory.py ha-setup/yamlout.py \
+    ha-setup/readings.json ha-setup/signalk.jinja ha-setup/hainflux.py; do
     [ -s "$STAGE/$PACKAGE_NAME/$required_runtime" ] || {
         echo "Refusing to package without required runtime asset: $required_runtime" >&2
         exit 1

@@ -45,8 +45,9 @@ is `house`; solar and battery summaries use that bank consistently.
 ## How Boat Chat uses the profile
 
 Boat Chat and the telemetry indexer read this profile at request/refresh
-boundaries. It does not automatically generate Home Assistant, Grafana, or
-display mappings; those integrations retain their own configuration. Profile
+boundaries. It does not automatically generate Grafana or display mappings; those integrations retain their own
+configuration. `sudo vesselstackctl ha-setup` uses a profile that differs from the built-in default only as a starting
+suggestion for Home Assistant sensors, and only when you run it (it never changes the profile). Profile
 extensions should preserve the schema and capability semantics above, with
 consumers explicitly updated and tested before relying on new fields.
 

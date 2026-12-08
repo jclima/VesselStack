@@ -391,6 +391,11 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
 # Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
 : "${HOMEASSISTANT_BLUETOOTH:=false}"
+# Optional: Home Assistant history in the InfluxDB bucket (set by `vesselstackctl ha-influx enable`; the installer
+# never creates the entry itself: that needs a Home Assistant administrator's token).
+: "${HOMEASSISTANT_INFLUXDB:=false}"
+# Optional, only with Bluetooth: NET_ADMIN/NET_RAW so Home Assistant can reset a stuck adapter itself.
+: "${HOMEASSISTANT_BLUETOOTH_RECOVERY:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
@@ -752,11 +757,21 @@ case "$HOMEASSISTANT_BLUETOOTH" in
     true|false) ;;
     *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
 esac
+case "$HOMEASSISTANT_INFLUXDB" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_INFLUXDB must be true or false" >&2; exit 1 ;;
+esac
+case "$HOMEASSISTANT_BLUETOOTH_RECOVERY" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_BLUETOOTH_RECOVERY must be true or false" >&2; exit 1 ;;
+esac
 # BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
 # Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
 # socket the mount would be empty and no adapter would ever appear, so refuse early. An inactive
 # bluetooth service only warns (it can be started later).
 ha_bluetooth_wanted() { [ "$HOMEASSISTANT_BLUETOOTH" = true ] && ! component_disabled homeassistant; }
+# Recovery (NET_ADMIN/NET_RAW) only means something on top of an effective Bluetooth setting.
+ha_bluetooth_recovery_wanted() { ha_bluetooth_wanted && [ "$HOMEASSISTANT_BLUETOOTH_RECOVERY" = true ]; }
 ha_bluetooth_preflight() {
     ha_bluetooth_wanted || return 0
     if [ ! -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ]; then
@@ -841,6 +856,10 @@ fi
 if ha_bluetooth_wanted; then
     COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml")
+fi
+if ha_bluetooth_recovery_wanted; then
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
+    TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml")
 fi
 
 compose() {
@@ -1170,6 +1189,8 @@ VESSELSTACK_DATA_BIND_ADDRESS
 VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 HOMEASSISTANT_BLUETOOTH
+HOMEASSISTANT_INFLUXDB
+HOMEASSISTANT_BLUETOOTH_RECOVERY
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -1861,7 +1882,7 @@ safe_data_path() {
 }
 install -d -m 0755 "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config" \
     "$VESSELSTACK_ROOT/boat-chat" "$VESSELSTACK_ROOT/control-panel" \
-    "$VESSELSTACK_ROOT/common" "$VESSELSTACK_ROOT/displays" "$VESSELSTACK_ROOT/installer"
+    "$VESSELSTACK_ROOT/common" "$VESSELSTACK_ROOT/displays" "$VESSELSTACK_ROOT/ha-setup" "$VESSELSTACK_ROOT/installer"
 install -d -m 0755 "$RELEASES_DIR"
 install -d -m 0755 "$VESSELSTACK_ROOT/systemd"
 [ ! -L "$VESSELSTACK_DATA" ] || fail_data_path "$VESSELSTACK_DATA is a symlink"
@@ -2046,18 +2067,25 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
     "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
-    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$VESSELSTACK_ROOT/common/"
+    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/influx_tokens.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
 # GNU tar run as root keeps the archive's modes, which are only as readable as the
 # source checkout (often 0600/0700 under umask 077). The bridge runs as the
 # service user and needs read access; the tree holds no secrets and stays root-owned.
 chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/displays"
+# The Home Assistant starter (`vesselstackctl ha-setup`, opt-in, never run by this installer): root-owned code,
+# replaced as a whole so a removed file does not linger.
+rm -rf -- "$VESSELSTACK_ROOT/ha-setup"
+install -d -m 0755 "$VESSELSTACK_ROOT/ha-setup"
+tar -C "$SOURCE_ROOT/ha-setup" --exclude=__pycache__ --exclude="*.pyc" -cf - . \
+    | tar --no-same-owner -C "$VESSELSTACK_ROOT/ha-setup" -xf -
+chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
 # Keep a bundled, reviewed installer so the control panel can run preflight and
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays \
+        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -2228,6 +2256,11 @@ if ha_bluetooth_wanted; then
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
 fi
+if ha_bluetooth_recovery_wanted; then
+    install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
+else
+    rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
+fi
 if [ "$NODE_EXPORTER_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/prometheus-node-exporter.yml" "$VESSELSTACK_ROOT/config/prometheus.yml"
 else
@@ -2296,14 +2329,11 @@ sed "s/__VESSELSTACK_RAW_BUCKET__/$INFLUXDB_RAW_BUCKET/g" "$SCRIPT_DIR/templates
     > "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 chmod 0644 "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 safe_data_path "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack"
-safe_data_path "$VESSELSTACK_DATA/homeassistant/vesselstack-dashboard.example.yaml" leaf
 install -d -m 0755 "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack"
 for blueprint in "$SCRIPT_DIR"/templates/homeassistant/blueprints/automation/vesselstack/*.yaml; do
     install -m 0644 "$blueprint" \
         "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack/$(basename "$blueprint")"
 done
-install -m 0644 "$SCRIPT_DIR/templates/homeassistant/lovelace-vesselstack.example.yaml" \
-    "$VESSELSTACK_DATA/homeassistant/vesselstack-dashboard.example.yaml"
 # The installed copy defaults to this installation's root, so a custom
 # VESSELSTACK_ROOT works without exporting it (the environment still overrides).
 # Render into a temporary file beside the target and rename it into place. A running
@@ -2982,6 +3012,11 @@ if [ "$START" -eq 1 ]; then
     env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
         VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" homepage remove-heimdall || \
         echo "WARN: could not remove the old Heimdall container; run: sudo vesselstackctl homepage remove-heimdall" >&2
+    # Never let Home Assistant (re)start with the InfluxDB filters package but without its InfluxDB entry (a failing YAML
+    # import and an error repair): the guard moves such a package aside. Quiet, and a no-op when the package does not exist.
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-influx guard --stop || \
+        echo "WARN: could not check the Home Assistant InfluxDB filters package; run: sudo vesselstackctl ha-influx guard" >&2
     # Broker access files were already rendered by sync_mqtt_access above.
     selected_services=()
     for core in "${CORE_COMPONENTS[@]}"; do
@@ -3301,9 +3336,27 @@ print("yes" if ok else "no")
 }
 # END firstrun-check
 
+# Home Assistant history in InfluxDB (`vesselstackctl ha-influx`, opt-in): the installer only checks and reports, warn-only.
+# It cannot create the entry (that needs a Home Assistant administrator's token) and never writes the filters package.
+ha_influx_installer_check() {
+    local ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl} out
+    component_disabled homeassistant && return 0
+    [ -x "$ctl" ] || return 0
+    out=$("$ctl" ha-influx check 2>&1) || true
+    [ -z "$out" ] || printf '%s\n' "$out"
+    if [ "$HOMEASSISTANT_INFLUXDB" = true ] && grep -q 'no InfluxDB entry' <<<"$out"; then
+        echo "run: sudo vesselstackctl ha-influx enable"
+    fi
+    return 0
+}
+ha_influx_installer_check || true
+
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true
     component_disabled homeassistant && firstrun_ha_enabled=false
     firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
     signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
+    if [ "$firstrun_ha_enabled" = true ]; then
+        echo "Optional: ready-made Home Assistant sensors and a dashboard for this boat: sudo vesselstackctl ha-setup plan (then apply). Never run automatically."
+    fi
 fi
