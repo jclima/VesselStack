@@ -102,6 +102,7 @@ network without it.
 |---|---|
 | Understand the hardware and buy parts | [Hardware bill of materials](docs/BOM.md) |
 | Build a new Pi | [Hardware bill of materials](docs/BOM.md), then [Installation](docs/INSTALLATION.md) |
+| Qualify a proposed owner field kit | [Owner-field qualification protocol](docs/OWNER-FIELD-QUALIFICATION.md) lists the exact proposed dry-bench gateway and records alternate hardware as a separate run |
 | Add VesselStack to an existing Pi | [Quick start](#quick-start-one-command-on-the-raspberry-pi), then [Getting started](docs/GETTING_STARTED.md) |
 | Do first boot, SSH and token steps | [Getting started](docs/GETTING_STARTED.md) |
 | Use or secure the Control Panel, set a passphrase, pair a phone | [Control Panel](docs/CONTROL_PANEL.md), [sign-in reference](docs/CONTROL_PANEL.md#sign-in-reference) |
