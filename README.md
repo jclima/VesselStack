@@ -30,7 +30,8 @@ guide, or fetch external widgets.
 > arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
 > pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
 > was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
-> `doctor --wait`, opt-in Bluetooth adapter recovery) has not had a 48-hour soak, and its update path is still to be
+> `doctor --wait`, opt-in Bluetooth adapter recovery, the Control Panel Equipment tab and Set up boat data guide, and
+> `signalk-vesseltwin` 0.2.4) has not had a 48-hour soak, and its update path is still to be
 > exercised on the maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.0
 > is promoted; try 0.11.0 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
 > notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
@@ -3985,6 +3986,11 @@ this file. Changing the dashboard does not enable cloud sharing. If a pin was
 saved but Homepage could not refresh, retry **Pin to dashboard** or run
 `sudo vesselstackctl homepage sync`. The Linux browser-update acceptance
 fixture copies the panel and shared Python modules used by the installed service.
+
+Available from 0.11.0. The installer places `common/equipment.py` next to the other shared modules, and the release
+archive builder refuses to build without it. To undo the feature, revert to the pre-update backup (downgrades are refused,
+see [Updating](#updating)); the saved `config/equipment.json` is not read by earlier releases. `Set up boat data` (below)
+is available from 0.11.0 as well.
 
 ## Set up boat data
 
