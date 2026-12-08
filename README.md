@@ -1215,6 +1215,8 @@ sudo vesselstackctl ha-setup remove          # take it out again (asks first; --
 ```
 
 When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
+The port comes from `HOME_ASSISTANT_URL` when that is set (for `http://127.0.0.1:18123` the address is
+`http://<this machine's host name>:18123/vesselstack-boat`; a non-loopback address in the URL is used as the host), else 8123.
 
 **Entity id collisions.** `plan` and `apply` read Home Assistant's `.storage/core.entity_registry` (read only, never
 changed) when it exists and warn when an entity id they would create is already registered to another platform or unique
@@ -1287,7 +1289,9 @@ equivalent. With `!include_dir_merge_named` every file holds one or more named p
 has to be split into one file per package first (an `!include` entry takes one package). Any other file in
 `vesselstack/packages/` needs its own `name: !include vesselstack/packages/FILE.yaml` line. After the edit,
 `ha-setup status` reports `configuration.yaml: manual` and `apply` writes the files without touching your file.
-Rollback: restore your own line; `ha-setup remove` never changes your section.
+Rollback: restore your own line; `ha-setup remove` never changes your section. Until you convert it, `apply` refuses (exit 3,
+nothing changed). If you also use [`ha-influx`](#home-assistant-history-in-influxdb-ha-influx) with your own mapping, add the
+`vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` line yourself before `ha-influx enable` and remove it before `ha-influx disable`.
 
 The block is unrelated to the `http` bind block (`ha-http`); the two coexist. `apply` and `plan` never overwrite a generated
 file you edited, a file that existed before and was never generated, or anything an interrupted `apply` wrote that you then
@@ -1397,12 +1401,14 @@ The token must belong to an administrator and the command checks that before it 
 3. writes `vesselstack/packages/influxdb.yaml` under the Home Assistant configuration directory: **filters only**
    (`measurement_attr: entity_id` and the excluded domains), with a do-not-edit header. It rides on the same managed
    `packages:` block in `configuration.yaml` as `ha-setup` (added if missing; with your own hand-wired packages line,
-   `enable` tells you to add `vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml`). Home Assistant's
+   `enable` refuses, before it asks for any token and with nothing changed (exit 3), until you have added
+   `vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` under your `packages:` mapping; `plan` prints that line
+   and says to add it right before `enable`). Home Assistant's
    `check_config` runs on the result and everything is rolled back if it is rejected;
 4. creates the InfluxDB entry through the REST config flow (or, for an adopted entry, reconfigures it with the new token). If Home Assistant does not answer at all while the entry is being made, the entry is looked up and used only when it is verifiably VesselStack's (it is then reconfigured with the new token); a refusal such as `single_instance_allowed` is a failure and never adopts or deletes an entry.
    Home Assistant reads the filters again whenever the entry is set up, so **no restart is needed**;
 5. waits up to two minutes for points to arrive (using `INFLUXDB_READ_TOKEN` when it can read the bucket; otherwise it says
-   it skipped the check).
+   it prints "Skipped the check for new points: no readable InfluxDB read token (INFLUXDB_READ_TOKEN)" and goes on).
 
 The package is never left in place without the entry: if the entry cannot be created the package is removed again at once,
 because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. One rule covers every failure:
@@ -1464,10 +1470,24 @@ off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overri
 VesselStack package (`ha-setup`) still uses it (`ha-setup remove` likewise keeps the block while this package exists), runs
 `check_config`, deletes the InfluxDB entry (needs the administrator token again), deletes the InfluxDB authorization, and sets
 the setting to `false`. No restart is needed and no repair is left. History already recorded stays in the bucket until the
-30-day retention removes it. `disable` first reads the current state and stops with the error (changing nothing) when that fails. Its prompt says that it deletes the InfluxDB entry that points at VesselStack's bucket even if VesselStack did not create it. With Home Assistant disabled (`VESSELSTACK_DISABLED_COMPONENTS`) and an entry recorded, it cannot reach Home Assistant: it prints the manual steps (Settings > Devices & services > InfluxDB > Delete), still removes the package and block, revokes the token and clears the record. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
+30-day retention removes it. With your own packages mapping (no managed block) that still has the
+`vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml` line, `disable` refuses up front (exit 3, nothing changed,
+no token asked) and prints the line: remove it from `configuration.yaml` yourself, then run `disable` again. `disable` first reads the current state and stops with the error (changing nothing) when that fails. Its prompt says that it deletes the InfluxDB entry that points at VesselStack's bucket even if VesselStack did not create it. With Home Assistant disabled (`VESSELSTACK_DISABLED_COMPONENTS`) and an entry recorded, it cannot reach Home Assistant: it prints the manual steps (Settings > Devices & services > InfluxDB > Delete), still removes the package and block, revokes the token and clears the record. If InfluxDB is unreachable the authorization cannot be deleted yet: a marker
 (`config/.ha-influx-revoke-pending`) makes the next `ha-influx` command retry, and `doctor` warns meanwhile. By hand instead:
 delete InfluxDB in Settings, Devices & services; delete `vesselstack/packages/influxdb.yaml`; and revoke the
 `vesselstack-homeassistant-writer` token in the InfluxDB UI.
+
+**Moving an existing hand-made setup.** If you already wired Home Assistant to InfluxDB yourself:
+
+- A YAML `influxdb:` section blocks `ha-influx` (`plan` and `enable` say so, exit 3) until you remove it. Remove it, restart
+  Home Assistant if you want the YAML import gone at once, then run `plan` and `enable`. An existing InfluxDB entry that
+  points at VesselStack's bucket is adopted and given a new write-only token. The old hand-made token is NOT revoked: revoke
+  it in the InfluxDB UI (Load Data, API Tokens).
+- `ha-setup` refuses `packages: !include_dir_named packages` (and `!include_dir_merge_named`): turn it into an explicit mapping by
+  hand, one `!include` per file of yours, for example
+  `my_package: !include packages/my_package.yaml`, see [Starter sensors and dashboard](#starter-sensors-and-dashboard-ha-setup).
+- With a mapping of your own, VesselStack never edits it: add the `vesselstack_influxdb` line before `enable`, and remove it
+  before `disable`.
 
 **Before downgrading** below the release that adds this command (0.11), run `sudo vesselstackctl ha-influx disable`: an older
 release does not know the filters package or the pending marker, and a package without its entry raises a repair in Home Assistant.

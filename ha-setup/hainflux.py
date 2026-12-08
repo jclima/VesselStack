@@ -1414,7 +1414,7 @@ def cmd_verify(args):
     """Wait for points to arrive (INFLUXDB_READ_TOKEN). Skips, with a note, when that token cannot read the bucket."""
     c = cfg()
     if count_points(c, 1) is None:
-        print("Could not check for points (no readable InfluxDB read token); look at the Home Assistant dashboard in Grafana or Boat Chat in a few minutes.")
+        print("Skipped the check for new points: no readable InfluxDB read token (INFLUXDB_READ_TOKEN); look at the Home Assistant dashboard in Grafana or Boat Chat in a few minutes.")
         return 0
     deadline = time.monotonic() + args.wait
     while True:
@@ -1451,13 +1451,19 @@ def cmd_package_state(args):
 
 
 def cmd_block_wired(args):
-    """Exit 0 when the owner's own configuration.yaml already loads vesselstack/packages/influxdb.yaml (manual state)."""
+    """Exit 0 when the owner's own configuration.yaml already loads vesselstack/packages/influxdb.yaml (manual state).
+    With --explicit only a line that names that file counts (a directory include is not ours to take out), and the line is
+    printed so a command can tell the owner which one to remove."""
     cur = Tree(args.data).read("configuration.yaml") or b""
     text = cur.decode("utf-8", "replace")
     for line in text.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        if "vesselstack/packages/influxdb.yaml" in line or re.search(r"!include_dir_(merge_)?named\s+vesselstack/packages\b", line):
+        if "vesselstack/packages/influxdb.yaml" in line:
+            if args.explicit:
+                print(clean(line.strip(), 200))
+            return 0
+        if not args.explicit and re.search(r"!include_dir_(merge_)?named\s+vesselstack/packages\b", line):
             return 0
     return 1
 
@@ -1482,6 +1488,7 @@ def parser():
         sp.add_argument("--log-problem", action="store_true")
         sp.add_argument("--who", default="influx", choices=("influx", "starter"))
         sp.add_argument("--keep-state", action="store_true")
+        sp.add_argument("--explicit", action="store_true")
         sp.add_argument("--validated", action="store_true")
         sp.add_argument("--ha-token-stdin", action="store_true")
         sp.add_argument("--write-package", action="store_true")

@@ -10,6 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = (ROOT / "scripts/vesselstackctl").read_text()
+HELPERS = (TEXT[TEXT.index("bind_kind() {"):TEXT.index("\n# Listening TCP sockets")]
+           + TEXT[TEXT.index("url_host_port() {"):TEXT.index("\nshow_urls() {")])
 SECTION = TEXT[TEXT.index("HA_BLOCK_BEGIN='"):TEXT.index("\nlan_firewall_report() {")]
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 DOCKER = """#!/bin/sh
@@ -66,7 +68,7 @@ class HaSetupShellTests(unittest.TestCase):
         prelude = ("set -uo pipefail\numask 022\n"
                    f'SYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_ROOT="{self.root}"\nVESSELSTACK_DATA="{self.data}"\n'
                    "COMPOSE=(docker compose)\n")
-        script = prelude + SECTION + "\n" + call + "\n"
+        script = prelude + HELPERS + SECTION + "\n" + call + "\n"
         r = subprocess.run([BASH, "-c", script], input=stdin, capture_output=True, text=True,
                            env=dict(self.env, **env), timeout=120)
         return r.returncode, r.stdout, r.stderr
@@ -229,6 +231,23 @@ class HaSetupShellTests(unittest.TestCase):
         rc, out, err = self.run_sh("ha_setup_remove --yes")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.cfg.read_text(), STOCK)
+
+    def test_dashboard_url_uses_the_port_of_home_assistant_url(self):
+        host = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+        for url, want in ((None, f"http://{host}:8123/vesselstack-boat"),
+                          ("http://127.0.0.1:18123", f"http://{host}:18123/vesselstack-boat"),
+                          ("http://localhost:18123/", f"http://{host}:18123/vesselstack-boat"),
+                          ("http://192.0.2.10:8124", "http://192.0.2.10:8124/vesselstack-boat")):
+            env = {} if url is None else {"HOME_ASSISTANT_URL": url}
+            rc, out, err = self.run_sh("ha_dashboard_url", **env)
+            self.assertEqual((rc, out), (0, want), (url, err))
+
+    def test_apply_prints_the_dashboard_address_with_that_port(self):
+        self.cfg.write_text(STOCK)
+        rc, out, err = self.apply(HOME_ASSISTANT_URL="http://127.0.0.1:18123")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(":18123/vesselstack-boat", out)
+        self.assertNotIn(":8123/vesselstack-boat", out)
 
     def test_check_config_rejection_restores_configuration_and_rolls_back_files(self):
         self.cfg.write_text(STOCK)

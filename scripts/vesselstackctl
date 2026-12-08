@@ -3296,6 +3296,14 @@ ha_setup_on_signal() {
     exit 130
 }
 
+# The address of the starter dashboard: the port of HOME_ASSISTANT_URL (else 8123), and its host unless that is loopback.
+ha_dashboard_url() {
+    local host port
+    read -r host port < <(url_host_port "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" 8123)
+    case "$(bind_kind "$host")" in loopback|all) host=$(hostname) ;; esac
+    printf 'http://%s:%s/vesselstack-boat' "$host" "$port"
+}
+
 ha_setup_apply_run() {
     local yes=$1 force=$2 restart=$3 answers=$4 result=$5 plan check rc=0 changed_block=0 flags title
     flags=()
@@ -3351,7 +3359,7 @@ ha_setup_apply_run() {
         [ "$changed_block" -eq 0 ] || ha_tool drop configuration.yaml "$HA_SETUP_BACKUP_DIR/config" || true
         ha_setup_restart "$restart" || rc=1
     fi
-    echo "Home Assistant starter setup applied${title:+ (dashboard title \"$title\")}. Dashboard (also in the Home Assistant sidebar): http://$(hostname):8123/vesselstack-boat"
+    echo "Home Assistant starter setup applied${title:+ (dashboard title \"$title\")}. Dashboard (also in the Home Assistant sidebar): $(ha_dashboard_url)"
     return "$rc"
 }
 
@@ -3570,10 +3578,18 @@ ha_influx_forget_token() {
     HA_INFLUX_TOKEN=''
 }
 
+# The one offline precondition for enable (and what plan reports): when configuration.yaml has the owner's own packages mapping
+# (no managed block), it must already load the filters package. Succeeds when that line is MISSING. Needs no token.
+ha_influx_manual_line_missing() {
+    [ "$(ha_pkg_state </dev/null)" = manual ] || return 1
+    ! ha_influx_tool block-wired </dev/null
+}
+
+# Prints on standard output (enable sends it to standard error).
 ha_influx_manual_help() {
-    cat >&2 <<EOF
-Home Assistant: configuration.yaml has the packages line you added yourself, and it does not load
-$HA_INFLUX_PKG. VesselStack made NO change. Add this line under your packages: mapping:
+    cat <<EOF
+Home Assistant: configuration.yaml has the packages mapping you added yourself, and it does not load
+$HA_INFLUX_PKG. VesselStack made NO change and will not edit your mapping. Add this line under your packages: mapping:
     vesselstack_influxdb: !include $HA_INFLUX_PKG
 then run this command again.
 EOF
@@ -3679,6 +3695,8 @@ ha_influx_enable() {
         esac
     done
     ha_influx_components_ok || return 1
+    # Offline check first: it needs no Home Assistant token, so a missing line is refused before anything is asked or read.
+    if ha_influx_manual_line_missing; then ha_influx_manual_help >&2; return 3; fi
     ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start)." >&2; return 1; }
     ha_influx_guard
     ha_influx_tool revoke --retry-only || true
@@ -3707,7 +3725,7 @@ ha_influx_enable_planned() {
     case "$state" in
         unsafe|broken) ha_pkg_manual_help_broken; return 3 ;;
         conflict) ha_influx_conflict_help; return 3 ;;
-        manual) ha_influx_tool block-wired </dev/null || { ha_influx_manual_help; return 3; } ;;
+        manual) ha_influx_tool block-wired </dev/null || { ha_influx_manual_help >&2; return 3; } ;;
     esac
     if [ "$yes" -eq 0 ] && [ "$from_stdin" -eq 0 ]; then
         [ -t 0 ] || { echo "Run this on a terminal, or pass --yes together with --ha-token-stdin." >&2; return 1; }
@@ -3773,7 +3791,7 @@ ha_influx_enable_run() {
 }
 
 ha_influx_disable() {
-    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr ha_off=0
+    local from_stdin=0 yes=0 arg result rc=0 entry_id state_id enabled blockstate removed_block=0 reply perr ha_off=0 line
     for arg in "$@"; do
         case "$arg" in
             --ha-token-stdin) from_stdin=1 ;;
@@ -3781,6 +3799,12 @@ ha_influx_disable() {
             *) echo "Usage: vesselstackctl ha-influx disable [--ha-token-stdin] [--yes]" >&2; return 2 ;;
         esac
     done
+    # Your own packages mapping that still loads the filters package: Home Assistant's check_config would fail without the file,
+    # so refuse before anything is changed or any token is asked for.
+    if [ "$(ha_pkg_state </dev/null)" = manual ] && line=$(ha_influx_tool block-wired --explicit </dev/null) && [ -n "$line" ]; then
+        echo "Home Assistant: your own packages mapping in configuration.yaml still loads the filters package. Nothing was changed; remove this line from configuration.yaml: $line, then run disable again." >&2
+        return 3
+    fi
     ha_influx_guard
     ha_setup_backup_init || return 1
     result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
@@ -3834,7 +3858,6 @@ ha_influx_disable() {
                     return 1
                 fi
             fi ;;
-        manual) echo "Home Assistant: configuration.yaml has the packages line you added yourself; remove the line that mentions $HA_INFLUX_PKG by hand." ;;
     esac
     if ha_running && ! ha_check_verify; then
         [ "$removed_block" -eq 0 ] || ha_pkg_restore
@@ -3901,7 +3924,15 @@ ha_influx_plan() {
     case "$plan" in
         add|create) echo "configuration.yaml: the managed packages block would be added" ;;
         replace) echo "configuration.yaml: the managed packages block would be updated" ;;
-        noop) echo "configuration.yaml: no change needed" ;;
+        noop)
+            if ha_influx_manual_line_missing; then
+                echo "configuration.yaml: your own packages mapping does not load the filters package yet. VesselStack will not edit it."
+                echo "  Add this line under your packages: mapping right before you run enable:"
+                echo "      vesselstack_influxdb: !include $HA_INFLUX_PKG"
+                echo "  enable refuses (exit 3, before it asks for a token) until that line is there."
+            else
+                echo "configuration.yaml: no change needed"
+            fi ;;
         conflict|unsafe|broken) echo "configuration.yaml: needs a manual step first ($plan); enable prints it" ;;
     esac
 }

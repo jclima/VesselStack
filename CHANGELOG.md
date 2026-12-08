@@ -157,6 +157,24 @@ Semantic Versioning.
   restarted Home Assistant answers `/api/` before its history integration is loaded, so the first
   indexer run logged a 404 for shore-power history. A timeout only prints a warning and the timers
   start anyway. `VESSELSTACK_HA_READY_TIMEOUT=0` skips the wait.
+- **`ha-influx plan` and `enable` agreed on nothing when `configuration.yaml` has your own packages mapping without the
+  filters package.** `plan` said "no change needed" while `enable` asked for the line and had already prompted for the Home
+  Assistant token. `plan` now prints the exact line to add (`vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml`),
+  says to add it right before `enable`, and that `enable` refuses until it is there; `enable` makes the same offline check
+  before it reads or asks for any token and exits 3 with nothing changed. Your mapping is still never edited by VesselStack.
+- **`ha-influx disable` could never succeed with your own packages mapping that still includes the filters package.** It
+  removed the package, failed `check_config` and rolled back, and printed "remove the line by hand" even when the line was
+  gone. It now refuses up front (exit 3, nothing changed, no token asked): "remove this line from configuration.yaml: LINE,
+  then run disable again". Once the line is gone `disable` runs normally and prints no stale message. The managed-block path is unchanged.
+- **`ha-setup apply` printed the dashboard address with port 8123 whatever Home Assistant serves on.** The address now uses
+  the port of `HOME_ASSISTANT_URL` (8123 when unset) and, for a non-loopback address, its host; for a loopback address it keeps this machine's host name.
+- **`ha-influx enable`: the message when the points check cannot run now says what happened.** Without a readable
+  `INFLUXDB_READ_TOKEN` it prints "Skipped the check for new points: no readable InfluxDB read token (INFLUXDB_READ_TOKEN)"
+  instead of "Could not check for points", and the README says the same.
+- **Documentation:** the `ha-influx` and `ha-setup` sections now say that an existing `influxdb:` YAML section blocks
+  `ha-influx` until removed (its entry is then adopted and the old hand-made token is not revoked), that
+  `packages: !include_dir_named packages` must be turned into an explicit mapping by hand, and that with your own mapping you
+  add the `vesselstack_influxdb` line before `enable` and remove it before `disable`. New subsection "Moving an existing hand-made setup".
 
 ## 0.10.1 - 2026-12-07
 

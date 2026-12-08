@@ -532,6 +532,34 @@ class EnableTests(Base):
         self.assertIn("vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml", err)
         self.assertEqual(self.tree(), before)
 
+    MANUAL_NO_LINE = "homeassistant:\n  packages:\n    vesselstack: !include vesselstack/packages/boat.yaml\n"
+    INCLUDE = "vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml"
+
+    def test_plan_reports_the_missing_manual_line_and_stays_quiet_when_it_is_there(self):
+        self.cfg.write_text(STOCK + self.MANUAL_NO_LINE)
+        rc, out, err = self.sh("ha_influx_plan")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(self.INCLUDE, out)
+        self.assertIn("right before", out)
+        self.assertIn("enable refuses", out)
+        self.assertNotIn("no change needed", out)
+        self.cfg.write_text(STOCK + self.MANUAL_NO_LINE + "    " + self.INCLUDE + "\n")
+        rc, out, err = self.sh("ha_influx_plan")
+        self.assertIn("no change needed", out)
+        self.assertNotIn("enable refuses", out)
+
+    def test_enable_refuses_a_missing_manual_line_before_it_reads_the_token(self):
+        self.cfg.write_text(STOCK + self.MANUAL_NO_LINE)
+        before = self.tree()
+        # The call is followed by a read of the same standard input: the token is still there when enable has refused.
+        rc, out, err = self.sh('ha_influx_enable --ha-token-stdin --yes; echo "rc=$?"; IFS= read -r left; echo "left=$left"',
+                               stdin=ADMIN_HA + "\n")
+        self.assertIn("rc=3", out)
+        self.assertIn(f"left={ADMIN_HA}", out)
+        self.assertIn(self.INCLUDE, err)
+        self.assertNotIn("Paste", err + out)
+        self.assertEqual(self.tree(), before)
+
     def test_manual_packages_line_that_loads_the_directory_is_enough(self):
         self.cfg.write_text(STOCK + "homeassistant:\n  packages: !include_dir_named vesselstack/packages\n")
         rc, out, err = self.enable()
@@ -657,6 +685,47 @@ class DisableTests(Base):
         self.assertEqual(rc, 1)
         self.assertEqual(self.tree(), before)
         self.assertEqual(len(self.ha.read()), 1)
+
+
+class DisableManualMappingTests(Base):
+    LINE = "vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml"
+    MAPPING = "homeassistant:\n  packages:\n    vesselstack: !include vesselstack/packages/boat.yaml\n"
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.write_text(STOCK + self.MAPPING + "    " + self.LINE + "\n")
+        self.assertEqual(self.enable()[0], 0)
+
+    def test_disable_refuses_up_front_while_the_line_is_present(self):
+        before = self.tree()
+        rc, out, err = self.sh('ha_influx_disable --ha-token-stdin --yes; echo "rc=$?"; IFS= read -r left; echo "left=$left"',
+                               stdin=ADMIN_HA + "\n")
+        self.assertIn("rc=3", out)
+        self.assertIn(f"left={ADMIN_HA}", out)                       # the token was never read
+        self.assertIn(f"remove this line from configuration.yaml: {self.LINE}, then run disable again", err)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(len(self.ha.read()), 1)
+        self.assertEqual(self.env_value(), "true")
+
+    def test_disable_succeeds_once_the_line_is_gone_without_a_stale_message(self):
+        self.cfg.write_text(STOCK + self.MAPPING)
+        rc, out, err = self.disable()
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("by hand", out + err)
+        self.assertNotIn("remove the line", out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.ha.read(), [])
+        self.assertEqual(self.write_auths(), [])
+        self.assertEqual(self.cfg.read_text(), STOCK + self.MAPPING)   # the owner's mapping is untouched
+        self.assertEqual(self.env_value(), "false")
+
+
+class VerifyMessageTests(Base):
+    def test_verify_says_it_skipped_the_check_and_why(self):
+        code, out, err = self.tool("verify", env={"INFLUXDB_READ_TOKEN": ""})
+        self.assertEqual(code, 0, err)
+        self.assertIn("Skipped the check for new points: no readable InfluxDB read token (INFLUXDB_READ_TOKEN)", out)
+        self.assertNotIn("Could not check", out)
 
 
 class SharedBlockTests(Base):
