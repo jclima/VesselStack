@@ -156,6 +156,34 @@ def interface_addresses(env=None) -> set:
     return found
 
 
+def interface_zone_pairs(env=None) -> set:
+    """(address, interface name) pairs of this machine's interfaces, from the same source as interface_addresses (a word
+    ``addr%zone`` in VESSELSTACK_LOCAL_ADDRESSES, or the interface column of ``ip -o addr``). Fails closed: empty set."""
+    env = os.environ if env is None else env
+    raw = env.get(LOCAL_ADDRESSES_ENV, "").strip()
+    found = set()
+    if raw:
+        for word in raw.replace(",", " ").split():
+            ip, _, zone = word.partition("%")
+            ip = _parse_ip(ip)
+            if ip is not None and zone:
+                found.add((ip, zone))
+        return found
+    try:
+        done = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if done.returncode != 0:
+        return set()
+    for line in done.stdout.splitlines():
+        words = line.split()
+        if len(words) >= 4 and words[2] == "inet6":
+            ip = _parse_ip(words[3])
+            if ip is not None:
+                found.add((ip, words[1].split("@", 1)[0]))
+    return found
+
+
 def _is_local_ip(ip, addresses) -> bool:
     if ip.is_loopback:
         return True
@@ -164,14 +192,24 @@ def _is_local_ip(ip, addresses) -> bool:
     return ip in addresses
 
 
+def _strict_ip(text):
+    """The ipaddress object for exactly ``text``, or None. Nothing is stripped or cut off (no zone, no prefix, no brackets), and
+    an IPv4-mapped IPv6 address is refused, so the address that was checked is the address that is connected to."""
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return None if ip.version == 6 and ip.ipv4_mapped else ip
+
+
 def local_address(host: str, env=None) -> bool:
     """True for the literal name localhost, a loopback IP literal, or an IP literal that is in this machine's interface address
-    list. No other host name is accepted and no name is ever resolved here: a name that resolved to a local address at check
-    time could resolve elsewhere when the connection is made (DNS rebinding). Any error is False."""
-    host = (host or "").strip().strip("[]").lower()
+    list. The text must be exactly an address (see _strict_ip). No other host name is accepted and no name is ever resolved
+    here: a name that resolved to a local address at check time could resolve elsewhere when the connection is made (DNS
+    rebinding). Any error is False."""
     if host == "localhost":
         return True
-    ip = _parse_ip(host)
+    ip = _strict_ip(host)
     if ip is None:
         return False
     try:
@@ -180,39 +218,63 @@ def local_address(host: str, env=None) -> bool:
         return False
 
 
-def connect_url(url: str) -> str:
-    """The URL to connect to: the literal name localhost becomes the fixed address 127.0.0.1 so no name is ever resolved."""
-    parts = urllib.parse.urlsplit(url)
-    if (parts.hostname or "").lower() == "localhost":
-        port = f":{parts.port}" if parts.port else ""
-        return urllib.parse.urlunsplit((parts.scheme, "127.0.0.1" + port, "", "", ""))
-    return url
+_NETLOC_RE = re.compile(r"(?:\[(?P<v6>[0-9A-Fa-f:.]+)(?:%(?P<zone>[A-Za-z0-9_.-]{1,15}))?\]|(?P<plain>[0-9A-Za-z.-]+))"
+                        r"(?::(?P<port>[0-9]{1,5}))?")
 
 
-def check_ha_url(url: str) -> str:
+def check_ha_url(url: str, env=None) -> str:
     """HOME_ASSISTANT_URL receives the Home Assistant administrator token and the new InfluxDB write token, so it must be
-    Home Assistant on this machine: http(s) to a loopback host or an address of this machine, no user info, no query."""
+    Home Assistant on this machine: http(s) to a loopback host or an address of this machine, no user info, no query.
+
+    Returns the CANONICAL URL, built from the parsed address (``str(ip)``, brackets for IPv6, scheme and port kept, nothing
+    else), and every request to Home Assistant uses only that URL: the host text that was validated is never reused. The
+    host must be exactly an IP literal or the name localhost (which becomes 127.0.0.1). A ``%zone`` is accepted only on a
+    bracketed IPv6 link-local literal, as an interface name of this machine that carries that address; ``/`` and ``%`` in any
+    other form are refused, and so are non-canonical IPv4 forms (``0x7f.1``) and IPv4-mapped IPv6."""
     shown = clean(url, 80)
+    bad = Fail("HOME_ASSISTANT_URL is not a valid URL")
+    if not isinstance(url, str) or not url.isascii() or not url.isprintable() or any(c in url for c in " \\?#"):
+        raise bad
     try:
         parts = urllib.parse.urlsplit(url)
-        host, _ = parts.hostname, parts.port
     except ValueError:
-        raise Fail("HOME_ASSISTANT_URL is not a valid URL")
-    if parts.scheme not in ("http", "https") or not host:
+        raise bad
+    if parts.scheme not in ("http", "https") or not parts.netloc:
         raise Fail("HOME_ASSISTANT_URL must start with http:// or https:// and name a host")
-    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+    if "@" in parts.netloc:
         raise Fail("HOME_ASSISTANT_URL must not contain a user name or password")
-    if parts.query or parts.fragment or parts.path.strip("/"):
+    if parts.path not in ("", "/"):
         raise Fail("HOME_ASSISTANT_URL must be only the scheme, host and port of Home Assistant")
-    if _parse_ip(host) is None and host.strip("[]").lower() != "localhost":
-        raise Fail(f"HOME_ASSISTANT_URL ({shown}) uses a host name; use an IP address of this machine (for example "
-                   "http://127.0.0.1:8123) or the literal name localhost. Host names are refused because the name could resolve "
-                   "elsewhere when the connection is made and the tokens would be sent there")
-    if not local_address(host):
+    m = _NETLOC_RE.fullmatch(parts.netloc)
+    if not m or (m.group("port") and not 0 < int(m.group("port")) < 65536):
+        raise Fail(f"HOME_ASSISTANT_URL ({shown}) has a host or port that is not valid; use an IP address of this machine "
+                   "(for example http://127.0.0.1:8123), with a % interface name only on a bracketed IPv6 link-local address")
+    port = f":{m.group('port')}" if m.group("port") else ""
+    zone = m.group("zone")
+    if m.group("plain") is not None:
+        text = m.group("plain")
+        ip = ipaddress.IPv4Address("127.0.0.1") if text.lower() == "localhost" else _strict_ip(text)
+        if ip is None or ip.version != 4:
+            raise Fail(f"HOME_ASSISTANT_URL ({shown}) uses a host name or a non-canonical address; use an IP address of this "
+                       "machine written in full (for example http://127.0.0.1:8123) or the literal name localhost. Host names "
+                       "are refused because the name could resolve elsewhere when the connection is made and the tokens "
+                       "would be sent there")
+        host = str(ip)
+    else:
+        ip = _strict_ip(m.group("v6"))
+        if ip is None or ip.version != 6:
+            raise Fail(f"HOME_ASSISTANT_URL ({shown}) has a bracketed host that is not a plain IPv6 address")
+        host = f"[{ip}]"
+    if zone is not None:
+        if not ip.is_link_local or (ip, zone) not in interface_zone_pairs(env):
+            raise Fail(f"HOME_ASSISTANT_URL ({shown}) has a % interface name that is not an interface of this machine "
+                       "carrying that IPv6 link-local address")
+        host = f"[{ip}%{zone}]"
+    if not local_address(str(ip), env):
         raise Fail(f"HOME_ASSISTANT_URL ({shown}) is not on this machine; the Home Assistant administrator token and the new "
                    "InfluxDB write token are only sent to a loopback address or an address of this machine. Set HOME_ASSISTANT_URL "
                    "to Home Assistant on this machine (for example http://127.0.0.1:8123)")
-    return url
+    return f"{parts.scheme}://{host}{port}"
 
 
 def need_influx(c):
@@ -508,8 +570,7 @@ class HA:
     def __init__(self, base, token):
         if not HA_TOKEN_RE.match(token or ""):
             raise Fail("that does not look like a Home Assistant long-lived access token")
-        check_ha_url(base)
-        self.base, self.token = connect_url(base), token
+        self.base, self.token = check_ha_url(base), token   # the canonical URL: the only one ever connected to
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), influx_tokens.NoRedirect)
 
     def call(self, method, path, body=None, timeout=60, expect=None):

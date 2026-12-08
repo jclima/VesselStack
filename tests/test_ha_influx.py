@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1481,7 +1482,7 @@ class EndpointAndSecretTests(Base):
 
     def test_loopback_and_local_addresses_are_accepted(self):
         for url in ("http://127.0.0.1:8123", "http://localhost:8123", "http://127.0.0.2:8123/", "http://[::1]:8123", "https://127.0.0.1"):
-            self.assertEqual(hainflux.check_ha_url(url), url)
+            self.assertEqual(hainflux.check_ha_url(url), url.replace("localhost", "127.0.0.1").rstrip("/"))   # the canonical form
         env = {hainflux.LOCAL_ADDRESSES_ENV: "198.51.100.20 fe80::1%eth0 203.0.113.5"}
         self.assertTrue(hainflux.local_address("198.51.100.20", env))            # a LAN address of this machine
         self.assertTrue(hainflux.local_address("fe80::1", env))
@@ -1516,10 +1517,58 @@ class EndpointAndSecretTests(Base):
         lookup.assert_not_called()
 
     def test_localhost_connects_to_the_fixed_loopback_address(self):
-        self.assertEqual(hainflux.connect_url("http://localhost:8123"), "http://127.0.0.1:8123")
-        self.assertEqual(hainflux.connect_url("http://LocalHost"), "http://127.0.0.1")
-        self.assertEqual(hainflux.connect_url("http://198.51.100.20:8123"), "http://198.51.100.20:8123")
+        self.assertEqual(hainflux.check_ha_url("http://localhost:8123"), "http://127.0.0.1:8123")
+        self.assertEqual(hainflux.check_ha_url("http://LocalHost"), "http://127.0.0.1")
+        self.assertEqual(hainflux.check_ha_url("https://[0:0:0:0:0:0:0:1]:8443/"), "https://[::1]:8443")
         self.assertEqual(hainflux.HA("http://localhost:8123", ADMIN_HA).base, "http://127.0.0.1:8123")
+
+    def test_a_host_the_parser_would_read_differently_is_refused(self):
+        """Parser differential: the address that was checked must be the address that is connected to."""
+        env = {hainflux.LOCAL_ADDRESSES_ENV: "198.51.100.20 fe80::1%eth0 fe80::2%wlan0"}
+        for url in ("http://127.0.0.1%25x:8123", "http://127.0.0.1%x:8123", "http://127.0.0.1/8:8123", "http://127.0.0.1%eth0:8123",
+                    "http://[::1%eth0]:8123",              # a zone on an address that is not link-local
+                    "http://[127.0.0.1%eth0]:8123", "http://[127.0.0.1]:8123", "http://fe80::1%eth0:8123",
+                    "http://[fe80::1%25eth0]:8123", "http://[fe80::1%eth0%x]:8123", "http://[fe80::1/64]:8123",
+                    "http://[fe80::1%wlan0]:8123",          # an interface that does not carry that address
+                    "http://[fe80::1%eth0abcdefghijklmnop]:8123", "http://[fe80::1%]:8123", "http://[fe80::1%e/th]:8123",
+                    "http://0x7f.1:8123", "http://0x7f000001:8123", "http://2130706433:8123", "http://127.1:8123",
+                    "http://0177.0.0.1:8123", "http://127.000.000.001:8123", "http://[::ffff:127.0.0.1]:8123",
+                    "http://127.0.0.1:8123\\" + "@evil.example", "http://127.0.0.1:99999", "http://127.0.0.1:", "http://127.0.0.1 :8123",
+                    "http://[::1]x:8123", "http://127.0.0.1\n.evil.example:8123"):
+            with self.assertRaises(hainflux.Fail, msg=url):
+                hainflux.check_ha_url(url, env)
+        with mock.patch.object(hainflux.subprocess, "run", side_effect=OSError("no ip")):   # no interface list: a zone fails closed
+            with self.assertRaises(hainflux.Fail):
+                hainflux.check_ha_url("http://[fe80::1%eth0]:8123", {})
+
+    def test_a_link_local_zone_is_accepted_only_for_a_local_address_on_that_interface(self):
+        env = {hainflux.LOCAL_ADDRESSES_ENV: "198.51.100.20 fe80::1%eth0 fe80::2%wlan0"}
+        self.assertEqual(hainflux.check_ha_url("http://[fe80::1%eth0]:8123", env), "http://[fe80::1%eth0]:8123")
+        self.assertEqual(hainflux.check_ha_url("https://[FE80:0::2%wlan0]", env), "https://[fe80::2%wlan0]")
+        with self.assertRaises(hainflux.Fail):
+            hainflux.check_ha_url("http://[fe80::3%eth0]:8123", env)        # link-local, valid zone, not this machine's address
+        out = "2: eth0    inet6 fe80::9/64 scope link\n"
+        with mock.patch.object(hainflux.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=out)):
+            self.assertEqual(hainflux.check_ha_url("http://[fe80::9%eth0]:8123", {}), "http://[fe80::9%eth0]:8123")
+            with self.assertRaises(hainflux.Fail):
+                hainflux.check_ha_url("http://[fe80::9%eth1]:8123", {})
+
+    def test_the_ha_client_connects_only_to_the_canonical_url(self):
+        seen = []
+
+        class Opener:
+            def open(self, req, timeout=None):
+                seen.append(req.full_url)
+                raise urllib.error.URLError("stop")
+
+        for url, want in (("http://localhost:8123", "http://127.0.0.1:8123"), ("http://[0:0:0:0:0:0:0:1]:8123/", "http://[::1]:8123"),
+                          ("https://127.0.0.2/", "https://127.0.0.2")):
+            ha = hainflux.HA(url, ADMIN_HA)
+            ha.opener = Opener()
+            with self.assertRaises(hainflux.Transport):
+                ha.call("GET", "/api/config")
+            self.assertEqual(seen[-1], want + "/api/config")
+            self.assertEqual(ha.base, want)
 
     def test_an_unparsable_or_missing_interface_list_fails_closed(self):
         self.assertFalse(hainflux.local_address("198.51.100.20", {hainflux.LOCAL_ADDRESSES_ENV: "198.51.100.20 not-an-address"}))

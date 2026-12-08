@@ -7,6 +7,12 @@ Semantic Versioning.
 
 ### Added
 
+- **`ha-influx`: `HOME_ASSISTANT_URL` is validated and connected to as one canonical URL.** The check used to drop a `%zone`,
+  a `/prefix` and brackets before testing the host, while the connection used the original text (`127.0.0.1%x` passed the
+  check but could connect elsewhere). The host is now parsed exactly (no stripping), a `%zone` is accepted only on a
+  bracketed IPv6 link-local address on a matching interface of this machine, `/` or `%` elsewhere and non-canonical
+  forms (`0x7f.1`, IPv4-mapped IPv6) are refused, and every Home Assistant request uses the URL rebuilt from the parsed address.
+  Rollback: revert this change; a URL written as a plain IP or `localhost` behaves as before.
 - **`sudo vesselstackctl ha-influx status|plan|enable|disable|rotate|check`: Home Assistant history in InfluxDB (opt-in).**
   Makes Home Assistant record its entity states in the `homeassistant` bucket (30 days) that Boat Chat already reads,
   one measurement per `entity_id`, field `value`. Home Assistant's InfluxDB integration is a UI config entry, so `enable`
