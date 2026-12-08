@@ -84,6 +84,16 @@ class TilesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return fixture, fixture.read("services.yaml")
 
+    def test_vesseltwin_guide_tile_follows_the_preload_setting_and_comes_last(self):
+        for value in ("true", None):  # unset means the installer default, true
+            env = {} if value is None else {"SIGNALK_VESSELTWIN_PRELOAD": value}
+            names = [tile.name for tile in render_homepage.build_tiles(env, "boat")]
+            self.assertEqual(names[-1], "VesselTwin connection guide", env)
+        names = [tile.name for tile in render_homepage.build_tiles({"SIGNALK_VESSELTWIN_PRELOAD": "false"}, "boat")]
+        self.assertNotIn("VesselTwin connection guide", names)
+        _, off = self.tiles(vs={"SIGNALK_VESSELTWIN_PRELOAD": "false"})
+        self.assertNotIn("connected-boat", off)
+
     def test_default_tiles_follow_the_enabled_components(self):
         _, services = self.tiles()
         for name in ("Boat Chat", "Home Assistant", "Signal K", "Grafana", "Control Panel", "VesselTwin connection guide"):

@@ -569,4 +569,13 @@ grep -qxF 'influxdb:2.9.1' "$IMAGES_PRESENT"
 installer --offline --dry-run >/dev/null 2>"$TEST_ROOT/err"
 if grep -q 'not present locally' "$TEST_ROOT/err"; then fail "images still missing after load"; fi
 
+# --- Optional VesselTwin plugin: managed Signal K, preload true, plugin missing, offline ----
+# The optional archive cannot be fetched offline: the run warns once and continues (it is not a failure).
+sed -e 's/^SIGNALK_MODE=.*/SIGNALK_MODE="docker"/' -e 's/^SIGNALK_VESSELTWIN_PRELOAD=.*/SIGNALK_VESSELTWIN_PRELOAD="true"/' "$CONFIG" > "$TEST_ROOT/preload-true.env"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$RELEASE/install.sh" --config "$TEST_ROOT/preload-true.env" --offline --dry-run \
+    >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" || { cat "$TEST_ROOT/err" >&2; fail "offline dry run with the optional VesselTwin plugin missing must not fail"; }
+test "$(grep -c 'WARN: the optional VesselTwin Signal K plugin is unavailable' "$TEST_ROOT/err")" -eq 1 \
+    || { cat "$TEST_ROOT/err" >&2; fail "expected exactly one optional-plugin WARN"; }
+test ! -e "$DATA_ROOT/signalk/node_modules/signalk-vesseltwin" || fail "the dry run created the plugin directory"
+
 echo "offline install checks passed"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Safely preload the pinned VesselTwin Signal K plugin for managed servers."""
 from __future__ import annotations
-import argparse, base64, ctypes, errno, hashlib, io, json, os, shutil, stat, sys, tarfile, tempfile, urllib.request
+import argparse, base64, ctypes, errno, hashlib, http.client, io, json, os, shutil, stat, sys, tarfile, tempfile, urllib.error, urllib.request
 from pathlib import Path
 
 URL = "https://registry.npmjs.org/signalk-vesseltwin/-/signalk-vesseltwin-0.2.4.tgz"
@@ -85,11 +85,14 @@ def existing(target: Path) -> bool:
 
 def fetch_archive(args) -> bytes:
     override = os.environ.get("VESSELSTACK_VESSELTWIN_ARCHIVE")
-    try:
-        if override:
+    if override:
+        # An explicit local archive that cannot be read is an operator error, not an unreachable optional download.
+        try:
             with Path(override).open("rb") as source: return source.read(MAX_ARCHIVE + 1)
+        except Exception as exc: fail(f"could not read pinned archive: {exc}")
+    try:
         with urllib.request.urlopen(URL, timeout=args.timeout) as response: return response.read(MAX_ARCHIVE + 1)
-    except (OSError, TimeoutError, urllib.error.URLError) as exc:
+    except (OSError, TimeoutError, urllib.error.URLError, http.client.HTTPException) as exc:
         print(f"VesselTwin preload: optional archive unavailable: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_UNAVAILABLE)
 

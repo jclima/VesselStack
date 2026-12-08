@@ -2962,7 +2962,7 @@ if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] &
     case "$preload_rc" in
         0) ;;
         10) SIGNALK_PLUGIN_INSTALLED=1 ;;
-        12) echo "WARN: the optional VesselTwin Signal K plugin is unavailable; continuing locally and retaining the preload preference for a later retry." >&2 ;;
+        12) ;;  # already reported by the preflight check (offline) or the prepare step above
         *) exit "$preload_rc" ;;
     esac
 fi

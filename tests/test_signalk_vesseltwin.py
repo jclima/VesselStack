@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -64,10 +65,12 @@ class PreloadTests(unittest.TestCase):
     def run_helper(self, data, *extra):
         return subprocess.run([sys.executable, str(HELPER), "--mode", "docker", "--data", str(data), *extra], text=True, capture_output=True)
 
-    def test_offline_missing_fails_without_creating_data(self):
+    def test_offline_missing_is_optional_exit_12_and_creates_no_data(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
-            self.assertNotEqual(self.run_helper(data, "--offline", "--check").returncode, 0)
+            result = self.run_helper(data, "--offline", "--check")
+            self.assertEqual(result.returncode, 12, result.stderr)
+            self.assertEqual(result.returncode, preload.EXIT_UNAVAILABLE)
             self.assertFalse(data.exists())
 
     def test_network_unavailable_is_optional_and_does_not_create_data(self):
@@ -78,6 +81,24 @@ class PreloadTests(unittest.TestCase):
                     preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
             self.assertEqual(raised.exception.code, preload.EXIT_UNAVAILABLE)
             self.assertFalse(data.exists())
+
+    def test_truncated_download_is_optional_exit_12(self):
+        for error in (http.client.IncompleteRead(b"partial", 10), http.client.RemoteDisconnected("closed"), TimeoutError("slow")):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(preload.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaises(SystemExit) as raised:
+                        preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
+                self.assertEqual(raised.exception.code, 12)
+
+    def test_missing_archive_override_stays_fatal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing = str(Path(temp) / "no-such.tgz")
+            with mock.patch.dict(os.environ, {"VESSELSTACK_VESSELTWIN_ARCHIVE": missing}):
+                with mock.patch.object(preload.urllib.request, "urlopen") as urlopen:
+                    with self.assertRaises(SystemExit) as raised:
+                        preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
+            self.assertEqual(raised.exception.code, 1)
+            urlopen.assert_not_called()
 
     def test_offline_existing_is_preserved(self):
         with tempfile.TemporaryDirectory() as temp:

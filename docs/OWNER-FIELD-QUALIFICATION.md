@@ -102,7 +102,7 @@ its detailed sections. Test only a dock or lab machine with internet blocked:
 | Variant | Required treatment |
 |---|---|
 | Existing managed Docker Signal K | Carry the release tarball, checksum, and verified offline bundle; verify the bundle, load images, start with `VESSELSTACK_OFFLINE=true` and the matching wheelhouse, then check the local reading. |
-| Fresh managed Docker Signal K | Record the candidate version and its optional plugin behavior. A local-only build must start without the VesselTwin package. The stable baseline may require disabling preload explicitly. Verify the local telemetry path separately from plugin availability. |
+| Fresh managed Docker Signal K | Record the candidate version and its optional plugin behavior. From 0.11.1, a local-only build must start without the VesselTwin package (the unreachable optional archive is a warning). 0.11.0 and the stable baseline are fail-closed offline: they require the preload to be disabled (`SIGNALK_VESSELTWIN_PRELOAD=false`) or the plugin already installed. Verify the local telemetry path separately from plugin availability. |
 | Existing native Signal K | Test only the already-installed native instance with its documented package state. Do not call a first native offline installation supported; the runbook explicitly says it is not. |
 | Displays bridge enabled | Only test when its virtualenv was provisioned online and carried as directed. Otherwise mark the display path not qualified, not failed. |
 

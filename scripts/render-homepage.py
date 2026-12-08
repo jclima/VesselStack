@@ -39,6 +39,7 @@ VESSELSTACK_KEYS = frozenset({
     "AIS_ENABLE", "AIS_WEB_PORT", "SIGNALK_MODE", "SIGNALK_URL", "HOME_ASSISTANT_URL",
     "CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT",
     "DISPLAYS_ENABLE", "NODERED_ENABLE", "NODERED_PORT", "NODERED_BIND_ADDRESS", "SIGNALK_MARINE_BUNDLE",
+    "SIGNALK_VESSELTWIN_PRELOAD",
 })
 ENV_FILES = ("vesselstack.env", "control-panel.env", "boat-chat.env")
 MAX_CUSTOM_BYTES = 256 * 1024
@@ -444,12 +445,6 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
     host = f"{hostname}.local"
     tiles: list[Tile] = []
 
-    # Keep the optional cloud path discoverable without making dashboard loads
-    # call the external site. This must remain a plain href-only tile.
-    tiles.append(Tile("VesselTwin connection guide", "Boat",
-                      "Connect selected boat readings to VesselTwin",
-                      "https://www.vesseltwin.io/connected-boat"))
-
     def link(name: str, group: str, description: str, port: int, bind: str, *,
              tunnel: str = "", path: str = "", monitor_host: bool = True) -> None:
         kind = bind_kind(bind)
@@ -541,6 +536,14 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
                           "USER@HOST (SSH tunnel), or: sudo vesselstackctl panel-access lan"))
     else:
         link("Control Panel", "System", "Settings and updates (token required)", panel_port, panel_bind)
+
+    # Keep the optional cloud path discoverable (only while the VesselTwin plugin
+    # preload is on, default true) without making dashboard loads call the
+    # external site. This must remain a plain href-only tile, appended last.
+    if env.get("SIGNALK_VESSELTWIN_PRELOAD", "true") == "true":
+        tiles.append(Tile("VesselTwin connection guide", "Boat",
+                          "Connect selected boat readings to VesselTwin",
+                          "https://www.vesseltwin.io/connected-boat"))
     return tiles
 
 

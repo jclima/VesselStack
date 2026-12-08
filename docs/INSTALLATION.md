@@ -519,12 +519,14 @@ doctor`. 0.4.3 and later build the index during installation, on upgrade and on
 
 ## Managed Signal K and VesselTwin preload
 
-Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.2.4 when
-`SIGNALK_VESSELTWIN_PRELOAD=true` and the optional npm archive is reachable.
+Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.2.4 (from
+0.11.1; 0.2.3 in 0.11.0) when `SIGNALK_VESSELTWIN_PRELOAD=true` and the optional
+npm archive is reachable.
 Preload, enablement, pairing, and reading permissions are separate steps; see
-[VESSELTWIN.md](VESSELTWIN.md). Offline or network-unavailable installs warn and
-continue locally when the plugin is missing, retaining the preference for a later
-retry; existing plugins are preserved. Integrity or unsafe-archive failures stop
+[VESSELTWIN.md](VESSELTWIN.md). From 0.11.1, offline or network-unavailable
+installs warn and continue locally when the plugin is missing, retaining the
+preference for a later retry (0.11.0 fails before mutation instead); existing
+plugins are preserved. Native Signal K remains unsupported offline. Integrity or unsafe-archive failures stop
 before publication. Setting the flag false skips future preloads and never removes
 an existing plugin. To upgrade an installed plugin, use Signal K's App Store or
 its documented npm upgrade path; VesselStack never overwrites an installed copy.

@@ -16,8 +16,9 @@ in the README under [Updating](../README.md#updating). If you are on 0.6.x or ol
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. Everything new is opt-in and off after the update: `ha-setup`,
 `ha-influx` (run `sudo vesselstackctl ha-influx disable` before any downgrade if you enabled it) and
 `HOMEASSISTANT_BLUETOOTH_RECOVERY`. The Control Panel also gains an **Equipment** tab and a **Set up boat data** guide
-(they write `config/equipment.json` and `config/owner-setup.json` only when you use them), and a fresh managed install preloads
-`signalk-vesseltwin` 0.2.4 (an installed plugin is never replaced). A first install of a new Pi uses the `releases/latest`
+(they write `config/equipment.json` and `config/owner-setup.json` only when you use them). From 0.11.1 a fresh managed install
+preloads `signalk-vesseltwin` 0.2.4 and continues locally when that optional archive cannot be fetched (an installed plugin is
+never replaced; 0.11.0 preloads 0.2.3 and stops instead). A first install of a new Pi uses the `releases/latest`
 URL (0.10.0 until 0.11.0 is promoted); updating uses the pinned installer. The update path is still to be exercised on the maintainer's boat Pi. To go back,
 restore the pre-update backup (downgrades are refused); see the [changelog](../CHANGELOG.md#0110---2026-12-07).
 

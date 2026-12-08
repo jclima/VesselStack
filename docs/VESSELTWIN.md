@@ -15,7 +15,7 @@ account. Pairing is optional, and pairing by itself does not send readings.
 ## Before you install anything
 
 Managed Docker and native installs preload the pinned `signalk-vesseltwin`
-0.2.4 package by default when the optional npm archive is available. Preloading the package does not enable the plugin,
+0.2.4 package by default (0.2.3 before 0.11.1) when the optional npm archive is available; from 0.11.1 an unavailable archive is a warning, not an installer failure. Preloading the package does not enable the plugin,
 pair the account, or send readings. An existing copy of the plugin is never
 overwritten, so a boat that already has the plugin keeps its version; update it
 from the Signal K Appstore. If a re-run of the installer newly preloads the

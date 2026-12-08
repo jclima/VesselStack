@@ -75,7 +75,7 @@ Restore the tunnel-only default with `sudo vesselstackctl panel-access local`.
 
 An optional VesselTwin connection uses the `signalk-vesseltwin` plugin, pairing,
 and explicit reading opt-ins. Managed Docker/native Signal K installs preload the
-pinned 0.2.4 plugin by default when the optional archive is available; existing mode is untouched and uses the upstream
+pinned plugin by default (0.2.4 from 0.11.1, 0.2.3 in 0.11.0 and earlier; from 0.11.1 an unavailable optional archive no longer stops a local install); existing mode is untouched and uses the upstream
 install path. VesselStack never enables, pairs, or authorizes readings for you.
 See the [VesselTwin integration guide](VESSELTWIN.md)
 and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents, equipment and
