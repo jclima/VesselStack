@@ -3625,7 +3625,8 @@ Equipment. Pins are visible to anyone who can open your local Homepage.
 
 If you are at home or the device is quiet, select **Save for later**. Equipment
 restores the draft the next time you open it. Signal K uses its configured
-read access, including the existing read token for secured servers. For Home
+read access, including the existing read token for secured servers. Equipment
+checks local network or loopback addresses. For Home
 Assistant, use the configured address and token with access to voltage or
 duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
 
