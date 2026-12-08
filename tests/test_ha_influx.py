@@ -780,9 +780,12 @@ class GuardTests(Base):
         self.assertGreaterEqual(len(sites), 3)
         for i in sites:
             self.assertTrue(any("ha_influx_guard" in lines[j] for j in range(max(0, i - 8), i)), lines[i])
-        for fn in ("start_stack() {", "start_recorded_stack() {", "repair_manual_stop_flags() {"):
+        for fn in ("start_stack() {", "start_recorded_stack() {"):
             start = TEXT.index(fn)
             self.assertIn("ha_influx_guard", TEXT[start:start + 900], fn)
+        # repair_manual_stop_flags is copied into install.sh, where ha_influx_guard does not exist: its callers guard instead.
+        start = TEXT.index("repair_manual_stop_flags() {")
+        self.assertNotIn("ha_influx_guard", TEXT[start:TEXT.index("\n}\n", start)])
         for fn in ("ha_influx_enable() {", "ha_influx_disable() {", "ha_influx_rotate() {"):
             start = TEXT.index(fn)
             self.assertIn("ha_influx_guard", TEXT[start:start + 1400], fn)
