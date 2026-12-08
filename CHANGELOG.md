@@ -5,6 +5,13 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-07
+
+A minor release on 0.10.1. It adds two opt-in Home Assistant helpers (`vesselstackctl ha-setup`, a starter configuration, and
+`vesselstackctl ha-influx`, Home Assistant history in InfluxDB), `vesselstackctl doctor --wait`, opt-in Bluetooth adapter
+recovery for Home Assistant, and keeps the InfluxDB read token across updates on InfluxDB 2.9. Everything new is off unless you
+turn it on or run the command. It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06).
+
 ### Added
 
 - **Setup wizard asks about Home Assistant history in InfluxDB.** New yes/no question "Record Home Assistant history in
@@ -186,6 +193,37 @@ Semantic Versioning.
   `packages: !include_dir_named packages` must be turned into an explicit mapping by hand, and that with your own mapping you
   add the `vesselstack_influxdb` line before `enable` and remove it before `disable`. New subsection "Moving an existing hand-made setup".
 
+### Upgrade notes
+
+- **Update from 0.10.0 or 0.10.1** with the pinned installer, `sudo vesselstackctl update <release dir>` (see
+  [Updating](docs/UPDATING.md#upgrading-to-0110)) or the Control Panel (tick **Include early test releases**). There is
+  no new token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
+- **Nothing new is on after the update.** `ha-setup`, `ha-influx` and `HOMEASSISTANT_BLUETOOTH_RECOVERY` do nothing until you run
+  the command or set the option (see the entries above). `HOMEASSISTANT_BLUETOOTH` stays as you set it.
+
+### Rollback
+
+Downgrades are refused: the 0.10.1 installer stops at preflight with "Downgrade from 0.11.0 to 0.10.1 is not
+supported" and changes nothing. The way back is restoring the verified pre-update backup that
+`sudo vesselstackctl update` and the Control Panel make before installing (unless you chose to install without one):
+
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+If you enabled `ha-influx`, run `sudo vesselstackctl ha-influx disable` first. To undo only a new option while staying on
+0.11.0, use the rollback given in its entry above.
+
+### Release status
+
+Pre-release. Checked by the unit and shell test suites and CI. `ha-setup` and `ha-influx` were exercised on a Raspberry Pi
+in a scratch Home Assistant and InfluxDB (see [VALIDATION.md](VALIDATION.md)); the installer wiring, a whole-stack restart,
+the Bluetooth recovery on a real adapter and the `.storage` save-race fix were not run on hardware. The update path from
+0.10.0 and 0.10.1 has not yet been exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. It is
+not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass; boats stay on
+0.10.0, the stable release.
+
 ## 0.10.1 - 2026-12-07
 
 A patch release on 0.10.0. It fixes opt-in timers that a plain installer rerun left stopped, and adds an opt-in
@@ -297,7 +335,7 @@ run on the boat.
 - **Read-only InfluxDB token.** The installer creates `INFLUXDB_READ_TOKEN` (`vesselstack-stack-reader`,
   read on orgs, DBRP and each VesselStack bucket only); Grafana, Boat Chat and the alerts use it instead
   of the admin token. If it cannot be created the installer warns and writes
-  `config/.influx-read-token-fallback`; `doctor` warns until the installer is rerun (see Unreleased: the admin
+  `config/.influx-read-token-fallback`; `doctor` warns until the installer is rerun (see 0.11.0: the admin
   token is no longer handed out as a fallback).
 - **MQTT bind address.** New `MQTT_BIND_ADDRESS` (empty = `VESSELSTACK_DATA_BIND_ADDRESS`, loopback by
   default) lets displays reach MQTT without exposing InfluxDB or Prometheus. The installer warns when

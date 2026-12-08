@@ -73,9 +73,9 @@ rewrites on its own (`core.restore_state`, `bluetooth.passive_update_processor`)
 **Not covered on hardware:** the installer wiring and a whole-stack restart; the Bluetooth recovery OK line from PR #66 (the
 scratch Home Assistant has Bluetooth off); the save-race fix itself.
 
-## Unreleased changes: what was verified
+## 0.11.0 changes: what was verified
 
-The audit fixes listed under "Unreleased" in the CHANGELOG were unit-tested on macOS only (about 2,500
+The audit fixes listed under 0.11.0 in the CHANGELOG were unit-tested on macOS only (about 2,500
 Python tests). The shell suites `tests/test-*.sh` were not run. Nothing was run on a Raspberry Pi, under
 real systemd, with a real firewall or against a real InfluxDB, so the Flux for Boat Chat min, max and
 direction averages and the firewall rules are unproven on hardware.

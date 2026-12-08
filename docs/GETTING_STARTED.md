@@ -41,19 +41,19 @@ installer. `-t` gives the session a terminal so the installer can ask questions:
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.10.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
 ```
 
-The URL pins release `v0.10.1`, so it installs that release whatever GitHub marks as Latest
-(`--version 0.10.1` selects the same release). The form `.../releases/latest/download/get-vesselstack.sh`
+The URL pins release `v0.11.0`, so it installs that release whatever GitHub marks as Latest
+(`--version 0.11.0` selects the same release). The form `.../releases/latest/download/get-vesselstack.sh`
 points to whichever release GitHub marks Latest, which is not necessarily the newest one. For a
 lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
 **0.10.0 is the stable release** (Latest since 2026-12-06). It was tested on a Debian 13 arm64 virtual
 machine and on a Raspberry Pi, but it was published directly as Latest without the 48-hour soak.
-**0.10.1 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
+**0.11.0 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
 boat Pi and the 48-hour soak is still to do. Use the command above on a lab Pi, and a boat uses 0.10.0
-(the `releases/latest` one-liner) until 0.10.1 is promoted. Read the 0.10.0 and 0.10.1 upgrade notes in
+(the `releases/latest` one-liner) until 0.11.0 is promoted. Read the 0.10.0 and 0.11.0 upgrade notes in
 the [changelog](../CHANGELOG.md#0100---2026-12-06) before you update. To install the previous stable
 release, 0.9.1, use its pinned URL:
 
