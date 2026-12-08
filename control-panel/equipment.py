@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -124,6 +125,18 @@ def read_feed(endpoint, suffix, token, expected, limit=HOME_ASSISTANT_BODY, empt
             connection.sock.settimeout(min(2, left))
         return left
 
+    def abort():
+        # Headers are read one recv at a time, each with its own 2 s timeout, so a feed that drips them would never hit
+        # remaining(); shutting the socket down at the deadline makes the blocked recv return.
+        try:
+            if connection.sock is not None:
+                connection.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    watchdog = threading.Timer(FEED_DEADLINE, abort)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         connection.request("GET", path + suffix, headers=headers)
         remaining()
@@ -145,6 +158,7 @@ def read_feed(endpoint, suffix, token, expected, limit=HOME_ASSISTANT_BODY, empt
                 if size > limit:
                     raise ValueError("The configured feed response was too large.")
     finally:
+        watchdog.cancel()
         connection.close()
     document = json.loads(b"".join(chunks))
     if not isinstance(document, expected):

@@ -1,6 +1,7 @@
 """Deterministic coverage for equipment discovery, registry state, and Homepage tiles."""
 from __future__ import annotations
 
+import http.client
 import http.server
 import importlib.util
 import ipaddress
@@ -280,6 +281,27 @@ class FeedReadTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 3)
         with self.assertRaisesRegex(ValueError, "too large"):
             panel_equipment.read_feed(endpoint, "/big", "", dict, limit=1000)
+
+    def test_dripped_response_headers_hit_the_total_deadline(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                try:
+                    for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 200:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.3)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        endpoint = self.serve(Handler)
+        with patch.object(panel_equipment, "FEED_DEADLINE", 0.5):
+            started = time.monotonic()
+            with self.assertRaises((OSError, http.client.HTTPException)):
+                panel_equipment.read_feed(endpoint, "/drip", "", dict)
+            self.assertLess(time.monotonic() - started, 3)
 
     def test_signalk_asks_only_for_the_subtrees_it_uses(self):
         asked = []
