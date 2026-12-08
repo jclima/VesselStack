@@ -1,0 +1,10 @@
+# Included by install.sh (and only then) when HOMEASSISTANT_BLUETOOTH=true, HOMEASSISTANT_BLUETOOTH_RECOVERY=true
+# and Home Assistant is enabled: lets Home Assistant reset a stuck Bluetooth adapter itself. NET_ADMIN on a
+# host-networked container can change the host's network interfaces, routes and firewall; together with the
+# D-Bus mount of compose.homeassistant-bluetooth.yml it is root-equivalent already. With the setting off the
+# definition stays exactly compose.yml plus the Bluetooth override.
+services:
+  homeassistant:
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW

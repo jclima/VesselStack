@@ -634,6 +634,10 @@ load_config() {
     if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     fi
+    # And for compose.homeassistant-bluetooth-recovery.yml (HOMEASSISTANT_BLUETOOTH_RECOVERY=true).
+    if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
+        COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
+    fi
     COMPOSE+=(--env-file "$ENV_FILE" "${COMPOSE_FILES[@]}")
 }
 
@@ -4400,6 +4404,30 @@ check_homeassistant_bluetooth() {
     fi
 }
 
+# Adapter auto-recovery (NET_ADMIN/NET_RAW) only while Bluetooth itself is on. Off is a choice, never a WARN:
+# Home Assistant 2026.6 then logs "Missing required permissions for Bluetooth management" at startup.
+check_homeassistant_bluetooth_recovery() {
+    [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ] || return 0
+    if [ ! -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
+        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is off (HOMEASSISTANT_BLUETOOTH_RECOVERY=false): the startup log line "Missing required permissions for Bluetooth management" is expected and harmless; scanning and sensors work\n'
+        return 0
+    fi
+    local caps
+    if ! caps=$(docker inspect -f '{{range .HostConfig.CapAdd}}{{.}} {{end}}' vesselstack-homeassistant 2>/dev/null); then
+        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is on, but the vesselstack-homeassistant container could not be inspected (not created yet?), so its capabilities were not checked\n'
+        return 0
+    fi
+    case " $caps " in
+        *" NET_ADMIN "*|*" CAP_NET_ADMIN "*)
+            case " $caps " in
+                *" NET_RAW "*|*" CAP_NET_RAW "*)
+                    printf 'OK   Home Assistant Bluetooth adapter auto-recovery: the container has NET_ADMIN and NET_RAW\n'
+                    return 0 ;;
+            esac ;;
+    esac
+    printf 'WARN Home Assistant Bluetooth adapter auto-recovery is on but the container lacks NET_ADMIN/NET_RAW. Fix: sudo vesselstackctl start (recreates the container with the override)\n' >&2
+}
+
 # HOMEASSISTANT_BIND_ADDRESS only means something when configuration.yaml carries our block.
 check_homeassistant_bind() {
     local want=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0} state
@@ -5412,6 +5440,7 @@ doctor_stack() {
     check_homeassistant_bluetooth
     check_ha_setup
     check_ha_influx
+    check_homeassistant_bluetooth_recovery
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,prometheus,*) ;; *) check_prometheus_data_dir || failed=1 ;; esac
     check_memory_index || failed=1
     check_watchdog
