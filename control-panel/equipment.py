@@ -197,3 +197,41 @@ def discover(settings, kind, now=None):
         feeds.append({"source": source, "state": status})
     candidates.sort(key=lambda candidate: (not candidate["fresh"], candidate["source"], candidate["source_path"], candidate["label"]))
     return {"kind": kind, "candidates": candidates, "state": "ready" if any(item["fresh"] for item in candidates) else "quiet", "feeds": feeds}
+
+
+def setup_observations(settings, now=None):
+    """Check supported equipment and basic sailing instruments without reading a position."""
+    now = now or datetime.now(timezone.utc)
+    observations = []
+    configured = settings.get("SIGNALK_URL", "")
+    if configured:
+        try:
+            endpoint = configured_url(configured)
+            tree = read_feed(endpoint, "/signalk/v1/api/vessels/self", settings.get("SIGNALK_READ_TOKEN", ""), dict)
+            for kind in KINDS:
+                observations.extend(signalk_candidates(tree, endpoint, kind, now))
+            for path, unit in (("environment.wind.speedApparent", "m/s"),
+                               ("environment.depth.belowTransducer", "m"),
+                               ("navigation.speedThroughWater", "m/s")):
+                node = tree
+                for key in path.split("."):
+                    node = node.get(key) if isinstance(node, dict) else None
+                if not isinstance(node, dict):
+                    continue
+                candidate = observation(endpoint, "Signal K", path, node.get("$source"),
+                                        node.get("value"), node.get("timestamp"), "battery", now)
+                if candidate:
+                    candidate["unit"] = unit
+                    observations.append(candidate)
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            pass
+    configured, token = settings.get("HOME_ASSISTANT_URL", ""), settings.get("HOME_ASSISTANT_TOKEN", "")
+    if configured and token:
+        try:
+            endpoint = configured_url(configured)
+            entities = read_feed(endpoint, "/api/states", token, list)
+            for kind in KINDS:
+                observations.extend(ha_candidates(entities, endpoint, kind, now))
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            pass
+    return observations

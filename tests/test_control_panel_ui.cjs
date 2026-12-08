@@ -83,10 +83,11 @@ assert.equal((html.match(/data-action="apply"/g) || []).length, 1, 'exactly one 
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Equipment', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`role="tab"[^>]*>${name}`)));
-assert.equal((html.match(/role="tab"/g) || []).length, 6);
+['Home', 'Equipment', 'Set up boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`role="tab"[^>]*>${name}`)));
+assert.equal((html.match(/role="tab"/g) || []).length, 7);
 assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
+assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
 assert.match(html, /<dialog id="confirm-dialog"/);

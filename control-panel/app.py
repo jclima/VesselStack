@@ -40,7 +40,7 @@ from common.component_versions import scrub_environment  # noqa: F401  (kept imp
 from common import equipment as equipment_registry
 
 try:
-    from equipment import discover as equipment_discover
+    from equipment import discover as equipment_discover, setup_observations
 except ImportError:
     import importlib.util as _importlib_util
     _equipment_spec = _importlib_util.spec_from_file_location("vesselstack_equipment", Path(__file__).with_name("equipment.py"))
@@ -48,6 +48,18 @@ except ImportError:
     _equipment = _importlib_util.module_from_spec(_equipment_spec)
     _equipment_spec.loader.exec_module(_equipment)
     equipment_discover = _equipment.discover
+    setup_observations = _equipment.setup_observations
+try:
+    from owner_setup import read as owner_setup_read, save_draft as owner_setup_save_draft, clear_draft as owner_setup_clear_draft
+except ImportError:
+    import importlib.util as _owner_setup_importlib
+    _owner_setup_spec = _owner_setup_importlib.spec_from_file_location("vesselstack_owner_setup", Path(__file__).with_name("owner_setup.py"))
+    assert _owner_setup_spec and _owner_setup_spec.loader
+    _owner_setup_module = _owner_setup_importlib.module_from_spec(_owner_setup_spec)
+    _owner_setup_spec.loader.exec_module(_owner_setup_module)
+    owner_setup_read = _owner_setup_module.read
+    owner_setup_save_draft = _owner_setup_module.save_draft
+    owner_setup_clear_draft = _owner_setup_module.clear_draft
 
 try:
     from browser_updates import installed_version, install_in_progress, release_catalog, read_operation, public_operation, release_snapshot, running_identity, acquire_slot, release_slot, start_detached
@@ -1945,6 +1957,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def static_target(self, path: str) -> Path | None:
         if path == "/":
             return STATIC_ROOT / "index.html"
+        if path == "/owner-setup.js":
+            return STATIC_ROOT / "owner-setup.js"
         candidate = (STATIC_ROOT / urllib.parse.unquote(path.lstrip("/"))).resolve()
         try:
             candidate.relative_to(STATIC_ROOT.resolve())
@@ -2075,6 +2089,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": str(exc)})
                 except OSError:
                     self.send_json(503, {"error": "The equipment registry could not be opened."})
+            elif path == "/api/owner-setup":
+                try:
+                    settings = parse_env(VESSEL_ENV)
+                    data_dir = settings.get("VESSELSTACK_DATA", "")
+                    if not data_dir:
+                        raise ValueError("The local data directory is not configured.")
+                    self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations))
+                except ValueError as exc:
+                    self.send_json(409, {"error": str(exc), "code": "owner_setup_state"})
             elif path == "/api/status":
                 persisted = public_operation(ROOT)
                 memory = OPERATIONS.public()
@@ -2156,6 +2179,22 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
                 self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Apply configuration to render service changes. Restart the panel from the recovery shell after changing its listener."})
+                return
+            if path == "/api/owner-setup/draft":
+                slot = take_lifecycle_slot()
+                try:
+                    result = owner_setup_save_draft(ROOT, payload)
+                finally:
+                    release_lifecycle_slot(slot)
+                self.send_json(200, {"ok": True, "draft": result})
+                return
+            if path == "/api/owner-setup/clear":
+                slot = take_lifecycle_slot()
+                try:
+                    owner_setup_clear_draft(ROOT)
+                finally:
+                    release_lifecycle_slot(slot)
+                self.send_json(200, {"ok": True})
                 return
             if path == "/api/action":
                 action = str(payload.get("action", ""))

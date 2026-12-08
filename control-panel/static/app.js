@@ -438,7 +438,7 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (requestedTab === "displays" || requestedTab === "equipment") selectTab(requestedTab);
+    if (["displays", "equipment", "setup"].includes(requestedTab)) selectTab(requestedTab);
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -709,6 +709,7 @@ function selectTab(name) {
   if (name === "settings") updateScrollSpy();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
+  if (name === "setup" && typeof loadOwnerSetup === "function") loadOwnerSetup();
 }
 
 const equipmentFeedStates = {

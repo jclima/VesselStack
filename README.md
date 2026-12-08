@@ -3637,6 +3637,19 @@ this file. Changing the dashboard does not enable cloud sharing. If a pin was
 saved but Homepage could not refresh, retry **Pin to dashboard** or run
 `sudo vesselstackctl homepage sync`.
 
+## Set up boat data
+
+From the onboard Homepage, open **Set up boat data** and sign in to the
+Control Panel. Choose how data reaches the boat computer. The guide covers supported NMEA, gateway, Bluetooth, Signal K, mixed
+source and dock-later routes. It records a resumable choice in
+`config/owner-setup.json`, reports the configured data path and filesystem
+capacity without formatting storage, and labels adapter discovery, traffic,
+fresh readings and saved history as separate evidence. Adding a source,
+equipment and optional features remains separate; integrations are enabled
+through existing Settings and documented local guides. If the boat’s .local
+name does not resolve, open Homepage using the Pi address shown by
+`sudo vesselstackctl urls` and follow the same link.
+
 ## Documentation policy
 
 Every repository change must update this README in the same pull request. CI
