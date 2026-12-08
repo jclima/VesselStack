@@ -1414,7 +1414,7 @@ The package is never left in place without the entry: if the entry cannot be cre
 because Home Assistant would otherwise try a broken YAML import at its next start and raise a repair. One rule covers every failure:
 the package is removed only when it did not exist before the run and Home Assistant has no matching entry; otherwise it is left
 (or its previous content is put back) and the command says so, so running `enable` again while InfluxDB is down on a working
-setup changes nothing. For the same reason
+setup changes nothing. "Home Assistant has a matching entry" is judged from Home Assistant's live entry list (the administrator token is already held); only when Home Assistant cannot be asked is the saved `.storage/core.config_entries` used, and the command says so, because that file lags a minute or two behind a create or a delete. Reading it retries up to 5 times, 1 s apart, when Home Assistant is in the middle of saving it (a transient second link or swapped file); a symlink, an unusual file or one over the size cap is refused at once. For the same reason
 connection settings (host, token) are never written to YAML (those keys are deprecated in Home Assistant). A second `enable`
 changes nothing and does not ask for the token, but only while the packages block that loads the filters package is in
 place (managed, or your own line that loads `vesselstack/packages/influxdb.yaml`); with the block missing `plan` says so, `enable`
@@ -1496,7 +1496,7 @@ release does not know the filters package or the pending marker, and a package w
 block), the top-level `*.yaml` files (top-level key), the files in `packages/` and `vesselstack/packages/` (the key at any depth, so a
 package's own `influxdb:` counts), and the plain relative files and directories that `configuration.yaml` includes; elsewhere it is not seen. The points check needs a read token that can
 read the bucket. Verified so far against a real Home Assistant 2026.6.4 and InfluxDB 2.9 in containers (see VALIDATION.md for
-the on-boat steps); not yet on a boat. The tool is `ha-setup/hainflux.py` and needs `common/influx_tokens.py` (both installed by the installer; a missing module gives one error line, and `doctor` and the installer, which are warn-only, never show a traceback).
+the on-boat steps) and, for the 0.11.0 release candidate, on a Raspberry Pi 4/5 test boat computer in a separate scratch Home Assistant and InfluxDB (VALIDATION.md, "0.11.0 release candidate: real-hardware scratch validation"); not yet on a boat. The tool is `ha-setup/hainflux.py` and needs `common/influx_tokens.py` (both installed by the installer; a missing module gives one error line, and `doctor` and the installer, which are warn-only, never show a traceback).
 
 #### Bluetooth for Home Assistant
 

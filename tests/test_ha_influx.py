@@ -2013,5 +2013,149 @@ class SettingAndPackagingTests(unittest.TestCase):
         self.assertIn('ha-influx) case "${2:-status}" in status|plan|check) return 1 ;; esac ;;', TEXT)
 
 
+class StorageRaceTests(Base):
+    """Home Assistant's delayed, atomic save of .storage/core.config_entries can show it with a second link or a swapped inode for a
+    moment: reading it retries, a real hard link or symlink is still refused, and a failed enable never leaves a half-applied state."""
+
+    ENTRIES = ".storage/core.config_entries"
+
+    def setUp(self):
+        super().setUp()
+        self.ha.add_entry()
+        self.file = self.ha_dir / self.ENTRIES
+        self.link = self.ha_dir / ".storage" / "core.config_entries.save"
+        os.link(self.file, self.link)
+        sleeper = mock.patch.object(hasetup.time, "sleep")
+        self.sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
+
+    def clear_on_sleep(self, after=1):
+        def sleep(_seconds):
+            if self.sleep.call_count >= after and self.link.exists():
+                self.link.unlink()
+        self.sleep.side_effect = sleep
+
+    def test_a_second_link_that_clears_on_the_second_attempt_is_read(self):
+        self.clear_on_sleep()
+        raw = hasetup.Tree(str(self.data)).read(self.ENTRIES)
+        self.assertEqual(json.loads(raw)["data"]["entries"][0]["domain"], "influxdb")
+        self.assertEqual(self.sleep.call_count, 1)
+
+    def test_an_inode_swapped_while_reading_is_retried(self):
+        self.link.unlink()
+        real, calls = os.stat, []
+
+        def swapped(*args, **kwargs):
+            info = real(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == 1 and args and args[0] == "core.config_entries":
+                return mock.Mock(st_ino=info.st_ino + 1, st_dev=info.st_dev)
+            return info
+        with mock.patch.object(hasetup.os, "stat", swapped):
+            self.assertIn(b"influxdb", hasetup.Tree(str(self.data)).read(self.ENTRIES))
+        self.assertEqual(self.sleep.call_count, 1)
+
+    def test_a_persistent_second_link_is_refused_after_five_retries(self):
+        with self.assertRaises(hasetup.Unsafe) as ctx:
+            hasetup.Tree(str(self.data)).read(self.ENTRIES)
+        self.assertIn("not a plain single-link regular file of sane size", str(ctx.exception))
+        self.assertIn("retried 5 times", str(ctx.exception))
+        self.assertEqual(self.sleep.call_count, 5)
+
+    def test_the_other_refusals_stay_immediate(self):
+        self.link.unlink()
+        self.file.unlink()
+        (self.ha_dir / ".storage" / "elsewhere").write_text("{}")
+        os.symlink("elsewhere", self.file)
+        with self.assertRaises(hasetup.Unsafe):
+            hasetup.Tree(str(self.data)).read(self.ENTRIES)
+        self.file.unlink()
+        self.file.write_bytes(b" " * (hasetup.MAX_FILE + 1))
+        with self.assertRaises(hasetup.Unsafe):
+            hasetup.Tree(str(self.data)).read(self.ENTRIES, limit=hasetup.MAX_FILE)
+        self.assertEqual(self.sleep.call_count, 0)
+
+    def test_a_second_link_outside_storage_is_not_retried(self):
+        os.link(self.cfg, self.ha_dir / "configuration.yaml.link")
+        with self.assertRaises(hasetup.Unsafe):
+            hasetup.Tree(str(self.data)).read("configuration.yaml")
+        self.assertEqual(self.sleep.call_count, 0)
+
+    def test_enable_survives_a_transient_second_link(self):
+        self.ha.write([])   # no entry yet; the race is on the file the new entry is saved to
+        os.unlink(self.link)
+        self.ha.add_entry()
+        os.link(self.file, self.link)
+        self.clear_on_sleep()
+        code, out, err = self.tool("plan")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("adopted", out)
+
+    def test_a_persistent_second_link_fails_enable_with_no_package_left_behind(self):
+        code, out, err = self.tool("apply-entry", "--validated", "--write-package", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 11, out + err)
+        self.assertIn("retried 5 times", err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.write_auths(), [])
+
+    def test_a_failure_after_the_package_was_written_removes_it_again(self):
+        self.link.unlink()
+        self.ha.write([])
+        real = hainflux.write_package
+
+        def write_then_lock(args):
+            real(args)
+            os.link(self.file, self.link)   # the next read of the entries file hits the race for good
+        with mock.patch.object(hainflux, "write_package", write_then_lock), \
+                mock.patch.object(hainflux.HA, "create_entry", side_effect=hainflux.Fail("refused by Home Assistant")):
+            code, out, err = self.tool("apply-entry", "--validated", "--write-package", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.write_auths(), [])
+        rc_code, rc_out, rc_err = self.tool("package-rollback", "--before", "missing")
+        self.assertEqual(rc_code, 0, rc_out + rc_err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+
+    def test_a_pre_existing_package_is_not_deleted_by_a_failed_enable(self):
+        (self.ha_dir / "vesselstack/packages").mkdir(parents=True)
+        (self.ha_dir / PKG).write_text("influxdb:\n  measurement_attr: mine\n")
+        code, out, err = self.tool("apply-entry", "--validated", "--write-package", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 11, out + err)
+        self.assertEqual((self.ha_dir / PKG).read_text(), "influxdb:\n  measurement_attr: mine\n")
+
+    def test_the_live_list_beats_a_stale_file_for_the_rollback_decision(self):
+        self.link.unlink()
+        self.assertEqual(self.tool("package-write")[0], 0)
+        self.ha.live = []                                            # deleted a moment ago; .storage still lists the entry
+        code, out, err = self.tool("package-rollback", "--before", "missing", "--ha-token-stdin", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertNotIn("saved entries file", out + err)
+
+    def test_an_entry_in_the_live_list_that_the_file_lacks_keeps_the_package(self):
+        self.link.unlink()
+        self.ha.live = [{"entry_id": "JUSTMADE", "domain": "influxdb", "title": "homeassistant"}]
+        self.ha.write([])
+        self.assertEqual(self.tool("package-write")[0], 0)
+        code, out, err = self.tool("package-rollback", "--before", "missing", "--ha-token-stdin", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("may have an InfluxDB entry", out + err)
+        self.assertTrue((self.ha_dir / PKG).exists())
+
+    def test_without_a_token_the_file_decides_and_says_so(self):
+        self.link.unlink()
+        self.assertEqual(self.tool("package-write")[0], 0)
+        code, out, err = self.tool("package-rollback", "--before", "missing")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("judged from its saved entries file", out)
+
+    def test_an_unreachable_home_assistant_falls_back_to_the_file_and_says_so(self):
+        self.link.unlink()
+        self.assertEqual(self.tool("package-write")[0], 0)
+        self.ha.close()
+        code, out, err = self.tool("package-rollback", "--before", "missing", "--ha-token-stdin", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 4, out + err)
+        self.assertIn("judged from its saved entries file", out)
+
+
 if __name__ == "__main__":
     unittest.main()

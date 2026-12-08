@@ -2636,8 +2636,10 @@ import os
 import secrets
 import stat
 import sys
+import time
 
 MAX = 1 << 20
+STORAGE_RETRIES = 5   # Home Assistant's atomic save of a .storage file can show a second link or swap the inode for a moment
 
 
 class Unsafe(Exception):
@@ -2679,29 +2681,40 @@ def open_dir(root, parts, create=False):
 
 
 def open_file(dirfd, name):
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
-    except FileNotFoundError:
-        return None, None
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.EMLINK):
-            raise Unsafe("%s is a symlink" % name)
-        raise
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX:
-            raise Unsafe("%s is not a plain single-link regular file of sane size" % name)
-        data = b""
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > MAX:
-                raise Unsafe("%s is too large" % name)
-    finally:
-        os.close(fd)
-    return data, info
+    storage = name.startswith(".storage/")   # only Home Assistant's own atomically-saved files may clear up by themselves
+    for attempt in range(STORAGE_RETRIES + 1 if storage else 1):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
+        except FileNotFoundError:
+            if storage and attempt:   # it was there a moment ago: the save is swapping it
+                time.sleep(1)
+                continue
+            return None, None
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EMLINK):
+                raise Unsafe("%s is a symlink" % name)
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX:
+                raise Unsafe("%s is not a plain single-link regular file of sane size" % name)
+            if info.st_nlink != 1:
+                if storage and attempt < STORAGE_RETRIES:
+                    time.sleep(1)
+                    continue
+                raise Unsafe("%s is not a plain single-link regular file of sane size%s" % (name, " (retried %d times)" % STORAGE_RETRIES if storage else ""))
+            data = b""
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > MAX:
+                    raise Unsafe("%s is too large" % name)
+        finally:
+            os.close(fd)
+        return data, info
+    return None, None
 
 
 def write_atomic(dirfd, name, data, mode, owner=None):
@@ -3510,7 +3523,7 @@ ha_influx_tool() {
         INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}"
         VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}"
         HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}")
-    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete|plan) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
+    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete|plan|package-rollback) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
     case "$action" in plan|apply-entry|revoke|rotate) envs+=(INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}") ;; esac
     case "$action" in check|verify) envs+=(INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}") ;; esac
     env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS -u VESSELSTACK_LOCAL_ADDRESSES \
@@ -3613,7 +3626,11 @@ ha_influx_rollback() {
     args=(--before "$HA_INFLUX_PKG_BEFORE")
     [ -z "$HA_INFLUX_PRIOR" ] || args+=(--prior "$HA_INFLUX_PRIOR")
     [ "$HA_INFLUX_ENTRY_LEFT" -eq 0 ] || args+=(--entry-left)
-    ha_influx_tool package-rollback "${args[@]}" >&2 || rc=$?
+    if [ -n "${HA_INFLUX_TOKEN:-}" ]; then   # the live entry list decides when Home Assistant can be asked; the saved file lags behind it
+        ha_influx_with_token package-rollback --ha-token-stdin "${args[@]}" >&2 || rc=$?
+    else
+        ha_influx_tool package-rollback "${args[@]}" >&2 </dev/null || rc=$?
+    fi
     case "$rc" in
         0) if [ "$HA_INFLUX_BLOCK" -eq 1 ]; then ha_pkg_restore; fi ;;
         4) ;;

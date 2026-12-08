@@ -37,6 +37,42 @@ commissioning on the boat.
 Not covered by CI: SocketCAN and NMEA 2000 wiring, SDR/AIS reception, real Raspberry Pi
 hardware and upgrades, and vessel-specific alarm thresholds. Release status for each version is recorded in the CHANGELOG.
 
+## 0.11.0 release candidate: real-hardware scratch validation
+
+Run on a Raspberry Pi 4/5 test boat computer (aarch64, Debian 12 Raspberry Pi OS, kernel 6.12) with Home Assistant 2026.6.4,
+InfluxDB 2.9.1 and a running, live VesselStack 0.10.1 on the same host. The candidate was commit 0bceb51; the fixes below are
+in 9ed5613.
+
+**Method.** A separate compose project `vsscratch` ran Home Assistant on 127.0.0.1:18123 and InfluxDB on 127.0.0.1:18086
+(bucket `ha_scratch`). A wrapper allowed only `ha-setup`, `ha-influx`, `doctor`, `status` and `version`, and `systemctl` and
+`docker` shims refused writes to any container outside the scratch project. The Home Assistant configuration was a sanitised
+copy of a real one (authentication, people, phones and Bluetooth removed, secrets blanked, alert automations disabled), and a
+hard gate had to pass before Home Assistant started. Safety snapshots of the live stack were taken before, during and after
+teardown (container IDs and start times, Home Assistant configuration file hashes, the hash of the live InfluxDB entry, the
+install tree hash, the InfluxDB bucket and authorization lists). The live diff was empty apart from two files Home Assistant
+rewrites on its own (`core.restore_state`, `bluetooth.passive_update_processor`).
+
+**Results.**
+
+- `ha-setup status`, `plan` and `apply` (the interactive wizard through a pty) wrote the starter files and restarted only the
+  scratch Home Assistant; `apply` refuses `!include_dir_named packages` until it is converted to a mapping.
+- `ha-influx` refuses while a YAML `influxdb:` section exists. After that was removed, `plan` and `enable` adopted the existing
+  import entry and reconfigured it with a new write-only token (`vesselstack-homeassistant-writer`); the old hand-made token
+  was kept, as documented. Points flowed (about 140 to 200 a minute), there were 0 repairs and no InfluxDB errors in the Home
+  Assistant log. `check` and `doctor` were OK.
+- A wrong token was refused cleanly (exit 1). `rotate` with Home Assistant stopped exited 1 and left the authorization list and
+  files unchanged; `rotate` with it running made a new token, deleted the old writer and points kept flowing.
+- `disable` removed the entry, the package and the writer token and kept the history; `enable` again created a new entry
+  (source `user`).
+- The run found four bugs, fixed in 9ed5613 and re-verified on the Pi: plan and enable disagreeing on a manual `packages`
+  mapping, `disable` with a manual line, the dashboard URL port, and the wording of the skipped-check message.
+- It also found the `core.config_entries` save race: `enable` run about a second after Home Assistant's delayed save of that file
+  was refused (exit 11) after the package was written, then misreported the package as kept. Fixed in the commit after 9ed5613
+  (retry of transient refusals, live entry list for the rollback decision); unit-tested only, not re-run on hardware.
+
+**Not covered on hardware:** the installer wiring and a whole-stack restart; the Bluetooth recovery OK line from PR #66 (the
+scratch Home Assistant has Bluetooth off); the save-race fix itself.
+
 ## Unreleased changes: what was verified
 
 The audit fixes listed under "Unreleased" in the CHANGELOG were unit-tested on macOS only (about 2,500

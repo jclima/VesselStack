@@ -1068,6 +1068,34 @@ def cmd_guard(args):
     return 0
 
 
+def _entry_known(args, c, tree):
+    """(known, unsure, note): does Home Assistant have an InfluxDB entry for VesselStack's bucket. Judged from Home Assistant's live
+    entry list when a token is given and Home Assistant answers (the saved file lags a minute or two behind a create or a delete,
+    so a stale file can show an entry that is gone); otherwise from the saved file, and the note says so. ``unsure`` is an entry
+    Home Assistant lists that the file does not hold yet, whose data therefore cannot be matched."""
+    section = influx_state(args.root)
+    note = "Home Assistant could not be asked, so this was judged from its saved entries file, which can lag behind"
+    if getattr(args, "ha_token_stdin", False):
+        try:
+            live = {e["entry_id"] for e in HA(c["ha_url"], read_ha_token()).live_entries()}
+        except Fail:
+            live = None
+        if live is not None:
+            if not live:
+                return False, False, ""
+            try:
+                stored = read_entries(tree)
+            except (Fail, Unsafe):
+                return False, True, ""
+            if any(e["entry_id"] in live and is_ours(e, c, section) for e in stored):
+                return True, False, ""
+            return False, bool(live - {e["entry_id"] for e in stored}), ""
+    try:
+        return any(is_ours(e, c, section) for e in read_entries(tree)), False, note
+    except (Fail, Unsafe):
+        return False, False, note   # cannot tell: the safe direction is that no package outlives a missing entry
+
+
 def cmd_package_rollback(args):
     """Undo the filters package after a failed enable, by ONE rule: remove it only when it did not exist before this run AND
     Home Assistant has no matching InfluxDB entry. Otherwise leave it, or put its prior content back. Exit 0 when nothing
@@ -1075,12 +1103,10 @@ def cmd_package_rollback(args):
     c = cfg()
     tree = Tree(args.data)
     existed = args.before in ("as generated", "edited")
-    known = False
-    try:
-        known = any(is_ours(e, c, influx_state(args.root)) for e in read_entries(tree))
-    except Fail:
-        pass   # cannot tell: the safe direction is that no package outlives a missing entry
-    entry = known or bool(args.entry_left)
+    known, unsure, source = _entry_known(args, c, tree)
+    if source:
+        print(f"  {source}")
+    entry = known or unsure or bool(args.entry_left)
     if existed:
         prior = None
         if args.prior and os.path.exists(args.prior) and os.path.getsize(args.prior):
@@ -1240,7 +1266,7 @@ def _wait_persisted(c, args, entry_id, token, seconds=PERSIST_WAIT):
         try:
             if any(e["entry_id"] == entry_id and e["_token"] == token for e in read_entries(Tree(args.data))):
                 return True
-        except Fail:
+        except (Fail, Unsafe):   # the entry exists in Home Assistant; an unreadable file only means the warning below
             pass
         if time.monotonic() >= deadline:
             print("WARN: Home Assistant has not saved the InfluxDB entry to disk yet; do not restart Home Assistant for a few seconds",
@@ -1257,7 +1283,7 @@ def _find_lost_entry(ha, c, args) -> str:
         try:
             listed = {e.get("entry_id") for e in ha.entries() if (e.get("title") or "").startswith(c["bucket"])}
             ours = [e for e in read_entries(Tree(args.data)) if is_ours(e, c) and e["entry_id"] in listed]
-        except Fail:
+        except (Fail, Unsafe):
             ours = []
         if len(ours) == 1:
             return ours[0]["entry_id"]
@@ -1278,7 +1304,7 @@ def _old_token_back(c, ha, args, entry, old_token) -> bool:
     except Fail:
         try:
             held = [e["_token"] for e in read_entries(Tree(args.data)) if e["entry_id"] == entry["entry_id"]]
-        except Fail:
+        except (Fail, Unsafe):
             held = []
         return held == [old_token]
 

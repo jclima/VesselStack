@@ -134,6 +134,16 @@ Semantic Versioning.
 
 ### Fixed
 
+- **`ha-influx enable` no longer fails, or leaves a half-applied state, when it runs just after Home Assistant's delayed save of
+  `.storage/core.config_entries`.** Home Assistant writes that file atomically a minute or two after an entry is removed, and for a
+  moment it can show a second link or a swapped inode; `enable` then refused it ("not a plain single-link regular file", exit 11)
+  after the filters package was written and the entry made, removed the entry again, and reported that the package "was left in
+  place because Home Assistant has an InfluxDB entry" (judged from the stale file), which `doctor` then flagged as an orphan
+  package. Reads of `.storage/` files in `hainflux.py`, `hasetup.py` and the `vesselstackctl` file helper now retry such a transient
+  refusal up to 5 times, 1 s apart (the size cap and the symlink and not-a-regular-file refusals stay immediate; the final message
+  says it retried); a refusal after the entry exists is only the "has not saved yet" warning; and the rollback decision uses Home
+  Assistant's live entry list when it can be asked (falling back to the file, and saying so). Rollback: revert this change; a
+  retry of `enable` heals the old behaviour.
 - **The InfluxDB read token is kept across updates.** InfluxDB 2.9 returns authorizations without token values, so
   the installer never recognised the stored `vesselstack-stack-reader` token, and every installer run (so every
   `vesselstackctl update`) deleted and re-created it. Each run therefore issued a new token, rewrote

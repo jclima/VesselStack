@@ -25,6 +25,7 @@ import secrets
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -38,6 +39,9 @@ import inventory  # noqa: E402
 STATE_SCHEMA = 1
 STATE_REL = Path("config") / "ha-setup.json"
 MAX_FILE = 1 << 20
+STORAGE_PREFIX = ".storage/"
+STORAGE_RETRIES = 5   # extra attempts at a transient refusal while reading Home Assistant's .storage
+STORAGE_RETRY_SLEEP = 1.0
 SECRETS_REL = render.SECRETS_FILE
 HA_DIR = "homeassistant"
 SECRET_CHANGED = 20   # sync-secret exit status: the secrets file was rewritten (Home Assistant must restart to read it)
@@ -45,6 +49,11 @@ SECRET_CHANGED = 20   # sync-secret exit status: the secrets file was rewritten 
 
 class Unsafe(Exception):
     """The Home Assistant configuration tree is not something this tool may write into."""
+
+
+class Transient(Unsafe):
+    """A refusal that may clear by itself: Home Assistant's atomic save of a .storage file briefly gives it a second link or swaps
+    its inode. Read retries these a few times; every other refusal (symlink, not a regular file, too large) is final at once."""
 
 
 class Fail(Exception):
@@ -112,12 +121,32 @@ class Tree:
         except Fail:
             return None
         try:
-            return self._read_in(dfd, name, limit)
+            if not rel.startswith(STORAGE_PREFIX):
+                return self._read_in(dfd, name, limit)
+            return self._read_storage(dfd, name, limit)
         finally:
             os.close(dfd)
 
+    @classmethod
+    def _read_storage(cls, dfd, name, limit):
+        """Read a file Home Assistant saves atomically (.storage). The refusals that its write can cause for a moment (a link count
+        other than 1, the inode swapped while reading, the name briefly gone) are retried; the size cap and the symlink and
+        not-regular-file refusals stay immediate."""
+        seen = False
+        for attempt in range(STORAGE_RETRIES + 1):
+            try:
+                data = cls._read_in(dfd, name, limit, check_swap=True)
+            except Transient as exc:
+                seen = True
+                if attempt == STORAGE_RETRIES:
+                    raise Unsafe(f"{exc} (retried {STORAGE_RETRIES} times, {STORAGE_RETRY_SLEEP:g} s apart)")
+            else:
+                if data is not None or not seen or attempt == STORAGE_RETRIES:
+                    return data
+            time.sleep(STORAGE_RETRY_SLEEP)
+
     @staticmethod
-    def _read_in(dfd, name, limit=MAX_FILE):
+    def _read_in(dfd, name, limit=MAX_FILE, check_swap=False):
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
         except FileNotFoundError:
@@ -128,8 +157,10 @@ class Tree:
             raise
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
                 raise Unsafe(f"{name} is not a plain single-link regular file of sane size")
+            if info.st_nlink != 1:
+                raise Transient(f"{name} is not a plain single-link regular file of sane size")
             chunks = []
             total = 0
             while True:
@@ -140,6 +171,13 @@ class Tree:
                 if total > limit:
                     raise Unsafe(f"{name} grew beyond the size this tool will read")
                 chunks.append(chunk)
+            if check_swap:   # the name must still be the file that was read
+                try:
+                    now = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise Transient(f"{name} is not a plain single-link regular file of sane size")
+                if (now.st_ino, now.st_dev) != (info.st_ino, info.st_dev):
+                    raise Transient(f"{name} is not a plain single-link regular file of sane size")
             return b"".join(chunks)
         finally:
             os.close(fd)
