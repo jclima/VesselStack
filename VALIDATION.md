@@ -280,6 +280,9 @@ datapath, preload and Homepage suites now run without those changes' tests and t
   Equipment tile on a real boat, Signal K and Home Assistant reads through Equipment, the first-install one-liner against the
   published Latest release (it resolves only after the release is published).
 
+- Documentation screenshots (`docs/images/control-panel-*.png`, including Equipment and Set up boat data) were captured from a local
+  Control Panel demo with fictional data (an "Example Boat" and stub feeds), not from a Raspberry Pi or a real boat.
+
 ## Historical 0.3.0 validation (schema 1.3)
 
 This record describes the evidence used for the historical 0.3.0 release. It is

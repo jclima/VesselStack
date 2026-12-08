@@ -2067,7 +2067,7 @@ QR code (`sudo vesselstackctl panel-link`); the token keeps working. Boat Chat h
 passphrase and pairing. Each step, its limits, rollback and verification are in the
 [Control Panel guide](docs/CONTROL_PANEL.md): [open the panel](docs/CONTROL_PANEL.md#open-the-panel),
 [sign in](docs/CONTROL_PANEL.md#sign-in) and [sign-in details, rollback and verification](docs/CONTROL_PANEL.md#sign-in-reference),
-[the five tabs](docs/CONTROL_PANEL.md#the-five-tabs), [updates](docs/CONTROL_PANEL.md#updates) and
+[the seven tabs](docs/CONTROL_PANEL.md#the-seven-tabs), [updates](docs/CONTROL_PANEL.md#updates) and
 [when the panel cannot connect](docs/CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](docs/BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
 
@@ -3960,6 +3960,10 @@ The test-mechanics notes (directory-listing and `tar -t` assertions, `tests/test
 
 ## Add equipment from the dashboard
 
+![Control Panel Equipment tab with feed status, candidate readings, a name field and the Pin to dashboard button (fictional demo data)](docs/images/control-panel-equipment.png)
+
+*The Equipment tab, shown with fictional demo data. Tab-by-tab detail: [Control Panel guide](docs/CONTROL_PANEL.md#equipment).*
+
 Open **Equipment** on the onboard Homepage and sign in to the Control Panel.
 Choose a battery bank or generator-hours reading, check its source, unit and
 observation time, then name it and select **Pin to dashboard**. When two feeds
@@ -4009,6 +4013,10 @@ see [Updating](#updating)); the saved `config/equipment.json` is not read by ear
 is available from 0.11.0 as well.
 
 ## Set up boat data
+
+![Control Panel Set up boat data tab with the source choice, the evidence grid and the Add features cards (fictional demo data)](docs/images/control-panel-setup.png)
+
+*The Set up boat data guide, shown with fictional demo data. Detail: [Control Panel guide](docs/CONTROL_PANEL.md#set-up-boat-data).*
 
 From the onboard Homepage, open **Set up boat data** and sign in to the
 Control Panel. Choose how data reaches the boat computer. The guide covers supported NMEA, gateway, Bluetooth, Signal K, mixed

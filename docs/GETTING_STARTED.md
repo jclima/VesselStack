@@ -133,6 +133,10 @@ Optional, once Home Assistant is running and you have created its owner account:
 shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
 ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](../README.md#starter-sensors-and-dashboard-ha-setup).
 
+From 0.11.0 the Control Panel also has an **Equipment** tab (pin a battery or generator-hours reading to the Homepage) and a
+**Set up boat data** guide (choose how data arrives and see what the boat computer can see). Both are optional; see
+[Control Panel: Equipment](CONTROL_PANEL.md#equipment) and [Set up boat data](CONTROL_PANEL.md#set-up-boat-data).
+
 ## How to access it
 
 At the end, the installer prints the LAN addresses for Grafana, Home Assistant,
