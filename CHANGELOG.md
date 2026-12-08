@@ -10,9 +10,11 @@ Semantic Versioning.
 A minor release on 0.10.1. It adds two opt-in Home Assistant helpers (`vesselstackctl ha-setup`, a starter configuration, and
 `vesselstackctl ha-influx`, Home Assistant history in InfluxDB), `vesselstackctl doctor --wait`, opt-in Bluetooth adapter
 recovery for Home Assistant, and keeps the InfluxDB read token across updates on InfluxDB 2.9. Everything new is off unless you
-turn it on or run the command. It also adds two owner-facing Control Panel additions (an **Equipment** tab that pins an observed
-reading to the onboard Homepage and a **Set up boat data** guide), and points the first-install instructions at the GitHub Latest
-(boat-stable) release instead of a pinned pre-release. It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06).
+turn it on or run the command. It also adds three owner-facing Control Panel additions (an **Equipment** tab that pins an observed
+reading to the onboard Homepage, a **Set up boat data** guide, and a Homepage link to the VesselTwin connection guide),
+pins fresh managed installs to `signalk-vesseltwin` 0.2.4 with a local install that no longer stops when that optional archive is
+unavailable, and points the first-install instructions at the GitHub Latest (boat-stable) release instead of a pinned
+pre-release. It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06).
 
 ### Added
 
@@ -37,6 +39,8 @@ reading to the onboard Homepage and a **Set up boat data** guide), and points th
   displays, Bluetooth, scheduled backups and history. New files: `control-panel/owner_setup.py` and
   `control-panel/static/owner-setup.js`; new endpoints `/api/owner-setup`, `/api/owner-setup/draft` and `/api/owner-setup/clear`.
   Rollback: revert this change; `config/owner-setup.json` is ignored.
+- **Homepage: VesselTwin connection guide link.** A plain `href`-only tile to `https://www.vesseltwin.io/connected-boat`; Homepage
+  loads never call the external site.
 - **Owner-field qualification protocol** ([docs/OWNER-FIELD-QUALIFICATION.md](docs/OWNER-FIELD-QUALIFICATION.md)). A test protocol for one
   proposed dry-bench owner kit and a separate run for alternate hardware, with an evidence matrix that is empty. Documentation only;
   it claims no field evidence.
@@ -165,6 +169,15 @@ reading to the onboard Homepage and a **Set up boat data** guide), and points th
   GitHub marks Latest (0.10.0 until 0.11.0 is promoted). Pinned examples, the update step, offline install, the lab-Pi path in
   DEPLOYMENT.md and `get-vesselstack.sh --version` still name the release explicitly (`v0.11.0`), and a pre-release is installed
   only by pinning it. `get-vesselstack.sh` itself is unchanged apart from its header comment.
+- **`signalk-vesseltwin` is pinned to 0.2.4** (was 0.2.3; the archive hash and package identity checks in
+  `scripts/preload-signalk-vesseltwin.py` are updated, 0.2.4 contains the short-trip runtime fix). Fresh managed Docker/native installs
+  preload 0.2.4 when the optional archive is available; an installed copy is never overwritten, so a boat that already has the plugin
+  keeps its version and updates it from the Signal K Appstore. The wizard text, `vesselstack.example.env`, THIRD_PARTY_NOTICES and
+  the VesselTwin guide say so.
+- **The optional VesselTwin archive no longer stops a local install.** When the pinned archive cannot be fetched (no network, a
+  timeout or an offline install), the preloader exits 12 and `install.sh` prints a WARN, continues locally and keeps
+  `SIGNALK_VESSELTWIN_PRELOAD` for a later retry. An integrity or identity failure still stops the installation (exit status
+  unchanged). Previously an offline or temporarily unreachable archive was a hard error.
 - Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
   2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
   tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
@@ -204,6 +217,9 @@ reading to the onboard Homepage and a **Set up boat data** guide), and points th
   `rel="noopener noreferrer"` and a 401 returns to sign-in.
 - **Release archive requires the Equipment and Set up boat data files.** `build-package.sh` and `tests/test-build-package.sh` now
   refuse an archive without `control-panel/equipment.py`, `control-panel/owner_setup.py` and `control-panel/static/owner-setup.js`.
+- **`configure-signalk-datapath.py` detects both SocketCAN provider shapes.** Signal K has stored the CAN interface both in the
+  provider options and in nested `subOptions`; either is now recognised as the owner's existing connection, so a rerun does not add
+  a duplicate provider and keeps the owner's configuration. Rollback: revert this change.
 - **`ha-influx enable` no longer fails, or leaves a half-applied state, when it runs just after Home Assistant's delayed save of
   `.storage/core.config_entries`.** Home Assistant writes that file atomically a minute or two after an entry is removed, and for a
   moment it can show a second link or a swapped inode; `enable` then refused it ("not a plain single-link regular file", exit 11)
@@ -264,6 +280,8 @@ reading to the onboard Homepage and a **Set up boat data** guide), and points th
 - **First install now defaults to the stable channel.** The README and guides give the `releases/latest` one-liner for a first
   install, including the `--yes`/`--defaults` and download-and-read variants; to install this pre-release on a lab Pi, pin it (`.../releases/download/v0.11.0/get-vesselstack.sh` or `--version 0.11.0`).
   Updating an installed boat does not change: use the pinned installer, `vesselstackctl update` or the Control Panel as above.
+- **`signalk-vesseltwin` 0.2.4 is preloaded only on a fresh managed install** (or when the plugin is absent); an installed plugin is
+  left as it is. An unreachable optional archive is now a warning, not an installer failure.
 - **New files in the installed tree:** `common/equipment.py`, `control-panel/equipment.py`, `control-panel/owner_setup.py` and
   `control-panel/static/owner-setup.js`; `config/equipment.json` and `config/owner-setup.json` appear only when you use those tabs.
 - **Nothing new is on after the update.** `ha-setup`, `ha-influx` and `HOMEASSISTANT_BLUETOOTH_RECOVERY` do nothing until you run
@@ -288,7 +306,7 @@ If you enabled `ha-influx`, run `sudo vesselstackctl ha-influx disable` first. T
 Pre-release. Checked by the unit and shell test suites and CI. `ha-setup` and `ha-influx` were exercised on a Raspberry Pi
 in a scratch Home Assistant and InfluxDB (see [VALIDATION.md](VALIDATION.md)); the installer wiring, a whole-stack restart,
 the Bluetooth recovery on a real adapter and the `.storage` save-race fix were not run on hardware. The Equipment tab, the
-Set up boat data guide were checked by unit and shell tests and the Node Control Panel UI regression script only; they were not
+Set up boat data guide and the 0.2.4 preload were checked by unit and shell tests and the Node Control Panel UI regression script only; they were not
 run against a real boat, gateway or adapter, and the owner-field protocol has no recorded runs. The update path from
 0.10.0 and 0.10.1 has not yet been exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. It is
 not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass; boats stay on
