@@ -252,6 +252,31 @@ image, so it is not part of the repository's test layout.
     `mqtt_host`, and RAM headroom stays sufficient. No ESPHome config or compile run has been made for
     this yet.
 
+## 0.11.0 owner setup, Equipment, stable first install and field-qualification docs: what was verified
+
+Test level only. Nothing here was run on a Raspberry Pi, a boat, a CAN gateway, a Bluetooth adapter, a real Signal K or Home
+Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFICATION.md`) has no recorded run.
+
+- Python regressions on macOS: `tests/test_equipment.py` (8), `tests/test_owner_setup.py`, `tests/test_homepage_render.py`,
+  `tests/test_signalk_datapath.py` and `tests/test_signalk_vesseltwin.py`: 104 passed, 2 skipped (the two Linux-only preload
+  tests). The same equipment, owner-setup, datapath and preload tests as root in a `debian:stable` container, with no skips:
+  75 passed (includes the real atomic `renameat2` package install).
+- The Control Panel UI regression script (`node tests/test_control_panel_ui.cjs`, the Equipment and Set up boat data tabs
+  included) passed.
+- `tests/test-lifecycle.sh` as root in a `debian:stable` container passed with `common/equipment.py` in its installed-tree
+  fixtures; the same script failed in CI on the Codex branches with `ImportError: cannot import name 'equipment' from 'common'`
+  before the fixture lists were fixed. `tests/test-build-package.sh` now requires `common/equipment.py` in the release archive.
+- `tests/test-get-vesselstack.sh` as root in `debian:stable`, `tests/test-remote.sh` and `tests/test-offline-install.sh` as root in `debian:stable`, `tests/test-migrations.sh`,
+  `tests/test-distribution.sh`, `scripts/check-public-tree.py`, `bash -n` on every shell script and `shellcheck -S error` as in CI
+  passed.
+- Full `CI=true python -m pytest -q tests/` on macOS (Python 3.15, venv): exit 0, 3346 passed, 20 skipped, 2711 subtests passed,
+  24 min 29 s. The skips are tests that need Linux, root, systemd or Docker. In `debian:stable` as root, `tests/test-clean-install.sh`
+  and `tests/test-update-launcher.sh` also passed (exit 0).
+- Not run: `tests/test-browser-update-systemd.sh` (needs real systemd as root; its fixture now copies all of `common/*.py` and
+  `control-panel/*.py`), the other CI shell suites that need root on Linux, and every hardware check: a Homepage showing a pinned
+  Equipment tile on a real boat, Signal K and Home Assistant reads through Equipment, the first-install one-liner against the
+  published Latest release (it resolves only after the release is published), and the 0.2.4 preload against the live npm archive.
+
 ## Historical 0.3.0 validation (schema 1.3)
 
 This record describes the evidence used for the historical 0.3.0 release. It is

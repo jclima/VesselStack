@@ -25,11 +25,11 @@ pre-release. It is a pre-release on top of 0.10.0, which is the stable release (
   time (in `BOAT_TIMEZONE`) until a fresh one is pinned. **Save for later** keeps a draft, **Replace equipment** retires a record and
   keeps its last observation and the replacement time. Signal K is read with its configured read access (including the read token);
   Equipment only checks local network or loopback addresses. Mappings, pins and the draft live in `config/equipment.json` under the
-  installation root (the normal backup includes it). New files: `common/equipment.py` (installed into `$VESSELSTACK_ROOT/common` and
-  required by `build-package.sh`) and `control-panel/equipment.py`; new Control Panel endpoints `/api/equipment`,
-  `/api/equipment/discover`, `/api/equipment/draft` and `/api/equipment/pin`; `vesselstackctl homepage sync --strict-cache` fails when
-  the Homepage cache could not be refreshed (a pin that was saved but not shown is reported so it can be retried; the plain
-  `homepage sync` is unchanged). Pins are visible to anyone who can open the local Homepage; nothing is sent to VesselTwin.
+  installation root (the normal backup includes it). New files: `common/equipment.py` (installed into `$VESSELSTACK_ROOT/common`;
+  `build-package.sh` and `tests/test-build-package.sh` require it in the release archive) and `control-panel/equipment.py`; new Control Panel endpoints `/api/equipment`,
+  `/api/equipment/discover`, `/api/equipment/draft` and `/api/equipment/pin`; `vesselstackctl homepage sync --strict-cache` (used by the
+  Control Panel, not a documented option) fails when the Homepage cache could not be refreshed, so a pin that was saved but not
+  shown is reported and can be retried; the plain `homepage sync` is unchanged). Pins are visible to anyone who can open the local Homepage; nothing is sent to VesselTwin.
   Rollback: revert this change; an existing `config/equipment.json` is ignored.
 - **Set up boat data: a resumable guide in the Control Panel.** The Homepage has a **Set up boat data** link. The guide asks how data
   reaches the boat computer (NMEA, gateway, Bluetooth, Signal K, mixed or dock-later), records the choice in
@@ -188,11 +188,6 @@ pre-release. It is a pre-release on top of 0.10.0, which is the stable release (
 - **`configure-signalk-datapath.py` detects both SocketCAN provider shapes.** Signal K has stored the CAN interface both in the
   provider options and in nested `subOptions`; either is now recognised as the owner's existing connection, so a rerun does not add
   a duplicate provider and keeps the owner's configuration. Rollback: revert this change.
-- **`common/equipment.py` is part of the installed and packaged runtime.** `scripts/render-homepage.py` imports `common.equipment`,
-  but the installed-tree fixtures in `tests/test-lifecycle.sh` and the runtime manifest in `build-package.sh` listed `common/`
-  files by name and omitted it, so the renderer failed with `ImportError: cannot import name 'equipment' from 'common' (unknown
-  location)` (`common/` is a namespace package). `tests/test-lifecycle.sh` now copies it and `build-package.sh` (checked by
-  `tests/test-build-package.sh`) requires it in the release archive; `install.sh` installs it.
 - **`ha-influx enable` no longer fails, or leaves a half-applied state, when it runs just after Home Assistant's delayed save of
   `.storage/core.config_entries`.** Home Assistant writes that file atomically a minute or two after an entry is removed, and for a
   moment it can show a second link or a swapped inode; `enable` then refused it ("not a plain single-link regular file", exit 11)
@@ -251,7 +246,7 @@ pre-release. It is a pre-release on top of 0.10.0, which is the stable release (
   [Updating](docs/UPDATING.md#upgrading-to-0110)) or the Control Panel (tick **Include early test releases**). There is
   no new token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
 - **First install now defaults to the stable channel.** The README and guides give the `releases/latest` one-liner for a first
-  install; to install this pre-release on a lab Pi, pin it (`.../releases/download/v0.11.0/get-vesselstack.sh` or `--version 0.11.0`).
+  install, including the `--yes`/`--defaults` and download-and-read variants; to install this pre-release on a lab Pi, pin it (`.../releases/download/v0.11.0/get-vesselstack.sh` or `--version 0.11.0`).
   Updating an installed boat does not change: use the pinned installer, `vesselstackctl update` or the Control Panel as above.
 - **`signalk-vesseltwin` 0.2.4 is preloaded only on a fresh managed install** (or when the plugin is absent); an installed plugin is
   left as it is. An unreachable optional archive is now a warning, not an installer failure.
@@ -279,7 +274,7 @@ If you enabled `ha-influx`, run `sudo vesselstackctl ha-influx disable` first. T
 Pre-release. Checked by the unit and shell test suites and CI. `ha-setup` and `ha-influx` were exercised on a Raspberry Pi
 in a scratch Home Assistant and InfluxDB (see [VALIDATION.md](VALIDATION.md)); the installer wiring, a whole-stack restart,
 the Bluetooth recovery on a real adapter and the `.storage` save-race fix were not run on hardware. The Equipment tab, the
-Set up boat data guide and the 0.2.4 preload were checked by unit and shell tests and a browser-level UI test only; they were not
+Set up boat data guide and the 0.2.4 preload were checked by unit and shell tests and the Node Control Panel UI regression script only; they were not
 run against a real boat, gateway or adapter, and the owner-field protocol has no recorded runs. The update path from
 0.10.0 and 0.10.1 has not yet been exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. It is
 not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass; boats stay on

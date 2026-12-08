@@ -124,7 +124,7 @@ changed the panel port in Settings, use that number. See the
 **Without questions** (scripts, repeatable installs, or when no terminal is available):
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh \
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh \
   | sudo bash -s -- --yes --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
 ```
 
@@ -136,9 +136,9 @@ not upgrade an installed system or remove Docker conflicts). `--config FILE` use
 installer stops before changing anything and lists these options. `--web-wizard` is the
 optional browser wizard (loopback only; needs a browser on the Pi or an `ssh -L` tunnel).
 
-The pinned URL above works for any published release, including a pre-release. To pick a release
-explicitly (for example the 0.11.0 pre-release on a lab Pi), use `--version 0.11.0`
-(`| sudo bash -s -- --version 0.11.0`) or set `VESSELSTACK_VERSION=0.11.0`. Pre-releases are for lab
+A pinned URL (`.../releases/download/v0.11.0/get-vesselstack.sh`) works for any published release, including a
+pre-release. To pick a release explicitly (for example the 0.11.0 pre-release on a lab Pi), use that URL, add
+`--version 0.11.0` (`| sudo bash -s -- --version 0.11.0`) or set `VESSELSTACK_VERSION=0.11.0`. Pre-releases are for lab
 validation and should be pinned explicitly. The first-install command at the top of this section
 (`.../releases/latest/download/get-vesselstack.sh`) points to whichever release GitHub marks Latest,
 the boat-stable release (0.10.0 until 0.11.0 is promoted). The script installs the Debian
@@ -157,8 +157,8 @@ page, or pass `--sha256 HASH`. To read the script first (recommended for the fir
 install):
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 less get-vesselstack.sh
 sudo bash get-vesselstack.sh
@@ -274,7 +274,7 @@ Skip sections 5 and 6 if you used the one-line installer.
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.11.0
+git checkout v0.11.0                    # the 0.11.0 pre-release (lab Pi); a boat uses a stable tag such as v0.10.0
 python3 vesselstack-wizard.py --cli     # questions in the terminal, works over plain SSH
 # python3 vesselstack-wizard.py         # the optional browser wizard (below)
 ```
