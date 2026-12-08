@@ -3974,12 +3974,32 @@ Equipment. Pins are visible to anyone who can open your local Homepage.
 If you are at home or the device is quiet, select **Save for later**. Equipment
 restores the draft the next time you open it. Signal K uses its configured
 read access, including the existing read token for secured servers. Equipment
-checks local network or loopback addresses. For Home
+checks local network or loopback addresses only, and `SIGNALK_URL` and
+`HOME_ASSISTANT_URL` must be written as an IP address in its usual form (for
+example `127.0.0.1` or an address of your boat network) or as `localhost`
+(connected as `127.0.0.1`). A host name such as `boat.local`, a short or
+numeric form (`127.1`, `2130706433`, `0x7f.0.0.1`), `localhost.` and an
+IPv4-mapped IPv6 address are refused with the feed state "Use an IP address":
+the tokens are sent only to the literal address, never to whatever a name
+resolves to. Signal K is asked only for its battery and propulsion data and
+three instrument readings (wind, depth, speed through water), never the whole
+vessel, so the position and MMSI are not read; each feed read stops after 5 s
+and Signal K replies are capped at 512 KiB (Home Assistant at 2 MiB). For Home
 Assistant, use the configured address and token with access to voltage or
 duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
 
 Choose **Replace equipment** for new hardware. The old record retains its
-last observation and the replacement time. Existing telemetry stays in its
+last observation and the replacement time. **Remove from dashboard** hides a
+pinned reading's tile and keeps the record (it is not deleted); choosing the
+same reading again pins it back. Only active records count toward the limit of
+256; the oldest retired records are dropped first when the file is full. A pin
+is tied to the reading it was made from, including the Signal K source label
+(for example `can0.43`): if the NMEA 2000 source address behind that label
+changes, the reading no longer matches and you pin it again (Replace equipment
+keeps the history). Names, labels and paths may not contain control,
+direction-changing or invisible characters. The Control Panel reads the feeds
+before it takes its busy lock, so saving answers "VesselStack is busy" (409)
+only while another operation runs. Existing telemetry stays in its
 original store. VesselStack stores the local mappings, pins and draft in
 `config/equipment.json` under the installation root. The normal backup includes
 this file. Changing the dashboard does not enable cloud sharing. If a pin was
@@ -3999,7 +4019,8 @@ Control Panel. Choose how data reaches the boat computer. The guide covers suppo
 source and dock-later routes. It records a resumable choice in
 `config/owner-setup.json`, reports the configured data path and filesystem
 capacity without formatting storage, and labels adapter discovery, traffic,
-fresh readings and saved history as separate evidence. Adding a source,
+fresh readings and saved history as separate evidence. **Start again** clears
+the saved choice, including when its file is damaged. Adding a source,
 equipment and optional features remains separate; integrations are enabled
 through existing Settings and documented local guides. **Add features** shows
 requirements and recovery paths for displays, Bluetooth, scheduled backups,

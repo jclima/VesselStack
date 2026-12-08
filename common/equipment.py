@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import tempfile
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,10 @@ MAX_BYTES = 512 * 1024
 MAX_RECORDS = 256
 ID = re.compile(r"[0-9a-f]{32}")
 CANDIDATE_ID = re.compile(r"[0-9a-f]{64}")
+REQUEST_ID = re.compile(r"[A-Za-z0-9-]{16,64}")
+# Control, format, surrogate, private-use, unassigned, line and paragraph separators: invisible or direction-changing
+# characters must not reach the Homepage or the Control Panel from a feed label or an owner's name.
+_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
 def timestamp(value):
@@ -32,8 +37,13 @@ def finite(value):
     return type(value) in (int, float) and abs(value) <= 1e12 and math.isfinite(value)
 
 
+def plain_text(value):
+    """True for a string with no control, format, surrogate, private-use, unassigned or line/paragraph separator character."""
+    return isinstance(value, str) and not any(unicodedata.category(char) in _REFUSED_CATEGORIES for char in value)
+
+
 def owner_name(value, required=True):
-    if not isinstance(value, str) or len(value.strip()) > 80 or any(ord(char) < 32 for char in value):
+    if not plain_text(value) or len(value.strip()) > 80:
         raise ValueError("Use a name up to 80 characters.")
     result = value.strip()
     if required and not result:
@@ -60,11 +70,41 @@ def load(config):
     equipment = document.get("equipment")
     if (not isinstance(equipment, list) or len(equipment) > MAX_RECORDS
             or type(document.get("revision")) is not int
-            or not isinstance(document.get("requests"), dict)
-            or document.get("draft") is not None and not isinstance(document["draft"], dict)
+            or not valid_requests(document.get("requests"))
+            or not valid_draft(document.get("draft"))
             or any(not valid_record(record) for record in equipment)):
         raise ValueError("Equipment records could not be read.")
     return document
+
+
+def valid_requests(requests):
+    if not isinstance(requests, dict) or len(requests) > MAX_RECORDS:
+        return False
+    for key, value in requests.items():
+        if not isinstance(key, str) or not REQUEST_ID.fullmatch(key) or not isinstance(value, list) or len(value) != 2:
+            return False
+        signature, record_id = value
+        if not isinstance(record_id, str) or not ID.fullmatch(record_id):
+            return False
+        if not isinstance(signature, list) or len(signature) != 4:
+            return False
+        kind, name, chosen, replaces = signature
+        if (not isinstance(kind, str) or kind not in KINDS or not isinstance(name, str) or not plain_text(name)
+                or not isinstance(chosen, str) or not CANDIDATE_ID.fullmatch(chosen)
+                or replaces is not None and (not isinstance(replaces, str) or not ID.fullmatch(replaces))):
+            return False
+    return True
+
+
+def valid_draft(draft):
+    if draft is None:
+        return True
+    if not isinstance(draft, dict) or set(draft) - {"kind", "name", "replaces"}:
+        return False
+    name = draft.get("name", "")
+    return (isinstance(draft.get("kind"), str) and draft["kind"] in KINDS
+            and isinstance(name, str) and plain_text(name) and len(name.strip()) <= 80
+            and (draft.get("replaces") is None or isinstance(draft["replaces"], str) and bool(ID.fullmatch(draft["replaces"]))))
 
 
 def valid_record(record):
@@ -73,10 +113,11 @@ def valid_record(record):
     kind, source = record.get("kind"), record.get("source")
     return (isinstance(kind, str) and KINDS.get(kind) == record.get("unit") and kind in KINDS
             and isinstance(record.get("id"), str) and ID.fullmatch(record["id"])
-            and isinstance(record.get("name"), str) and bool(owner_name(record["name"]))
+            and isinstance(record.get("name"), str) and plain_text(record["name"]) and 0 < len(record["name"].strip()) <= 80
             and finite(record.get("value")) and timestamp(record.get("observed_at")) is not None
             and isinstance(source, dict) and source.get("type") in ("Signal K", "Home Assistant")
-            and isinstance(source.get("source_path"), str) and isinstance(source.get("label"), str)
+            and isinstance(source.get("source_path"), str) and plain_text(source["source_path"]) and len(source["source_path"]) <= 240
+            and isinstance(source.get("label"), str) and plain_text(source["label"]) and len(source["label"]) <= 240
             and isinstance(source.get("binding"), str) and CANDIDATE_ID.fullmatch(source["binding"])
             and type(record.get("pinned")) is bool
             and ("replaced_at" not in record or timestamp(record["replaced_at"]) is not None))
@@ -126,7 +167,7 @@ def selection(document, payload):
     chosen, request_id, replaces = payload.get("candidate_id"), payload.get("request_id"), payload.get("replaces")
     if not isinstance(kind, str) or kind not in KINDS or not isinstance(chosen, str) or not CANDIDATE_ID.fullmatch(chosen):
         raise ValueError("Choose a reading from a configured feed.")
-    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{16,64}", request_id):
+    if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
         raise ValueError("The save request is missing its ID. Reload Equipment.")
     if replaces is not None and (not isinstance(replaces, str) or not ID.fullmatch(replaces)):
         raise ValueError("Choose current equipment to replace.")
@@ -135,8 +176,30 @@ def selection(document, payload):
     if previous is not None:
         if previous[0] != signature:
             raise ValueError("Start a new save for that selection.")
-        return signature, request_id, next(row for row in document["equipment"] if row["id"] == previous[1])
+        record = next((row for row in document["equipment"] if row["id"] == previous[1]), None)
+        if record is None:
+            raise ValueError("Start a new save for that selection.")
+        return signature, request_id, record
     return signature, request_id, None
+
+
+def prune(rows):
+    """Keep at most MAX_RECORDS rows. Only active rows count against the cap, so the oldest retired rows go first."""
+    while len(rows) > MAX_RECORDS:
+        retired = [row for row in rows if "replaced_at" in row]
+        if not retired:
+            return
+        rows.remove(min(retired, key=lambda row: timestamp(row["replaced_at"])))
+
+
+def unpin(document, record_id):
+    if not isinstance(record_id, str) or not ID.fullmatch(record_id):
+        raise ValueError("Choose pinned equipment.")
+    record = next((row for row in document["equipment"] if row["id"] == record_id and "replaced_at" not in row), None)
+    if record is None:
+        raise ValueError("That equipment is not active. Refresh Equipment.")
+    record["pinned"] = False
+    return record
 
 
 def pin(document, signature, request_id, current):
@@ -156,7 +219,7 @@ def pin(document, signature, request_id, current):
         raise ValueError("Wait for a reading observed after the previous equipment’s last reading.")
     record = same if same is not None and old is None else None
     if record is None:
-        if len(rows) >= MAX_RECORDS:
+        if len(active) - (1 if old else 0) >= MAX_RECORDS:
             raise ValueError("The equipment registry is full.")
         record = {"id": uuid.uuid4().hex, "kind": kind, "pinned": True, "added_at": datetime.now(timezone.utc).isoformat(),
                   "source": {"type": current["source"], "source_path": current["source_path"],
@@ -165,6 +228,8 @@ def pin(document, signature, request_id, current):
         if old:
             old["replaced_at"] = observed
             record["replaces"] = old["id"]
+        prune(rows)
+    record["pinned"] = True
     record["name"] = name
     if "observed_at" not in record or timestamp(observed) >= timestamp(record["observed_at"]):
         record.update(value=current["value"], unit=current["unit"], observed_at=observed)

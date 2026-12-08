@@ -8,6 +8,7 @@ measurement, and a fresh measurement is not saved history.
 from __future__ import annotations
 
 import csv
+import http.client
 import json
 import os
 import re
@@ -65,7 +66,7 @@ def _read(root: Path) -> dict[str, Any]:
 
 def _write(root: Path, value: dict[str, Any]) -> None:
     path = _path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".owner-setup.", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as handle:
@@ -86,7 +87,7 @@ def _write(root: Path, value: dict[str, Any]) -> None:
             pass
 
 
-def _storage(data: str) -> dict[str, Any]:
+def _storage(data: str, env: dict[str, str] | None = None) -> dict[str, Any]:
     path = Path(data).resolve()
     try:
         stats = os.statvfs(path)
@@ -96,7 +97,7 @@ def _storage(data: str) -> dict[str, Any]:
         capacity = free = None
     mount = ""
     try:
-        result = subprocess.run(["findmnt", "-n", "-o", "TARGET,SOURCE,FSTYPE", "--target", str(path)], capture_output=True, text=True, timeout=2, check=False)
+        result = subprocess.run(["findmnt", "-n", "-o", "TARGET,SOURCE,FSTYPE", "--target", str(path)], capture_output=True, text=True, timeout=2, check=False, env=env)
         mount = result.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
@@ -174,7 +175,7 @@ def _history(settings: dict[str, str], data_dir: str) -> dict[str, Any]:
                     valid = False
                 if valid:
                     result.update(status="verified", reason="Authenticated read-only Influx query returned a recent Signal K history record.")
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         pass
     return result
 
@@ -228,11 +229,11 @@ def _equipment_evidence(settings, discover):
     return {"status": "not verified", "reason": "No supported reading has been observed yet.", "sources": []}
 
 
-def read(root: Path, data_dir: str, settings: dict[str, str] | None = None, *, discover=None) -> dict[str, Any]:
+def read(root: Path, data_dir: str, settings: dict[str, str] | None = None, *, discover=None, env: dict[str, str] | None = None) -> dict[str, Any]:
     settings = settings or {}
     state = _read(root)
     state["routes"] = ROUTES
-    state["storage"] = _storage(data_dir)
+    state["storage"] = _storage(data_dir, env)
     state["adapter"] = _adapter_evidence(settings)
     current_rx = state["adapter"].get("rx_packets", {})
     with _RX_LOCK:
@@ -261,6 +262,5 @@ def save_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def clear_draft(root: Path) -> None:
-    state = _read(root)
-    state["draft"] = None
-    _write(root, state)
+    """Forget the saved route. The state file is replaced without being read first, so this also repairs a corrupt one."""
+    _write(root, {"version": 1, "draft": None})

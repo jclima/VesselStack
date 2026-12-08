@@ -27,7 +27,7 @@ pre-release. It is a pre-release on top of 0.10.0, which is the stable release (
   Equipment only checks local network or loopback addresses. Mappings, pins and the draft live in `config/equipment.json` under the
   installation root (the normal backup includes it). New files: `common/equipment.py` (installed into `$VESSELSTACK_ROOT/common`;
   `build-package.sh` and `tests/test-build-package.sh` require it in the release archive) and `control-panel/equipment.py`; new Control Panel endpoints `/api/equipment`,
-  `/api/equipment/discover`, `/api/equipment/draft` and `/api/equipment/pin`; `vesselstackctl homepage sync --strict-cache` (used by the
+  `/api/equipment/discover`, `/api/equipment/draft`, `/api/equipment/pin` and `/api/equipment/unpin`; `vesselstackctl homepage sync --strict-cache` (used by the
   Control Panel, not a documented option) fails when the Homepage cache could not be refreshed, so a pin that was saved but not
   shown is reported and can be retried; the plain `homepage sync` is unchanged). Pins are visible to anyone who can open the local Homepage; nothing is sent to VesselTwin.
   Rollback: revert this change; an existing `config/equipment.json` is ignored.
@@ -183,8 +183,40 @@ pre-release. It is a pre-release on top of 0.10.0, which is the stable release (
   tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
   on top of 0.10.0, and boats use 0.10.0 (the Latest one-liner) until 0.10.1 is promoted.
 
+### Security
+
+- **Equipment: token-bearing feed requests never resolve a name.** The Equipment tab sent the Home Assistant and Signal K Bearer
+  tokens to whatever a host name resolved to (DNS or mDNS) and accepted non-canonical address forms (`127.1`, `2130706433`,
+  `0x7f.0.0.1`, `localhost.`, `::ffff:7f00:1`). `SIGNALK_URL` and `HOME_ASSISTANT_URL` must now be an IP address written in
+  canonical form or exactly `localhost` (connected as `127.0.0.1`); the socket connects to that literal, the loopback/private-network
+  check stays as a second gate, `getaddrinfo` is gone, and the canonical address is part of the reading's binding. A host name shows
+  the feed state "Use an IP address (host names are not used for token-bearing requests)" instead of a request. Same rule as
+  `ha-influx`. Rollback: revert this change (and use the earlier address form).
+- **Equipment and Set up boat data: invisible and direction-changing characters are refused.** Names, Signal K labels and source
+  paths may not contain control, format (for example U+202E), surrogate, private-use, unassigned or line/paragraph separator
+  (U+2028, U+2029) characters, in new input and in a stored `config/equipment.json`.
+- **Equipment: Signal K is no longer read as a whole.** Discovery asks only for `electrical/batteries`, `propulsion` and three
+  instrument leaves (wind, depth, speed through water), so a position or MMSI never reaches the Control Panel; a missing subtree
+  (404) counts as no reading.
+- **Equipment: a feed read has a 5 s total deadline and a size cap** (512 KiB for Signal K, 2 MiB for Home Assistant, down from
+  4 MiB), so a slow or oversized feed cannot hold the panel.
+
 ### Fixed
 
+- **Equipment: the network read no longer holds the lifecycle slot.** Pinning reads the feed first and takes the slot only to load,
+  pin, write and refresh the Homepage; a busy VesselStack answers 409 for Set up boat data saves too. The Homepage refresh runs in
+  its own process group and is killed with its children at 12 s, so it cannot keep the lifecycle lock.
+- **Equipment: remove a pin.** New `POST /api/equipment/unpin` and a **Remove from dashboard** button keep the record but hide the tile;
+  pinning the same reading again restores it. Only active rows count against the 256-record cap; the oldest retired rows are pruned.
+  A stored registry's replay table and draft are validated on load.
+- **Homepage: a pinned-tile failure no longer fails `homepage sync`.** Any error while building pinned tiles drops them with a
+  warning; an unknown `BOAT_TIMEZONE` falls back to UTC without `zoneinfo`; values print as whole numbers or one decimal.
+- **Set up boat data: error handling and recovery.** HTTP protocol errors from the history check are caught; `GET /api/owner-setup`
+  answers 503 or a generic 500 without exception text; `findmnt` runs with the Control Panel's minimal child environment;
+  `config/` is created `0700`; **Start again** clears the saved choice even when the state file is corrupt; the guide link opens with
+  `rel="noopener noreferrer"` and a 401 returns to sign-in.
+- **Release archive requires the Equipment and Set up boat data files.** `build-package.sh` and `tests/test-build-package.sh` now
+  refuse an archive without `control-panel/equipment.py`, `control-panel/owner_setup.py` and `control-panel/static/owner-setup.js`.
 - **`configure-signalk-datapath.py` detects both SocketCAN provider shapes.** Signal K has stored the CAN interface both in the
   provider options and in nested `subOptions`; either is now recognised as the owner's existing connection, so a rerun does not add
   a duplicate provider and keeps the owner's configuration. Rollback: revert this change.

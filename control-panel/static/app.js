@@ -715,6 +715,7 @@ function selectTab(name) {
 const equipmentFeedStates = {
   ready: "Reporting", quiet: "Waiting for a reading", unconfigured: "Set up a feed",
   needs_authorization: "Sign-in required", unavailable: "Could not connect",
+  use_ip_address: "Use an IP address (host names are not used for token-bearing requests)",
 };
 
 function equipmentNotice(message, kind = "info") {
@@ -736,14 +737,14 @@ function renderEquipmentList() {
   $("#equipment-list").innerHTML = rows.length ? rows.map((item) => `
     <article class="comp" id="equipment-${escapeHtml(item.id)}">
       <div class="top"><h3>${escapeHtml(item.name)}</h3>
-        <span class="status ${item.replaced_at ? "stopped" : "running"}">${item.replaced_at ? "Retired" : "Pinned"}</span>
+        <span class="status ${item.replaced_at || !item.pinned ? "stopped" : "running"}">${item.replaced_at ? "Retired" : item.pinned ? "Pinned" : "Not on dashboard"}</span>
       </div>
       <p><strong>${escapeHtml(item.value)} ${escapeHtml(item.unit)}</strong><br>
         <span class="small muted">Last observed ${escapeHtml(equipmentTime(item.observed_at))}<br>
           ${escapeHtml(item.source.type)} · ${escapeHtml(item.source.label)}</span></p>
       ${item.replaced_at
         ? `<p class="small">Replaced ${escapeHtml(equipmentTime(item.replaced_at))}</p>`
-        : `<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
+        : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from dashboard</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
     </article>`).join("") : `<p class="muted">No equipment pinned yet.</p>`;
 }
 
@@ -887,7 +888,23 @@ $("#equipment-candidates").addEventListener("click", (event) => {
 });
 $("#equipment-pin").addEventListener("click", pinEquipment);
 $("#equipment-save-later").addEventListener("click", saveEquipmentDraft);
+async function unpinEquipment(button) {
+  button.disabled = true;
+  try {
+    const result = await api("/api/equipment/unpin", { method: "POST", body: JSON.stringify({ id: button.dataset.equipmentUnpin }) });
+    equipmentNotice(result.dashboard_pending
+      ? "Removed. The Homepage did not refresh yet; run sudo vesselstackctl homepage sync."
+      : "Removed from the dashboard. The record is kept here.", "ok");
+    await loadEquipment();
+  } catch (error) {
+    if (error.status === 401) requireReauth("Your session ended.");
+    else equipmentNotice(error.message, "fail");
+    button.disabled = false;
+  }
+}
 $("#equipment-list").addEventListener("click", (event) => {
+  const unpin = event.target.closest("[data-equipment-unpin]");
+  if (unpin) { unpinEquipment(unpin); return; }
   const button = event.target.closest("[data-equipment-replace]");
   const row = state.equipment?.rows.find((item) => item.id === button?.dataset.equipmentReplace);
   if (!row) return;

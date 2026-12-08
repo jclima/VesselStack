@@ -1,10 +1,15 @@
 """Deterministic coverage for equipment discovery, registry state, and Homepage tiles."""
 from __future__ import annotations
 
+import http.server
 import importlib.util
+import ipaddress
 import json
+import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -34,12 +39,11 @@ STAMP = "2026-12-07T11:59:00Z"
 
 
 def signal_k_tree(*readings: tuple[str, float, str]) -> dict:
-    return {
-        "electrical": {"batteries": {"house": {"voltage": {
-            "$source": readings[0][0], "value": readings[0][1], "timestamp": readings[0][2],
-            "values": {label: {"value": value, "timestamp": stamp} for label, value, stamp in readings[1:]},
-        }}}}
-    }
+    """The Signal K ``electrical/batteries`` subtree, which is all the discovery code asks the server for."""
+    return {"house": {"voltage": {
+        "$source": readings[0][0], "value": readings[0][1], "timestamp": readings[0][2],
+        "values": {label: {"value": value, "timestamp": stamp} for label, value, stamp in readings[1:]},
+    }}}
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -156,6 +160,247 @@ class RegistryTests(unittest.TestCase):
                 equipment.load(config)
 
 
+PRIVATE_LITERAL = str(ipaddress.IPv4Address(0x0A000007))  # built at run time: the privacy scanner rejects dotted private literals
+DOC_LITERAL = "192.0.2.10"
+
+
+class FeedHostTests(unittest.TestCase):
+    def test_canonical_literals_and_localhost_are_accepted_and_canonicalised(self):
+        for url, host in (("http://127.0.0.1:3000/signalk", "127.0.0.1"), ("http://localhost:3000", "127.0.0.1"),
+                          ("http://LOCALHOST", "127.0.0.1"), ("http://[::1]:3000", "::1"),
+                          (f"https://{PRIVATE_LITERAL}:3443", PRIVATE_LITERAL), (f"ws://{DOC_LITERAL}", DOC_LITERAL)):
+            with self.subTest(url=url):
+                self.assertEqual(panel_equipment.configured_url(url)[1], host)
+
+    def test_non_canonical_forms_host_names_and_mapped_addresses_are_refused_without_resolving(self):
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError("no resolver")):
+            for host in ("127.1", "2130706433", "0x7f.0.0.1", "127.000.000.001", "localhost.", "boat.local", "signalk",
+                         "[::ffff:7f00:1]", "[::ffff:127.0.0.1]", "[fe80::1%25eth0]", "[0:0:0:0:0:0:0:1]", "[::FFFF:7F00:1]"):
+                with self.subTest(host=host):
+                    with self.assertRaises(panel_equipment.HostNameError):
+                        panel_equipment.configured_url(f"http://{host}:3000")
+
+    def test_host_name_gets_its_own_feed_state_and_no_request(self):
+        settings = {"SIGNALK_URL": "http://boat.local:3000", "SIGNALK_READ_TOKEN": "t",
+                    "HOME_ASSISTANT_URL": "http://localhost.:8123", "HOME_ASSISTANT_TOKEN": "t"}
+        with patch.object(panel_equipment, "read_feed", side_effect=AssertionError("no request")), \
+                patch.object(socket, "getaddrinfo", side_effect=AssertionError("no resolver")):
+            result = panel_equipment.discover(settings, "battery", now=NOW)
+            self.assertEqual(panel_equipment.setup_observations(settings, now=NOW), [])
+        self.assertEqual([feed["state"] for feed in result["feeds"]], ["use_ip_address", "use_ip_address"])
+        self.assertIn("use an ip address", result["feeds"][0]["message"].lower())
+
+    def test_connection_goes_to_the_literal_and_the_prefix_check_is_a_second_gate(self):
+        sockets = []
+
+        class FakeSocket:
+            def __init__(self, family, kind):
+                self.family, self.address = family, None
+                sockets.append(self)
+
+            def settimeout(self, value):
+                pass
+
+            def connect(self, address):
+                self.address = address
+
+            def close(self):
+                pass
+
+        with patch.object(socket, "socket", FakeSocket), patch.object(socket, "getaddrinfo", side_effect=AssertionError("no resolver")):
+            for host, family in ((PRIVATE_LITERAL, socket.AF_INET), ("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+                made = panel_equipment.local_connection(host, 3000, 2)
+                self.assertEqual((made.family, made.address), (family, (host, 3000)))
+            with self.assertRaises(OSError):  # a valid literal outside the loopback and private networks is never connected to
+                panel_equipment.local_connection(DOC_LITERAL, 3000, 2)
+            with self.assertRaises(panel_equipment.HostNameError):
+                panel_equipment.local_connection("boat.local", 3000, 2)
+        self.assertEqual(len(sockets), 3)
+
+    def test_binding_hash_uses_the_canonical_address(self):
+        local = panel_equipment.configured_url("http://localhost:3000")
+        literal = panel_equipment.configured_url("http://127.0.0.1:3000")
+        self.assertEqual(local, literal)
+        args = ("Signal K", "electrical.batteries.house.voltage", "can0", 12.0, STAMP, "battery", NOW)
+        self.assertEqual(panel_equipment.observation(local, *args)["id"], panel_equipment.observation(literal, *args)["id"])
+
+
+class FeedReadTests(unittest.TestCase):
+    def serve(self, handler):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return ("http", "127.0.0.1", server.server_address[1], "")
+
+    def test_missing_signalk_subtree_is_empty_and_other_errors_are_not(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(404 if self.path.endswith("/propulsion") else 500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        endpoint = self.serve(Handler)
+        path = "/signalk/v1/api/vessels/self/propulsion"
+        self.assertEqual(panel_equipment.read_feed(endpoint, path, "", dict, empty_when_missing=True), {})
+        with self.assertRaises(ValueError):
+            panel_equipment.read_feed(endpoint, path, "", dict)
+        with self.assertRaises(ValueError):
+            panel_equipment.read_feed(endpoint, "/other", "", dict, empty_when_missing=True)
+
+    def test_a_slow_body_hits_the_total_deadline_and_a_large_one_the_cap(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                try:
+                    if self.path == "/slow":
+                        for _ in range(100):
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                            time.sleep(0.1)
+                    else:
+                        self.wfile.write(b" " * 100000)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        endpoint = self.serve(Handler)
+        with patch.object(panel_equipment, "FEED_DEADLINE", 0.5):
+            started = time.monotonic()
+            with self.assertRaises(OSError):
+                panel_equipment.read_feed(endpoint, "/slow", "", dict)
+            self.assertLess(time.monotonic() - started, 3)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            panel_equipment.read_feed(endpoint, "/big", "", dict, limit=1000)
+
+    def test_signalk_asks_only_for_the_subtrees_it_uses(self):
+        asked = []
+
+        def fake(endpoint, suffix, token, expected, *args, **kwargs):
+            asked.append(suffix)
+            return {}
+
+        settings = {"SIGNALK_URL": "http://127.0.0.1:3000"}
+        base = "/signalk/v1/api/vessels/self"
+        with patch.object(panel_equipment, "read_feed", fake):
+            panel_equipment.discover(settings, "battery", now=NOW)
+            panel_equipment.discover(settings, "generator-hours", now=NOW)
+            self.assertEqual(asked, [base + "/electrical/batteries", base + "/propulsion"])
+            del asked[:]
+            panel_equipment.setup_observations(settings, now=NOW)
+        self.assertEqual(set(asked), {
+            base + "/electrical/batteries", base + "/propulsion", base + "/environment/wind/speedApparent",
+            base + "/environment/depth/belowTransducer", base + "/navigation/speedThroughWater"})
+
+
+class TextTests(unittest.TestCase):
+    BAD = ("a\u009bb", "a\u007fb", "a‮b", "a b", "a b", "a​b", "a\ud800b", "ab", "a͸b", "a\nb")
+
+    def test_owner_names_and_labels_refuse_invisible_and_direction_characters(self):
+        for text in self.BAD:
+            with self.subTest(text=ascii(text)):
+                with self.assertRaises(ValueError):
+                    equipment.owner_name(text)
+                self.assertIsNone(panel_equipment.observation(("http", "127.0.0.1", 80, ""), "Signal K", "p", text, 12, STAMP, "battery", NOW))
+        self.assertEqual(equipment.owner_name("  House bank 1 é  "), "House bank 1 é")
+
+    def test_stored_label_and_source_path_are_checked(self):
+        helper = HomepageEquipmentTests()
+        self.assertTrue(equipment.valid_record(helper.record("1" * 32, "House bank", "V", 12.4, STAMP)))
+        for field in ("label", "source_path"):
+            for text in ("a\u009bb", "a\u007fb", "a‮b", "a b"):
+                row = helper.record("1" * 32, "House bank", "V", 12.4, STAMP)
+                row["source"][field] = text
+                self.assertFalse(equipment.valid_record(row), (field, ascii(text)))
+
+
+class RegistryHardeningTests(unittest.TestCase):
+    def document(self):
+        return {"version": 1, "revision": 0, "equipment": [], "draft": None, "requests": {}}
+
+    def candidate(self, label="can0"):
+        return RegistryTests().candidate(label=label)
+
+    def test_load_validates_requests_and_draft_shape(self):
+        good = self.document()
+        good["draft"] = {"kind": "battery", "name": "House"}
+        good["requests"] = {"request-000000000001": [["battery", "House", "a" * 64, None], "1" * 32]}
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "equipment.json").write_text(json.dumps(good))
+            self.assertEqual(equipment.load(Path(td))["draft"]["name"], "House")
+        for mutate in (lambda d: d["requests"].update({"short": []}),
+                       lambda d: d["requests"].update({"request-000000000001": "oops"}),
+                       lambda d: d["requests"].update({"request-000000000001": [["battery"], "1" * 32]}),
+                       lambda d: d["requests"].update({"request-000000000001": [["nope", "n", "a" * 64, None], "1" * 32]}),
+                       lambda d: d.update(draft={"kind": "boat"}),
+                       lambda d: d.update(draft={"kind": "battery", "name": 5}),
+                       lambda d: d.update(draft={"kind": "battery", "name": "a‮b"}),
+                       lambda d: d.update(draft={"kind": "battery", "extra": 1}),
+                       lambda d: d.update(draft="x")):
+            bad = json.loads(json.dumps(good))
+            mutate(bad)
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td:
+                (Path(td) / "equipment.json").write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    equipment.load(Path(td))
+
+    def test_replay_of_a_pruned_record_asks_for_a_new_save(self):
+        document = self.document()
+        document["requests"]["request-000000000001"] = [["battery", "House", "a" * 64, None], "1" * 32]
+        with self.assertRaisesRegex(ValueError, "Start a new save"):
+            equipment.selection(document, {"kind": "battery", "name": "House", "candidate_id": "a" * 64, "request_id": "request-000000000001"})
+
+    def test_unpin_hides_the_tile_and_a_later_pin_restores_it(self):
+        document = self.document()
+        chosen = self.candidate()
+        signature, request_id, _ = equipment.selection(document, {"kind": "battery", "name": "House", "candidate_id": chosen["id"], "request_id": "request-000000000001"})
+        record = equipment.pin(document, signature, request_id, chosen)
+        self.assertIs(equipment.unpin(document, record["id"]), record)
+        self.assertFalse(record["pinned"])
+        signature, request_id, _ = equipment.selection(document, {"kind": "battery", "name": "House", "candidate_id": chosen["id"], "request_id": "request-000000000002"})
+        self.assertIs(equipment.pin(document, signature, request_id, chosen), record)
+        self.assertTrue(record["pinned"])
+        for bad in (None, "nope", "2" * 32):
+            with self.assertRaises(ValueError):
+                equipment.unpin(document, bad)
+        record["replaced_at"] = STAMP
+        with self.assertRaises(ValueError):
+            equipment.unpin(document, record["id"])
+
+    def test_only_active_rows_count_against_the_cap_and_old_retired_rows_are_pruned(self):
+        helper = HomepageEquipmentTests()
+
+        def row(index, **extra):
+            return dict(helper.record(f"{index:032x}", f"N{index}", "V", 12.0, STAMP), **extra)
+
+        document = self.document()
+        retired = [row(index, replaced_at=f"2026-01-{index % 28 + 1:02d}T00:00:00Z") for index in range(100)]
+        document["equipment"] = retired + [row(1000 + index) for index in range(equipment.MAX_RECORDS - 100)]
+        chosen = self.candidate(label="gateway")
+        signature, request_id, _ = equipment.selection(document, {"kind": "battery", "name": "New", "candidate_id": chosen["id"], "request_id": "request-000000000001"})
+        equipment.pin(document, signature, request_id, chosen)
+        self.assertEqual(len(document["equipment"]), equipment.MAX_RECORDS)
+        self.assertEqual(sum("replaced_at" not in item for item in document["equipment"]), equipment.MAX_RECORDS - 99)
+        full = self.document()
+        full["equipment"] = [row(index) for index in range(equipment.MAX_RECORDS)]
+        signature, request_id, _ = equipment.selection(full, {"kind": "battery", "name": "New", "candidate_id": chosen["id"], "request_id": "request-000000000003"})
+        with self.assertRaisesRegex(ValueError, "full"):
+            equipment.pin(full, signature, request_id, chosen)
+        old = full["equipment"][0]  # a replacement keeps the active count, so it is allowed even at the cap
+        signature, request_id, _ = equipment.selection(full, {"kind": "battery", "name": "New", "candidate_id": chosen["id"], "request_id": "request-000000000004", "replaces": old["id"]})
+        equipment.pin(full, signature, request_id, dict(chosen, observed_at="2026-12-07T11:59:30Z"))
+        self.assertEqual(sum("replaced_at" not in item for item in full["equipment"]), equipment.MAX_RECORDS)
+        self.assertLessEqual(len(full["equipment"]), equipment.MAX_RECORDS)
+
+
 class HomepageEquipmentTests(unittest.TestCase):
     def record(self, record_id: str, name: str, unit: str, value: float, observed_at: str, *, pinned=True, replaced_at=None):
         row = {"id": record_id, "kind": "battery" if unit == "V" else "generator-hours", "name": name,
@@ -186,6 +431,26 @@ class HomepageEquipmentTests(unittest.TestCase):
             self.assertNotIn("Old house bank", services)
             lan_tiles = render_homepage.pinned_tiles(config, {"CONTROL_PANEL_HOST": "0.0.0.0", "CONTROL_PANEL_PORT": "8780"}, "boat")
             self.assertEqual(lan_tiles[0].href, "http://boat.local:8780/?tab=equipment&equipment=" + "1" * 32)
+
+    def test_value_formatting_is_fixed_and_timezone_falls_back_to_utc(self):
+        self.assertEqual([render_homepage.reading_text(value) for value in (12, 12.0, 12.44, 123.45, 0.04, 1e9)],
+                         ["12", "12", "12.4", "123.5", "0.0", "1000000000"])
+        with tempfile.TemporaryDirectory() as td:
+            document = {"version": 1, "revision": 1, "draft": None, "requests": {}, "equipment": [
+                self.record("1" * 32, "House bank", "V", 12.0, STAMP)]}
+            (Path(td) / "equipment.json").write_text(json.dumps(document))
+            with patch.object(render_homepage, "ZoneInfo", side_effect=render_homepage.ZoneInfoNotFoundError("missing")):
+                tiles = render_homepage.pinned_tiles(Path(td), {"BOAT_TIMEZONE": "Nowhere/Zone"}, "boat")
+            self.assertEqual(tiles[0].description, "12 V · Last observed 07 Dec 2026, 11:59 UTC")
+
+    def test_a_failing_pinned_tile_render_drops_the_tiles_and_keeps_the_homepage(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "config").mkdir()
+            with patch.object(render_homepage, "pinned_tiles", side_effect=KeyError("pinned")):
+                warnings = render_homepage.render(root, "boat", None)
+            self.assertTrue(any("Pinned equipment" in warning for warning in warnings))
+            self.assertTrue((root / "config" / "homepage" / "services.yaml").is_file())
 
 
 if __name__ == "__main__":

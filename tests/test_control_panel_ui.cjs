@@ -88,6 +88,13 @@ assert.equal((html.match(/role="tab"/g) || []).length, 7);
 assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
 assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
+assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /data-equipment-unpin/); assert.match(appSource, /use_ip_address/);
+{
+  const ownerSource = fs.readFileSync('control-panel/static/owner-setup.js', 'utf8');
+  assert.match(html, /id="owner-setup-clear"/); assert.match(ownerSource, /\/api\/owner-setup\/clear/);
+  assert.match(ownerSource, /target="_blank" rel="noopener noreferrer"/, 'external guide link opens safely');
+  assert.match(ownerSource, /requireReauth/, 'a 401 returns to sign-in');
+}
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
 assert.match(html, /<dialog id="confirm-dialog"/);

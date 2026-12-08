@@ -32,7 +32,7 @@ function ownerEvidence(state) {
       <div class="top"><h3>${escapeHtml(feature.label)}</h3><span class="status">${escapeHtml(setupLabels[feature.status])}</span></div>
       <p class="small">${escapeHtml(feature.detail)}</p>
       ${feature.guide
-        ? `<a href="${escapeHtml(feature.guide)}">${escapeHtml(feature.action)}</a>`
+        ? `<a href="${escapeHtml(feature.guide)}" target="_blank" rel="noopener noreferrer">${escapeHtml(feature.action)}</a>`
         : `<button type="button" data-owner-setting="${escapeHtml(feature.field)}">${escapeHtml(feature.action)}</button>`}
     </article>`).join("");
 }
@@ -56,7 +56,8 @@ async function loadOwnerSetup() {
     renderOwnerSetup(ownerSetupState);
     ownerSetupMessage(ownerSetupState.draft ? "Your saved route is ready to continue." : "");
   } catch (error) {
-    ownerSetupMessage(error.message, "fail");
+    if (error.status === 401) requireReauth("Your session ended.");
+    else ownerSetupMessage(error.message, "fail");
   } finally {
     button.disabled = false;
   }
@@ -75,7 +76,21 @@ $("#owner-setup-save").addEventListener("click", async () => {
     renderOwnerSetup(ownerSetupState);
     ownerSetupMessage("Source choice saved on this boat computer.", "ok");
   } catch (error) {
-    ownerSetupMessage(error.message, "fail");
+    if (error.status === 401) requireReauth("Your session ended.");
+    else ownerSetupMessage(error.message, "fail");
+  }
+});
+$("#owner-setup-clear").addEventListener("click", async () => {
+  try {
+    await api("/api/owner-setup/clear", { method: "POST", body: "{}" });
+    $("#owner-setup-source").value = "";
+    $("#owner-setup-guidance").textContent = "";
+    $("#owner-setup-save").disabled = true;
+    await loadOwnerSetup();
+    ownerSetupMessage("Your saved source choice was cleared. Choose a source to start again.", "ok");
+  } catch (error) {
+    if (error.status === 401) requireReauth("Your session ended.");
+    else ownerSetupMessage(error.message, "fail");
   }
 });
 $("#owner-setup-resume").addEventListener("click", loadOwnerSetup);

@@ -71,5 +71,46 @@ class OwnerSetupTests(unittest.TestCase):
         self.assertEqual(result["status"], "not verified")
 
 
+    def test_clear_replaces_a_corrupt_state_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            state = root / "config" / "owner-setup.json"
+            state.write_text("{not json")
+            with self.assertRaises(ValueError):
+                owner_setup.read(root, directory)
+            owner_setup.clear_draft(root)
+            self.assertEqual(owner_setup.read(root, directory)["draft"], None)
+            owner_setup.save_draft(root, {"route": "signalk"})
+            owner_setup.clear_draft(root)
+            self.assertIsNone(owner_setup.read(root, directory)["draft"])
+
+    def test_state_directory_is_created_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "install"
+            root.mkdir()
+            owner_setup.save_draft(root, {"route": "signalk"})
+            self.assertEqual((root / "config").stat().st_mode & 0o777, 0o700)
+
+    def test_history_survives_http_protocol_errors(self):
+        import http.client
+
+        settings = {"INFLUXDB_RAW_BUCKET": "raw", "INFLUXDB_ORG": "boat", "INFLUXDB_READ_TOKEN": "read"}
+        with mock.patch("urllib.request.OpenerDirector.open", side_effect=http.client.BadStatusLine("x")):
+            self.assertEqual(owner_setup._history(settings, "/tmp/boat-data")["status"], "not verified")
+
+    def test_findmnt_runs_with_the_given_environment(self):
+        seen = {}
+
+        def run(argv, **kwargs):
+            seen.update(kwargs)
+            return mock.Mock(stdout="/ /dev/x ext4\n")
+
+        with mock.patch.object(owner_setup.subprocess, "run", side_effect=run):
+            result = owner_setup._storage("/tmp", {"PATH": "/usr/bin"})
+        self.assertEqual(seen["env"], {"PATH": "/usr/bin"})
+        self.assertEqual(result["mount"], "/ /dev/x ext4")
+
+
 if __name__ == "__main__":
     unittest.main()

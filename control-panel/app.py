@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import concurrent.futures
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -701,15 +703,31 @@ def public_configuration() -> dict[str, Any]:
     return {"sections": SECTIONS, "fields": fields, "values": result, "overridden": sorted(overridden & {s["key"] for s in FIELDS if s["source"] == "chat"})}
 
 
+EQUIPMENT_SYNC_TIMEOUT = 12
+
+
 def sync_equipment_dashboard(slot) -> bool:
+    """Refresh the Homepage cache. The child inherits the lifecycle lock descriptor, so it runs in its own session and, past the
+    deadline, its whole process group is killed: a grandchild that outlived the timeout would keep the lock held."""
     kwargs = {"env": slot.child_env(child_environment()), "pass_fds": slot.pass_fds()} if isinstance(slot, LifecycleSlot) else {"env": child_environment()}
     try:
-        completed = subprocess.run([str(CTL), "homepage", "sync", "--strict-cache"], check=False,
+        process = subprocess.Popen([str(CTL), "homepage", "sync", "--strict-cache"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=12, **kwargs)
-    except (OSError, subprocess.TimeoutExpired):
+                                   start_new_session=True, **kwargs)
+    except OSError:
         return False
-    return completed.returncode == 0
+    try:
+        return process.wait(timeout=EQUIPMENT_SYNC_TIMEOUT) == 0
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        return False
 
 
 def take_lifecycle_slot():
@@ -1961,8 +1979,6 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def static_target(self, path: str) -> Path | None:
         if path == "/":
             return STATIC_ROOT / "index.html"
-        if path == "/owner-setup.js":
-            return STATIC_ROOT / "owner-setup.js"
         candidate = (STATIC_ROOT / urllib.parse.unquote(path.lstrip("/"))).resolve()
         try:
             candidate.relative_to(STATIC_ROOT.resolve())
@@ -2033,12 +2049,32 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json(500, {"error": "The display tool failed unexpectedly."})
 
-    def post_equipment(self, path: str, payload: dict[str, Any]) -> None:
-        config = ROOT / "config"
+    def lifecycle_slot_or_busy(self):
+        """The lifecycle slot, or None after answering 409 when VesselStack is busy."""
         try:
-            slot = take_lifecycle_slot()
+            return take_lifecycle_slot()
         except (ValueError, OSError, LifecycleLockError):
             self.send_json(409, {"error": "VesselStack is busy. Try saving again in a moment."})
+            return None
+
+    def post_equipment(self, path: str, payload: dict[str, Any]) -> None:
+        config = ROOT / "config"
+        readings = None
+        try:
+            if path.endswith("/pin"):
+                # Network reads happen before the lifecycle slot is taken, so a slow feed never holds the slot.
+                _, _, existing = equipment_registry.selection(equipment_registry.load(config), payload)
+                if existing is None:
+                    kind = payload.get("kind")
+                    readings = equipment_discover(parse_env(VESSEL_ENV), kind)["candidates"]
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
+        except OSError:
+            self.send_json(503, {"error": "The equipment registry could not be opened."})
+            return
+        slot = self.lifecycle_slot_or_busy()
+        if slot is None:
             return
         try:
             document = equipment_registry.load(config)
@@ -2046,11 +2082,14 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 saved = equipment_registry.draft(document, payload)
                 equipment_registry.write(config, document)
                 response = {"ok": True, "draft": saved}
+            elif path.endswith("/unpin"):
+                record = equipment_registry.unpin(document, payload.get("id"))
+                equipment_registry.write(config, document)
+                response = {"ok": True, "equipment": record, "dashboard_pending": not sync_equipment_dashboard(slot)}
             else:
                 signature, request_id, record = equipment_registry.selection(document, payload)
                 if record is None:
-                    readings = equipment_discover(parse_env(VESSEL_ENV), signature[0])["candidates"]
-                    selected = next((item for item in readings if item["id"] == signature[2]), None)
+                    selected = next((item for item in readings or [] if item["id"] == signature[2]), None)
                     record = equipment_registry.pin(document, signature, request_id, selected)
                     equipment_registry.write(config, document)
                 response = {"ok": True, "equipment": record, "dashboard_pending": not sync_equipment_dashboard(slot)}
@@ -2059,6 +2098,23 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
         except OSError:
             self.send_json(503, {"error": "The equipment registry could not be saved."})
+        finally:
+            release_lifecycle_slot(slot)
+
+    def post_owner_setup(self, path: str, payload: dict[str, Any]) -> None:
+        slot = self.lifecycle_slot_or_busy()
+        if slot is None:
+            return
+        try:
+            if path.endswith("/draft"):
+                self.send_json(200, {"ok": True, "draft": owner_setup_save_draft(ROOT, payload)})
+            else:
+                owner_setup_clear_draft(ROOT)
+                self.send_json(200, {"ok": True})
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except OSError:
+            self.send_json(503, {"error": "The setup choice could not be saved."})
         finally:
             release_lifecycle_slot(slot)
 
@@ -2099,9 +2155,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     data_dir = settings.get("VESSELSTACK_DATA", "")
                     if not data_dir:
                         raise ValueError("The local data directory is not configured.")
-                    self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations))
+                    self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations, env=child_environment()))
                 except ValueError as exc:
                     self.send_json(409, {"error": str(exc), "code": "owner_setup_state"})
+                except (OSError, http.client.HTTPException):
+                    self.send_json(503, {"error": "The local setup checks could not be completed."})
+                except Exception:
+                    self.send_json(500, {"error": "The local setup checks failed unexpectedly."})
             elif path == "/api/status":
                 persisted = public_operation(ROOT)
                 memory = OPERATIONS.public()
@@ -2173,7 +2233,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/displays/"):
                 self.post_displays(path, payload)
                 return
-            if path in {"/api/equipment/draft", "/api/equipment/pin"}:
+            if path in {"/api/equipment/draft", "/api/equipment/pin", "/api/equipment/unpin"}:
                 self.post_equipment(path, payload)
                 return
             if path == "/api/config":
@@ -2184,21 +2244,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 backup = update_configuration(updates, notes)
                 self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Apply configuration to render service changes. Restart the panel from the recovery shell after changing its listener."})
                 return
-            if path == "/api/owner-setup/draft":
-                slot = take_lifecycle_slot()
-                try:
-                    result = owner_setup_save_draft(ROOT, payload)
-                finally:
-                    release_lifecycle_slot(slot)
-                self.send_json(200, {"ok": True, "draft": result})
-                return
-            if path == "/api/owner-setup/clear":
-                slot = take_lifecycle_slot()
-                try:
-                    owner_setup_clear_draft(ROOT)
-                finally:
-                    release_lifecycle_slot(slot)
-                self.send_json(200, {"ok": True})
+            if path in {"/api/owner-setup/draft", "/api/owner-setup/clear"}:
+                self.post_owner_setup(path, payload)
                 return
             if path == "/api/action":
                 action = str(payload.get("action", ""))

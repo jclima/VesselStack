@@ -20,6 +20,7 @@ import re
 import socket
 import subprocess
 import sys
+from datetime import timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -543,6 +544,11 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
     return tiles
 
 
+def reading_text(value: float) -> str:
+    """Fixed formatting: a whole number without decimals, anything else with one decimal."""
+    return str(int(value)) if value == int(value) else f"{value:.1f}"
+
+
 def pinned_tiles(config: Path, env: dict[str, str], hostname: str) -> list[Tile]:
     panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
     panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
@@ -550,7 +556,7 @@ def pinned_tiles(config: Path, env: dict[str, str], hostname: str) -> list[Tile]
     try:
         zone = ZoneInfo(env.get("BOAT_TIMEZONE") or "UTC")
     except (ValueError, ZoneInfoNotFoundError):
-        zone = ZoneInfo("UTC")
+        zone = timezone.utc
     tiles = []
     for record in equipment_registry.load(config)["equipment"]:
         if not record["pinned"] or "replaced_at" in record:
@@ -558,7 +564,7 @@ def pinned_tiles(config: Path, env: dict[str, str], hostname: str) -> list[Tile]
         seen = equipment_registry.timestamp(record["observed_at"]).astimezone(zone)
         observed = seen.strftime("%d %b %Y, %H:%M %Z")
         tiles.append(Tile(record["name"], "Pinned equipment",
-                          f'{record["value"]:g} {record["unit"]} · Last observed {observed}',
+                          f'{reading_text(record["value"])} {record["unit"]} · Last observed {observed}',
                           f"{base}&equipment={record['id']}" if base else None))
     return tiles
 
@@ -751,8 +757,8 @@ def render(root: Path, hostname: str, brand_icon: Path | None) -> list[str]:
     tiles = build_tiles(env, hostname)
     try:
         tiles.extend(pinned_tiles(root / "config", env, hostname))
-    except (OSError, ValueError):
-        warnings.append("Equipment records could not be read. The rest of the dashboard is available.")
+    except Exception:  # a bad record must never stop the rest of the Homepage from rendering
+        warnings.append("Pinned equipment could not be shown. The rest of the dashboard is available.")
     services = services_yaml(tiles)
     custom_services, problem = read_custom(custom_dir / "services.yaml")
     if problem:
