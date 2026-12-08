@@ -451,11 +451,15 @@ def _influx_tokens():
 def mint_read_token(dp, base: str, admin: str, org: str, buckets, current: str, description: str = STACK_READ_DESCRIPTION):
     """Return (token, created): a read-only token (orgs and dbrp read, read on each bucket that exists).
     The token in `current` is reused while it is the only one with `description`, still active and has exactly
-    these permissions; otherwise every token with `description` is deleted and a new one is created.
-    The minting itself lives in common/influx_tokens.py (shared with the Home Assistant writer token)."""
+    these permissions, and is shown to be that token (listed value, or probes when the listing hides values);
+    a probe that cannot decide raises Failure and deletes nothing. Otherwise every token with `description` is
+    deleted and a new one is created. The minting itself lives in common/influx_tokens.py (shared with the Home Assistant writer token)."""
     tokens = _influx_tokens()
     try:
-        result = tokens.mint(dp, base, admin, org, buckets, current, description, "read")
+        def probe(token, org_id, bucket_ids, bucket_names):
+            return tokens.is_stack_reader(dp, base, org_id, bucket_ids[0], bucket_names[0], token)
+
+        result = tokens.mint(dp, base, admin, org, buckets, current, description, "read", probe)
     except tokens.MintError as exc:
         raise Failure(str(exc)) from exc
     return result["token"], result["created"]

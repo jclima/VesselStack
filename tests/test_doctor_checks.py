@@ -92,8 +92,8 @@ class DoctorCheckTests(unittest.TestCase):
     # InfluxDB read token
     def test_missing_read_token_warns(self):
         r = self.run_check("check_influx_read_token")
-        self.assertIn("has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts are using the InfluxDB admin token", r.stderr)
-        self.assertIn("re-run the installer", r.stderr)
+        self.assertIn("has no INFLUXDB_READ_TOKEN: Grafana, Boat Chat and alerts cannot read InfluxDB", r.stderr)
+        self.assertIn("re-run the installer or sudo vesselstackctl update once InfluxDB is healthy", r.stderr)
 
     def test_read_token_present_or_influx_disabled_is_quiet(self):
         for env in ({"INFLUXDB_READ_TOKEN": "x"}, {"VESSELSTACK_DISABLED_COMPONENTS": "grafana,influxdb"}):
@@ -112,6 +112,7 @@ class DoctorCheckTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("WARN read-only InfluxDB token could not be created; the admin token is in use", r.stderr)
         self.assertIn(str(marker), r.stderr)
+        self.assertIn("vesselstackctl update", r.stderr)
         self.assertNotIn("admin-token-copy", r.stderr + r.stdout)
         self.assertEqual(1, r.stderr.count("WARN"))
 

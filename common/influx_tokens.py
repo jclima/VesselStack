@@ -71,8 +71,14 @@ def perm_key(perms) -> list:
 
 def find_buckets(dp, base: str, admin: str, org: str, buckets):
     """(org_id, [ids of the buckets that exist, in order])."""
+    org_id, ids, _ = find_buckets_named(dp, base, admin, org, buckets)
+    return org_id, ids
+
+
+def find_buckets_named(dp, base: str, admin: str, org: str, buckets):
+    """(org_id, [ids of the buckets that exist, in order], [their names, same order])."""
     q = _q
-    org_id, ids = None, []
+    org_id, ids, names = None, [], []
     for name in dict.fromkeys(b for b in buckets if b):
         if not BUCKET_RE.fullmatch(name):
             raise MintError(f"invalid bucket name {name!r}")
@@ -81,9 +87,10 @@ def find_buckets(dp, base: str, admin: str, org: str, buckets):
         if match:
             org_id = org_id or match["orgID"]
             ids.append(match["id"])
+            names.append(name)
     if not org_id or not ids:
         raise MintError("no InfluxDB bucket found")
-    return org_id, ids
+    return org_id, ids, names
 
 
 def list_by_description(dp, base: str, admin: str, org_id: str, description: str) -> list:
@@ -108,13 +115,51 @@ def delete_authorization(dp, base: str, admin: str, auth_id: str) -> None:
     dp.http_json("DELETE", f"{base}/api/v2/authorizations/{_q(auth_id)}", admin)
 
 
+def probe_status(dp, method: str, url: str, token: str, body=None):
+    """HTTP status of one probe made with `token`: 2xx -> 200, an HTTP error -> its code. Network errors propagate."""
+    try:
+        dp.http_json(method, url, token, body)
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    return 200
+
+
+def is_stack_reader(dp, base: str, org_id: str, bucket_id: str, bucket: str, token: str) -> bool:
+    """True when `token` demonstrably is the read-only token: it can read the bucket, cannot write to it and cannot
+    see any authorization. InfluxDB 2.9 hides token values in listings, so this is the only proof of identity.
+    Clearly not a reader (rejected, cannot read, can write, can list) -> False. A 5xx, 429 or other odd status
+    -> MintError: the stored token is left alone."""
+    q = _q
+    unclear = MintError("could not tell whether the stored read-only InfluxDB token is still valid; leaving it alone")
+    status = probe_status(dp, "GET", f"{base}/api/v2/buckets/{q(bucket_id)}", token)
+    if status in (401, 403, 404):
+        return False
+    if status != 200:
+        raise unclear
+    # An empty write: 204 for a token that may write, 403 for a read-only one, 401/404 for an unusable one.
+    status = probe_status(dp, "POST", f"{base}/api/v2/write?org={q(org_id)}&bucket={q(bucket)}", token)
+    if status in (200, 204):
+        return False
+    if status not in (401, 403, 404):
+        raise unclear
+    # A token with read access to authorizations gets them listed (a read-only one gets 401/403/404 or an empty list).
+    try:
+        listed = dp.http_json("GET", f"{base}/api/v2/authorizations?orgID={q(org_id)}", token)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            return True
+        raise unclear from exc
+    return not (isinstance(listed, dict) and listed.get("authorizations"))
+
+
 def mint(dp, base: str, admin: str, org: str, buckets, current: str, description: str, kind: str = "read", probe=None) -> dict:
     """Returns {"token", "created", "id", "org_id", "bucket_ids"}. kind "read": orgs and dbrp read plus read on each
     existing bucket in ``buckets``; kind "write": write on the one bucket ``buckets[0]``.
-    InfluxDB 2.9 no longer returns token values when listing authorizations; then ``probe(current)`` (a callable that
-    returns True when ``current`` really works) decides whether the single matching authorization can be reused."""
+    InfluxDB 2.9 no longer returns token values when listing authorizations; then ``probe(current, org_id, bucket_ids,
+    bucket_names)`` (a callable that returns True when ``current`` really is that token; it may raise MintError when it
+    cannot tell, which aborts before anything is deleted) decides whether the single matching authorization is reused."""
     wanted = list(buckets) if kind == "read" else list(buckets)[:1]
-    org_id, ids = find_buckets(dp, base, admin, org, wanted)
+    org_id, ids, names = find_buckets_named(dp, base, admin, org, wanted)
     if kind == "read":
         perms = read_permissions(org_id, ids)
     elif kind == "write":
@@ -122,11 +167,12 @@ def mint(dp, base: str, admin: str, org: str, buckets, current: str, description
     else:
         raise MintError(f"unknown token kind {kind!r}")
     existing = list_by_description(dp, base, admin, org_id, description)
-    if (current and len(existing) == 1
-            and (existing[0].get("token") == current or (not existing[0].get("token") and probe is not None and probe(current)))
-            and existing[0].get("status", "active") == "active"
+    if (current and len(existing) == 1 and existing[0].get("status", "active") == "active"
             and perm_key(existing[0].get("permissions") or []) == perm_key(perms)):
-        return {"token": current, "created": False, "id": existing[0].get("id", ""), "org_id": org_id, "bucket_ids": ids}
+        listed = existing[0].get("token")
+        # Older InfluxDB lists token values; 2.9 does not (empty or missing), so prove it by what the token can do.
+        if listed == current or (not listed and probe is not None and probe(current, org_id, ids, names)):
+            return {"token": current, "created": False, "id": existing[0].get("id", ""), "org_id": org_id, "bucket_ids": ids}
     for auth in existing:
         if auth.get("id"):
             delete_authorization(dp, base, admin, auth["id"])

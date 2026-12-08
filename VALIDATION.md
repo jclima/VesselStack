@@ -88,7 +88,7 @@ Checklist to run on a Pi before relying on them:
     is passed).
 17. `MQTT_BIND_ADDRESS` set to the LAN address: displays reach MQTT while InfluxDB and Prometheus stay on
     loopback; `sudo vesselstackctl display show ID` reports MQTT ready.
-17a. `HOMEASSISTANT_BLUETOOTH=true` on a Pi with bluez running: after `install.sh --start` (or `vesselstackctl start`)
+17a. `HOMEASSISTANT_BLUETOOTH=true` on a Pi with bluez running: after rerunning the installer (`install.sh --start`) or setting it before `vesselstackctl update`
     `docker inspect vesselstack-homeassistant` lists `/run/dbus`, Home Assistant shows the Bluetooth adapter
     under Settings, Devices & services, a real Govee or Victron BLE device is discovered, `vesselstackctl doctor`
     prints the OK Bluetooth line, and `vesselstackctl restart` keeps the mount. With bluez removed the installer

@@ -15,8 +15,11 @@ update with the pinned installer below, `sudo vesselstackctl update <release dir
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. A plain installer rerun now starts or stops the opt-in timers
 (weekly backup, alerts, telemetry) it configured; the update path is still to be exercised on the maintainer's
-boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_BLUETOOTH=true` after updating and run
-`sudo vesselstackctl start`; it gives Home Assistant root-equivalent control of the host (see the
+boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_BLUETOOTH=true` in
+`/opt/vesselstack/config/vesselstack.env` before `sudo vesselstackctl update <release dir>` (the update then renders the
+override and recreates Home Assistant), or, after updating, set it and run `sudo ./install.sh --config
+/opt/vesselstack/config/vesselstack.env --start` from the release directory (`vesselstackctl start` alone does not
+render the override, only the installer does); it gives Home Assistant root-equivalent control of the host (see the
 [README](../README.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
 [changelog](../CHANGELOG.md#0101---2026-12-07).
 
@@ -470,9 +473,9 @@ See "Component versions" in the README.
 
 `sudo vesselstackctl doctor` now also reports:
 
-- **Read-only InfluxDB token fallback.** WARN when the installer could not create the read-only token and
-  stored the admin token as `INFLUXDB_READ_TOKEN` (marker `config/.influx-read-token-fallback`). Fix: rerun
-  the installer once InfluxDB is running. Skipped when InfluxDB is disabled.
+- **Read-only InfluxDB token fallback.** WARN when the installer could not create or verify the read-only token
+  (marker `config/.influx-read-token-fallback`): the stored token was kept, or on a first install none exists yet
+  and the admin token is not used. Fix: rerun the installer or `sudo vesselstackctl update` once InfluxDB is healthy. Skipped when InfluxDB is disabled.
 - **First-run owner accounts.** FAIL while Signal K (Docker mode) or Home Assistant has no owner account, or
   Signal K security is off; OK once claimed; WARN when the service cannot be reached (one 5 s try). Native
   Signal K gets an INFO reminder; existing Signal K mode and a disabled Home Assistant are skipped. Run
