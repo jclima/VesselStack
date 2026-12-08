@@ -323,7 +323,7 @@ The Control Panel's **Displays** tab edits themes and pages, saves, applies to t
 **Headless is the normal case: the Pi needs no screen, keyboard or browser.** On a
 Raspberry Pi running 64-bit Raspberry Pi OS (or Debian) with internet access, SSH into
 it from your laptop (use `ssh -t` so the installer can ask its questions on that
-session), run the pinned release installer and answer the questions in the same terminal:
+session), run the guided installer and answer the questions in the same terminal:
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
