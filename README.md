@@ -3646,7 +3646,9 @@ source and dock-later routes. It records a resumable choice in
 capacity without formatting storage, and labels adapter discovery, traffic,
 fresh readings and saved history as separate evidence. Adding a source,
 equipment and optional features remains separate; integrations are enabled
-through existing Settings and documented local guides. If the boat’s .local
+through existing Settings and documented local guides. **Add features** shows
+requirements and recovery paths for displays, Bluetooth, scheduled backups,
+and history. If the boat’s .local
 name does not resolve, open Homepage using the Pi address shown by
 `sudo vesselstackctl urls` and follow the same link.
 

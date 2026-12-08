@@ -31,7 +31,7 @@ class OwnerSetupTests(unittest.TestCase):
             self.assertEqual(result["boundaries"]["reading"], "not verified")
             self.assertEqual(result["history"].get("status"), "not verified")
             self.assertTrue(result["storage"]["path"])
-            self.assertEqual({item["id"] for item in result["features"]}, {"signalk", "homeassistant", "bluetooth", "history"})
+            self.assertEqual({item["id"] for item in result["features"]}, {"displays", "bluetooth", "backup", "history"})
 
     def test_first_can_observation_is_only_a_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,6 +50,13 @@ class OwnerSetupTests(unittest.TestCase):
         generator = lambda settings: [dict(observed, fresh=True)]
         self.assertEqual(owner_setup._equipment_evidence({}, stale)["status"], "last known")
         self.assertEqual(owner_setup._equipment_evidence({}, generator)["status"], "fresh")
+
+    def test_display_recommendation_follows_observed_source(self):
+        state = {"reading": {"sources": []}, "history": {"status": "not verified"}}
+        self.assertEqual(owner_setup._features({}, state)[0]["status"], "check-source")
+        state["reading"]["sources"] = ["Signal K"]
+        self.assertEqual(owner_setup._features({}, state)[0]["status"], "available")
+        self.assertEqual(owner_setup._features({"DISPLAYS_ENABLE": "true"}, state)[0]["status"], "enabled")
 
     def test_history_requires_a_timestamped_equipment_row(self):
         from datetime import datetime, timezone

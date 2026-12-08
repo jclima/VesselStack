@@ -180,11 +180,34 @@ def _history(settings: dict[str, str], data_dir: str) -> dict[str, Any]:
 
 
 def _features(settings: dict[str, str], state: dict[str, Any]) -> list[dict[str, Any]]:
+    measurements = state["reading"]["sources"]
     return [
-        {"id": "signalk", "label": "Signal K", "status": "reporting" if "Signal K" in state["reading"]["sources"] else "check-source", "action": "Signal K settings", "field": "SIGNALK_URL"},
-        {"id": "homeassistant", "label": "Home Assistant", "status": "reporting" if "Home Assistant" in state["reading"]["sources"] else "check-source", "action": "Home Assistant settings", "field": "HOME_ASSISTANT_URL"},
-        {"id": "bluetooth", "label": "Home Assistant Bluetooth", "status": "enabled" if settings.get("HOMEASSISTANT_BLUETOOTH") == "true" else "optional", "action": "Home Assistant settings", "field": "HOME_ASSISTANT_URL"},
-        {"id": "history", "label": "Local history", "status": "reporting" if state["history"]["status"] == "verified" else "check-source", "action": "Storage settings", "field": "INFLUXDB_RAW_BUCKET"},
+        {
+            "id": "displays", "label": "Instrument displays",
+            "status": "enabled" if settings.get("DISPLAYS_ENABLE") == "true" else
+                      "available" if measurements else "check-source",
+            "detail": "Use a supported display and a reporting source. Enable the bridge in Settings, then use Displays to select readings and check deployment.",
+            "action": "Display settings", "field": "DISPLAYS_ENABLE",
+        },
+        {
+            "id": "bluetooth", "label": "Home Assistant Bluetooth",
+            "status": "enabled" if settings.get("HOMEASSISTANT_BLUETOOTH") == "true" else "optional",
+            "detail": "Requires Home Assistant, a supported adapter and a release with Bluetooth support. Follow the local-host permission and recovery steps in the guide.",
+            "action": "Bluetooth setup and recovery",
+            "guide": "https://github.com/jclima/VesselStack#bluetooth-for-home-assistant",
+        },
+        {
+            "id": "backup", "label": "Scheduled backups",
+            "status": "enabled" if settings.get("VESSELSTACK_BACKUP_SCHEDULE") in ("daily", "weekly") else "optional",
+            "detail": "Choose mounted backup media and a schedule. Use Maintenance to check the last run or retry a backup.",
+            "action": "Backup settings", "field": "VESSELSTACK_BACKUP_SCHEDULE",
+        },
+        {
+            "id": "history", "label": "Local history",
+            "status": "reporting" if state["history"]["status"] == "verified" else "check-source",
+            "detail": "Requires running InfluxDB and a feed configured to store readings. Recheck the bucket and the Signal K data path if no rows appear.",
+            "action": "Storage settings", "field": "INFLUXDB_RAW_BUCKET",
+        },
     ]
 
 

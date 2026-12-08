@@ -1,7 +1,7 @@
 let ownerSetupState = null;
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
-  reporting: "Reporting", "check-source": "Check source", enabled: "Enabled", optional: "Optional",
+  reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", optional: "Optional", available: "Source ready",
 };
 
 function ownerSetupMessage(text, kind = "info") {
@@ -30,7 +30,10 @@ function ownerEvidence(state) {
   $("#owner-setup-features").innerHTML = state.features.map((feature) => `
     <article class="comp">
       <div class="top"><h3>${escapeHtml(feature.label)}</h3><span class="status">${escapeHtml(setupLabels[feature.status])}</span></div>
-      <button type="button" data-owner-setting="${escapeHtml(feature.field)}">${escapeHtml(feature.action)}</button>
+      <p class="small">${escapeHtml(feature.detail)}</p>
+      ${feature.guide
+        ? `<a href="${escapeHtml(feature.guide)}">${escapeHtml(feature.action)}</a>`
+        : `<button type="button" data-owner-setting="${escapeHtml(feature.field)}">${escapeHtml(feature.action)}</button>`}
     </article>`).join("");
 }
 
