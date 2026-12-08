@@ -22,14 +22,16 @@ import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _repo_root = next((parent for parent in Path(__file__).resolve().parents if (parent / "common").is_dir()), Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(_repo_root))
+from common import equipment as equipment_registry
 from common.config_registry import SETTINGS, effective_chat_port, load_effective_chat_endpoint
 
 # Keys read from each env file. Nothing outside these sets is ever kept.
 VESSELSTACK_KEYS = frozenset({
-    "BOAT_NAME", "VESSELSTACK_DISABLED_COMPONENTS", "VESSELSTACK_WEB_BIND_ADDRESS",
+    "BOAT_NAME", "BOAT_TIMEZONE", "VESSELSTACK_DISABLED_COMPONENTS", "VESSELSTACK_WEB_BIND_ADDRESS",
     "VESSELSTACK_DATA_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "HOMEPAGE_PORT",
     "HOMEPAGE_THEME", "HOMEPAGE_COLUMNS", "HOMEPAGE_HEADING", "HOMEPAGE_CLOCK",
     "HOMEPAGE_ALLOWED_HOSTS_EXTRA", "GRAFANA_PORT", "INFLUXDB_PORT", "PROMETHEUS_PORT",
@@ -502,6 +504,16 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
              tunnel="Open the Control Panel through an SSH tunnel, then its Displays tab",
              path="/?tab=displays", monitor_host=False)
 
+    # Equipment is always available in the owner Control Panel, including on
+    # loopback-only installs.  Keep the normal tunnel guidance and never
+    # expose a telemetry endpoint from Homepage.
+    panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
+    panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
+    link("Equipment", "Boat", "Pin an observed reading",
+         panel_port, panel_bind,
+         tunnel="Open the Control Panel through an SSH tunnel, then its Equipment tab",
+         path="/?tab=equipment", monitor_host=False)
+
     if env.get("NODERED_ENABLE", "false") == "true":
         link("Node-RED", "Data", "Flow editor (sign-in required)", port_of(env.get("NODERED_PORT"), 1880),
              env.get("NODERED_BIND_ADDRESS") or "127.0.0.1",
@@ -524,6 +536,26 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
                           "USER@HOST (SSH tunnel), or: sudo vesselstackctl panel-access lan"))
     else:
         link("Control Panel", "System", "Settings and updates (token required)", panel_port, panel_bind)
+    return tiles
+
+
+def pinned_tiles(config: Path, env: dict[str, str], hostname: str) -> list[Tile]:
+    panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
+    panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
+    base = None if bind_kind(panel_bind) == "loopback" else f"http://{hostname}.local:{panel_port}/?tab=equipment"
+    try:
+        zone = ZoneInfo(env.get("BOAT_TIMEZONE") or "UTC")
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("UTC")
+    tiles = []
+    for record in equipment_registry.load(config)["equipment"]:
+        if not record["pinned"] or "replaced_at" in record:
+            continue
+        seen = equipment_registry.timestamp(record["observed_at"]).astimezone(zone)
+        observed = seen.strftime("%d %b %Y, %H:%M %Z")
+        tiles.append(Tile(record["name"], "Pinned equipment",
+                          f'{record["value"]:g} {record["unit"]} · Last observed {observed}',
+                          f"{base}&equipment={record['id']}" if base else None))
     return tiles
 
 
@@ -712,7 +744,12 @@ def render(root: Path, hostname: str, brand_icon: Path | None) -> list[str]:
     finally:
         os.close(custom_fd)
 
-    services = services_yaml(build_tiles(env, hostname))
+    tiles = build_tiles(env, hostname)
+    try:
+        tiles.extend(pinned_tiles(root / "config", env, hostname))
+    except (OSError, ValueError):
+        warnings.append("Equipment records could not be read. The rest of the dashboard is available.")
+    services = services_yaml(tiles)
     custom_services, problem = read_custom(custom_dir / "services.yaml")
     if problem:
         warnings.append(f"Skipping {custom_dir / 'services.yaml'}: {problem}")

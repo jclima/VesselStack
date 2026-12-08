@@ -73,6 +73,7 @@
     <div id="app" hidden>
       <nav class="tabs" role="tablist" aria-label="Control Panel sections">
         <button id="tab-home" class="active" role="tab" aria-selected="true" aria-controls="home" data-tab="home" type="button">Home</button>
+        <button id="tab-equipment" role="tab" aria-selected="false" aria-controls="equipment" data-tab="equipment" type="button" tabindex="-1">Equipment</button>
         <button id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" data-tab="settings" type="button" tabindex="-1">Settings</button>
         <button id="tab-displays" role="tab" aria-selected="false" aria-controls="displays" data-tab="displays" type="button" tabindex="-1">Displays</button>
         <button id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" data-tab="updates" type="button" tabindex="-1">Updates<span id="update-badge" class="badge" hidden></span></button>
@@ -101,6 +102,37 @@
           </div>
           <div id="component-grid" class="grid"></div>
         </section>
+      </section>
+
+      <section id="equipment" class="tab-panel" role="tabpanel" aria-labelledby="tab-equipment" hidden>
+        <div class="pagehead"><h1>Equipment</h1><p>Add a battery bank or generator-hours reading from a configured local Signal K or Home Assistant feed. Pinned readings are snapshots; the source remains available for an authorized fresh view.</p></div>
+        <div id="equipment-notice" class="banner info" hidden role="status"></div>
+        <section class="card" aria-labelledby="equipment-add-title">
+          <h2 id="equipment-add-title">Add equipment</h2>
+          <div class="row">
+            <label>Reading
+              <select id="equipment-kind">
+                <option value="battery">Battery bank voltage</option>
+                <option value="generator-hours">Generator hours</option>
+              </select>
+            </label>
+            <button id="equipment-discover" type="button" class="primary">Find configured feeds</button>
+          </div>
+          <ul id="equipment-feeds" class="small muted" aria-label="Feed status"></ul>
+          <div id="equipment-candidates" class="grid" aria-live="polite"></div>
+          <div class="row">
+            <label>Equipment name<input id="equipment-name" maxlength="80" autocomplete="off" placeholder="e.g. House battery"></label>
+            <button id="equipment-pin" type="button" class="primary" disabled>Pin to dashboard</button>
+            <button id="equipment-save-later" type="button">Save for later</button>
+          </div>
+          <p class="small muted">A pin shows your chosen name, value and observation time on the local dashboard.</p>
+          <p id="equipment-settings-help" class="small muted">Set the feed address or Home Assistant token in
+            <button type="button" class="quiet" data-tab-link="settings">Settings</button>.
+            For a secured Signal K server, use <code>sudo vesselstackctl signalk-token request</code>
+            on the boat computer and approve the request in Signal K.
+          </p>
+        </section>
+        <section aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
       </section>
 
       <section id="settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>

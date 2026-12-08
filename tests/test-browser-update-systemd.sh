@@ -72,11 +72,10 @@ version=$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")
 
 install -d -m 0700 -o root -g root "$FIXTURE" "$FIXTURE/config" "$FIXTURE/installer" "$FIXTURE/control-panel"
 [[ "$(stat -c '%u' -- "$FIXTURE")" == 0 && "$(stat -c '%a' -- "$FIXTURE")" == 700 ]] || fail "fixture root is not root-owned mode 0700"
-cp -a "$REPO_ROOT/control-panel/app.py" "$REPO_ROOT/control-panel/browser_updates.py" "$FIXTURE/control-panel/"
+cp -a "$REPO_ROOT"/control-panel/*.py "$FIXTURE/control-panel/"
 cp -a "$REPO_ROOT/control-panel/static" "$FIXTURE/control-panel/"
 install -d -m 0755 "$FIXTURE/common"
-cp -a "$REPO_ROOT/common/vesselstack_auth.py" "$FIXTURE/common/"
-cp -a "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/env_file.py" "$REPO_ROOT/common/lifecycle_lock.py" "$FIXTURE/common/"
+cp -a "$REPO_ROOT"/common/*.py "$FIXTURE/common/"
 cp "$REPO_ROOT/VERSION" "$FIXTURE/installer/VERSION"
 cat > "$FIXTURE/config/vesselstack.env" <<EOF
 VESSELSTACK_ROOT=$FIXTURE

@@ -37,6 +37,17 @@ from common.config_registry import (
 from common.lifecycle_lock import LifecycleLock, LifecycleLockError
 from common import component_versions as _component_versions
 from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
+from common import equipment as equipment_registry
+
+try:
+    from equipment import discover as equipment_discover
+except ImportError:
+    import importlib.util as _importlib_util
+    _equipment_spec = _importlib_util.spec_from_file_location("vesselstack_equipment", Path(__file__).with_name("equipment.py"))
+    assert _equipment_spec and _equipment_spec.loader
+    _equipment = _importlib_util.module_from_spec(_equipment_spec)
+    _equipment_spec.loader.exec_module(_equipment)
+    equipment_discover = _equipment.discover
 
 try:
     from browser_updates import installed_version, install_in_progress, release_catalog, read_operation, public_operation, release_snapshot, running_identity, acquire_slot, release_slot, start_detached
@@ -676,6 +687,17 @@ def public_configuration() -> dict[str, Any]:
             )
         fields.append(spec)
     return {"sections": SECTIONS, "fields": fields, "values": result, "overridden": sorted(overridden & {s["key"] for s in FIELDS if s["source"] == "chat"})}
+
+
+def sync_equipment_dashboard(slot) -> bool:
+    kwargs = {"env": slot.child_env(child_environment()), "pass_fds": slot.pass_fds()} if isinstance(slot, LifecycleSlot) else {"env": child_environment()}
+    try:
+        completed = subprocess.run([str(CTL), "homepage", "sync", "--strict-cache"], check=False,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=12, **kwargs)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
 
 
 def take_lifecycle_slot():
@@ -1997,6 +2019,35 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json(500, {"error": "The display tool failed unexpectedly."})
 
+    def post_equipment(self, path: str, payload: dict[str, Any]) -> None:
+        config = ROOT / "config"
+        try:
+            slot = take_lifecycle_slot()
+        except (ValueError, OSError, LifecycleLockError):
+            self.send_json(409, {"error": "VesselStack is busy. Try saving again in a moment."})
+            return
+        try:
+            document = equipment_registry.load(config)
+            if path.endswith("/draft"):
+                saved = equipment_registry.draft(document, payload)
+                equipment_registry.write(config, document)
+                response = {"ok": True, "draft": saved}
+            else:
+                signature, request_id, record = equipment_registry.selection(document, payload)
+                if record is None:
+                    readings = equipment_discover(parse_env(VESSEL_ENV), signature[0])["candidates"]
+                    selected = next((item for item in readings if item["id"] == signature[2]), None)
+                    record = equipment_registry.pin(document, signature, request_id, selected)
+                    equipment_registry.write(config, document)
+                response = {"ok": True, "equipment": record, "dashboard_pending": not sync_equipment_dashboard(slot)}
+            self.send_json(200, response)
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except OSError:
+            self.send_json(503, {"error": "The equipment registry could not be saved."})
+        finally:
+            release_lifecycle_slot(slot)
+
     def do_GET(self) -> None:
         self._auth_cached = _UNSET
         if not self.host_allowed():
@@ -2016,6 +2067,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"devices": store.list_devices(self.current_device_id()), "max_devices": vsauth.MAX_DEVICES, "passphrase_set": store.passphrase_set(), "via": (self.auth_context() or {}).get("kind", "token")})
             elif path == "/api/config":
                 self.send_json(200, public_configuration())
+            elif path in {"/api/equipment", "/api/equipment/discover"}:
+                try:
+                    if path.endswith("/discover"):
+                        kind = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("kind", ["battery"])[0]
+                        response = equipment_discover(parse_env(VESSEL_ENV), kind)
+                    else:
+                        response = equipment_registry.public(equipment_registry.load(ROOT / "config"))
+                    self.send_json(200, response)
+                except ValueError as exc:
+                    self.send_json(400, {"error": str(exc)})
+                except OSError:
+                    self.send_json(503, {"error": "The equipment registry could not be opened."})
             elif path == "/api/status":
                 persisted = public_operation(ROOT)
                 memory = OPERATIONS.public()
@@ -2086,6 +2149,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/displays/"):
                 self.post_displays(path, payload)
+                return
+            if path in {"/api/equipment/draft", "/api/equipment/pin"}:
+                self.post_equipment(path, payload)
                 return
             if path == "/api/config":
                 updates = payload.get("settings", payload)
