@@ -961,13 +961,7 @@ if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] \
     && { [ "$OFFLINE" = true ] || [ "$DRY_RUN" -eq 1 ]; }; then
     preload_check_args=(--mode "$SIGNALK_MODE" --data "$VESSELSTACK_DATA" --check)
     [ "$OFFLINE" = true ] && preload_check_args+=(--offline)
-    preload_check_rc=0
-    python3 "$SCRIPT_DIR/scripts/preload-signalk-vesseltwin.py" "${preload_check_args[@]}" || preload_check_rc=$?
-    case "$preload_check_rc" in
-        0) ;;
-        12) echo "WARN: the optional VesselTwin Signal K plugin is unavailable; continuing locally and retaining the preload preference for a later retry." >&2 ;;
-        *) exit "$preload_check_rc" ;;
-    esac
+    python3 "$SCRIPT_DIR/scripts/preload-signalk-vesseltwin.py" "${preload_check_args[@]}"
 fi
 
 # Everything that can fail for lack of a network, an image, a wheel or a supported
@@ -1641,14 +1635,8 @@ if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] &
     PLUGIN_STAGE=$(mktemp -d "${TMPDIR:-/tmp}/vesselstack-signalk-plugin-stage.XXXXXX")
     chmod 0700 "$PLUGIN_STAGE"
     trap 'rm -rf -- "$PLUGIN_STAGE"; cleanup_env_temps' EXIT
-    preload_prepare_rc=0
     python3 "$SCRIPT_DIR/scripts/preload-signalk-vesseltwin.py" --mode "$SIGNALK_MODE" --data "$VESSELSTACK_DATA" \
-        --stage "$PLUGIN_STAGE" --prepare || preload_prepare_rc=$?
-    case "$preload_prepare_rc" in
-        0) ;;
-        12) echo "WARN: the optional VesselTwin Signal K plugin is unavailable; continuing locally and retaining the preload preference for a later retry." >&2; rm -rf -- "$PLUGIN_STAGE"; PLUGIN_STAGE= ;;
-        *) exit "$preload_prepare_rc" ;;
-    esac
+        --stage "$PLUGIN_STAGE" --prepare
 fi
 # Everything the MQTT access sync would reject is checked here, read-only and
 # before anything is changed, so a dry run (and "vesselstackctl update", which
@@ -2948,7 +2936,7 @@ configure_signalk_datapath() {
 }
 
 SIGNALK_PLUGIN_INSTALLED=0
-if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] && { [ "$OFFLINE" = true ] || [ -n "$PLUGIN_STAGE" ]; }; then
+if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ]; then
     preload_args=(--mode "$SIGNALK_MODE" --data "$VESSELSTACK_DATA" --uid "$SIGNALK_CONTAINER_UID" --gid "$SIGNALK_CONTAINER_GID")
     if [ "$OFFLINE" = true ]; then
         preload_args+=(--offline --check)
@@ -2962,7 +2950,6 @@ if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] &
     case "$preload_rc" in
         0) ;;
         10) SIGNALK_PLUGIN_INSTALLED=1 ;;
-        12) echo "WARN: the optional VesselTwin Signal K plugin is unavailable; continuing locally and retaining the preload preference for a later retry." >&2 ;;
         *) exit "$preload_rc" ;;
     esac
 fi

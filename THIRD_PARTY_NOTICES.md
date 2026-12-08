@@ -45,7 +45,7 @@ upstream font.
 
 ## signalk-vesseltwin
 
-Managed Signal K installs may preload `signalk-vesseltwin` 0.2.4 from npm using
+Managed Signal K installs may preload `signalk-vesseltwin` 0.2.3 from npm using
 an immutable SHA-512 pin. It is an optional third-party plugin; upstream
 license and notices remain authoritative. See the [upstream repository](https://github.com/jclima/signalk-vesseltwin)
 and its Apache-2.0 license. The pinned package declares no runtime dependencies.

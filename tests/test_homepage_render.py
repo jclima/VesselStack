@@ -86,11 +86,8 @@ class TilesTests(unittest.TestCase):
 
     def test_default_tiles_follow_the_enabled_components(self):
         _, services = self.tiles()
-        for name in ("Boat Chat", "Home Assistant", "Signal K", "Grafana", "Control Panel", "VesselTwin connection guide"):
+        for name in ("Boat Chat", "Home Assistant", "Signal K", "Grafana", "Control Panel"):
             self.assertIn(f'- "{name}":', services)
-        guide = services.split('- "VesselTwin connection guide":')[1].split("- \"")[0]
-        self.assertIn('href: "https://www.vesseltwin.io/connected-boat"', guide)
-        self.assertNotIn("siteMonitor", guide)
         self.assertIn('href: "http://boat.local:43000"', services)
         self.assertNotIn('"AIS"', services)
         self.assertNotIn('"Displays"', services)
@@ -201,8 +198,7 @@ class TilesTests(unittest.TestCase):
         self.assertIn("disableUpdateCheck: true", settings)
         self.assertIn("/icons/vesselstack.png", settings)
         self.assertEqual((fixture.root / "config" / "homepage-icons" / "vesselstack.png").read_bytes(), ICON.read_bytes())
-        self.assertNotRegex(settings + fixture.read("widgets.yaml") + fixture.read("services.yaml"), r"https?://(?!(boat\.local|host\.docker\.internal|www\.vesseltwin\.io/connected-boat))")
-        self.assertNotIn("connected-boat", fixture.read("custom.js"))
+        self.assertNotRegex(settings + fixture.read("widgets.yaml") + fixture.read("services.yaml"), r"https?://(?!(boat\.local|host\.docker\.internal))")
         self.assertIn('"boat.local"', fixture.read("custom.js"))
         # The Docker integration is empty: the socket is never offered to Homepage.
         self.assertNotRegex(fixture.read("docker.yaml"), r"(?m)^[^#\s-]")

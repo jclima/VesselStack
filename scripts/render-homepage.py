@@ -444,12 +444,6 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
     host = f"{hostname}.local"
     tiles: list[Tile] = []
 
-    # Keep the optional cloud path discoverable without making dashboard loads
-    # call the external site. This must remain a plain href-only tile.
-    tiles.append(Tile("VesselTwin connection guide", "Boat",
-                      "Connect selected boat readings to VesselTwin",
-                      "https://www.vesseltwin.io/connected-boat"))
-
     def link(name: str, group: str, description: str, port: int, bind: str, *,
              tunnel: str = "", path: str = "", monitor_host: bool = True) -> None:
         kind = bind_kind(bind)

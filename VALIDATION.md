@@ -256,6 +256,9 @@ image, so it is not part of the repository's test layout.
 
 Test level only. Nothing here was run on a Raspberry Pi, a boat, a CAN gateway, a Bluetooth adapter, a real Signal K or Home
 Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFICATION.md`) has no recorded run.
+The `signalk-vesseltwin` 0.2.4 pin, the fail-open preload, the wider SocketCAN provider detection and the Homepage VesselTwin
+guide tile are held for 0.11.1 and are not part of 0.11.0; the counts below were recorded before that hold, so the focused
+datapath, preload and Homepage suites now run without those changes' tests and the totals differ by them.
 
 - Python regressions on macOS: `tests/test_equipment.py` (8), `tests/test_owner_setup.py`, `tests/test_homepage_render.py`,
   `tests/test_signalk_datapath.py` and `tests/test_signalk_vesseltwin.py`: 104 passed, 2 skipped (the two Linux-only preload
@@ -275,7 +278,7 @@ Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFI
 - Not run: `tests/test-browser-update-systemd.sh` (needs real systemd as root; its fixture now copies all of `common/*.py` and
   `control-panel/*.py`), the other CI shell suites that need root on Linux, and every hardware check: a Homepage showing a pinned
   Equipment tile on a real boat, Signal K and Home Assistant reads through Equipment, the first-install one-liner against the
-  published Latest release (it resolves only after the release is published), and the 0.2.4 preload against the live npm archive.
+  published Latest release (it resolves only after the release is published).
 
 ## Historical 0.3.0 validation (schema 1.3)
 

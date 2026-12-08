@@ -4,11 +4,10 @@ from __future__ import annotations
 import argparse, base64, ctypes, errno, hashlib, io, json, os, shutil, stat, sys, tarfile, tempfile, urllib.request
 from pathlib import Path
 
-URL = "https://registry.npmjs.org/signalk-vesseltwin/-/signalk-vesseltwin-0.2.4.tgz"
-SHA512 = "w9WDLsKlgAcjJtTOmRK+CmB6sDUqdrBAdhvk1zrBiITJgozFmH+nleIH5I6bPC/tbDhmFEOTbgupYWvMxI8fxQ=="
-NAME, VERSION = "signalk-vesseltwin", "0.2.4"
+URL = "https://registry.npmjs.org/signalk-vesseltwin/-/signalk-vesseltwin-0.2.3.tgz"
+SHA512 = "wEIzPshHvLWr5XZ1qaFgzmojs7RzbyaSPs2eOABgkg2Z45IPYVxLw09FqGG35I1M5Tu9qSNcjeHpdZ1WKIwKYg=="
+NAME, VERSION = "signalk-vesseltwin", "0.2.3"
 EXIT_INSTALLED = 10  # exit status when this run newly installed the plugin (callers may restart Signal K)
-EXIT_UNAVAILABLE = 12  # optional archive could not be reached/read; callers may continue locally
 MAX_ARCHIVE, MAX_UNPACKED, MAX_MEMBERS = 2 * 1024 * 1024, 8 * 1024 * 1024, 2000
 
 def fail(message: str) -> "NoReturn":
@@ -17,7 +16,7 @@ def fail(message: str) -> "NoReturn":
 def checked(raw: bytes) -> bytes:
     if len(raw) > MAX_ARCHIVE: fail("archive exceeds the 2 MiB safety limit")
     if base64.b64encode(hashlib.sha512(raw).digest()).decode() != SHA512:
-        fail("archive integrity check failed (expected the immutable 0.2.4 pin)")
+        fail("archive integrity check failed (expected the immutable 0.2.3 pin)")
     return raw
 
 def validate(raw: bytes) -> list[tuple[str, bytes, bool]]:
@@ -51,7 +50,7 @@ def validate(raw: bytes) -> list[tuple[str, bytes, bool]]:
     try: metadata = json.loads(next(d for p, d, _ in entries if p == "package/package.json"))
     except Exception as exc: fail(f"package.json is unreadable: {exc}")
     if metadata.get("name") != NAME or metadata.get("version") != VERSION:
-        fail("package.json identity does not match signalk-vesseltwin 0.2.4")
+        fail("package.json identity does not match signalk-vesseltwin 0.2.3")
     if metadata.get("dependencies") or metadata.get("optionalDependencies"):
         fail("pinned plugin unexpectedly declares runtime dependencies")
     return entries
@@ -89,9 +88,7 @@ def fetch_archive(args) -> bytes:
         if override:
             with Path(override).open("rb") as source: return source.read(MAX_ARCHIVE + 1)
         with urllib.request.urlopen(URL, timeout=args.timeout) as response: return response.read(MAX_ARCHIVE + 1)
-    except (OSError, TimeoutError, urllib.error.URLError) as exc:
-        print(f"VesselTwin preload: optional archive unavailable: {exc}", file=sys.stderr)
-        raise SystemExit(EXIT_UNAVAILABLE)
+    except Exception as exc: fail(f"could not read pinned archive: {exc}")
 
 def load_staged(stage: Path) -> bytes:
     path = stage / "plugin.tgz"
@@ -203,9 +200,7 @@ def main() -> int:
     if args.mode == "existing": return 0
     target = target_for(args.data)
     if existing(target): return 0
-    if args.offline:
-        print(f"VesselTwin preload: optional plugin unavailable offline for managed {args.mode} SignalK; continuing without it", file=sys.stderr)
-        return EXIT_UNAVAILABLE
+    if args.offline: fail(f"managed {args.mode} SignalK has no preloaded plugin; rerun online with SIGNALK_VESSELTWIN_PRELOAD=true or set it false")
     if args.check:
         validate(fetch_archive(args)); print("VesselTwin preload: pinned archive is valid and ready"); return 0
     if not args.stage: fail("--prepare/--publish requires --stage")
