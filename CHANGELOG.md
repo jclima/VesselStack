@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ### Added
 
+- **Setup wizard asks about Home Assistant history in InfluxDB.** New yes/no question "Record Home Assistant history in
+  InfluxDB?" (`HOMEASSISTANT_INFLUXDB`, default no), asked only while Home Assistant and InfluxDB are both enabled. Yes only
+  sets the setting; run `sudo vesselstackctl ha-influx enable` afterwards. The bootstrap test scripts one more answer.
+  Rollback: revert this change; the setting stays settable in `vesselstack.env`.
 - **`ha-influx`: `HOME_ASSISTANT_URL` is validated and connected to as one canonical URL.** The check used to drop a `%zone`,
   a `/prefix` and brackets before testing the host, while the connection used the original text (`127.0.0.1%x` passed the
   check but could connect elsewhere). The host is now parsed exactly (no stripping), a `%zone` is accepted only on a

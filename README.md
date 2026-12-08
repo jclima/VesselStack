@@ -1443,7 +1443,9 @@ not stored. If a hand-made entry was adopted, its old token is not revoked autom
 token (InfluxDB 2.9 hides token values, so it is judged by one empty write that must succeed and one query that must be refused);
 an entry holding any other token, for example an administrator's, is reconfigured. `rotate` replaces the write token without a restart.
 
-**Setting.** `HOMEASSISTANT_INFLUXDB` (`false` by default) is set to `true` by `enable` and back by `disable`. The installer
+**Setting.** `HOMEASSISTANT_INFLUXDB` (`false` by default) is set to `true` by `enable` and back by `disable`. The setup wizard asks
+"Record Home Assistant history in InfluxDB?" (default no) in the Home Assistant section, only while Home Assistant and InfluxDB
+are both enabled; answering yes only sets the setting, you still run `sudo vesselstackctl ha-influx enable` afterwards. The installer
 only checks it: it prints `run: sudo vesselstackctl ha-influx enable` when the setting is `true` but the entry is missing, and
 it never creates the entry or writes the filters package itself (that needs the administrator token). The setting counts as
 off while Home Assistant or InfluxDB is disabled. `HOMEASSISTANT_VERSION` overrides older than the InfluxDB UI setup make
