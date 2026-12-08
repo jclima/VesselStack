@@ -648,6 +648,8 @@ class HA:
         """Home Assistant's own, current list of its InfluxDB entries (entry_id, domain, title, source, state, disabled_by; never
         the entry data). Unlike entries(), an answer that is not a list is a failure rather than 'none'."""
         status, body = self.call("GET", "/api/config/config_entries/entry?domain=influxdb")
+        if status in (401, 403):
+            raise Fail("Home Assistant rejected that token (create a long-lived access token on your profile page and paste it)")
         if status != 200 or not isinstance(body, list):
             raise Fail(f"Home Assistant answered {status} to the list of its InfluxDB entries")
         return [e for e in body if isinstance(e, dict) and e.get("domain", "influxdb") == "influxdb" and e.get("entry_id")]

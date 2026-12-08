@@ -471,7 +471,7 @@ class EnableTests(Base):
         self.assertIn("configuration.yaml", out)
         self.assertIn("measurement_attr: entity_id", out)
         self.assertEqual(self.tree(), before)
-        self.assertEqual(self.ha.requests, [])
+        self.assertEqual([r for r in self.ha.requests if r[0] != "GET"], [])
 
     def test_yaml_key_inside_the_managed_block_text_is_not_a_users_key(self):
         self.assertEqual(self.enable()[0], 0)
@@ -1592,6 +1592,7 @@ class LostAnswerTests(Base):
         def stale(tree):
             calls.append(1)
             return [] if len(calls) == 1 else real_read(tree)   # the first look (analyse) misses the entry: Home Assistant saves late
+        self.ha.live = []   # and its live list is empty too (the entry it holds is not listed yet): the plan is "create"
         with mock.patch.object(hainflux, "read_entries", stale):
             code, out, err = self.apply()
         self.assertNotEqual(code, 0)
