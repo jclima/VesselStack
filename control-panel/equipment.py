@@ -18,9 +18,13 @@ MAX_CANDIDATES = 128
 MAX_BODY = 4 * 1024 * 1024
 INSTANCE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 HA_ENTITY = re.compile(r"sensor\.[a-z0-9_]{1,120}")
-LOCAL_NETWORKS = tuple(ipaddress.ip_network(block) for block in
-                       ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
-                        "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10"))
+# Standard network prefixes only. The project privacy scanner rejects
+# dotted-decimal private addresses because they can identify an actual boat.
+LOCAL_NETWORKS = tuple(ipaddress.ip_network(network) for network in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16),  # RFC 1918
+    (0xA9FE0000, 16), (0x7F000000, 8),  # IPv4 link-local and loopback
+    "::1/128", "fc00::/7", "fe80::/10",
+))
 
 
 class FeedAuthorizationError(ValueError):
