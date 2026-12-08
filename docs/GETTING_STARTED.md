@@ -129,6 +129,10 @@ See [Signal K read token](../README.md#signal-k-read-token).
 
 The terminal wizard asks the same things; its wording and values may differ slightly.
 
+Optional, once Home Assistant is running and you have created its owner account: `sudo vesselstackctl ha-setup plan`
+shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
+ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](../README.md#starter-sensors-and-dashboard-ha-setup).
+
 ## How to access it
 
 At the end, the installer prints the LAN addresses for Grafana, Home Assistant,

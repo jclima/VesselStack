@@ -1,0 +1,272 @@
+{
+  "name": "Fixture Boat",
+  "navigation": {
+    "speedOverGround": {
+      "value": 5.14,
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "$source": "test.source",
+      "meta": {
+        "units": "m/s"
+      }
+    },
+    "courseOverGroundTrue": {
+      "value": 1.2,
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "$source": "test.source",
+      "meta": {
+        "units": "rad"
+      }
+    },
+    "headingMagnetic": {
+      "value": 6.2,
+      "timestamp": "2026-01-01T12:00:00.000Z",
+      "$source": "test.source",
+      "meta": {
+        "units": "rad"
+      }
+    }
+  },
+  "environment": {
+    "depth": {
+      "belowTransducer": {
+        "value": 4.5,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "m"
+        }
+      }
+    },
+    "tide": {
+      "heightHigh": {
+        "value": 2.1,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "m"
+        }
+      },
+      "heightLow": {
+        "value": 0.3,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "m"
+        }
+      },
+      "state": {
+        "value": "rising",
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source"
+      }
+    }
+  },
+  "propulsion": {
+    "port": {
+      "revolutions": {
+        "value": 25,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "Hz"
+        }
+      },
+      "temperature": {
+        "value": 350.15,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "K"
+        }
+      },
+      "oilPressure": {
+        "value": 310000,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "Pa"
+        }
+      },
+      "engineLoad": {
+        "value": 0.4,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "ratio"
+        }
+      },
+      "fuel": {
+        "rate": {
+          "value": 5e-06,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "m3/s"
+          }
+        }
+      },
+      "alternatorVoltage": {
+        "value": 13.8,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "V"
+        }
+      },
+      "runTime": {
+        "value": 360000,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "s"
+        }
+      }
+    },
+    "starboard": {
+      "revolutions": {
+        "value": 25.5,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "Hz"
+        }
+      },
+      "coolantTemperature": {
+        "value": 351.15,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "K"
+        }
+      },
+      "oilPressure": {
+        "value": 305000,
+        "timestamp": "2026-01-01T12:00:00.000Z",
+        "$source": "test.source",
+        "meta": {
+          "units": "Pa"
+        }
+      },
+      "fuel": {
+        "rate": {
+          "value": 4.9e-06,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "m3/s"
+          }
+        }
+      }
+    }
+  },
+  "electrical": {
+    "batteries": {
+      "shunt": {
+        "capacity": {
+          "stateOfCharge": {
+            "value": 0.82,
+            "timestamp": "2026-01-01T12:00:00.000Z",
+            "$source": "test.source",
+            "meta": {
+              "units": "ratio"
+            }
+          },
+          "timeRemaining": {
+            "value": 72000,
+            "timestamp": "2026-01-01T12:00:00.000Z",
+            "$source": "test.source",
+            "meta": {
+              "units": "s"
+            }
+          }
+        },
+        "voltage": {
+          "value": 13.1,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "V"
+          }
+        },
+        "current": {
+          "value": 4.5,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "A"
+          }
+        },
+        "power": {
+          "value": 59,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "W"
+          }
+        }
+      },
+      "start": {
+        "voltage": {
+          "value": 12.7,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "V"
+          }
+        }
+      }
+    }
+  },
+  "tanks": {
+    "fuel": {
+      "0": {
+        "currentLevel": {
+          "value": 0.6,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "ratio"
+          }
+        },
+        "currentVolume": {
+          "value": 0.3,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "m3"
+          }
+        }
+      },
+      "1": {
+        "currentLevel": {
+          "value": 0.55,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "ratio"
+          }
+        },
+        "currentVolume": {
+          "value": 0.28,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "m3"
+          }
+        }
+      }
+    },
+    "freshWater": {
+      "0": {
+        "currentLevel": {
+          "value": 0.9,
+          "timestamp": "2026-01-01T12:00:00.000Z",
+          "$source": "test.source",
+          "meta": {
+            "units": "ratio"
+          }
+        }
+      }
+    }
+  }
+}

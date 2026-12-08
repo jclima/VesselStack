@@ -22,7 +22,7 @@ python3 -m py_compile "$ROOT/scripts/pin-displays-requirements.py"
 python3 -m py_compile "$ROOT/control-panel/app.py"
 python3 -m py_compile "$ROOT/common/vesselstack_auth.py" "$ROOT/common/vesselstack_authctl.py" "$ROOT/common/qrcodegen.py" "$ROOT/common/env_file.py"
 python3 -m py_compile "$ROOT/vesselstack-wizard.py"
-for f in "$ROOT"/displays/*.py "$ROOT"/tests/fixtures/*.py; do python3 -m py_compile "$f"; done
+for f in "$ROOT"/displays/*.py "$ROOT"/ha-setup/*.py "$ROOT"/tests/fixtures/*.py; do python3 -m py_compile "$f"; done
 python3 -m json.tool "$ROOT/displays/boards/registry.json" >/dev/null
 python3 "$ROOT/displays/displayctl.py" validate >/dev/null
 # The ESPHome image pin lives in displays/esphome/IMAGE only; the README or docs/DISPLAYS.md must quote the same digest.
@@ -103,8 +103,13 @@ if grep -rnE "sed .*image:.*\\\\\(" "$ROOT/tests" "$ROOT/scripts" "$ROOT/display
     exit 1
 fi
 test "$(find "$ROOT/templates/homeassistant/blueprints" -name '*.yaml' | wc -l)" -eq 3
-grep -q 'sensor.vesselstack_battery_voltage' \
-    "$ROOT/templates/homeassistant/lovelace-vesselstack.example.yaml"
+test ! -e "$ROOT/templates/homeassistant/lovelace-vesselstack.example.yaml"
+for f in hasetup.py hasetup_render.py hainflux.py inventory.py yamlout.py readings.json signalk.jinja; do test -s "$ROOT/ha-setup/$f"; done
+grep -qF 'ha-setup' "$ROOT/build-package.sh"
+grep -qF "ha-setup/hainflux.py" "$ROOT/build-package.sh"
+grep -qF "common/influx_tokens.py" "$ROOT/build-package.sh"
+test -s "$ROOT/common/influx_tokens.py"
+"$ROOT/scripts/vesselstackctl" --help | grep -qF "ha-influx [status|plan|enable|disable|rotate|check]"
 "$ROOT/scripts/vesselstackctl" --help | grep -qF 'backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]'
 "$ROOT/scripts/vesselstackctl" --help | grep -q 'reindex  *Rebuild Boat Chat'
 test -x "$ROOT/scripts/memory-index.sh"

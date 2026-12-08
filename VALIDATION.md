@@ -109,6 +109,84 @@ Checklist to run on a Pi before relying on them:
     Repeat with `VESSELSTACK_RESTORE_AT_BOOT=hold`: the restore is held and the stack stays stopped until
     `recover rollback`.
 
+### Home Assistant starter (`vesselstackctl ha-setup`; needs a Raspberry Pi with Home Assistant running)
+
+Verified in a Home Assistant 2026.6.4 container (not yet on a Pi): the package-registered YAML dashboard
+(`lovelace: dashboards:`) loads, `!secret` resolves from `vesselstack/secrets.yaml`, every entity id the dashboard
+references exists, and a YAML dashboard reload shows edits without a restart. The card `visibility` `state_not` schema is
+accepted, but how it renders was not checked. Duplicate-key behaviour, verified on 2026.6.4 in a container (recheck on the
+Pi): a second top-level `homeassistant:` key only logs a warning, `check_config` passes and the LAST key wins silently.
+Home Assistant's unit system re-converts sensors with a device class (the table in `ha-setup/hasetup_render.py` was read
+from the 2026.6.4 `homeassistant.util.unit_system`). Also verified on 2026.6.4 in a container with Home Assistant on
+metric and `BOAT_UNITS=us_customary`: depth in ft, coolant in °F, oil pressure in psi and speed over ground in kn in
+`/api/states`; `check_config` passes; the CPU sensor (`command_line`, `availability: "{{ value | is_number }}"`) is
+accepted, shows `unavailable` with no thermal zone, and nothing mentioning vesselstack, template, rest, lovelace or
+command_line is logged over several 60 s scans.
+
+Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), then record the result here:
+
+- [ ] `ha-setup plan` on the boat lists the right engines, banks and tanks and writes nothing.
+- [ ] `ha-setup apply`: `check_config` passes, Home Assistant restarts and the dashboard appears in the sidebar
+      (the `lovelace: dashboards:` entry in the package is merged; if not, switch `DASHBOARD_REGISTRATION` to `config`).
+- [ ] With Signal K security on, the sensors read data (`!secret` resolves from `vesselstack/secrets.yaml`).
+- [ ] Sensor entity ids are `sensor.vesselstack_*` as listed by `plan` (REST sensor ids derive from the names).
+- [ ] Engines off: sensors `unavailable`, engine cards hidden, hint shown (card `visibility` with `state_not`).
+- [ ] Metric and US units both load; fuel rate in L/h and gal/h is accepted without a unit warning.
+- [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
+- [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
+- [ ] A user-owned `homeassistant: packages: !include_dir_named packages` section: after converting it to the explicit
+      mapping printed by `apply` (`vesselstack_boat: !include vesselstack/packages/boat.yaml`), `check_config` passes, the
+      boat package loads and `ha-setup status` reports `configuration.yaml: manual`. Unit tests only so far; the
+      `!include_dir_merge_named` variant needs the same check (each file split to one package).
+- [ ] With an entity already registered as `sensor.vesselstack_*` by another integration, `ha-setup plan` warns and Home
+      Assistant really names the new entity `_2` (the registry reading is unit-tested against a synthetic file only).
+- [ ] A user-owned `homeassistant:` section is left untouched; `ha-setup remove` restores the original `configuration.yaml`.
+- [ ] Kill `ha-setup apply` (Ctrl-C) after the files are staged: `configuration.yaml` and the files are back; edit a generated file
+  after a hard stop and `apply`/`remove` keeps your edit and copies it to `edited-<time>/`.
+
+### Home Assistant history in InfluxDB (`vesselstackctl ha-influx`; needs a Raspberry Pi with Home Assistant and InfluxDB running)
+
+Not yet run on a Pi. Run end to end against Home Assistant 2026.6.4 and InfluxDB 2.9.1 containers (bridge network, a
+throwaway administrator token from onboarding, the real `hainflux.py` and the `ha-influx` shell code of `vesselstackctl`
+with a `docker compose` stand-in): `enable` created a `source: user` entry and points arrived under `entity_id`
+measurement names (none for `persistent_notification`); a second `enable` changed nothing and made no second entry; after a
+Home Assistant restart points kept arriving and Repairs held no InfluxDB issue; an entry made by hand through the REST flow
+was adopted and reconfigured with the write-only token (still one entry), and the next `enable` was a no-op; `disable`
+removed the package and the packages block, the entry and the authorization `vesselstack-homeassistant-writer`, and after
+a restart there was no entry, no points and no repair; neither the Home Assistant token nor the InfluxDB tokens appeared in
+any command output, the state file or the package. The run found two bugs in how a stored write token is recognised (InfluxDB
+2.9 hides token values in listings, so a probe is used: the token must write and must not read, and a write-only token's
+query is answered 404); both are fixed with tests. The driver is a throwaway script that needs Docker and a Home Assistant
+image, so it is not part of the repository's test layout.
+
+- [ ] `sudo vesselstackctl ha-influx status` before anything: no entry, package missing, `HOMEASSISTANT_INFLUXDB=false`;
+      `vesselstackctl doctor` prints nothing about it.
+- [ ] Create a long-lived access token for an administrator (profile page, Security). `sudo vesselstackctl ha-influx enable`
+      and paste it: no restart happens, `check_config` passes, the entry "homeassistant (http://127.0.0.1:8086)" appears in
+      Settings, Devices & services, and `HOMEASSISTANT_INFLUXDB=true` is saved.
+- [ ] Within 2 minutes the command reports points (or run in Grafana Explore / the InfluxDB UI: bucket `homeassistant` has
+      measurements named like `sensor.<entity>` with field `value`), and Boat Chat can answer a question about a Home Assistant sensor.
+- [ ] Settings, Repairs shows no InfluxDB repair; restart Home Assistant (`docker restart vesselstack-homeassistant`): the
+      entry loads again and points keep arriving.
+- [ ] A second `sudo vesselstackctl ha-influx enable` changes nothing (it asks for the token, reads Home Assistant's live entry list, "already set up").
+- [ ] Create or delete the InfluxDB entry by hand and run `enable` / `sudo vesselstackctl restart` within a second: `enable` adopts or reports
+      "has not saved its configuration yet" (never a wrong "already set up"), and the restart stops Home Assistant, moves the package aside, starts it.
+- [ ] Delete the InfluxDB entry in Settings, Devices & services, then `sudo vesselstackctl restart`: the guard prints one line that
+      the filters package was moved aside, Home Assistant starts and Settings, Repairs shows no InfluxDB issue; `ha-influx enable`
+      sets it up again.
+- [ ] The token is nowhere: `sudo grep -rF "<the pasted token>" /opt/vesselstack /var/lib/vesselstack /var/log` finds nothing, and
+      `ps` while the command waits shows no token.
+- [ ] With the starter applied (`ha-setup apply`), `ha-setup remove` keeps `vesselstack/packages/influxdb.yaml` and the block;
+      `ha-influx disable` then removes the file and keeps the block while `boat.yaml` is generated.
+- [ ] `sudo vesselstackctl ha-influx disable` (paste a token): the package is gone, the entry is gone from Home Assistant, the
+      InfluxDB authorization `vesselstack-homeassistant-writer` is gone (`influx auth list`), `HOMEASSISTANT_INFLUXDB=false`, and
+      after a Home Assistant restart Repairs shows nothing about InfluxDB.
+- [ ] `sudo vesselstackctl ha-influx rotate`: points keep arriving and the old authorization id is gone.
+- [ ] With `HOME_ASSISTANT_URL` set to a host name (not `localhost`), `sudo vesselstackctl ha-influx plan` or `enable` refuses before asking for a token and says to use an IP address.
+- [ ] A hand-made `influxdb:` section, or an entry for another bucket, makes `enable` exit 3 and change nothing.
+- [ ] Stop InfluxDB, run `disable`: the revoke is left pending (`config/.ha-influx-revoke-pending`, a `doctor` WARN) and the next
+      `ha-influx` command with InfluxDB running deletes the authorization.
+
 ### Signal K read token (needs a Raspberry Pi with Signal K security on)
 
 - `sudo vesselstackctl signalk-token request`, then approve **VesselStack read access** as **Read Only**,
