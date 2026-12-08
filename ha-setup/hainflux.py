@@ -56,6 +56,8 @@ DESCRIPTION = "vesselstack-homeassistant-writer"
 PENDING_REL = Path("config") / ".ha-influx-revoke-pending"
 POINTS_WINDOW_MIN = 15
 PERSIST_WAIT = 25.0   # seconds Home Assistant may take to write a new entry to .storage (it delays the save)
+RECONCILE_WAIT = 15.0   # seconds to wait for .storage to catch up with Home Assistant's live entry list
+NOT_SAVED_MESSAGE = "Home Assistant has not saved its configuration yet; run again in a minute (VesselStack made NO change)"
 LOST_ANSWER_WAIT = 6.0   # seconds to wait for Home Assistant to save an entry whose creation answer was lost
 EXIT_USER_MANAGED = 3
 HA_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,4096}$")
@@ -361,6 +363,31 @@ def read_entries(tree) -> list:
     return found
 
 
+def reconciled_entries(ha, tree, wait=None) -> list:
+    """The InfluxDB entries as Home Assistant has them NOW. Home Assistant writes .storage/core.config_entries a few seconds after
+    an entry is created or deleted, so the file alone can show an entry that is already gone or miss one that was just made.
+    Existence, entry_id, state and disabled_by come from the REST list; the entry data (url, bucket, organisation, token) can only
+    come from the file, so when the two disagree on which entries exist the file is re-read until they agree. If they never do,
+    nothing is decided from stale data."""
+    wait = RECONCILE_WAIT if wait is None else wait
+    deadline = time.monotonic() + wait
+    while True:
+        live = {e["entry_id"]: e for e in ha.live_entries()}
+        stored = read_entries(tree)
+        if set(live) == {e["entry_id"] for e in stored}:
+            merged = []
+            for e in stored:
+                item = dict(e)
+                item["disabled_by"] = live[e["entry_id"]].get("disabled_by")
+                item["source"] = clean(live[e["entry_id"]].get("source", item["source"]), 32)
+                item["state"] = clean(live[e["entry_id"]].get("state", ""), 32)
+                merged.append(item)
+            return merged
+        if time.monotonic() >= deadline:
+            raise Fail(NOT_SAVED_MESSAGE)
+        time.sleep(0.5)
+
+
 def is_ours(entry, c, section=None) -> bool:
     """An API v2 entry for VesselStack's bucket at VesselStack's InfluxDB URL, or the entry this tool recorded (its entry_id in
     the state) for that bucket even when the URL has changed since (VESSELSTACK_DATA_BIND_ADDRESS)."""
@@ -617,6 +644,14 @@ class HA:
         status, body = self.call("GET", "/api/config/config_entries/entry?domain=influxdb")
         return body if status == 200 and isinstance(body, list) else []
 
+    def live_entries(self):
+        """Home Assistant's own, current list of its InfluxDB entries (entry_id, domain, title, source, state, disabled_by; never
+        the entry data). Unlike entries(), an answer that is not a list is a failure rather than 'none'."""
+        status, body = self.call("GET", "/api/config/config_entries/entry?domain=influxdb")
+        if status != 200 or not isinstance(body, list):
+            raise Fail(f"Home Assistant answered {status} to the list of its InfluxDB entries")
+        return [e for e in body if isinstance(e, dict) and e.get("domain", "influxdb") == "influxdb" and e.get("entry_id")]
+
     def wait_loaded(self, entry_id, seconds=30):
         state = ""
         deadline = time.monotonic() + seconds
@@ -705,10 +740,10 @@ def _result(args, values):
     hasetup._write_result(getattr(args, "result", ""), values)
 
 
-def analyse(args, c):
+def analyse(args, c, ha=None):
     tree = Tree(args.data)
     section = influx_state(args.root)
-    entries = read_entries(tree)
+    entries = reconciled_entries(ha, tree) if ha is not None else read_entries(tree)
     ours = [e for e in entries if is_ours(e, c, section)]
     foreign = [e for e in entries if not is_ours(e, c, section)]
     return {"tree": tree, "section": section, "entries": entries, "ours": ours, "foreign": foreign,
@@ -770,7 +805,10 @@ def decide(a, c):
 def cmd_plan(args):
     c = cfg()
     need_influx(c)
-    a = analyse(args, c)
+    ha = None
+    if getattr(args, "ha_token_stdin", False):   # the live entry list needs the administrator token
+        ha = HA(c["ha_url"], read_ha_token())
+    a = analyse(args, c, ha)
     action = decide(a, c)
     values = {"ACTION": action, "PKG": a["pkg"], "ENTRY_ID": (a["ours"][0]["entry_id"] if a["ours"] else ""),
               "STATE_ENTRY_ID": a["section"].get("entry_id", ""), "ENABLED": 1 if a["section"].get("enabled") else 0}
@@ -1118,7 +1156,7 @@ def cmd_apply_entry(args):
     ha = HA(c["ha_url"], read_ha_token())
     if not args.validated:   # enable validates the token (and Home Assistant's check) once, before anything is written
         ha.validate()
-    a = analyse(args, c)
+    a = analyse(args, c, ha)
     if a["yaml"]:
         print_user_managed_yaml(c, a["yaml"])
         return EXIT_USER_MANAGED
@@ -1274,9 +1312,11 @@ def cmd_entry_delete(args):
     ids = []
     if section.get("entry_id"):
         ids.append(section["entry_id"])
-    for e in read_entries(Tree(args.data)):
+    for e in reconciled_entries(ha, Tree(args.data)):
         if is_ours(e, c, section) and e["entry_id"] not in ids:
             ids.append(e["entry_id"])
+    live = {e["entry_id"] for e in ha.live_entries()}
+    ids = [i for i in ids if i in live]   # the state may still name an entry Home Assistant has already deleted
     removed = 0
     for entry_id in ids:
         if ha.delete_entry(entry_id):
@@ -1327,7 +1367,7 @@ def cmd_rotate(args):
     need_influx(c)
     ha = HA(c["ha_url"], read_ha_token())
     ha.validate()
-    a = analyse(args, c)
+    a = analyse(args, c, ha)
     if len(a["ours"]) != 1:
         raise Fail("there is no InfluxDB entry for VesselStack's bucket to rotate; run: sudo vesselstackctl ha-influx enable")
     entry = a["ours"][0]
@@ -1441,6 +1481,7 @@ def parser():
         sp.add_argument("--who", default="influx", choices=("influx", "starter"))
         sp.add_argument("--keep-state", action="store_true")
         sp.add_argument("--validated", action="store_true")
+        sp.add_argument("--ha-token-stdin", action="store_true")
         sp.add_argument("--write-package", action="store_true")
         sp.add_argument("--retry-only", action="store_true")
         sp.add_argument("--prior-out", default="")

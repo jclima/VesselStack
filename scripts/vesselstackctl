@@ -815,7 +815,7 @@ component_change() {
             "${COMPOSE[@]}" up -d "$component"
             "$VESSELSTACK_ROOT/installer/scripts/bootstrap-influx.sh" "$ENV_FILE"
         else
-            [ "$component" != homeassistant ] || ha_influx_guard
+            [ "$component" != homeassistant ] || ha_influx_stop_and_guard
             "${COMPOSE[@]}" up -d "$component"
         fi
     fi
@@ -874,7 +874,7 @@ ensure_memory_index() {
 start_stack() {
     local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
     require_valid_component_versions || return 1
-    ha_influx_guard
+    ha_influx_stop_and_guard
     if [ -x "$installer_scripts/reconcile-lifecycle.sh" ]; then
         "$installer_scripts/reconcile-lifecycle.sh" "$ENV_FILE" apply || return 1
     else
@@ -925,7 +925,7 @@ start_stack() {
     sync_prometheus_config || return 1
     services_text=$(selected_services) || return 1
     while IFS= read -r service; do [ -z "$service" ] || services+=("$service"); done <<< "$services_text"
-    ha_influx_guard
+    ha_influx_stop_and_guard
     if [ "${#services[@]}" -gt 0 ]; then
         "${COMPOSE[@]}" up -d "${services[@]}"
     fi
@@ -1184,7 +1184,7 @@ start_recorded_stack() {
         [ "$unit" = vesselstack-socketcan.service ] || continue
         systemctl start "$unit" || failed=1
     done
-    ha_influx_guard
+    ha_influx_stop_and_guard
     if [ "${#services[@]}" -gt 0 ]; then "${COMPOSE[@]}" up -d "${services[@]}" || failed=1; fi
     [ "${#services[@]}" -eq 0 ] || repair_manual_stop_flags
     for unit in ${ordered_units[@]+"${ordered_units[@]}"}; do
@@ -2315,8 +2315,7 @@ signalk_token_restart() {
     if [ "${HA_SECRET_CHANGED:-0}" = 1 ]; then
         HA_SECRET_CHANGED=0
         if "${COMPOSE[@]}" ps --status running --services 2>/dev/null </dev/null | grep -Fx homeassistant >/dev/null; then
-            ha_influx_guard
-            if "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null; then
+            if ha_influx_restart_homeassistant; then
                 echo "Home Assistant restarted so it loads the new Signal K token."
             else
                 echo "WARN: could not restart Home Assistant; run: docker restart vesselstack-homeassistant" >&2
@@ -2944,8 +2943,7 @@ ha_http_apply() {
             fi
             return 1
         fi
-        ha_influx_guard
-        "${COMPOSE[@]}" restart homeassistant >/dev/null
+        ha_influx_restart_homeassistant
         echo "Home Assistant restarted."
     else
         echo "Home Assistant is not running; the new bind address applies at its next start."
@@ -3220,8 +3218,7 @@ ha_setup_restart() {
         echo "Home Assistant was not restarted. Restart it to load the change: docker restart vesselstack-homeassistant"
         return 0
     fi
-    ha_influx_guard
-    if "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null; then
+    if ha_influx_restart_homeassistant; then
         echo "Home Assistant restarted."
     else
         echo "Could not restart Home Assistant; restart it yourself: docker restart vesselstack-homeassistant" >&2
@@ -3470,7 +3467,7 @@ ha_influx_tool() {
         INFLUXDB_HOME_ASSISTANT_BUCKET="${INFLUXDB_HOME_ASSISTANT_BUCKET:-homeassistant}"
         VESSELSTACK_DATA_BIND_ADDRESS="${VESSELSTACK_DATA_BIND_ADDRESS:-127.0.0.1}"
         HOME_ASSISTANT_URL="${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" HOMEASSISTANT_INFLUXDB="${HOMEASSISTANT_INFLUXDB:-false}")
-    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
+    case "$action" in ha-url|validate|apply-entry|rotate|entry-delete|plan) addrs=$(ha_influx_local_addresses) && envs+=(VESSELSTACK_LOCAL_ADDRESSES="$addrs") ;; esac
     case "$action" in plan|apply-entry|revoke|rotate) envs+=(INFLUXDB_TOKEN="${INFLUXDB_TOKEN:-}") ;; esac
     case "$action" in check|verify) envs+=(INFLUXDB_READ_TOKEN="${INFLUXDB_READ_TOKEN:-}") ;; esac
     env -u INFLUXDB_TOKEN -u INFLUXDB_READ_TOKEN -u HA_INFLUX_TOKEN -u VESSELSTACK_HAINFLUX_ENTRY_URL -u VESSELSTACK_HAINFLUX_TEST_HOOKS -u VESSELSTACK_LOCAL_ADDRESSES \
@@ -3614,8 +3611,31 @@ ha_influx_guard() {
     return 0
 }
 
+# Stop first, judge second, start third. Home Assistant writes .storage/core.config_entries a few seconds after an entry is created
+# or deleted, but it flushes it on a clean stop, so the guard only judges the file once Home Assistant is down. Used before every
+# VesselStack-initiated restart or recreate of Home Assistant: it stops a RUNNING Home Assistant only when the filters package
+# exists (nothing to judge otherwise: the fast path has no extra stop), then runs the guard. The caller starts it again.
+ha_influx_stop_and_guard() {
+    local pkg="$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG"
+    if [ -e "$pkg" ] || [ -L "$pkg" ]; then
+        if ha_running; then
+            "${COMPOSE[@]}" stop homeassistant >/dev/null </dev/null || echo "WARN: could not stop Home Assistant cleanly before checking its InfluxDB entry" >&2
+        fi
+    fi
+    ha_influx_guard
+}
+
+ha_influx_restart_homeassistant() {
+    ha_influx_stop_and_guard
+    if ha_running; then   # nothing was stopped (no filters package): the plain, fast restart
+        "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null
+    else                  # stopped above so .storage was flushed before the guard judged it: now start it
+        "${COMPOSE[@]}" start homeassistant >/dev/null </dev/null
+    fi
+}
+
 ha_influx_enable() {
-    local from_stdin=0 yes=0 arg result action pkgplan state rc=0 reply
+    local from_stdin=0 yes=0 arg rc=0
     for arg in "$@"; do
         case "$arg" in
             --ha-token-stdin) from_stdin=1 ;;
@@ -3627,9 +3647,20 @@ ha_influx_enable() {
     ha_running || { echo "Home Assistant is not running; start it first (sudo vesselstackctl start)." >&2; return 1; }
     ha_influx_guard
     ha_influx_tool revoke --retry-only || true
+    # Home Assistant saves .storage a few seconds after an entry changes, so what exists is read from its REST API: that needs the
+    # administrator's token before the plan (the noop answer included), and the plan waits for .storage to agree with the API.
+    ha_influx_tool ha-url </dev/null || return 1
+    ha_influx_read_token "$from_stdin" || return 1
+    ha_influx_enable_planned "$yes" "$from_stdin" || rc=$?
+    ha_influx_forget_token
+    return "$rc"
+}
+
+ha_influx_enable_planned() {
+    local yes=$1 from_stdin=$2 result action state rc=0 reply
     ha_setup_backup_init || return 1
     result=$(mktemp "$HA_SETUP_BACKUP_DIR/result.XXXXXX") || return 1
-    ha_influx_tool plan --block-state "$(ha_influx_block_state)" --result "$result" || rc=$?
+    ha_influx_with_token plan --ha-token-stdin --block-state "$(ha_influx_block_state)" --result "$result" || rc=$?
     action=$(ha_setup_result "$result" ACTION)
     rm -f -- "$result"
     [ "$rc" -eq 0 ] || return "$rc"
@@ -3648,17 +3679,14 @@ ha_influx_enable() {
         read -r -p "Set up Home Assistant history in InfluxDB now (no restart needed)? [Y/n] " reply || return 1
         case "$reply" in ''|y|Y|yes|YES) ;; *) echo "Nothing was changed."; return 1 ;; esac
     fi
-    ha_influx_tool ha-url </dev/null || return 1
-    ha_influx_read_token "$from_stdin" || return 1
     trap ha_influx_on_signal INT TERM HUP
     ha_influx_enable_run "$action" || rc=$?
     trap - INT TERM HUP
-    ha_influx_forget_token
     return "$rc"
 }
 
 ha_influx_enable_run() {
-    local action=$1 pkgplan rc=0 result
+    local action=$1 pkgplan rc=0 result   # the plan has run and the token is held (ha_influx_enable_planned)
     ha_influx_with_token validate || return 1
     pkgplan=$(ha_pkg_plan </dev/null)
     case "$pkgplan" in conflict|unsafe|broken) ha_influx_conflict_help; return 3 ;; esac
@@ -3823,9 +3851,18 @@ ha_influx_rotate() {
 }
 
 ha_influx_plan() {
-    local plan
+    local plan from_stdin=0 rc=0
+    [ "${1:-}" != --ha-token-stdin ] || from_stdin=1
     plan=$(ha_pkg_plan </dev/null)
-    ha_influx_tool plan --block-state "$(ha_influx_block_state)" || return $?
+    if [ "$from_stdin" -eq 1 ]; then   # with a token the plan is made from Home Assistant's live entry list
+        ha_influx_tool ha-url </dev/null || return 1
+        ha_influx_read_token 1 || return 1
+        ha_influx_with_token plan --ha-token-stdin --block-state "$(ha_influx_block_state)" || rc=$?
+        ha_influx_forget_token
+        [ "$rc" -eq 0 ] || return "$rc"
+    else
+        ha_influx_tool plan --block-state "$(ha_influx_block_state)" || return $?
+    fi
     case "$plan" in
         add|create) echo "configuration.yaml: the managed packages block would be added" ;;
         replace) echo "configuration.yaml: the managed packages block would be updated" ;;
@@ -3849,7 +3886,13 @@ ha_influx_check() {
             started=$(docker inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null) || started=''
             flags+=(--ha-started-at "$started")
         fi
-        halogs=$("${COMPOSE[@]}" logs --no-color --since 30m --tail 2000 homeassistant 2>&1 </dev/null) || halogs=''
+        # Only errors logged since THIS start of the container count: an error from before a restart (for example the one a repair
+        # raised before VesselStack moved the package aside) is history, not a current problem. Still capped with --tail.
+        if [ -n "$cid" ] && [ -n "$started" ]; then
+            halogs=$(docker logs --since "$started" --tail 2000 "$cid" 2>&1 </dev/null) || halogs=''
+        else
+            halogs=$("${COMPOSE[@]}" logs --no-color --since 30m --tail 2000 homeassistant 2>&1 </dev/null) || halogs=''
+        fi
         if grep -qiE 'influx.*(error|exception|unable|failed)|(error|exception|failed).*influx' <<<"$halogs"; then
             flags+=(--log-problem)
         fi
@@ -3867,12 +3910,17 @@ ha_influx_command() {
     [ $# -ge 1 ] && shift
     case "$action" in
         status) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx status" >&2; return 2; }; ha_influx_status ;;
-        plan) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx plan" >&2; return 2; }; ha_influx_plan ;;
+        plan) { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --ha-token-stdin ]; }; } || { echo "Usage: vesselstackctl ha-influx plan [--ha-token-stdin]" >&2; return 2; }; ha_influx_plan "$@" ;;
         check) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx check" >&2; return 2; }; ha_influx_check ;;
         enable) ha_influx_enable "$@" ;;
         disable) ha_influx_disable "$@" ;;
         rotate) ha_influx_rotate "$@" ;;
-        guard) [ $# -eq 0 ] || { echo "Usage: vesselstackctl ha-influx guard" >&2; return 2; }; ha_influx_guard ;;
+        guard)
+            case "${1:-}" in
+                "") ha_influx_guard ;;
+                --stop) [ $# -eq 1 ] || { echo "Usage: vesselstackctl ha-influx guard [--stop]" >&2; return 2; }; ha_influx_stop_and_guard ;;
+                *) echo "Usage: vesselstackctl ha-influx guard [--stop]" >&2; return 2 ;;
+            esac ;;
         *) echo "Usage: vesselstackctl ha-influx [status|plan|enable|disable|rotate|check] [--ha-token-stdin] [--yes]" >&2
            return 2 ;;
     esac
@@ -4016,7 +4064,7 @@ EOF
         local services_text
         services_text=$(selected_services) || return 1
         while IFS= read -r service; do [ -z "$service" ] || lan_services+=("$service"); done <<< "$services_text"
-        ha_influx_guard
+        ha_influx_stop_and_guard
         [ "${#lan_services[@]}" -eq 0 ] || "${COMPOSE[@]}" up -d "${lan_services[@]}"
     else
         echo "The containers are not running; the new addresses apply at the next start."

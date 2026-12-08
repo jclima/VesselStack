@@ -168,7 +168,9 @@ image, so it is not part of the repository's test layout.
       measurements named like `sensor.<entity>` with field `value`), and Boat Chat can answer a question about a Home Assistant sensor.
 - [ ] Settings, Repairs shows no InfluxDB repair; restart Home Assistant (`docker restart vesselstack-homeassistant`): the
       entry loads again and points keep arriving.
-- [ ] A second `sudo vesselstackctl ha-influx enable` changes nothing (no token prompt, "already set up").
+- [ ] A second `sudo vesselstackctl ha-influx enable` changes nothing (it asks for the token, reads Home Assistant's live entry list, "already set up").
+- [ ] Create or delete the InfluxDB entry by hand and run `enable` / `sudo vesselstackctl restart` within a second: `enable` adopts or reports
+      "has not saved its configuration yet" (never a wrong "already set up"), and the restart stops Home Assistant, moves the package aside, starts it.
 - [ ] Delete the InfluxDB entry in Settings, Devices & services, then `sudo vesselstackctl restart`: the guard prints one line that
       the filters package was moved aside, Home Assistant starts and Settings, Repairs shows no InfluxDB issue; `ha-influx enable`
       sets it up again.

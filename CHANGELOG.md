@@ -35,6 +35,11 @@ Semantic Versioning.
   without control characters, and adopts a lost-answer entry only when it is verifiably VesselStack's.
   "An address of this machine" means an address in the interface list (`ip -o addr`), not one that `bind()` accepts (that is
   fail-open with `net.ipv4.ip_nonlocal_bind=1`); a host name must resolve only to such addresses; anything unparsable is refused.
+  Home Assistant saves `.storage/core.config_entries` seconds after an entry changes, so `enable`, `disable`, `rotate` and `plan --ha-token-stdin`
+  take existence, entry id, state and disabled-by from its REST list and wait up to 15 s for the file to agree (otherwise "Home Assistant has not
+  saved its configuration yet; run again in a minute", nothing changed); `enable` now asks for the token before its plan. Every restart or
+  recreate VesselStack performs stops Home Assistant first when the package exists, then runs the guard on the flushed file, then starts it
+  (the installer calls `ha-influx guard --stop`); `doctor` reads the Home Assistant log only since its current container start.
   `ha-influx guard` (run before every Home Assistant restart or recreate that VesselStack performs, and at the start of `enable`,
   `disable` and `rotate`) moves the filters package aside when Home Assistant has no enabled entry for the bucket (for example the
   owner deleted it in the UI), so a restart cannot raise a failing-YAML-import repair; `enable` now mints the token and checks the

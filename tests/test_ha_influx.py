@@ -138,6 +138,7 @@ class FakeHA:
         self.requests, self.flows, self.handlers = [], {}, ["influxdb", "mqtt"]
         self.fail_create, self.state, self.counter = None, "loaded", 0
         self.package_at_delete = None
+        self.live = None   # None: the live list follows .storage; a list: what Home Assistant really holds while .storage lags behind
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -164,8 +165,11 @@ class FakeHA:
                 if path.path == "/api/config/config_entries/flow_handlers":
                     return self.reply(200, outer.handlers)
                 if path.path == "/api/config/config_entries/entry" and method == "GET":
-                    return self.reply(200, [{"entry_id": e["entry_id"], "title": e["title"], "state": outer.state}
-                                            for e in outer.read() if e["domain"] == "influxdb"])
+                    # The real 2026.6.4 shape: no entry data, but domain, source, state and disabled_by.
+                    source = outer.read() if outer.live is None else outer.live
+                    return self.reply(200, [{"entry_id": e["entry_id"], "domain": "influxdb", "title": e["title"], "source": e.get("source", "user"),
+                                             "state": outer.state, "disabled_by": e.get("disabled_by")}
+                                            for e in source if e["domain"] == "influxdb"])
                 if path.path.startswith("/api/config/config_entries/entry/") and method == "DELETE":
                     if not admin:
                         return self.reply(401, {})
@@ -264,7 +268,11 @@ class FakeHA:
 DOCKER = """#!/bin/sh
 echo "docker $*" >> "$CALLS"
 case "$*" in
-  *"ps --status running"*) echo homeassistant ;;
+  *" stop homeassistant"*) touch "$CALLS.stopped"; [ -z "${STOP_HOOK:-}" ] || sh -c "$STOP_HOOK" ;;
+  *" start homeassistant"*|*" restart homeassistant"*|*" up -d"*) rm -f "$CALLS.stopped" ;;
+esac
+case "$*" in
+  *"ps --status running"*) [ -f "$CALLS.stopped" ] || echo homeassistant ;;
   *"ps -q"*) echo cid123 ;;
   *"inspect"*) echo "2020-01-01T00:00:00.000000000Z" ;;
   *check_config*) n=$(grep -c check_config "$CALLS"); if [ -f "$CHECK_FAIL_FILE" ] && [ "$n" -gt "$(cat "$CHECK_FAIL_FILE")" ]; then echo "Invalid config: stubbed rejection"; exit 1; fi ;;
@@ -403,12 +411,12 @@ class EnableTests(Base):
     def test_second_enable_is_a_noop_and_writes_nothing(self):
         self.assertEqual(self.enable()[0], 0)
         before, ha_requests, influx_log = self.tree(), list(self.ha.requests), list(self.influx.log)
-        # The second run is decided from files and InfluxDB reads alone: no Home Assistant token is even asked for.
-        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        # The second run reads Home Assistant (its live entry list, so it needs the token) and InfluxDB, and writes nothing.
+        rc, out, err = self.enable()
         self.assertEqual(rc, 0, out + err)
         self.assertIn("already set up", out)
         self.assertEqual(self.tree(), before)
-        self.assertEqual(self.ha.requests, ha_requests)
+        self.assertEqual([r for r in self.ha.requests[len(ha_requests):] if r[0] != "GET"], [])
         posts = [e for e in self.influx.log[len(influx_log):] if e[0] in ("POST", "DELETE")]
         self.assertEqual(posts, [])
 
@@ -416,7 +424,7 @@ class EnableTests(Base):
         self.influx.redact = True
         self.assertEqual(self.enable()[0], 0)
         before, posts = self.tree(), len([e for e in self.influx.log if e[0] in ("POST", "DELETE") and e[1] not in ("/api/v2/write", "/api/v2/query")])
-        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        rc, out, err = self.enable()
         self.assertEqual(rc, 0, out + err)
         self.assertIn("already set up", out)
         self.assertEqual(self.tree(), before)
@@ -492,7 +500,7 @@ class EnableTests(Base):
         self.assertEqual(self.cfg.read_text(), STOCK)
         self.assertEqual(self.ha.read(), [])
         self.assertEqual(self.influx.auths, [])          # not even a token yet
-        self.assertEqual([p for _m, p, _b in self.ha.requests if re.fullmatch(r"/api/config/config_entries/(flow|entry)(/.*)?", p)], [])
+        self.assertEqual([p for m, p, _b in self.ha.requests if m != "GET" and re.fullmatch(r"/api/config/config_entries/(flow|entry)(/.*)?", p)], [])
 
     def test_non_admin_token_is_rejected_before_anything_changes(self):
         before = self.tree()
@@ -775,23 +783,74 @@ class GuardTests(Base):
         self.assertTrue((self.ha_dir / PKG).exists())
         self.assertIn("left as it is", out + err)
 
-    def test_every_restart_and_recreate_of_home_assistant_is_preceded_by_the_guard(self):
+    def test_every_restart_and_recreate_of_home_assistant_stops_it_first_then_guards_then_starts(self):
         lines = TEXT.splitlines()
-        sites = [i for i, line in enumerate(lines) if re.search(r'COMPOSE\[@\]\}" restart homeassistant', line)]
-        self.assertGreaterEqual(len(sites), 3)
-        for i in sites:
-            self.assertTrue(any("ha_influx_guard" in lines[j] for j in range(max(0, i - 8), i)), lines[i])
+        # No restart of Home Assistant outside the one helper; every caller goes through it.
+        direct = [i for i, line in enumerate(lines) if re.search(r'COMPOSE\[@\]\}" restart homeassistant', line)]
+        self.assertEqual(len(direct), 1, direct)
+        helper = TEXT[TEXT.index("ha_influx_restart_homeassistant() {"):]
+        helper = helper[:helper.index("\n}\n")]
+        self.assertLess(helper.index("ha_influx_stop_and_guard"), helper.index("restart homeassistant"))
+        self.assertLess(helper.index("ha_influx_stop_and_guard"), helper.index("start homeassistant"))
+        self.assertGreaterEqual(len(re.findall(r"^\s+(?:if )?ha_influx_restart_homeassistant\b", TEXT, re.M)), 3)
+        stopper = TEXT[TEXT.index("ha_influx_stop_and_guard() {"):]
+        stopper = stopper[:stopper.index("\n}\n")]
+        self.assertLess(stopper.index("stop homeassistant"), stopper.index("ha_influx_guard"))
+        self.assertIn('[ -e "$pkg" ]', stopper)       # only a package gives the guard something to judge: no package, no extra stop
+        # Every recreate (up -d) that can touch Home Assistant, and start_stack / start_recorded_stack, stop first and guard next.
         for fn in ("start_stack() {", "start_recorded_stack() {"):
             start = TEXT.index(fn)
-            self.assertIn("ha_influx_guard", TEXT[start:start + 900], fn)
+            self.assertIn("ha_influx_stop_and_guard", TEXT[start:start + 900], fn)
+        for i, line in enumerate(lines):
+            if re.search(r'up -d "\$\{(services|lan_services)\[@\]\}"', line) or '[ "$component" != homeassistant ]' in line:
+                self.assertTrue(any("ha_influx_stop_and_guard" in lines[j] for j in range(max(0, i - 8), i + 1)), lines[i])
         # repair_manual_stop_flags is copied into install.sh, where ha_influx_guard does not exist: its callers guard instead.
         start = TEXT.index("repair_manual_stop_flags() {")
         self.assertNotIn("ha_influx_guard", TEXT[start:TEXT.index("\n}\n", start)])
+        self.assertNotIn("ha_influx_stop_and_guard", TEXT[start:TEXT.index("\n}\n", start)])
         for fn in ("ha_influx_enable() {", "ha_influx_disable() {", "ha_influx_rotate() {"):
             start = TEXT.index(fn)
-            self.assertIn("ha_influx_guard", TEXT[start:start + 1400], fn)
+            self.assertIn("ha_influx_guard", TEXT[start:start + 1900], fn)
         installer = (ROOT / "install.sh").read_text()
-        self.assertLess(installer.index("ha-influx guard"), installer.index('"${compose_up[@]}" "${selected_services[@]}"'))
+        self.assertIn("ha-influx guard --stop", installer)
+        self.assertLess(installer.index("ha-influx guard --stop"), installer.index('"${compose_up[@]}" "${selected_services[@]}"'))
+
+    def stop_flushes_deletion(self):
+        """What Home Assistant does on a clean stop: write the deletion it had not saved yet."""
+        empty = json.dumps({"version": 1, "key": "core.config_entries", "data": {"entries": []}})
+        return {"STOP_HOOK": f"printf '%s' '{empty}' > '{self.ha.storage()}'"}
+
+    def test_a_restart_just_after_the_entry_was_deleted_still_moves_the_package_aside(self):
+        self.assertEqual(self.enable()[0], 0)
+        # Home Assistant deleted the entry a second ago but has not written .storage yet: the file still lists it.
+        rc, out, err = self.guard()
+        self.assertEqual((rc, out, err), (0, "", ""))               # judged from the stale file alone, the guard would leave the package
+        self.assertTrue((self.ha_dir / PKG).exists())
+        rc, out, err = self.sh("ha_setup_restart yes", **self.stop_flushes_deletion())
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        calls = [c for c in self.calls.read_text().splitlines() if "homeassistant" in c and "exec" not in c and "ps " not in c]
+        self.assertEqual([c.split("compose ")[1] for c in calls if "compose " in c], ["stop homeassistant", "start homeassistant"])
+        self.assertNotIn("restart homeassistant", self.calls.read_text())
+        self.assertIn("moved the InfluxDB filters package aside", out + err)
+
+    def test_the_other_recreate_paths_stop_first_too(self):
+        self.assertEqual(self.enable()[0], 0)
+        rc, out, err = self.sh("ha_influx_stop_and_guard; ha_running || echo stopped", **self.stop_flushes_deletion())
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("stopped", out)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertIn("compose stop homeassistant", self.calls.read_text())
+
+    def test_with_no_package_there_is_no_extra_stop_and_the_plain_restart_is_used(self):
+        rc, out, err = self.sh("ha_setup_restart yes")
+        self.assertEqual((rc, out.strip(), err), (0, "Home Assistant restarted.", ""))
+        text = self.calls.read_text()
+        self.assertIn("compose restart homeassistant", text)
+        self.assertNotIn("stop homeassistant", text)
+        rc, out, err = self.sh("ha_influx_stop_and_guard")
+        self.assertEqual((rc, out, err), (0, "", ""))
+        self.assertNotIn("stop homeassistant", self.calls.read_text())
 
     def test_a_guarded_restart_never_restarts_with_the_package_but_without_the_entry(self):
         self.assertEqual(self.enable()[0], 0)
@@ -799,7 +858,8 @@ class GuardTests(Base):
         rc, out, err = self.sh("ha_setup_restart yes")
         self.assertEqual(rc, 0, out + err)
         self.assertFalse((self.ha_dir / PKG).exists())
-        self.assertIn("restart homeassistant", self.calls.read_text())
+        text = self.calls.read_text()   # stopped before the guard judged the file, started after it
+        self.assertLess(text.index("compose stop homeassistant"), text.index("compose start homeassistant"))
 
     def test_enable_heals_a_leftover_package_first(self):
         self.assertEqual(self.enable()[0], 0)
@@ -811,8 +871,10 @@ class GuardTests(Base):
         self.assertEqual(len(self.ha.read()), 1)
 
     def test_the_guard_command_is_dispatched(self):
-        self.assertIn("guard) [ $# -eq 0 ]", TEXT)
+        self.assertIn("guard)\n            case", TEXT)
         self.assertEqual(self.sh("ha_influx_command guard")[:2], (0, ""))
+        self.assertEqual(self.sh("ha_influx_command guard --stop")[:2], (0, ""))
+        self.assertEqual(self.sh("ha_influx_command guard --nope")[0], 2)
 
 
 class EnableWindowTests(Base):
@@ -899,14 +961,14 @@ class BlockStateTests(Base):
         self.assertIn("BEGIN VESSELSTACK MANAGED", self.cfg.read_text())
         self.assertEqual(json.dumps(self.ha.read(), sort_keys=True), entry)
         self.assertEqual(json.dumps(self.influx.auths, sort_keys=True), auths)
-        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        rc, out, err = self.enable()
         self.assertIn("already set up", out)
 
     def test_a_hand_wired_packages_line_that_loads_the_file_is_enough(self):
         self.ha.add_entry()
         self.assertEqual(self.enable()[0], 0)
         self.cfg.write_text("default_config:\nhomeassistant:\n  packages:\n    vesselstack_influxdb: !include vesselstack/packages/influxdb.yaml\n")
-        rc, out, err = self.sh("ha_influx_enable --yes </dev/null")
+        rc, out, err = self.enable()
         self.assertEqual(rc, 0, out + err)
         self.assertIn("already set up", out)
 
@@ -972,6 +1034,79 @@ class RecordedEntryTests(Base):
         rc, out, err = self.sh("ha_influx_guard")
         self.assertEqual((rc, out, err), (0, "", ""))
         self.assertTrue((self.ha_dir / PKG).exists())
+
+
+class LiveEntryTests(Base):
+    """Home Assistant writes .storage/core.config_entries seconds after an entry changes: the REST list decides what exists."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(hainflux, "RECONCILE_WAIT", 1.2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def plan(self):
+        result = self.base / "plan.result"
+        code, out, err = self.tool("plan", "--ha-token-stdin", "--block-state", "managed", result=result, stdin=ADMIN_HA + "\n")
+        return code, out, err, (result.read_text() if result.exists() else "")
+
+    def test_an_entry_deleted_in_home_assistant_but_still_on_disk_is_not_matched(self):
+        self.assertEqual(self.enable()[0], 0)
+        self.ha.live = []                                            # deleted a second ago; .storage still lists it
+        before = self.tree()
+        code, out, err, result = self.plan()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("has not saved its configuration yet; run again in a minute", err)
+        self.assertNotIn("already set up", out)
+        self.assertEqual(self.tree(), before)
+
+    def test_enable_right_after_a_hand_made_entry_and_a_lagging_file_changes_nothing(self):
+        self.ha.live = []
+        self.ha.add_entry()                                          # the stale file shows an entry that is gone
+        before, auths = self.tree(), len(self.influx.auths)
+        calls = len(self.ha.requests)
+        rc, out, err = self.sh("ha_influx_enable --ha-token-stdin --yes", stdin=ADMIN_HA + "\n")
+        self.assertNotIn("already set up", out)
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("has not saved its configuration yet", out + err)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(len(self.influx.auths), auths)
+        self.assertEqual([r for r in self.ha.requests[calls:] if r[0] != "GET"], [])
+
+    def test_a_file_that_catches_up_within_the_wait_is_used(self):
+        eid = self.ha.add_entry()
+        entries = self.ha.read()
+        self.ha.write([])                                            # .storage has not caught up with the entry yet
+        self.ha.live = entries
+        timer = threading.Timer(0.5, lambda: self.ha.write(entries))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        code, out, err, result = self.plan()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("ACTION=adopt", result)
+        self.assertIn(f"ENTRY_ID={eid}", result)
+
+    def test_state_and_disabled_by_come_from_the_live_list(self):
+        eid = self.ha.add_entry()
+        self.ha.live = [dict(self.ha.read()[0], disabled_by="user")]
+        code, out, err, result = self.plan()
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("ACTION=conflict-disabled", result)
+
+    def test_a_listed_entry_missing_from_the_file_stops_apply_entry_too(self):
+        self.ha.live = [{"entry_id": "NEWONE", "domain": "influxdb", "title": "x", "source": "user", "disabled_by": None}]
+        code, out, err = self.tool("apply-entry", stdin=ADMIN_HA + "\n")
+        self.assertEqual(code, 1)
+        self.assertIn("has not saved its configuration yet", err)
+        self.assertFalse((self.ha_dir / PKG).exists())
+        self.assertEqual(self.write_auths(), [])
+
+    def test_the_real_2026_6_4_list_shape_is_enough(self):
+        self.ha.add_entry()
+        status, body = hainflux.HA(self.ha.url, ADMIN_HA).call("GET", "/api/config/config_entries/entry?domain=influxdb")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body[0]), {"entry_id", "domain", "title", "source", "state", "disabled_by"})
+        self.assertNotIn("data", body[0])
 
 
 class RotateRestoreTests(Base):
@@ -1078,7 +1213,9 @@ class NitTests(Base):
     def test_the_doctor_log_capture_is_capped(self):
         self.assertEqual(self.enable()[0], 0)
         self.sh("HOMEASSISTANT_INFLUXDB=true; ha_influx_check")
-        self.assertRegex(self.calls.read_text(), r"logs --no-color --since 30m --tail 2000 homeassistant")
+        # the window starts at the container's current start (the stub's StartedAt), not at "30 minutes ago"
+        self.assertRegex(self.calls.read_text(), r"docker logs --since 2020-01-01T00:00:00\.000000000Z --tail 2000 cid123")
+        self.assertNotIn("--since 30m", self.calls.read_text())
 
     def test_a_bad_bucket_name_is_refused_before_any_query_is_built(self):
         for bucket in ('a"b', "x) |> drop()", "a/b", "x" * 70):

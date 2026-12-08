@@ -1418,7 +1418,16 @@ homeassistant`, resume/restore starts, the installer and `update`) first runs `s
 `.storage/core.config_entries`, the guard moves the package aside (an edited one keeps a copy, mode 0600, in the root-only backup
 directory; the newest 5 are kept), takes the shared packages block out when nothing else needs it, prints one clear line, and records
 that `ha-influx` is no longer set up (the authorization stays so `disable` can revoke it; run `enable` to set it up again). It is silent, and touches nothing, when the package does
-not exist. It cannot protect against a restart you do yourself (`docker restart vesselstack-homeassistant`, Home Assistant's own
+not exist. Home Assistant writes `.storage/core.config_entries` a few seconds AFTER an entry is created or deleted, but it flushes it on a clean stop, so
+every restart or recreate VesselStack performs is ordered stop, guard, start: when the package exists and Home Assistant is running it is
+stopped first, the guard judges the flushed file, then Home Assistant is started (`docker compose restart` becomes stop, guard, start; `up -d`
+is preceded by the stop). With no package there is no extra stop and the plain restart is used. The installer calls `ha-influx guard --stop`
+for the same reason. `enable`, `disable` and `rotate` (and `ha-influx plan --ha-token-stdin`) read what exists from Home Assistant's REST API
+(so `enable` always asks for the administrator token, even when the answer is "already set up") and only read the entry's URL, bucket,
+organisation and token from `.storage`; if the two disagree they wait up to 15 s for the file to catch up and otherwise stop, changing nothing,
+with "Home Assistant has not saved its configuration yet; run again in a minute". `doctor` counts InfluxDB write errors only from the log
+since the Home Assistant container's current start (still capped at 2000 lines), so an error from before a restart no longer warns.
+Rollback: `git revert` of this change restores the file-only reads and the guard-before-restart order. It cannot protect against a restart you do yourself (`docker restart vesselstack-homeassistant`, Home Assistant's own
 Restart button, a reboot of Home Assistant outside VesselStack): `doctor` warns about that state and names `enable`. To keep that window
 short, `enable` checks Home Assistant's configuration first, validates the administrator token once, mints the write token, and only then
 writes the package, immediately before it creates the entry and waits until Home Assistant has saved the entry to disk. SIGTERM and SIGHUP unwind
