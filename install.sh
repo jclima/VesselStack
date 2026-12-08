@@ -2046,7 +2046,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
     "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
-    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$VESSELSTACK_ROOT/common/"
+    "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/equipment.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
 # GNU tar run as root keeps the archive's modes, which are only as readable as the

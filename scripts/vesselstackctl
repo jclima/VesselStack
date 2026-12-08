@@ -705,7 +705,7 @@ persist_disabled_components() {
 # scripts/render-homepage.py). A changed allowed-hosts value recreates the container
 # at the next "compose up".
 homepage_sync() {
-    local renderer=${VESSELSTACK_HOMEPAGE_RENDERER:-$VESSELSTACK_ROOT/installer/scripts/render-homepage.py} hosts
+    local strict_cache=${1:-} renderer=${VESSELSTACK_HOMEPAGE_RENDERER:-$VESSELSTACK_ROOT/installer/scripts/render-homepage.py} hosts
     local -a render_args=()
     [ -r "$renderer" ] || { echo "Missing home page renderer: $renderer (rerun the installer)" >&2; return 1; }
     [ -z "${VESSELSTACK_HOMEPAGE_HOSTNAME:-}" ] || render_args+=(--hostname "$VESSELSTACK_HOMEPAGE_HOSTNAME")
@@ -725,8 +725,10 @@ homepage_sync() {
         cache_request='const host = process.env.HOMEPAGE_ALLOWED_HOSTS?.split(",")[0]?.trim(); '
         cache_request+='fetch("http://127.0.0.1:3000/api/revalidate", {headers: host ? {Host: host} : {}, signal: AbortSignal.timeout(3000)})'
         cache_request+='.then(result => { if (!result.ok) process.exitCode = 1; }).catch(() => { process.exitCode = 1; });'
-        "${COMPOSE[@]}" exec -T homepage node -e "$cache_request" >/dev/null ||
+        if ! "${COMPOSE[@]}" exec -T homepage node -e "$cache_request" >/dev/null; then
             echo "WARN: Homepage settings were written, but the page cache could not be refreshed." >&2
+            [ "$strict_cache" != --strict-cache ] || return 1
+        fi
     fi
 }
 
@@ -766,7 +768,9 @@ homepage_refresh() {
 
 homepage_command() {
     case "${1:-}" in
-        sync) [ $# -eq 1 ] || { usage >&2; exit 2; }; homepage_sync ;;
+        sync)
+            [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --strict-cache ]; } || { usage >&2; exit 2; }
+            homepage_sync "${2:-}" ;;
         refresh) [ $# -eq 1 ] || { usage >&2; exit 2; }; homepage_refresh ;;
         remove-heimdall) [ $# -eq 1 ] || { usage >&2; exit 2; }; remove_heimdall ;;
         *) usage >&2; exit 2 ;;

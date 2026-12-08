@@ -3614,6 +3614,29 @@ Test clean-up only ever signals processes its own test started (never a pid read
 
 The test-mechanics notes (directory-listing and `tar -t` assertions, `tests/test-remote.sh`, the CI profile check, scripted wizard answers and reproducing CI on a Mac) are in [Development: Developer validation](docs/DEVELOPMENT.md#developer-validation).
 
+## Add equipment from the dashboard
+
+Open **Equipment** on the onboard Homepage and sign in to the Control Panel.
+Choose a battery bank or generator-hours reading, check its source, unit and
+observation time, then name it and select **Pin to dashboard**. When two feeds
+report the same reading, choose the one that belongs to your equipment. A pin
+shows the saved value and time until you check and pin a fresh reading in
+Equipment. Pins are visible to anyone who can open your local Homepage.
+
+If you are at home or the device is quiet, select **Save for later**. Equipment
+restores the draft the next time you open it. Signal K uses its configured
+read access, including the existing read token for secured servers. For Home
+Assistant, use the configured address and token with access to voltage or
+duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
+
+Choose **Replace equipment** for new hardware. The old record retains its
+last observation and the replacement time. Existing telemetry stays in its
+original store. VesselStack stores the local mappings, pins and draft in
+`config/equipment.json` under the installation root. The normal backup includes
+this file. Changing the dashboard does not enable cloud sharing. If a pin was
+saved but Homepage could not refresh, retry **Pin to dashboard** or run
+`sudo vesselstackctl homepage sync`.
+
 ## Documentation policy
 
 Every repository change must update this README in the same pull request. CI

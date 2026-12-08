@@ -437,7 +437,8 @@ async function unlock() {
     } else {
       renderConfiguration(config);
     }
-    if (new URLSearchParams(location.search).get("tab") === "displays") selectTab("displays");
+    const requestedTab = new URLSearchParams(location.search).get("tab");
+    if (requestedTab === "displays" || requestedTab === "equipment") selectTab(requestedTab);
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -707,7 +708,196 @@ function selectTab(name) {
   $$(".tab-panel").forEach((panel) => { panel.hidden = panel.id !== name; });
   if (name === "settings") updateScrollSpy();
   if (name === "displays") loadDisplays(false);
+  if (name === "equipment") loadEquipment();
 }
+
+const equipmentFeedStates = {
+  ready: "Reporting", quiet: "Waiting for a reading", unconfigured: "Set up a feed",
+  needs_authorization: "Sign-in required", unavailable: "Could not connect",
+};
+
+function equipmentNotice(message, kind = "info") {
+  const node = $("#equipment-notice");
+  node.textContent = message;
+  node.className = `banner ${kind}`;
+  node.hidden = !message;
+}
+
+function equipmentTime(stamp) {
+  const date = new Date(stamp);
+  return Number.isNaN(date.getTime()) ? "Time unavailable" : date.toLocaleString([], {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  });
+}
+
+function renderEquipmentList() {
+  const rows = state.equipment.rows;
+  $("#equipment-list").innerHTML = rows.length ? rows.map((item) => `
+    <article class="comp" id="equipment-${escapeHtml(item.id)}">
+      <div class="top"><h3>${escapeHtml(item.name)}</h3>
+        <span class="status ${item.replaced_at ? "stopped" : "running"}">${item.replaced_at ? "Retired" : "Pinned"}</span>
+      </div>
+      <p><strong>${escapeHtml(item.value)} ${escapeHtml(item.unit)}</strong><br>
+        <span class="small muted">Last observed ${escapeHtml(equipmentTime(item.observed_at))}<br>
+          ${escapeHtml(item.source.type)} · ${escapeHtml(item.source.label)}</span></p>
+      ${item.replaced_at
+        ? `<p class="small">Replaced ${escapeHtml(equipmentTime(item.replaced_at))}</p>`
+        : `<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
+    </article>`).join("") : `<p class="muted">No equipment pinned yet.</p>`;
+}
+
+async function loadEquipment() {
+  try {
+    const result = await api("/api/equipment");
+    state.equipment ||= { candidates: [], rows: [] };
+    state.equipment.rows = result.equipment || [];
+    if (result.draft && !state.equipment.loaded) {
+      $("#equipment-kind").value = result.draft.kind;
+      $("#equipment-name").value = result.draft.name || "";
+      state.equipment.replaces = result.draft.replaces || "";
+      equipmentNotice("Your saved setup is ready to continue.");
+    }
+    const firstLoad = !state.equipment.loaded;
+    state.equipment.loaded = true;
+    renderEquipmentList();
+    const record = new URLSearchParams(location.search).get("equipment");
+    if (firstLoad && record && /^[a-f0-9]{32}$/.test(record)) {
+      document.getElementById(`equipment-${record}`)?.scrollIntoView({ block: "nearest" });
+    }
+  } catch (error) {
+    if (error.status === 401) requireReauth("Your session ended.");
+    else equipmentNotice(error.message, "fail");
+  }
+}
+
+function clearEquipmentSelection() {
+  if (state.equipment) state.equipment.selected = null;
+  $("#equipment-pin").disabled = true;
+}
+
+async function discoverEquipment() {
+  const kind = $("#equipment-kind").value;
+  const host = $("#equipment-candidates");
+  const button = $("#equipment-discover");
+  clearEquipmentSelection();
+  button.disabled = true;
+  host.textContent = "Looking for readings from local feeds…";
+  try {
+    const result = await api(`/api/equipment/discover?kind=${encodeURIComponent(kind)}`);
+    if ($("#equipment-kind").value !== kind) return;
+    state.equipment ||= { rows: [] };
+    state.equipment.candidates = result.candidates || [];
+    const feeds = (result.feeds || []).map((feed) =>
+      `<li>${escapeHtml(feed.source)} · ${escapeHtml(equipmentFeedStates[feed.state] || "Unavailable")}</li>`).join("");
+    $("#equipment-feeds").innerHTML = feeds;
+    host.innerHTML = state.equipment.candidates.map((candidate) => `
+      <article class="comp">
+        <div class="top"><h3>${escapeHtml(candidate.source)} · ${escapeHtml(candidate.label)}</h3>
+          <span class="status ${candidate.fresh ? "running" : "stopped"}">${candidate.fresh ? "Fresh" : "Last known"}</span></div>
+        <p><strong>${escapeHtml(candidate.value)} ${escapeHtml(candidate.unit)}</strong><br>
+          <span class="small muted">${escapeHtml(candidate.source_path)}<br>
+            Observed ${escapeHtml(equipmentTime(candidate.observed_at))}</span></p>
+        <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${candidate.fresh ? "" : "disabled"}>Use this reading</button>
+      </article>`).join("");
+    if (result.state !== "ready") {
+      equipmentNotice("No fresh reading yet. Try again when the device is awake, or save your setup for later.");
+    } else {
+      equipmentNotice("Choose the reading that belongs to this equipment.");
+    }
+  } catch (error) {
+    host.textContent = "";
+    equipmentNotice(error.message, "fail");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function selectEquipmentReading(button) {
+  const candidate = state.equipment?.candidates.find((item) => item.id === button.dataset.equipmentPin);
+  if (!candidate?.fresh) return;
+  state.equipment.selected = candidate;
+  $$("#equipment-candidates button").forEach((other) => {
+    other.setAttribute("aria-pressed", String(other === button));
+  });
+  $("#equipment-pin").disabled = false;
+  $("#equipment-name").focus();
+}
+
+async function pinEquipment() {
+  const candidate = state.equipment?.selected;
+  const name = $("#equipment-name").value.trim();
+  if (!candidate || !name) {
+    equipmentNotice("Choose a fresh reading and give the equipment a name.", "fail");
+    if (!name) $("#equipment-name").focus();
+    return;
+  }
+  const selection = { kind: $("#equipment-kind").value, name, candidate_id: candidate.id,
+    replaces: state.equipment.replaces || undefined };
+  const key = JSON.stringify(selection);
+  if (state.equipment.save?.key !== key) {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+    state.equipment.save = { key, id };
+  }
+  const button = $("#equipment-pin");
+  button.disabled = true;
+  try {
+    const result = await api("/api/equipment/pin", { method: "POST",
+      body: JSON.stringify({ ...selection, request_id: state.equipment.save.id }) });
+    equipmentNotice(result.dashboard_pending
+      ? "Saved. Try Pin to dashboard again to refresh Homepage."
+      : "Reading pinned to the dashboard.", "ok");
+    if (!result.dashboard_pending) {
+      state.equipment.save = null;
+      state.equipment.replaces = "";
+      clearEquipmentSelection();
+      $("#equipment-name").value = "";
+      $("#equipment-candidates").textContent = "";
+    }
+    await loadEquipment();
+  } catch (error) {
+    equipmentNotice(error.message, "fail");
+  } finally {
+    button.disabled = !state.equipment.selected;
+  }
+}
+
+async function saveEquipmentDraft() {
+  const selection = { kind: $("#equipment-kind").value, name: $("#equipment-name").value.trim(),
+    replaces: state.equipment?.replaces || undefined };
+  try {
+    await api("/api/equipment/draft", { method: "POST", body: JSON.stringify(selection) });
+    equipmentNotice("Saved. Return to Equipment when the feed is available.", "ok");
+  } catch (error) {
+    equipmentNotice(error.message, "fail");
+  }
+}
+$("#equipment-discover").addEventListener("click", discoverEquipment);
+$("#equipment-kind").addEventListener("change", () => {
+  clearEquipmentSelection();
+  if (state.equipment) state.equipment.replaces = "";
+  $("#equipment-candidates").textContent = "";
+  $("#equipment-feeds").textContent = "";
+  equipmentNotice("");
+});
+$("#equipment-candidates").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-equipment-pin]");
+  if (button) selectEquipmentReading(button);
+});
+$("#equipment-pin").addEventListener("click", pinEquipment);
+$("#equipment-save-later").addEventListener("click", saveEquipmentDraft);
+$("#equipment-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-equipment-replace]");
+  const row = state.equipment?.rows.find((item) => item.id === button?.dataset.equipmentReplace);
+  if (!row) return;
+  clearEquipmentSelection();
+  state.equipment.replaces = row.id;
+  $("#equipment-kind").value = row.kind;
+  $("#equipment-name").value = row.name;
+  $("#equipment-candidates").textContent = "";
+  equipmentNotice("Choose a fresh reading from the replacement equipment. The previous reading stays in the retired record.");
+  $("#equipment-discover").focus();
+});
 
 // ---------------------------------------------------------------- components and the Home band
 
