@@ -10,10 +10,36 @@ Semantic Versioning.
 A minor release on 0.10.1. It adds two opt-in Home Assistant helpers (`vesselstackctl ha-setup`, a starter configuration, and
 `vesselstackctl ha-influx`, Home Assistant history in InfluxDB), `vesselstackctl doctor --wait`, opt-in Bluetooth adapter
 recovery for Home Assistant, and keeps the InfluxDB read token across updates on InfluxDB 2.9. Everything new is off unless you
-turn it on or run the command. It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06).
+turn it on or run the command. It also adds two owner-facing Control Panel additions (an **Equipment** tab that pins an observed
+reading to the onboard Homepage and a **Set up boat data** guide), and points the first-install instructions at the GitHub Latest
+(boat-stable) release instead of a pinned pre-release. It is a pre-release on top of 0.10.0, which is the stable release (Latest since 2026-12-06).
 
 ### Added
 
+- **Equipment tab: pin an observed reading to the onboard Homepage.** The Homepage has an **Equipment** tile (a plain link to the
+  Control Panel's Equipment tab, `/?tab=equipment`, or the SSH-tunnel guidance on a loopback-only panel). After the usual sign-in
+  the owner picks a battery bank or generator-hours reading from Signal K or Home Assistant, checks its source, unit and observation
+  time, names it and chooses **Pin to dashboard**; a pinned reading becomes a Homepage tile that shows the saved value and its
+  time (in `BOAT_TIMEZONE`) until a fresh one is pinned. **Save for later** keeps a draft, **Replace equipment** retires a record and
+  keeps its last observation and the replacement time. Signal K is read with its configured read access (including the read token);
+  Equipment only checks local network or loopback addresses. Mappings, pins and the draft live in `config/equipment.json` under the
+  installation root (the normal backup includes it). New files: `common/equipment.py` (installed into `$VESSELSTACK_ROOT/common`;
+  `build-package.sh` and `tests/test-build-package.sh` require it in the release archive) and `control-panel/equipment.py`; new Control Panel endpoints `/api/equipment`,
+  `/api/equipment/discover`, `/api/equipment/draft`, `/api/equipment/pin` and `/api/equipment/unpin`; `vesselstackctl homepage sync --strict-cache` (used by the
+  Control Panel, not a documented option) fails when the Homepage cache could not be refreshed, so a pin that was saved but not
+  shown is reported and can be retried; the plain `homepage sync` is unchanged). Pins are visible to anyone who can open the local Homepage; nothing is sent to VesselTwin.
+  Rollback: revert this change; an existing `config/equipment.json` is ignored.
+- **Set up boat data: a resumable guide in the Control Panel.** The Homepage has a **Set up boat data** link. The guide asks how data
+  reaches the boat computer (NMEA, gateway, Bluetooth, Signal K, mixed or dock-later), records the choice in
+  `config/owner-setup.json`, reports the configured data path and filesystem capacity without formatting anything, and labels
+  adapter discovery, traffic, fresh readings and saved history as separate evidence. It does not add sources or equipment or change
+  settings; integrations stay in Settings and the documented local guides. **Add features** lists requirements and recovery for
+  displays, Bluetooth, scheduled backups and history. New files: `control-panel/owner_setup.py` and
+  `control-panel/static/owner-setup.js`; new endpoints `/api/owner-setup`, `/api/owner-setup/draft` and `/api/owner-setup/clear`.
+  Rollback: revert this change; `config/owner-setup.json` is ignored.
+- **Owner-field qualification protocol** ([docs/OWNER-FIELD-QUALIFICATION.md](docs/OWNER-FIELD-QUALIFICATION.md)). A test protocol for one
+  proposed dry-bench owner kit and a separate run for alternate hardware, with an evidence matrix that is empty. Documentation only;
+  it claims no field evidence.
 - **Setup wizard asks about Home Assistant history in InfluxDB.** New yes/no question "Record Home Assistant history in
   InfluxDB?" (`HOMEASSISTANT_INFLUXDB`, default no), asked only while Home Assistant and InfluxDB are both enabled. Yes only
   sets the setting; run `sudo vesselstackctl ha-influx enable` afterwards. The bootstrap test scripts one more answer.
@@ -131,16 +157,59 @@ turn it on or run the command. It is a pre-release on top of 0.10.0, which is th
   container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the
   D-Bus mount it is root-equivalent already, and it is off by default. Recreate the container with `install.sh --start`
   or `vesselstackctl start`. Rollback: set it to `false`, run the installer, recreate the container.
+- **Documentation: Equipment and Set up boat data in the Control Panel guide, with screenshots.** [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md)
+  has an Equipment section and a Set up boat data section (what they do, IP-address-or-`localhost` feed URLs, pin, Remove from
+  dashboard, Replace equipment, Save for later, the NMEA 2000 source-address caveat and Start again). New screenshots
+  `docs/images/control-panel-equipment.png`, `control-panel-setup.png` and `control-panel-setup-phone-dark.png`, and the Home and phone
+  screenshots now show the new tabs and version 0.11.0. All screenshots come from a local demo with fictional data (an "Example Boat",
+  documentation-range addresses, no real position, identifier or hostname). Documentation only; rollback: revert this change.
 
 ### Changed
 
+- **First installation stays on the stable channel.** The first-install one-liner in the README, Getting started, Installation and
+  Updating guides is `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`, which installs the release
+  GitHub marks Latest (0.10.0 until 0.11.0 is promoted). Pinned examples, the update step, offline install, the lab-Pi path in
+  DEPLOYMENT.md and `get-vesselstack.sh --version` still name the release explicitly (`v0.11.0`), and a pre-release is installed
+  only by pinning it. `get-vesselstack.sh` itself is unchanged apart from its header comment.
 - Docs: mark 0.10.0 as the stable release. It was published directly as the Latest release on
   2026-12-06, so the status notes in the README and the guides no longer call it a pre-release or
   tell boats to stay on 0.9.1. The 0.10.1 status text is corrected the same way: 0.10.1 is a pre-release
   on top of 0.10.0, and boats use 0.10.0 (the Latest one-liner) until 0.10.1 is promoted.
 
+### Security
+
+- **Equipment: token-bearing feed requests never resolve a name.** The Equipment tab sent the Home Assistant and Signal K Bearer
+  tokens to whatever a host name resolved to (DNS or mDNS) and accepted non-canonical address forms (`127.1`, `2130706433`,
+  `0x7f.0.0.1`, `localhost.`, `::ffff:7f00:1`). `SIGNALK_URL` and `HOME_ASSISTANT_URL` must now be an IP address written in
+  canonical form or exactly `localhost` (connected as `127.0.0.1`); the socket connects to that literal, the loopback/private-network
+  check stays as a second gate, `getaddrinfo` is gone, and the canonical address is part of the reading's binding. A host name shows
+  the feed state "Use an IP address (host names are not used for token-bearing requests)" instead of a request. Same rule as
+  `ha-influx`. Rollback: revert this change (and use the earlier address form).
+- **Equipment and Set up boat data: invisible and direction-changing characters are refused.** Names, Signal K labels and source
+  paths may not contain control, format (for example U+202E), surrogate, private-use, unassigned or line/paragraph separator
+  (U+2028, U+2029) characters, in new input and in a stored `config/equipment.json`.
+- **Equipment: Signal K is no longer read as a whole.** Discovery asks only for `electrical/batteries`, `propulsion` and three
+  instrument leaves (wind, depth, speed through water), so a position or MMSI never reaches the Control Panel; a missing subtree
+  (404) counts as no reading.
+- **Equipment: a feed read has a 5 s total deadline and a size cap** (512 KiB for Signal K, 2 MiB for Home Assistant, down from
+  4 MiB), so a slow or oversized feed cannot hold the panel.
+
 ### Fixed
 
+- **Equipment: the network read no longer holds the lifecycle slot.** Pinning reads the feed first and takes the slot only to load,
+  pin, write and refresh the Homepage; a busy VesselStack answers 409 for Set up boat data saves too. The Homepage refresh runs in
+  its own process group and is killed with its children at 12 s, so it cannot keep the lifecycle lock.
+- **Equipment: remove a pin.** New `POST /api/equipment/unpin` and a **Remove from dashboard** button keep the record but hide the tile;
+  pinning the same reading again restores it. Only active rows count against the 256-record cap; the oldest retired rows are pruned.
+  A stored registry's replay table and draft are validated on load.
+- **Homepage: a pinned-tile failure no longer fails `homepage sync`.** Any error while building pinned tiles drops them with a
+  warning; an unknown `BOAT_TIMEZONE` falls back to UTC without `zoneinfo`; values print as whole numbers or one decimal.
+- **Set up boat data: error handling and recovery.** HTTP protocol errors from the history check are caught; `GET /api/owner-setup`
+  answers 503 or a generic 500 without exception text; `findmnt` runs with the Control Panel's minimal child environment;
+  `config/` is created `0700`; **Start again** clears the saved choice even when the state file is corrupt; the guide link opens with
+  `rel="noopener noreferrer"` and a 401 returns to sign-in.
+- **Release archive requires the Equipment and Set up boat data files.** `build-package.sh` and `tests/test-build-package.sh` now
+  refuse an archive without `control-panel/equipment.py`, `control-panel/owner_setup.py` and `control-panel/static/owner-setup.js`.
 - **`ha-influx enable` no longer fails, or leaves a half-applied state, when it runs just after Home Assistant's delayed save of
   `.storage/core.config_entries`.** Home Assistant writes that file atomically a minute or two after an entry is removed, and for a
   moment it can show a second link or a swapped inode; `enable` then refused it ("not a plain single-link regular file", exit 11)
@@ -198,6 +267,11 @@ turn it on or run the command. It is a pre-release on top of 0.10.0, which is th
 - **Update from 0.10.0 or 0.10.1** with the pinned installer, `sudo vesselstackctl update <release dir>` (see
   [Updating](docs/UPDATING.md#upgrading-to-0110)) or the Control Panel (tick **Include early test releases**). There is
   no new token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
+- **First install now defaults to the stable channel.** The README and guides give the `releases/latest` one-liner for a first
+  install, including the `--yes`/`--defaults` and download-and-read variants; to install this pre-release on a lab Pi, pin it (`.../releases/download/v0.11.0/get-vesselstack.sh` or `--version 0.11.0`).
+  Updating an installed boat does not change: use the pinned installer, `vesselstackctl update` or the Control Panel as above.
+- **New files in the installed tree:** `common/equipment.py`, `control-panel/equipment.py`, `control-panel/owner_setup.py` and
+  `control-panel/static/owner-setup.js`; `config/equipment.json` and `config/owner-setup.json` appear only when you use those tabs.
 - **Nothing new is on after the update.** `ha-setup`, `ha-influx` and `HOMEASSISTANT_BLUETOOTH_RECOVERY` do nothing until you run
   the command or set the option (see the entries above). `HOMEASSISTANT_BLUETOOTH` stays as you set it.
 
@@ -219,7 +293,9 @@ If you enabled `ha-influx`, run `sudo vesselstackctl ha-influx disable` first. T
 
 Pre-release. Checked by the unit and shell test suites and CI. `ha-setup` and `ha-influx` were exercised on a Raspberry Pi
 in a scratch Home Assistant and InfluxDB (see [VALIDATION.md](VALIDATION.md)); the installer wiring, a whole-stack restart,
-the Bluetooth recovery on a real adapter and the `.storage` save-race fix were not run on hardware. The update path from
+the Bluetooth recovery on a real adapter and the `.storage` save-race fix were not run on hardware. The Equipment tab, the
+Set up boat data guide were checked by unit and shell tests and the Node Control Panel UI regression script only; they were not
+run against a real boat, gateway or adapter, and the owner-field protocol has no recorded runs. The update path from
 0.10.0 and 0.10.1 has not yet been exercised on a physical Raspberry Pi; that is to be done on the maintainer's boat Pi. It is
 not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 checks and the 48-hour soak pass; boats stay on
 0.10.0, the stable release.

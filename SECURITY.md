@@ -88,6 +88,10 @@ systemd, with a live firewall or against a real InfluxDB (see [VALIDATION.md](VA
   Run `sudo vesselstackctl claim` (add `--wait` to re-check every 10 s) and create both accounts from a
   trusted device before you connect the boat to a shared network. VesselStack never creates these
   accounts.
+- **Equipment feed addresses.** The Control Panel's Equipment tab sends the Home Assistant token and the Signal K read token only
+  to an IP address written in canonical form or to `localhost` (as `127.0.0.1`) in a loopback or private network; host names and
+  non-canonical forms are refused and nothing is resolved, so a name cannot redirect a token (DNS rebinding). It asks Signal K only
+  for the battery and propulsion subtrees and three instrument leaves, never the position or MMSI.
 - **Signal K read token.** With Signal K security on, VesselStack reads with one device token
   (`SIGNALK_READ_TOKEN`, a secret in `vesselstack.env`, rendered to `boat-chat.env`, `nodered.env` and the
   displays bridge). Signal K does not enforce the permission requested: the owner must approve it as

@@ -61,7 +61,7 @@ for required_asset in \
     }
 done
 for required_runtime in \
-    common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py common/influx_tokens.py \
+    common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py common/influx_tokens.py common/equipment.py control-panel/equipment.py control-panel/owner_setup.py control-panel/static/owner-setup.js \
     boat-chat/display_units.py boat-chat/signalk_units.py boat-chat/data_age.py boat-chat/profile_runtime.py boat-chat/telemetry_indexer.py \
     templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml \
     systemd/vesselstack-telemetry-indexer.timer systemd/vesselstack-telemetry-sample.service.in \

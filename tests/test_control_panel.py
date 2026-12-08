@@ -2228,3 +2228,137 @@ class HostAllowlistUnitTests(unittest.TestCase):
         allow = panel.vsauth.HostAllowlist("127.0.0.1", 80)
         self.assertTrue(allow.allowed("localhost"))
         self.assertTrue(allow.allowed("localhost:80"))
+
+
+class EquipmentApiTests(DisplaysApiBase):
+    """Equipment and Set up boat data endpoints: lifecycle slot scope, unpin, busy and error mapping."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = Path(self._tmp.name) / "root"
+        (self.root / "config").mkdir(parents=True)
+        (self.root / "config" / "vesselstack.env").write_text("")
+        self.events: list[str] = []
+        self.busy = False
+
+        def take():
+            if self.busy:
+                raise ValueError("Another operation is already running")
+            self.events.append("take")
+            return 99
+
+        def release(slot):
+            self.events.append("release")
+
+        def sync(slot):
+            self.events.append("sync")
+            return True
+
+        for patch in (mock.patch.object(panel, "ROOT", self.root), mock.patch.object(panel, "VESSEL_ENV", self.root / "config" / "vesselstack.env"),
+                      mock.patch.object(panel, "take_lifecycle_slot", side_effect=take),
+                      mock.patch.object(panel, "release_lifecycle_slot", side_effect=release),
+                      mock.patch.object(panel, "sync_equipment_dashboard", side_effect=sync)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def reading(self) -> dict:
+        return {"id": "a" * 64, "source": "Signal K", "source_path": "electrical.batteries.house.voltage", "label": "can0",
+                "value": 12.4, "unit": "V", "observed_at": "2026-12-07T11:59:00Z", "fresh": True}
+
+    def pin(self, request_id="request-000000000001"):
+        return self.post("/api/equipment/pin", {"kind": "battery", "name": "House", "candidate_id": "a" * 64, "request_id": request_id})
+
+    def test_discovery_runs_before_the_lifecycle_slot_is_taken(self) -> None:
+        def discover(settings, kind):
+            self.events.append("discover")
+            return {"candidates": [self.reading()]}
+
+        with mock.patch.object(panel, "equipment_discover", side_effect=discover):
+            status, body = self.pin()
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.events, ["discover", "take", "sync", "release"])
+        self.assertTrue(json.loads(body)["equipment"]["pinned"])
+        with mock.patch.object(panel, "equipment_discover", side_effect=AssertionError("replay must not read the feed")):
+            self.events.clear()
+            self.assertEqual(self.pin()[0], 200)
+        self.assertNotIn("discover", self.events)
+
+    def test_busy_lifecycle_gives_409_and_the_slot_is_always_released(self) -> None:
+        self.busy = True
+        with mock.patch.object(panel, "equipment_discover", return_value={"candidates": [self.reading()]}):
+            self.assertEqual(self.pin()[0], 409)
+        for path, body in (("/api/equipment/draft", {"kind": "battery", "name": "x"}), ("/api/equipment/unpin", {"id": "1" * 32}),
+                           ("/api/owner-setup/draft", {"route": "bluetooth"}), ("/api/owner-setup/clear", {})):
+            self.assertEqual(self.post(path, body)[0], 409, path)
+        self.busy = False
+        self.assertEqual(self.post("/api/equipment/unpin", {"id": "1" * 32})[0], 400)
+        self.assertEqual(self.events.count("take"), self.events.count("release"))
+
+    def test_unpin_needs_the_token_and_keeps_the_record(self) -> None:
+        with mock.patch.object(panel, "equipment_discover", return_value={"candidates": [self.reading()]}):
+            record = json.loads(self.pin()[1])["equipment"]
+        self.assertEqual(self.post("/api/equipment/unpin", {"id": record["id"]}, token=None)[0], 401)
+        status, body = self.post("/api/equipment/unpin", {"id": record["id"]})
+        self.assertEqual(status, 200, body)
+        self.assertIs(json.loads(body)["dashboard_pending"], False)
+        rows = json.loads(self.get("/api/equipment")[1])["equipment"]
+        self.assertEqual([(row["id"], row["pinned"]) for row in rows], [(record["id"], False)])
+        self.assertEqual(self.post("/api/equipment/unpin", {"id": "f" * 32})[0], 400)
+
+    def test_owner_setup_clear_repairs_a_corrupt_state_file_and_errors_do_not_leak_text(self) -> None:
+        import http.client
+
+        state = self.root / "config" / "owner-setup.json"
+        state.write_text("{not json")
+        self.assertEqual(self.post("/api/owner-setup/clear", {})[0], 200)
+        self.assertEqual(json.loads(state.read_text()), {"version": 1, "draft": None})
+        (self.root / "config" / "vesselstack.env").write_text(f"VESSELSTACK_DATA={self.root}\n")
+        with mock.patch.object(panel, "owner_setup_read", side_effect=OSError("secret path /x")):
+            status, body = self.get("/api/owner-setup")
+        self.assertEqual(status, 503)
+        self.assertNotIn("secret", body)
+        with mock.patch.object(panel, "owner_setup_read", side_effect=http.client.BadStatusLine("x")):
+            self.assertEqual(self.get("/api/owner-setup")[0], 503)
+        with mock.patch.object(panel, "owner_setup_read", side_effect=KeyError("secret detail")):
+            status, body = self.get("/api/owner-setup")
+        self.assertEqual(status, 500)
+        self.assertNotIn("secret", body)
+
+    def test_owner_setup_script_is_served_with_the_static_headers(self) -> None:
+        request = urllib.request.Request(f"http://127.0.0.1:{self.server.server_address[1]}/owner-setup.js")
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.headers["Content-Type"], "application/javascript; charset=utf-8")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+
+
+class EquipmentSyncTests(unittest.TestCase):
+    def test_a_timed_out_homepage_sync_is_killed_with_its_children(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / "child.pid"
+            script = Path(directory) / "ctl"
+            script.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{pidfile}'\nwait\n")
+            script.chmod(0o755)
+            with mock.patch.object(panel, "CTL", script), mock.patch.object(panel, "EQUIPMENT_SYNC_TIMEOUT", 1):
+                started = time.monotonic()
+                self.assertFalse(panel.sync_equipment_dashboard(object()))
+                self.assertLess(time.monotonic() - started, 8)
+            child = int(pidfile.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(child, 9)
+                self.fail("the sync child outlived the timeout")
+
+    def test_a_successful_and_a_failing_sync_report_their_status(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for code, expected in ((0, True), (3, False)):
+                script = Path(directory) / f"ctl{code}"
+                script.write_text(f"#!/bin/sh\nexit {code}\n")
+                script.chmod(0o755)
+                with mock.patch.object(panel, "CTL", script):
+                    self.assertIs(panel.sync_equipment_dashboard(object()), expected)

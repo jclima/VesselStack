@@ -26,7 +26,8 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 > arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
 > pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
 > was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
-> `doctor --wait`, opt-in Bluetooth adapter recovery) has not had a 48-hour soak, and its update path is still to be
+> `doctor --wait`, opt-in Bluetooth adapter recovery, the Control Panel Equipment tab and Set up boat data guide)
+> has not had a 48-hour soak, and its update path is still to be
 > exercised on the maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.0
 > is promoted; try 0.11.0 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
 > notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
@@ -102,6 +103,7 @@ network without it.
 |---|---|
 | Understand the hardware and buy parts | [Hardware bill of materials](docs/BOM.md) |
 | Build a new Pi | [Hardware bill of materials](docs/BOM.md), then [Installation](docs/INSTALLATION.md) |
+| Qualify a proposed owner field kit | [Owner-field qualification protocol](docs/OWNER-FIELD-QUALIFICATION.md) lists the exact proposed dry-bench gateway and records alternate hardware as a separate run |
 | Add VesselStack to an existing Pi | [Quick start](#quick-start-one-command-on-the-raspberry-pi), then [Getting started](docs/GETTING_STARTED.md) |
 | Do first boot, SSH and token steps | [Getting started](docs/GETTING_STARTED.md) |
 | Use or secure the Control Panel, set a passphrase, pair a phone | [Control Panel](docs/CONTROL_PANEL.md), [sign-in reference](docs/CONTROL_PANEL.md#sign-in-reference) |
@@ -318,14 +320,14 @@ The Control Panel's **Displays** tab edits themes and pages, saves, applies to t
 **Headless is the normal case: the Pi needs no screen, keyboard or browser.** On a
 Raspberry Pi running 64-bit Raspberry Pi OS (or Debian) with internet access, SSH into
 it from your laptop (use `ssh -t` so the installer can ask its questions on that
-session), run the pinned release installer and answer the questions in the same terminal:
+session), run the guided installer and answer the questions in the same terminal:
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-The same release is also selected by `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
+A specific release (for example the 0.11.0 pre-release, on a lab Pi) is selected explicitly with `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
 
 ```bash
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.0 bash
@@ -373,10 +375,10 @@ Maintainers: how releases are built and signed is in the
 
 ```bash
 # defaults, plus the settings you name (repeat --set; names as in vesselstack.example.env)
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh \
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh \
   | sudo bash -s -- --yes --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
 # every question's own default answer, nothing asked
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash -s -- --defaults
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash -s -- --defaults
 # a ready-made vesselstack.env (optionally with --set overrides)
 sudo bash get-vesselstack.sh --yes --config ./vesselstack.env --set BOAT_NAME=Foo
 ```
@@ -528,8 +530,8 @@ script is wrapped in functions and ends with a single `main "$@"` call, so a
 truncated download cannot half-run. If you prefer to read it first (recommended):
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 less get-vesselstack.sh
 sudo bash get-vesselstack.sh
@@ -551,7 +553,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.11.0
+git checkout v0.11.0                    # the 0.11.0 pre-release (lab Pi); a boat uses a stable tag such as v0.10.0
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -1606,7 +1608,9 @@ Managed Docker and native installs preload the pinned, zero-runtime-dependency
 `signalk-vesseltwin` 0.2.3 package before Signal K starts. The archive is
 integrity-checked before publication; an existing plugin directory is preserved
 and never overwritten, so a boat that already has the plugin updates it from the
-Signal K App Store. When a re-run newly preloads the plugin into an
+Signal K App Store. A missing or unreachable archive stops the installation
+before anything is changed (offline, install the plugin first or set
+`SIGNALK_VESSELTWIN_PRELOAD=false`). When a re-run newly preloads the plugin into an
 already-running Docker Signal K container, the installer restarts that container
 so the plugin loads. The preload also lists the plugin in
 `signalk/package.json` `dependencies` (created if missing, other keys kept) so a
@@ -2063,7 +2067,7 @@ QR code (`sudo vesselstackctl panel-link`); the token keeps working. Boat Chat h
 passphrase and pairing. Each step, its limits, rollback and verification are in the
 [Control Panel guide](docs/CONTROL_PANEL.md): [open the panel](docs/CONTROL_PANEL.md#open-the-panel),
 [sign in](docs/CONTROL_PANEL.md#sign-in) and [sign-in details, rollback and verification](docs/CONTROL_PANEL.md#sign-in-reference),
-[the five tabs](docs/CONTROL_PANEL.md#the-five-tabs), [updates](docs/CONTROL_PANEL.md#updates) and
+[the seven tabs](docs/CONTROL_PANEL.md#the-seven-tabs), [updates](docs/CONTROL_PANEL.md#updates) and
 [when the panel cannot connect](docs/CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](docs/BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
 
@@ -3953,6 +3957,80 @@ Signal K and Home Assistant.
 Test clean-up only ever signals processes its own test started (never a pid read from a file under test, and never pid or process group 0 or 1, the runner or its parent)), and the restore hand-off tests wait the production 30 s for a worker to start, so a busy runner is not mistaken for a worker that never appeared; a failed wait prints the foreground output, the launcher log, the worker files and the processes.
 
 The test-mechanics notes (directory-listing and `tar -t` assertions, `tests/test-remote.sh`, the CI profile check, scripted wizard answers and reproducing CI on a Mac) are in [Development: Developer validation](docs/DEVELOPMENT.md#developer-validation).
+
+## Add equipment from the dashboard
+
+![Control Panel Equipment tab with feed status, candidate readings, a name field and the Pin to dashboard button (fictional demo data)](docs/images/control-panel-equipment.png)
+
+*The Equipment tab, shown with fictional demo data. Tab-by-tab detail: [Control Panel guide](docs/CONTROL_PANEL.md#equipment).*
+
+Open **Equipment** on the onboard Homepage and sign in to the Control Panel.
+Choose a battery bank or generator-hours reading, check its source, unit and
+observation time, then name it and select **Pin to dashboard**. When two feeds
+report the same reading, choose the one that belongs to your equipment. A pin
+shows the saved value and time until you check and pin a fresh reading in
+Equipment. Pins are visible to anyone who can open your local Homepage.
+
+If you are at home or the device is quiet, select **Save for later**. Equipment
+restores the draft the next time you open it. Signal K uses its configured
+read access, including the existing read token for secured servers. Equipment
+checks local network or loopback addresses only, and `SIGNALK_URL` and
+`HOME_ASSISTANT_URL` must be written as an IP address in its usual form (for
+example `127.0.0.1` or an address of your boat network) or as `localhost`
+(connected as `127.0.0.1`). A host name such as `boat.local`, a short or
+numeric form (`127.1`, `2130706433`, `0x7f.0.0.1`), `localhost.` and an
+IPv4-mapped IPv6 address are refused with the feed state "Use an IP address":
+the tokens are sent only to the literal address, never to whatever a name
+resolves to. Signal K is asked only for its battery and propulsion data and
+three instrument readings (wind, depth, speed through water), never the whole
+vessel, so the position and MMSI are not read; each feed read stops after 5 s
+and Signal K replies are capped at 512 KiB (Home Assistant at 2 MiB). For Home
+Assistant, use the configured address and token with access to voltage or
+duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
+
+Choose **Replace equipment** for new hardware. The old record retains its
+last observation and the replacement time. **Remove from dashboard** hides a
+pinned reading's tile and keeps the record (it is not deleted); choosing the
+same reading again pins it back. Only active records count toward the limit of
+256; the oldest retired records are dropped first when the file is full. A pin
+is tied to the reading it was made from, including the Signal K source label
+(for example `can0.43`): if the NMEA 2000 source address behind that label
+changes, the reading no longer matches and you pin it again (Replace equipment
+keeps the history). Names, labels and paths may not contain control,
+direction-changing or invisible characters. The Control Panel reads the feeds
+before it takes its busy lock, so saving answers "VesselStack is busy" (409)
+only while another operation runs. Existing telemetry stays in its
+original store. VesselStack stores the local mappings, pins and draft in
+`config/equipment.json` under the installation root. The normal backup includes
+this file. Changing the dashboard does not enable cloud sharing. If a pin was
+saved but Homepage could not refresh, retry **Pin to dashboard** or run
+`sudo vesselstackctl homepage sync`. The Linux browser-update acceptance
+fixture copies the panel and shared Python modules used by the installed service.
+
+Available from 0.11.0. The installer places `common/equipment.py` next to the other shared modules, and the release
+archive builder refuses to build without it. To undo the feature, revert to the pre-update backup (downgrades are refused,
+see [Updating](#updating)); the saved `config/equipment.json` is not read by earlier releases. `Set up boat data` (below)
+is available from 0.11.0 as well.
+
+## Set up boat data
+
+![Control Panel Set up boat data tab with the source choice, the evidence grid and the Add features cards (fictional demo data)](docs/images/control-panel-setup.png)
+
+*The Set up boat data guide, shown with fictional demo data. Detail: [Control Panel guide](docs/CONTROL_PANEL.md#set-up-boat-data).*
+
+From the onboard Homepage, open **Set up boat data** and sign in to the
+Control Panel. Choose how data reaches the boat computer. The guide covers supported NMEA, gateway, Bluetooth, Signal K, mixed
+source and dock-later routes. It records a resumable choice in
+`config/owner-setup.json`, reports the configured data path and filesystem
+capacity without formatting storage, and labels adapter discovery, traffic,
+fresh readings and saved history as separate evidence. **Start again** clears
+the saved choice, including when its file is damaged. Adding a source,
+equipment and optional features remains separate; integrations are enabled
+through existing Settings and documented local guides. **Add features** shows
+requirements and recovery paths for displays, Bluetooth, scheduled backups,
+and history. If the boat’s .local
+name does not resolve, open Homepage using the Pi address shown by
+`sudo vesselstackctl urls` and follow the same link.
 
 ## Documentation policy
 

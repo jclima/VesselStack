@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv };';
+const source = appSource + '\nthis.__ui = { normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv };';
 const nodes = new Map();
 // A small element tree, enough to build and read back the Displays tab without a browser.
 class FakeEl {
@@ -83,8 +83,18 @@ assert.equal((html.match(/data-action="apply"/g) || []).length, 1, 'exactly one 
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`role="tab"[^>]*>${name}`)));
-assert.equal((html.match(/role="tab"/g) || []).length, 5);
+['Home', 'Equipment', 'Set up boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`role="tab"[^>]*>${name}`)));
+assert.equal((html.match(/role="tab"/g) || []).length, 7);
+assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
+assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
+assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
+assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /data-equipment-unpin/); assert.match(appSource, /use_ip_address/);
+{
+  const ownerSource = fs.readFileSync('control-panel/static/owner-setup.js', 'utf8');
+  assert.match(html, /id="owner-setup-clear"/); assert.match(ownerSource, /\/api\/owner-setup\/clear/);
+  assert.match(ownerSource, /target="_blank" rel="noopener noreferrer"/, 'external guide link opens safely');
+  assert.match(ownerSource, /requireReauth/, 'a 401 returns to sign-in');
+}
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
 assert.match(html, /<dialog id="confirm-dialog"/);

@@ -49,7 +49,7 @@ done
 grep -q "^vesselstack-$VERSION/install.sh$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/app.py$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/boat_facts.example.json$" "$TEST_ROOT/listing"
-for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py ha-setup/hainflux.py \
+for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py common/equipment.py control-panel/equipment.py control-panel/owner_setup.py control-panel/static/owner-setup.js ha-setup/hainflux.py \
     boat-chat/profile_runtime.py scripts/reconcile-lifecycle.sh brand/icon.svg; do
     grep -q "^vesselstack-$VERSION/$required$" "$TEST_ROOT/listing" || {
         echo "Package is missing required runtime asset: $required" >&2

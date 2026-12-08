@@ -254,11 +254,11 @@ HTTP on the boat network. Requires the vendored `common/qrcodegen.py` (Nayuki, M
 versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
 it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 
-## The five tabs
+## The seven tabs
 
 The header shows the installed version and a connection state (Connected,
-Disconnected or Locked). The tabs are **Home**, **Settings**, **Displays**, **Updates** and
-**Maintenance**. The Updates tab shows a number when an update is known.
+Disconnected or Locked). The tabs are **Home**, **Equipment**, **Set up boat data**, **Settings**, **Displays**, **Updates** and
+**Maintenance**. Equipment and Set up boat data are new in 0.11.0. The Updates tab shows a number when an update is known.
 
 On a phone the tabs and cards stack in one column, and the page follows the device's light or
 dark setting.
@@ -295,6 +295,74 @@ keeps it off, including after a restart or **Start all**. **Enable** brings it
 back. Optional workers that are not core show **Turn on in Settings** instead.
 The search box and the All, Running, Stopped and Disabled filters narrow the list.
 Stopping, restarting and disabling a component ask in a dialog first.
+
+### Equipment
+
+*New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
+counter) to the onboard Homepage, so the dashboard shows it with its name, value and time.
+
+![Control Panel Equipment tab: a reading kind, the configured feeds, candidate readings, an equipment name field and the Pin to dashboard and Save for later buttons](images/control-panel-equipment.png)
+
+*Equipment, with fictional demo data (an "Example Boat"; no real vessel, address or reading).*
+
+1. Choose the reading kind and select **Find configured feeds**. The panel reads `SIGNALK_URL` and
+   `HOME_ASSISTANT_URL` and lists each feed's state and the candidate readings it found, each with its
+   source, unit and observation time.
+2. When two feeds report the same reading, choose the candidate that belongs to your equipment.
+3. Type a name and select **Pin to dashboard**. The Homepage tile shows the saved value and its time
+   (in `BOAT_TIMEZONE`) until you check and pin a fresh reading. Pins are visible to anyone who can open
+   the local Homepage; nothing is sent to VesselTwin or any cloud service.
+
+Things to know:
+
+- **Feed URLs must be IP addresses or `localhost`.** Set `SIGNALK_URL` and `HOME_ASSISTANT_URL` (Settings) as
+  an IP address in its usual form (for example `127.0.0.1` or an address on your boat network) or as `localhost`.
+  A host name such as `boat.local`, a short or numeric form (`127.1`, `2130706433`), `localhost.` and an
+  IPv4-mapped IPv6 address are refused with the feed state "Use an IP address", because the Signal K read
+  token and the Home Assistant token are sent only to the literal address, never to whatever a name
+  resolves to. Only local network and loopback addresses are checked. A secured Signal K server needs a read
+  token: run `sudo vesselstackctl signalk-token request` on the boat computer and approve it in Signal K.
+- **Save for later** keeps a draft (not a pin) that Equipment restores the next time you open it.
+- **Remove from dashboard** hides a pinned reading's tile and keeps the record; choosing the same reading again
+  pins it back.
+- **Replace equipment** is for new hardware: the old record keeps its last observation and the replacement time.
+- **NMEA 2000 source addresses.** A pin is tied to the reading it was made from, including the Signal K source
+  label (for example `can0.43`). If the NMEA 2000 source address behind that label changes (a device re-addresses
+  after a power cycle or is replaced), the reading no longer matches: pin it again, or use Replace equipment to
+  keep the history.
+- If a pin was saved but the Homepage could not refresh, retry **Pin to dashboard** or run
+  `sudo vesselstackctl homepage sync`. Saving answers "VesselStack is busy" (409) only while another operation runs.
+- Mappings, pins and the draft live in `config/equipment.json` (included in the normal backup). At most 256
+  active records; names and labels may not contain control, direction-changing or invisible characters.
+
+Details and rollback: [README: Add equipment from the dashboard](../README.md#add-equipment-from-the-dashboard).
+
+### Set up boat data
+
+*New in 0.11.0.* A resumable guide for connecting a data source and checking, as separate pieces of
+evidence, what the boat computer can actually see. It does not add sources or equipment and does not change
+settings.
+
+![Control Panel Set up boat data tab: a data source choice, the evidence grid with adapter, traffic, measurement, saved history and storage, and the Add features cards](images/control-panel-setup.png)
+
+*Set up boat data, with fictional demo data (an "Example Boat" on an example Raspberry Pi; no real vessel, path or reading).*
+
+- **How does your boat data arrive?** Choose a route (NMEA 2000, NMEA 0183, a Wi-Fi or Ethernet gateway, a Bluetooth sensor, Existing Signal K, "More than one source" or "I will connect it at the dock") and select
+  **Save source choice**. The choice is kept in `config/owner-setup.json` so you can come back to it.
+  **Open source settings** jumps to Settings.
+- **What the boat computer can see** lists adapter discovery, boat data traffic, a fresh measurement, saved
+  history, local storage (path, free and total space) and the history destination. Each is its own line, so a present
+  adapter is never read as proof that data is flowing. **Refresh checks** repeats them; **Add equipment** opens the
+  Equipment tab. Storage is only reported, never formatted.
+- **Add features** gives requirements and recovery paths for displays, Home Assistant Bluetooth, scheduled backups and
+  local history. Turning a feature on stays in Settings and the documented guides.
+- **Start again** clears the saved choice, including when its file is damaged.
+
+![Set up boat data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
+
+*The same tab at phone width in dark mode (fictional demo data).*
+
+Details and rollback: [README: Set up boat data](../README.md#set-up-boat-data).
 
 ### Settings
 

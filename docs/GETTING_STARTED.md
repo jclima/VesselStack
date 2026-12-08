@@ -41,18 +41,18 @@ installer. `-t` gives the session a terminal so the installer can ask questions:
 
 ```bash
 ssh -t YOUR_USER@raspberrypi.local
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-The URL pins release `v0.11.0`, so it installs that release whatever GitHub marks as Latest
-(`--version 0.11.0` selects the same release). The form `.../releases/latest/download/get-vesselstack.sh`
-points to whichever release GitHub marks Latest, which is not necessarily the newest one. For a
-lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
+The Latest URL follows the published boat-stable release (0.10.0 until 0.11.0 is promoted). To pin a
+release explicitly, use `https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh`
+or `--version 0.11.0`. Pre-releases such as 0.11.0 are documented separately and should be used
+only on a lab Pi. For a lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
 **0.10.0 is the stable release** (Latest since 2026-12-06). It was tested on a Debian 13 arm64 virtual
 machine and on a Raspberry Pi, but it was published directly as Latest without the 48-hour soak.
 **0.11.0 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
-boat Pi and the 48-hour soak is still to do. Use the command above on a lab Pi, and a boat uses 0.10.0
+boat Pi and the 48-hour soak is still to do. Use the pinned 0.11.0 URL above on a lab Pi only, and a boat uses 0.10.0
 (the `releases/latest` one-liner) until 0.11.0 is promoted. Read the 0.10.0 and 0.11.0 upgrade notes in
 the [changelog](../CHANGELOG.md#0100---2026-12-06) before you update. To install the previous stable
 release, 0.9.1, use its pinned URL:
@@ -132,6 +132,10 @@ The terminal wizard asks the same things; its wording and values may differ slig
 Optional, once Home Assistant is running and you have created its owner account: `sudo vesselstackctl ha-setup plan`
 shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
 ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](../README.md#starter-sensors-and-dashboard-ha-setup).
+
+From 0.11.0 the Control Panel also has an **Equipment** tab (pin a battery or generator-hours reading to the Homepage) and a
+**Set up boat data** guide (choose how data arrives and see what the boat computer can see). Both are optional; see
+[Control Panel: Equipment](CONTROL_PANEL.md#equipment) and [Set up boat data](CONTROL_PANEL.md#set-up-boat-data).
 
 ## How to access it
 
