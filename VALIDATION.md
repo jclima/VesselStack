@@ -277,6 +277,9 @@ Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFI
   Equipment tile on a real boat, Signal K and Home Assistant reads through Equipment, the first-install one-liner against the
   published Latest release (it resolves only after the release is published), and, from 0.11.1, the 0.2.4 preload against the live npm archive (the pinned SHA-512 was compared with `npm view signalk-vesseltwin@0.2.4 dist.integrity` on 2026-12-08 and matched; the install itself was not run against the live archive).
 
+- Documentation screenshots (`docs/images/control-panel-*.png`, including Equipment and Set up boat data) were captured from a local
+  Control Panel demo with fictional data (an "Example Boat" and stub feeds), not from a Raspberry Pi or a real boat.
+
 ## Historical 0.3.0 validation (schema 1.3)
 
 This record describes the evidence used for the historical 0.3.0 release. It is

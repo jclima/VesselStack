@@ -214,6 +214,12 @@ reading to the onboard Homepage and a **Set up boat data** guide), and points th
   container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the
   D-Bus mount it is root-equivalent already, and it is off by default. Recreate the container with `install.sh --start`
   or `vesselstackctl start`. Rollback: set it to `false`, run the installer, recreate the container.
+- **Documentation: Equipment and Set up boat data in the Control Panel guide, with screenshots.** [docs/CONTROL_PANEL.md](docs/CONTROL_PANEL.md)
+  has an Equipment section and a Set up boat data section (what they do, IP-address-or-`localhost` feed URLs, pin, Remove from
+  dashboard, Replace equipment, Save for later, the NMEA 2000 source-address caveat and Start again). New screenshots
+  `docs/images/control-panel-equipment.png`, `control-panel-setup.png` and `control-panel-setup-phone-dark.png`, and the Home and phone
+  screenshots now show the new tabs and version 0.11.0. All screenshots come from a local demo with fictional data (an "Example Boat",
+  documentation-range addresses, no real position, identifier or hostname). Documentation only; rollback: revert this change.
 
 ### Changed
 
