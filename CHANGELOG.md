@@ -5,9 +5,12 @@ Semantic Versioning.
 
 ## Unreleased
 
-Changes from [#71](https://github.com/jclima/VesselStack/pull/71) held back from 0.11.0 for 0.11.1: the `signalk-vesseltwin` 0.2.4
-pin, the optional (warn-and-continue) preload, wider SocketCAN provider detection and the Homepage VesselTwin guide tile. None of
-them is in 0.11.0.
+## 0.11.1 - 2026-12-08
+
+A patch release on 0.11.0. It carries the changes from [#71](https://github.com/jclima/VesselStack/pull/71) that were held back from
+0.11.0: the `signalk-vesseltwin` 0.2.4 pin, the optional (warn-and-continue) preload, wider SocketCAN provider detection and the
+Homepage VesselTwin guide tile. None of them is in 0.11.0. It is a pre-release on top of 0.10.0, which is the stable release
+(Latest since 2026-12-06).
 
 ### Added
 
@@ -36,6 +39,28 @@ them is in 0.11.0.
 
 - **`signalk-vesseltwin` 0.2.4 is preloaded only on a fresh managed install** (or when the plugin is absent); an installed plugin is
   left as it is. An unreachable optional archive is now a warning, not an installer failure.
+- **Update from 0.11.0, 0.10.0 or 0.10.1** with the pinned installer, `sudo vesselstackctl update <release dir>` (see
+  [Updating](docs/UPDATING.md#upgrading-to-0111)) or the Control Panel (tick **Include early test releases**). There is no new
+  token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
+
+### Rollback
+
+Downgrades are refused: the 0.11.0 installer stops at preflight with "Downgrade from 0.11.1 to 0.11.0 is not
+supported" and changes nothing. The way back is restoring the verified pre-update backup that `sudo vesselstackctl update` and
+the Control Panel make before installing (unless you chose to install without one):
+
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+To undo only a new behaviour while staying on 0.11.1, use the rollback given in its entry above.
+
+### Release status
+
+Pre-release. Checked by the unit and shell test suites and CI. The update path has not yet been exercised on a physical Raspberry
+Pi; that is to be done on the maintainer's boat Pi. It is not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
+section 7 checks and the 48-hour soak pass; boats stay on 0.10.0, the stable release.
 
 ## 0.11.0 - 2026-12-07
 

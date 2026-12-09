@@ -40,6 +40,7 @@ Boat Chat provider that sends data elsewhere.
 | Connect selected readings to VesselTwin | [Optional VesselTwin connection](VESSELTWIN.md) |
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
+| Upgrade to 0.11.1 (pre-release) | [Changelog: 0.11.1](../CHANGELOG.md#0111---2026-12-08), [Updating](UPDATING.md#upgrading-to-0111) |
 | Upgrade to 0.11.0 (pre-release) | [Changelog: 0.11.0](../CHANGELOG.md#0110---2026-12-07), [Updating](UPDATING.md#upgrading-to-0110) |
 | Upgrade to 0.10.1 (pre-release) | [Changelog: 0.10.1](../CHANGELOG.md#0101---2026-12-07), [Updating](UPDATING.md#upgrading-to-0101) |
 | Upgrade to 0.10.0 (stable) | [Changelog: 0.10.0](../CHANGELOG.md#0100---2026-12-06), [Updating](UPDATING.md#upgrading-to-0100) |

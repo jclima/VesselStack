@@ -25,15 +25,17 @@ guide, or fetch external widgets.
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1 and 0.11.0 are pre-releases on top of it,
+> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1, 0.11.0 and 0.11.1 are pre-releases on top of it,
 > and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
 > arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
 > pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
 > was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
 > `doctor --wait`, opt-in Bluetooth adapter recovery, the Control Panel Equipment tab and Set up boat data guide)
-> has not had a 48-hour soak, and its update path is still to be
-> exercised on the maintainer's boat Pi, so it is not marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.0
-> is promoted; try 0.11.0 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
+> has not had a 48-hour soak. 0.11.1 adds the `signalk-vesseltwin` 0.2.4 pin (preloaded only on a fresh managed install), an optional
+> VesselTwin preload that warns and continues when the archive cannot be fetched, SocketCAN provider detection for both Signal K
+> shapes and a Homepage VesselTwin guide tile. The update paths of 0.11.0 and 0.11.1 are still to be
+> exercised on the maintainer's boat Pi, so neither is marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.1
+> is promoted; try 0.11.1 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
 > notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
 > new read token. The background restore, the recovery at boot and the new display firmware were not run
 > on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
@@ -331,11 +333,11 @@ ssh -t YOUR_USER@raspberrypi.local
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-A specific release (for example the 0.11.0 pre-release, on a lab Pi) is selected explicitly with `VESSELSTACK_VERSION=0.11.0` or `--version 0.11.0`:
+A specific release (for example the 0.11.1 pre-release, on a lab Pi) is selected explicitly with `VESSELSTACK_VERSION=0.11.1` or `--version 0.11.1`:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.0 bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash -s -- --version 0.11.0
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.1 bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash -s -- --version 0.11.1
 ```
 
 > [!NOTE]
@@ -557,7 +559,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.11.0                    # the 0.11.0 pre-release (lab Pi); a boat uses a stable tag such as v0.10.0
+git checkout v0.11.1                    # the 0.11.1 pre-release (lab Pi); a boat uses a stable tag such as v0.10.0
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -857,11 +859,11 @@ git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
 ```
 
-To work from the 0.11.0 release, check out its tag:
+To work from the 0.11.1 release, check out its tag:
 
 ```bash
 git fetch --tags
-git checkout v0.11.0
+git checkout v0.11.1
 ```
 
 `v0.9.0` adds the restore recovery journal, unattended-operation settings, Telegram alerts, Tailscale remote access, Node-RED and the marine essentials bundle; see the [CHANGELOG](CHANGELOG.md). Once
@@ -870,12 +872,12 @@ with OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.11.0
+scripts/verify-release-tag.sh v0.11.1
 # maintainers and owners: also bind the tag to the commit you recorded when it was built
 # (the full 40-character SHA from your release notes, not one read back from the tag itself)
-scripts/verify-release-tag.sh v0.11.0 .github/allowed_signers "$RECORDED_COMMIT"
+scripts/verify-release-tag.sh v0.11.1 .github/allowed_signers "$RECORDED_COMMIT"
 # equivalent plain git command:
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.11.0
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.11.1
 ```
 
 The script prints the signer and key fingerprint, and exits non-zero for an unsigned,
@@ -3553,7 +3555,7 @@ not mounted (see [Backups](#backups)).
 2. **Re-run the pinned release installer.** On the Pi, over `ssh -t`:
 
    ```bash
-   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
    ```
 
    The installer finds the installed system, never overwrites it silently, and offers
@@ -3566,7 +3568,7 @@ not mounted (see [Backups](#backups)).
    before anything is stopped, whether to mount it, pick a USB drive, check again, or back up
    to the system disk once (see [Backups](#backups)); `--yes` and `--defaults` never choose and
    the update stops with the reason. Plain `sudo vesselstackctl update` with no argument fails: the command needs the release
-   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.11.0`.
+   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.11.1`.
    Without internet, use `--offline --bundle ...` as described under
    [Offline install](#offline-install-no-internet-on-the-boat).
 
@@ -3584,10 +3586,11 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.11.0 |
+| Installed version | Update to 0.11.1 |
 |---|---|
-| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0 [changelog](CHANGELOG.md#0110---2026-12-07) notes first |
-| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1 and 0.11.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
+| 0.11.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111)); read the 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
+| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0 and 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
+| 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1, 0.11.0 and 0.11.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
 | 0.7.0 to 0.7.1 | Control Panel or the pinned installer |
@@ -3598,9 +3601,9 @@ not mounted (see [Backups](#backups)).
 
 The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 and 0.11.0 are pre-releases, so they are listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
-A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.0` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
+A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.11.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.11.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:
@@ -3616,7 +3619,7 @@ There is no automatic rollback. To update from a reviewed source checkout with
 ### Offline install (no internet on the boat)
 
 Prepare a bundle on a connected machine, carry it to the boat, and install with
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.0.tar.gz`.
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.1.tar.gz`.
 The bundle must be root-owned and not group/world-writable. Steps: [Updating and offline install](docs/UPDATING.md#offline-install-no-internet-on-the-boat).
 The bundle does not include Tailscale: [remote access](#remote-access-with-tailscale) needs internet to install, so run `sudo vesselstackctl remote enable` before going offline.
 
