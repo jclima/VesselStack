@@ -8,6 +8,20 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.12.0
+
+0.12.0 is being prepared as a pre-release. Once published, select it explicitly in the Control Panel with
+**Include early test releases**, or use `sudo vesselstackctl update <release dir>` with the reviewed release.
+
+Bluetooth settings are retained across updates. `auto` enables the scoped proxy when the host has BlueZ, D-Bus, and a local adapter.
+If the installed settings contain `HOMEASSISTANT_BLUETOOTH=false` and you want discovery, change it to `auto` before applying
+the update. Managed Docker Signal K still needs a BlueZ-compatible BLE plugin. Home Assistant includes Govee Bluetooth and
+Govee lights local in its integration picker. Online installs preload Wyze when its component directory is absent.
+Add your Wyze account and API credentials in Home Assistant. An offline install can add Wyze on a later online installer run.
+
+After the update, check `sudo vesselstackctl doctor` and verify a nearby sensor in each configured integration. Restore the
+verified pre-update backup to roll back. The installer refuses downgrades.
+
 ## Upgrading to 0.11.1
 
 0.11.1 is a patch release on 0.11.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From

@@ -43,6 +43,10 @@ guide, or fetch external widgets.
 > rely on them. 0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
 > Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
 
+The 0.12.0 pre-release candidate adds automatic Bluetooth discovery for Home Assistant and managed Docker Signal K,
+a shortcut to the Home Assistant integration picker, and online Wyze provisioning. See the
+[0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for Bluetooth settings, offline installs, and rollback.
+
 ## Contents
 
 **Get started**
