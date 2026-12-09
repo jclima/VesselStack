@@ -1520,6 +1520,8 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
   installations can provision the host dependencies if needed. For an offline install, prepare `bluez` and
   `xdg-dbus-proxy` first. Docker Signal K also uses `avahi-daemon` and a host account with UID 1000,
   matching the image's Signal K user. If the installer skipped Bluetooth, rerun it after attaching the adapter.
+  The terminal wizard presents the same three choices. `auto` follows host detection, `true` requires the
+  dependencies, and `false` disables that container's Bluetooth access.
 - **Existing install.** An existing `HOMEASSISTANT_BLUETOOTH=false` stays off. Change it to `auto` in
   `/opt/vesselstack/config/vesselstack.env` before updating, or rerun the installer with the edited settings
   and `--start`. Use `true` to require the host dependencies. `sudo vesselstackctl start` applies rendered
