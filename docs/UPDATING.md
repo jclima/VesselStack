@@ -8,6 +8,28 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.11.2
+
+0.11.2 is a patch release on 0.11.1 and a pre-release candidate from PR #77;
+0.10.0 remains the stable release (Latest). After v0.11.2 is published, update
+from 0.11.0 or 0.11.1 with its pinned installer, `sudo vesselstackctl update
+<release dir>` or the Control Panel (tick **Include early test releases**).
+There are no new token approvals or required settings. The release adds the
+owner-facing setup, phone-navigation, Boat Chat alert/link and display-preview
+changes described in the changelog, plus the legacy Compose assertion fix.
+Physical acceptance on the maintainer's boat Pi is pending.
+
+```bash
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.2/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.2/get-vesselstack.sh.sha256
+sha256sum -c get-vesselstack.sh.sha256
+sudo bash get-vesselstack.sh
+```
+
+To roll back, restore the verified pre-update backup; downgrades are refused.
+See the [0.11.2 changelog](../CHANGELOG.md#0112---2026-12-09) for the
+candidate status and the standard [rollback](../README.md#updating) commands.
+
 ## Upgrading to 0.11.1
 
 0.11.1 is a patch release on 0.11.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From

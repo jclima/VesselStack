@@ -15,7 +15,7 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 [connection guide](docs/VESSELTWIN.md).
 
 For the current owner-experience changes and validation limits, see the
-[Unreleased UX notes in the changelog](CHANGELOG.md#unreleased).
+[0.11.2 UX notes in the changelog](CHANGELOG.md#0112---2026-12-09).
 
 From 0.11.1 the onboard Homepage includes a static **VesselTwin connection guide** link while
 `SIGNALK_VESSELTWIN_PRELOAD` is `true` (the default). It also shows with `SIGNALK_MODE=existing` and when the plugin is not
@@ -29,17 +29,19 @@ guide, or fetch external widgets.
 > alarms. Never depend on this software as the sole source of safety data.
 
 > [!NOTE]
-> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1, 0.11.0 and 0.11.1 are pre-releases on top of it,
-> and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
+> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1, 0.11.0 and 0.11.1 are published pre-releases on top of it,
+> and 0.11.2 is the unpublished PR #77 candidate. The previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
 > arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
 > pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
 > was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
 > `doctor --wait`, opt-in Bluetooth adapter recovery, the Control Panel Equipment tab and Set up boat data guide)
 > has not had a 48-hour soak. 0.11.1 adds the `signalk-vesseltwin` 0.2.4 pin (preloaded only on a fresh managed install), an optional
 > VesselTwin preload that warns and continues when the archive cannot be fetched, SocketCAN provider detection for both Signal K
-> shapes and a Homepage VesselTwin guide tile. The update paths of 0.11.0 and 0.11.1 are still to be
-> exercised on the maintainer's boat Pi, so neither is marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.1
-> is promoted; try 0.11.1 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
+> shapes and a Homepage VesselTwin guide tile. 0.11.2 is the 2026-12-09 PR #77 candidate: it adds the owner-experience changes
+> documented in the [changelog](CHANGELOG.md#0112---2026-12-09) and the legacy Compose assertion fix.
+> Physical acceptance of 0.11.0 and 0.11.1 is still pending. The 0.11.2 candidate is not published or visible in Control Panel
+> Updates until it is published; after publication, enable **Include early test releases** to see it. None is marked Latest. A boat
+> uses 0.10.0 (the Latest one-liner); try 0.11.2 on a lab Pi only after publication. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
 > notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
 > new read token. The background restore, the recovery at boot and the new display firmware were not run
 > on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
@@ -343,6 +345,9 @@ A specific release (for example the 0.11.1 pre-release, on a lab Pi) is selected
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo VESSELSTACK_VERSION=0.11.1 bash
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash -s -- --version 0.11.1
 ```
+
+After v0.11.2 is published, the candidate-specific download, checksum and
+installer steps are in [Upgrading to 0.11.2](docs/UPDATING.md#upgrading-to-0112).
 
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
@@ -3613,10 +3618,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.11.1 |
+| Installed version | Update to 0.11.2 after publication |
 |---|---|
-| 0.11.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111)); read the 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
-| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0 and 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
+| 0.11.0, 0.11.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.2](docs/UPDATING.md#upgrading-to-0112)); read the 0.11.2 and 0.11.1 [changelog](CHANGELOG.md#0112---2026-12-09) notes first |
+| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.2](docs/UPDATING.md#upgrading-to-0112) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0, 0.11.1 and 0.11.2 [changelog](CHANGELOG.md#0112---2026-12-09) notes first |
 | 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1, 0.11.0 and 0.11.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
@@ -3626,11 +3631,11 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 and 0.11.0 are pre-releases, so they are listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1, 0.11.0 and 0.11.1 are published pre-releases and are listed only with that option ticked. The unpublished 0.11.2 candidate will appear there only after publication, with **Include early test releases** ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
 A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.11.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.11.2 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:

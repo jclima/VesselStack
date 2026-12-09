@@ -3,7 +3,12 @@
 All notable changes to VesselStack are documented here. The project follows
 Semantic Versioning.
 
-## Unreleased
+## 0.11.2 - 2026-12-09
+
+A patch release on 0.11.1, planned as a pre-release from PR #77. It improves the
+owner-facing setup and control-panel flows and fixes the legacy Compose image
+override assertion without changing the required version check. It is a
+pre-release on top of 0.10.0, which remains the stable release (Latest).
 
 ### Owner experience
 
