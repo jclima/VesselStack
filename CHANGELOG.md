@@ -23,6 +23,20 @@ Candidate changes for the next pre-release. Publication, stable status, and date
 - The signed-tag workflow builds the release assets. Stable promotion requires the [physical Raspberry Pi acceptance checks](VALIDATION.md#needs-a-raspberry-pi), including real Bluetooth discovery after reboot, and the [48-hour soak](docs/DEPLOYMENT.md#34-soak-48-h-or-more).
 - See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for opt-outs and how to restore a verified pre-update backup.
 
+### Owner experience
+
+- The setup wizard resumes after a refresh in the same tab. It restores the current step, checklist and non-secret answers. Vessel and Storage errors appear beside the affected field, including when the server rejects a save.
+- **Check boat data** shows the reading, its source, its observation time and whether it was fresh at the last check. The selected route offers settings shortcuts or setup instructions for NMEA, Wi-Fi, Ethernet and Bluetooth.
+- On phones, **More** opens Displays, Updates and Maintenance. Status refresh preserves focus in Control Panel and Boat Chat. The selected component filter has stronger dark-mode contrast.
+- **View preview** shows the draft display layout before saving. If the layout holds fewer values, the preview shows what fits and keeps the full draft.
+- Boat Chat browser alerts work with passphrase, paired-device and access-code sign-in. Overview uses the configured Home Assistant address for dashboard links and shows network or SSH guidance when it cannot infer the address.
+- Settings distinguishes a saved edit from the result of **Apply**. The confirmation explains that the existing installer start path can restart or recreate affected services.
+
+### Verification
+
+- The legacy Compose test reads the full image list before it checks the Grafana override. This avoids a broken-pipe failure while preserving the version assertion and Docker’s exit status.
+- Browser checks used local fixtures. Live Home Assistant, the boat computer and physical displays still need release validation.
+
 ## 0.11.1 - 2026-12-08
 
 A patch release on 0.11.0. It carries the changes from [#71](https://github.com/jclima/VesselStack/pull/71) that were held back from

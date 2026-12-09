@@ -24,6 +24,7 @@ h2:focus{outline:none}
 h3{margin:22px 0 8px}
 .lead{color:var(--muted);margin-bottom:26px}
 .hint{margin:-10px 0 17px;font-size:14px;color:var(--muted)}
+.field-error{margin:-10px 0 17px;color:var(--danger);font-size:14px;font-weight:650}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .card{border:1px solid var(--line);border-radius:8px;padding:18px;background:var(--panel)}
 .card strong{display:block;margin-bottom:5px}

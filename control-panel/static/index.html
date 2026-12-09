@@ -76,9 +76,14 @@
         <button id="tab-equipment" role="tab" aria-selected="false" aria-controls="equipment" data-tab="equipment" type="button" tabindex="-1">Equipment</button>
         <button id="tab-setup" role="tab" aria-selected="false" aria-controls="setup" data-tab="setup" type="button" tabindex="-1">Set up boat data</button>
         <button id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" data-tab="settings" type="button" tabindex="-1">Settings</button>
-        <button id="tab-displays" role="tab" aria-selected="false" aria-controls="displays" data-tab="displays" type="button" tabindex="-1">Displays</button>
-        <button id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" data-tab="updates" type="button" tabindex="-1">Updates<span id="update-badge" class="badge" hidden></span></button>
-        <button id="tab-maintenance" role="tab" aria-selected="false" aria-controls="maintenance" data-tab="maintenance" type="button" tabindex="-1">Maintenance</button>
+        <details class="tabs-more" open>
+          <summary id="tabs-more-label" aria-label="More sections">More</summary>
+          <div class="tabs-more-menu">
+            <button id="tab-displays" role="tab" aria-selected="false" aria-controls="displays" data-tab="displays" type="button" tabindex="-1">Displays</button>
+            <button id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" data-tab="updates" type="button" tabindex="-1">Updates<span id="update-badge" class="badge" hidden></span></button>
+            <button id="tab-maintenance" role="tab" aria-selected="false" aria-controls="maintenance" data-tab="maintenance" type="button" tabindex="-1">Maintenance</button>
+          </div>
+        </details>
       </nav>
 
       <div id="notice" aria-live="polite"></div>
@@ -88,6 +93,10 @@
         <div class="pagehead"><h1>Home</h1></div>
         <p id="remote-note" class="small" hidden></p>
         <section id="band" class="band" aria-label="Status"></section>
+        <section class="card home-setup-cta" aria-labelledby="home-setup-title">
+          <div><h2 id="home-setup-title">Boat data</h2><p>See the latest reading from your connected sources.</p></div>
+          <button type="button" class="primary" data-tab-link="setup">Check boat data</button>
+        </section>
         <section aria-labelledby="comp-h">
           <div class="sechead">
             <div><h2 id="comp-h">Components</h2><p id="component-note" class="small"></p></div>
@@ -139,28 +148,29 @@
       <section id="setup" class="tab-panel" role="tabpanel" aria-labelledby="tab-setup" hidden>
         <div class="pagehead"><h1>Set up boat data</h1><p>Connect a source and check that it is reporting.</p></div>
         <div id="owner-setup-status" class="banner info" role="status" hidden></div>
+        <section class="card measurement-card" aria-labelledby="owner-setup-measurement-title">
+          <div class="sechead"><div><h2 id="owner-setup-measurement-title">Latest boat reading</h2></div><button type="button" id="owner-setup-resume" class="primary">Check for a reading</button></div>
+          <div id="owner-setup-measurement" aria-live="polite"><p class="muted">Not checked yet.</p></div>
+          <button type="button" data-tab-link="equipment">Add equipment</button>
+        </section>
         <section class="card" aria-labelledby="owner-setup-routes">
           <h2 id="owner-setup-routes">How does your boat data arrive?</h2>
           <div class="row">
-            <label>Data source<select id="owner-setup-source"><option value="">Choose a source</option></select></label>
+            <label for="owner-setup-source">Data source</label><select id="owner-setup-source"><option value="">Choose a source</option></select>
             <button type="button" id="owner-setup-save" class="primary" disabled>Save source choice</button>
             <button type="button" id="owner-setup-clear">Start again</button>
           </div>
           <p id="owner-setup-guidance" aria-live="polite"></p>
-          <button type="button" data-tab-link="settings">Open source settings</button>
+          <div id="owner-setup-route-settings"></div>
         </section>
-        <section class="card" aria-labelledby="owner-setup-evidence-title">
-          <h2 id="owner-setup-evidence-title">What the boat computer can see</h2>
+        <details class="card setup-technical">
+          <summary><h2 id="owner-setup-evidence-title">Technical checks</h2></summary>
           <div id="owner-setup-evidence" class="setup-evidence-grid" aria-live="polite"></div>
-          <div class="row">
-            <button type="button" id="owner-setup-resume">Refresh checks</button>
-            <button type="button" data-tab-link="equipment">Add equipment</button>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="owner-setup-features-title">
-          <h2 id="owner-setup-features-title">Add features</h2>
+        </details>
+        <details class="card setup-technical">
+          <summary><h2 id="owner-setup-features-title">Optional features</h2></summary>
           <div id="owner-setup-features" class="grid" aria-live="polite"></div>
-        </section>
+        </details>
         <section id="owner-setup-integrations" class="card" aria-labelledby="owner-setup-integrations-title" hidden>
           <h2 id="owner-setup-integrations-title">Add Home Assistant integrations</h2>
           <p>Govee Bluetooth and Govee lights local are ready to add from Home Assistant. Search for Wyze to connect your account and discover supported devices. You can add other integrations from the same screen.</p>
@@ -170,7 +180,7 @@
       </section>
 
       <section id="settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
-        <div class="pagehead"><h1>Settings</h1><p>Edit as much as you like. Nothing changes on the boat until you <strong>Save</strong> and then <strong>Apply</strong>. Secrets are write-only: leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p></div>
+        <div class="pagehead"><h1>Settings</h1><p>Edit as much as you like. <strong>Save</strong> writes settings to disk; <strong>Apply</strong> renders the service files and brings enabled services up. Affected services may restart or be recreated. Secrets are write-only: leave a secret blank to keep the current value.</p><p id="rollback-note" class="small mono"></p></div>
         <form id="config-form" class="settings" novalidate></form>
         <section id="signin-card" class="card flat" aria-labelledby="signin-h" hidden>
           <h2 id="signin-h">Sign-in</h2>

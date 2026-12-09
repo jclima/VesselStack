@@ -91,6 +91,16 @@ assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('con
 assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /data-equipment-unpin/); assert.match(appSource, /use_ip_address/);
 {
   const ownerSource = fs.readFileSync('control-panel/static/owner-setup.js', 'utf8');
+  assert.match(html, /Check boat data/); assert.match(html, /id="owner-setup-measurement"/);
+  assert.match(html, /<details class="card setup-technical">/);
+  assert.match(ownerSource, /SOCKETCAN_ENABLE/); assert.match(ownerSource, /SIGNALK_URL/);
+  assert.match(ownerSource, /ownerSetupBusy/); assert.match(ownerSource, /setOwnerSetupBusy/);
+  assert.match(ownerSource, /Saving this choice remembers your plan/);
+  assert.match(ownerSource, /Set up an NMEA 0183 connection/);
+  assert.match(ownerSource, /Set up a Wi-Fi gateway/);
+  assert.match(ownerSource, /Set up an Ethernet gateway/);
+  assert.match(ownerSource, /Set up a Bluetooth sensor/);
+  assert.match(ownerSource, /Return here and choose Check for a reading/);
   assert.match(html, /id="owner-setup-clear"/); assert.match(ownerSource, /\/api\/owner-setup\/clear/);
   assert.match(ownerSource, /target="_blank" rel="noopener noreferrer"/, 'external guide link opens safely');
   assert.match(ownerSource, /requireReauth/, 'a 401 returns to sign-in');
@@ -147,9 +157,22 @@ ui.setBusy(false);
 assert.equal(node('#sb-save').disabled, false); assert.equal(node('#sb-discard').disabled, false);
 formControls[0].value = 'Original';
 ui.updateConfigStatus();
-assert.equal(node('#sb-state').textContent, 'All changes saved');
-assert.equal(node('#sb-note').textContent, 'Saved settings are ready to apply');
+assert.equal(node('#sb-state').textContent, 'No unsaved edits');
+assert.equal(node('#sb-note').textContent, 'Apply updates service configuration and may restart services');
 assert.equal(node('#sb-apply').disabled, false, 'Apply is available once nothing is unsaved');
+ui.state.configApply = { revision: ui.state.configRevision, status: 'saved' }; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Saved to disk');
+ui.state.configApply.status = 'running'; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Applying saved settings…');
+ui.state.configApply.status = 'uncertain'; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Apply status unavailable');
+ui.state.configApply.status = 'applied'; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Apply completed');
+ui.state.configApply.status = 'failed'; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Apply failed');
+ui.state.configApply.status = 'rejected'; ui.updateConfigStatus();
+assert.equal(node('#sb-state').textContent, 'Apply was rejected');
+ui.state.configApply = null; ui.updateConfigStatus();
 
 // ---- dialogs replace window.confirm -------------------------------------------
 (async () => {
@@ -703,6 +726,23 @@ assert.equal(node('#sb-apply').disabled, false, 'Apply is available once nothing
     const draftGeometry = { layout: 'status-grid', screen: { width: 480, height: 480, shape: 'round' }, content: { x: 0, y: 0, width: 480, height: 480 }, cells: [] };
     const withDraftGeometry = { ...e1, preview_layouts: { 'status-grid': { 2: draftGeometry } } };
     assert.equal(ui.geometryFor(withDraftGeometry, { layout: 'status-grid', items: ['a', 'b'] }, 7), draftGeometry, 'authoritative geometry previews an unsaved layout and item count');
+    // Overflow is a preview projection only: authoritative geometry uses the first capacity values,
+    // while validation and the save payload continue to see every original draft item.
+    const overflowGeometry = { ...draftGeometry, cells: [{ x: 0, y: 0, width: 480, height: 480 }] };
+    const overflow = { ...e1, layouts: { ...e1.layouts, 'status-grid': { ...e1.layouts['status-grid'], capacity: 1 } },
+      preview_layouts: { 'status-grid': { 1: overflowGeometry } } };
+    const overflowDraft = ui.newDraft(overflow); overflowDraft.pages[0] = { title: 'Overflow', layout: 'status-grid', items: ['a', 'b', 'c'] };
+    assert.equal(ui.geometryFor(overflow, overflowDraft.pages[0], 0), overflowGeometry, 'overflow uses bounded authoritative geometry');
+    const overflowShow = ui.draftShow(overflow, overflowDraft);
+    assert.equal(overflowShow.display.pages[0].items.length, 1, 'preview projects only the first value');
+    assert.equal(overflowDraft.pages[0].items.length, 3, 'the draft keeps all values');
+    assert.equal(ui.savePayload(overflow, overflowDraft).pages[0].items.length, 3, 'save payload keeps all values');
+    assert.ok(ui.draftProblems(overflow, overflowDraft).some((problem) => /holds 1, but it has 3/.test(problem.text)), 'overflow still blocks saving');
+    ui.state.displays.editing = 'helm'; ui.state.displays.page.helm = 0; ui.state.displays.drafts.helm = overflowDraft;
+    const overflowCard = ui.displayCard(overflow);
+    assert.match(allText(overflowCard), /Preview shows the first 1 of 3 values/);
+    assert.doesNotMatch(allText(overflowCard), /appears after you save/);
+    ui.state.displays.editing = null; delete ui.state.displays.drafts.helm;
     deq(ui.layoutChoices(e1), ['single', 'grid-2x2', 'status-grid', 'tank-bars', 'gauge-arc', 'electrical']);
     deq(ui.layoutChoices({ ...e1, board: { layouts: ['single', 'grid-2x2'] } }), ['single', 'grid-2x2'], 'only layouts of the board');
 

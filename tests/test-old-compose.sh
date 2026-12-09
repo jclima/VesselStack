@@ -49,7 +49,9 @@ for entry in "${IMAGES[@]}"; do
     STUB_DIR=$STUB
     # A component version override reaches the image list.
     EXTRA_ENV=(-e GRAFANA_VERSION=13.0.2)
-    old_compose "${env_args[@]}" config --images | grep -qx 'grafana/grafana:13.0.2' \
+    override_images=$(old_compose "${env_args[@]}" config --images) \
+        || { echo "old Compose failed while listing override images" >&2; exit 1; }
+    grep -qx 'grafana/grafana:13.0.2' <<<"$override_images" \
         || { echo "GRAFANA_VERSION did not reach the image list" >&2; exit 1; }
 done
 echo "old Compose template checks passed"

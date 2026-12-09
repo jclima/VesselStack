@@ -25,6 +25,8 @@ const state = {
   session: 0,
   operationRunning: false,
   pendingOperation: null,
+  configRevision: 0,
+  configApply: null,
   lastOperationId: null,
   operation: null,
   watching: new Set(),
@@ -144,7 +146,7 @@ const CONFIRMS = {
   restart: { title: "Restart all services?", intro: "Every service stops and starts again. Live data pauses for under a minute.", ok: "Restart all" },
   start: { title: "Start all services?", intro: `Starts every enabled service that is stopped. ${LIVE_DATA_NOTE}`, ok: "Start all" },
   install: { title: "Reinstall & start?", intro: "This re-applies your saved settings and restarts every service.", items: ["Live data pauses for about a minute", "Unsaved edits on the Settings page are not included", "Your data and backups are not touched"], ok: "Reinstall & start" },
-  apply: { title: "Apply saved settings?", intro: "Writes your saved settings into VesselStack's service files. Running services keep running; changes take effect the next time each service restarts.", items: ["The displays bridge, if it is running, restarts now", "Other services are not restarted: restart a service from Home, or use Restart all, to use the new values", "Services that are stopped stay stopped"], ok: "Apply" },
+  apply: { title: "Apply saved settings?", intro: "Renders your saved settings into VesselStack's service files and brings enabled services up. Affected services may restart or be recreated.", items: ["The Control Panel reports when the apply operation finishes", "Check Home for current service status", "Apply uses the values already saved to disk"], ok: "Apply" },
   "restart-panel": { title: "Restart the Control Panel?", intro: "This page will disconnect for a few seconds and reconnect by itself. Boat services are not affected.", ok: "Restart panel" },
 };
 const updateConfirm = (extra = {}) => ({
@@ -382,6 +384,8 @@ function lock(force = false) {
   state.busy = false;
   state.operationRunning = false;
   state.pendingOperation = null;
+  state.configApply = null;
+  state.configRevision = 0;
   state.lastOperationId = null;
   state.operation = null;
   state.notices = {};
@@ -464,6 +468,8 @@ function requireReauth(message) {
   forgetDevice();
   state.session += 1;
   state.pendingOperation = null;
+  state.configApply = null;
+  state.configRevision = 0;
   state.operationRunning = false;
   state.busy = false;
   sessionStorage.removeItem("vesselstack_control_token");
@@ -698,14 +704,47 @@ async function createPairing(target) {
 
 // ---------------------------------------------------------------- tabs
 
-function selectTab(name) {
+const compactTabs = window.matchMedia?.("(max-width: 760px)");
+
+function setTabSelection(name) {
+  const compact = Boolean(compactTabs?.matches);
   $$("[data-tab]").forEach((item) => {
     const selected = item.dataset.tab === name;
     item.classList.toggle("active", selected);
-    item.setAttribute("aria-selected", String(selected));
-    item.tabIndex = selected ? 0 : -1;
+    if (compact) {
+      item.removeAttribute("role");
+      item.removeAttribute("aria-selected");
+      if (selected) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    } else {
+      item.setAttribute("role", "tab");
+      item.setAttribute("aria-selected", String(selected));
+      item.removeAttribute("aria-current");
+    }
+    item.tabIndex = compact || selected ? 0 : -1;
   });
+  const activeTab = $("[data-tab].active");
+  const overflowSelected = Boolean(activeTab?.closest(".tabs-more"));
+  const moreLabel = $("#tabs-more-label");
+  if (moreLabel) {
+    moreLabel.classList.toggle("active", overflowSelected);
+    moreLabel.setAttribute("aria-label", overflowSelected
+      ? `More sections, ${activeTab.dataset.tab === "updates" ? "Updates" : activeTab.textContent.trim()} selected`
+      : "More sections");
+  }
+}
+
+function selectTab(name, options = {}) {
+  setTabSelection(name);
   $$(".tab-panel").forEach((panel) => { panel.hidden = panel.id !== name; });
+  if (options.focus) {
+    const heading = document.getElementById(name)?.querySelector("h1, h2");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
+  }
   if (name === "settings") updateScrollSpy();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
@@ -976,8 +1015,28 @@ function renderBand() {
   else services = { tone: "good", value: "All systems running", sub: `${enabled.length} components` };
   const backup = backupSummary();
   const software = softwareSummary();
-  const cell = (key, item) => `<div><span class="k">${key}</span><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${item.html ?? escapeHtml(item.sub)}</span></div>`;
-  $("#band").innerHTML = `${cell("Services", services)}${cell("Backup", backup)}${cell("Software", software)}<div class="act"><button type="button" data-action="backup">Back up now</button></div>`;
+  const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${key}</span><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${item.html ?? escapeHtml(item.sub)}</span></div>`;
+  const band = $("#band");
+  const desired = `${cell("services", "Services", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}<div class="act" data-band-cell="action"><button type="button" data-action="backup">Back up now</button></div>`;
+  const updateCell = (selector, html) => {
+    const current = band.querySelector?.(selector);
+    if (!current) return false;
+    if (current.innerHTML !== html) {
+      const focused = document.activeElement?.dataset || {};
+      current.innerHTML = html;
+      const focusSelector = focused.action ? `[data-action="${focused.action}"]` : focused.tabLink ? `[data-tab-link="${focused.tabLink}"]` : "";
+      if (focusSelector) current.querySelector?.(focusSelector)?.focus();
+    }
+    return true;
+  };
+  const existing = band.querySelector?.("[data-band-cell]");
+  if (!existing) band.innerHTML = desired;
+  else {
+    updateCell('[data-band-cell="services"]', cell("services", "Services", services).replace(/^<div[^>]*>|<\/div>$/g, ""));
+    updateCell('[data-band-cell="backup"]', cell("backup", "Backup", backup).replace(/^<div[^>]*>|<\/div>$/g, ""));
+    updateCell('[data-band-cell="software"]', cell("software", "Software", software).replace(/^<div[^>]*>|<\/div>$/g, ""));
+    updateCell('[data-band-cell="action"]', '<button type="button" data-action="backup">Back up now</button>');
+  }
   $("#maint-backup-last").textContent = backup.value;
   if (state.busy) setBusy(true);
 }
@@ -1052,7 +1111,7 @@ async function runComponent(component, action) {
 
 const OPERATION_TEXT = {
   backup: ["Backing up… Services pause while the copy is made; this can take a few minutes.", "Backup finished", "Backup failed", "Check the details, then try again."],
-  apply: ["Applying your saved settings…", "Settings applied", "Applying settings failed", "Check the details, fix the cause, then apply again."],
+  apply: ["Applying your saved settings…", "Apply completed", "Apply failed", "Check the details, fix the cause, then apply again."],
   install: ["Reinstalling and starting…", "Reinstall finished", "Reinstall failed", "Check the details, then try again."],
   preflight: ["Checking setup…", "Setup check finished", "Setup check found a problem", "Check the details for what to fix."],
   start: ["Starting all services…", "All services started", "Starting the services failed", "Check the details, then try again."],
@@ -1154,17 +1213,23 @@ function operationSucceeded(operation) {
 }
 
 function renderOperation(operation) {
+  const pending = state.pendingOperation;
+  const applyPending = pending?.label === "apply" && state.configApply?.revision === state.configRevision;
   if (!operation && state.operationRunning) {
+    if (applyPending) state.configApply.status = "uncertain";
     setBusy(true);
     setNotice("opstatus", "Operation status is unavailable. Controls stay locked; use Retry now or unlock again to recover the session.");
     return;
   }
   const current = operation || {};
   const verified = operationSucceeded(current);
-  const pending = state.pendingOperation;
-  const terminalForPending = pending && ["succeeded", "failed"].includes(current.state)
-    && ((pending.operationId != null && current.id === pending.operationId)
-      || (pending.operationId == null && current.id != null && current.id !== pending.baselineId));
+  const matchesPending = pending && current.id != null
+    && (pending.operationId != null ? current.id === pending.operationId : current.id !== pending.baselineId)
+    && (pending.label !== "apply" || current.label === "apply");
+  if (applyPending && matchesPending && ["succeeded", "failed", "running"].includes(current.state)) {
+    state.configApply.status = current.state === "succeeded" ? "applied" : current.state;
+  }
+  const terminalForPending = matchesPending && ["succeeded", "failed"].includes(current.state);
   if (terminalForPending) state.pendingOperation = null;
   const label = current.state === "succeeded" && !verified ? "verification-required" : (current.state || "idle");
   const active = Boolean(state.pendingOperation || label === "running" || label === "verification-required" || (label !== "succeeded" && label !== "failed" && current.phase && current.phase !== "complete"));
@@ -1186,21 +1251,27 @@ async function startOperation(payload, route = null) {
   const session = state.session;
   if (state.busy) return;
   const label = route?.label || (payload.component ? `${payload.action} ${payload.component}` : payload.action);
-  state.pendingOperation = { baselineId: state.lastOperationId, operationId: null, label };
+  if (label === "apply") state.configApply = { revision: state.configRevision, status: "running" };
+  const pending = { baselineId: state.lastOperationId, operationId: null, label };
+  state.pendingOperation = pending;
   setBusy(true);
   renderBanner(state.operation, { active: true, uncertain: false });
   try {
     const operation = await api(route?.path || (payload.component ? "/api/component" : "/api/action"), { method: "POST", body: JSON.stringify(payload) });
     if (session !== state.session || !signedIn()) return;
+    if (label === "apply" && state.pendingOperation !== pending) return;
     if (state.pendingOperation) state.pendingOperation.operationId = operation.id ?? null;
     renderOperation(operation);
     refreshStatus();
   } catch (error) {
     if (session !== state.session || !signedIn()) return;
+    if (label === "apply" && state.pendingOperation !== pending) return;
     if (error.status === 401) { requireReauth("Your session ended."); return; }
     if (error.status >= 400 && error.status < 500) {
+      if (label === "apply" && state.configApply?.revision === state.configRevision) state.configApply.status = "rejected";
       state.pendingOperation = null;
       setBusy(false);
+      updateConfigStatus();
       renderBanner(state.operation, { active: false, uncertain: false });
       toast(error.message, true);
       refreshStatus();
@@ -1209,6 +1280,8 @@ async function startOperation(payload, route = null) {
     // A POST can be accepted even when its response is lost. Reconcile status
     // before releasing controls; only a terminal status may clear busy state.
     toast(`${error.message}. Reconnecting to verify the operation…`, true);
+    if (label === "apply" && state.configApply?.revision === state.configRevision) state.configApply.status = "uncertain";
+    updateConfigStatus();
     refreshStatus();
   }
 }
@@ -1545,9 +1618,20 @@ function updateConfigStatus() {
     field.classList.toggle("dirty", Boolean(control) && dirty.includes(control.name));
   });
   const stateNode = $("#sb-state");
-  stateNode.textContent = count ? `Unsaved changes (${count})${invalid ? ` · ${invalid} need${invalid === 1 ? "s" : ""} fixing` : ""}` : (state.config ? "All changes saved" : "No changes");
+  let cleanState = "No unsaved edits";
+  let cleanNote = state.config ? "Apply updates service configuration and may restart services" : "";
+  if (state.configApply?.revision === state.configRevision) {
+    if (state.configApply.status === "running") { cleanState = "Applying saved settings…"; cleanNote = "The Control Panel is checking the apply operation"; }
+    else if (state.configApply.status === "uncertain") { cleanState = "Apply status unavailable"; cleanNote = "Controls stay locked while the Control Panel checks again"; }
+    else if (state.configApply.status === "saved") { cleanState = "Saved to disk"; cleanNote = "Choose Apply to update the service configuration"; }
+    else if (state.configApply.status === "applied") { cleanState = "Apply completed"; cleanNote = "Check Home for service status and verify the setting in the affected service"; }
+    else if (state.configApply.status === "failed") { cleanState = "Apply failed"; cleanNote = "Check the details, fix the cause, then apply again"; }
+    else if (state.configApply.status === "rejected") { cleanState = "Apply was rejected"; cleanNote = "Fix the cause, then apply again"; }
+  }
+  const statusText = count ? `Unsaved changes (${count})${invalid ? ` · ${invalid} need${invalid === 1 ? "s" : ""} fixing` : ""}` : cleanState;
+  if (stateNode.textContent !== statusText) stateNode.textContent = statusText;
   stateNode.className = `state${invalid ? " err" : count ? " dirty" : ""}`;
-  $("#sb-note").textContent = count ? "Save first to apply" : "Saved settings are ready to apply";
+  $("#sb-note").textContent = count ? "Save first to apply" : cleanNote;
   $("#rollback-note").textContent = state.rollbackPath ? `Previous settings were kept at ${state.rollbackPath}` : "";
   $("#sb-apply").disabled = count > 0 || state.busy || state.saving;
   $("#sb-save").disabled = !count || state.busy || state.saving;
@@ -1580,6 +1664,8 @@ async function saveConfiguration() {
     const result = await api("/api/config", { method: "POST", body: JSON.stringify({ settings }) });
     if (session !== state.session || !signedIn()) return;
     state.config = result.configuration;
+    state.configRevision += 1;
+    state.configApply = { revision: state.configRevision, status: "saved" };
     renderConfiguration(state.config);
     if (result.backup) state.rollbackPath = result.backup;
     updateConfigStatus();
@@ -1941,10 +2027,15 @@ function previewBlock(entry) {
   const show = draftShow(entry, draft);
   const index = Math.max(0, Math.min(d.page[id] || 0, show.display.pages.length - 1));
   const model = previewModel(show, index, d.themes, { mode: d.mode, severity: d.severity, theme: draft ? draft.theme : undefined }, liveRowsByPath(d.catalog));
-  const wrap = h("div", { class: "preview-wrap", "data-preview": id });
-  if (!model) { wrap.append(h("p", { class: "small muted", text: draft && draftDirty(entry, draft) ? "The preview of a page with a new layout or number of values appears after you save." : "No preview is available for this page." })); return wrap; }
+  const wrap = h("div", { class: "preview-wrap", "data-preview": id, tabindex: "-1", "data-focus": `preview-${id}` });
+  if (!model) { wrap.append(h("p", { class: "small muted", text: "No preview is available for this page." })); return wrap; }
   const frame = h("div", { class: `preview-frame${model.round ? " round" : ""}`, vars: model.vars }, previewSvg(model));
-  wrap.append(frame, h("p", { class: "small muted", text: "Approximate preview. The display itself is the final word on spacing and fonts." }));
+  const page = draft?.pages?.[index] || show.display.pages[index];
+  const capacity = entry.layouts?.[page?.layout]?.capacity;
+  const overflow = Number.isFinite(capacity) && page.items.length > capacity;
+  wrap.append(frame);
+  if (overflow) wrap.append(h("p", { class: "small warn-text", role: "status", text: `Preview shows the first ${capacity} of ${page.items.length} values. Remove the extras or choose a layout that holds all ${page.items.length} values before saving.` }));
+  wrap.append(h("p", { class: "small muted", text: "Approximate preview. The display itself is the final word on spacing and fonts." }));
   return wrap;
 }
 
@@ -2279,14 +2370,19 @@ function savePayload(entry, draft) {
   return body;
 }
 
-// The display as the draft would make it, for the preview. A page whose layout the saved version never showed has no
-// geometry yet (it is computed on the boat computer), so the preview says so until the draft is saved.
+// The display as the draft would make it, for the preview. Authoritative geometry is available
+// for every supported layout and count up to capacity; overflow is projected only for preview.
 function geometryFor(entry, page, index) {
   // Newer servers provide geometry for every supported layout and item count,
   // so an unsaved layout change can still be previewed accurately. Keep the
   // saved-page fallback below for older panel payloads.
-  const draftGeometry = entry.preview_layouts?.[page.layout]?.[page.items.length];
-  if (draftGeometry) return draftGeometry;
+  const layoutGeometry = entry.preview_layouts?.[page.layout];
+  const capacity = entry.layouts?.[page.layout]?.capacity;
+  if (layoutGeometry) {
+    const count = Number.isFinite(capacity) ? Math.min(page.items.length, capacity) : page.items.length;
+    const draftGeometry = layoutGeometry[count];
+    if (draftGeometry) return draftGeometry;
+  }
   const saved = entry.display.pages[index];
   const geometry = entry.preview || [];
   if (saved && geometry[index] && saved.layout === page.layout && saved.items.length === page.items.length) return geometry[index];
@@ -2296,7 +2392,11 @@ function geometryFor(entry, page, index) {
 
 function draftShow(entry, draft) {
   if (!draft) return entry;
-  return { ...entry, theme: draft.theme, display: { ...entry.display, pages: draft.pages },
+  const pages = draft.pages.map((page) => {
+    const capacity = entry.layouts?.[page.layout]?.capacity;
+    return Number.isFinite(capacity) && page.items.length > capacity ? { ...page, items: page.items.slice(0, capacity) } : page;
+  });
+  return { ...entry, theme: draft.theme, display: { ...entry.display, pages },
     instruments: { ...(entry.instruments || {}), ...draft.newInstruments }, notifications: { ...(entry.notifications || {}), ...draft.newNotifications },
     preview: draft.pages.map((page, index) => geometryFor(entry, page, index)) };
 }
@@ -2729,7 +2829,8 @@ function pageEditor(entry, draft) {
           editorButton(`Remove page ${index + 1}`, "page-remove", { attrs: attrs({ "data-focus": `premove-${index}` }), disabled: draft.pages.length <= 1 }, "Remove page"))),
       h("div", { class: "pfields" },
         h("label", { class: "field" }, h("span", { text: "Page name" }), h("input", { type: "text", value: page.title, maxlength: String(PAGE_TITLE_MAX * 2), autocomplete: "off", "data-page-title": String(index), ...attrs({ "data-focus": `edit-title-${index}` }) })),
-        h("label", { class: "field" }, h("span", { text: "Layout" }), h("select", { "data-page-layout": String(index), ...attrs({ "data-focus": `layout-${index}` }) }, layoutChoices(entry).map((name) => h("option", { value: name, selected: name === page.layout, text: LAYOUT_NAMES[name] || name }))))),
+        h("label", { class: "field" }, h("span", { text: "Layout" }), h("select", { "data-page-layout": String(index), ...attrs({ "data-focus": `layout-${index}` }) }, layoutChoices(entry).map((name) => h("option", { value: name, selected: name === page.layout, text: LAYOUT_NAMES[name] || name }))),
+          editorButton("View this page in the preview", "view-preview", { attrs: { "data-display": id, "data-page": String(index), "data-focus": `view-preview-${index}` } }, "View preview"))),
       spec ? h("p", { class: "small muted", text: `${page.items.length} of ${spec.capacity} values${spec.min_items > 1 ? ` · At least ${spec.min_items} required` : ""}${spec.slots ? " · Fixed slot order" : ""}` }) : null,
       page.items.length ? items : null,
       mine.length ? h("ul", { class: "problems" }, mine.map((item) => h("li", { text: item.text }))) : null,
@@ -2813,6 +2914,16 @@ function runDisplayAction(ds) {
     case "restore": restoreBackup(ds.stamp); return;
     case "theme": if (draft) { draft.theme = ds.themeId; rerenderDisplays(`theme-${ds.themeId}`); } return;
     case "select-page": if (draft) { draft.selected = page; d.page[id] = page; rerenderDisplays(`select-${page}`); } return;
+    case "view-preview": {
+      if (!entry) return;
+      d.page[id] = page;
+      rerenderDisplays(`preview-${id}`);
+      const preview = $(`[data-preview="${id}"]`);
+      const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      preview?.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+      preview?.focus?.({ preventScroll: true });
+      return;
+    }
     case "page-add": if (draft && entry && addPage(entry, draft)) { d.page[id] = draft.selected; rerenderDisplays(`edit-title-${draft.selected}`); } return;
     case "page-remove": if (draft && removePage(draft, page)) { d.page[id] = draft.selected; rerenderDisplays(`select-${Math.min(page, draft.pages.length - 1)}`); } return;
     case "page-up": case "page-down": {
@@ -2864,6 +2975,7 @@ function onDisplaysInput(event) {
     rerenderPreviews();
   } else if (ds.pageLayout !== undefined && draft) {
     draft.pages[Number(ds.pageLayout)].layout = field.value;
+    d.page[id] = Number(ds.pageLayout);
     rerenderDisplays(`layout-${ds.pageLayout}`);
   } else if (ds.rowOpt) {
     const opts = d.rowOpts[ds.rowId] || (d.rowOpts[ds.rowId] = {});
@@ -2967,8 +3079,38 @@ $("#signin-root").addEventListener("click", (event) => {
 });
 $("#show-token").addEventListener("change", (event) => { $("#token").type = event.target.checked ? "text" : "password"; });
 
-$$("[data-tab]").forEach((button) => button.addEventListener("click", () => selectTab(button.dataset.tab)));
+const tabsMore = $(".tabs-more");
+
+function syncTabsMode() {
+  const compact = Boolean(compactTabs?.matches);
+  const tabs = $(".tabs");
+  if (tabs) {
+    if (compact) tabs.removeAttribute("role");
+    else tabs.setAttribute("role", "tablist");
+  }
+  $$(".tab-panel").forEach((panel) => {
+    if (compact) panel.removeAttribute("role");
+    else panel.setAttribute("role", "tabpanel");
+  });
+  if (tabsMore) tabsMore.open = !compact;
+  setTabSelection($("[data-tab].active")?.dataset.tab || "home");
+}
+syncTabsMode();
+compactTabs?.addEventListener("change", syncTabsMode);
+
+$$("[data-tab]").forEach((button) => button.addEventListener("click", () => {
+  const compact = Boolean(compactTabs?.matches);
+  if (compact && tabsMore) tabsMore.open = false;
+  selectTab(button.dataset.tab, { focus: compact });
+}));
+tabsMore?.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !compactTabs?.matches || !tabsMore.open) return;
+  event.stopPropagation();
+  tabsMore.open = false;
+  $("#tabs-more-label")?.focus();
+});
 $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydown", (event) => {
+  if (compactTabs?.matches) return;
   const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
   const edge = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
   if (!step && edge === null) return;
@@ -2982,7 +3124,7 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest?.("[data-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
   if (!target) return;
   if (target.dataset.action) runAction(target.dataset.action);
-  else if (target.dataset.tabLink) selectTab(target.dataset.tabLink);
+  else if (target.dataset.tabLink) selectTab(target.dataset.tabLink, { focus: true });
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
   else if (target.id === "banner-x") {

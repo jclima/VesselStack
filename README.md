@@ -44,8 +44,9 @@ guide, or fetch external widgets.
 > Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
 
 The 0.12.0 pre-release candidate adds automatic Bluetooth discovery for Home Assistant and managed Docker Signal K,
-a shortcut to the Home Assistant integration picker, and online Wyze provisioning. See the
-[0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for Bluetooth settings, offline installs, and rollback.
+a shortcut to the Home Assistant integration picker, online Wyze provisioning, and the owner-experience changes described in
+the [0.12.0 changelog](CHANGELOG.md#0120-candidate). See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120)
+for Bluetooth settings, offline installs, rollback, and pending physical acceptance.
 
 ## Contents
 
@@ -324,7 +325,7 @@ sudo vesselstackctl display deploy helm --ota 192.0.2.50   # or --serial DEVICE
 
 **Wi-Fi (OTA) updates have not been verified on hardware yet**; the first flash of a new display must be over USB, and USB is an equal option. A deploy can take 3-6 minutes (10-15 minutes the first time, about 3 GB free disk). **Before downgrading VesselStack, run `set-theme ID classic` on every display that has a theme:** older versions reject the unknown `theme` key and the displays bridge then exits. To put the previous firmware back, see [Deploy and rollback](docs/DISPLAYS.md#deploy-and-rollback).
 
-The Control Panel's **Displays** tab edits themes and pages, saves, applies to the screen and restores older settings ([Control Panel Displays guide](docs/CONTROL_PANEL.md#displays)). Suggested alarm limits are shown but never applied by default. For themes see [Themes](docs/DISPLAYS.md#themes), and for the command-line catalog, `set-pages`, history and restore see [Data catalog](docs/DISPLAYS.md#data-catalog) and [Editing pages, backups and restore](docs/DISPLAYS.md#editing-pages-backups-and-restore).
+The Control Panel's **Displays** tab edits themes and pages, saves, applies to the screen and restores older settings ([Control Panel Displays guide](docs/CONTROL_PANEL.md#displays)). The editor previews only as many values as the selected layout can hold when a draft temporarily exceeds its capacity; remove the extras or choose a larger layout before saving. Use **View preview** beside a page layout to jump to that page's existing preview. Suggested alarm limits are shown but never applied by default. For themes see [Themes](docs/DISPLAYS.md#themes), and for the command-line catalog, `set-pages`, history and restore see [Data catalog](docs/DISPLAYS.md#data-catalog) and [Editing pages, backups and restore](docs/DISPLAYS.md#editing-pages-backups-and-restore).
 
 ## Quick start: one command on the Raspberry Pi
 
@@ -403,6 +404,14 @@ terminal to ask on (for example `curl | sudo bash` over `ssh` without `-t`), the
 stops before changing anything and lists these options.
 
 If you run the guided installer with `--web-wizard`, return to its terminal after saving in the browser. The installer picks up the configuration and continues there.
+The browser wizard starts from the installer defaults for a first install; on an existing installation, use Control Panel **Settings** for input and network edits so the saved configuration remains the source of truth.
+While the wizard is running, refresh resumes the current step, checklist and
+non-secret answers in the same browser tab. If you entered a passphrase, the
+Network step asks you to enter it again or skip passphrase setup. Saving the
+configuration clears the draft. Vessel and Storage show validation messages
+at the affected field before you continue. If the server rejects one of those
+fields at Save, the wizard returns to it and keeps the draft. If the terminal
+link expires, open the new link from the terminal to start a fresh draft.
 
 ### Headless Raspberry Pi: open the panel from your laptop
 
@@ -2009,6 +2018,8 @@ must filter `r._field == "value"` (see [Signal K and InfluxDB](#signal-k-and-inf
 
 ### Boat Chat
 
+When browser alerts are enabled, Boat Chat checks for updates while the page is open for devices signed in with a passphrase, pairing code, or access code. Background status checks keep keyboard focus on the current observation or alert action while it remains available.
+
 Open `http://HOST:8765`. The page opens on **Overview** (boat condition, observations, what
 needs attention and suggested actions); **Chat** is the question box. **More** holds
 **Boat Hub** (trips, position and maintenance), **Prompts** and **Settings**. When an access
@@ -2016,6 +2027,13 @@ code is required, choose **Connect** and enter it; it is kept in that browser ta
 access code is `BOAT_CHAT_ACCESS_TOKEN` in `config/boat-chat.env`, and the **Admin code**
 (`BOAT_CHAT_SETTINGS_TOKEN`) authorizes changing Settings. The default `local` provider sends
 nothing to an external model.
+
+On **Overview**, a relevant item under **Needs attention** links to its Home
+Assistant dashboard. Boat Chat uses the configured `HOME_ASSISTANT_URL`,
+including its port and path prefix. If the address points to the boat computer
+itself, the link uses the boat hostname on supported local connections. For a
+Boat Chat-only SSH tunnel or an HTTPS proxy, Overview explains how to reach Home
+Assistant separately. Boat Chat never includes credentials in the link.
 
 ![Boat Chat Overview in a browser](docs/images/boat-chat-overview.png)
 
@@ -2075,6 +2093,12 @@ passphrase and pairing. Each step, its limits, rollback and verification are in 
 [the seven tabs](docs/CONTROL_PANEL.md#the-seven-tabs), [updates](docs/CONTROL_PANEL.md#updates) and
 [when the panel cannot connect](docs/CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](docs/BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
+
+On a phone, open **More** for **Displays**, **Updates**, and **Maintenance**.
+**Save** stores edits on disk. **Apply** renders service configuration and runs
+the installer’s start path, which can restart or recreate affected services.
+Settings reports the Apply outcome observed in the current session. Check
+**Home** for service status and verify the setting in the affected service.
 
 Control Panel behaviour. A request that stalls, including a stalled body, is closed after 15 seconds with the
 one-line `Request timed out`. Pairing has its own throttle budget. Sign-in throttling uses a monotonic clock
@@ -3581,10 +3605,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.11.1 |
+| Installed version | Update to 0.12.0 after publication |
 |---|---|
-| 0.11.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111)); read the 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
-| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.11.1](docs/UPDATING.md#upgrading-to-0111) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0 and 0.11.1 [changelog](CHANGELOG.md#0111---2026-12-08) notes first |
+| 0.11.0, 0.11.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120)); read the 0.12.0 and 0.11.1 [changelog](CHANGELOG.md#0120-candidate) notes first |
+| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0, 0.11.1 and 0.12.0 [changelog](CHANGELOG.md#0120-candidate) notes first |
 | 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1, 0.11.0 and 0.11.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
@@ -3594,11 +3618,11 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1 and 0.11.0 are pre-releases, so they are listed only with that option ticked. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1, 0.11.0, 0.11.1 and the 0.12.0 candidate are listed only with that option ticked after publication. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
 A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
-Updating to 0.11.1 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
+Updating to 0.12.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
 **Rollback.** Downgrades are refused. If an update fails, the verified pre-update backup is
 kept. Check it and restore it during a maintenance window:
@@ -4033,9 +4057,15 @@ capacity without formatting storage, and labels adapter discovery, traffic,
 fresh readings and saved history as separate evidence. **Start again** clears
 the saved choice, including when its file is damaged. Adding a source,
 equipment and optional features remains separate; integrations are enabled
-through existing Settings and documented local guides. **Add features** shows
+through existing Settings and documented local guides. **Optional features** shows
 requirements and recovery paths for displays, Bluetooth, scheduled backups,
-and history. If the boat’s .local
+and history. In the Control Panel, choose **Check boat data** from Home. **Check for a reading** looks for the latest supported measurement
+independently of a saved source choice and shows its label, value, source and
+observation time, distinguishing fresh, last-known, no-observation and failed
+checks. Saving a source choice remembers the plan. For NMEA 0183, Wi-Fi,
+Ethernet, or Bluetooth, open the setup steps beside the selected source.
+Follow the relevant Signal K or Home Assistant instructions, then return to
+**Check for a reading**. If the boat’s .local
 name does not resolve, open Homepage using the Pi address shown by
 `sudo vesselstackctl urls` and follow the same link.
 

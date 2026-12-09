@@ -790,6 +790,51 @@ def service_url(name: str, default: str) -> str:
     return (os.environ.get(name) or parse_env_config().get(name) or default).rstrip("/")
 
 
+def home_assistant_status() -> dict[str, Any] | None:
+    """Return the browser destination without credentials or a network probe."""
+    raw = service_url("HOME_ASSISTANT_URL", "http://127.0.0.1:8123")
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw) or any(char in raw for char in "\\?#"):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        hostname, port = parsed.hostname, parsed.port
+        if parsed.scheme not in {"http", "https"} or not hostname or parsed.username is not None:
+            return None
+        if port == 0 or "%" in hostname:
+            return None
+
+        hostname = hostname.rstrip(".")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+            labels = hostname.split(".")
+            # Browsers normalize short, octal and hexadecimal IPv4 spellings.
+            # Require canonical literals so the configured and browser hosts agree.
+            if re.fullmatch(r"\d+|0x[0-9a-f]+", labels[-1], re.IGNORECASE):
+                return None
+            if not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label, re.IGNORECASE) for label in labels):
+                return None
+        if address and address.is_unspecified:
+            return None
+        mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
+        loopback = (
+            bool(address and address.is_loopback) or bool(mapped and mapped.is_loopback)
+            or hostname == "localhost" or hostname.endswith(".localhost")
+        )
+
+        path = parsed.path.rstrip("/")
+        decoded_path = urllib.parse.unquote(path)
+        if (re.search(r"[%\\\x00-\x1f\x7f]", decoded_path)
+                or any(part in {".", ".."} for part in decoded_path.split("/"))):
+            return None
+        host = f"[{hostname}]" if isinstance(address, ipaddress.IPv6Address) else hostname
+        authority = f"{host}:{port}" if port is not None else host
+        return {"url": f"{parsed.scheme}://{authority}{path}", "loopback": loopback}
+    except (ValueError, UnicodeError):
+        return None
+
+
 HISTORY_MAX_ROWS = 100_000
 HISTORY_CHUNK_DAYS = 31
 
@@ -5369,10 +5414,15 @@ def readiness_status() -> dict[str, Any]:
 def experience_status() -> dict[str, Any]:
     runtime = profile_runtime.current()
     cached = telemetry_cache.get_summary("latest_context", "boat_status") or {}
-    if not profile_cache_usable(cached, runtime):
-        return {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable"}
-    with profile_runtime.scope(runtime=runtime):
-        return status_model.normalize(cached)
+    if profile_cache_usable(cached, runtime):
+        with profile_runtime.scope(runtime=runtime):
+            payload = status_model.normalize(cached)
+    else:
+        payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable"}
+    destination = home_assistant_status()
+    if destination:
+        payload["home_assistant"] = destination
+    return payload
 
 
 def experience_insights() -> dict[str, Any]:

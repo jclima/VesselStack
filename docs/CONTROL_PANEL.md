@@ -347,15 +347,14 @@ settings.
 
 *Set up boat data, with fictional demo data (an "Example Boat" on an example Raspberry Pi; no real vessel, path or reading).*
 
-- **How does your boat data arrive?** Choose a route (NMEA 2000, NMEA 0183, a Wi-Fi or Ethernet gateway, a Bluetooth sensor, Existing Signal K, "More than one source" or "I will connect it at the dock") and select
-  **Save source choice**. The choice is kept in `config/owner-setup.json` so you can come back to it.
-  **Open source settings** jumps to Settings.
-- **What the boat computer can see** lists adapter discovery, boat data traffic, a fresh measurement, saved
-  history, local storage (path, free and total space) and the history destination. Each is its own line, so a present
-  adapter is never read as proof that data is flowing. **Refresh checks** repeats them; **Add equipment** opens the
-  Equipment tab. Storage is only reported, never formatted.
-- **Add features** gives requirements and recovery paths for displays, Home Assistant Bluetooth, scheduled backups and
-  local history. Turning a feature on stays in Settings and the documented guides.
+- **Latest boat reading** shows the measurement, source and observation time, with a status for fresh,
+  last-known, missing or failed checks. Choose **Check for a reading** to try again or **Add equipment** to open Equipment.
+- **How does your boat data arrive?** Choose a source and select **Save source choice** to remember your plan.
+  NMEA 2000 and Existing Signal K offer a shortcut to the relevant field in Settings.
+  Use the setup instructions beside the selected route for NMEA 0183, Wi-Fi,
+  Ethernet or Bluetooth, then return to **Check for a reading**.
+- **Technical checks** shows adapter discovery, traffic, saved history, local storage and the history destination.
+- **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.
 
 ![Set up boat data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
@@ -645,20 +644,15 @@ what is affected and has a plain **Cancel**.
 | Action | Takes a backup | Changes software | Applies saved settings | Interrupts |
 |---|---|---|---|---|
 | **Back up now** | It is the backup | No | No | Services pause during the copy |
-| **Apply** (Settings) | No | No | Renders and installs them; containers are not recreated | The displays bridge, if running, is restarted; other services keep running until restarted |
+| **Apply** (Settings) | No | No | Renders the service files and brings enabled services up; affected services may restart or be recreated | Depends on the affected services; check Home for their current status |
 | **Reinstall & start** | No | No | Yes | Every service restarts, about a minute |
 | **Back up & install** (Updates) | Yes, first, drive must be mounted (or you choose otherwise in the dialog) | Yes, to the chosen release | Yes | Panel and services, a few minutes |
 
-**Apply** runs `install.sh --config …` against your saved settings without
-`--start`. That is the installer's render-only mode: it writes the rendered
-configuration but does not recreate containers or restart Boat Chat, Telegram or
-the Control Panel; it restarts only the displays bridge, if it is running. To make
-a running service use the new values, restart that component from its Home card,
-or use **Restart all** or **Reinstall & start**. The Apply dialog says the same:
-saved settings are written into the service files, running services keep running
-and take the changes at their next restart, and the displays bridge restarts now.
-Hardware probes and the Signal K connectivity
-check still gate installer actions.
+**Apply** runs the installer against your saved settings with its start behavior.
+It renders the service files and brings enabled services up; an affected service
+may restart or be recreated. The panel reports completion of that operation, not
+that every service is active—check Home for current service status. Hardware
+probes and the Signal K connectivity check still gate installer actions.
 
 ## When the panel cannot connect
 

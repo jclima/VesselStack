@@ -40,6 +40,30 @@ class RuntimeConfigurationTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[0], "http://ha.test:8123/api/states")
         self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer test-token")
 
+    def test_home_assistant_browser_destination_preserves_the_configured_address(self) -> None:
+        cases = {
+            "https://ha.example:9443/boat/": ("https://ha.example:9443/boat", False),
+            "https://[fd00::5]:9443/boat": ("https://[fd00::5]:9443/boat", False),
+            "http://[::1]:8123/ha": ("http://[::1]:8123/ha", True),
+            "http://[::ffff:127.0.0.1]:8123": ("http://[::ffff:127.0.0.1]:8123", True),
+            "http://127.42.0.9:8123": ("http://127.42.0.9:8123", True),
+            "http://host.localhost.:8123": ("http://host.localhost:8123", True),
+        }
+        for configured, (url, loopback) in cases.items():
+            with self.subTest(configured=configured), mock.patch.dict(os.environ, {"HOME_ASSISTANT_URL": configured}):
+                self.assertEqual(app.home_assistant_status(), {"url": url, "loopback": loopback})
+
+    def test_home_assistant_browser_destination_rejects_unsafe_or_ambiguous_addresses(self) -> None:
+        for configured in (
+            "https://user@ha.example", "ftp://ha.example:8123",
+            "http://ha.example:0", "http://ha.example:65536", "http://127.1",
+            "http://0x7f000001:8123", "http://ha.example/boat/../admin",
+            "http://ha.example/boat/%2e%2e/admin", "http://ha.example/boat?code=synthetic",
+            "https://ha.example/%5c%5cexample", "https://ha.example/ha#fragment",
+        ):
+            with self.subTest(configured=configured), mock.patch.dict(os.environ, {"HOME_ASSISTANT_URL": configured}):
+                self.assertIsNone(app.home_assistant_status())
+
     def test_influx_credentials_come_from_environment(self) -> None:
         environment = {
             "INFLUXDB_URL": "http://influx.test:8086",
