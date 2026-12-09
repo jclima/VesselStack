@@ -283,6 +283,46 @@ function isStatusOutdated() {
   const seconds = statusSeconds();
   return seconds == null || seconds > 600 || connectionState !== "connected";
 }
+const HOME_ASSISTANT_PATHS = ["/lovelace/health", "/lovelace/anchor", "/lovelace/engines", "/lovelace/environment"];
+function comparableHost(hostname) {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+function loopbackHost(hostname) {
+  const host = comparableHost(hostname);
+  return host === "localhost" || host.endsWith(".localhost") || host.startsWith("127.")
+    || host === "::1" || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]+$/.test(host);
+}
+function identifiableLanHost(hostname) {
+  const host = comparableHost(hostname);
+  if (host.endsWith(".local") || /^(?:f[cd]|fe[89ab])[0-9a-f]{1,2}:/.test(host)) return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  const [first, second] = host.split(".").map(Number);
+  return first === 10 || (first === 192 && second === 168) || (first === 172 && second >= 16 && second <= 31);
+}
+function homeAssistantDestination(homeAssistant) {
+  const missing = { guidance: "Check the Home Assistant address in Control Panel Settings." };
+  if (!homeAssistant?.url) return missing;
+  try {
+    const configured = new URL(homeAssistant.url);
+    if (!["http:", "https:"].includes(configured.protocol) || configured.username || configured.password || configured.search || configured.hash) return missing;
+    if (!homeAssistant.loopback && !loopbackHost(configured.hostname)) return { url: configured };
+
+    const browserHost = window.location.hostname;
+    if (window.location.protocol === "http:" && identifiableLanHost(browserHost) && !loopbackHost(browserHost)) {
+      configured.hostname = browserHost;
+      return { url: configured };
+    }
+    const port = configured.port || (configured.protocol === "https:" ? "443" : "80");
+    return { guidance: `Open Home Assistant from the boat network or forward its port ${port} through SSH.` };
+  } catch {
+    return missing;
+  }
+}
+function homeAssistantLink(base, path) {
+  const target = new URL(base.href);
+  target.pathname = `${target.pathname.replace(/\/$/, "")}${path}`;
+  return target.href;
+}
 function ageText() {
   const output = document.querySelector("#observation-age");
   if (!lastBoatStatus) return;
@@ -293,27 +333,86 @@ function ageText() {
   if (outdated) document.querySelector("#boat-condition").textContent = "Status needs refreshing";
   refreshConnectionStatus();
 }
-function renderBoatStatus(data) {
-  lastBoatStatus = data; lastStatusReceived = Date.now();
-  document.querySelector("#boat-condition").textContent = data.condition;
-  boatStatusStrip.replaceChildren(); boatStatusStrip.hidden = false;
-  data.cards.forEach((card) => {
-    const button=document.createElement("button"); button.type="button"; button.className="status-card"; button.dataset.tone=card.tone;
-    const label=document.createElement("span"); label.textContent=card.label;
-    const value=document.createElement("strong"); value.textContent=card.value;
-    button.append(label,value); button.addEventListener("click",()=>ask(card.prompt)); boatStatusStrip.appendChild(button);
+function renderStatusCards(cards) {
+  boatStatusStrip.replaceChildren();
+  boatStatusStrip.hidden = false;
+  cards.forEach((card) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "status-card";
+    button.dataset.tone = card.tone;
+    button.dataset.statusFocus = JSON.stringify(["card", card.id || card.label]);
+    const label = document.createElement("span");
+    label.textContent = card.label;
+    const value = document.createElement("strong");
+    value.textContent = card.value;
+    button.append(label, value);
+    button.addEventListener("click", () => ask(card.prompt));
+    boatStatusStrip.appendChild(button);
   });
-  const attention=document.querySelector("#owner-attention"); attention.replaceChildren();
-  if (!data.attention.length) attention.textContent="No issues reported by the available status checks.";
-  data.attention.forEach((item)=>{
-    const row=document.createElement("div"); row.className="owner-issue"; row.dataset.severity=item.severity;
-    const text=document.createElement("p"); text.textContent=`${item.label}: ${item.reason}`;
-    const button=document.createElement("button"); button.type="button"; button.textContent="Explain"; button.addEventListener("click",()=>ask(item.prompt || `Explain this boat status: ${item.label}: ${item.reason}`)); row.append(text,button);
-    if(item.path) { const link=document.createElement("a"); link.textContent="Open boat controls"; link.href=`http://${window.location.hostname}:8123${item.path}`; link.target="_blank"; link.rel="noopener"; row.appendChild(link); }
+}
+
+function renderStatusAttention(attention, data) {
+  attention.replaceChildren();
+  if (!data.attention.length) attention.textContent = "No issues reported by the available status checks.";
+  const homeAssistant = homeAssistantDestination(data.home_assistant);
+  let showHomeAssistantHelp = false;
+  data.attention.forEach((item) => {
+    const key = item.path || item.prompt || item.label;
+    const row = document.createElement("div");
+    row.className = "owner-issue";
+    row.dataset.severity = item.severity;
+    const text = document.createElement("p");
+    text.textContent = `${item.label}: ${item.reason}`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Explain";
+    button.dataset.statusFocus = JSON.stringify(["explain", key]);
+    button.addEventListener("click", () => ask(item.prompt || `Explain this boat status: ${item.label}: ${item.reason}`));
+    row.append(text, button);
+    if (HOME_ASSISTANT_PATHS.includes(item.path)) {
+      if (homeAssistant.url) {
+        const link = document.createElement("a");
+        link.textContent = "Open Home Assistant";
+        link.href = homeAssistantLink(homeAssistant.url, item.path);
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.dataset.statusFocus = JSON.stringify(["home-assistant", key]);
+        row.appendChild(link);
+      } else {
+        showHomeAssistantHelp = true;
+      }
+    }
     attention.appendChild(row);
   });
-  document.querySelector("#owner-system").textContent=data.system_status;
-  document.querySelector("#connect-open").textContent="Connected";
+  if (showHomeAssistantHelp) {
+    const guidance = document.createElement("p");
+    guidance.textContent = homeAssistant.guidance;
+    attention.appendChild(guidance);
+  }
+}
+
+function renderBoatStatus(data) {
+  const previous = lastBoatStatus;
+  const focus = document.activeElement;
+  const focusKey = focus?.dataset.statusFocus;
+  const attention = document.querySelector("#owner-attention");
+
+  lastBoatStatus = data;
+  lastStatusReceived = Date.now();
+  document.querySelector("#boat-condition").textContent = data.condition;
+  if (JSON.stringify(previous?.cards) !== JSON.stringify(data.cards)) renderStatusCards(data.cards);
+  if (JSON.stringify([previous?.attention, previous?.home_assistant]) !== JSON.stringify([data.attention, data.home_assistant])) {
+    renderStatusAttention(attention, data);
+  }
+  if (focusKey && !focus.isConnected) {
+    const replacement = [...document.querySelectorAll("[data-status-focus]")]
+      .find((control) => control.dataset.statusFocus === focusKey);
+    (replacement || document.querySelector("#refresh-status")).focus({ preventScroll: Boolean(replacement) });
+  }
+
+  document.querySelector("#owner-system").textContent = data.system_status;
+  document.querySelector("#connect-open").textContent = "Connected";
   updateAccessControls();
   ageText();
 }
@@ -1039,7 +1138,7 @@ document.querySelector("#insights-open").addEventListener("click",()=>{insightsD
 document.querySelector("#maintenance-open").addEventListener("click",()=>{insightsDialog.showModal();loadInsights();});
 document.querySelector("#insights-close").addEventListener("click",()=>insightsDialog.close());
 
-setInterval(async()=>{if(localStorage.getItem("boatChatBrowserAlerts")!=="on") return; const token=accessCode(); if(accessTokenRequired && !token) return; try {const response=await fetch("/api/insights",{headers:{"X-Boat-Chat-Token":token}}); if(response.ok) processProactiveAlerts(await response.json());} catch(error) { /* Retry on the next interval. */ }},60000);
+setInterval(async()=>{if(localStorage.getItem("boatChatBrowserAlerts")!=="on") return; const token=accessCode(); if(accessTokenRequired && !hasAccess()) return; try {const response=await fetch("/api/insights",{headers:{"X-Boat-Chat-Token":token}}); if(response.ok) processProactiveAlerts(await response.json());} catch(error) { /* Retry on the next interval. */ }},60000);
 
 document.querySelector("#settings-open").addEventListener("click", openSettings);
 document.querySelector("#settings-retry").addEventListener("click", openSettings);

@@ -1,4 +1,5 @@
 let ownerSetupState = null;
+let ownerSetupBusy = false;
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
   reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", optional: "Optional", available: "Source ready",
@@ -11,15 +12,70 @@ function ownerSetupMessage(text, kind = "info") {
   node.hidden = !text;
 }
 
+const routeSettings = {
+  nmea2000: { field: "SOCKETCAN_ENABLE", label: "Open NMEA 2000 settings" },
+  signalk: { field: "SIGNALK_URL", label: "Open Signal K settings" },
+};
+const sourceGuides = {
+  nmea0183: {
+    label: "Set up an NMEA 0183 connection",
+    steps: ["Open Signal K from the onboard Homepage. If it is missing, run sudo vesselstackctl urls on the boat computer to find its address.",
+      "In Signal K, open Server → Data Connections. Add an NMEA 0183 connection and select serial or network. For serial, use the adapter port and baud rate. For network, use the host, port and protocol supplied by the gateway."],
+  },
+  wifi_gateway: {
+    label: "Set up a Wi-Fi gateway",
+    steps: ["Connect the gateway and boat computer to the same trusted boat network. Find the gateway address, port and output protocol in the gateway settings.",
+      "Open Signal K from the onboard Homepage, then go to Server → Data Connections to add the gateway using its output protocol. If Signal K is missing from Homepage, find its address with sudo vesselstackctl urls."],
+  },
+  ethernet_gateway: {
+    label: "Set up an Ethernet gateway",
+    steps: ["Connect the powered gateway to the boat network. Find its address, port and output protocol in the gateway settings.",
+      "Open Signal K from the onboard Homepage, then go to Server → Data Connections to add the gateway using its output protocol. If Signal K is missing from Homepage, find its address with sudo vesselstackctl urls."],
+  },
+  bluetooth: {
+    label: "Set up a Bluetooth sensor",
+    steps: ["Open Home Assistant from the onboard Homepage. Go to Settings → Devices & services and add the integration for your sensor.",
+      "If Home Assistant cannot see a Bluetooth adapter, follow the Bluetooth setup guide to give it access to the boat computer’s adapter."],
+  },
+  mixed: {
+    label: "Set up sources one at a time",
+    steps: ["Select each source above to see its setup steps. Confirm one reading before connecting the next source."],
+  },
+};
+
+function renderSourceRoute(route) {
+  const guidance = $("#owner-setup-guidance");
+  const actions = $("#owner-setup-route-settings");
+  const setting = routeSettings[route?.id];
+  const guide = sourceGuides[route?.id];
+  const docs = route?.id === "bluetooth"
+    ? { href: "https://github.com/jclima/VesselStack#bluetooth-for-home-assistant", label: "Open the Bluetooth setup guide" }
+    : route && ["nmea0183", "wifi_gateway", "ethernet_gateway"].includes(route.id)
+      ? { href: "https://github.com/SignalK/signalk-server/blob/master/docs/setup/configuration.md", label: "Open the Signal K connection guide" }
+      : null;
+
+  guidance.textContent = route
+    ? `${route.detail} ${guide ? "" : route.guide + " "}Saving this choice remembers your plan.`
+    : "";
+  $("#owner-setup-save").disabled = ownerSetupBusy || !route;
+  actions.innerHTML = setting
+    ? `<button type="button" data-owner-setting="${setting.field}">${setting.label}</button><p class="small">After setting up your source, return here and choose Check for a reading.</p>`
+    : "";
+  if (guide) {
+    const link = docs ? `<p><a href="${docs.href}" target="_blank" rel="noopener noreferrer">${docs.label}</a></p>` : "";
+    actions.innerHTML = `<details class="disc"><summary>${guide.label}</summary>
+      <ol>${guide.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+      ${link}<p class="small">Return here and choose Check for a reading.</p></details>`;
+  }
+}
+const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "not verified": "No observation", "check failed": "Check failed" };
+
 function ownerEvidence(state) {
-  const { adapter, storage, boundaries, history, reading } = state;
+  const { adapter, storage, boundaries, history } = state;
   const capacity = (value) => value == null ? "Unavailable" : `${(value / 1073741824).toFixed(1)} GiB`;
-  const sample = reading.measurement;
-  const measurement = sample ? `${sample.value} ${sample.unit} · ${sample.source} · ${equipmentTime(sample.observed_at)}` : reading.reason;
   const evidence = [
     ["Adapter", setupLabels[adapter.status], [...adapter.serial_links, ...adapter.can_interfaces].join(", ")],
     ["Boat data traffic", boundaries.traffic, "An adapter can be present before traffic starts."],
-    ["Measurement", reading.status, measurement],
     ["Saved history", history.status, history.reason],
     ["Local storage", storage.path, `${capacity(storage.free_bytes)} free of ${capacity(storage.capacity_bytes)} · Mount ${storage.mount}`],
     ["History destination", history.destination.path, `InfluxDB bucket ${history.destination.bucket}`],
@@ -37,69 +93,98 @@ function ownerEvidence(state) {
     </article>`).join("");
 }
 
-function renderOwnerSetup(state) {
-  const route = state.routes.find((item) => item.id === state.draft?.route);
+function renderOwnerSetup(state, preferredRoute = "") {
+  const route = state.routes.find((item) => item.id === (preferredRoute || state.draft?.route));
   $("#owner-setup-source").innerHTML = `<option value="">Choose a source</option>` + state.routes.map((item) =>
     `<option value="${escapeHtml(item.id)}" ${route?.id === item.id ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
-  const selected = $("#owner-setup-guidance");
-  selected.textContent = route ? `${route.detail} ${route.guide}` : "";
-  $("#owner-setup-save").disabled = !route;
+  renderSourceRoute(route);
+  const sample = state.reading?.measurement;
+  const status = state.reading?.status || "not verified";
+  $("#owner-setup-measurement").innerHTML = sample
+    ? `<div class="measurement-value"><strong>${escapeHtml(sample.value)} ${escapeHtml(sample.unit)}</strong><span class="${status === "fresh" ? "fresh" : status === "last known" ? "last-known" : ""}">${escapeHtml(readingStatus[status] || status)}</span></div><dl><div><dt>What</dt><dd>${escapeHtml(sample.label || "Boat reading")}</dd></div><div><dt>Source</dt><dd>${escapeHtml(sample.source)}</dd></div><div><dt>Observed</dt><dd>${escapeHtml(equipmentTime(sample.observed_at))}</dd></div></dl><p class="small muted">${escapeHtml(state.reading.reason || "")}</p>`
+    : `<p><strong>${escapeHtml(readingStatus[status] || status)}</strong></p><p class="small muted">${escapeHtml(state.reading?.reason || "No supported reading has been observed yet.")}</p>`;
   ownerEvidence(state);
 }
 
-async function loadOwnerSetup() {
-  const button = $("#owner-setup-resume");
-  button.disabled = true;
+function setOwnerSetupBusy(busy) {
+  ownerSetupBusy = busy;
+  ["#owner-setup-source", "#owner-setup-save", "#owner-setup-clear", "#owner-setup-resume"].forEach((id) => { $(id).disabled = busy; });
+  if (!busy) $("#owner-setup-save").disabled = !$("#owner-setup-source").value;
+}
+
+async function runOwnerSetupOperation(work) {
+  if (ownerSetupBusy) return false;
+  setOwnerSetupBusy(true);
+  try { return await work(); } finally { setOwnerSetupBusy(false); }
+}
+
+async function refreshOwnerSetup() {
+  const preferredRoute = $("#owner-setup-source").value;
   ownerSetupMessage("Checking your local sources and storage…");
   try {
-    ownerSetupState = await api("/api/owner-setup");
-    renderOwnerSetup(ownerSetupState);
-    ownerSetupMessage(ownerSetupState.draft ? "Your saved route is ready to continue." : "");
+    const result = await api("/api/owner-setup");
+    ownerSetupState = result;
+    renderOwnerSetup(result, preferredRoute);
+    ownerSetupMessage(result.draft && !preferredRoute ? "Your saved route is ready to continue." : "");
+    return true;
   } catch (error) {
-    if (error.status === 401) requireReauth("Your session ended.");
-    else ownerSetupMessage(error.message, "fail");
-  } finally {
-    button.disabled = false;
+    if (error.status === 401) { requireReauth("Your session ended."); return null; }
+    else {
+      $("#owner-setup-measurement").innerHTML = `<p><strong>Check failed</strong></p><p class="small muted">The previous result may be out of date. ${escapeHtml(error.message)}</p>`;
+      ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
+    }
+    return false;
   }
+}
+function loadOwnerSetup() { return runOwnerSetupOperation(refreshOwnerSetup); }
+
+function ownerSetting(field) {
+  selectTab("settings", { focus: true });
+  const input = document.getElementById(`setting-${field}`);
+  const section = input?.closest("details");
+  if (section) section.open = true;
+  input?.focus();
+  input?.scrollIntoView?.({ block: "center" });
 }
 
 $("#owner-setup-source").addEventListener("change", (event) => {
   const route = ownerSetupState?.routes.find((item) => item.id === event.target.value);
-  $("#owner-setup-guidance").textContent = route ? `${route.detail} ${route.guide}` : "";
-  $("#owner-setup-save").disabled = !route;
+  renderSourceRoute(route);
 });
-$("#owner-setup-save").addEventListener("click", async () => {
+$("#owner-setup-save").addEventListener("click", () => runOwnerSetupOperation(async () => {
   const route = $("#owner-setup-source").value;
   try {
     const result = await api("/api/owner-setup/draft", { method: "POST", body: JSON.stringify({ route }) });
     ownerSetupState.draft = result.draft;
-    renderOwnerSetup(ownerSetupState);
     ownerSetupMessage("Source choice saved on this boat computer.", "ok");
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
     else ownerSetupMessage(error.message, "fail");
   }
-});
-$("#owner-setup-clear").addEventListener("click", async () => {
+}));
+$("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(async () => {
   try {
     await api("/api/owner-setup/clear", { method: "POST", body: "{}" });
+    if (ownerSetupState) ownerSetupState.draft = null;
     $("#owner-setup-source").value = "";
     $("#owner-setup-guidance").textContent = "";
+    $("#owner-setup-route-settings").textContent = "";
     $("#owner-setup-save").disabled = true;
-    await loadOwnerSetup();
-    ownerSetupMessage("Your saved source choice was cleared. Choose a source to start again.", "ok");
+    const refreshed = await refreshOwnerSetup();
+    if (refreshed === null) return;
+    ownerSetupMessage(refreshed ? "Your saved source choice was cleared. Choose a source to start again." : "Your saved source choice was cleared, but checks could not refresh. Try Check for a reading again.", refreshed ? "ok" : "fail");
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
     else ownerSetupMessage(error.message, "fail");
   }
-});
+}));
 $("#owner-setup-resume").addEventListener("click", loadOwnerSetup);
 $("#owner-setup-features").addEventListener("click", (event) => {
   const button = event.target.closest("[data-owner-setting]");
   if (!button) return;
-  selectTab("settings");
-  const field = document.getElementById(`setting-${button.dataset.ownerSetting}`);
-  const section = field?.closest("details");
-  if (section) section.open = true;
-  field?.focus();
+  ownerSetting(button.dataset.ownerSetting);
+});
+$("#owner-setup-route-settings").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-owner-setting]");
+  if (button) ownerSetting(button.dataset.ownerSetting);
 });

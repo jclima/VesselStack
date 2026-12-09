@@ -227,6 +227,22 @@ class WizardHttpTests(unittest.TestCase):
         self.assertIn(b"BOAT_UNITS", body)
         self.assertFalse(self.output.exists())
 
+    def test_web_save_keeps_server_field_name_for_browser_mapping(self):
+        status, body = self.request("POST", "/api/save", {"values": {"BOAT_NAME": "Skipper's boat"}}, self.good())
+        self.assertEqual(status, 400)
+        self.assertIn(b"BOAT_NAME", body)
+        self.assertFalse(self.output.exists())
+
+    def test_browser_maps_allowlisted_vessel_and_storage_errors_inline(self):
+        source = (ROOT / "wizard" / "app.js").read_text()
+        css = (ROOT / "wizard" / "styles.css").read_text()
+        for key in ("BOAT_NAME", "BOAT_TYPE", "VESSELSTACK_USER", "VESSELSTACK_ROOT", "VESSELSTACK_DATA", "VESSELSTACK_BACKUP"):
+            self.assertIn(key, source)
+        self.assertIn("aria-invalid", source)
+        self.assertIn("aria-describedby", source)
+        self.assertIn("fieldErrors", source)
+        self.assertIn("field-error", css)
+
     def test_legacy_nautical_units_in_an_existing_config_load_as_metric_with_a_note(self):
         import contextlib, io
         with tempfile.TemporaryDirectory() as directory:
@@ -489,7 +505,9 @@ class CliWizardTests(unittest.TestCase):
             self.assertEqual(wizard.normalize(field, values[key], values)[1], None, key)
         # The browser wizard's fields are all reachable from the terminal.
         app = (ROOT / "wizard" / "app.js").read_text()
-        synced = set(re.findall(r"'([A-Z][A-Z0-9_]+)'", app[app.index("function sync()"):app.index("function draw()")]))
+        declarations = re.findall(r"const sync(?:Fields|Checks)\s*=\s*\[([^\]]*)\]", app)
+        self.assertEqual(len(declarations), 2)
+        synced = set(re.findall(r"'([A-Z][A-Z0-9_]+)'", " ".join(declarations)))
         self.assertTrue(synced and synced <= set(wizard.FIELD_INDEX))
         example = wizard.load_env(ROOT / "vesselstack.example.env")
         for key, value in example.items():
