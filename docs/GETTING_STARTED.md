@@ -44,16 +44,16 @@ ssh -t YOUR_USER@raspberrypi.local
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-The Latest URL follows the published boat-stable release (0.10.0 until 0.11.0 is promoted). To pin a
-release explicitly, use `https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh`
-or `--version 0.11.0`. Pre-releases such as 0.11.0 are documented separately and should be used
+The Latest URL follows the published boat-stable release (0.10.0 until 0.11.1 is promoted). To pin a
+release explicitly, use `https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh`
+or `--version 0.11.1`. Pre-releases such as 0.11.1 are documented separately and should be used
 only on a lab Pi. For a lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
 
 **0.10.0 is the stable release** (Latest since 2026-12-06). It was tested on a Debian 13 arm64 virtual
 machine and on a Raspberry Pi, but it was published directly as Latest without the 48-hour soak.
-**0.11.0 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
-boat Pi and the 48-hour soak is still to do. Use the pinned 0.11.0 URL above on a lab Pi only, and a boat uses 0.10.0
-(the `releases/latest` one-liner) until 0.11.0 is promoted. Read the 0.10.0 and 0.11.0 upgrade notes in
+**0.11.1 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
+boat Pi and the 48-hour soak is still to do. Use the pinned 0.11.1 URL above on a lab Pi only, and a boat uses 0.10.0
+(the `releases/latest` one-liner) until 0.11.1 is promoted. Read the 0.10.0, 0.11.0 and 0.11.1 upgrade notes in
 the [changelog](../CHANGELOG.md#0100---2026-12-06) before you update. To install the previous stable
 release, 0.9.1, use its pinned URL:
 
@@ -201,10 +201,11 @@ are present. It may still be required by an explicitly selected remote Boat
 Chat provider or another separately configured integration.
 
 For a fresh offline managed Docker install, the default
-`SIGNALK_VESSELTWIN_PRELOAD=true` requires a valid existing plugin to be
-installed while online. If the plugin is absent, set
-`SIGNALK_VESSELTWIN_PRELOAD=false` in the carried configuration before
-installing offline; you can preload it later while online, and enabling,
+`SIGNALK_VESSELTWIN_PRELOAD=true` reuses a valid existing plugin. From 0.11.1,
+if the plugin is absent the installer warns and continues without it, and
+retries on the next online install or update; set
+`SIGNALK_VESSELTWIN_PRELOAD=false` in the carried configuration to avoid the
+warning (0.11.0 and earlier failed before mutation instead). Enabling,
 pairing, and readings remain separate owner choices. Native Signal K is
 unsupported offline. If `DISPLAYS_ENABLE=true`, provision the displays bridge
 virtual environment on that Pi while it is online, or set

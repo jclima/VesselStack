@@ -15,7 +15,7 @@ account. Pairing is optional, and pairing by itself does not send readings.
 ## Before you install anything
 
 Managed Docker and native installs preload the pinned `signalk-vesseltwin`
-0.2.3 package by default. Preloading the package does not enable the plugin,
+0.2.4 package by default (0.2.3 before 0.11.1) when the optional npm archive is available; from 0.11.1 an unavailable archive is a warning, not an installer failure. Preloading the package does not enable the plugin,
 pair the account, or send readings. An existing copy of the plugin is never
 overwritten, so a boat that already has the plugin keeps its version; update it
 from the Signal K Appstore. If a re-run of the installer newly preloads the
@@ -25,8 +25,10 @@ container so the plugin loads. The preload also lists the plugin under
 because a later `npm install --save` from the Signal K Appstore removes
 packages that file does not list. Existing mode is untouched;
 `SIGNALK_VESSELTWIN_PRELOAD=false` skips future preloads without uninstalling.
-Offline Docker installs reuse a valid existing plugin; if preload is enabled and
-the plugin is missing, preflight fails before mutation. Native Signal K is
+Offline Docker installs reuse a valid existing plugin; from 0.11.1, if preload
+is enabled and the plugin is missing, the installer warns and continues without
+the plugin and retries on the next online install or update (0.11.0 and earlier
+fail before mutation). Native Signal K is
 unsupported offline. Disable the plugin itself separately in Signal K's Plugin
 Config UI.
 

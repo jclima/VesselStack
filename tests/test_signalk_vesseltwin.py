@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -42,7 +43,7 @@ def archive(members):
 def valid_archive(extra=()):
     return archive([
         ("package/", b"", "dir"),
-        ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.3"}', "file"),
+        ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.4"}', "file"),
         *extra,
     ])
 
@@ -64,11 +65,40 @@ class PreloadTests(unittest.TestCase):
     def run_helper(self, data, *extra):
         return subprocess.run([sys.executable, str(HELPER), "--mode", "docker", "--data", str(data), *extra], text=True, capture_output=True)
 
-    def test_offline_missing_fails_without_creating_data(self):
+    def test_offline_missing_is_optional_exit_12_and_creates_no_data(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp) / "data"
-            self.assertNotEqual(self.run_helper(data, "--offline", "--check").returncode, 0)
+            result = self.run_helper(data, "--offline", "--check")
+            self.assertEqual(result.returncode, 12, result.stderr)
+            self.assertEqual(result.returncode, preload.EXIT_UNAVAILABLE)
             self.assertFalse(data.exists())
+
+    def test_network_unavailable_is_optional_and_does_not_create_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp) / "data"
+            with mock.patch.object(preload.urllib.request, "urlopen", side_effect=preload.urllib.error.URLError("offline")):
+                with self.assertRaises(SystemExit) as raised:
+                    preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
+            self.assertEqual(raised.exception.code, preload.EXIT_UNAVAILABLE)
+            self.assertFalse(data.exists())
+
+    def test_truncated_download_is_optional_exit_12(self):
+        for error in (http.client.IncompleteRead(b"partial", 10), http.client.RemoteDisconnected("closed"), TimeoutError("slow")):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(preload.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaises(SystemExit) as raised:
+                        preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
+                self.assertEqual(raised.exception.code, 12)
+
+    def test_missing_archive_override_stays_fatal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing = str(Path(temp) / "no-such.tgz")
+            with mock.patch.dict(os.environ, {"VESSELSTACK_VESSELTWIN_ARCHIVE": missing}):
+                with mock.patch.object(preload.urllib.request, "urlopen") as urlopen:
+                    with self.assertRaises(SystemExit) as raised:
+                        preload.fetch_archive(types.SimpleNamespace(timeout=0.01))
+            self.assertEqual(raised.exception.code, 1)
+            urlopen.assert_not_called()
 
     def test_offline_existing_is_preserved(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -114,8 +144,8 @@ class PreloadTests(unittest.TestCase):
         cases = [
             valid_archive((("package/../escape", b"x", "file"),)),
             valid_archive((("package/link", "/etc/passwd", "symlink"),)),
-            archive([("package/", b"", "dir"), ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.3"}', "file"), ("package/a", b"1", "file"), ("package/a", b"2", "file")]),
-            archive([("package/", b"", "dir"), ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.3","dependencies":{"x":"1"}}', "file")]),
+            archive([("package/", b"", "dir"), ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.4"}', "file"), ("package/a", b"1", "file"), ("package/a", b"2", "file")]),
+            archive([("package/", b"", "dir"), ("package/package.json", b'{"name":"signalk-vesseltwin","version":"0.2.4","dependencies":{"x":"1"}}', "file")]),
         ]
         for raw in cases:
             with self.subTest():
@@ -190,7 +220,7 @@ class PreloadTests(unittest.TestCase):
             self.data_tree(root)
             self.publish(raw, root)
             data = json.loads((root / "signalk/package.json").read_text())
-            self.assertEqual(data["dependencies"], {"signalk-vesseltwin": "0.2.3"})
+            self.assertEqual(data["dependencies"], {"signalk-vesseltwin": "0.2.4"})
             self.assertEqual(sorted(os.listdir(root / "signalk")), ["node_modules", "package.json"])
 
     def test_publish_preserves_package_json_keys_and_is_idempotent(self):
@@ -204,7 +234,7 @@ class PreloadTests(unittest.TestCase):
             self.publish(raw, root)
             data = json.loads(path.read_text())
             self.assertEqual(data["custom"], {"a": 1})
-            self.assertEqual(data["dependencies"], {"other": "^1.0.0", "signalk-vesseltwin": "0.2.3"})
+            self.assertEqual(data["dependencies"], {"other": "^1.0.0", "signalk-vesseltwin": "0.2.4"})
             self.assertEqual(path.stat().st_mode & 0o777, 0o640)
             # A second pass (plugin now present, dependency listed) changes nothing.
             before = path.read_text()

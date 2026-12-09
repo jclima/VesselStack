@@ -455,9 +455,15 @@ def uses_interface(provider, interface: str) -> bool:
         return True
     for element in provider.get("pipeElements") or []:
         options = element.get("options") if isinstance(element, dict) else None
-        sub = options.get("subOptions") if isinstance(options, dict) else None
-        if isinstance(sub, dict) and sub.get("interface") == interface:
-            return True
+        if isinstance(options, dict):
+            # Signal K versions have represented the CAN device in both the
+            # provider options and nested subOptions. Treat either shape as
+            # the owner's existing connection so a rerun never duplicates it.
+            if options.get("interface") == interface:
+                return True
+            sub = options.get("subOptions")
+            if isinstance(sub, dict) and sub.get("interface") == interface:
+                return True
     return False
 
 

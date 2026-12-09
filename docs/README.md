@@ -40,6 +40,7 @@ Boat Chat provider that sends data elsewhere.
 | Connect selected readings to VesselTwin | [Optional VesselTwin connection](VESSELTWIN.md) |
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
+| Upgrade to 0.11.1 (pre-release) | [Changelog: 0.11.1](../CHANGELOG.md#0111---2026-12-08), [Updating](UPDATING.md#upgrading-to-0111) |
 | Pin a battery or generator-hours reading to the Homepage (Equipment tab) | [Control Panel: Equipment](CONTROL_PANEL.md#equipment) |
 | Connect a boat data source and check what the boat computer can see (Set up boat data) | [Control Panel: Set up boat data](CONTROL_PANEL.md#set-up-boat-data) |
 | Generate Home Assistant starter sensors, or record its history in InfluxDB (off by default) | [README: ha-setup](../README.md#starter-sensors-and-dashboard-ha-setup), [README: ha-influx](../README.md#home-assistant-history-in-influxdb-ha-influx) |
@@ -78,7 +79,7 @@ Restore the tunnel-only default with `sudo vesselstackctl panel-access local`.
 
 An optional VesselTwin connection uses the `signalk-vesseltwin` plugin, pairing,
 and explicit reading opt-ins. Managed Docker/native Signal K installs preload the
-pinned 0.2.3 plugin by default; existing mode is untouched and uses the upstream
+pinned plugin by default (0.2.4 from 0.11.1, 0.2.3 in 0.11.0 and earlier; from 0.11.1 an unavailable optional archive no longer stops a local install); existing mode is untouched and uses the upstream
 install path. VesselStack never enables, pairs, or authorizes readings for you.
 See the [VesselTwin integration guide](VESSELTWIN.md)
 and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents, equipment and

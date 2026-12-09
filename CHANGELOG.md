@@ -5,6 +5,71 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-08
+
+A patch release on 0.11.0. It carries the changes from [#71](https://github.com/jclima/VesselStack/pull/71) that were held back from
+0.11.0: the `signalk-vesseltwin` 0.2.4 pin, the optional (warn-and-continue) preload, wider SocketCAN provider detection and the
+Homepage VesselTwin guide tile. None of them is in 0.11.0. It is a pre-release on top of 0.10.0, which is the stable release
+(Latest since 2026-12-06).
+
+### Added
+
+- **Homepage: VesselTwin connection guide link.** A plain `href`-only tile to `https://www.vesseltwin.io/connected-boat`, listed
+  last, shown while `SIGNALK_VESSELTWIN_PRELOAD` is `true` (the default) and hidden when it is `false`; Homepage loads never call the
+  external site.
+
+### Changed
+
+- **`signalk-vesseltwin` is pinned to 0.2.4** (was 0.2.3; the archive hash and package identity checks in
+  `scripts/preload-signalk-vesseltwin.py` are updated, 0.2.4 contains the short-trip runtime fix). Fresh managed Docker/native installs
+  preload 0.2.4 when the optional archive is available; an installed copy is never overwritten, so a boat that already has the plugin
+  keeps its version and updates it from the Signal K Appstore. The wizard text, `vesselstack.example.env`, THIRD_PARTY_NOTICES and
+  the VesselTwin guide say so.
+- **The optional VesselTwin archive no longer stops a local install.** When the pinned archive cannot be fetched (no network, a
+  timeout or an offline install), the preloader exits 12 and `install.sh` prints a WARN, continues locally and keeps
+  `SIGNALK_VESSELTWIN_PRELOAD` for a later retry. An integrity or identity failure still stops the installation (exit status
+  unchanged). A truncated or dropped download (including `IncompleteRead`) counts as unavailable too; an unreadable
+  `VESSELSTACK_VESSELTWIN_ARCHIVE` override file stays fatal. The offline WARN is printed once. Previously an offline or
+  temporarily unreachable archive was a hard error.
+- **`configure-signalk-datapath.py` detects both SocketCAN provider shapes.** Signal K has stored the CAN interface both in the
+  provider options and in nested `subOptions`; either is now recognised as the owner's existing connection, so a rerun does not add
+  a duplicate provider and keeps the owner's configuration. Rollback: revert this change.
+
+### Documentation
+
+- **VesselTwin preload docs corrected for warn-and-continue.** `docs/VESSELTWIN.md`, `docs/DEPLOYMENT.md` and
+  `docs/GETTING_STARTED.md` no longer say a missing plugin makes a fresh offline install fail (that is 0.11.0 and earlier; from
+  0.11.1 it warns and continues, and `SIGNALK_VESSELTWIN_PRELOAD=false` avoids the warning). The README now says the Homepage
+  VesselTwin tile also shows with `SIGNALK_MODE=existing` and when the plugin is not installed, and is hidden by
+  `SIGNALK_VESSELTWIN_PRELOAD=false`. An `install.sh` comment was corrected (no behaviour change).
+
+### Upgrade notes
+
+- **`signalk-vesseltwin` 0.2.4 is preloaded only on a fresh managed install** (or when the plugin is absent); an installed plugin is
+  left as it is. An unreachable optional archive is now a warning, not an installer failure.
+- **Update from 0.11.0, 0.10.0 or 0.10.1** with the pinned installer, `sudo vesselstackctl update <release dir>` (see
+  [Updating](docs/UPDATING.md#upgrading-to-0111)) or the Control Panel (tick **Include early test releases**). There is no new
+  token approval and no new required setting. From 0.9.x, read the 0.10.0 upgrade notes below as well.
+
+### Rollback
+
+Downgrades are refused: the 0.11.0 installer stops at preflight with "Downgrade from 0.11.1 to 0.11.0 is not
+supported" and changes nothing. The way back is restoring the verified pre-update backup that `sudo vesselstackctl update` and
+the Control Panel make before installing (unless you chose to install without one):
+
+```bash
+sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
+sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
+```
+
+To undo only a new behaviour while staying on 0.11.1, use the rollback given in its entry above.
+
+### Release status
+
+Pre-release. Checked by the unit and shell test suites and CI. The update path has not yet been exercised on a physical Raspberry
+Pi; that is to be done on the maintainer's boat Pi. It is not marked Latest until the [DEPLOYMENT.md](docs/DEPLOYMENT.md)
+section 7 checks and the 48-hour soak pass; boats stay on 0.10.0, the stable release.
+
 ## 0.11.0 - 2026-12-07
 
 A minor release on 0.10.1. It adds two opt-in Home Assistant helpers (`vesselstackctl ha-setup`, a starter configuration, and

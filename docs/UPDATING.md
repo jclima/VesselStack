@@ -8,16 +8,29 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.11.1
+
+0.11.1 is a patch release on 0.11.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From
+0.11.0, 0.10.0 or 0.10.1, update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
+(tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
+[Upgrading to 0.10.0](#upgrading-to-0100) as well. A fresh managed install preloads `signalk-vesseltwin` 0.2.4 and continues
+locally when that optional archive cannot be fetched (an installed plugin is never replaced), the Homepage gains a VesselTwin
+guide tile while `SIGNALK_VESSELTWIN_PRELOAD` is `true`, and `configure-signalk-datapath.py` recognises both SocketCAN provider
+shapes. The update path is still to be exercised on the maintainer's boat Pi. To go back, restore the pre-update backup
+(downgrades are refused); see the [changelog](../CHANGELOG.md#0111---2026-12-08).
+
 ## Upgrading to 0.11.0
 
-0.11.0 is a minor release on 0.10.1 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.0 is promoted. From
+0.11.0 is a minor release on 0.10.1 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From
 0.10.0 or 0.10.1, update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. Everything new is opt-in and off after the update: `ha-setup`,
 `ha-influx` (run `sudo vesselstackctl ha-influx disable` before any downgrade if you enabled it) and
 `HOMEASSISTANT_BLUETOOTH_RECOVERY`. The Control Panel also gains an **Equipment** tab and a **Set up boat data** guide
-(they write `config/equipment.json` and `config/owner-setup.json` only when you use them). A first install of a new Pi uses the `releases/latest`
-URL (0.10.0 until 0.11.0 is promoted); updating uses the pinned installer. The update path is still to be exercised on the maintainer's boat Pi. To go back,
+(they write `config/equipment.json` and `config/owner-setup.json` only when you use them). From 0.11.1 a fresh managed install
+preloads `signalk-vesseltwin` 0.2.4 and continues locally when that optional archive cannot be fetched (an installed plugin is
+never replaced; 0.11.0 preloads 0.2.3 and stops instead). A first install of a new Pi uses the `releases/latest`
+URL (0.10.0 until 0.11.1 is promoted); updating uses the pinned installer. The update path is still to be exercised on the maintainer's boat Pi. To go back,
 restore the pre-update backup (downgrades are refused); see the [changelog](../CHANGELOG.md#0110---2026-12-07).
 
 ## Upgrading to 0.10.1
@@ -105,7 +118,7 @@ Re-run the pinned release installer over `ssh -t`. It finds the installed system
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -119,7 +132,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/<version>`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.11.0
+sudo vesselstackctl update /opt/vesselstack-release/0.11.1
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -547,7 +560,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 Prepare a bundle on the home lab or any connected machine, carry it to the
 boat, then install without any network access. The guided installer does the
 checks, `--verify`, `--load` and install for you:
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.0.tar.gz`
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.1.tar.gz`
 (copy `get-vesselstack.sh`, the tarball with its `.sha256` and the bundle on the
 carry media; the bundle must be root-owned and not group/world-writable, and
 packages and Docker must already be installed). The manual steps follow:
@@ -635,7 +648,7 @@ and `ssh-keygen` (part of OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.11.0
+scripts/verify-release-tag.sh v0.11.1
 ```
 
 The script takes `TAG [ALLOWED_SIGNERS_FILE [EXPECTED_COMMIT]]`. It checks that the tag is
