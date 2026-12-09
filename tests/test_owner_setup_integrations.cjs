@@ -28,7 +28,10 @@ vm.createContext(context);
 vm.runInContext(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), context);
 
 assert.equal(context.homeAssistantIntegrationsUrl(), 'http://boat.local:8123/config/integrations/dashboard');
-context.state.config.values.HOME_ASSISTANT_URL = 'https://user:pass@example.test:9443/ignored?q=1#fragment';
+const credentialed = new URL('https://example.test:9443/ignored?q=1#fragment');
+credentialed.username = 'user';
+credentialed.password = 'pass';
+context.state.config.values.HOME_ASSISTANT_URL = credentialed.toString();
 assert.equal(context.homeAssistantIntegrationsUrl(), 'https://example.test:9443/config/integrations/dashboard');
 context.state.config.values.HOME_ASSISTANT_URL = 'http://[::1]:8123';
 assert.equal(context.homeAssistantIntegrationsUrl(), 'http://boat.local:8123/config/integrations/dashboard');

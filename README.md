@@ -1545,7 +1545,8 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
 #### Add Govee, Wyze, and other integrations
 
 Open the Control Panel's **Set up boat data** tab and choose **Open Home Assistant integrations**,
-or open **Settings → Devices & services → Add Integration** directly in Home Assistant.
+or open **Settings → Devices & services → Add Integration** directly in Home Assistant. The Control
+Panel deep link removes embedded credentials, query parameters, and fragments before it opens.
 
 - **Govee Bluetooth.** Supported nearby sensors appear after the Bluetooth integration is set up.
   [Supported Govee Bluetooth models](https://www.home-assistant.io/integrations/govee_ble/)
