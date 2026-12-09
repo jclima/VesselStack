@@ -371,6 +371,8 @@ class WriterUnitsTests(Base):
                             "vesselstack-chat.service loaded active running Chat\n"
                             "vesselstack-firewall.service loaded active exited Firewall\n"
                             "vesselstack-socketcan.service loaded active exited CAN\n"
+                            "vesselstack-bluetooth@0.service loaded active running Bluetooth root\n"
+                            "vesselstack-bluetooth@1000.service loaded active running Bluetooth Signal K\n"
                             "vesselstack-x.mount loaded active mounted odd\n"
                             "not-ours.service loaded active running x\nEOF\n")
         result = self.load()
@@ -379,7 +381,8 @@ class WriterUnitsTests(Base):
         self.assertEqual(len(units), 16, units)
         self.assertEqual(units.count("vesselstack-owner-logger.service"), 1)
         self.assertEqual(units.count("vesselstack-chat.service"), 1)
-        for absent in ("vesselstack-firewall.service", "vesselstack-socketcan.service", "vesselstack-x.mount", "not-ours.service"):
+        for absent in ("vesselstack-firewall.service", "vesselstack-socketcan.service", "vesselstack-bluetooth@0.service",
+                       "vesselstack-bluetooth@1000.service", "vesselstack-x.mount", "not-ours.service"):
             self.assertNotIn(absent, units)
 
     def test_a_failing_systemctl_leaves_the_known_list(self):
@@ -389,11 +392,13 @@ class WriterUnitsTests(Base):
         self.assertEqual(len(result.stdout.split()), 15)
         self.assertNotIn("vesselstack-owner.service", result.stdout)
 
-    def test_the_known_list_itself_is_unchanged(self):
+    def test_known_units_include_managed_proxies_and_exclude_owner_units(self):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\n")
         result = self.bash(extract("restore_known_units") + "\nrestore_known_units\n")
         self.assertNotIn("vesselstack-owner.service", result.stdout)
-        self.assertEqual(len(result.stdout.split()), 18)
+        self.assertEqual(len(result.stdout.split()), 20)
+        self.assertIn("vesselstack-bluetooth@0.service", result.stdout)
+        self.assertIn("vesselstack-bluetooth@1000.service", result.stdout)
 
 
 class QuiescedRestartTests(Base):

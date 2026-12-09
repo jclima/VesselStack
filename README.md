@@ -1528,6 +1528,8 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
   and `--start`. Use `true` to require the host dependencies. `sudo vesselstackctl start` applies rendered
   Compose changes by recreating affected containers. A render-only install prepares the proxy services.
   A plain container restart uses existing mounts.
+  Backup and restore include the Bluetooth proxy units. Restoring an older backup leaves those units disabled
+  until a current installer run recreates their configuration.
 - **Find devices.** Open Home Assistant **Settings → Devices & services**, accept the discovered Bluetooth
   adapter when prompted, and add nearby supported devices. On the pinned Signal K release, install a
   BlueZ-compatible BLE plugin for your sensors and use the plugin's setup and discovery screen. External
