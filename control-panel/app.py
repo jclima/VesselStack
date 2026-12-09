@@ -880,6 +880,9 @@ def compose_base() -> list[str]:
     recovery_override = ROOT / "compose.homeassistant-bluetooth-recovery.yml"
     if recovery_override.is_file():
         files += ["-f", str(recovery_override)]
+    signalk_override = ROOT / "compose.signalk-bluetooth.yml"
+    if signalk_override.is_file():
+        files += ["-f", str(signalk_override)]
     return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), *files]
 
 

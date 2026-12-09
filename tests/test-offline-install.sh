@@ -10,6 +10,8 @@ export VESSELSTACK_HA_READY_TIMEOUT=0
 
 # Unattended: no run in this file may wait on a prompt.
 export VESSELSTACK_NONINTERACTIVE=true
+# This suite also runs an online-shaped fixture with fake network clients.
+export HOMEASSISTANT_WYZE=false
 # The fake curl gives the first-run account probe no answer; skip its retries (6 x 5 s per --start run).
 export VESSELSTACK_FIRSTRUN_ATTEMPTS=1 VESSELSTACK_FIRSTRUN_DELAY=0
 

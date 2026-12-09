@@ -471,10 +471,10 @@ stand-in, not the real `backup_stack`.
   `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_downsample_v3` from the repository root, or
   all with the `discover` command above.
 - Release packages refuse to build without `templates/compose.mqtt-tls.yml`, so it must be committed.
-- The same holds for `templates/compose.homeassistant-bluetooth.yml` (`HOMEASSISTANT_BLUETOOTH=true`): the installer renders it, every
-  Compose caller adds it when it exists (`tests/test_compose_override_callers.py`), and `tests/test_ha_bluetooth.py` covers the
-  setting, the override, the preflight and the doctor line. `templates/compose.homeassistant-bluetooth-recovery.yml`
-  (`HOMEASSISTANT_BLUETOOTH_RECOVERY=true`, only with Bluetooth) follows the same rules and tests.
+- The installer renders `compose.homeassistant-bluetooth.yml` and `compose.signalk-bluetooth.yml`
+  when the respective filtered proxies are ready. The Home Assistant recovery override also
+  requires `HOMEASSISTANT_BLUETOOTH_RECOVERY=true`. See `tests/test_compose_override_callers.py`
+  and `tests/test_ha_bluetooth.py` for lifecycle, settings, and proxy checks.
 - The version 3 Flux is checked only as text: it has not been executed locally. Verify it on an
   InfluxDB 2.x container before release (see [VALIDATION.md](../VALIDATION.md)).
 

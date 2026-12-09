@@ -1,4 +1,4 @@
-"""Opt-in Home Assistant Bluetooth: setting, compose override, installer preflight and doctor line."""
+"""Bluetooth settings, filtered Compose mounts, installer preflight and diagnostics."""
 import os
 import re
 import shutil
@@ -34,10 +34,12 @@ def make_fake(directory, name, body):
 
 
 class RegistryTests(unittest.TestCase):
-    def test_default_is_off(self):
-        self.assertEqual(config_registry.DEFAULTS[KEY], "false")
+    def test_default_is_automatic_for_both_services(self):
+        for key in (KEY, "SIGNALK_BLUETOOTH"):
+            self.assertEqual(config_registry.DEFAULTS[key], "auto")
+            self.assertEqual(config_registry.validate_value(key, "auto"), "auto")
 
-    def test_boolean_validation(self):
+    def test_mode_validation(self):
         for value in ("true", "false"):
             self.assertEqual(config_registry.validate_value(KEY, value), value)
         for value in ("yes", "1", "TRUE", "maybe"):
@@ -45,7 +47,7 @@ class RegistryTests(unittest.TestCase):
                 config_registry.validate_value(KEY, value, allow_blank=False)
 
     def test_known_to_example_wizard_and_installer(self):
-        self.assertIn(f'{KEY}="false"', (ROOT / "vesselstack.example.env").read_text())
+        self.assertIn(f'{KEY}="auto"', (ROOT / "vesselstack.example.env").read_text())
         self.assertIn(f'F("{KEY}"', (ROOT / "vesselstack-wizard.py").read_text())
         self.assertRegex(INSTALL.read_text(), rf"(?m)^{KEY}$")  # persisted to the installed vesselstack.env
 
@@ -54,7 +56,10 @@ class OverrideTests(unittest.TestCase):
     def test_override_only_adds_the_dbus_mount(self):
         text = OVERRIDE.read_text()
         self.assertEqual(re.findall(r"(?m)^  (\w+):$", text), ["homeassistant"])
-        self.assertEqual(re.findall(r"(?m)^\s*-\s*(\S+)$", text), ["/run/dbus:/run/dbus:ro"])
+        self.assertIn("source: /var/lib/vesselstack-bluetooth-0", text)
+        self.assertIn("target: /run/dbus", text)
+        self.assertIn("read_only: true", text)
+        self.assertIn("create_host_path: false", text)
 
     def test_base_compose_has_no_dbus(self):
         self.assertNotIn("/run/dbus", COMPOSE.read_text())
@@ -68,107 +73,116 @@ class OverrideTests(unittest.TestCase):
         self.assertIn('TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml")', text)
 
     @unittest.skipUnless(shutil.which("docker"), "docker CLI not available")
-    def test_compose_config_merges_the_mount(self):
+    def test_compose_config_merges_only_the_filtered_mounts(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", tmp), "VESSELSTACK_ROOT": tmp,
-                   "VESSELSTACK_DATA": tmp, "BOAT_TIMEZONE": "UTC"}
-            (Path(tmp) / "config").mkdir()
-            result = subprocess.run(["docker", "compose", "-f", str(COMPOSE), "-f", str(OVERRIDE), "config",
-                                     "--format", "json"], env=env, cwd=tmp, capture_output=True, text=True)
-            if result.returncode != 0:
-                self.skipTest("compose config needs more environment: " + result.stderr[-200:])
+            env = {**os.environ, "VESSELSTACK_ROOT": tmp, "VESSELSTACK_DATA": tmp,
+                   "BOAT_TIMEZONE": "UTC", "AIS_DEVICE": "/dev/null"}
+            config = Path(tmp) / "config"
+            config.mkdir()
+            (config / "nodered.env").touch()
+            result = subprocess.run([
+                "docker", "compose", "--profile", "signalk", "-f", str(COMPOSE), "-f", str(OVERRIDE),
+                "-f", str(ROOT / "templates" / "compose.signalk-bluetooth.yml"), "config", "--format", "json",
+            ], env=env, cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
             import json
-            volumes = json.loads(result.stdout)["services"]["homeassistant"]["volumes"]
-            targets = {v["target"]: v for v in volumes}
-            self.assertIn("/run/dbus", targets)
-            self.assertTrue(targets["/run/dbus"]["read_only"])
-            self.assertIn("/config", targets)
+            services = json.loads(result.stdout)["services"]
+            ha = services["homeassistant"]
+            self.assertEqual(ha["environment"]["UV_OVERRIDE"], "/run/vesselstack-dependencies/overrides.txt")
+            dependencies = next(v for v in ha["volumes"] if v["target"] == "/run/vesselstack-dependencies")
+            self.assertEqual(dependencies["source"], f"{tmp}/config/homeassistant-dependencies")
+            self.assertTrue(dependencies["read_only"])
+            for service, uid, data in (("homeassistant", 0, "/config"), ("signalk", 1000, "/home/node/.signalk")):
+                targets = {v["target"]: v for v in services[service]["volumes"]}
+                self.assertEqual(targets["/run/dbus"]["source"], f"/var/lib/vesselstack-bluetooth-{uid}")
+                self.assertTrue(targets["/run/dbus"]["read_only"])
+                self.assertFalse(targets["/run/dbus"]["bind"]["create_host_path"])
+                self.assertIn(data, targets)
+                self.assertFalse(services[service].get("privileged", False))
+                self.assertNotIn("NET_ADMIN", services[service].get("cap_add", []))
+            for service, system in services.items():
+                if service not in ("homeassistant", "signalk"):
+                    self.assertNotIn("/run/dbus", {v["target"] for v in system.get("volumes", [])})
 
 
 class PreflightTests(unittest.TestCase):
-    def run_preflight(self, enabled, socket=True, active=True, disabled=""):
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:  # short path: AF_UNIX limit
-            base = Path(tmp)
-            sysroot = base / "s"
-            (sysroot / "run/dbus").mkdir(parents=True)
-            if socket:
-                import socket as sk
-                s = sk.socket(sk.AF_UNIX)
-                s.bind(str(sysroot / "run/dbus/system_bus_socket"))
-            bindir = base / "bin"
-            bindir.mkdir()
-            make_fake(bindir, "systemctl", "exit 0\n" if active else "exit 3\n")
+    def run_preflight(self, ha="auto", sk="auto", bus=True, adapter=False, mode="docker", disabled=""):
+        import socket
+        with tempfile.TemporaryDirectory(prefix="vs-", dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
+            sysroot = Path(tmp)
+            if bus:
+                (sysroot / "run/dbus").mkdir(parents=True)
+                listener.bind(str(sysroot / "run/dbus/system_bus_socket"))
+            if adapter:
+                (sysroot / "sys/class/bluetooth/hci1").mkdir(parents=True)
             code = block(INSTALL.read_text(), "ha-bluetooth-preflight", "ha-bluetooth-preflight")
-            script = (f'SYSTEM_ROOT="{sysroot}"; HOMEASSISTANT_BLUETOOTH={enabled}; VESSELSTACK_DISABLED_COMPONENTS="{disabled}"\n'
+            script = (f'SYSTEM_ROOT="{sysroot}"; HOMEASSISTANT_BLUETOOTH={ha}; SIGNALK_BLUETOOTH={sk}; '
+                      f'SIGNALK_MODE={mode}; VESSELSTACK_DISABLED_COMPONENTS="{disabled}"\n'
                       'component_disabled() { case ",${VESSELSTACK_DISABLED_COMPONENTS}," in *,"$1",*) return 0 ;; *) return 1 ;; esac; }\n'
-                      + code + "\nha_bluetooth_preflight; echo rc=$?\nha_bluetooth_wanted && echo wanted || echo not-wanted\n")
-            return subprocess.run(["/bin/bash", "-c", script], env={"PATH": f"{bindir}:/usr/bin:/bin"},
+                      + code + '\nbluetooth_preflight || exit 1\n'
+                      'if ha_bluetooth_wanted; then echo HA; fi\n'
+                      'if signalk_bluetooth_wanted; then echo SK; fi\n')
+            return subprocess.run(["/bin/bash", "-c", script], env={"PATH": str(sysroot)},
                                   capture_output=True, text=True)
 
-    def test_off_does_nothing(self):
-        result = self.run_preflight("false", socket=False, active=False)
-        self.assertIn("rc=0", result.stdout); self.assertIn("not-wanted", result.stdout)
-        self.assertEqual(result.stderr, "")
+    def test_auto_uses_a_local_adapter(self):
+        result = self.run_preflight(adapter=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["HA", "SK"])
 
-    def test_missing_socket_fails_clearly(self):
-        result = self.run_preflight("true", socket=False)
-        self.assertIn("rc=1", result.stdout)
-        self.assertIn("install bluez/dbus or set HOMEASSISTANT_BLUETOOTH=false", result.stderr)
+    def test_headless_and_opt_out_are_quiet(self):
+        for result in (self.run_preflight(bus=False), self.run_preflight(ha="false", sk="false", adapter=True)):
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
-    def test_inactive_bluetooth_only_warns(self):
-        result = self.run_preflight("true", active=False)
-        self.assertIn("rc=0", result.stdout); self.assertIn("wanted", result.stdout)
-        self.assertIn("WARN: bluetooth.service is not active", result.stderr)
-
-    def test_all_good_is_quiet(self):
-        result = self.run_preflight("true")
-        self.assertIn("rc=0", result.stdout)
-        self.assertEqual(result.stderr, "")
-
-    def test_disabled_homeassistant_skips_everything(self):
-        result = self.run_preflight("true", socket=False, active=False, disabled="homeassistant")
-        self.assertIn("rc=0", result.stdout); self.assertIn("not-wanted", result.stdout)
-        self.assertEqual(result.stderr, "")
+    def test_explicit_true_requires_system_bus_for_the_enabled_service(self):
+        for result in (self.run_preflight(ha="true", bus=False), self.run_preflight(sk="true", bus=False)):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("/run/dbus/system_bus_socket", result.stderr)
+        result = self.run_preflight(ha="true", sk="true", bus=False, mode="native", disabled="homeassistant")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
 
 class DoctorTests(unittest.TestCase):
-    def run_doctor_check(self, override=True, socket=True, active=True):
-        text = CTL.read_text()
-        match = re.search(r"^check_homeassistant_bluetooth\(\) \{.*?^\}$", text, re.S | re.M)
+    def run_doctor_check(self, override=True, socket=True, proxy=True, adapter=True, active=True):
+        import socket as unix
+        match = re.search(r"^check_bluetooth_proxy\(\) \{.*?^\}$", CTL.read_text(), re.S | re.M)
         self.assertTrue(match)
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:  # short path: AF_UNIX limit
+        with tempfile.TemporaryDirectory(prefix="vs-", dir="/tmp") as tmp, \
+                unix.socket(unix.AF_UNIX) as host, unix.socket(unix.AF_UNIX) as upstream:
             base = Path(tmp)
-            root = base / "root"; root.mkdir()
             if override:
-                (root / "compose.homeassistant-bluetooth.yml").write_text("services: {}\n")
-            sysroot = base / "s"; (sysroot / "run/dbus").mkdir(parents=True)
+                (base / "compose.homeassistant-bluetooth.yml").touch()
             if socket:
-                import socket as sk
-                s = sk.socket(sk.AF_UNIX); s.bind(str(sysroot / "run/dbus/system_bus_socket"))
-            bindir = base / "bin"; bindir.mkdir()
-            make_fake(bindir, "systemctl", "exit 0\n" if active else "exit 3\n")
-            script = f'VESSELSTACK_ROOT="{root}"; VESSELSTACK_SYSTEM_ROOT="{sysroot}"\n' + match.group(0) + "\ncheck_homeassistant_bluetooth\n"
-            return subprocess.run(["/bin/bash", "-c", script], env={"PATH": f"{bindir}:/usr/bin:/bin"},
+                (base / "run/dbus").mkdir(parents=True)
+                host.bind(str(base / "run/dbus/system_bus_socket"))
+            if proxy:
+                (base / "var/lib/vesselstack-bluetooth-0").mkdir(parents=True)
+                upstream.bind(str(base / "var/lib/vesselstack-bluetooth-0/system_bus_socket"))
+            make_fake(base, "systemctl", "exit 0\n" if active else "exit 3\n")
+            make_fake(base, "bluetoothctl", "echo 'Controller fixture'\n" if adapter else "exit 0\n")
+            script = (f'VESSELSTACK_ROOT="{base}"; VESSELSTACK_SYSTEM_ROOT="{base}"\n' + match.group(0)
+                      + '\ncheck_bluetooth_proxy homeassistant "Home Assistant" 0\n')
+            return subprocess.run(["/bin/bash", "-c", script], env={"PATH": f"{base}:/usr/bin:/bin"},
                                   capture_output=True, text=True)
 
     def test_silent_without_override(self):
-        result = self.run_doctor_check(override=False, socket=False, active=False)
+        result = self.run_doctor_check(override=False)
         self.assertEqual((result.stdout, result.stderr), ("", ""))
 
-    def test_ok(self):
-        result = self.run_doctor_check()
-        self.assertTrue(result.stdout.startswith("OK   Home Assistant Bluetooth"), result.stdout)
+    def test_ok_when_proxy_and_adapter_are_available(self):
+        self.assertIn("OK   Home Assistant Bluetooth", self.run_doctor_check().stdout)
 
-    def test_warn_no_socket(self):
-        result = self.run_doctor_check(socket=False)
-        self.assertIn("WARN", result.stderr); self.assertIn("bluez", result.stderr)
+    def test_warn_with_actionable_missing_prerequisite(self):
+        for options, message in (({"socket": False}, "bluez and dbus"),
+                                 ({"active": False}, "enable --now bluetooth"),
+                                 ({"proxy": False}, "filtered socket is unavailable"),
+                                 ({"adapter": False}, "no local adapters")):
+            with self.subTest(options=options):
+                self.assertIn(message, self.run_doctor_check(**options).stderr)
 
-    def test_warn_inactive(self):
-        result = self.run_doctor_check(active=False)
-        self.assertIn("WARN", result.stderr); self.assertIn("systemctl enable --now bluetooth", result.stderr)
-
-    def test_doctor_calls_the_check(self):
-        self.assertIn("    check_homeassistant_bluetooth\n", CTL.read_text())
+    def test_doctor_checks_both_services(self):
+        self.assertIn('check_bluetooth_proxy homeassistant "Home Assistant" 0', CTL.read_text())
+        self.assertIn('check_bluetooth_proxy signalk "Signal K" 1000', CTL.read_text())
 
 
 RECOVERY_KEY = "HOMEASSISTANT_BLUETOOTH_RECOVERY"
@@ -191,10 +205,10 @@ class RecoveryRegistryTests(unittest.TestCase):
         self.assertRegex(INSTALL.read_text(), rf"(?m)^{RECOVERY_KEY}$")
         self.assertIn(f': "${{{RECOVERY_KEY}:=false}}"', INSTALL.read_text())
 
-    def test_wizard_asks_only_after_bluetooth_yes(self):
+    def test_wizard_asks_when_discovery_is_enabled_or_automatic(self):
         text = (ROOT / "vesselstack-wizard.py").read_text()
         line = next(l for l in text.splitlines() if l.lstrip().startswith(f'F("{RECOVERY_KEY}"'))
-        self.assertIn('when=lambda s:s.values.get("HOMEASSISTANT_BLUETOOTH")=="true"', line)
+        self.assertIn('when=lambda s:s.values.get("HOMEASSISTANT_BLUETOOTH") in {"auto","true"}', line)
         self.assertIn("NET_ADMIN", line)
         self.assertIn("network interfaces, routes and firewall", line)
 
@@ -217,7 +231,7 @@ class RecoveryOverrideTests(unittest.TestCase):
         self.assertIn('rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"', text)
         self.assertIn('COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")', text)
         self.assertIn('TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml")', text)
-        self.assertIn("if ha_bluetooth_recovery_wanted; then", text)
+        self.assertIn('if [ "$ha_bluetooth_ready" = true ] && [ "$HOMEASSISTANT_BLUETOOTH_RECOVERY" = true ]; then', text)
         self.assertIn('HOMEASSISTANT_BLUETOOTH_RECOVERY must be true or false', text)
 
     def test_packaged(self):

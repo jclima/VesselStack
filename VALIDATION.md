@@ -124,11 +124,13 @@ Checklist to run on a Pi before relying on them:
     is passed).
 17. `MQTT_BIND_ADDRESS` set to the LAN address: displays reach MQTT while InfluxDB and Prometheus stay on
     loopback; `sudo vesselstackctl display show ID` reports MQTT ready.
-17a. `HOMEASSISTANT_BLUETOOTH=true` on a Pi with bluez running: after rerunning the installer (`install.sh --start`) or setting it before `vesselstackctl update`
-    `docker inspect vesselstack-homeassistant` lists `/run/dbus`, Home Assistant shows the Bluetooth adapter
-    under Settings, Devices & services, a real Govee or Victron BLE device is discovered, `vesselstackctl doctor`
-    prints the OK Bluetooth line, and `vesselstackctl restart` keeps the mount. With bluez removed the installer
-    refuses; with `bluetooth.service` stopped it warns. Setting it back to `false` and recreating removes the mount.
+17a. Install on a Pi with a Bluetooth adapter using the default `auto` settings. Inspect both containers
+    and confirm only the per-service filtered directories are mounted at `/run/dbus`. Check
+    `vesselstackctl doctor`, then confirm a Govee sensor reports a reading in Home Assistant and a
+    BlueZ-compatible Signal K plugin can scan. Reboot the Pi and check both again. Verify the
+    Control Panel integration link and that Wyze appears in Add Integration after an online install.
+    Verify the `false` settings remove the respective mounts after recreation and check that a
+    system without Bluetooth still starts the stack.
 21. Boot recovery and a late-mounting disk: put the data folder on a `nofail` USB SSD, reboot in the
     middle of a restore with the SSD unplugged and confirm boot recovery HELD with "waiting for … to be
     mounted at …" and the attempt count unchanged. Plug the SSD in and reboot: a normal rollback. Confirm

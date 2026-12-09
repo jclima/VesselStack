@@ -918,9 +918,11 @@ nano vesselstack.env
 | `*_PORT` | Host ports for Grafana, the Homepage front door (`HOMEPAGE_PORT`, default 80), InfluxDB, Prometheus, MQTT, and AIS |
 | `VESSELSTACK_DATA_BIND_ADDRESS` | IPv4 address InfluxDB and Prometheus publish on, and MQTT when `MQTT_BIND_ADDRESS` is empty; default `127.0.0.1` (this device only) |
 | `MQTT_BIND_ADDRESS` | IPv4 address the MQTT port publishes on. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`; the installer writes the effective value (loopback by default). For displays, set it to the Pi's LAN address (for example `192.0.2.20`) and rerun the installer, so displays reach MQTT without exposing InfluxDB or Prometheus (this replaces the earlier advice to change the data bind address) |
-| `HOMEASSISTANT_BLUETOOTH` | `false` (default) or `true`: lets Home Assistant use this computer's Bluetooth by mounting the host system D-Bus socket (`/run/dbus`) into its container; needs `bluez` on the host. **Gives the container root-level control of the host; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_BLUETOOTH` | `auto` (default), `true`, or `false`. Gives Home Assistant a filtered connection to the host Bluetooth adapter. See [Bluetooth for Home Assistant and Signal K](#bluetooth-for-home-assistant). |
+| `SIGNALK_BLUETOOTH` | `auto` (default), `true`, or `false`. Lets BLE plugins in VesselStack-managed Docker Signal K use the host adapter through BlueZ. |
+| `HOMEASSISTANT_WYZE` | `true` (default) preloads a pinned Wyze custom integration on online installs. Connect your account in Home Assistant when you are ready. |
 | `HOMEASSISTANT_INFLUXDB` | `false` (default) or `true`: Home Assistant records its history in the InfluxDB bucket `homeassistant` that Boat Chat reads. Set by `sudo vesselstackctl ha-influx enable` / `disable`, not by hand: enabling needs a Home Assistant administrator's token, so the installer only checks it. See [Home Assistant history in InfluxDB](#home-assistant-history-in-influxdb-ha-influx) |
-| `HOMEASSISTANT_BLUETOOTH_RECOVERY` | `false` (default) or `true`; only effective while `HOMEASSISTANT_BLUETOOTH` is effectively `true` (Home Assistant enabled): adds the `NET_ADMIN` and `NET_RAW` capabilities to the Home Assistant container through the Compose override `compose.homeassistant-bluetooth-recovery.yml`, so Home Assistant can reset a stuck Bluetooth adapter itself (and stops logging `Missing required permissions for Bluetooth management`). **On a host-networked container `NET_ADMIN` lets Home Assistant change the host's network interfaces, routes and firewall; together with the D-Bus mount it is root-equivalent already. Off by default; see Security.** See [Bluetooth for Home Assistant](#bluetooth-for-home-assistant) |
+| `HOMEASSISTANT_BLUETOOTH_RECOVERY` | `false` (default) or `true`. Gives Bluetooth-enabled Home Assistant the `NET_ADMIN` and `NET_RAW` capabilities for full adapter management. These capabilities let the host-networked container change host networking. See [Bluetooth for Home Assistant and Signal K](#bluetooth-for-home-assistant). |
 | `MQTT_TLS_ENABLE` | `false` (default) or `true`: adds a second Mosquitto listener with TLS and a per-install CA; see [MQTT access control](#mqtt-access-control) |
 | `MQTT_TLS_PORT` | TLS listener port; default `8883` |
 | `MQTT_TLS_BIND_ADDRESS` | IPv4 address the TLS port publishes on; empty means `MQTT_BIND_ADDRESS` |
@@ -1509,81 +1511,62 @@ the on-boat steps) and, for the 0.11.0 release candidate, on a Raspberry Pi 4/5 
 
 #### Bluetooth for Home Assistant
 
-**What.** Off by default. With `HOMEASSISTANT_BLUETOOTH=true` the Home Assistant container gets the host's
-system D-Bus socket (`/run/dbus`) mounted in through the Compose override `compose.homeassistant-bluetooth.yml`.
-Home Assistant's Bluetooth integration then reaches the host's `bluetoothd`, so Bluetooth sensors (for example
-Govee or Victron BLE) can be found. Without the mount the container sees no adapter.
+Bluetooth discovery is enabled automatically for Home Assistant and VesselStack-managed Docker Signal K
+when the Linux host has Bluetooth support. Both containers talk to the host BlueZ service through
+filtered D-Bus sockets. Signal K also gets access to Avahi for service discovery. The proxy directories
+are mounted read-only and neither container requires privileged mode for BlueZ discovery.
 
-**Enable.** Install the Bluetooth stack on the host (`sudo apt install bluez`; Raspberry Pi OS normally has it) and
-make sure it runs (`sudo systemctl enable --now bluetooth`). Answer yes in the setup wizard, or set
-`HOMEASSISTANT_BLUETOOTH="true"` in `config/vesselstack.env` and run the installer again (`sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env --start`). On an update, set it before `sudo vesselstackctl update <release dir>`, or rerun the installer afterwards; `vesselstackctl start` alone does not render the override. The installer refuses to
-continue if `/run/dbus/system_bus_socket` is missing (install bluez/dbus or set the setting back to `false`) and
-warns when `bluetooth.service` is not active. Nothing is checked or added while Home Assistant is disabled. The
-installer renders (or removes) `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml`; the file's presence is the
-switch, and `vesselstackctl`, the Control Panel and the lifecycle reconciler add it to their Compose file list
-whenever it exists (a `docker compose` command you run by hand must pass `-f` for it too).
+- **Fresh install.** Keep `HOMEASSISTANT_BLUETOOTH=auto` and `SIGNALK_BLUETOOTH=auto`. Online Debian-based
+  installations can provision the host dependencies if needed. For an offline install, prepare `bluez` and
+  `xdg-dbus-proxy` first. Docker Signal K also uses `avahi-daemon` and a host account with UID 1000,
+  matching the image's Signal K user. If the installer skipped Bluetooth, rerun it after attaching the adapter.
+- **Existing install.** An existing `HOMEASSISTANT_BLUETOOTH=false` stays off. Change it to `auto` in
+  `/opt/vesselstack/config/vesselstack.env` before updating, or rerun the installer with the edited settings
+  and `--start`. Use `true` to require the host dependencies. `sudo vesselstackctl start` applies rendered
+  Compose changes by recreating affected containers. A render-only install prepares the proxy services.
+  A plain container restart uses existing mounts.
+- **Find devices.** Open Home Assistant **Settings → Devices & services**, accept the discovered Bluetooth
+  adapter when prompted, and add nearby supported devices. On the pinned Signal K release, install a
+  BlueZ-compatible BLE plugin for your sensors and use the plugin's setup and discovery screen. External
+  and native Signal K manage their own access. Some plugins require exclusive use of an adapter. If two
+  integrations contend for the same adapter, use a separate adapter or network Bluetooth proxy where supported.
+- **Troubleshoot.** Run `sudo vesselstackctl doctor` and confirm the host can see an adapter with
+  `bluetoothctl list`. Discovery also depends on the adapter being powered and the device being in range.
+  To verify discovery, check for a live reading from a nearby sensor in Home Assistant or the Signal K plugin.
+- **Adapter management.** `HOMEASSISTANT_BLUETOOTH_RECOVERY=true` grants `NET_ADMIN` and `NET_RAW`
+  for full Home Assistant adapter management. The default supports BlueZ discovery, with reduced
+  advertising and management features. `NET_ADMIN` also grants Home Assistant control over host
+  network interfaces, routes, and firewall rules.
+  [Home Assistant Bluetooth requirements](https://www.home-assistant.io/integrations/bluetooth/#requirements-for-linux-systems)
+- **Turn it off.** Set the corresponding Bluetooth setting to `false` and rerun the installer with
+  `--start`. This removes the mount and recreates the affected container. Home Assistant and Signal K
+  keep their application settings.
 
-**Adapter auto-recovery (optional extra).** Home Assistant 2026.6 logs `Missing required permissions for Bluetooth
-management. Automatic adapter recovery is unavailable. Add NET_ADMIN and NET_RAW capabilities` at startup. That line is
-expected with the default setup and harmless: scanning and sensors work, only Home Assistant's automatic reset of a
-stuck adapter is unavailable. To allow it, also set `HOMEASSISTANT_BLUETOOTH_RECOVERY="true"` (the setup wizard asks
-this only after you answered yes to Bluetooth) and run the installer again. It is effective only while
-`HOMEASSISTANT_BLUETOOTH` is effectively `true` (same rule: nothing is added while Home Assistant is disabled); the
-installer then renders a second override, `$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml`, which
-adds `cap_add: [NET_ADMIN, NET_RAW]` to the `homeassistant` service, and removes it otherwise. The file's presence is
-the switch, exactly like the Bluetooth override, and the same container-recreate rules apply (`--start` or
-`sudo vesselstackctl start`).
-**When the container changes.** A plain installer rerun (`sudo ./install.sh --config ...` without `--start`) only
-renders or removes the override file and leaves the running Home Assistant container as it is. The container is
-recreated, with or without the mount, by `sudo ./install.sh --config ... --start` or by `sudo vesselstackctl start`
-(both run `docker compose up -d`, which recreates a service whose definition changed). `vesselstackctl restart` and
-a Home Assistant restart from its own UI do not recreate it and do not pick the change up. Recreating restarts Home
-Assistant (a short outage); its `/config` is kept.
+#### Add Govee, Wyze, and other integrations
 
-**Verify.** In Home Assistant open **Settings → Devices & services**: the Bluetooth adapter appears (accept the
-discovered integration if asked), then nearby supported devices are offered. On the Pi,
-`docker inspect vesselstack-homeassistant --format '{{range .Mounts}}{{.Source}} {{end}}'` lists `/run/dbus`, and
-`sudo vesselstackctl doctor` prints `OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active`.
-For recovery, doctor prints an `INFO` line that adapter auto-recovery is off and the Home Assistant startup log line is
-expected (never a warning); with recovery on it inspects the container and prints `OK` when `NET_ADMIN` and `NET_RAW`
-are present, or a `WARN` with the fix (`sudo vesselstackctl start`, which recreates the container) when they are not.
-`docker inspect vesselstack-homeassistant --format '{{.HostConfig.CapAdd}}'` shows the capabilities.
-Doctor prints a WARN with the fix when the socket is missing or `bluetooth.service` is not active, and nothing at all
-while the setting is off.
+Open the Control Panel's **Set up boat data** tab and choose **Open Home Assistant integrations**,
+or open **Settings → Devices & services → Add Integration** directly in Home Assistant.
 
-**Security.** Enabling this gives Home Assistant root on the computer. Home Assistant runs as root (uid 0) inside
-its container, and root on the host's system bus may call any D-Bus service, including systemd (for example to start
-a transient unit that runs a command). So code running in Home Assistant, such as an integration, a custom component
-from HACS or a compromised add-on install, can run commands as root on the host. The `:ro` mount flag does not
-change that, because a D-Bus socket accepts messages whatever the mount flags say. This is the same trust model as
-Home Assistant OS and the official Home Assistant container instructions. Enable it only if you need Bluetooth
-devices and you trust what you install into Home Assistant; keep Home Assistant updated and its port off the
-internet. A narrower alternative, a filtered bus proxy (for example `xdg-dbus-proxy` allowing only `org.bluez`), is
-not provided by VesselStack (see Limitations).
+- **Govee Bluetooth.** Supported nearby sensors appear after the Bluetooth integration is set up.
+  [Supported Govee Bluetooth models](https://www.home-assistant.io/integrations/govee_ble/)
+- **Govee lights local.** Search for **Govee lights local** and enable LAN control on the light where required.
+  [Govee LAN setup and models](https://www.home-assistant.io/integrations/govee_light_local/)
+- **Wyze.** Search for **Wyze** and enter your account details and Wyze API key in Home Assistant.
+  Online installs make the pinned `ha-wyzeapi` v0.1.41 custom integration available without configuring an
+  account. It uses the Wyze cloud for supported devices. If you ran a render-only install while Home Assistant
+  was running, restart Home Assistant to load the newly installed files.
+  [Wyze integration and supported devices](https://github.com/SecKatie/ha-wyzeapi/tree/v0.1.41)
+- **Other devices.** Search by brand or protocol in the same **Add Integration** picker. For integrations
+  distributed outside Home Assistant, follow the integration author's installation instructions.
 
-**Security: adapter auto-recovery (`HOMEASSISTANT_BLUETOOTH_RECOVERY`).** Off by default. `NET_ADMIN` on a
-host-networked container (Home Assistant uses `network_mode: host`) lets Home Assistant change the host's network
-interfaces, routes and firewall, and `NET_RAW` lets it open raw sockets. Together with the D-Bus mount that
-`HOMEASSISTANT_BLUETOOTH` already requires, Home Assistant is root-equivalent on the computer anyway, so this adds
-little on top, but it is still a deliberate extra: enable it only if your adapter actually gets stuck and you trust
-what you install into Home Assistant. Without it the startup log line about missing permissions is expected.
+An offline install skips the Wyze download. Rerun the installer online if you need it. VesselStack preserves
+any existing `custom_components/wyzeapi` directory. Set `HOMEASSISTANT_WYZE=false` to skip preloading on
+future runs. To remove Wyze, first remove the integration in Home Assistant, move the component directory
+out of `custom_components`, and restart Home Assistant.
 
-**Limitations.** The host must run `bluetoothd` (bluez); the container does not bring its own. The Pi's internal
-adapter has short range and shares the radio with Wi-Fi; a boat usually wants a USB adapter near the sensors. Only
-Bluetooth through the host adapter is covered, not Zigbee or Z-Wave sticks. Home Assistant logs
-`Missing required permissions for Bluetooth management ... Add NET_ADMIN and NET_RAW capabilities`: VesselStack
-does not grant those by default (see `HOMEASSISTANT_BLUETOOTH_RECOVERY` above and Security). Scanning and sensors work
-without them; only Home Assistant's automatic reset of a stuck adapter is unavailable, so if the adapter stops
-reporting, restart Home Assistant or the computer, or opt in to recovery. A filtered D-Bus proxy that
-exposes only `org.bluez` to the container is not implemented.
-
-**Rollback.** Set `HOMEASSISTANT_BLUETOOTH=false` (this also switches recovery off; to keep Bluetooth and drop only the
-capabilities set `HOMEASSISTANT_BLUETOOTH_RECOVERY=false`), run the installer (this removes the override files), then recreate
-the container with `--start` or `sudo vesselstackctl start`. Home Assistant keeps its configuration; the Bluetooth
-integration simply stops finding devices. **Verification status:** the same override, applied by hand, was used on a
-physical Raspberry Pi 4/5 running VesselStack 0.10.0: Home Assistant found the host Bluetooth adapter, and Govee BLE
-sensors (H5100) were discovered and reported readings. The installer and doctor checks themselves are covered by unit
-tests only.
+The installed Home Assistant 2026.6.4 container keeps the image's CFFI version when loading integration
+dependencies. Other Home Assistant image tags use their own package resolution.
+[Home Assistant upstream CFFI fix](https://github.com/home-assistant/core/pull/175907)
 
 The installer no longer places an example dashboard (`vesselstack-dashboard.example.yaml`); a copy left by an earlier
 version stays where it is and can be deleted. For ready-made sensors and a dashboard use the optional
@@ -3637,8 +3620,9 @@ sudo docker compose \
 ```
 
 With MQTT TLS on, add `-f /opt/vesselstack/compose.mqtt-tls.yml` after `-f /opt/vesselstack/compose.yml`.
-With Home Assistant Bluetooth on, add `-f /opt/vesselstack/compose.homeassistant-bluetooth.yml` the same way (and
-`-f /opt/vesselstack/compose.homeassistant-bluetooth-recovery.yml` when `HOMEASSISTANT_BLUETOOTH_RECOVERY` is on).
+Use the same additional `-f` argument for each rendered Bluetooth override present in the install root:
+`compose.homeassistant-bluetooth.yml`, `compose.signalk-bluetooth.yml`, and
+`compose.homeassistant-bluetooth-recovery.yml`.
 
 Remove services while preserving configuration and data:
 
