@@ -1530,8 +1530,9 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
   BlueZ-compatible BLE plugin for your sensors and use the plugin's setup and discovery screen. External
   and native Signal K manage their own access. Some plugins require exclusive use of an adapter. If two
   integrations contend for the same adapter, use a separate adapter or network Bluetooth proxy where supported.
-- **Troubleshoot.** Run `sudo vesselstackctl doctor` and confirm the host can see an adapter with
-  `bluetoothctl list`. Discovery also depends on the adapter being powered and the device being in range.
+- **Troubleshoot.** Run `sudo vesselstackctl doctor` to check whether BlueZ can see at least one local adapter.
+  Run `bluetoothctl list` to see each adapter. Discovery also depends on the adapter being powered and
+  the device being in range.
   To verify discovery, check for a live reading from a nearby sensor in Home Assistant or the Signal K plugin.
 - **Adapter management.** `HOMEASSISTANT_BLUETOOTH_RECOVERY=true` grants `NET_ADMIN` and `NET_RAW`
   for full Home Assistant adapter management. The default supports BlueZ discovery, with reduced

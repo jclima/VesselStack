@@ -4459,7 +4459,7 @@ check_bluetooth_proxy() {
         printf 'WARN %s Bluetooth: the filtered socket is unavailable. Check sudo journalctl -u %s.\n' "$label" "$unit" >&2
     elif [ "$service" = signalk ] && ! systemctl is-active --quiet avahi-daemon.service 2>/dev/null; then
         printf 'WARN Signal K Bluetooth: Avahi is inactive. Check sudo systemctl status avahi-daemon.\n' >&2
-    elif ! bluetoothctl list 2>/dev/null | grep -q '^Controller '; then
+    elif ! bluetoothctl list 2>/dev/null | grep '^Controller ' >/dev/null; then
         printf 'WARN %s Bluetooth: BlueZ reports no local adapters. Check bluetoothctl list.\n' "$label" >&2
     else
         printf 'OK   %s Bluetooth: filtered socket active and local adapter present\n' "$label"
