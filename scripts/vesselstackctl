@@ -630,13 +630,16 @@ load_config() {
     if [ -f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
     fi
-    # Same rule for compose.homeassistant-bluetooth.yml (HOMEASSISTANT_BLUETOOTH=true).
+    # Same rule for the rendered Bluetooth overrides.
     if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     fi
     # And for compose.homeassistant-bluetooth-recovery.yml (HOMEASSISTANT_BLUETOOTH_RECOVERY=true).
     if [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
         COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
+    fi
+    if [ -f "$VESSELSTACK_ROOT/compose.signalk-bluetooth.yml" ]; then
+        COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.signalk-bluetooth.yml")
     fi
     COMPOSE+=(--env-file "$ENV_FILE" "${COMPOSE_FILES[@]}")
 }
@@ -4443,16 +4446,23 @@ check_signalk_datapath() {
     return 0
 }
 
-# Only when the installer left compose.homeassistant-bluetooth.yml in place (HOMEASSISTANT_BLUETOOTH=true).
-check_homeassistant_bluetooth() {
-    [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ] || return 0
-    local sock="${VESSELSTACK_SYSTEM_ROOT:-}/run/dbus/system_bus_socket"
-    if [ ! -S "$sock" ]; then
-        printf 'WARN Home Assistant Bluetooth is on but the host D-Bus socket /run/dbus/system_bus_socket is missing. Fix: install bluez/dbus (sudo apt install bluez), or set HOMEASSISTANT_BLUETOOTH=false and rerun the installer\n' >&2
+# An available proxy and adapter do not prove that a given device is in range.
+check_bluetooth_proxy() {
+    local service=$1 label=$2 uid=$3 unit="vesselstack-bluetooth@$3.service"
+    local sysroot=${VESSELSTACK_SYSTEM_ROOT:-} source="/var/lib/vesselstack-bluetooth-$uid"
+    [ -f "$VESSELSTACK_ROOT/compose.$service-bluetooth.yml" ] || return 0
+    if [ ! -S "$sysroot/run/dbus/system_bus_socket" ]; then
+        printf 'WARN %s Bluetooth: the host system D-Bus socket is missing. Check bluez and dbus.\n' "$label" >&2
     elif ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
-        printf 'WARN Home Assistant Bluetooth is on but bluetooth.service is not active. Fix: sudo systemctl enable --now bluetooth\n' >&2
+        printf 'WARN %s Bluetooth: bluetooth.service is inactive. Try sudo systemctl enable --now bluetooth.\n' "$label" >&2
+    elif [ ! -S "$sysroot$source/system_bus_socket" ] || ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+        printf 'WARN %s Bluetooth: the filtered socket is unavailable. Check sudo journalctl -u %s.\n' "$label" "$unit" >&2
+    elif [ "$service" = signalk ] && ! systemctl is-active --quiet avahi-daemon.service 2>/dev/null; then
+        printf 'WARN Signal K Bluetooth: Avahi is inactive. Check sudo systemctl status avahi-daemon.\n' >&2
+    elif ! bluetoothctl list 2>/dev/null | grep '^Controller ' >/dev/null; then
+        printf 'WARN %s Bluetooth: BlueZ reports no local adapters. Check bluetoothctl list.\n' "$label" >&2
     else
-        printf 'OK   Home Assistant Bluetooth: host D-Bus socket present and bluetooth.service active\n'
+        printf 'OK   %s Bluetooth: filtered socket active and local adapter present\n' "$label"
     fi
 }
 
@@ -4461,7 +4471,7 @@ check_homeassistant_bluetooth() {
 check_homeassistant_bluetooth_recovery() {
     [ -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml" ] || return 0
     if [ ! -f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml" ]; then
-        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is off (HOMEASSISTANT_BLUETOOTH_RECOVERY=false): the startup log line "Missing required permissions for Bluetooth management" is expected and harmless; scanning and sensors work\n'
+        printf 'INFO Home Assistant Bluetooth adapter auto-recovery is off (HOMEASSISTANT_BLUETOOTH_RECOVERY=false). "Missing required permissions for Bluetooth management" is expected. Full advertising and adapter management require the recovery capabilities.\n'
         return 0
     fi
     local caps
@@ -5489,7 +5499,8 @@ doctor_stack() {
     check_signalk_datapath
     check_marine_bundle
     check_homeassistant_bind
-    check_homeassistant_bluetooth
+    check_bluetooth_proxy homeassistant "Home Assistant" 0
+    check_bluetooth_proxy signalk "Signal K" 1000
     check_ha_setup
     check_ha_influx
     check_homeassistant_bluetooth_recovery
@@ -6158,7 +6169,8 @@ restore_known_units() {
         vesselstack-telemetry-indexer.timer vesselstack-telemetry-sample.service vesselstack-telemetry-sample.timer \
         vesselstack-signalk.service vesselstack-socketcan.service vesselstack-displays-bridge.service \
         vesselstack-control-panel.service vesselstack-backup.service vesselstack-backup.timer \
-        vesselstack-alerts.service vesselstack-alerts.timer
+        vesselstack-alerts.service vesselstack-alerts.timer \
+        vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
 }
 
 # Installer helpers rebuilt from the restored release: source (under installer/scripts),
@@ -6186,7 +6198,8 @@ restore_external_candidates() {
     printf '%s\n' "$SYSTEMD_DIR/timers.target.wants/vesselstack-backup.timer" "$SYSTEMD_DIR/timers.target.wants/vesselstack-alerts.timer"
     for unit in vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.timer \
         vesselstack-telemetry-sample.timer vesselstack-signalk.service vesselstack-socketcan.service \
-        vesselstack-displays-bridge.service vesselstack-control-panel.service; do
+        vesselstack-displays-bridge.service vesselstack-control-panel.service \
+        vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service; do
         printf '%s\n' "$SYSTEMD_DIR/multi-user.target.wants/$unit"
         printf '%s\n' "$SYSTEMD_DIR/timers.target.wants/$unit"
     done
@@ -7128,15 +7141,15 @@ restore_probe_renames() {
     rmdir -- "$probe" 2>/dev/null || true
     return "$rc"
 }
-# Known units that are not writers: oneshot units with RemainAfterExit that hold nothing open in ROOT or
-# DATA. vesselstack-firewall.service and vesselstack-firewall-early.service only load iptables rules (they
+# These units hold nothing open in ROOT or DATA. The Bluetooth proxies listen outside those directories.
+# vesselstack-firewall.service and vesselstack-firewall-early.service only load iptables rules (they
 # have no ExecStop; stopping them is pointless and the firewall must stay up while a restore runs);
 # vesselstack-socketcan.service only brings a CAN link up or down.
 # (homepage-refresh also has RemainAfterExit but has no ExecStop and runs vesselstackctl from ROOT, so it
 # is a writer and stays in the list.)
 restore_not_a_writer() {
     case "$1" in
-        vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service) return 0 ;;
+        vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service|vesselstack-bluetooth@0.service|vesselstack-bluetooth@1000.service) return 0 ;;
     esac
     return 1
 }
@@ -9392,6 +9405,8 @@ uninstall_stack() {
     uninstall_disable --now vesselstack-alerts.timer
     uninstall_disable --now vesselstack-signalk-token.timer
     uninstall_disable --now vesselstack-signalk.service
+    uninstall_disable --now vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
+    rm -f -- "$SYSTEMD_DIR/vesselstack-bluetooth@0.service" "$SYSTEMD_DIR/vesselstack-bluetooth@1000.service"
     uninstall_disable --now vesselstack-socketcan.service
     uninstall_disable --now vesselstack-control-panel.service
     uninstall_disable --now vesselstack-displays-bridge.service

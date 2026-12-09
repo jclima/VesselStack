@@ -1,0 +1,25 @@
+[Unit]
+Description=VesselStack Bluetooth D-Bus proxy for UID %i
+Wants=dbus.socket @BLUETOOTH_DEPENDENCIES@
+After=dbus.socket @BLUETOOTH_DEPENDENCIES@
+Before=docker.service
+
+[Service]
+Type=exec
+User=%i
+Group=%i
+StateDirectory=vesselstack-bluetooth-%i
+StateDirectoryMode=0700
+ExecStartPre=/usr/bin/rm -f /var/lib/vesselstack-bluetooth-%i/system_bus_socket
+ExecStart=/usr/bin/xdg-dbus-proxy unix:path=/run/dbus/system_bus_socket /var/lib/vesselstack-bluetooth-%i/system_bus_socket --filter --talk=org.bluez @BLUETOOTH_EXTRA_DESTINATION@
+ExecStartPost=/usr/bin/timeout 5 /bin/sh -c 'until test -S /var/lib/vesselstack-bluetooth-%i/system_bus_socket; do sleep 0.1; done'
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -706,7 +706,7 @@ SECRET=sekrit-token-value-123
     printf '%s\n' 2 http://192.0.2.10:3000                      # Signal K: existing server
     printf '%s\n' y n '' ''                                      # CAN on, no vcan, interface, bitrate
     printf '%s\n' y ''                                           # AIS on, device
-    printf '%s\n' n n '' '?' "$SECRET" 1 n n                     # HA Bluetooth off, HA history in InfluxDB off, HA url, help, HA token, provider, telegram bot, boat alerts
+    printf '%s\n' false n '' '?' "$SECRET" 1 n n                # Disable HA Bluetooth explicitly, HA history in InfluxDB off, HA url, help, HA token, provider, telegram bot, boat alerts
     printf '%s\n' '' ''                                         # sign-in passphrases: skip both
     printf '%s\n' y '' n 22,8080 -                               # firewall on ...
     printf '%s\n' 14d '' '' n                                    # retention, LAN access, panel access, no advanced

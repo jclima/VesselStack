@@ -63,8 +63,9 @@ done
 for required_runtime in \
     common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py common/influx_tokens.py common/equipment.py control-panel/equipment.py control-panel/owner_setup.py control-panel/static/owner-setup.js \
     boat-chat/display_units.py boat-chat/signalk_units.py boat-chat/data_age.py boat-chat/profile_runtime.py boat-chat/telemetry_indexer.py \
-    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml \
+    templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml templates/compose.signalk-bluetooth.yml \
     systemd/vesselstack-telemetry-indexer.timer systemd/vesselstack-telemetry-sample.service.in \
+    systemd/vesselstack-bluetooth.service.in \
     systemd/vesselstack-telemetry-sample.timer.in templates/prometheus-node-exporter.yml scripts/render-homepage.py \
     systemd/vesselstack-homepage-refresh.service.in systemd/vesselstack-resume.service.in scripts/reconcile-lifecycle.sh \
     scripts/lib/record-backup-result scripts/lib/env-load.sh scripts/lib/remediate.sh scripts/lib/restore_journal.py \
@@ -75,7 +76,7 @@ for required_runtime in \
     scripts/vesselstack-alerts.py systemd/vesselstack-alerts.service.in systemd/vesselstack-alerts.timer.in \
     systemd/vesselstack-signalk-token.service.in systemd/vesselstack-signalk-token.timer.in \
     scripts/verify-release.sh ha-setup/hasetup.py ha-setup/hasetup_render.py ha-setup/inventory.py ha-setup/yamlout.py \
-    ha-setup/readings.json ha-setup/signalk.jinja ha-setup/hainflux.py; do
+    ha-setup/readings.json ha-setup/signalk.jinja ha-setup/hainflux.py scripts/provision-ha-integrations.py; do
     [ -s "$STAGE/$PACKAGE_NAME/$required_runtime" ] || {
         echo "Refusing to package without required runtime asset: $required_runtime" >&2
         exit 1

@@ -5,6 +5,24 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.12.0 (candidate)
+
+Candidate changes for the next pre-release. Publication, stable status, and date remain pending release gates.
+
+### Added
+
+- Bluetooth discovery for Home Assistant and VesselStack-managed Docker Signal K uses scoped BlueZ D-Bus proxy sockets by default. `auto` detects a local adapter and host prerequisites, while explicit `true` requires them and `false` preserves an opt-out, including earlier saved `false` settings.
+- Govee Bluetooth and Govee lights local are available through Home Assistant's built-in integrations and the Control Panel integration picker. Online installs preload the pinned Wyze 0.1.41 integration without replacing an existing Home Assistant configuration. Offline installs skip that optional download. Wyze setup still requires the owner's account and API credentials.
+
+### Changed
+
+- Signal K Bluetooth access applies only to the managed Docker mode. Native and existing Signal K installations retain their own integration and plugin setup. A BLE plugin remains required for Signal K device readings.
+
+### Release gates
+
+- The signed-tag workflow builds the release assets. Stable promotion requires the [physical Raspberry Pi acceptance checks](VALIDATION.md#needs-a-raspberry-pi), including real Bluetooth discovery after reboot, and the [48-hour soak](docs/DEPLOYMENT.md#34-soak-48-h-or-more).
+- See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for opt-outs and how to restore a verified pre-update backup.
+
 ## 0.11.1 - 2026-12-08
 
 A patch release on 0.11.0. It carries the changes from [#71](https://github.com/jclima/VesselStack/pull/71) that were held back from

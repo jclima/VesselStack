@@ -83,8 +83,15 @@ services:
     stop_grace_period: 60s
     environment:
       TZ: ${BOAT_TIMEZONE}
+      UV_OVERRIDE: /run/vesselstack-dependencies/overrides.txt
     volumes:
       - ${VESSELSTACK_DATA}/homeassistant:/config
+      - type: bind
+        source: ${VESSELSTACK_ROOT}/config/homeassistant-dependencies
+        target: /run/vesselstack-dependencies
+        read_only: true
+        bind:
+          create_host_path: false
 
   influxdb:
     image: influxdb:${INFLUXDB_VERSION:-2.9.1}

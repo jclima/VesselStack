@@ -106,7 +106,9 @@ jobs:
           mkdir -m 0700 "$BOAT_CHAT_STATE_DIR"
           TMPDIR="$trusted_test_tmp" python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Run control panel UI regression checks
-        run: node tests/test_control_panel_ui.cjs
+        run: |
+          node tests/test_control_panel_ui.cjs
+          node tests/test_owner_setup_integrations.cjs
       - name: Tests must leave the working tree as they found it
         run: |
           git status --porcelain --ignored | grep -v '__pycache__/' | sort > "$RUNNER_TEMP/tree-after.txt" || true

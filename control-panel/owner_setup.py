@@ -191,9 +191,10 @@ def _features(settings: dict[str, str], state: dict[str, Any]) -> list[dict[str,
             "action": "Display settings", "field": "DISPLAYS_ENABLE",
         },
         {
-            "id": "bluetooth", "label": "Home Assistant Bluetooth",
-            "status": "enabled" if settings.get("HOMEASSISTANT_BLUETOOTH") == "true" else "optional",
-            "detail": "Requires Home Assistant, a supported adapter and a release with Bluetooth support. Follow the local-host permission and recovery steps in the guide.",
+            "id": "bluetooth", "label": "Bluetooth discovery",
+            "status": "automatic" if settings.get("HOMEASSISTANT_BLUETOOTH", "auto") == "auto" else
+                      "enabled" if settings.get("HOMEASSISTANT_BLUETOOTH") == "true" else "optional",
+            "detail": "Use a supported host adapter to find nearby sensors in Home Assistant or a compatible Signal K plugin.",
             "action": "Bluetooth setup and recovery",
             "guide": "https://github.com/jclima/VesselStack#bluetooth-for-home-assistant",
         },

@@ -1,7 +1,7 @@
 let ownerSetupState = null;
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
-  reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", optional: "Optional", available: "Source ready",
+  reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", automatic: "Automatic", optional: "Optional", available: "Source ready",
 };
 
 function ownerSetupMessage(text, kind = "info") {
@@ -37,6 +37,49 @@ function ownerEvidence(state) {
     </article>`).join("");
 }
 
+function homeAssistantIntegrationsUrl() {
+  const values = typeof state !== "undefined" ? (state.config?.values || {}) : {};
+  const disabled = String(values.VESSELSTACK_DISABLED_COMPONENTS || "")
+    .split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (disabled.includes("homeassistant")) return "";
+  const raw = typeof values.HOME_ASSISTANT_URL === "string" ? values.HOME_ASSISTANT_URL.trim() : "";
+  if (!raw) return "";
+  let parsed;
+  try { parsed = new URL(raw); } catch (_error) { return ""; }
+  if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) return "";
+  parsed.username = "";
+  parsed.password = "";
+  parsed.search = "";
+  parsed.hash = "";
+  const loopback = (hostname) => {
+    const normalized = String(hostname).toLowerCase().replace(/^\[|\]$/g, "");
+    return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+  };
+  if (loopback(parsed.hostname)) {
+    const panelHostname = window.location.hostname;
+    if (!panelHostname || loopback(panelHostname)) return "";
+    parsed.hostname = panelHostname;
+  }
+  parsed.pathname = "/config/integrations/dashboard";
+  return parsed.toString();
+}
+
+function renderHomeAssistantIntegrations() {
+  const card = $("#owner-setup-integrations");
+  const link = $("#owner-setup-integrations-link");
+  const manual = $("#owner-setup-integrations-manual");
+  const values = typeof state !== "undefined" ? (state.config?.values || {}) : {};
+  const disabled = String(values.VESSELSTACK_DISABLED_COMPONENTS || "")
+    .split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  const target = homeAssistantIntegrationsUrl();
+  const enabled = !disabled.includes("homeassistant");
+  card.hidden = !enabled;
+  link.hidden = !target;
+  manual.hidden = !enabled || Boolean(target);
+  if (target) link.href = target;
+  else link.removeAttribute("href");
+}
+
 function renderOwnerSetup(state) {
   const route = state.routes.find((item) => item.id === state.draft?.route);
   $("#owner-setup-source").innerHTML = `<option value="">Choose a source</option>` + state.routes.map((item) =>
@@ -45,6 +88,7 @@ function renderOwnerSetup(state) {
   selected.textContent = route ? `${route.detail} ${route.guide}` : "";
   $("#owner-setup-save").disabled = !route;
   ownerEvidence(state);
+  renderHomeAssistantIntegrations();
 }
 
 async function loadOwnerSetup() {

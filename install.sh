@@ -386,11 +386,13 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${MQTT_TLS_EXTRA_NAMES:=}"
 : "${INFLUXDB_URL:=http://127.0.0.1:8086}"
 : "${HOME_ASSISTANT_URL:=http://127.0.0.1:8123}"
+: "${HOMEASSISTANT_WYZE:=true}"
 : "${VESSELSTACK_UNTRUSTED_INTERFACE:=wlan0}"
 : "${VESSELSTACK_WEB_BIND_ADDRESS:=0.0.0.0}"
 : "${HOMEASSISTANT_BIND_ADDRESS:=0.0.0.0}"
-# Optional: give the Home Assistant container the host system D-Bus so its Bluetooth integration works.
-: "${HOMEASSISTANT_BLUETOOTH:=false}"
+# Share the host adapter with supported containers through filtered D-Bus sockets.
+: "${HOMEASSISTANT_BLUETOOTH:=auto}"
+: "${SIGNALK_BLUETOOTH:=auto}"
 # Optional: Home Assistant history in the InfluxDB bucket (set by `vesselstackctl ha-influx enable`; the installer
 # never creates the entry itself: that needs a Home Assistant administrator's token).
 : "${HOMEASSISTANT_INFLUXDB:=false}"
@@ -749,13 +751,21 @@ done
     echo "HOMEPAGE_ALLOWED_HOSTS_EXTRA must be comma-separated host names or HOST:PORT entries" >&2
     exit 1
 }
+case "$HOMEASSISTANT_WYZE" in
+    true|false) ;;
+    *) echo "HOMEASSISTANT_WYZE must be true or false" >&2; exit 1 ;;
+esac
 case "$MQTT_TLS_ENABLE" in
     true|false) ;;
     *) echo "MQTT_TLS_ENABLE must be true or false" >&2; exit 1 ;;
 esac
 case "$HOMEASSISTANT_BLUETOOTH" in
-    true|false) ;;
-    *) echo "HOMEASSISTANT_BLUETOOTH must be true or false" >&2; exit 1 ;;
+    auto|true|false) ;;
+    *) echo "HOMEASSISTANT_BLUETOOTH must be auto, true, or false" >&2; exit 1 ;;
+esac
+case "$SIGNALK_BLUETOOTH" in
+    auto|true|false) ;;
+    *) echo "SIGNALK_BLUETOOTH must be auto, true, or false" >&2; exit 1 ;;
 esac
 case "$HOMEASSISTANT_INFLUXDB" in
     true|false) ;;
@@ -766,25 +776,26 @@ case "$HOMEASSISTANT_BLUETOOTH_RECOVERY" in
     *) echo "HOMEASSISTANT_BLUETOOTH_RECOVERY must be true or false" >&2; exit 1 ;;
 esac
 # BEGIN ha-bluetooth-preflight (sourced by tests/test_ha_bluetooth.py)
-# Home Assistant's Bluetooth integration talks to bluetoothd over the host system D-Bus: without the
-# socket the mount would be empty and no adapter would ever appear, so refuse early. An inactive
-# bluetooth service only warns (it can be started later).
-ha_bluetooth_wanted() { [ "$HOMEASSISTANT_BLUETOOTH" = true ] && ! component_disabled homeassistant; }
-# Recovery (NET_ADMIN/NET_RAW) only means something on top of an effective Bluetooth setting.
+bluetooth_setting_wanted() {
+    case "$1" in
+        true) return 0 ;;
+        false) return 1 ;;
+        auto) command -v bluetoothctl >/dev/null 2>&1 || compgen -G "$SYSTEM_ROOT/sys/class/bluetooth/hci[0-9]*" >/dev/null ;;
+    esac
+}
+ha_bluetooth_wanted() { ! component_disabled homeassistant && bluetooth_setting_wanted "$HOMEASSISTANT_BLUETOOTH"; }
+signalk_bluetooth_wanted() { [ "$SIGNALK_MODE" = docker ] && ! component_disabled signalk && bluetooth_setting_wanted "$SIGNALK_BLUETOOTH"; }
 ha_bluetooth_recovery_wanted() { ha_bluetooth_wanted && [ "$HOMEASSISTANT_BLUETOOTH_RECOVERY" = true ]; }
-ha_bluetooth_preflight() {
-    ha_bluetooth_wanted || return 0
-    if [ ! -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ]; then
-        echo "HOMEASSISTANT_BLUETOOTH=true needs the host D-Bus socket /run/dbus/system_bus_socket, which is missing: install bluez/dbus or set HOMEASSISTANT_BLUETOOTH=false" >&2
+bluetooth_preflight() {
+    if [ -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ]; then return 0; fi
+    if { [ "$HOMEASSISTANT_BLUETOOTH" = true ] && ha_bluetooth_wanted; } ||
+        { [ "$SIGNALK_BLUETOOTH" = true ] && signalk_bluetooth_wanted; }; then
+        echo "Bluetooth was set to true but /run/dbus/system_bus_socket is missing. Start the host system D-Bus or use auto." >&2
         return 1
     fi
-    if ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
-        echo "WARN: bluetooth.service is not active on this computer, so Home Assistant will find no Bluetooth adapter until it runs (sudo systemctl enable --now bluetooth)." >&2
-    fi
-    return 0
 }
 # END ha-bluetooth-preflight
-ha_bluetooth_preflight || exit 1
+bluetooth_preflight || exit 1
 if ! [[ "$MQTT_TLS_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$MQTT_TLS_PORT))" -lt 1 ] || [ "$((10#$MQTT_TLS_PORT))" -gt 65535 ]; then
     echo "MQTT_TLS_PORT must be a port number from 1 to 65535" >&2
     exit 1
@@ -852,14 +863,16 @@ if [ "$MQTT_TLS_ENABLE" = true ]; then
     COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.mqtt-tls.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.mqtt-tls.yml")
 fi
-# Home Assistant Bluetooth adds a volume to an existing service the same way.
+# Validate the requested Bluetooth overrides. The installed Compose command uses
+# only the overrides whose host proxies are ready.
 if ha_bluetooth_wanted; then
-    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml")
 fi
 if ha_bluetooth_recovery_wanted; then
-    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
     TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml")
+fi
+if signalk_bluetooth_wanted; then
+    TEMPLATE_COMPOSE_FILES+=(-f "$SCRIPT_DIR/templates/compose.signalk-bluetooth.yml")
 fi
 
 compose() {
@@ -1196,7 +1209,9 @@ VESSELSTACK_WEB_BIND_ADDRESS
 HOMEASSISTANT_BIND_ADDRESS
 HOMEASSISTANT_BLUETOOTH
 HOMEASSISTANT_INFLUXDB
+HOMEASSISTANT_WYZE
 HOMEASSISTANT_BLUETOOTH_RECOVERY
+SIGNALK_BLUETOOTH
 VESSELSTACK_WATCHDOG
 VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
@@ -1678,6 +1693,49 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "Installation requires root" >&2; exit 1; }
+
+# Host packages are only needed when one of the enabled services will use a
+# local adapter. Keep an automatic setup optional on offline and headless hosts.
+install_bluetooth_packages() {
+    [ "$#" -gt 0 ] || return 0
+    [ "$OFFLINE" = false ] && [ -z "$SYSTEM_ROOT" ] && command -v apt-get >/dev/null 2>&1 || return 1
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 \
+        -o Acquire::https::Timeout=10 install -y --no-install-recommends "$@" </dev/null
+}
+
+bluetooth_unavailable() {
+    local setting=$1 reason=$2
+    if [ "${!setting}" = true ]; then
+        echo "ERROR: $setting=true could not be applied. $reason" >&2
+        return 1
+    fi
+    echo "WARN: $setting=auto is unavailable. $reason" >&2
+}
+
+ha_bluetooth_ready=false
+signalk_bluetooth_ready=false
+if ha_bluetooth_wanted || signalk_bluetooth_wanted; then
+    bluetooth_packages=()
+    command -v bluetoothctl >/dev/null 2>&1 || bluetooth_packages+=(bluez)
+    command -v xdg-dbus-proxy >/dev/null 2>&1 || bluetooth_packages+=(xdg-dbus-proxy)
+    if [ -S "$SYSTEM_ROOT/run/dbus/system_bus_socket" ] &&
+        install_bluetooth_packages "${bluetooth_packages[@]}"; then
+        ha_bluetooth_wanted && ha_bluetooth_ready=true
+        if signalk_bluetooth_wanted; then
+            avahi_packages=()
+            [ -x /usr/sbin/avahi-daemon ] || avahi_packages+=(avahi-daemon)
+            if getent passwd 1000 >/dev/null && install_bluetooth_packages "${avahi_packages[@]}"; then
+                signalk_bluetooth_ready=true
+            else
+                bluetooth_unavailable SIGNALK_BLUETOOTH "Docker Signal K's proxy needs host UID 1000 and avahi-daemon." || exit 1
+            fi
+        fi
+    else
+        bluetooth_help="Start the host system D-Bus and install bluez and xdg-dbus-proxy."
+        if ha_bluetooth_wanted; then bluetooth_unavailable HOMEASSISTANT_BLUETOOTH "$bluetooth_help" || exit 1; fi
+        if signalk_bluetooth_wanted; then bluetooth_unavailable SIGNALK_BLUETOOTH "$bluetooth_help" || exit 1; fi
+    fi
+fi
 
 # Node-RED sign-in: bcrypt runs inside the pinned Node-RED image (the passphrase goes in on stdin,
 # never on a command line). A hash that still matches the passphrase is kept, so a re-run does not
@@ -2257,21 +2315,79 @@ fi
 # definition and Mosquitto configuration are installed, so a failed sync aborts
 # with the previous broker configuration still in place.
 sync_mqtt_access
+
+# Start the proxy before publishing an override with a required bind mount.
+if [ "$ha_bluetooth_ready" = true ] || [ "$signalk_bluetooth_ready" = true ]; then
+    systemctl enable --now bluetooth.service ||
+        echo "WARN: could not start bluetooth.service. Check the host adapter and run sudo systemctl enable --now bluetooth." >&2
+fi
+
+configure_bluetooth_proxy() {
+    local uid=$1 setting=$2 ready_var=$3 unit="vesselstack-bluetooth@$1.service"
+    local deps='' extra='' unit_tmp changed=false
+    if [ "${!ready_var}" = true ]; then
+        if [ "$uid" = 1000 ]; then
+            # The Signal K image switches to host Avahi when it detects this bus.
+            deps=avahi-daemon.service
+            extra=--talk=org.freedesktop.Avahi
+        fi
+        unit_tmp=$(mktemp "$SYSTEMD_DIR/.vesselstack-bluetooth-$uid.XXXXXX") || return 1
+        if ! sed -e "s/@BLUETOOTH_DEPENDENCIES@/$deps/g" \
+            -e "s/@BLUETOOTH_EXTRA_DESTINATION@/$extra/g" \
+            "$SCRIPT_DIR/systemd/vesselstack-bluetooth.service.in" > "$unit_tmp" ||
+            ! chmod 0644 "$unit_tmp"; then
+            rm -f -- "$unit_tmp"
+            return 1
+        fi
+        if cmp -s "$unit_tmp" "$SYSTEMD_DIR/$unit"; then
+            rm -f -- "$unit_tmp"
+        else
+            mv -fT -- "$unit_tmp" "$SYSTEMD_DIR/$unit" || return 1
+            systemctl daemon-reload || return 1
+            changed=true
+        fi
+        if [ "$changed" = true ] && systemctl is-active --quiet "$unit" 2>/dev/null; then
+            systemctl restart "$unit" || return 1
+        fi
+        if systemctl enable --now "$unit" &&
+            [ -S "$SYSTEM_ROOT/var/lib/vesselstack-bluetooth-$uid/system_bus_socket" ]; then
+            return 0
+        fi
+        bluetooth_unavailable "$setting" "Check sudo journalctl -u $unit." || return 1
+        printf -v "$ready_var" '%s' false
+    fi
+    if [ -f "$SYSTEMD_DIR/$unit" ]; then
+        local -a disable=(disable)
+        [ "$START" -eq 0 ] || disable+=(--now)
+        systemctl "${disable[@]}" "$unit" 2>/dev/null || true
+    fi
+}
+configure_bluetooth_proxy 0 HOMEASSISTANT_BLUETOOTH ha_bluetooth_ready || exit 1
+configure_bluetooth_proxy 1000 SIGNALK_BLUETOOTH signalk_bluetooth_ready || exit 1
+
 install -m 0644 "$SCRIPT_DIR/templates/compose.yml" "$VESSELSTACK_ROOT/compose.yml"
 if [ "$MQTT_TLS_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.mqtt-tls.yml" "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
 fi
-if ha_bluetooth_wanted; then
+if [ "$ha_bluetooth_ready" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml")
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth.yml"
 fi
-if ha_bluetooth_recovery_wanted; then
+if [ "$ha_bluetooth_ready" = true ] && [ "$HOMEASSISTANT_BLUETOOTH_RECOVERY" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.homeassistant-bluetooth-recovery.yml" "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml")
 else
     rm -f -- "$VESSELSTACK_ROOT/compose.homeassistant-bluetooth-recovery.yml"
+fi
+if [ "$signalk_bluetooth_ready" = true ]; then
+    install -m 0644 "$SCRIPT_DIR/templates/compose.signalk-bluetooth.yml" "$VESSELSTACK_ROOT/compose.signalk-bluetooth.yml"
+    COMPOSE_FILES+=(-f "$VESSELSTACK_ROOT/compose.signalk-bluetooth.yml")
+else
+    rm -f -- "$VESSELSTACK_ROOT/compose.signalk-bluetooth.yml"
 fi
 if [ "$NODE_EXPORTER_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/prometheus-node-exporter.yml" "$VESSELSTACK_ROOT/config/prometheus.yml"
@@ -2346,6 +2462,36 @@ for blueprint in "$SCRIPT_DIR"/templates/homeassistant/blueprints/automation/ves
     install -m 0644 "$blueprint" \
         "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack/$(basename "$blueprint")"
 done
+# HA 2026.6.4 ships a CFFI 2.0.0 backend. Its unpinned dependency installer
+# would otherwise upgrade the Python half while the existing backend is loaded.
+# Upstream added this pin in home-assistant/core#175907.
+ha_dependencies="$VESSELSTACK_ROOT/config/homeassistant-dependencies"
+[ ! -L "$ha_dependencies" ] || fail_data_path "$ha_dependencies must not be a symlink"
+install -d -o root -g root -m 0755 "$ha_dependencies"
+new_env_temp homeassistant-dependencies
+if [ "${HOMEASSISTANT_VERSION:-2026.6.4}" = 2026.6.4 ]; then
+    printf '%s\n' 'cffi==2.0.0' > "$NEW_ENV_TEMP"
+fi
+chmod 0644 "$NEW_ENV_TEMP"
+mv -fT -- "$NEW_ENV_TEMP" "$ha_dependencies/overrides.txt"
+
+# Make Wyze available in Add Integration. Home Assistant owns account setup.
+wyze_existing_ha_container=
+if [ "$HOMEASSISTANT_WYZE" = true ] && ! component_disabled homeassistant; then
+    ha_config_dir="$VESSELSTACK_DATA/homeassistant"
+    if [ -e "$ha_config_dir/custom_components/wyzeapi" ] || [ -L "$ha_config_dir/custom_components/wyzeapi" ]; then
+        : # Preserve a previously installed component, including HACS-managed installs.
+    elif [ "$OFFLINE" = true ]; then
+        echo "NOTICE: Wyze needs an online install to download its Home Assistant integration."
+    elif (safe_data_path "$ha_config_dir/custom_components" && python3 -I \
+        "$SCRIPT_DIR/scripts/provision-ha-integrations.py" "$ha_config_dir"); then
+        if [ "$START" -eq 1 ]; then
+            wyze_existing_ha_container=$(compose ps -q homeassistant 2>/dev/null) || wyze_existing_ha_container=
+        fi
+    else
+        echo "WARN: Wyze could not be preloaded. Rerun the installer online to retry." >&2
+    fi
+fi
 # The installed copy defaults to this installation's root, so a custom
 # VESSELSTACK_ROOT works without exporting it (the environment still overrides).
 # Render into a temporary file beside the target and rename it into place. A running
@@ -3042,6 +3188,11 @@ if [ "$START" -eq 1 ]; then
     [ "$OFFLINE" != true ] || compose_up=(compose up -d --pull never)
     if [ "${#selected_services[@]}" -gt 0 ]; then
         "${compose_up[@]}" "${selected_services[@]}"
+    fi
+    if [ -n "$wyze_existing_ha_container" ] && \
+        [ "$wyze_existing_ha_container" = "$(compose ps -q homeassistant)" ]; then
+        # Compose keeps the same container when only files inside /config change.
+        compose restart homeassistant
     fi
     if ! component_disabled prometheus && {
         [ ! -r "$PROMETHEUS_CONF_STAMP" ] ||
