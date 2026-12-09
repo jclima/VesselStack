@@ -201,10 +201,11 @@ are present. It may still be required by an explicitly selected remote Boat
 Chat provider or another separately configured integration.
 
 For a fresh offline managed Docker install, the default
-`SIGNALK_VESSELTWIN_PRELOAD=true` requires a valid existing plugin to be
-installed while online. If the plugin is absent, set
-`SIGNALK_VESSELTWIN_PRELOAD=false` in the carried configuration before
-installing offline; you can preload it later while online, and enabling,
+`SIGNALK_VESSELTWIN_PRELOAD=true` reuses a valid existing plugin. From 0.11.1,
+if the plugin is absent the installer warns and continues without it, and
+retries on the next online install or update; set
+`SIGNALK_VESSELTWIN_PRELOAD=false` in the carried configuration to avoid the
+warning (0.11.0 and earlier failed before mutation instead). Enabling,
 pairing, and readings remain separate owner choices. Native Signal K is
 unsupported offline. If `DISPLAYS_ENABLE=true`, provision the displays bridge
 virtual environment on that Pi while it is online, or set

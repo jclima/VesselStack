@@ -25,8 +25,10 @@ container so the plugin loads. The preload also lists the plugin under
 because a later `npm install --save` from the Signal K Appstore removes
 packages that file does not list. Existing mode is untouched;
 `SIGNALK_VESSELTWIN_PRELOAD=false` skips future preloads without uninstalling.
-Offline Docker installs reuse a valid existing plugin; if preload is enabled and
-the plugin is missing, preflight fails before mutation. Native Signal K is
+Offline Docker installs reuse a valid existing plugin; from 0.11.1, if preload
+is enabled and the plugin is missing, the installer warns and continues without
+the plugin and retries on the next online install or update (0.11.0 and earlier
+fail before mutation). Native Signal K is
 unsupported offline. Disable the plugin itself separately in Signal K's Plugin
 Config UI.
 

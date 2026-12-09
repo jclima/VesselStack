@@ -35,6 +35,14 @@ Homepage VesselTwin guide tile. None of them is in 0.11.0. It is a pre-release o
   provider options and in nested `subOptions`; either is now recognised as the owner's existing connection, so a rerun does not add
   a duplicate provider and keeps the owner's configuration. Rollback: revert this change.
 
+### Documentation
+
+- **VesselTwin preload docs corrected for warn-and-continue.** `docs/VESSELTWIN.md`, `docs/DEPLOYMENT.md` and
+  `docs/GETTING_STARTED.md` no longer say a missing plugin makes a fresh offline install fail (that is 0.11.0 and earlier; from
+  0.11.1 it warns and continues, and `SIGNALK_VESSELTWIN_PRELOAD=false` avoids the warning). The README now says the Homepage
+  VesselTwin tile also shows with `SIGNALK_MODE=existing` and when the plugin is not installed, and is hidden by
+  `SIGNALK_VESSELTWIN_PRELOAD=false`. An `install.sh` comment was corrected (no behaviour change).
+
 ### Upgrade notes
 
 - **`signalk-vesseltwin` 0.2.4 is preloaded only on a fresh managed install** (or when the plugin is absent); an installed plugin is

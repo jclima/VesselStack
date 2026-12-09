@@ -15,7 +15,8 @@ See [how the tools fit together](https://www.vesseltwin.io/connected-boat) and t
 [connection guide](docs/VESSELTWIN.md).
 
 From 0.11.1 the onboard Homepage includes a static **VesselTwin connection guide** link while
-`SIGNALK_VESSELTWIN_PRELOAD` is `true` (the default). It is only an `href`: loading the local dashboard does not contact VesselTwin, monitor the
+`SIGNALK_VESSELTWIN_PRELOAD` is `true` (the default). It also shows with `SIGNALK_MODE=existing` and when the plugin is not
+installed, and you hide it by setting `SIGNALK_VESSELTWIN_PRELOAD=false` (Control Panel or env file). It is only an `href`: loading the local dashboard does not contact VesselTwin, monitor the
 guide, or fetch external widgets.
 
 > [!WARNING]
@@ -943,7 +944,7 @@ nano vesselstack.env
 | `INFLUXDB_URL` | InfluxDB address used by Boat Chat and the alerts; default `http://127.0.0.1:8086` when absent |
 | `HOME_ASSISTANT_URL` | Home Assistant address used by Boat Chat and the displays bridge; default `http://127.0.0.1:8123` when absent |
 | `VESSELSTACK_UNTRUSTED_INTERFACE` | Network interface the firewall treats as untrusted; default `wlan0` when absent. 1-15 characters from letters, digits, `_`, `.`, `:` and `-`, not starting with `-` |
-| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` (0.2.4 from 0.11.1, 0.2.3 before) when reachable (default `true`); from 0.11.1 an offline/unreachable optional archive warns and retries on a later run (0.11.0 stops instead); from 0.11.1 the Homepage also shows a VesselTwin connection guide link while it is `true`; existing mode ignores it, and `false` skips without uninstalling |
+| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` (0.2.4 from 0.11.1, 0.2.3 before) when reachable (default `true`); from 0.11.1 an offline/unreachable optional archive warns and retries on a later run (0.11.0 stops instead); from 0.11.1 the Homepage also shows a VesselTwin connection guide link while it is `true` (also in existing mode and when the plugin is not installed; `false` hides it); existing mode ignores it, and `false` skips without uninstalling |
 | `SIGNALK_DATAPATH_AUTOCONFIG` | Managed Docker/native modes install `signalk-to-influxdb2` 2.3.0, add the NMEA 2000 provider and write the plugin's InfluxDB configuration (default `true`, see [Signal K and InfluxDB](#signal-k-and-influxdb)); existing mode ignores it, and `false` skips without removing anything |
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |

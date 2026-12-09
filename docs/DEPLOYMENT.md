@@ -72,7 +72,8 @@ packages offline and tells you what is missing), then:
 
 For a first offline install, review the managed Signal K preload and displays
 bridge prerequisites in section 3.5.3; a bundle alone cannot provide a first
-offline plugin or bridge-virtualenv installation.
+offline plugin or bridge-virtualenv installation. From 0.11.1 a missing
+VesselTwin plugin only produces a warning (0.11.0 and earlier stop).
 
 ```bash
 sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle \
@@ -481,9 +482,12 @@ values, and record the `doctor` result and data-directory size each day.
 
    The bundle path and **every parent** must be root-owned and not
    group/world-writable, or root refuses it. Managed Docker Signal K with
-   `SIGNALK_VESSELTWIN_PRELOAD=true` requires a valid preload plugin install
-   prepared while online; for a fresh offline install, set it to `false` or
-   deliberately pre-provision the plugin state. Native Signal K installation is
+   `SIGNALK_VESSELTWIN_PRELOAD=true` reuses a valid existing plugin install.
+   From 0.11.1 a fresh offline install without the plugin warns and continues
+   without it (retried on the next online install or update); setting it to
+   `false` avoids the warning. In 0.11.0 and earlier the preflight failed
+   before mutation unless you set it to `false` or pre-provisioned the plugin.
+   Native Signal K installation is
    not supported offline. An offline `--start` skips the Signal K data path
    (`SIGNALK_DATAPATH_AUTOCONFIG`) with a warning, because it needs the npm
    registry. `DISPLAYS_ENABLE=true` likewise requires its bridge

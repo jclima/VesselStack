@@ -956,7 +956,7 @@ if [ "$SIGNALK_MODE" = existing ]; then
 fi
 
 # Check the pinned plugin before any installed file is touched. Existing mode is
-# intentionally a no-op; offline managed installs require a pre-existing plugin.
+# intentionally a no-op; a plugin missing offline returns 12 (warn and continue).
 if [ "$SIGNALK_VESSELTWIN_PRELOAD" = true ] && [ "$SIGNALK_MODE" != existing ] \
     && { [ "$OFFLINE" = true ] || [ "$DRY_RUN" -eq 1 ]; }; then
     preload_check_args=(--mode "$SIGNALK_MODE" --data "$VESSELSTACK_DATA" --check)
