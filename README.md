@@ -1522,7 +1522,8 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
   matching the image's Signal K user. If the installer skipped Bluetooth, rerun it after attaching the adapter.
   The terminal wizard presents the same three choices. `auto` follows host detection, `true` requires the
   dependencies, and `false` disables that container's Bluetooth access.
-- **Existing install.** An existing `HOMEASSISTANT_BLUETOOTH=false` stays off. Change it to `auto` in
+- **Existing install.** Earlier installers saved `HOMEASSISTANT_BLUETOOTH=false` when you accepted
+  the old default. An existing `false` stays off. Change it to `auto` in
   `/opt/vesselstack/config/vesselstack.env` before updating, or rerun the installer with the edited settings
   and `--start`. Use `true` to require the host dependencies. `sudo vesselstackctl start` applies rendered
   Compose changes by recreating affected containers. A render-only install prepares the proxy services.

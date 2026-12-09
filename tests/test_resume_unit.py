@@ -22,6 +22,8 @@ NOT_AFTER_BOOT_RECOVERY = {
     "vesselstack-firewall-early.service.in",
     # Before=docker.service (same cycle); it only runs ip/modprobe and reads nothing under /opt/vesselstack.
     "vesselstack-socketcan.service.in",
+    # The filtered BlueZ proxy must be ready before Docker creates containers that mount its socket.
+    "vesselstack-bluetooth.service.in",
 }
 EXCEPTIONS = ("# Run at boot (vesselstack-homepage-refresh.service)", "# (homepage-refresh also has", "# (one unit, not a unit list)")
 
@@ -78,6 +80,10 @@ class ResumeUnitTests(unittest.TestCase):
 
         for node in sorted(graph):
             visit(node, [])
+
+    def test_bluetooth_proxy_starts_before_docker(self):
+        proxy = (ROOT / "systemd" / "vesselstack-bluetooth.service.in").read_text()
+        self.assertIn("Before=docker.service", proxy)
 
     def test_homepage_refresh_waits_for_the_lifecycle_lock_within_its_start_timeout(self):
         text = (ROOT / "systemd" / "vesselstack-homepage-refresh.service.in").read_text()
