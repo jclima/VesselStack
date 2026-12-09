@@ -3,40 +3,39 @@
 All notable changes to VesselStack are documented here. The project follows
 Semantic Versioning.
 
-## 0.11.2 - 2026-12-09
+## Unreleased
 
-A patch release on 0.11.1, planned as a pre-release from PR #77. It improves the
-owner-facing setup and control-panel flows and fixes the legacy Compose image
-override assertion without changing the required version check. It is a
-pre-release on top of 0.10.0, which remains the stable release (Latest).
+## 0.12.0 (candidate)
+
+Candidate changes for the next pre-release. Publication, stable status, and date remain pending release gates.
+
+### Added
+
+- Bluetooth discovery for Home Assistant and VesselStack-managed Docker Signal K uses scoped BlueZ D-Bus proxy sockets by default. `auto` detects a local adapter and host prerequisites, while explicit `true` requires them and `false` preserves an opt-out, including earlier saved `false` settings.
+- Govee Bluetooth and Govee lights local are available through Home Assistant's built-in integrations and the Control Panel integration picker. Online installs preload the pinned Wyze 0.1.41 integration without replacing an existing Home Assistant configuration. Offline installs skip that optional download. Wyze setup still requires the owner's account and API credentials.
+
+### Changed
+
+- Signal K Bluetooth access applies only to the managed Docker mode. Native and existing Signal K installations retain their own integration and plugin setup. A BLE plugin remains required for Signal K device readings.
+
+### Release gates
+
+- The signed-tag workflow builds the release assets. Stable promotion requires the [physical Raspberry Pi acceptance checks](VALIDATION.md#needs-a-raspberry-pi), including real Bluetooth discovery after reboot, and the [48-hour soak](docs/DEPLOYMENT.md#34-soak-48-h-or-more).
+- See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for opt-outs and how to restore a verified pre-update backup.
 
 ### Owner experience
 
-- The setup wizard resumes after a refresh in the same tab. It restores the
-  current step, checklist and non-secret answers. Vessel and Storage errors
-  appear beside the affected field, including when the server rejects a save.
-- **Check boat data** shows the reading, its source, its observation time and
-  whether it was fresh at the last check. The selected route offers settings
-  shortcuts or setup instructions for NMEA, Wi-Fi, Ethernet and Bluetooth.
-- On phones, **More** opens Displays, Updates and Maintenance. Status refresh
-  preserves focus in Control Panel and Boat Chat. The selected component filter
-  has stronger dark-mode contrast.
-- **View preview** shows the draft display layout before saving. If the layout
-  holds fewer values, the preview shows what fits and keeps the full draft.
-- Boat Chat browser alerts work with passphrase, paired-device and access-code
-  sign-in. Overview uses the configured Home Assistant address for dashboard
-  links and shows network or SSH guidance when it cannot infer the address.
-- Settings distinguishes a saved edit from the result of **Apply**. The
-  confirmation explains that the existing installer start path can restart or
-  recreate affected services.
+- The setup wizard resumes after a refresh in the same tab. It restores the current step, checklist and non-secret answers. Vessel and Storage errors appear beside the affected field, including when the server rejects a save.
+- **Check boat data** shows the reading, its source, its observation time and whether it was fresh at the last check. The selected route offers settings shortcuts or setup instructions for NMEA, Wi-Fi, Ethernet and Bluetooth.
+- On phones, **More** opens Displays, Updates and Maintenance. Status refresh preserves focus in Control Panel and Boat Chat. The selected component filter has stronger dark-mode contrast.
+- **View preview** shows the draft display layout before saving. If the layout holds fewer values, the preview shows what fits and keeps the full draft.
+- Boat Chat browser alerts work with passphrase, paired-device and access-code sign-in. Overview uses the configured Home Assistant address for dashboard links and shows network or SSH guidance when it cannot infer the address.
+- Settings distinguishes a saved edit from the result of **Apply**. The confirmation explains that the existing installer start path can restart or recreate affected services.
 
 ### Verification
 
-- The legacy Compose test reads the full image list before it checks the Grafana
-  override. This avoids a broken-pipe failure while preserving the version
-  assertion and Docker’s exit status.
-- Browser checks used local fixtures. Live Home Assistant, the boat computer
-  and physical displays still need release validation.
+- The legacy Compose test reads the full image list before it checks the Grafana override. This avoids a broken-pipe failure while preserving the version assertion and Docker’s exit status.
+- Browser checks used local fixtures. Live Home Assistant, the boat computer and physical displays still need release validation.
 
 ## 0.11.1 - 2026-12-08
 

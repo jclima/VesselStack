@@ -8,27 +8,19 @@ Back up first (see [Backups](../README.md#backups)); updating and rolling back a
 in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
-## Upgrading to 0.11.2
+## Upgrading to 0.12.0
 
-0.11.2 is a patch release on 0.11.1 and a pre-release candidate from PR #77;
-0.10.0 remains the stable release (Latest). After v0.11.2 is published, update
-from 0.11.0 or 0.11.1 with its pinned installer, `sudo vesselstackctl update
-<release dir>` or the Control Panel (tick **Include early test releases**).
-There are no new token approvals or required settings. The release adds the
-owner-facing setup, phone-navigation, Boat Chat alert/link and display-preview
-changes described in the changelog, plus the legacy Compose assertion fix.
-Physical acceptance on the maintainer's boat Pi is pending.
+0.12.0 is being prepared as a pre-release. Once published, select it explicitly in the Control Panel with
+**Include early test releases**, or use `sudo vesselstackctl update <release dir>` with the reviewed release.
 
-```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.2/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.11.2/get-vesselstack.sh.sha256
-sha256sum -c get-vesselstack.sh.sha256
-sudo bash get-vesselstack.sh
-```
+Bluetooth settings are retained across updates. `auto` enables the scoped proxy when the host has BlueZ, D-Bus, and a local adapter.
+If the installed settings contain `HOMEASSISTANT_BLUETOOTH=false` and you want discovery, change it to `auto` before applying
+the update. Managed Docker Signal K still needs a BlueZ-compatible BLE plugin. Home Assistant includes Govee Bluetooth and
+Govee lights local in its integration picker. Online installs preload Wyze when its component directory is absent.
+Add your Wyze account and API credentials in Home Assistant. An offline install can add Wyze on a later online installer run.
 
-To roll back, restore the verified pre-update backup; downgrades are refused.
-See the [0.11.2 changelog](../CHANGELOG.md#0112---2026-12-09) for the
-candidate status and the standard [rollback](../README.md#updating) commands.
+After the update, check `sudo vesselstackctl doctor` and verify a nearby sensor in each configured integration. Restore the
+verified pre-update backup to roll back. The installer refuses downgrades.
 
 ## Upgrading to 0.11.1
 

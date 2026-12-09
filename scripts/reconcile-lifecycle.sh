@@ -64,10 +64,11 @@ disable_unit() {
 # File presence is the switch: the installer keeps compose.mqtt-tls.yml only while MQTT TLS is on.
 COMPOSE_FILES=(-f "$ROOT/compose.yml")
 [ -f "$ROOT/compose.mqtt-tls.yml" ] && COMPOSE_FILES+=(-f "$ROOT/compose.mqtt-tls.yml")
-# Likewise compose.homeassistant-bluetooth.yml while HOMEASSISTANT_BLUETOOTH=true.
+# Likewise compose.homeassistant-bluetooth.yml while the proxy is configured.
 [ -f "$ROOT/compose.homeassistant-bluetooth.yml" ] && COMPOSE_FILES+=(-f "$ROOT/compose.homeassistant-bluetooth.yml")
 # And compose.homeassistant-bluetooth-recovery.yml while HOMEASSISTANT_BLUETOOTH_RECOVERY=true.
 [ -f "$ROOT/compose.homeassistant-bluetooth-recovery.yml" ] && COMPOSE_FILES+=(-f "$ROOT/compose.homeassistant-bluetooth-recovery.yml")
+[ -f "$ROOT/compose.signalk-bluetooth.yml" ] && COMPOSE_FILES+=(-f "$ROOT/compose.signalk-bluetooth.yml")
 compose_has() {
     local service=$1 output rc
     [ -f "$ROOT/compose.yml" ] || return 1

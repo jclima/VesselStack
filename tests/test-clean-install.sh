@@ -7,6 +7,8 @@ trap 'echo "FAIL: unexpected exit at line $LINENO: $BASH_COMMAND" >&2' ERR
 # Unattended by default: nothing in this file may block on a prompt. The interactive
 # cases below unset it for their own runs and feed answers from a file.
 export VESSELSTACK_NONINTERACTIVE=true
+# The Wyze fetch is covered separately. Keep the installer fixtures independent of GitHub.
+export HOMEASSISTANT_WYZE=false
 # The fake curl answers every first-run account probe with an empty body ("unknown"), which the
 # installer retries 6 times 5 s apart on each --start run; one attempt and no delay keeps the suite fast.
 # tests/test_firstrun_warning.py covers the probe and its retries.
@@ -640,6 +642,7 @@ grep -q '^DISPLAYS_ENABLE=false$' "$APP_ROOT/config/vesselstack.env"
 grep -q '^DISPLAYS_BRIDGE_MQTT_USERNAME=vesselstack-bridge$' "$APP_ROOT/config/vesselstack.env"
 test -s "$APP_ROOT/config/grafana/dashboards/system-health.json"
 test -s "$DATA_ROOT/homeassistant/blueprints/automation/vesselstack/low-battery.yaml"
+grep -qx 'cffi==2.0.0' "$APP_ROOT/config/homeassistant-dependencies/overrides.txt"
 test ! -e "$DATA_ROOT/homeassistant/vesselstack-dashboard.example.yaml"
 test -s "$APP_ROOT/ha-setup/hasetup.py" && test -s "$APP_ROOT/ha-setup/readings.json"
 test "$(stat -c '%u:%a' "$APP_ROOT/ha-setup")" = 0:755

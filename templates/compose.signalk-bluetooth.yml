@@ -1,0 +1,10 @@
+# Signal K v2.27 uses the standard socket location to detect host BlueZ and Avahi.
+services:
+  signalk:
+    volumes:
+      - type: bind
+        source: /var/lib/vesselstack-bluetooth-1000
+        target: /run/dbus
+        read_only: true
+        bind:
+          create_host_path: false
