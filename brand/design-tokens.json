@@ -1,0 +1,575 @@
+{
+ "name": "VesselTwin",
+ "version": 5,
+ "meta": {
+  "brandVersion": "5.0.0",
+  "note": "Theme 'light' is the brand reference used for marketing and by VesselStack's light interface. 'web-public' and 'app' are the exact values shipped in apps/web/src/app/skins.css (boat-show and chart-room) on 2026-12-09 and are enforced by scripts/check-brand.mjs. 'dark' is VesselStack's shipped dark palette. 'navy', the viz series and the size family are new in v5.",
+  "source": "Vendored from the vesseltwin repository, brand/system/tokens.json at commit ef910551 (brand 5.0.0). Do not edit here; change the source and re-vendor."
+ },
+ "color": {
+  "themes": [
+   {
+    "id": "light",
+    "name": "Brand"
+   },
+   {
+    "id": "web-public",
+    "name": "Web public pages (shipped)"
+   },
+   {
+    "id": "app",
+    "name": "Chart Room in-app (shipped)"
+   },
+   {
+    "id": "dark",
+    "name": "Dark"
+   },
+   {
+    "id": "navy",
+    "name": "Brand navy"
+   }
+  ],
+  "tokens": [
+   {
+    "name": "canvas",
+    "value": {
+     "light": "#F4F8FA",
+     "web-public": "#F4F8FA",
+     "app": "#E7EDF1",
+     "dark": "#0A1826",
+     "navy": "#0A2341"
+    },
+    "usage": "Page ground. Brand is the reference for marketing; web-public and app are the values the VesselTwin web app ships."
+   },
+   {
+    "name": "panel",
+    "value": {
+     "light": "#FFFFFF",
+     "web-public": "#FFFFFF",
+     "app": "#FFFFFF",
+     "dark": "#10253A",
+     "navy": "#12305A"
+    },
+    "usage": "Cards, inputs and raised surfaces on canvas. Flat: 1px line border, no shadow."
+   },
+   {
+    "name": "panel-tint",
+    "value": {
+     "light": "#EAF2F6",
+     "web-public": "#EAF2F6",
+     "app": "#F6F9FC",
+     "dark": "#173247",
+     "navy": "#1A3D6B"
+    },
+    "usage": "Tinted fills, hover and alternate rows."
+   },
+   {
+    "name": "ink",
+    "value": {
+     "light": "#0A2341",
+     "web-public": "#1C2433",
+     "app": "#0A2341",
+     "dark": "#EAF2F6",
+     "navy": "#FFFFFF"
+    },
+    "usage": "Headings and body text on canvas and panel. 14.78:1 light, 15.79:1 navy."
+   },
+   {
+    "name": "ink-2",
+    "value": {
+     "light": "#344C61",
+     "web-public": "#4C5566",
+     "app": "#374E61",
+     "dark": "#EAF2F6",
+     "navy": "#D5E3EA"
+    },
+    "usage": "Supporting text on canvas and panel. 8.35:1 light, 12.04:1 navy."
+   },
+   {
+    "name": "ink-3",
+    "value": {
+     "light": "#526778",
+     "web-public": "#5A6474",
+     "app": "#4B6070",
+     "dark": "#B3C5D0",
+     "navy": "#B3C5D0"
+    },
+    "usage": "Captions and metadata on canvas and panel. 5.51:1 light, 8.89:1 navy."
+   },
+   {
+    "name": "line",
+    "value": {
+     "light": "#D4E0E8",
+     "web-public": "#D4E0E8",
+     "app": "#9BACB9",
+     "dark": "#36536A",
+     "navy": "#2A4A72"
+    },
+    "usage": "Hairline dividers. Decorative only; never the sole boundary of a control."
+   },
+   {
+    "name": "line-strong",
+    "value": {
+     "light": "#778B9B",
+     "web-public": "#778B9B",
+     "app": "#516677",
+     "dark": "#7892A5",
+     "navy": "#8FA6B8"
+    },
+    "usage": "Control borders and the waterline rule. At least 3:1 on canvas and panel in every theme."
+   },
+   {
+    "name": "action",
+    "value": {
+     "light": "#0A2341",
+     "web-public": "#0A2341",
+     "app": "#005C78",
+     "dark": "#4AAEBE",
+     "navy": "#FFFFFF"
+    },
+    "usage": "Primary action fill. One per view. Always use this token rather than a colour: it is navy in the brand and public themes and teal #005C78 in the shipped in-app Chart Room."
+   },
+   {
+    "name": "on-action",
+    "value": {
+     "light": "#FFFFFF",
+     "web-public": "#FFFFFF",
+     "app": "#FFFFFF",
+     "dark": "#0A1826",
+     "navy": "#0A2341"
+    },
+    "usage": "Text on action."
+   },
+   {
+    "name": "link",
+    "value": {
+     "light": "#006D89",
+     "web-public": "#006D89",
+     "app": "#005C78",
+     "dark": "#72C6CE",
+     "navy": "#49C6E7"
+    },
+    "usage": "Links, secondary accents and the source stamp. Never on brand-navy grounds outside the navy theme."
+   },
+   {
+    "name": "focus",
+    "value": {
+     "light": "#006D89",
+     "web-public": "#0A2341",
+     "app": "#005C78",
+     "dark": "#72C6CE",
+     "navy": "#49C6E7"
+    },
+    "usage": "Focus ring: 2px with 2px offset."
+   },
+   {
+    "name": "ok",
+    "value": {
+     "light": "#1E6F45",
+     "web-public": "#1D5F3F",
+     "app": "#276C5C",
+     "dark": "#78C99B",
+     "navy": "#78C99B"
+    },
+    "usage": "Healthy or done status only, on canvas, panel or ok-bg. Never an accent."
+   },
+   {
+    "name": "ok-bg",
+    "value": {
+     "light": "#E4EFE4",
+     "web-public": "#E9F0E9",
+     "app": "#D3E2DB",
+     "dark": "#143A2B",
+     "navy": "#143A2B"
+    },
+    "usage": "Ground for ok status."
+   },
+   {
+    "name": "warn",
+    "value": {
+     "light": "#8A6218",
+     "web-public": "#8A6218",
+     "app": "#674000",
+     "dark": "#E5BD68",
+     "navy": "#E5BD68"
+    },
+    "usage": "Due-soon or caution status only."
+   },
+   {
+    "name": "warn-bg",
+    "value": {
+     "light": "#F4ECD7",
+     "web-public": "#F3ECD9",
+     "app": "#FFEDB9",
+     "dark": "#3A2F14",
+     "navy": "#3A2F14"
+    },
+    "usage": "Ground for warn status."
+   },
+   {
+    "name": "danger",
+    "value": {
+     "light": "#B3382E",
+     "web-public": "#9D2F28",
+     "app": "#9D3329",
+     "dark": "#F08A80",
+     "navy": "#F08A80"
+    },
+    "usage": "Overdue status and destructive actions only."
+   },
+   {
+    "name": "danger-bg",
+    "value": {
+     "light": "#F6E4E0",
+     "web-public": "#F5E5E2",
+     "app": "#F6E4E0",
+     "dark": "#43211F",
+     "navy": "#43211F"
+    },
+    "usage": "Ground for danger status."
+   },
+   {
+    "name": "viz-1",
+    "value": {
+     "light": "#0A2341",
+     "dark": "#EAF2F6",
+     "navy": "#FFFFFF"
+    },
+    "usage": "Chart series 1, the subject of the chart. New in v5."
+   },
+   {
+    "name": "viz-2",
+    "value": {
+     "light": "#006D89",
+     "dark": "#2A93B0",
+     "navy": "#49C6E7"
+    },
+    "usage": "Chart series 2. Differs from viz-1 and viz-3 in lightness, not hue alone."
+   },
+   {
+    "name": "viz-3",
+    "value": {
+     "light": "#CF6A12",
+     "dark": "#F5B57A",
+     "navy": "#F5B57A"
+    },
+    "usage": "Chart series 3, the contrast series. Beyond three series use direct labels or small multiples."
+   },
+   {
+    "name": "brand-navy",
+    "value": "#0A2341",
+    "usage": "Identity navy: the mark tile. Constant in every theme."
+   },
+   {
+    "name": "brand-teal",
+    "value": "#006D89",
+    "usage": "Identity teal: the second word of a lockup on light grounds."
+   },
+   {
+    "name": "brand-mid",
+    "value": "#018DB3",
+    "usage": "Mark artwork only: the far wave inside a tile. 4.11:1 on brand-navy."
+   },
+   {
+    "name": "brand-pale",
+    "value": "#DDEEF9",
+    "usage": "Mark artwork only: the shaded face of the hull."
+   },
+   {
+    "name": "brand-cyan",
+    "value": "#49C6E7",
+    "usage": "Mark artwork (the near wave, VesselStack's lower deck), and the second word of a lockup on navy. Never text on light grounds (2.00:1 on white)."
+   },
+   {
+    "name": "on-navy",
+    "value": "#FFFFFF",
+    "usage": "Text and hull on brand-navy. 15.79:1."
+   },
+   {
+    "name": "warm-paper",
+    "value": "#F2EFE8",
+    "usage": "Marketing only: source documents, receipts, editorial panels. Not a product surface."
+   }
+  ]
+ },
+ "type": {
+  "fonts": [
+   {
+    "family": "Archivo",
+    "file": "fonts/archivo-latin-600-normal.woff2",
+    "weight": "600"
+   },
+   {
+    "family": "Archivo",
+    "file": "fonts/archivo-latin-700-normal.woff2",
+    "weight": "700"
+   },
+   {
+    "family": "Public Sans",
+    "file": "fonts/public-sans-latin-400-normal.woff2",
+    "weight": "400"
+   },
+   {
+    "family": "Public Sans",
+    "file": "fonts/public-sans-latin-600-normal.woff2",
+    "weight": "600"
+   },
+   {
+    "family": "Public Sans",
+    "file": "fonts/public-sans-latin-700-normal.woff2",
+    "weight": "700"
+   },
+   {
+    "family": "IBM Plex Mono",
+    "file": "fonts/ibm-plex-mono-latin-400-normal.woff2",
+    "weight": "400"
+   },
+   {
+    "family": "IBM Plex Mono",
+    "file": "fonts/ibm-plex-mono-latin-500-normal.woff2",
+    "weight": "500"
+   }
+  ],
+  "families": {
+   "display": "Archivo, ui-sans-serif, sans-serif",
+   "body": "\"Public Sans\", ui-sans-serif, system-ui, sans-serif",
+   "data": "\"IBM Plex Mono\", ui-monospace, monospace"
+  },
+  "groups": [
+   {
+    "name": "Marketing",
+    "family": "display",
+    "styles": [
+     {
+      "name": "headline-xl",
+      "fontSize": "64px",
+      "lineHeight": 1.05,
+      "fontWeight": 700,
+      "letterSpacing": "-0.01em",
+      "sample": "When was the impeller last replaced?",
+      "usage": "Question headlines on 1080 and 1200 px formats."
+     },
+     {
+      "name": "headline",
+      "fontSize": "40px",
+      "lineHeight": 1.1,
+      "fontWeight": 700,
+      "letterSpacing": "-0.01em",
+      "sample": "Know what's due next.",
+      "usage": "Section headlines on pages."
+     },
+     {
+      "name": "subhead",
+      "fontSize": "24px",
+      "lineHeight": 1.2,
+      "fontWeight": 700,
+      "sample": "Keep the invoice with the job."
+     }
+    ]
+   },
+   {
+    "name": "Product",
+    "family": "display",
+    "styles": [
+     {
+      "name": "page-title",
+      "fontSize": "24px",
+      "lineHeight": 1.25,
+      "fontWeight": 600,
+      "sample": "Service log"
+     },
+     {
+      "name": "section-title",
+      "fontSize": "18px",
+      "lineHeight": 1.3,
+      "fontWeight": 600,
+      "sample": "Next up"
+     },
+     {
+      "name": "plate",
+      "fontSize": "12px",
+      "lineHeight": "16px",
+      "fontWeight": 600,
+      "letterSpacing": "0.06em",
+      "sample": "ENGINE HOURS",
+      "usage": "Spec-plate labels. Always uppercase."
+     }
+    ]
+   },
+   {
+    "name": "Reading",
+    "family": "body",
+    "styles": [
+     {
+      "name": "lead",
+      "fontSize": "22px",
+      "lineHeight": 1.4,
+      "fontWeight": 400,
+      "sample": "Keep manuals, service history, parts, photos and receipts in one private record."
+     },
+     {
+      "name": "body",
+      "fontSize": "14px",
+      "lineHeight": "22px",
+      "fontWeight": 400,
+      "sample": "The last service on this boat used SAE 15W-40 diesel engine oil."
+     },
+     {
+      "name": "action-text",
+      "fontSize": "14px",
+      "lineHeight": "20px",
+      "fontWeight": 600,
+      "sample": "Start your boat record"
+     },
+     {
+      "name": "wordmark",
+      "fontSize": "18px",
+      "lineHeight": 1,
+      "fontWeight": 600,
+      "letterSpacing": "-0.02em",
+      "sample": "VesselTwin",
+      "usage": "Live-text lockups only where the outlined SVG cannot be used."
+     }
+    ]
+   },
+   {
+    "name": "Data",
+    "family": "data",
+    "styles": [
+     {
+      "name": "data",
+      "fontSize": "14px",
+      "lineHeight": "20px",
+      "fontWeight": 400,
+      "sample": "552.4 h \u00b7 2026-12-02"
+     },
+     {
+      "name": "stamp",
+      "fontSize": "11px",
+      "lineHeight": "16px",
+      "fontWeight": 500,
+      "letterSpacing": "0.08em",
+      "sample": "RECORDED \u00b7 JUL 17, 2026 \u00b7 INV 1042",
+      "usage": "The source stamp. Always uppercase."
+     }
+    ]
+   }
+  ]
+ },
+ "spacing": {
+  "tokens": [
+   {
+    "name": "space-1",
+    "value": "4px",
+    "usage": "Base unit."
+   },
+   {
+    "name": "space-2",
+    "value": "8px",
+    "usage": "Control padding, tight gaps."
+   },
+   {
+    "name": "space-3",
+    "value": "12px",
+    "usage": "Input padding, row gaps."
+   },
+   {
+    "name": "space-4",
+    "value": "16px",
+    "usage": "Button horizontal padding."
+   },
+   {
+    "name": "space-5",
+    "value": "20px",
+    "usage": "Panel padding."
+   },
+   {
+    "name": "space-6",
+    "value": "24px",
+    "usage": "Gaps between panels."
+   },
+   {
+    "name": "space-8",
+    "value": "32px",
+    "usage": "Stack between page sections."
+   },
+   {
+    "name": "space-12",
+    "value": "48px",
+    "usage": "Safe area on 1200 x 630 cards."
+   },
+   {
+    "name": "space-14",
+    "value": "56px",
+    "usage": "Safe area on 1080 px social formats."
+   }
+  ]
+ },
+ "radius": {
+  "tokens": [
+   {
+    "name": "radius-s",
+    "value": "6px",
+    "usage": "Small elements, the source stamp."
+   },
+   {
+    "name": "radius-m",
+    "value": "8px",
+    "usage": "Buttons, inputs, controls."
+   },
+   {
+    "name": "radius-l",
+    "value": "12px",
+    "usage": "Panels and cards."
+   },
+   {
+    "name": "radius-pill",
+    "value": "999px",
+    "usage": "Chips and badges only."
+   }
+  ]
+ },
+ "shadow": {
+  "tokens": [
+   {
+    "name": "shadow-pop",
+    "value": "0 12px 40px rgba(20,23,27,0.18)",
+    "usage": "Pop-overs, modals and toasts only. Resting surfaces have no shadow."
+   }
+  ]
+ },
+ "size": {
+  "tokens": [
+   {
+    "name": "target-min",
+    "value": "44px",
+    "usage": "Minimum touch target in every product."
+   },
+   {
+    "name": "icon-grid",
+    "value": "24px",
+    "usage": "Interface icon grid."
+   },
+   {
+    "name": "icon-stroke",
+    "value": "1.75px",
+    "usage": "Interface icon stroke, round caps."
+   },
+   {
+    "name": "mark-min",
+    "value": "24px",
+    "usage": "Smallest tile. Below 32px use the small icon."
+   },
+   {
+    "name": "lockup-min",
+    "value": "160px",
+    "usage": "Smallest lockup width."
+   },
+   {
+    "name": "rule",
+    "value": "1px",
+    "usage": "Hairlines and the waterline."
+   }
+  ]
+ }
+}

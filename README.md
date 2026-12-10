@@ -40,7 +40,7 @@ Start with a Raspberry Pi running 64-bit Raspberry Pi OS or Debian. Use the [get
 | Use Boat Chat and Home Assistant | [Boat Chat](docs/BOAT_CHAT.md) · [Home Assistant setup](docs/REFERENCE.md#home-assistant) |
 | Update, back up, or recover an installation | [Updates and rollback](docs/UPDATING.md) · [Deployment](docs/DEPLOYMENT.md) |
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
-| Write documentation or use the VesselStack name and icon | [Brand and writing rules](brand/README.md) |
+| Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
 
 Release changes and validation status are in the [changelog](CHANGELOG.md).
 
