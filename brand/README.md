@@ -21,6 +21,23 @@ and ships without external font requests for offline use.
 These are source and rendered assets for documentation and review. Uploading the
 GitHub banner remains a manual GitHub setting change outside this asset inventory.
 
+## Family brand system
+
+VesselStack is an open-source project from the maker of VesselTwin. It shares one brand system with VesselTwin and VesselTwin for Signal K (brand 5.0.0, adopted 2026-12-09). The palette and typography above are that system's shipped values.
+
+- Platform line for the family: "Know your boat."
+- VesselStack line: "See what's happening on your boat from one place."
+- Each product works alone. VesselStack never requires a VesselTwin account.
+- Any generated answer, including Boat Chat, shows the readings it used and when they were taken.
+
+Adopted, not yet implemented here. Until it lands, the assets in this folder stay canonical:
+
+1. A new icon and lockup: the same bow-on hull and water as the VesselTwin icon, with two stacked decks in place of the pilothouse, and the name outlined in Public Sans (the current `wordmark.svg` sets it in Arial).
+
+Open, no change planned: the family action colour. VesselStack's primary buttons use teal `#006d89`; VesselTwin ships navy on its public pages and teal `#005c78` in its app. Buttons here stay as they are until that is decided.
+
+`design-tokens.json` in this folder is a vendored copy of the family tokens for reference. The `dark` theme and the `light` theme's canvas, panels, ink and lines are the values these interfaces ship. Nothing reads the file at run time. The full system, including the new mark files, lives in the VesselTwin repository under `brand/system/`.
+
 ## Writing for VesselStack
 
 1. Write to the boat owner as "you". Use plain words and short sentences, one idea each. Use the imperative for steps. Keep paragraphs to about five sentences.

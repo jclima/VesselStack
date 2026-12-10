@@ -13,3 +13,16 @@ when its README update is missing or inaccurate.
 Never commit credentials, tokens, vessel positions, MMSIs, call signs, device
 identifiers, telemetry databases, logs, backups, generated runtime env files,
 or release artifacts.
+
+## Brand
+
+Read `brand/README.md` before any interface, documentation, icon or screenshot
+work. It holds the palette, the typography, the family lines and the writing
+rules.
+
+- Use the existing CSS variables. Do not add raw colour values or new typefaces.
+- Use the files in `brand/` as supplied. Never draw, trace or generate a logo.
+- Do not change button or accent colours: the family action colour is an open
+  decision recorded in `brand/README.md`.
+- Any Boat Chat answer shows the readings it used and when they were taken.
+- Example data is fictional and says so.
