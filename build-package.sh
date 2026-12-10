@@ -51,10 +51,10 @@ git_in_repo archive --format=tar --prefix="$PACKAGE_NAME/" HEAD \
 # gate close to the archive extraction so a renamed or forgotten asset cannot
 # silently disappear from an offline package.
 for required_asset in \
-    wizard/favicon.svg \
-    control-panel/static/favicon.svg control-panel/static/index.html control-panel/static/styles.css \
-    boat-chat/static/favicon.svg boat-chat/static/index.html boat-chat/static/styles.css \
-    brand/icon.svg brand/icon.png brand/wordmark.svg brand/github-banner.svg brand/github-banner.png brand/README.md; do
+    wizard/favicon.svg wizard/vesselstack-icon.svg \
+    control-panel/static/favicon.svg control-panel/static/vesselstack-icon.svg control-panel/static/index.html control-panel/static/styles.css \
+    boat-chat/static/favicon.svg boat-chat/static/vesselstack-icon.svg boat-chat/static/index.html boat-chat/static/styles.css \
+    brand/icon.svg brand/icon.png brand/wordmark.svg brand/github-banner.svg brand/github-banner.png brand/design-tokens.json brand/README.md; do
     [ -s "$STAGE/$PACKAGE_NAME/$required_asset" ] || {
         echo "Refusing to package without required brand asset: $required_asset" >&2
         exit 1

@@ -96,6 +96,17 @@ class SessionBindingTests(SessionCase):
         self.post("/api/session/clear", {"session_id": "telegram:123"}, {"X-Boat-Chat-Bridge": "telegram"})
         self.assertEqual([], self.stored_ids())
 
+    def test_telegram_location_answer_stays_on_the_boat(self):
+        payload = {"message": "Where are we?"}
+        sample_answer = "The sample position is 12.345, -34.567."
+        with mock.patch.object(app, "generate_answer", return_value=sample_answer):
+            _, browser = self.post("/api/chat", payload)
+            _, bridge = self.post("/api/chat", payload, {"X-Boat-Chat-Bridge": "telegram"})
+        self.assertEqual(sample_answer, browser["answer"])
+        self.assertIn("on the boat", bridge["answer"])
+        self.assertNotIn("12.345", json.dumps(bridge))
+        self.assertNotIn("context", bridge)
+
     def test_bridge_header_with_a_wrong_code_or_a_proxy_is_refused(self):
         self.assertEqual(401, self.post("/api/chat", {"message": "hi", "session_id": "telegram:1"}, {"X-Boat-Chat-Bridge": "telegram", "X-Boat-Chat-Token": "wrong"})[0])
         self.post("/api/chat", {"message": "hi", "session_id": "telegram:1"}, {"X-Boat-Chat-Bridge": "telegram", "X-Forwarded-For": "203.0.113.5"})

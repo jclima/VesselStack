@@ -22,7 +22,8 @@ rules.
 
 - Use the existing CSS variables. Do not add raw colour values or new typefaces.
 - Use the files in `brand/` as supplied. Never draw, trace or generate a logo.
-- Do not change button or accent colours: the family action colour is an open
-  decision recorded in `brand/README.md`.
+- Light-theme Control Panel, setup wizard and Boat Chat action, link and focus
+  tokens use `#005c78`; preserve the existing dark palette. Identity marks keep
+  their supplied `#006d89` artwork.
 - Any Boat Chat answer shows the readings it used and when they were taken.
 - Example data is fictional and says so.

@@ -14,11 +14,11 @@ VesselStack brings instrument readings, dashboards, and automation together on a
 - **Find out what changed.** See recent observations and what needs attention. Use Boat Chat to ask about your boat’s recorded data.
 - **Set up your boat computer from one place.** Follow the setup wizard, check that a source is reporting, and manage backups and updates in the Control Panel. Preview layouts for supported instrument displays before sending them to the screen.
 
-The core tools run onboard. You choose whether to connect external services, including the [optional VesselTwin integration](docs/VESSELTWIN.md).
+VesselStack is an open-source project from the maker of VesselTwin. The core tools run onboard. You choose whether to connect external services, including the [optional VesselTwin integration](docs/VESSELTWIN.md).
 
 ## What it looks like
 
-The setup wizard saves your place if you refresh the tab. Boat Chat shows your latest observations and can link to Home Assistant. These screenshots use sample data.
+The setup wizard saves your place if you refresh the tab. In Boat Chat, open **Sources and reading times** to see the source readings and their observation times when available. Boat Chat keeps boat coordinates available to models on the boat and explains when a hosted answer needs location context. The screenshots show Sea Glass (Yanmar 3YM20), a sample boat.
 
 <p>
   <img src="docs/images/wizard-resume.png" width="320" alt="Setup wizard resumed at the vessel name step with the draft name still filled in">

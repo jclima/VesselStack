@@ -906,7 +906,7 @@ nano vesselstack.env
 | `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED` | Empty (default), `true` or `false`; whether a backup may be written to a destination that is not a mounted drive; see [Backups](#backups) |
 | `BOAT_CHAT_PROVIDER` | `local` works without an external LLM |
 | `BOAT_CHAT_DAILY_TOKEN_BUDGET` | Optional cap on answer-model tokens per boat-local day, whole tokens; empty or `0` turns it off; see [Boat Chat](#boat-chat) |
-| `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) sends external (non-local) providers a minimized context without the boat's identity; `true` sends the full context. A provider with web search never gets identity or position. Changed in Boat Chat Settings |
+| `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) withholds the boat’s MMSI and call sign from hosted models. `true` permits those identifiers when web search is off. Boat coordinates are withheld from hosted models in either setting. Changed in Boat Chat Settings |
 | `TELEGRAM_ENABLE` | Run the optional Telegram chat bot worker ("Ask Boat Chat from Telegram" in the Control Panel); requires its token and allowed chat IDs in Boat Chat Settings. It does not send boat alerts; those are `ALERTS_ENABLE` ("Boat alerts to Telegram"). The allow-list is checked before every command; a chat that is not allowed gets at most one reply per hour, and `/id`, `/start` and `/help` answer once.
 | `ALERTS_ENABLE` and `ALERT_*` | Opt-in Telegram alerts, off by default; see [Alerts](#alerts) |
 | `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes; a plain installer rerun on a running system stops these timers when off, and starts them when it finishes when on |

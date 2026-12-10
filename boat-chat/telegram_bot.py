@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -28,6 +29,7 @@ OFFSET_FILE = STATE_DIR / "telegram-offset.json"
 CONVERSATIONS_FILE = STATE_DIR / "telegram-conversations.json"
 DEFAULT_BOAT_CHAT_URL = "http://127.0.0.1:8765"
 TELEGRAM_MAX_MESSAGE = 3900
+_COORD_PAIR_RE = re.compile(r"(?<![\w.])(?:[-+]?\d{1,3}(?:\.\d+)?)(?:°\s*[NSEW])?\s*[,/]\s*[-+]?\d{1,3}(?:\.\d+)?(?:°\s*[NSEW])?(?![\w.])", re.IGNORECASE)
 CONVERSATIONS: dict[str, list[dict[str, str]]] = {}
 # Unauthorised chats get at most one reply per hour; chat_id -> last reply time.
 UNAUTHORIZED_REPLY_INTERVAL = 3600
@@ -140,6 +142,11 @@ def split_message(text: str) -> list[str]:
     return chunks
 
 
+def telegram_safe_text(text: str) -> str:
+    """Last-mile privacy guard for Telegram; browser results and stored history stay intact."""
+    return _COORD_PAIR_RE.sub("[location withheld]", text)
+
+
 def send_message(
     token: str,
     chat_id: int | str,
@@ -148,7 +155,7 @@ def send_message(
     reply_markup: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     result: dict[str, Any] | None = None
-    chunks = split_message(text)
+    chunks = split_message(telegram_safe_text(text))
     for index, chunk in enumerate(chunks):
         payload: dict[str, Any] = {
             "chat_id": chat_id,
@@ -173,7 +180,7 @@ def edit_message(
     reply_markup: dict[str, Any] | None = None,
     message_thread_id: int | None = None,
 ) -> None:
-    chunks = split_message(text)
+    chunks = split_message(telegram_safe_text(text))
     payload: dict[str, Any] = {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -208,7 +215,11 @@ def chat_with_boat(settings: dict[str, str], message: str, history: list[dict[st
     headers = {"X-Boat-Chat-Bridge": "telegram"}
     if settings.get("BOAT_CHAT_ACCESS_TOKEN"):
         headers["X-Boat-Chat-Token"] = settings["BOAT_CHAT_ACCESS_TOKEN"]
-    response = http_json(url, payload={"message": message, "history": history or [], "session_id": settings.get("_SESSION_ID", "")}, timeout=240, headers=headers)
+    safe_history = [
+        {**turn, "content": telegram_safe_text(turn.get("content", ""))}
+        for turn in (history or [])
+    ]
+    response = http_json(url, payload={"message": telegram_safe_text(message), "history": safe_history, "session_id": settings.get("_SESSION_ID", "")}, timeout=240, headers=headers)
     if not isinstance(response, dict):
         return {"answer": str(response), "experience": {}}
     if response.get("answer"):
@@ -222,7 +233,7 @@ def followup_keyboard(response: dict[str, Any]) -> dict[str, Any] | None:
     followups = (response.get("experience") or {}).get("followups") or []
     rows = []
     for prompt in followups[:3]:
-        prompt = str(prompt).strip()
+        prompt = telegram_safe_text(str(prompt).strip())
         callback_data = f"q:{prompt}"
         if not prompt or len(callback_data.encode("utf-8")) > 64:
             continue
