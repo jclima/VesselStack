@@ -335,7 +335,7 @@ Things to know:
 - Mappings, pins and the draft live in `config/equipment.json` (included in the normal backup). At most 256
   active records; names and labels may not contain control, direction-changing or invisible characters.
 
-Details and rollback: [README: Add equipment from the dashboard](../README.md#add-equipment-from-the-dashboard).
+Details and rollback: [README: Add equipment from the dashboard](REFERENCE.md#add-equipment-from-the-dashboard).
 
 ### Set up boat data
 
@@ -361,7 +361,7 @@ settings.
 
 *The same tab at phone width in dark mode (fictional demo data).*
 
-Details and rollback: [README: Set up boat data](../README.md#set-up-boat-data).
+Details and rollback: [README: Set up boat data](REFERENCE.md#set-up-boat-data).
 
 ### Settings
 
@@ -399,7 +399,7 @@ Nothing changes on the boat until you press **Save** and then **Apply**.
   the worker. Disabled workers cannot be started from the component cards.
 - The opt-in alert settings (**Boat alerts to Telegram** and the `ALERT_*` fields in the Boat Chat section) also apply
   when settings are applied. Blank thresholds and entities leave those alerts off; the chat ids and heartbeat URL are
-  write-only. See the README section Alerts.
+  write-only. See the [technical reference section Alerts](REFERENCE.md#alerts).
 - Changing the panel's own listener or port takes effect when the panel
   restarts: use **Maintenance → Restart Control Panel**.
 
@@ -695,7 +695,7 @@ probes and the Signal K connectivity check still gate installer actions.
 The panel does not restart itself while an operation is running. After applying
 a release that changes Control Panel code, restart it the same way.
 
-Rollback: restore the previous release from a backup as described under [Updating](../README.md#updating); stored settings keys are unchanged.
+Rollback: restore the previous release from a backup as described under [Updating](REFERENCE.md#updating); stored settings keys are unchanged.
 
 ## Telegram, indexer and host service
 
@@ -741,7 +741,7 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 - **Bluetooth overrides.** The panel includes each rendered Bluetooth override when recreating Home
   Assistant or Signal K. Change the Bluetooth setting in `config/vesselstack.env` and rerun the installer.
   The **Set up boat data** tab links to Home Assistant's integration picker for Govee, Wyze, and other devices.
-  [Bluetooth setup and recovery](../README.md#bluetooth-for-home-assistant)
+  [Bluetooth setup and recovery](REFERENCE.md#bluetooth-for-home-assistant)
 
 ## Troubleshooting
 

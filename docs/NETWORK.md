@@ -157,7 +157,7 @@ data port `5011`, follow `VESSELSTACK_WEB_BIND_ADDRESS` too. At minimum:
   and authenticated proxy;
 - use ZeroTier, Tailscale, or WireGuard for remote access (VesselStack has optional Tailscale support,
   off by default: `sudo vesselstackctl remote enable`, see
-  [Remote access with Tailscale](../README.md#remote-access-with-tailscale)). Tailscale reaches every service
+  [Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale)). Tailscale reaches every service
   bound to `0.0.0.0` on the boat, not only the Control Panel, so restrict it with Tailscale ACLs. The firewall
   rules match only the untrusted interface and never mention `tailscale0`; under strict mode UDP `41641` may be
   added to `VESSELSTACK_FIREWALL_ALLOW_UDP` for direct connections; and

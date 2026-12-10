@@ -443,7 +443,7 @@ Bluetooth setting for Home Assistant (off by default). It is a pre-release on to
   recreates Home Assistant), or, after updating, run `sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env
   --start` from the release directory. `vesselstackctl start` alone does not render the override.
   Home Assistant then has root-equivalent control of the host; read [Bluetooth for Home
-  Assistant](README.md#bluetooth-for-home-assistant) first.
+  Assistant](docs/REFERENCE.md#bluetooth-for-home-assistant) first.
 
 ### Rollback
 
@@ -1022,7 +1022,7 @@ takes it out of use.
   published ports are not yet filtered.
 - Whether a Pi on Wi-Fi reconnects after the access point drops out is an operating-system setting,
   not a VesselStack one: with NetworkManager, check the connection's `autoconnect-retries` (see
-  [Unattended operation and power](README.md#unattended-operation-and-power)).
+  [Unattended operation and power](docs/REFERENCE.md#unattended-operation-and-power)).
 
 ### Release status
 

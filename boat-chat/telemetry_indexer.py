@@ -86,8 +86,8 @@ SIGNALK_AUTH_SKIP_HINT = "Signal K needs a read token; run: sudo vesselstackctl 
 HA_AUTH_REQUIRED_ERROR = ("Home Assistant rejected VesselStack's API token (HTTP {code}); "
                           "replace the Home Assistant token in VesselStack's configuration")
 HA_TOKEN_MISSING_ERROR = ("Home Assistant needs an API token and HOME_ASSISTANT_TOKEN is not set "
-                          "(optional; README \"Home Assistant token for Boat Chat\")")
-HA_TOKEN_SKIP_HINT = ("Home Assistant token not set (HOME_ASSISTANT_TOKEN is empty; optional, see README "
+                          "(optional; docs/REFERENCE.md \"Home Assistant token for Boat Chat\")")
+HA_TOKEN_SKIP_HINT = ("Home Assistant token not set (HOME_ASSISTANT_TOKEN is empty; optional, see docs/REFERENCE.md "
                       "\"Home Assistant token for Boat Chat\")")
 # Failure kinds that are a logged skip (exit 0) rather than a failed run, with the reason logged for each.
 SKIP_KINDS = {"signalk_auth_required": None, "ha_token_missing": HA_TOKEN_SKIP_HINT}

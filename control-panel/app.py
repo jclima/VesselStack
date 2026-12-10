@@ -210,7 +210,7 @@ INIT_ONLY_NOTE = (
     "Read-only: {service} reads this only when its data volume is first created, so "
     "changing it here would desynchronise the config from the running service. "
     "Rotate it from the recovery shell (change it inside {service} first, then update "
-    "config/vesselstack.env and re-apply the configuration); see the README, Rotating secrets."
+    "config/vesselstack.env and re-apply the configuration); see docs/REFERENCE.md, Rotating secrets."
 )
 
 SEC_VESSEL = "Vessel"

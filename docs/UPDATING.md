@@ -1,11 +1,11 @@
 # Updating and offline install
 
-Purpose: update a running VesselStack with a reviewed release, roll back, and install on a boat with no internet using an offline bundle. Back up first: see [Backups](../README.md#backups).
+Purpose: update a running VesselStack with a reviewed release, roll back, and install on a boat with no internet using an offline bundle. Back up first: see [Backups](REFERENCE.md#backups).
 
 [Back to README](../README.md) · [Documentation index](README.md)
 
-Back up first (see [Backups](../README.md#backups)); updating and rolling back are summarised
-in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
+Back up first (see [Backups](REFERENCE.md#backups)); updating and rolling back are summarised
+in the README under [Updating](REFERENCE.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
 ## Upgrading to 0.12.0
@@ -60,7 +60,7 @@ boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_
 override and recreates Home Assistant), or, after updating, set it and run `sudo ./install.sh --config
 /opt/vesselstack/config/vesselstack.env --start` from the release directory (`vesselstackctl start` alone does not
 render the override, only the installer does); it gives Home Assistant root-equivalent control of the host (see the
-[README](../README.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
+[README](REFERENCE.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
 [changelog](../CHANGELOG.md#0101---2026-12-07).
 
 ## Upgrading to 0.10.0
@@ -95,7 +95,7 @@ and cannot be installed with Docker Compose older than 2.35.
 - While a restore is unfinished (a pending restore journal), commands that change the system and
   the installer refuse to run. Run `sudo /var/lib/vesselstack/restore/current/recover status`, then
   `recover rollback` if you need to go back. See
-  [If a restore is interrupted](../README.md#if-a-restore-is-interrupted).
+  [If a restore is interrupted](REFERENCE.md#if-a-restore-is-interrupted).
 - `vesselstackctl status` exits non-zero while an installation or restore is unfinished. The Control
   Panel, a browser-started update and the boat profile command also report that VesselStack is busy
   then.
@@ -104,26 +104,26 @@ and cannot be installed with Docker Compose older than 2.35.
   during a restore, the next boot rolls it back (`boot-vesselstack-restore.service`, installed and
   enabled by the installer). Set `VESSELSTACK_RESTORE_AT_BOOT="hold"` to opt out, or use
   `--foreground`. Services still start before that recovery stops them. See
-  [Recovery at boot](../README.md#recovery-at-boot).
+  [Recovery at boot](REFERENCE.md#recovery-at-boot).
 - A restore now has a time limit, `VESSELSTACK_RESTORE_TIMEOUT` (default 2700 seconds = 45 minutes,
   from stopping the running stack to starting the restored one; extraction and verification are not
   timed). A restore that runs out of time rolls back. systemd stops a background worker that is still
   there after the limit, the rollback budget (at most 30 minutes) and 5 minutes; that does not roll
   back, so run `sudo /var/lib/vesselstack/restore/current/recover rollback` or reboot. Set
   `VESSELSTACK_RESTORE_TIMEOUT=0` to turn it off. See
-  [Restore time limit](../README.md#restore-time-limit).
+  [Restore time limit](REFERENCE.md#restore-time-limit).
 - Signal K and AIS-catcher may move to this release's versions at the first update. An older
   installer wrote their versions into your settings file. The first update to 0.9.0 clears a
   `SIGNALK_VERSION` or `AIS_IMAGE` that it wrote, so both follow the release from now on. A value
   you chose is kept. To keep a specific version, set it in the settings file and rerun the
-  installer. See [Component versions](../README.md#component-versions).
+  installer. See [Component versions](REFERENCE.md#component-versions).
 - Displays need a rebuild and reflash (`sudo vesselstackctl display build ID`, then `display flash
   ID`) to get the new alarm banner. The new firmware needs this release's bridge. To go back, reflash
   with `sudo vesselstackctl display flash ID --previous`. See
-  [Instrument displays (preview)](../README.md#instrument-displays-preview).
+  [Instrument displays (preview)](REFERENCE.md#instrument-displays-preview).
 
 All upgrade notes, the list of settings to turn each new feature off, and rollback are in
-[Upgrading to 0.9.0](../README.md#upgrading-to-090) and in the `0.9.0` section of
+[Upgrading to 0.9.0](REFERENCE.md#upgrading-to-090) and in the `0.9.0` section of
 [CHANGELOG.md](../CHANGELOG.md).
 
 ## From the pinned installer
@@ -195,7 +195,7 @@ folder on the way to the backup folder; otherwise the backup is refused. Without
 Panel they stop and print a `To fix:` line instead. A direct `sudo vesselstackctl update <dir>` from
 an installed 0.6.0 or earlier controller has no menu: use the pinned installer, mount the drive
 first, or run `sudo env VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true vesselstackctl update <dir>`.
-See [Backups](../README.md#backups).
+See [Backups](REFERENCE.md#backups).
 
 From 0.6.2 the Control Panel's **Back up & install** and **update from folder** show a dialog for an
 unmounted backup drive (mount from `/etc/fstab`, mount a listed USB drive, back up to the system disk
@@ -539,7 +539,7 @@ token after updating: the installer asks Signal K for one when sign-in is requir
 read access** as **Read Only**, expiration **NEVER**, under Signal K **Security > Access Requests** within one
 hour, or run `sudo vesselstackctl signalk-token request` later. `status` and `doctor` show a WARN-only
 **Signal K data** line. Rollback: `sudo vesselstackctl signalk-token clear`, then revoke the device under
-**Security > Devices**. See [Signal K read token](../README.md#signal-k-read-token).
+**Security > Devices**. See [Signal K read token](REFERENCE.md#signal-k-read-token).
 
 ## History downsample task version 3 (0.10.0)
 

@@ -4068,7 +4068,7 @@ Presets (sudo vesselstackctl lan PRESET [--dry-run]):
   all         also InfluxDB, Prometheus (NO login) and MQTT on the network; needs --yes
 Home Assistant (8123) follows the preset (managed http block in its configuration.yaml).
 SignalK (3000) has no bind-address setting and listens on every interface in every preset;
-see the README. 'vesselstackctl urls' shows how everything really listens.
+see docs/NETWORK.md. 'vesselstackctl urls' shows how everything really listens.
 EOF
         return 0
     fi
@@ -4363,7 +4363,7 @@ check_marine_bundle() {
         [ -f "$dir/$id.json" ] || missing="$missing $id"
     done
     if [ -n "$missing" ]; then
-        printf 'WARN the marine essentials bundle is on but these Signal K plugins have no configuration:%s. Fix: rerun the installer (online), or see README "Marine essentials (optional)"\n' "$missing" >&2
+        printf 'WARN the marine essentials bundle is on but these Signal K plugins have no configuration:%s. Fix: rerun the installer (online), or see docs/REFERENCE.md "Marine essentials (optional)"\n' "$missing" >&2
     fi
     if ! timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/10110' 2>/dev/null; then
         printf 'WARN nothing is listening on TCP 10110 (NMEA 0183 for chartplotter apps). Fix: is Signal K running (vesselstackctl status)? Is the nmea-tcp interface off in Signal K settings.json? Rerun the installer to repair\n' >&2
@@ -4390,7 +4390,7 @@ check_signalk_datapath() {
     fi
     config="$dir/plugin-config-data/signalk-to-influxdb2.json"
     if [ ! -f "$config" ]; then
-        printf 'WARN the Signal K InfluxDB plugin has no configuration (%s), so nothing is recorded in InfluxDB. Fix: rerun the installer (online), or see README "Signal K and InfluxDB"\n' "${config#"$VESSELSTACK_DATA"/}" >&2
+        printf 'WARN the Signal K InfluxDB plugin has no configuration (%s), so nothing is recorded in InfluxDB. Fix: rerun the installer (online), or see docs/REFERENCE.md "Signal K and InfluxDB"\n' "${config#"$VESSELSTACK_DATA"/}" >&2
         return 0
     fi
     if command -v jq >/dev/null 2>&1 && ! jq -e '.enabled == true' "$config" >/dev/null 2>&1; then
@@ -9002,7 +9002,7 @@ restore_stack() {
     verify_backup "$archive"
     for path in "$root" "$data"; do
         if mountpoint -q "$path" 2>/dev/null; then
-            echo "Refusing to restore: $path is a mount point and cannot be swapped by rename. Restore manually (see README)." >&2
+            echo "Refusing to restore: $path is a mount point and cannot be swapped by rename. Restore manually (see docs/UPDATING.md)." >&2
             exit 1
         fi
     done
