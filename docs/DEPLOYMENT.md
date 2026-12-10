@@ -23,7 +23,11 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-0.11.1 release status: `v0.11.1` is a pre-release on top of 0.10.0, the stable release (`v0.10.1` and `v0.11.0` are also pre-releases): `v0.10.0` was published directly as Latest on 2026-12-06, without a pre-release period, the 48 h soak or the section 7 acceptance. The 0.11.1 update path is still to be exercised on the maintainer's boat Pi. 0.11.1 is not Latest: the 48 h soak and the section 7 checks are still to do, and `v0.10.0` stays Latest until they pass; `v0.9.1` is the previous stable release. Signing, publication and the section 7 acceptance gate remain release-owner steps. `v0.9.0` is a superseded pre-release that cannot be installed with Docker Compose older than 2.35.
+**Current release.** GitHub Latest serves v0.12.0. See its
+[release notes](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) and
+[upgrade guide](UPDATING.md#upgrading-to-0120) for verification and rollback.
+This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
+promotion while the 48-hour lab health soak was still running.
 
 History: `v0.5.7` was published as an unsigned lab pre-release that was not marked latest, and
 `v0.4.4` stayed the release GitHub marks Latest through the 0.5.x series. The `v0.5.1` tag is
@@ -49,7 +53,7 @@ carrying bundles, rollback and the acceptance checklist.
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
 ```
 
-(`.../releases/latest/download/get-vesselstack.sh` points to whichever release GitHub marks Latest, which is 0.10.0 since 2026-12-06 and becomes 0.11.1 only when it is marked Latest; the pinned URL above always installs 0.11.1.)
+The pinned URL above installs the v0.11.1 example. The `releases/latest/download/get-vesselstack.sh` URL follows GitHub Latest and now serves v0.12.0.
 Do it over plain SSH (`ssh -t YOUR_USER@LAB_PI`): no screen, browser or tunnel is needed.
 It installs prerequisites, asks before installing Docker, verifies the release
 sha256 (compare it with the value recorded in section 2), asks the configuration

@@ -25,28 +25,21 @@ guide, or fetch external widgets.
 > alarm, or life-safety equipment. Maintain independent marine instruments and
 > alarms. Never depend on this software as the sole source of safety data.
 
-> [!NOTE]
-> **Status: 0.10.0 is the stable release** (Latest since 2026-12-06); 0.10.1, 0.11.0 and 0.11.1 are pre-releases on top of it,
-> and the previous stable release is 0.9.1. 0.10.0 was installed, restored and rebooted on a Debian 13
-> arm64 virtual machine and on a Raspberry Pi. It was published directly as Latest, without the planned
-> pre-release period and 48-hour soak, and the [DEPLOYMENT.md](docs/DEPLOYMENT.md) section 7 acceptance
-> was not done before it was marked Latest. 0.11.0 (the opt-in `ha-setup` and `ha-influx` Home Assistant helpers,
-> `doctor --wait`, opt-in Bluetooth adapter recovery, the Control Panel Equipment tab and Set up boat data guide)
-> has not had a 48-hour soak. 0.11.1 adds the `signalk-vesseltwin` 0.2.4 pin (preloaded only on a fresh managed install), an optional
-> VesselTwin preload that warns and continues when the archive cannot be fetched, SocketCAN provider detection for both Signal K
-> shapes and a Homepage VesselTwin guide tile. The update paths of 0.11.0 and 0.11.1 are still to be
-> exercised on the maintainer's boat Pi, so neither is marked Latest. A boat uses 0.10.0 (the Latest one-liner) until 0.11.1
-> is promoted; try 0.11.1 on a lab Pi. Before you update to 0.10.0 or later, read the 0.10.0 upgrade
-> notes in the [changelog](CHANGELOG.md#0100---2026-12-06): a boat with Signal K security must approve a
-> new read token. The background restore, the recovery at boot and the new display firmware were not run
-> on a real boat computer or display. Take the pre-update backup and try a restore in harbour before you
-> rely on them. 0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
-> Read [Upgrading to 0.9.0](#upgrading-to-090) before you update from 0.8.0 or older.
+[Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) ·
+[Quick start](#quick-start-one-command-on-the-raspberry-pi) ·
+[Upgrade and rollback](docs/UPDATING.md#upgrading-to-0120)
 
-The 0.12.0 pre-release candidate adds automatic Bluetooth discovery for Home Assistant and managed Docker Signal K,
-a shortcut to the Home Assistant integration picker, online Wyze provisioning, and the owner-experience changes described in
-the [0.12.0 changelog](CHANGELOG.md#0120-candidate). See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120)
-for Bluetooth settings, offline installs, rollback, and pending physical acceptance.
+> [!NOTE]
+> **Release validation.** A lab Raspberry Pi 4 upgraded from 0.10.0 with a verified backup.
+> The wizard resumed after refresh, the display editor previewed a draft, and Boat Chat opened
+> Home Assistant at its first-owner setup screen. The release owner approved stable promotion
+> while the 48-hour health soak was still running. Live telemetry replay, the Home Assistant
+> dashboard after sign-in, and on-device display behavior remain unverified.
+
+VesselStack 0.12.0 adds automatic Bluetooth discovery for Home Assistant and managed Docker
+Signal K on compatible hosts. Existing Bluetooth opt-outs are preserved, and Signal K still
+needs a compatible BLE plugin. The Control Panel adds a Home Assistant integrations shortcut,
+and online installs can preload Wyze. See the [0.12.0 changelog](CHANGELOG.md#0120---2026-12-09).
 
 ## Contents
 
@@ -75,19 +68,32 @@ for Bluetooth settings, offline installs, rollback, and pending physical accepta
 
 ## What it looks like
 
-![Control Panel Home: services, backup and software status, one Back up now button and the component cards](docs/images/control-panel-home.png)
+Screenshots show VesselStack 0.12.0 with sample data.
 
-*The Control Panel Home tab shows whether everything is running, the last backup and
-whether an update is known. [Control Panel guide](docs/CONTROL_PANEL.md).*
+### Control Panel
 
-![Boat Chat Overview: boat condition, observations, what needs attention and suggested actions](docs/images/boat-chat-overview.png)
+See service, backup, and update status or use **Check boat data** to find the latest reading.
+[Control Panel guide](docs/CONTROL_PANEL.md)
 
-*Boat Chat answers questions from your boat's own recorded data. Its Overview shows
-condition and what needs attention. [Boat Chat guide](docs/BOAT_CHAT.md).*
+![VesselStack 0.12.0 Control Panel Home with service, backup, software status, and Check boat data](docs/images/control-panel-home.png)
 
-![Boat Chat on a phone in dark mode](docs/images/boat-chat-phone-dark.png)
+### Display Preview
 
-*Both web apps work on a phone and follow the device's light or dark setting.*
+Preview a draft layout before saving or applying it to an instrument display.
+[Displays guide](docs/CONTROL_PANEL.md#displays)
+
+![Instrument display preview alongside a draft layout and its selected values](docs/images/control-panel-display-preview.png)
+
+### On a phone
+
+The setup wizard resumes in the same tab after a refresh. Boat Chat shows what needs attention
+and links to the relevant Home Assistant dashboard when its address is configured.
+[Setup guide](docs/GETTING_STARTED.md) · [Boat Chat guide](docs/BOAT_CHAT.md)
+
+<p>
+  <img src="docs/images/wizard-resume.png" width="340" alt="Setup wizard resumed on the vessel name step with the sample name saved in the draft">
+  <img src="docs/images/boat-chat-phone-dark.png" width="340" alt="Boat Chat Overview in dark mode with sample readings and the Open Home Assistant action">
+</p>
 
 ## What you need
 
@@ -339,6 +345,16 @@ ssh -t YOUR_USER@raspberrypi.local
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
+For an exact, checksum-verified stable installer, download the pinned 0.12.0
+asset and its manifest before running it:
+
+```bash
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh.sha256
+sha256sum -c get-vesselstack.sh.sha256
+sudo bash get-vesselstack.sh
+```
+
 A specific release (for example the 0.11.1 pre-release, on a lab Pi) is selected explicitly with `VESSELSTACK_VERSION=0.11.1` or `--version 0.11.1`:
 
 ```bash
@@ -349,9 +365,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> points to whichever release GitHub marks Latest, which is not necessarily the newest
-> one (every 0.5.x release was published as a pre-release, so that URL kept serving
-> 0.4.4). Since 2026-12-06 the `releases/latest` URL serves 0.10.0, the stable release (it served 0.9.1 from 2026-11-17).
+> follows GitHub Latest. It serves 0.12.0 as of 2026-12-09.
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -573,7 +587,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.11.1                    # the 0.11.1 pre-release (lab Pi); a boat uses a stable tag such as v0.10.0
+git checkout v0.12.0                    # the stable release
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```
@@ -621,12 +635,12 @@ before carrying an update to a boat without internet access.
 ## Upgrading to 0.9.0
 
 Read this before updating an installed system. Update from [Updating](#updating) with a backup on a
-mounted external drive, not while underway. The installer takes a verified backup first. 0.10.0 is the
-stable release. The background restore, the recovery at boot after a power loss and the new display
+mounted external drive while in harbour. The installer takes a verified backup first.
+The background restore, the recovery at boot after a power loss and the new display
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.
 
-0.10.0 is the release to install and to update to (0.9.1 is the previous stable release). 0.9.0 was published as a pre-release on 2026-11-16
+0.9.0 was published as a pre-release on 2026-11-16
 and cannot be installed with Docker Compose older than 2.35 (Debian's packaged 2.26.1 is one): the
 installer's check stopped with no reason shown and nothing was changed. 0.9.1 fixes that, and everything
 below applies to an update to 0.9.1 or newer from 0.8.0 or earlier; from 0.9.0 there is nothing extra to do. See
@@ -873,11 +887,11 @@ git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
 ```
 
-To work from the 0.11.1 release, check out its tag:
+To work from the 0.12.0 release, check out its tag:
 
 ```bash
 git fetch --tags
-git checkout v0.11.1
+git checkout v0.12.0
 ```
 
 `v0.9.0` adds the restore recovery journal, unattended-operation settings, Telegram alerts, Tailscale remote access, Node-RED and the marine essentials bundle; see the [CHANGELOG](CHANGELOG.md). Once
@@ -886,12 +900,12 @@ with OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.11.1
+scripts/verify-release-tag.sh v0.12.0
 # maintainers and owners: also bind the tag to the commit you recorded when it was built
 # (the full 40-character SHA from your release notes, not one read back from the tag itself)
-scripts/verify-release-tag.sh v0.11.1 .github/allowed_signers "$RECORDED_COMMIT"
+scripts/verify-release-tag.sh v0.12.0 .github/allowed_signers "$RECORDED_COMMIT"
 # equivalent plain git command:
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.11.1
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.12.0
 ```
 
 The script prints the signer and key fingerprint, and exits non-zero for an unsigned,
@@ -2035,7 +2049,7 @@ itself, the link uses the boat hostname on supported local connections. For a
 Boat Chat-only SSH tunnel or an HTTPS proxy, Overview explains how to reach Home
 Assistant separately. Boat Chat never includes credentials in the link.
 
-![Boat Chat Overview in a browser](docs/images/boat-chat-overview.png)
+![Boat Chat Overview with fictional readings and a Home Assistant dashboard link](docs/images/boat-chat-overview.png)
 
 Settings, the admin code, API access rules, telemetry refresh, optional host metrics, timezone
 and units are in [Boat Chat setup](docs/BOAT_CHAT.md); providers are in
@@ -3574,7 +3588,7 @@ not mounted (see [Backups](#backups)).
 2. **Re-run the pinned release installer.** On the Pi, over `ssh -t`:
 
    ```bash
-   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
+   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh | sudo bash
    ```
 
    The installer finds the installed system, never overwrites it silently, and offers
@@ -3587,7 +3601,7 @@ not mounted (see [Backups](#backups)).
    before anything is stopped, whether to mount it, pick a USB drive, check again, or back up
    to the system disk once (see [Backups](#backups)); `--yes` and `--defaults` never choose and
    the update stops with the reason. Plain `sudo vesselstackctl update` with no argument fails: the command needs the release
-   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.11.1`.
+   directory, for example `sudo vesselstackctl update /opt/vesselstack-release/0.12.0`.
    Without internet, use `--offline --bundle ...` as described under
    [Offline install](#offline-install-no-internet-on-the-boat).
 
@@ -3605,10 +3619,10 @@ not mounted (see [Backups](#backups)).
    commands at the same time. Transient updater files under `/var/lib/vesselstack` are not
    backed up; configuration and data are.
 
-| Installed version | Update to 0.12.0 after publication |
+| Installed version | Update to 0.12.0 |
 |---|---|
-| 0.11.0, 0.11.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120)); read the 0.12.0 and 0.11.1 [changelog](CHANGELOG.md#0120-candidate) notes first |
-| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0, 0.11.1 and 0.12.0 [changelog](CHANGELOG.md#0120-candidate) notes first |
+| 0.11.0, 0.11.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120)); read the 0.12.0 and 0.11.1 [changelog](CHANGELOG.md#0120---2026-12-09) notes first |
+| 0.10.0, 0.10.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.12.0](docs/UPDATING.md#upgrading-to-0120) and [Upgrading to 0.11.0](docs/UPDATING.md#upgrading-to-0110)); read the 0.11.0, 0.11.1 and 0.12.0 [changelog](CHANGELOG.md#0120---2026-12-09) notes first |
 | 0.9.1 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (see [Upgrading to 0.10.0](docs/UPDATING.md#upgrading-to-0100)); read the 0.10.0, 0.10.1, 0.11.0 and 0.11.1 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) first |
 | 0.9.0 | Control Panel, the pinned installer or `sudo vesselstackctl update <release dir>` (nothing extra; see [Upgrading to 0.9.0](#upgrading-to-090)) |
 | 0.8.0 | Control Panel or the pinned installer |
@@ -3618,9 +3632,9 @@ not mounted (see [Backups](#backups)).
 | 0.5.5, 0.5.6 | Same as 0.5.7: the browser updater was introduced in 0.5.5 |
 | 0.5.4 or earlier, including 0.4.x | Run the pinned installer from the CLI once (these versions cannot update from the browser); read [Upgrading from 0.6.x or older](docs/UPDATING.md#upgrading-from-06x-or-older) first |
 
-The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 is the stable release, so the Control Panel lists it without **Include early test releases** ticked; 0.10.1, 0.11.0, 0.11.1 and the 0.12.0 candidate are listed only with that option ticked after publication. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
+The 0.10.0 upgrade notes in the [changelog](CHANGELOG.md#0100---2026-12-06) apply from every row below 0.10.0, including the Signal K read-token approval. 0.10.0 and 0.12.0 are stable releases; 0.10.1, 0.11.0 and 0.11.1 remain historical pre-releases. The first update into 0.9.0 or newer from an older release is run by the previous Control Panel, so **Finish this update** applies from the next update on.
 
-A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.11.1` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
+A checksum shows a download is intact; it is not signed provenance. The signature on the `v0.12.0` tag (see [Download VesselStack](#3-download-vesselstack)) is the provenance check, and the installer does not perform it for you.
 
 Updating to 0.12.0 uses the full installer and preserves the verified-backup rollback path. The 0.6.4 installer replaced the `vesselstackctl` command atomically; retain that historical note when diagnosing an older upgrade.
 
@@ -3638,7 +3652,7 @@ There is no automatic rollback. To update from a reviewed source checkout with
 ### Offline install (no internet on the boat)
 
 Prepare a bundle on a connected machine, carry it to the boat, and install with
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.1.tar.gz`.
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.12.0.tar.gz`.
 The bundle must be root-owned and not group/world-writable. Steps: [Updating and offline install](docs/UPDATING.md#offline-install-no-internet-on-the-boat).
 The bundle does not include Tailscale: [remote access](#remote-access-with-tailscale) needs internet to install, so run `sudo vesselstackctl remote enable` before going offline.
 
@@ -4045,7 +4059,7 @@ is available from 0.11.0 as well.
 
 ## Set up boat data
 
-![Control Panel Set up boat data tab with the source choice, the evidence grid and the Add features cards (fictional demo data)](docs/images/control-panel-setup.png)
+![Control Panel Set up boat data tab showing the latest sample reading, its source and the selected setup route](docs/images/control-panel-setup.png)
 
 *The Set up boat data guide, shown with fictional demo data. Detail: [Control Panel guide](docs/CONTROL_PANEL.md#set-up-boat-data).*
 

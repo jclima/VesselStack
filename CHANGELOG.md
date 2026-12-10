@@ -5,9 +5,9 @@ Semantic Versioning.
 
 ## Unreleased
 
-## 0.12.0 (candidate)
+## 0.12.0 - 2026-12-09
 
-Candidate changes for the next pre-release. Publication, stable status, and date remain pending release gates.
+Stable release, promoted to GitHub Latest on 2026-12-09 after explicit owner approval while the 48-hour health soak was still running.
 
 ### Added
 
@@ -18,9 +18,10 @@ Candidate changes for the next pre-release. Publication, stable status, and date
 
 - Signal K Bluetooth access applies only to the managed Docker mode. Native and existing Signal K installations retain their own integration and plugin setup. A BLE plugin remains required for Signal K device readings.
 
-### Release gates
+### Release validation
 
-- The signed-tag workflow builds the release assets. Stable promotion requires the [physical Raspberry Pi acceptance checks](VALIDATION.md#needs-a-raspberry-pi), including real Bluetooth discovery after reboot, and the [48-hour soak](docs/DEPLOYMENT.md#34-soak-48-h-or-more).
+- The signed-tag workflow built the release assets. A lab Pi 4 upgraded from 0.10.0 with a verified backup. The wizard resumed after refresh, Display Preview showed an unsaved draft, and Boat Chat opened Home Assistant at its first-owner setup screen.
+- Live telemetry replay, the Home Assistant dashboard after sign-in, and on-device display behavior remain unverified. See the [physical Raspberry Pi acceptance checks](VALIDATION.md#needs-a-raspberry-pi).
 - See the [0.12.0 upgrade notes](docs/UPDATING.md#upgrading-to-0120) for opt-outs and how to restore a verified pre-update backup.
 
 ### Owner experience
