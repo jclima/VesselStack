@@ -214,7 +214,7 @@ command; release/schema/dependency changes still need separate review.
 ## Wizard internals
 
 Reference for the installer's terminal and browser wizards. Owners normally need only the
-[quick start](../README.md#quick-start-one-command-on-the-raspberry-pi).
+[quick start](REFERENCE.md#quick-start-one-command-on-the-raspberry-pi).
 
 ### Terminal wizard in the guided installer
 
@@ -287,7 +287,7 @@ printed URL itself (including the `#token=` part); a bookmarked older address st
 prerequisites, and writes a complete private `vesselstack.env`. It does not
 change boot firmware, firewall rules, marine wiring, or start services. Then run
 `sudo ./install.sh --config vesselstack.env --dry-run` and `--start` as described
-in the [README](../README.md#5-run-preflight).
+in the [README](REFERENCE.md#5-run-preflight).
 
 ## Developer validation
 

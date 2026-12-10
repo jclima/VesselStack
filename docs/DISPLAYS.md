@@ -61,7 +61,7 @@ Enable it:
 1. Set `DISPLAYS_ENABLE=true` in `/opt/vesselstack/config/vesselstack.env` (or
    the Displays section of the Control Panel). If Signal K security is on, also
    the bridge uses `DISPLAYS_SIGNALK_TOKEN` or, when that is empty, the shared
-   `SIGNALK_READ_TOKEN` ([Signal K read token](../README.md#signal-k-read-token)).
+   `SIGNALK_READ_TOKEN` ([Signal K read token](REFERENCE.md#signal-k-read-token)).
 2. Run `sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env
    --start` (or Control Panel Apply). On the first run the installer seeds
    `/opt/vesselstack/config/displays.json` (mode 0644, no secrets) with the

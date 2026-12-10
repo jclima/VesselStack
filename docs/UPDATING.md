@@ -1,17 +1,18 @@
 # Updating and offline install
 
-Purpose: update a running VesselStack with a reviewed release, roll back, and install on a boat with no internet using an offline bundle. Back up first: see [Backups](../README.md#backups).
+Purpose: update a running VesselStack with a reviewed release, roll back, and install on a boat with no internet using an offline bundle. Back up first: see [Backups](REFERENCE.md#backups).
 
 [Back to README](../README.md) · [Documentation index](README.md)
 
-Back up first (see [Backups](../README.md#backups)); updating and rolling back are summarised
-in the README under [Updating](../README.md#updating). If you are on 0.6.x or older, read
+Back up first (see [Backups](REFERENCE.md#backups)); updating and rolling back are summarised
+in the README under [Updating](REFERENCE.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
 ## Upgrading to 0.12.0
 
-0.12.0 is being prepared as a pre-release. Once published, select it explicitly in the Control Panel with
-**Include early test releases**, or use `sudo vesselstackctl update <release dir>` with the reviewed release.
+0.12.0 is the stable release (Latest since 2026-12-09). It is listed in the
+Control Panel by default. You can also use the pinned installer below or run
+`sudo vesselstackctl update <release dir>` with the reviewed release.
 
 Bluetooth settings are retained across updates. `auto` enables the scoped proxy when the host has BlueZ, D-Bus, and a local adapter.
 If the installed settings contain `HOMEASSISTANT_BLUETOOTH=false` and you want discovery, change it to `auto` before applying
@@ -24,7 +25,7 @@ verified pre-update backup to roll back. The installer refuses downgrades.
 
 ## Upgrading to 0.11.1
 
-0.11.1 is a patch release on 0.11.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From
+0.11.1 is a patch release on 0.11.0 and was published as a pre-release. From
 0.11.0, 0.10.0 or 0.10.1, update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. A fresh managed install preloads `signalk-vesseltwin` 0.2.4 and continues
@@ -35,7 +36,7 @@ shapes. The update path is still to be exercised on the maintainer's boat Pi. To
 
 ## Upgrading to 0.11.0
 
-0.11.0 is a minor release on 0.10.1 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.11.1 is promoted. From
+0.11.0 is a minor release on 0.10.1 and was published as a pre-release. From
 0.10.0 or 0.10.1, update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. Everything new is opt-in and off after the update: `ha-setup`,
@@ -44,12 +45,12 @@ shapes. The update path is still to be exercised on the maintainer's boat Pi. To
 (they write `config/equipment.json` and `config/owner-setup.json` only when you use them). From 0.11.1 a fresh managed install
 preloads `signalk-vesseltwin` 0.2.4 and continues locally when that optional archive cannot be fetched (an installed plugin is
 never replaced; 0.11.0 preloads 0.2.3 and stops instead). A first install of a new Pi uses the `releases/latest`
-URL (0.10.0 until 0.11.1 is promoted); updating uses the pinned installer. The update path is still to be exercised on the maintainer's boat Pi. To go back,
+URL for the current stable release. To install 0.11.0 explicitly, use its pinned installer. The update path is still to be exercised on the maintainer's boat Pi. To go back,
 restore the pre-update backup (downgrades are refused); see the [changelog](../CHANGELOG.md#0110---2026-12-07).
 
 ## Upgrading to 0.10.1
 
-0.10.1 is a patch release on 0.10.0 and a pre-release; 0.10.0 stays the stable release (Latest) until 0.10.1 is promoted, and 0.9.1 is the previous stable release. From 0.10.0,
+0.10.1 is a patch release on 0.10.0 and was published as a pre-release. From 0.10.0,
 update with the pinned installer below, `sudo vesselstackctl update <release dir>` or the Control Panel
 (tick **Include early test releases**); there are no new steps and no new token approval. From 0.9.x, read
 [Upgrading to 0.10.0](#upgrading-to-0100) as well. A plain installer rerun now starts or stops the opt-in timers
@@ -59,13 +60,13 @@ boat Pi. To use the new opt-in Bluetooth for Home Assistant, set `HOMEASSISTANT_
 override and recreates Home Assistant), or, after updating, set it and run `sudo ./install.sh --config
 /opt/vesselstack/config/vesselstack.env --start` from the release directory (`vesselstackctl start` alone does not
 render the override, only the installer does); it gives Home Assistant root-equivalent control of the host (see the
-[README](../README.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
+[README](REFERENCE.md#bluetooth-for-home-assistant)). To go back, restore the pre-update backup (downgrades are refused); see the
 [changelog](../CHANGELOG.md#0101---2026-12-07).
 
 ## Upgrading to 0.10.0
 
-0.10.0 is the stable release (Latest since 2026-12-06); the previous stable release is 0.9.1. It was
-published directly as Latest, without the 48-hour soak. From 0.9.0 or 0.9.1, update with the pinned
+0.10.0 was marked Latest on 2026-12-06, following 0.9.1. It was published directly
+as Latest before completing the 48-hour soak. From 0.9.0 or 0.9.1, update with the pinned
 installer below, `sudo vesselstackctl update <release dir>` or the Control Panel; from 0.8.0 or older, read [Upgrading to 0.9.0](#upgrading-to-090) first. Read the
 upgrade notes and rollback steps in the [changelog](../CHANGELOG.md#0100---2026-12-06): a boat with
 Signal K security has to approve a new read token after the update. The sections marked (0.10.0) below
@@ -78,7 +79,7 @@ Raspberry Pi. The background restore, the recovery at boot after a power loss an
 firmware have not yet been run on a real boat computer or display: keep the pre-update backup and try a
 restore in harbour before you rely on it.
 
-0.10.0 is the release to install and update to (0.9.1 is the previous stable release). 0.9.0 was published as a pre-release on 2026-11-16
+0.9.0 was published as a pre-release on 2026-11-16
 and cannot be installed with Docker Compose older than 2.35.
 
 - 0.9.0 itself fails the installer's Compose check on Docker Compose older than 2.35, including
@@ -94,7 +95,7 @@ and cannot be installed with Docker Compose older than 2.35.
 - While a restore is unfinished (a pending restore journal), commands that change the system and
   the installer refuse to run. Run `sudo /var/lib/vesselstack/restore/current/recover status`, then
   `recover rollback` if you need to go back. See
-  [If a restore is interrupted](../README.md#if-a-restore-is-interrupted).
+  [If a restore is interrupted](REFERENCE.md#if-a-restore-is-interrupted).
 - `vesselstackctl status` exits non-zero while an installation or restore is unfinished. The Control
   Panel, a browser-started update and the boat profile command also report that VesselStack is busy
   then.
@@ -103,26 +104,26 @@ and cannot be installed with Docker Compose older than 2.35.
   during a restore, the next boot rolls it back (`boot-vesselstack-restore.service`, installed and
   enabled by the installer). Set `VESSELSTACK_RESTORE_AT_BOOT="hold"` to opt out, or use
   `--foreground`. Services still start before that recovery stops them. See
-  [Recovery at boot](../README.md#recovery-at-boot).
+  [Recovery at boot](REFERENCE.md#recovery-at-boot).
 - A restore now has a time limit, `VESSELSTACK_RESTORE_TIMEOUT` (default 2700 seconds = 45 minutes,
   from stopping the running stack to starting the restored one; extraction and verification are not
   timed). A restore that runs out of time rolls back. systemd stops a background worker that is still
   there after the limit, the rollback budget (at most 30 minutes) and 5 minutes; that does not roll
   back, so run `sudo /var/lib/vesselstack/restore/current/recover rollback` or reboot. Set
   `VESSELSTACK_RESTORE_TIMEOUT=0` to turn it off. See
-  [Restore time limit](../README.md#restore-time-limit).
+  [Restore time limit](REFERENCE.md#restore-time-limit).
 - Signal K and AIS-catcher may move to this release's versions at the first update. An older
   installer wrote their versions into your settings file. The first update to 0.9.0 clears a
   `SIGNALK_VERSION` or `AIS_IMAGE` that it wrote, so both follow the release from now on. A value
   you chose is kept. To keep a specific version, set it in the settings file and rerun the
-  installer. See [Component versions](../README.md#component-versions).
+  installer. See [Component versions](REFERENCE.md#component-versions).
 - Displays need a rebuild and reflash (`sudo vesselstackctl display build ID`, then `display flash
   ID`) to get the new alarm banner. The new firmware needs this release's bridge. To go back, reflash
   with `sudo vesselstackctl display flash ID --previous`. See
-  [Instrument displays (preview)](../README.md#instrument-displays-preview).
+  [Instrument displays (preview)](REFERENCE.md#instrument-displays-preview).
 
 All upgrade notes, the list of settings to turn each new feature off, and rollback are in
-[Upgrading to 0.9.0](../README.md#upgrading-to-090) and in the `0.9.0` section of
+[Upgrading to 0.9.0](REFERENCE.md#upgrading-to-090) and in the `0.9.0` section of
 [CHANGELOG.md](../CHANGELOG.md).
 
 ## From the pinned installer
@@ -132,7 +133,7 @@ Re-run the pinned release installer over `ssh -t`. It finds the installed system
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -146,7 +147,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/<version>`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.11.1
+sudo vesselstackctl update /opt/vesselstack-release/0.12.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -194,7 +195,7 @@ folder on the way to the backup folder; otherwise the backup is refused. Without
 Panel they stop and print a `To fix:` line instead. A direct `sudo vesselstackctl update <dir>` from
 an installed 0.6.0 or earlier controller has no menu: use the pinned installer, mount the drive
 first, or run `sudo env VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true vesselstackctl update <dir>`.
-See [Backups](../README.md#backups).
+See [Backups](REFERENCE.md#backups).
 
 From 0.6.2 the Control Panel's **Back up & install** and **update from folder** show a dialog for an
 unmounted backup drive (mount from `/etc/fstab`, mount a listed USB drive, back up to the system disk
@@ -538,7 +539,7 @@ token after updating: the installer asks Signal K for one when sign-in is requir
 read access** as **Read Only**, expiration **NEVER**, under Signal K **Security > Access Requests** within one
 hour, or run `sudo vesselstackctl signalk-token request` later. `status` and `doctor` show a WARN-only
 **Signal K data** line. Rollback: `sudo vesselstackctl signalk-token clear`, then revoke the device under
-**Security > Devices**. See [Signal K read token](../README.md#signal-k-read-token).
+**Security > Devices**. See [Signal K read token](REFERENCE.md#signal-k-read-token).
 
 ## History downsample task version 3 (0.10.0)
 
@@ -574,7 +575,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 Prepare a bundle on the home lab or any connected machine, carry it to the
 boat, then install without any network access. The guided installer does the
 checks, `--verify`, `--load` and install for you:
-`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.11.1.tar.gz`
+`sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle --tarball /path/to/vesselstack-0.12.0.tar.gz`
 (copy `get-vesselstack.sh`, the tarball with its `.sha256` and the bundle on the
 carry media; the bundle must be root-owned and not group/world-writable, and
 packages and Docker must already be installed). The manual steps follow:
@@ -662,7 +663,7 @@ and `ssh-keygen` (part of OpenSSH):
 
 ```bash
 git fetch --tags
-scripts/verify-release-tag.sh v0.11.1
+scripts/verify-release-tag.sh v0.12.0
 ```
 
 The script takes `TAG [ALLOWED_SIGNERS_FILE [EXPECTED_COMMIT]]`. It checks that the tag is

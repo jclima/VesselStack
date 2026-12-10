@@ -81,7 +81,7 @@ Power depends on the Pi model:
   [power supply article](https://copperhilltech.com/blog/raspberry-pi-and-picanm-in-marine-nmea-2000-systems-power-supply-considerations/).
 - Never feed the Pi from two sources, for example the SMPS variant plus USB-C.
 - For under-voltage warnings, clean shutdown and the hardware watchdog, see
-  [Unattended operation and power](../README.md#unattended-operation-and-power).
+  [Unattended operation and power](REFERENCE.md#unattended-operation-and-power).
 
 Caveats:
 

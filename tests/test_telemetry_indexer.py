@@ -104,7 +104,7 @@ class TelemetryIndexerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out, '{"ok":true,"count":4,"failed":0,"error_class":"ha_token_missing","skipped":3}\n')
         self.assertIn("telemetry index skipped 3 items: Home Assistant token not set", err)
-        self.assertIn("README", err)
+        self.assertIn("docs/REFERENCE.md", err)
 
     def test_history_missing_ha_token_and_signalk_token_both_skip(self):
         payload = {"items": [{"ok": False, "error": "x", "error_kind": "ha_token_missing"},

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The optional Node-RED component (README "Node-RED (optional)")."""
+"""The optional Node-RED component (REFERENCE "Node-RED (optional)")."""
 from __future__ import annotations
 
 import importlib.util
@@ -418,7 +418,7 @@ const cases = [
 
 class FirewallAndDocsTests(unittest.TestCase):
     def test_readme_documents_the_feature(self):
-        readme = (ROOT / "README.md").read_text()
+        readme = (ROOT / "docs" / "REFERENCE.md").read_text()
         for needle in ("Node-RED (optional)", "NODERED_ENABLE", "NODERED_ADMIN_PASSWORD", "vesselstack-nodered"):
             self.assertIn(needle, readme)
 

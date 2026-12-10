@@ -912,7 +912,7 @@ die_update_failed() {
             "$back"
     fi
     die "The update stopped before changing anything. The installed version is unchanged." \
-        "Your data and the pre-update backup are untouched. See the README sections on updating and restoring."
+        "Your data and the pre-update backup are untouched. See docs/UPDATING.md for update and rollback instructions."
 }
 
 # ---------------------------------------------------------------- steps
@@ -1063,7 +1063,7 @@ step_preflight() {
         fi
         if [ "$(printf '%s\n%s\n' "$COMPARE_VERSION" "$VERSION" | sort -V | head -n1)" != "$COMPARE_VERSION" ]; then
             die "VesselStack $INSTALLED_VERSION is installed, which is newer than $VERSION. Downgrades are not supported." \
-                "Restore a backup instead (see the README), or pass the newer --version."
+                "Restore a backup instead (see docs/UPDATING.md), or pass the newer --version."
         fi
         UPGRADE=1
         say ""
@@ -1739,11 +1739,11 @@ final_report() {
     say ""
     say "Next steps:"
     info "1. First-run setup of Home Assistant, Grafana and Boat Chat happens in a browser, whenever you like,"
-    info "   on any computer on the boat network (the addresses are listed above; the README explains each one)."
+    info "   on any computer on the boat network (the addresses are listed above; see docs/GETTING_STARTED.md for access instructions)."
     info "2. Connect NMEA 2000 only after the bench checks: docs/INSTALLATION.md, section 7."
     info "3. Make and verify a backup:  sudo vesselstackctl backup   then   sudo vesselstackctl verify-backup FILE"
     info "4. Later upgrades: re-run this installer with a newer --version, or use 'sudo vesselstackctl update DIR'."
-    info "Roll back: 'sudo vesselstackctl stop' stops everything; see the README (restore, uninstall)."
+    info "Roll back: 'sudo vesselstackctl stop' stops everything; see docs/UPDATING.md for restore or docs/REFERENCE.md for uninstall."
 }
 
 # Plain-text information for a headless Pi: nothing here has to be opened now.

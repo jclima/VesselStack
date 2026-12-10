@@ -125,13 +125,13 @@ After you claim Signal K, approve VesselStack's access request: in Signal K open
 Requests**, approve **VesselStack read access** with **Read Only** and expiration **NEVER** (within one
 hour). Without it Boat Chat, the displays and the alerts cannot read Signal K. `sudo vesselstackctl
 signalk-token status` exits 0 when reading works; `sudo vesselstackctl signalk-token request` asks again.
-See [Signal K read token](../README.md#signal-k-read-token).
+See [Signal K read token](REFERENCE.md#signal-k-read-token).
 
 The terminal wizard asks the same things; its wording and values may differ slightly.
 
 Optional, once Home Assistant is running and you have created its owner account: `sudo vesselstackctl ha-setup plan`
 shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
-ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](../README.md#starter-sensors-and-dashboard-ha-setup).
+ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](REFERENCE.md#starter-sensors-and-dashboard-ha-setup).
 
 From 0.11.0 the Control Panel also has an **Equipment** tab (pin a battery or generator-hours reading to the Homepage) and a
 **Set up boat data** guide (choose how data arrives and see what the boat computer can see). Both are optional; see
@@ -215,19 +215,19 @@ and verification details.
 
 ## After install: optional features
 
-These are off by default. Turn on only what you need. Each link goes to the README section with the
+These are off by default. Turn on only what you need. Each link goes to the technical reference section with the
 setting and the command.
 
-- Telegram alerts: [Alerts](../README.md#alerts).
-- Remote access with Tailscale: [Remote access with Tailscale](../README.md#remote-access-with-tailscale).
-- Node-RED: [Node-RED (optional)](../README.md#node-red-optional).
-- Marine essentials (NMEA 0183, KIP, Freeboard-SK, anchor alarm, logbook): [Marine essentials (optional)](../README.md#marine-essentials-optional).
-- Scheduled backups: [Scheduled backups](../README.md#scheduled-backups).
+- Telegram alerts: [Alerts](REFERENCE.md#alerts).
+- Remote access with Tailscale: [Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale).
+- Node-RED: [Node-RED (optional)](REFERENCE.md#node-red-optional).
+- Marine essentials (NMEA 0183, KIP, Freeboard-SK, anchor alarm, logbook): [Marine essentials (optional)](REFERENCE.md#marine-essentials-optional).
+- Scheduled backups: [Scheduled backups](REFERENCE.md#scheduled-backups).
 
 The hardware watchdog is the exception: on a Raspberry Pi that has `/dev/watchdog` it is armed by
 default (`VESSELSTACK_WATCHDOG=auto`), and an install or update turns it on without asking. Set
 `VESSELSTACK_WATCHDOG="false"` to opt out. See
-[Unattended operation and power](../README.md#unattended-operation-and-power).
+[Unattended operation and power](REFERENCE.md#unattended-operation-and-power).
 
 ## Keep data private
 
@@ -247,12 +247,12 @@ logbook records.
 
 ## If something goes wrong
 
-Start with the read-only checks in [Troubleshooting](../README.md#troubleshooting):
+Start with the read-only checks in [Troubleshooting](REFERENCE.md#troubleshooting):
 `sudo vesselstackctl status`, `sudo vesselstackctl doctor`, and `sudo vesselstackctl urls`,
 then inspect the relevant service logs. Stop before changing CAN or boot settings if `can0` is
 missing. For release failures, use the deployment backup and rollback path;
 do not delete `/opt/vesselstack-data` while investigating.
 
 For deeper manual setup, every variable, port, service, security note, and
-rollback command remains in the [full README reference](../README.md#4-configure-the-vessel) and
+rollback command remains in the [full README reference](REFERENCE.md#4-configure-the-vessel) and
 [Network access and security](NETWORK.md).

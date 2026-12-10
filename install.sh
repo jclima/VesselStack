@@ -21,7 +21,7 @@ OFFLINE=${VESSELSTACK_OFFLINE:-false}
 usage() {
     echo "Usage: sudo ./install.sh [--config FILE] [--dry-run] [--start] [--offline]"
     echo "  --offline  No network: install Python packages from VESSELSTACK_WHEELHOUSE and"
-    echo "             require container images to be loaded already (see README, Offline install)"
+    echo "             require container images to be loaded already (see docs/UPDATING.md, Offline install)"
 }
 
 # The arguments as given, so a fix made at a prompt can restart this installer unchanged.
@@ -69,7 +69,7 @@ except env_file.EnvFileError as exc:
     sys.stderr.write("The settings file was not read. Nothing was changed.\n")
     sys.stderr.write(f"To fix: edit the line named above in {sys.argv[1]} so it follows the settings file format "
                      "(a value that holds $, a backtick or a backslash goes in single quotes), then run again. "
-                     'See README.md, "4. Configure the vessel".\n')
+                     'See docs/REFERENCE.md, "4. Configure the vessel".\n')
     raise SystemExit(1)
 for record in records:
     key, value = record.key, record.value
@@ -1490,7 +1490,7 @@ env_values_preflight() {
         if [ "$secrets" -eq 1 ]; then
             echo "A password or token that a running service already uses must be changed in that service first (replacing it here alone would lock the service out); then edit it in $CONFIG_FILE." >&2
         fi
-        echo "To fix: edit them in $CONFIG_FILE (values cannot combine a single quote with a backslash, double quote, dollar sign or backtick, and cannot span lines), then run again. Nothing was changed. See README.md, \"4. Configure the vessel\"." >&2
+        echo "To fix: edit them in $CONFIG_FILE (values cannot combine a single quote with a backslash, double quote, dollar sign or backtick, and cannot span lines), then run again. Nothing was changed. See docs/REFERENCE.md, \"4. Configure the vessel\"." >&2
         exit 1
     fi
 }
@@ -3069,7 +3069,7 @@ configure_signalk_datapath() {
         0) return 0 ;;
         10) ;;
         11) echo "WARN: the Signal K data path was not configured (see above); 'vesselstackctl doctor' reports it until it is fixed." >&2; return 0 ;;
-        *) echo "WARN: could not check the Signal K data path; see above, then rerun the installer or follow README 'Signal K and InfluxDB'." >&2; return 0 ;;
+        *) echo "WARN: could not check the Signal K data path; see above, then rerun the installer or see docs/REFERENCE.md ('Signal K and InfluxDB')." >&2; return 0 ;;
     esac
     if [ "$SIGNALK_MODE" = docker ]; then
         compose stop signalk || true
@@ -3088,7 +3088,7 @@ configure_signalk_datapath() {
     case "$rc" in
         0|10) ;;
         11) echo "WARN: the Signal K data path was not configured (see above); 'vesselstackctl doctor' reports it until it is fixed." >&2 ;;
-        *) echo "WARN: the Signal K data path step failed (see above); Signal K was started again unchanged. Rerun the installer or follow README 'Signal K and InfluxDB'." >&2 ;;
+        *) echo "WARN: the Signal K data path step failed (see above); Signal K was started again unchanged. Rerun the installer or see docs/REFERENCE.md ('Signal K and InfluxDB')." >&2 ;;
     esac
     return 0
 }
@@ -3223,7 +3223,7 @@ if [ "$START" -eq 1 ]; then
         configure_influx_read_token
         if [ "$SIGNALK_MODE" != existing ] && [ "$SIGNALK_DATAPATH_AUTOCONFIG" = true ]; then
             if [ "$OFFLINE" = true ]; then
-                echo "WARN: offline install: the Signal K data path (signalk-to-influxdb2 plugin, CAN provider, InfluxDB token) was not configured because it needs the npm registry. Rerun online or follow README 'Signal K and InfluxDB'." >&2
+                echo "WARN: offline install: the Signal K data path (signalk-to-influxdb2 plugin, CAN provider, InfluxDB token) was not configured because it needs the npm registry. Rerun online or see docs/REFERENCE.md ('Signal K and InfluxDB')." >&2
             else
                 configure_signalk_datapath
             fi
@@ -3233,7 +3233,7 @@ if [ "$START" -eq 1 ]; then
     # on the data path run above when that ran; otherwise it runs alone.
     if [ "$SIGNALK_MODE" != existing ] && [ "$SIGNALK_MARINE_BUNDLE" = true ]; then
         if [ "$OFFLINE" = true ]; then
-            echo "WARN: offline install: the marine essentials bundle (anchor alarm, logbook, NMEA 0183 setup) was not configured because it needs the npm registry. Rerun online or follow README 'Marine essentials (optional)'." >&2
+            echo "WARN: offline install: the marine essentials bundle (anchor alarm, logbook, NMEA 0183 setup) was not configured because it needs the npm registry. Rerun online or see docs/REFERENCE.md ('Marine essentials (optional)')." >&2
         elif component_disabled influxdb || [ "$SIGNALK_DATAPATH_AUTOCONFIG" != true ]; then
             configure_signalk_datapath --bundle-only
         fi

@@ -35,7 +35,7 @@ releases** is opt-in. When the installed `0.11.1` release is current, the panel
 correctly reports "You're up to date on 0.11.1"; do not downgrade, retag, or force the
 same version. Exercise **Back up & install** only when a newer public release
 is available. A fresh `0.11.1` install is a CLI install. The supported sources for an
-update to 0.11.1 are in the README table under [Updating](../README.md#updating): `0.5.5` to
+update to 0.11.1 are in the README table under [Updating](REFERENCE.md#updating): `0.5.5` to
 `0.9.1` (including `0.9.1`, the usual lab source) update from the Control Panel or the pinned
 installer, and `0.5.4` or earlier needs the pinned installer from the CLI once. Tick
 **Include early test releases** to see a pre-release; it is listed as an

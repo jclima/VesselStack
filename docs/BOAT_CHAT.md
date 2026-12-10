@@ -223,7 +223,7 @@ protection.
 When Signal K anonymous reads are off, Boat Chat, the Telegram bot, the telemetry sample and indexer read
 with `SIGNALK_READ_TOKEN` from `boat-chat.env`. Without it Boat Chat answers "Signal K requires a read token
 (owner: sudo vesselstackctl signalk-token request)" and the telemetry sample skips with exit 0
-(`signalk_auth_required`). See [Signal K read token](../README.md#signal-k-read-token).
+(`signalk_auth_required`). See [Signal K read token](REFERENCE.md#signal-k-read-token).
 
 ## Settings and configuration precedence
 

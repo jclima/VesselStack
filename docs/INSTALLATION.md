@@ -196,7 +196,7 @@ Record the power circuit, fuse, device model, overlay lines, and rollback in the
 boat's electrical documentation.
 
 For under-voltage warnings, the optional GPIO shutdown button and the hardware watchdog, see
-[Unattended operation and power](../README.md#unattended-operation-and-power).
+[Unattended operation and power](REFERENCE.md#unattended-operation-and-power).
 
 ## 2. Assemble on the bench
 
@@ -351,7 +351,7 @@ installer has already asked Signal K for one: open Signal K **Security > Access 
 and approve **VesselStack read access** as **Read Only**, expiration **NEVER**. Check with
 `sudo vesselstackctl signalk-token status` (0 = readable); if the request expired, run
 `sudo vesselstackctl signalk-token request`. See
-[Signal K read token](../README.md#signal-k-read-token).
+[Signal K read token](REFERENCE.md#signal-k-read-token).
 
 ### What the installer checks before it changes anything
 
@@ -415,7 +415,7 @@ sudo vesselstackctl backup
 sudo vesselstackctl verify-backup /path/to/archive.tar.gz
 ```
 
-- To run backups on a schedule (off by default), see [Scheduled backups](../README.md#scheduled-backups).
+- To run backups on a schedule (off by default), see [Scheduled backups](REFERENCE.md#scheduled-backups).
 - Record the Pi hostname/IP, fuse location, power isolation point, CAN adapter,
   connector, installed version, backup location, and recovery owner.
 
@@ -536,8 +536,8 @@ its documented npm upgrade path; VesselStack never overwrites an installed copy.
 Prometheus metrics live in `<data>/prometheus` (owned by uid/gid 65534, created by the
 installer, included in backups) and are kept for `PROMETHEUS_RETENTION` (default `30d`).
 Releases before 0.4.4 used an anonymous Docker volume that is left untouched on upgrade;
-the old history stays there until `docker volume prune`. See the README section
-"Prometheus data and retention" (first-run setup).
+the old history stays there until `docker volume prune`. See the [Prometheus data
+and retention](REFERENCE.md#prometheus-data-and-retention) section.
 
 With `SIGNALK_MODE=docker`, if the `vesselstack-signalk` container keeps restarting
 and `sudo docker logs vesselstack-signalk` shows

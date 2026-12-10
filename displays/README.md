@@ -1,7 +1,7 @@
 # VesselStack displays (preview)
 
 Pure-logic core for configurable live-instrument displays. The full reference is
-[docs/DISPLAYS.md](../docs/DISPLAYS.md) (summary in the root [README](../README.md#instrument-displays-preview)); this page covers the code layout.
+[docs/DISPLAYS.md](../docs/DISPLAYS.md); this page covers the code layout.
 
 - `schema.py` - config and board-registry validation
 - `conversions.py` - unit conversions and rounding

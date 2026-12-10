@@ -23,7 +23,11 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-0.11.1 release status: `v0.11.1` is a pre-release on top of 0.10.0, the stable release (`v0.10.1` and `v0.11.0` are also pre-releases): `v0.10.0` was published directly as Latest on 2026-12-06, without a pre-release period, the 48 h soak or the section 7 acceptance. The 0.11.1 update path is still to be exercised on the maintainer's boat Pi. 0.11.1 is not Latest: the 48 h soak and the section 7 checks are still to do, and `v0.10.0` stays Latest until they pass; `v0.9.1` is the previous stable release. Signing, publication and the section 7 acceptance gate remain release-owner steps. `v0.9.0` is a superseded pre-release that cannot be installed with Docker Compose older than 2.35.
+**Current release.** GitHub Latest serves v0.12.0. See its
+[release notes](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) and
+[upgrade guide](UPDATING.md#upgrading-to-0120) for verification and rollback.
+This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
+promotion while the 48-hour lab health soak was still running.
 
 History: `v0.5.7` was published as an unsigned lab pre-release that was not marked latest, and
 `v0.4.4` stayed the release GitHub marks Latest through the 0.5.x series. The `v0.5.1` tag is
@@ -49,7 +53,7 @@ carrying bundles, rollback and the acceptance checklist.
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
 ```
 
-(`.../releases/latest/download/get-vesselstack.sh` points to whichever release GitHub marks Latest, which is 0.10.0 since 2026-12-06 and becomes 0.11.1 only when it is marked Latest; the pinned URL above always installs 0.11.1.)
+The pinned URL above installs the v0.11.1 example. The `releases/latest/download/get-vesselstack.sh` URL follows GitHub Latest and now serves v0.12.0.
 Do it over plain SSH (`ssh -t YOUR_USER@LAB_PI`): no screen, browser or tunnel is needed.
 It installs prerequisites, asks before installing Docker, verifies the release
 sha256 (compare it with the value recorded in section 2), asks the configuration
@@ -409,7 +413,7 @@ values, and record the `doctor` result and data-directory size each day.
 
 1. **Update from the previous version.** On a spare lab install (or before the
    soak), install the previous release `v0.9.1` the normal way, with its pinned
-   installer (as README [Quick start](../README.md#quick-start-one-command-on-the-raspberry-pi)
+   installer (as [Quick start](REFERENCE.md#quick-start-one-command-on-the-raspberry-pi)
    shows for a pinned version), then update with 0.11.1 from the unpacked release directory.
    The update's own verified backup (below) is the one to keep for the restore
    rehearsals in section 7:
@@ -450,7 +454,7 @@ values, and record the `doctor` result and data-directory size each day.
    close. `systemctl show run-vesselstack-restore -p RuntimeMaxUSec` shows the systemd backstop while
    a background restore runs; when it fires, run
    `sudo /var/lib/vesselstack/restore/current/recover rollback` (or reboot). See
-   [Restore time limit](../README.md#restore-time-limit).
+   [Restore time limit](REFERENCE.md#restore-time-limit).
 
    The restore swap runs in the background, so check that it survives a dropped connection. Over SSH
    start a restore, then kill the SSH client during it. Reconnect and run
@@ -620,7 +624,8 @@ backup, the recorded sha256 and a console/Ethernet path ready.
    into `VESSELSTACK_BACKUP`, but that is not a substitute for this one.
    Optional scheduled backups (`VESSELSTACK_BACKUP_SCHEDULE`, keep count
    `VESSELSTACK_BACKUP_KEEP`) need the drive permanently mounted and each run stops the
-   whole stack; see the README sections "Scheduled backups" and "Unattended operation and power"
+   whole stack; see [Scheduled backups](REFERENCE.md#scheduled-backups) and
+   [Unattended operation and power](REFERENCE.md#unattended-operation-and-power)
    (hardware watchdog, journal cap, under-voltage warnings in `vesselstackctl doctor`).
 
 2. **Verify the tarball against the value recorded at build time** (compare with
@@ -729,10 +734,10 @@ secrets. `vesselstack-update --rollback BACKUP_DIRECTORY` is only for code-only
 
 Since 0.9.0 a restore keeps a journal in `/var/lib/vesselstack/restore/current`. If a restore is
 interrupted, use `sudo /var/lib/vesselstack/restore/current/recover status` and `recover rollback`
-(README [If a restore is interrupted](../README.md#if-a-restore-is-interrupted)); while the journal
+(README [If a restore is interrupted](REFERENCE.md#if-a-restore-is-interrupted)); while the journal
 is pending, commands that change the system and the installer refuse to run. After a power loss
 the next boot rolls an interrupted restore back by itself (README
-[Recovery at boot](../README.md#recovery-at-boot)); check `sudo vesselstackctl status`.
+[Recovery at boot](REFERENCE.md#recovery-at-boot)); check `sudo vesselstackctl status`.
 
 ## 7. Acceptance checklist
 
@@ -758,7 +763,7 @@ changed by this command.
 - [ ] Optional, only if displays are used: lab Wi-Fi (OTA) display update rehearsed (section 3.5.5: USB first, OTA by IP and `.local`, offline device, rotated credentials, power cut, `flash --previous` rollback, and the alarm banner and bridge-loss checks of step 8) with timings recorded; otherwise displays stay USB-flashed on the boat.
 - [ ] Lab: Homepage and sign-in rehearsed (section 3.5.6): front door at `http://<hostname>.local` shows the tiles, removing and re-adding a component updates its tile, the allowed hosts refresh after a reboot, and, only when the lab Pi came from 0.6.2 or earlier, the update removed the Heimdall container and left `$VESSELSTACK_DATA/heimdall`.
 - [ ] Lab: passphrase sign-in with Remember and revoke from another device, a `panel-link --for chat` QR scanned by a phone, the Boat Chat crew passphrase, and a token rotation that signs devices out.
-- [ ] Lab, 0.9.0: **interrupted restore and rollback** (README [If a restore is interrupted](../README.md#if-a-restore-is-interrupted)). Scratch lab Pi only, with a verified backup from section 3.5.2. **[MUTATES HOST]**
+- [ ] Lab, 0.9.0: **interrupted restore and rollback** (README [If a restore is interrupted](REFERENCE.md#if-a-restore-is-interrupted)). Scratch lab Pi only, with a verified backup from section 3.5.2. **[MUTATES HOST]**
   1. Run `sudo vesselstackctl restore /path/to/vesselstack-STAMP.tar.gz --yes`; no `screen` or `tmux` is needed because the restore runs in the background unit `run-vesselstack-restore`. From a second SSH session, `sudo systemctl kill --signal=KILL run-vesselstack-restore.service` part-way (after it has stopped the stack). (With `--foreground`, `kill -9` the restore process instead.) The first terminal prints "The restore worker stopped in phase ...".
   2. `sudo /var/lib/vesselstack/restore/current/recover status` shows how far it got, then `sudo /var/lib/vesselstack/restore/current/recover rollback`. Expect the previous application and data folders back in place, the stack started, and no `*.pre-restore-*` folder left in the way.
   3. `sudo vesselstackctl doctor` is healthy, and `sudo vesselstackctl status` no longer prints `FAIL restore did not finish` and exits 0. While the journal was pending, `status` reported it and commands that change the system refused ("A restore did not finish"): note that too.
@@ -769,7 +774,7 @@ changed by this command.
   3. Follow the printed steps exactly, in order, in a second session, and record in your private lab notes whether each printed command worked as written. Pay particular attention to the `systemctl list-units 'vesselstack-*' --all --plain --no-legend` stop and check lines (does the list reach only `inactive` or `failed`?), the `sudo docker ps --no-trunc --format '{{.Names}} {{.Mounts}}'` line, the `sudo mv -T` folder and journal moves, and the final `install.sh --start`.
   4. Finish with `sudo vesselstackctl doctor` and `sudo vesselstackctl status`.
   5. File each discrepancy as an issue describing the command and the difference only. Do not attach logs, `doctor` output or paths that contain vessel data.
-- [ ] Lab, 0.9.0: **recovery at boot after a power loss** (README [Recovery at boot](../README.md#recovery-at-boot)). Scratch lab Pi only, with a verified backup from section 3.5.2. **[MUTATES HOST]**
+- [ ] Lab, 0.9.0: **recovery at boot after a power loss** (README [Recovery at boot](REFERENCE.md#recovery-at-boot)). Scratch lab Pi only, with a verified backup from section 3.5.2. **[MUTATES HOST]**
   1. Start `sudo vesselstackctl restore ARCHIVE --yes` in one session. In a second session run `sudo /var/lib/vesselstack/restore/current/recover status` until it shows phase `starting`, then cut the power.
   2. Power the Pi on again. After boot, run `sudo journalctl -b -u boot-vesselstack-restore` and `sudo cat /var/lib/vesselstack/restore/boot-recovery`: the result must be `rolled-back` and `phase_after` must be `archived`.
   3. Check that the application and data folders are the previous ones (the restored ones are kept as `*.failed-restore-<stamp>`), then run `sudo vesselstackctl status` and `sudo vesselstackctl doctor`. `status` must say "rolled back automatically at boot" and the stack must be running.
@@ -780,12 +785,12 @@ changed by this command.
   8. Record in your private lab notes how long the boot took with a pending journal compared with a normal boot. Do not attach logs or paths that contain vessel data.
 - [ ] Lab, 0.9.0: **leftover units after going back.** After restoring an older-release backup (the 0.8.0 backup from section 3.5.1) or rolling back from a newer one, run `systemctl list-units 'vesselstack-*' --all --plain --no-legend` and `sudo vesselstackctl doctor`. Expect the restore to have listed the managed features the older release does not have under "Turned off because the restored version does not have them" (for example scheduled backups and Telegram alerts for a 0.8.0 archive). Record whether any `vesselstack-*` unit that the installed release does not ship is still installed or enabled (`systemctl list-unit-files 'vesselstack-*'`), and file an issue if so. **[read-only]** after the restore itself.
 - [ ] Lab, 0.9.0: **new optional features, each off by default.** Enable, check and disable each one on the lab Pi only, and leave it off afterwards. Settings go in `vesselstack.env` or the Control Panel Settings page; rerun the installer (or **Apply**) after a change. **[MUTATES HOST]**
-  - Telegram alerts ([Alerts](../README.md#alerts)): set `ALERTS_ENABLE=true` and `ALERT_TELEGRAM_CHAT_IDS`, check with `sudo vesselstackctl alerts test` and `alerts status`, disable with `ALERTS_ENABLE=false` (or `sudo systemctl disable --now vesselstack-alerts.timer`). The separate "Ask Boat Chat from Telegram" switch is `TELEGRAM_ENABLE`.
-  - Tailscale remote access ([Remote access with Tailscale](../README.md#remote-access-with-tailscale)): `sudo vesselstackctl remote enable --dry-run`, then `remote enable` (needs internet), check with `sudo vesselstackctl remote status`, disable with `sudo vesselstackctl remote disable --purge`.
-  - Node-RED ([Node-RED (optional)](../README.md#node-red-optional)): `NODERED_ENABLE=true`; `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1880/flows` must print `401` and `sudo vesselstackctl doctor` shows no Node-RED WARN; disable with `NODERED_ENABLE=false` (flows in `${VESSELSTACK_DATA}/node-red` are kept).
-  - Marine essentials ([Marine essentials (optional)](../README.md#marine-essentials-optional)): `SIGNALK_MARINE_BUNDLE=true` (needs internet; it is skipped with a warning offline); `nc BOAT_ADDRESS 10110` shows NMEA 0183 sentences once Signal K has a position and `sudo vesselstackctl doctor` shows no new WARN; disable with `SIGNALK_MARINE_BUNDLE=false`.
-  - Scheduled backups ([Scheduled backups](../README.md#scheduled-backups)): `VESSELSTACK_BACKUP_SCHEDULE=daily` or `weekly` (the run stops the whole stack), check with `systemctl list-timers vesselstack-backup.timer` and `sudo vesselstackctl doctor`, disable with `VESSELSTACK_BACKUP_SCHEDULE=off`.
-  - Hardware watchdog ([Unattended operation and power](../README.md#unattended-operation-and-power)): on by default (`auto`) only on a Raspberry Pi with `/dev/watchdog`; check the "hardware watchdog" line of `sudo vesselstackctl doctor`; opt out with `VESSELSTACK_WATCHDOG=false`.
+  - Telegram alerts ([Alerts](REFERENCE.md#alerts)): set `ALERTS_ENABLE=true` and `ALERT_TELEGRAM_CHAT_IDS`, check with `sudo vesselstackctl alerts test` and `alerts status`, disable with `ALERTS_ENABLE=false` (or `sudo systemctl disable --now vesselstack-alerts.timer`). The separate "Ask Boat Chat from Telegram" switch is `TELEGRAM_ENABLE`.
+  - Tailscale remote access ([Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale)): `sudo vesselstackctl remote enable --dry-run`, then `remote enable` (needs internet), check with `sudo vesselstackctl remote status`, disable with `sudo vesselstackctl remote disable --purge`.
+  - Node-RED ([Node-RED (optional)](REFERENCE.md#node-red-optional)): `NODERED_ENABLE=true`; `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1880/flows` must print `401` and `sudo vesselstackctl doctor` shows no Node-RED WARN; disable with `NODERED_ENABLE=false` (flows in `${VESSELSTACK_DATA}/node-red` are kept).
+  - Marine essentials ([Marine essentials (optional)](REFERENCE.md#marine-essentials-optional)): `SIGNALK_MARINE_BUNDLE=true` (needs internet; it is skipped with a warning offline); `nc BOAT_ADDRESS 10110` shows NMEA 0183 sentences once Signal K has a position and `sudo vesselstackctl doctor` shows no new WARN; disable with `SIGNALK_MARINE_BUNDLE=false`.
+  - Scheduled backups ([Scheduled backups](REFERENCE.md#scheduled-backups)): `VESSELSTACK_BACKUP_SCHEDULE=daily` or `weekly` (the run stops the whole stack), check with `systemctl list-timers vesselstack-backup.timer` and `sudo vesselstackctl doctor`, disable with `VESSELSTACK_BACKUP_SCHEDULE=off`.
+  - Hardware watchdog ([Unattended operation and power](REFERENCE.md#unattended-operation-and-power)): on by default (`auto`) only on a Raspberry Pi with `/dev/watchdog`; check the "hardware watchdog" line of `sudo vesselstackctl doctor`; opt out with `VESSELSTACK_WATCHDOG=false`.
 - [ ] Rollback path (backup + previous release + previous offline bundle) is on board.
 
 ## 8. Remote access, secrets, and known gaps
