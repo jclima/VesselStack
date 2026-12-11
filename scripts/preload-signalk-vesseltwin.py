@@ -4,9 +4,9 @@ from __future__ import annotations
 import argparse, base64, ctypes, errno, hashlib, http.client, io, json, os, shutil, stat, sys, tarfile, tempfile, urllib.error, urllib.request
 from pathlib import Path
 
-URL = "https://registry.npmjs.org/signalk-vesseltwin/-/signalk-vesseltwin-0.2.4.tgz"
-SHA512 = "w9WDLsKlgAcjJtTOmRK+CmB6sDUqdrBAdhvk1zrBiITJgozFmH+nleIH5I6bPC/tbDhmFEOTbgupYWvMxI8fxQ=="
-NAME, VERSION = "signalk-vesseltwin", "0.2.4"
+URL = "https://registry.npmjs.org/signalk-vesseltwin/-/signalk-vesseltwin-0.3.0.tgz"
+SHA512 = "i6guHP7+66WDJOjsC0U7mT+DYx65tZm54L6DVCHmtugaVyVWgWLwVD3uqKByuh12oJdf2tlve4fUMw3+8ZIftw=="
+NAME, VERSION = "signalk-vesseltwin", "0.3.0"
 EXIT_INSTALLED = 10  # exit status when this run newly installed the plugin (callers may restart Signal K)
 EXIT_UNAVAILABLE = 12  # optional archive could not be reached/read; callers may continue locally
 MAX_ARCHIVE, MAX_UNPACKED, MAX_MEMBERS = 2 * 1024 * 1024, 8 * 1024 * 1024, 2000
@@ -17,7 +17,7 @@ def fail(message: str) -> "NoReturn":
 def checked(raw: bytes) -> bytes:
     if len(raw) > MAX_ARCHIVE: fail("archive exceeds the 2 MiB safety limit")
     if base64.b64encode(hashlib.sha512(raw).digest()).decode() != SHA512:
-        fail("archive integrity check failed (expected the immutable 0.2.4 pin)")
+        fail("archive integrity check failed (expected the immutable 0.3.0 pin)")
     return raw
 
 def validate(raw: bytes) -> list[tuple[str, bytes, bool]]:
@@ -51,7 +51,7 @@ def validate(raw: bytes) -> list[tuple[str, bytes, bool]]:
     try: metadata = json.loads(next(d for p, d, _ in entries if p == "package/package.json"))
     except Exception as exc: fail(f"package.json is unreadable: {exc}")
     if metadata.get("name") != NAME or metadata.get("version") != VERSION:
-        fail("package.json identity does not match signalk-vesseltwin 0.2.4")
+        fail("package.json identity does not match signalk-vesseltwin 0.3.0")
     if metadata.get("dependencies") or metadata.get("optionalDependencies"):
         fail("pinned plugin unexpectedly declares runtime dependencies")
     return entries

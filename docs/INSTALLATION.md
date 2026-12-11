@@ -519,8 +519,8 @@ doctor`. 0.4.3 and later build the index during installation, on upgrade and on
 
 ## Managed Signal K and VesselTwin preload
 
-Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.2.4 (from
-0.11.1; 0.2.3 in 0.11.0) when `SIGNALK_VESSELTWIN_PRELOAD=true` and the optional
+Managed Docker/native Signal K preloads pinned `signalk-vesseltwin` 0.3.0 (from
+0.13.0; 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0) when `SIGNALK_VESSELTWIN_PRELOAD=true` and the optional
 npm archive is reachable.
 Preload, enablement, pairing, and reading permissions are separate steps; see
 [VESSELTWIN.md](VESSELTWIN.md). From 0.11.1, offline or network-unavailable

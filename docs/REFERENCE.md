@@ -183,7 +183,7 @@ These features are off or inert until you deliberately enable them. Neither is n
 An optional VesselTwin connection uses the
 [VesselTwin for Signal K plugin](https://github.com/jclima/signalk-vesseltwin),
 pairing, and explicit reading opt-ins. Managed Docker/native Signal K modes preload the pinned
-plugin (version 0.2.4 from 0.11.1; 0.2.3 in 0.11.0 and earlier) by default when the npm archive is reachable; VesselStack does not enable, pair, or authorize readings for you.
+plugin (version 0.3.0 from 0.13.0; 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0 and earlier) by default when the npm archive is reachable; VesselStack does not enable, pair, or authorize readings for you.
 See the [VesselTwin integration guide](VESSELTWIN.md)
 for setup and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents,
 equipment and logbook records.
@@ -882,7 +882,7 @@ nano vesselstack.env
 | `INFLUXDB_URL` | InfluxDB address used by Boat Chat and the alerts; default `http://127.0.0.1:8086` when absent |
 | `HOME_ASSISTANT_URL` | Home Assistant address used by Boat Chat and the displays bridge; default `http://127.0.0.1:8123` when absent |
 | `VESSELSTACK_UNTRUSTED_INTERFACE` | Network interface the firewall treats as untrusted; default `wlan0` when absent. 1-15 characters from letters, digits, `_`, `.`, `:` and `-`, not starting with `-` |
-| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` (0.2.4 from 0.11.1, 0.2.3 before) when reachable (default `true`); from 0.11.1 an offline/unreachable optional archive warns and retries on a later run (0.11.0 stops instead); from 0.11.1 the Homepage also shows a VesselTwin connection guide link while it is `true` (also in existing mode and when the plugin is not installed; `false` hides it); existing mode ignores it, and `false` skips without uninstalling |
+| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` (0.3.0 from 0.13.0, 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 before) when reachable (default `true`); from 0.11.1 an offline/unreachable optional archive warns and retries on a later run (0.11.0 stops instead); from 0.11.1 the Homepage also shows a VesselTwin connection guide link while it is `true` (also in existing mode and when the plugin is not installed; `false` hides it); existing mode ignores it, and `false` skips without uninstalling |
 | `SIGNALK_DATAPATH_AUTOCONFIG` | Managed Docker/native modes install `signalk-to-influxdb2` 2.3.0, add the NMEA 2000 provider and write the plugin's InfluxDB configuration (default `true`, see [Signal K and InfluxDB](#signal-k-and-influxdb)); existing mode ignores it, and `false` skips without removing anything |
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
@@ -1538,7 +1538,7 @@ grants to the managed modes' writer. A write-only token makes the plugin retry i
 and write nothing.
 
 Managed Docker and native installs preload the pinned, zero-runtime-dependency
-`signalk-vesseltwin` package (0.2.4 from 0.11.1; 0.2.3 in 0.11.0 and earlier) before
+`signalk-vesseltwin` package (0.3.0 from 0.13.0; 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0 and earlier) before
 Signal K starts when the npm archive is available. The archive is integrity-checked before publication; an existing plugin
 directory is preserved and never overwritten, so a boat that already has the plugin
 updates it from the Signal K App Store. From 0.11.1, if the optional archive is

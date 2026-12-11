@@ -4,7 +4,7 @@
 
 VesselStack brings instrument readings, dashboards, and automation together on a Raspberry Pi you control. Check your boat from a phone on the local network, even when internet access drops.
 
-[Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Browse the docs](docs/README.md)
+[Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Try the v0.13.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.13.0) · [Browse the docs](docs/README.md)
 
 ![VesselStack Control Panel showing service, backup, and software status and the Check boat data action](docs/images/control-panel-home.png)
 
@@ -18,7 +18,7 @@ VesselStack is an open-source project from the maker of VesselTwin. The core too
 
 ## What it looks like
 
-The setup wizard saves your place if you refresh the tab. In Boat Chat, open **Sources and reading times** to see the source readings and their observation times when available. Boat Chat keeps boat coordinates available to models on the boat and explains when a hosted answer needs location context. The screenshots show Sea Glass (Yanmar 3YM20), a sample boat.
+The setup wizard saves your place if you refresh the tab. In Boat Chat, open **Sources and reading times** to see the source readings and their observation times when available. Boat Chat keeps boat coordinates available to models on the boat and explains when a hosted answer needs location context. The screenshots show Sea Glass (Yanmar 3YM20), a sample boat. Fresh managed Signal K installs can preload VesselTwin for Signal K 0.3.0. Update an existing plugin through the Signal K Appstore.
 
 <p>
   <img src="docs/images/wizard-resume.png" width="320" alt="Setup wizard resumed at the vessel name step with the draft name still filled in">
