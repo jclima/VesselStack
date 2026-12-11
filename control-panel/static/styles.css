@@ -2,9 +2,9 @@
 :root {
   color-scheme: light dark;
   --bg:#f4f8fa; --panel:#fff; --panel-2:#eaf2f6; --input-bg:#fff; --ink:#0a2341; --secondary:#344c61; --muted:#526778;
-  --line:#d4e0e8; --strong:#778b9b; --sea:#006d89; --sea-dark:#00566d; --on-sea:#fff; --sea-soft:#dceef3;
+  --line:#d4e0e8; --strong:#778b9b; --sea:#005c78; --sea-dark:#004b63; --on-sea:#fff; --sea-soft:#dceef3;
   --success:#1e6f45; --success-soft:#e1f1e8; --amber:#8a6218; --amber-soft:#f6ecd6; --red:#b3382e; --red-soft:#f8e4e1; --on-red:#fff;
-  --hover-bg:rgba(0,109,137,.08); --topbar-bg:rgba(255,255,255,.96); --shadow:0 14px 34px rgba(10,35,65,.07); --focus:#006d89;
+  --hover-bg:rgba(0,92,120,.08); --topbar-bg:rgba(255,255,255,.96); --shadow:0 14px 34px rgba(10,35,65,.07); --focus:#005c78;
   --font-body:"Public Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-head:Archivo,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;

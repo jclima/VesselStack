@@ -5,6 +5,16 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-10
+
+Pre-release. Physical Raspberry Pi acceptance and the lab soak remain pending.
+
+### Changed
+
+- The Control Panel, setup wizard and Boat Chat use the VesselStack v5 marks and teal actions in light mode.
+- Boat Chat shows the readings behind an answer and their observation times when available. Onboard models can use the boat's location. Hosted answers explain when location context is missing.
+- Fresh managed Signal K installs can preload the verified VesselTwin for Signal K 0.3.0 package. Existing plugin installations keep their version.
+
 ## 0.12.0 - 2026-12-09
 
 Stable release, promoted to GitHub Latest on 2026-12-09 after explicit owner approval while the 48-hour health soak was still running.

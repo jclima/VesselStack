@@ -11,8 +11,9 @@ identity:
 - `icon.png` — rendered 1024×1024 upload-ready icon.
 
 Palette: canvas `#f4f8fa`, panels `#ffffff`/`#eaf2f6`, navy `#0a2341`,
-secondary ink `#344c61`/`#526778`, lines `#d4e0e8`/`#778b9b`, teal `#006d89`,
-success `#1e6f45`, warning `#8a6218`, and danger `#b3382e`.
+secondary ink `#344c61`/`#526778`, lines `#d4e0e8`/`#778b9b`, identity teal
+`#006d89`, and in-app light action/link/focus teal `#005c78`. Success is
+`#1e6f45`, warning `#8a6218`, and danger `#b3382e`.
 
 Typography uses Archivo for headings, Public Sans for body text, and IBM Plex
 Mono for data when those fonts are installed; every surface has system fallbacks
@@ -30,11 +31,15 @@ VesselStack is an open-source project from the maker of VesselTwin. It shares on
 - Each product works alone. VesselStack never requires a VesselTwin account.
 - Any generated answer, including Boat Chat, shows the readings it used and when they were taken.
 
-Adopted, not yet implemented here. Until it lands, the assets in this folder stay canonical:
+The family mark assets are adopted here from VesselTwin's canonical
+`brand/system/marks/` source at commit `a8ab5b6858f9562f20713508aefc6fb672fe665f`.
+The full icon is used for the brand master and interface headers; the supplied
+small icon is used for favicons. The shipped light in-app surfaces use
+action/link/focus teal `#005c78`; the dark palette keeps its existing contrast
+values.
 
-1. A new icon and lockup: the same bow-on hull and water as the VesselTwin icon, with two stacked decks in place of the pilothouse, and the name outlined in Public Sans (the current `wordmark.svg` sets it in Arial).
-
-Open, no change planned: the family action colour. VesselStack's primary buttons use teal `#006d89`; VesselTwin ships navy on its public pages and teal `#005c78` in its app. Buttons here stay as they are until that is decided.
+The light-ground lockup sets the name in outlined Public Sans. The banner
+uses the full icon in the existing social layout.
 
 `design-tokens.json` in this folder is a vendored copy of the family tokens for reference. The `dark` theme and the `light` theme's canvas, panels, ink and lines are the values these interfaces ship. Nothing reads the file at run time. The full system, including the new mark files, lives in the VesselTwin repository under `brand/system/`.
 

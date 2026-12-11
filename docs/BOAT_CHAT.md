@@ -277,10 +277,19 @@ today's count.
 
 ### Sharing boat identity with cloud providers
 
-`BOAT_CHAT_SHARE_IDENTITY` (default `false`, changed on the Boat Chat Settings page) controls whether
-boat identity and position go to a cloud answer model. With `false`, the context sent to a cloud
-provider is minimized; local providers always get the full context. With OpenAI web search on, identity
-and position are never shared, whatever this setting says.
+Boat Chat withholds boat coordinates from hosted models, including a hosted
+fallback or Ollama running at an off-boat address. Onboard answers and Ollama
+on the same boat computer can use local position readings. A hosted answer
+says when Boat Chat withheld location context. Use the onboard Boat Chat
+interface for location questions. Telegram replies with a pointer to Boat
+Chat for those questions.
+
+`BOAT_CHAT_SHARE_IDENTITY` (off by default in Boat Chat Settings) controls
+whether hosted models may receive MMSI and call sign. It cannot enable
+coordinate sharing. Web search continues to withhold those identifiers.
+Boat Chat removes position fields and recognizable coordinates from hosted
+requests. Avoid putting private coordinates in questions or notes intended
+for hosted models.
 
 ## Automatic telemetry refresh
 

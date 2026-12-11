@@ -185,13 +185,16 @@ function addAnswerEvidence(item, experience, answeredAt) {
   const evidence = Array.isArray(experience?.evidence) ? experience.evidence : [];
   if (!evidence.length && !answeredAt) return;
   const details = document.createElement("details"); details.className = "message-evidence";
-  const summary = document.createElement("summary"); summary.textContent = "Sources & answer time"; details.appendChild(summary);
+  const summary = document.createElement("summary"); summary.textContent = "Sources and reading times"; details.appendChild(summary);
   if (answeredAt) { const stamp = document.createElement("p"); stamp.textContent = `Answered ${new Date(answeredAt).toLocaleString()}. This answer is a snapshot, not live status.`; details.appendChild(stamp); }
   const list = document.createElement("ul");
   evidence.forEach(source => { const row = document.createElement("li"); const label = document.createElement("strong"); label.textContent = `${source.label}: `; row.append(label, document.createTextNode(source.detail || "")); list.appendChild(row); });
   details.appendChild(list); item.appendChild(details);
 }
 function decorateAnswer(item, turn, question) {
+  const verify = document.createElement("p");
+  verify.textContent = "Verify before acting.";
+  item.appendChild(verify);
   addMetricCards(item, turn.experience?.metrics);
   addCharts(item, turn.experience?.charts);
   addAnswerEvidence(item, turn.experience, turn.answered_at);

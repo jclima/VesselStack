@@ -8,6 +8,17 @@ Back up first (see [Backups](REFERENCE.md#backups)); updating and rolling back a
 in the README under [Updating](REFERENCE.md#updating). If you are on 0.6.x or older, read
 [Upgrading from 0.6.x or older](#upgrading-from-06x-or-older) first.
 
+## Upgrading to 0.13.0
+
+0.13.0 is a pre-release. In the Control Panel, select **Include early test releases**,
+or use the [pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.13.0).
+Back up before updating. Check the Control Panel, Boat Chat, and connected readings
+after the update. Restore the verified pre-update backup to roll back.
+
+A fresh managed Signal K install can preload VesselTwin for Signal K 0.3.0.
+Update a plugin that is already installed from the Signal K Appstore.
+Physical Raspberry Pi acceptance and the lab soak remain pending.
+
 ## Upgrading to 0.12.0
 
 0.12.0 is the stable release (Latest since 2026-12-09). It is listed in the
