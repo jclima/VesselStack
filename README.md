@@ -27,7 +27,7 @@ Read the [optional connection guide](docs/VESSELTWIN.md) to set up the plugin. F
 
 ## What it looks like
 
-The setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh.
+The setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh. On a phone, the [installation commands](docs/INSTALLATION.md) indent wrapped lines so you can see where each command starts.
 
 In Boat Chat, open **Sources and reading times** to check an answer against your instruments. The examples below use fictional data.
 
@@ -42,7 +42,9 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 
 Start with a Raspberry Pi running 64-bit Raspberry Pi OS or Debian. Use the [getting started guide](docs/GETTING_STARTED.md) to install VesselStack, open the Control Panel, and check your first reading.
 
-The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup.
+The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup. The Control Panel and Boat Chat check host names without DNS. Both the Control Panel and `sudo vesselstackctl panel-link` now create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for either app without DNS.
+
+By default, both apps now reject addresses found only by the name resolver. These addresses no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file.
 
 ## Documentation
 

@@ -2,7 +2,56 @@
 
 ## Unreleased changes
 
-**Checked on a development machine.** The previous full run reported six
+**Displays bridge test rerun.** `tests/test-displays-bridge.sh` failed once in GitHub CI on 15 December 2026: the notification never reached `ok` within 25 s while the bridge logged name-resolution failures. A rerun passed. The failure was not reproduced locally, so the root cause is unconfirmed; reading the test suggests the most likely cause is that its 32 s Signal K lifetime expired on a slow runner before the check finished. The hardened test passed six consecutive Linux-container runs on a development Mac, each taking 236 to 240 s. The new failure diagnostics were not exercised by a real failure.
+
+**Host checks and pairing links.** The independent review returned **SHIP WITH FIXES**.
+Both web apps now use the shared host check. It reads the computer name and
+uses numeric UDP probes to find outgoing addresses without DNS. The Control
+Panel uses the public `is_wildcard` helper. The link builder used by
+`sudo vesselstackctl panel-link` also skips the resolver.
+
+The tests fail on resolver calls instead of imposing a time limit. With no
+route, the simulated bind succeeds only for the fictional local address.
+Both apps reject an unknown name, a nonlocal address and the right name on
+the wrong port. If the bind probe cannot create a socket, the check rejects
+the address. The pairing tests check the order of `HOSTNAME.local`, the
+request's local address and the outgoing address.
+
+Both servers use IPv4. Tests supply four-part socket addresses to check
+IPv4-mapped addresses, scoped link-local addresses and unique local IPv6
+addresses. Only a helper test uses `::` to check IPv6 brackets.
+
+**Review follow-up on a development Mac.** The focused run passed 96 of 97
+tests, including all 10 in `tests.test_http_server_bind`. One installer test
+needed GNU `sed` and was skipped. A separate run of `panel-link --for chat`
+through the Python command handler used a temporary store and a simulated
+route. With resolver calls blocked, it printed the `.local` link and then
+the IPv4 link with the same code.
+
+The broader HTTP bind, auth module and Control Panel run had 190 passes,
+124 errors and the same skip. The auth follow-up and Boat Chat sign-in run
+had 9 passes and 30 errors. All 154 errors came from the sandbox denying
+TCP binds. All 29 doctor tests passed. The public-tree scan passed on 409 files.
+
+**Earlier wizard and pairing checks, development Mac.** The wizard's style
+tests and Node harness checked three separate command elements, two newline
+text nodes, a saved path containing markup characters and the hanging indent
+rules. The sandbox blocked Chromium startup. The layout at 430 px, copying
+from a browser and screen reader output are inferred from the markup and CSS.
+They still need a browser and device check.
+
+The six existing Boat Chat pairing cases passed over local socket pairs with
+resolver calls blocked. This earlier check used HTTP without a TCP listener.
+
+The combined wizard, Control Panel and HTTP server run had 321 tests. The
+sandbox denied TCP binding in 146 errors and one wizard startup failure.
+Running the wizard command separately confirmed the bind error. All 19
+focused wizard style, Node harness and server tests passed, as did 14 pairing
+store, command-line and host checks, the Control Panel UI checks and the 29
+tests matching `test_*doc*.py` (the doctor tests). The public-tree scan passed
+on 409 files.
+
+**Earlier checks on a development machine.** The previous full run reported six
 pairing timeouts in 3,581 tests. The same two tests timed out in three classes
 on the starting commit. Interface checks passed. The Control Panel, setup
 wizard and Boat Chat were rendered in a browser with fictional data.
@@ -15,8 +64,10 @@ passed without calling `getaddrinfo` or `getfqdn`. The separate `getfqdn`
 lookup ran at server startup. The natural slowdown did not recur. The sandbox
 blocked TCP port binding.
 
-After the pairing fixture and server-start fixes, the whole Python suite on a
-development Mac ran 3,585 tests with no failures and no errors (28 skipped).
+With the wizard, pairing, host-check and bridge-test changes, the whole Python
+suite on the development Mac ran 3,596 tests with no failures and no errors
+(28 skipped). The three Control Panel Node checks and the public-tree check
+passed.
 This change has not yet run in GitHub CI at the time of writing.
 
 Four rounds of independent review checked what Boat Chat sends to Telegram
@@ -27,6 +78,11 @@ you type yourself or replies that give your boat's name.
 
 **Still to verify**
 
+- Check whether Linux on a Raspberry Pi allows the probe to bind to `127.0.1.1`.
+- Check real HTTP requests with slow DNS and open a generated pairing link on a phone.
+- With no network route, open the panel over loopback on the boat computer's own
+  screen. For a named computer and a service listening on all interfaces, confirm
+  that the only pairing link uses `HOSTNAME.local`. This case has only been simulated.
 - The About dialog branding defect was found on the OfficeLab Raspberry Pi 4 running main at `4d8628f`. The fix has not yet been reinstalled there.
 - Installation on a physical Raspberry Pi and the shell tests that need root or Docker.
 - Live Grafana charts after unit substitution, a Home Assistant update with an existing low-battery automation and a physical instrument display.
@@ -38,10 +94,10 @@ development Mac with a local fixture and fictional sample data labelled
 “Sea Glass · Yanmar 3YM20 · Sample”. `control-panel-home.png` and
 `wizard-resume.png` were kept from an earlier retake. The
 `control-panel-update-available.png` picture is from 0.12.0, so details may
-differ. `wizard-done.png` used a local saved-message path replaced with
-`vesselstack.env` before capture. It was retaken after the command-wrapping
-fix from the working tree. At phone width, two long commands wrap onto a
-second line without an indent.
+differ. `docs/images/wizard-done.png` was retaken from the working tree after
+the hanging-indent change. A local saved-message path was replaced with
+`vesselstack.env` before capture, so on a real installation the full path makes
+the two long commands wrap more than the picture shows.
 
 ## Current automated gates
 

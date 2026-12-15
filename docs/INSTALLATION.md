@@ -304,6 +304,9 @@ otherwise stop it with Ctrl-C.
 *After saving, the page lists `sudo ./install.sh --config FILE --dry-run`, then `--start`, then
 `sudo vesselstackctl doctor`. Nothing is installed yet.*
 
+On a narrow screen, each command starts at the left edge. An indented line continues the
+same command. Copy the block into a text editor to check that it contains three lines.
+
 These images show the browser wizard (`--web-wizard`). The terminal questions are the default path, and wording may differ.
 
 The browser draft survives a refresh. Passphrases are never restored into a draft. If a required

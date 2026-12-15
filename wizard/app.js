@@ -227,8 +227,8 @@ function reviewPage() {
     ? 'this computer only'
     : 'devices on your boat network';
   const done = d?.installer ? `<div class="callout saved" role="status"><strong>Configuration saved.</strong> Return to the terminal where you started the installer. It will check your settings and show what happens next.</div>`
-    : d ? `<div class="callout saved" role="status"><strong>Configuration saved</strong> to <code>${esc(d.saved)}</code>. Nothing has been installed yet. Run these commands from the VesselStack folder on your boat computer.
-    <pre>sudo ./install.sh --config ${esc(d.saved)} --dry-run\nsudo ./install.sh --config ${esc(d.saved)} --start\nsudo vesselstackctl doctor</pre>
+    : d ? `<div class="callout saved" role="status"><strong>Configuration saved</strong> to <code id="saved-config-path"></code>. Nothing has been installed yet. Run these commands from the VesselStack folder on your boat computer.
+    <pre id="install-commands" class="command-list"></pre>
     The first command checks your settings. The second installs and starts the apps. The third checks your installation. The setup wizard may close automatically.</div>` : '';
   return `<h2 tabindex="-1">Review</h2>
     <p>The setup wizard saves your settings in a private file. The installer creates access tokens, including the one for Boat Chat.</p>
@@ -240,6 +240,28 @@ function reviewPage() {
     <div class="card"><strong>Control Panel</strong><p>You can open the Control Panel on ${panelSummary}. ${firewallSummary}</p></div></div>
     <p class="callout">VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.</p>
     ${done}<p>Read <code>docs/INSTALLATION.md</code> before connecting to NMEA 2000.</p>`;
+}
+
+function renderInstallCommands() {
+  const list = document.querySelector("#install-commands");
+  const pathNode = document.querySelector("#saved-config-path");
+  const savedPath = state.done?.saved;
+  if (typeof savedPath !== "string") return;
+  if (pathNode) pathNode.textContent = savedPath;
+  if (!list) return;
+  const commands = [
+    `sudo ./install.sh --config ${savedPath} --dry-run`,
+    `sudo ./install.sh --config ${savedPath} --start`,
+    "sudo vesselstackctl doctor",
+  ];
+  list.textContent = "";
+  commands.forEach((command, index) => {
+    if (index) list.appendChild(document.createTextNode("\n"));
+    const line = document.createElement("span");
+    line.className = "command-line";
+    line.textContent = command;
+    list.appendChild(line);
+  });
 }
 
 const panel=document.querySelector('#panel'),status=document.querySelector('#status'),next=document.querySelector('#next'),back=document.querySelector('#back');
@@ -395,6 +417,7 @@ function draw() {
   document.querySelector("#steps").innerHTML = "<ol>" + navNames.map((name, index) =>
     `<li class="${index < state.step ? "done" : ""}${index === state.step ? " active" : ""}"${index === state.step ? ' aria-current="step"' : ""}><span class="num" aria-hidden="true">${index + 1}</span><span class="name"><span class="vh">Step ${index + 1}: </span>${name}</span></li>`).join("") + "</ol>";
   panel.innerHTML = pages[state.step]();
+  renderInstallCommands();
   if (state.step === 2) {
     const advanced = document.querySelector("#advanced");
     if (needsPassphrase() && (!networkPanel() || state.passphraseTyped.chat)) advanced.open = true;

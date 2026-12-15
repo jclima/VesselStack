@@ -913,7 +913,8 @@ class LoginThrottle:
                     break
 
 
-def _is_wildcard(host: str) -> bool:
+def is_wildcard(host: str) -> bool:
+    """Return whether *host* requests all local interfaces."""
     return host in {"", "0.0.0.0", "::", "[::]", "*"}
 
 
@@ -951,7 +952,7 @@ class HostAllowlist:
 
     def _compute(self) -> set[str]:
         names = {"127.0.0.1", "localhost", "[::1]"}
-        if self.bind_host and not _is_wildcard(self.bind_host):
+        if self.bind_host and not is_wildcard(self.bind_host):
             names.add(self.bind_host if not (":" in self.bind_host and not self.bind_host.startswith("[")) else f"[{self.bind_host}]")
         if self.lan:
             names |= {name.lower() for name in self._discover()}
@@ -1025,19 +1026,17 @@ def _is_local_address(host: str) -> bool:
             socket.inet_pton(family, literal)
         except (OSError, ValueError):
             continue
-        probe = socket.socket(family, socket.SOCK_STREAM)
         try:
-            probe.bind((literal, 0))
+            with socket.socket(family, socket.SOCK_STREAM) as probe:
+                probe.bind((literal, 0))
             return True
         except OSError:
             return False
-        finally:
-            probe.close()
     return False
 
 
 def discover_local_names() -> set[str]:
-    """This machine's hostname, hostname.local and its current addresses (bracketed for IPv6)."""
+    """This machine's OS names and DNS-free IPv4/IPv6 route-selected addresses."""
     names: set[str] = set()
     try:
         name = socket.gethostname().strip().lower()
@@ -1046,11 +1045,6 @@ def discover_local_names() -> set[str]:
     if name:
         short = name.split(".", 1)[0]
         names.update({name, short, f"{short}.local"})
-        try:
-            for item in socket.getaddrinfo(name, None):
-                names.add(_literal(item[4][0]))
-        except OSError:
-            pass
     for family, target in ((socket.AF_INET, ("192.0.2.1", 9)), (socket.AF_INET6, ("2001:db8::1", 9))):
         try:
             probe = socket.socket(family, socket.SOCK_DGRAM)
@@ -1072,13 +1066,8 @@ def _literal(address: str) -> str:
 # -- pairing links and QR codes ------------------------------------------------
 
 def local_ipv4_addresses() -> list[str]:
-    """Non-loopback IPv4 addresses this machine currently has (best effort, no packets are sent)."""
+    """Return the outgoing IPv4 address if usable. No packets are sent."""
     found: list[str] = []
-    try:
-        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            found.append(item[4][0])
-    except OSError:
-        pass
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -1109,7 +1098,7 @@ def pairing_urls(code: str, bind_host: str, port: int, *, hostname: str | None =
     except OSError:
         name = ""
     hosts: list[str] = []
-    if _is_wildcard(bind):
+    if is_wildcard(bind):
         if name:
             hosts.append(f"{name}.local")
         hosts += addresses if addresses is not None else local_ipv4_addresses()
