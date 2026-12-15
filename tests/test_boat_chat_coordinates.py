@@ -17,7 +17,7 @@ class CoordinateRedactionTests(unittest.TestCase):
                      "[-122.4, 37.8]", "12.35 -34.57", "12.35.", "12,35.", "12.345678912345."):
             with self.subTest(text=text):
                 context = {"query_plan": {"signals": ["temperature"]},
-                           "current_telemetry": {"values": {"navigation.position.latitude": 12.3456789123}},
+                           "current_telemetry": {"values": {"navigation.position.latitude": 12.3456789123}},  # public-tree: allow fictional fixture
                            "ha_states": {"sensor.water_temperature": {"state": text,
                                          "attributes": {"unit_of_measurement": "°C"}}}}
                 reply = app.bridge_experience("Temperature?", context, text, dt.datetime.now(dt.timezone.utc))
@@ -73,8 +73,8 @@ class CoordinateRedactionTests(unittest.TestCase):
         context = {
             "query_plan": {"signals": ["battery"]},
             "current_telemetry": {"values": {
-                "navigation.position.latitude": 12.345678,
-                "navigation.position.longitude": -34.567891,
+                "navigation.position.latitude": 12.345678,  # public-tree: allow fictional fixture
+                "navigation.position.longitude": -34.567891,  # public-tree: allow fictional fixture
                 "electrical.batteries.house.voltage": 12.6,
             }, "units": {"electrical.batteries.house.voltage": "V"}},
         }

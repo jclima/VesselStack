@@ -43,7 +43,7 @@ def rich_fictional_context(history=None):
             "waypoint": {"name": "FICTIONAL WAYPOINT", "distance_nm": 42.7, "eta": "2026-12-16T04:00:00Z"},
             "route": {"name": "FICTIONAL ROUTE", "distance_nm": 88.2, "eta": "2026-12-16T08:30:00Z"},
             "anchor_watch": {"status": "secure", "drift_m": 3.1},
-            "ais": {"targets": [{"name": "FICTIONAL AIS TARGET", "mmsi": "999000222", "distance_nm": 1.4}]},
+            "ais": {"targets": [{"name": "FICTIONAL AIS TARGET", "mmsi": "999000222", "distance_nm": 1.4}]},  # public-tree: allow fictional fixture
         },
         "ha_states": {
             "device_tracker.fictional_boat": {"state": "home", "attributes": {"friendly_name": "FICTIONAL TRACKER", "latitude": POSITION[0], "longitude": POSITION[1]}},

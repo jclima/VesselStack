@@ -27,8 +27,8 @@ def sample_context():
              "state": "on"},
         ]},
         "current_telemetry": {"values": {
-            "navigation.position.latitude": 12.3456789123,
-            "navigation.position.longitude": -34.5678912345,
+            "navigation.position.latitude": 12.3456789123,  # public-tree: allow fictional fixture
+            "navigation.position.longitude": -34.5678912345,  # public-tree: allow fictional fixture
             "electrical.batteries.2.voltage": 12.35,
         }, "units": {"electrical.batteries.2.voltage": "V"}},
     }
@@ -157,7 +157,7 @@ class BridgeTests(unittest.TestCase):
             reply = app.bridge_experience("Battery?", context, "Check.", NOW)
             self.assertTrue(any("Battery 2 voltage" in row for row in reply["readings"]))
         context = {"query_plan": {"signals": ["temperature"]},
-                   "current_telemetry": {"values": {"navigation.position.latitude": 12.345678,
+                   "current_telemetry": {"values": {"navigation.position.latitude": 12.345678,  # public-tree: allow fictional fixture
                                                    "environment.water.temperature": 12.35},
                                          "units": {"environment.water.temperature": "F"}}}
         with mock.patch.object(app.display_units, "preference", return_value="metric"):
