@@ -14,12 +14,12 @@
   <header class="topbar">
     <div class="brand">
       <img class="brand-mark" src="/vesselstack-icon.svg" alt="">
-      <span><strong>VesselStack Control Panel <span id="version-chip" class="ver" title="Installed version" hidden></span></strong><small id="boat-name"></small></span>
+      <span><strong><span class="sr">VesselStack </span><span class="brand-product" aria-hidden="true">VesselStack </span>Control Panel <span id="version-chip" class="ver" title="Installed version" hidden></span></strong><small id="boat-name"></small></span>
     </div>
     <div class="conn">
       <span id="connection" class="conn-state" role="status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection-label">Locked</span></span>
       <button id="retry" type="button" hidden>Retry now</button>
-      <button id="lock" type="button" hidden>Lock</button>
+      <button id="lock" type="button" aria-label="Sign out and forget this device" hidden>Sign out</button>
     </div>
   </header>
 
@@ -35,18 +35,14 @@
         <label for="device-label" class="small">Name for this device</label>
         <input id="device-label" type="text" maxlength="60" autocomplete="off">
       </form>
-      <div id="passphrase-hint" hidden>
-        <p>Passphrase sign-in is off until you set a passphrase. On the boat computer, run:</p>
-        <code>sudo vesselstackctl passphrase set panel</code>
-        <p class="small muted">Or unlock with the long token below, then set one under Settings, Sign-in.</p>
-      </div>
+      <p id="passphrase-hint" class="small muted" hidden>Use a pairing code or the long token to sign in. You can set a passphrase in Settings under Sign-in.</p>
       <p id="login-error" class="field-err" role="alert"></p>
       <details id="pair-disclosure" class="disc">
         <summary>Have a pairing code?</summary>
         <form id="pair-form" novalidate>
+          <p class="small muted">Get a code from Settings, Sign-in on a device you already use, or see On the boat computer below.</p>
           <label for="pair-code">Pairing code</label>
-          <div class="tokrow"><input id="pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCDE-FGHJK"><button class="primary" type="submit">Pair this device</button></div>
-          <p class="small muted">Get one with <span class="mono">sudo vesselstackctl panel-link</span> on the boat computer, or from Settings, Sign-in on a device that is already signed in.</p>
+          <div class="tokrow"><input id="pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="login-error" placeholder="ABCDE-FGHJK"><button class="primary" type="submit">Pair this device</button></div>
         </form>
       </details>
       <details id="token-disclosure" class="disc">
@@ -56,13 +52,18 @@
           <label for="token">Control Panel token</label>
           <div class="tokrow"><input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-help login-error" placeholder="Paste the token or the whole line"><button class="primary" type="submit">Unlock with token</button></div>
           <label class="sw show-token"><input type="checkbox" id="show-token"><span class="track"></span><span class="txt"><strong>Show token</strong></span></label>
-          <p class="small muted" id="token-help">Either form works: <span class="mono">CONTROL_PANEL_TOKEN=abc123…</span> or just <span class="mono">abc123…</span>.</p>
+          <p class="small muted" id="token-help">Paste the whole <span class="mono">CONTROL_PANEL_TOKEN</span> line or just the token.</p>
         </form>
-        <p class="label login-label">Don't have it? Run this on the boat computer:</p>
-        <code>sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env</code>
       </details>
       <details class="disc">
-        <summary>How do I reach this panel?</summary>
+        <summary>On the boat computer</summary>
+        <p class="label login-label">Set a passphrase</p>
+        <code>sudo vesselstackctl passphrase set panel</code>
+        <p class="label login-label">Make a pairing code</p>
+        <code>sudo vesselstackctl panel-link</code>
+        <p class="label login-label">Find the long token</p>
+        <code>sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env</code>
+        <p class="label login-label">Connect from your laptop</p>
         <p>By default the panel only answers on the boat computer itself, so nobody else on the dock network can open it. From your laptop, create a secure tunnel (SSH), then browse to the address below:</p>
         <code>ssh -L 8780:127.0.0.1:8780 YOUR_USER@YOUR_PI.local</code>
         <p class="after-code">Leave that window open, then visit <span class="mono">http://127.0.0.1:8780</span>. If you changed the panel port in Settings, use that number instead of 8780.</p>
@@ -71,17 +72,17 @@
     </section>
 
     <div id="app" hidden>
-      <nav class="tabs" role="tablist" aria-label="Control Panel sections">
-        <button id="tab-home" class="active" role="tab" aria-selected="true" aria-controls="home" data-tab="home" type="button">Home</button>
-        <button id="tab-equipment" role="tab" aria-selected="false" aria-controls="equipment" data-tab="equipment" type="button" tabindex="-1">Equipment</button>
-        <button id="tab-setup" role="tab" aria-selected="false" aria-controls="setup" data-tab="setup" type="button" tabindex="-1">Set up boat data</button>
-        <button id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" data-tab="settings" type="button" tabindex="-1">Settings</button>
+      <nav class="tabs" aria-label="Control Panel sections">
+        <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button">Home</button>
+        <button id="tab-equipment" data-tab="equipment" type="button">Equipment</button>
+        <button id="tab-setup" data-tab="setup" type="button">Boat data</button>
+        <button id="tab-settings" data-tab="settings" type="button">Settings</button>
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections">More</summary>
           <div class="tabs-more-menu">
-            <button id="tab-displays" role="tab" aria-selected="false" aria-controls="displays" data-tab="displays" type="button" tabindex="-1">Displays</button>
-            <button id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" data-tab="updates" type="button" tabindex="-1">Updates<span id="update-badge" class="badge" hidden></span></button>
-            <button id="tab-maintenance" role="tab" aria-selected="false" aria-controls="maintenance" data-tab="maintenance" type="button" tabindex="-1">Maintenance</button>
+            <button id="tab-displays" data-tab="displays" type="button">Displays</button>
+            <button id="tab-updates" data-tab="updates" type="button">Updates<span id="update-badge" class="badge" hidden></span></button>
+            <button id="tab-maintenance" data-tab="maintenance" type="button">Maintenance</button>
           </div>
         </details>
       </nav>
@@ -89,33 +90,23 @@
       <div id="notice" aria-live="polite"></div>
       <div id="banner" aria-live="polite"></div>
 
-      <section id="home" class="tab-panel" role="tabpanel" aria-labelledby="tab-home">
+      <section id="home" class="tab-panel">
         <div class="pagehead"><h1>Home</h1></div>
         <p id="remote-note" class="small" hidden></p>
+        <section class="card measurement-card" aria-labelledby="home-measurement-title">
+          <h2 id="home-measurement-title">Latest boat reading</h2>
+          <div id="home-measurement" aria-live="polite"><p class="muted">Checking…</p></div>
+          <button type="button" data-tab-link="setup">Boat data</button>
+        </section>
         <section id="band" class="band" aria-label="Status"></section>
-        <section class="card home-setup-cta" aria-labelledby="home-setup-title">
-          <div><h2 id="home-setup-title">Boat data</h2><p>See the latest reading from your connected sources.</p></div>
-          <button type="button" class="primary" data-tab-link="setup">Check boat data</button>
-        </section>
-        <section aria-labelledby="comp-h">
-          <div class="sechead">
-            <div><h2 id="comp-h">Components</h2><p id="component-note" class="small"></p></div>
-            <div class="toolbar">
-              <div class="search"><label for="component-search">Search components</label><input id="component-search" type="search" placeholder="Name or what it does" autocomplete="off"></div>
-              <div class="filters" role="group" aria-label="Filter components">
-                <button type="button" data-component-filter="all" aria-pressed="true">All <span class="n"></span></button>
-                <button type="button" data-component-filter="running" aria-pressed="false">Running <span class="n"></span></button>
-                <button type="button" data-component-filter="stopped" aria-pressed="false">Stopped <span class="n"></span></button>
-                <button type="button" data-component-filter="disabled" aria-pressed="false">Disabled <span class="n"></span></button>
-              </div>
-            </div>
-          </div>
+        <details id="systems">
+          <summary id="systems-summary">Systems</summary>
           <div id="component-grid" class="grid"></div>
-        </section>
+        </details>
       </section>
 
-      <section id="equipment" class="tab-panel" role="tabpanel" aria-labelledby="tab-equipment" hidden>
-        <div class="pagehead"><h1>Equipment</h1><p>Add a battery bank or generator-hours reading from a configured local Signal K or Home Assistant feed. Pinned readings are snapshots; the source remains available for an authorized fresh view.</p></div>
+      <section id="equipment" class="tab-panel" hidden>
+        <div class="pagehead"><h1>Equipment</h1><p>Show your battery voltage or generator hours from Signal K or Home Assistant on Homepage.</p></div>
         <div id="equipment-notice" class="banner info" hidden role="status"></div>
         <section class="card" aria-labelledby="equipment-add-title">
           <h2 id="equipment-add-title">Add equipment</h2>
@@ -126,27 +117,30 @@
                 <option value="generator-hours">Generator hours</option>
               </select>
             </label>
-            <button id="equipment-discover" type="button" class="primary">Find configured feeds</button>
+            <button id="equipment-discover" type="button" class="primary">Find readings</button>
           </div>
           <ul id="equipment-feeds" class="small muted" aria-label="Feed status"></ul>
           <div id="equipment-candidates" class="grid" aria-live="polite"></div>
           <div class="row">
             <label>Equipment name<input id="equipment-name" maxlength="80" autocomplete="off" placeholder="e.g. House battery"></label>
-            <button id="equipment-pin" type="button" class="primary" disabled>Pin to dashboard</button>
+            <button id="equipment-pin" type="button" class="primary" disabled>Pin to Homepage</button>
             <button id="equipment-save-later" type="button">Save for later</button>
           </div>
-          <p class="small muted">A pin shows your chosen name, value and observation time on the local dashboard.</p>
+          <p class="small muted">Homepage shows a snapshot with your chosen name and the time of the reading. Check the source for a new reading.</p>
           <p id="equipment-settings-help" class="small muted">Set the feed address or Home Assistant token in
-            <button type="button" class="quiet" data-tab-link="settings">Settings</button>.
-            For a secured Signal K server, use <code>sudo vesselstackctl signalk-token request</code>
-            on the boat computer and approve the request in Signal K.
+            <span class="nowrap"><button type="button" class="equipment-settings-help-link quiet" data-tab-link="settings">Settings</button>.</span>
+            If Signal K asks you to sign in, VesselStack needs permission to read it.
           </p>
+          <details class="disc"><summary>On the boat computer</summary>
+            <p>Run this command, then approve the request in Signal K.</p>
+            <code>sudo vesselstackctl signalk-token request</code>
+          </details>
         </section>
-        <section aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
+        <section class="equipment-pinned" aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
       </section>
 
-      <section id="setup" class="tab-panel" role="tabpanel" aria-labelledby="tab-setup" hidden>
-        <div class="pagehead"><h1>Set up boat data</h1><p>Connect a source and check that it is reporting.</p></div>
+      <section id="setup" class="tab-panel" hidden>
+        <div class="pagehead"><h1>Boat data</h1><p>Connect a source and check that it is reporting.</p></div>
         <div id="owner-setup-status" class="banner info" role="status" hidden></div>
         <section class="card measurement-card" aria-labelledby="owner-setup-measurement-title">
           <div class="sechead"><div><h2 id="owner-setup-measurement-title">Latest boat reading</h2></div><button type="button" id="owner-setup-resume" class="primary">Check for a reading</button></div>
@@ -157,7 +151,6 @@
           <h2 id="owner-setup-routes">How does your boat data arrive?</h2>
           <div class="row">
             <label for="owner-setup-source">Data source</label><select id="owner-setup-source"><option value="">Choose a source</option></select>
-            <button type="button" id="owner-setup-save" class="primary" disabled>Save source choice</button>
             <button type="button" id="owner-setup-clear">Start again</button>
           </div>
           <p id="owner-setup-guidance" aria-live="polite"></p>
@@ -179,9 +172,18 @@
         </section>
       </section>
 
-      <section id="settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
-        <div class="pagehead"><h1>Settings</h1><p>Edit as much as you like. <strong>Save</strong> writes settings to disk; <strong>Apply</strong> renders the service files and brings enabled services up. Affected services may restart or be recreated. Secrets are write-only: leave a secret blank to keep the current value.</p><p id="rollback-note" class="small mono"></p></div>
+      <section id="settings" class="tab-panel" hidden>
+        <div class="pagehead"><h1>Settings</h1><p><strong>Save and apply</strong> puts your settings into effect and may restart or recreate affected services. Choose <strong>Save only</strong> to apply them later. Leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p><button type="button" id="apply-saved" data-action="apply" class="primary">Apply saved settings</button></div>
         <form id="config-form" class="settings" novalidate></form>
+        <section class="card flat" aria-labelledby="vesseltwin-h">
+          <h2 id="vesseltwin-h">VesselTwin</h2>
+          <p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account.</p>
+          <p id="vesseltwin-install"></p>
+          <p>The plugin is off until you pair it. Nothing is sent until you pair it and turn on sending.</p>
+          <p>In Signal K admin, open Webapps &gt; VesselTwin to pair.</p>
+          <a id="vesseltwin-admin" target="_blank" rel="noopener noreferrer" hidden>Open Signal K admin to pair</a>
+          <p id="vesseltwin-admin-note" class="small" hidden>This link works on the boat computer itself, so from another computer, open Signal K at the boat computer's address.</p>
+        </section>
         <section id="signin-card" class="card flat" aria-labelledby="signin-h" hidden>
           <h2 id="signin-h">Sign-in</h2>
           <p id="signin-state" class="small"></p>
@@ -202,17 +204,17 @@
           <p class="small muted">Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
           <div id="signin-root" aria-live="polite"></div>
         </section>
-        <div class="savebar" id="savebar" role="region" aria-label="Unsaved changes">
+        <div class="savebar" id="savebar" role="region" aria-label="Settings changes" hidden>
           <span class="state" id="sb-state" aria-live="polite">No changes</span>
           <span class="note" id="sb-note"></span>
-          <span class="btns"><button type="button" id="sb-discard">Discard</button><button type="button" class="primary" id="sb-save">Save</button><button type="button" class="primary" id="sb-apply" data-action="apply" aria-describedby="sb-note">Apply</button></span>
+          <span class="btns"><button type="button" id="sb-discard">Discard</button><button type="button" id="sb-save">Save only</button><button type="button" class="primary" id="sb-apply" aria-describedby="sb-note" disabled>Save and apply</button></span>
         </div>
       </section>
 
-      <section id="displays" class="tab-panel" role="tabpanel" aria-labelledby="tab-displays" hidden>
+      <section id="displays" class="tab-panel" hidden>
         <div class="pagehead"><h1>Displays</h1><p>The instrument screens on your boat: choose a colour theme and what each page shows, see how it will look, then put it on the screen. Changes are saved on the boat computer when you press Save, and reach the screen only when you press Apply to screen.</p></div>
         <div class="toolbar dtoolbar"><button type="button" id="displays-refresh">Refresh</button><span id="displays-updated" class="small muted"></span></div>
-        <div id="displays-status" role="status" aria-live="polite"></div>
+        <div id="displays-status" aria-live="polite"></div>
         <div id="displays-root" class="displays"></div>
         <section id="display-history" class="card flat" aria-labelledby="dh-h">
           <details id="history-panel" class="dgroup">
@@ -235,7 +237,7 @@ sudo vesselstackctl display wifi</code>
         </section>
       </section>
 
-      <section id="updates" class="tab-panel" role="tabpanel" aria-labelledby="tab-updates" hidden>
+      <section id="updates" class="tab-panel" hidden>
         <div class="pagehead"><h1>Updates</h1></div>
         <div class="stack">
           <section class="card" aria-labelledby="installed-h">
@@ -262,7 +264,7 @@ sudo vesselstackctl display wifi</code>
         </div>
       </section>
 
-      <section id="maintenance" class="tab-panel" role="tabpanel" aria-labelledby="tab-maintenance" hidden>
+      <section id="maintenance" class="tab-panel" hidden>
         <div class="pagehead"><h1>Maintenance</h1><p>Occasional jobs. Each one says what it will do before it does it.</p></div>
         <div class="stack wide">
           <section class="group" aria-labelledby="g-backup"><h2 id="g-backup">Backup</h2>
@@ -284,7 +286,7 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
             <div class="actions">
               <div class="action"><div class="d"><strong>Check setup</strong><span>Checks your saved settings and this Pi; changes nothing.</span></div><div class="b"><button type="button" class="primary" data-action="preflight">Check setup</button></div></div>
               <div class="action"><div class="d"><strong>Reinstall &amp; start</strong><span>Re-applies your saved settings and restarts every service. Live data pauses for about a minute.</span></div><div class="b"><button type="button" data-action="install">Reinstall &amp; start</button></div></div>
-              <div class="action"><div class="d"><strong>Apply saved settings</strong><span>Putting a change into effect is done with the Apply button on the Settings tab, after you save.</span></div><div class="b"><button type="button" data-tab-link="settings">Go to Settings</button></div></div>
+              <div class="action"><div class="d"><strong>Apply saved settings</strong><span>In Settings, choose Apply saved settings to put your saved changes into effect.</span></div><div class="b"><button type="button" data-tab-link="settings">Go to Settings</button></div></div>
             </div>
           </section>
           <section class="group" aria-labelledby="g-history"><h2 id="g-history">History storage</h2>
@@ -297,6 +299,8 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
       </section>
     </div>
   </main>
+
+  <footer class="quiet-footer"><p>VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.</p></footer>
 
   <dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog" id="confirm-form">
     <h2 id="confirm-title"></h2>

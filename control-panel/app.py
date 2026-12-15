@@ -8,6 +8,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
@@ -18,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 import zoneinfo
 from collections import deque
@@ -42,7 +44,7 @@ from common.component_versions import scrub_environment  # noqa: F401  (kept imp
 from common import equipment as equipment_registry
 
 try:
-    from equipment import discover as equipment_discover, setup_observations
+    from equipment import discover as equipment_discover, setup_observations, display_reading
 except ImportError:
     import importlib.util as _importlib_util
     _equipment_spec = _importlib_util.spec_from_file_location("vesselstack_equipment", Path(__file__).with_name("equipment.py"))
@@ -51,6 +53,7 @@ except ImportError:
     _equipment_spec.loader.exec_module(_equipment)
     equipment_discover = _equipment.discover
     setup_observations = _equipment.setup_observations
+    display_reading = _equipment.display_reading
 try:
     from owner_setup import read as owner_setup_read, save_draft as owner_setup_save_draft, clear_draft as owner_setup_clear_draft
 except ImportError:
@@ -228,7 +231,7 @@ SEC_INSTALL = "Installation"
 # Settings sections in display order. Advanced sections start collapsed in the UI.
 SECTIONS = [
     {"name": SEC_VESSEL, "lead": "Who the boat is and how numbers are shown.", "advanced": False},
-    {"name": SEC_HOMEPAGE, "lead": "Choose how the boat’s start page looks. Save and Apply to update it.", "advanced": False},
+    {"name": SEC_HOMEPAGE, "lead": "Choose how Homepage looks. Choose Save and apply to update it.", "advanced": False},
     {"name": SEC_NETWORK, "lead": "Who can reach the boat computer and its web pages.", "advanced": False},
     {"name": SEC_CHAT, "lead": "The assistant you can ask about your boat, and Telegram alerts.", "advanced": False},
     {"name": SEC_SIGNALK, "lead": "How boat data gets in.", "advanced": False},
@@ -248,8 +251,8 @@ FIELDS = [
     field("BOAT_TIMEZONE", "Timezone", SEC_VESSEL, description="A region and city name, such as Europe/Lisbon or America/Los_Angeles. Used for timestamps and daily summaries."),
     field("BOAT_LOA_M", "Length overall (m)", SEC_VESSEL, kind="number", description="Shown to Boat Chat as part of your boat's details. A number above 0, up to 500."),
     field("BOAT_BEAM_M", "Beam (m)", SEC_VESSEL, kind="number", description="Width at the widest point of the hull. A number above 0, up to 100."),
-    field("BOAT_MMSI", "MMSI", SEC_VESSEL, kind="secret", description="Optional. Your vessel's radio identity number. Kept private on this boat computer; never commit it."),
-    field("BOAT_CALLSIGN", "Call sign", SEC_VESSEL, kind="secret", description="Optional. Kept private on this boat computer; never commit it."),
+    field("BOAT_MMSI", "MMSI", SEC_VESSEL, kind="secret", description="Optional. Your vessel's radio identity number. Kept private on this boat computer."),
+    field("BOAT_CALLSIGN", "Call sign", SEC_VESSEL, kind="secret", description="Optional. Kept private on this boat computer."),
     field("HOMEPAGE_THEME", "Appearance", SEC_HOMEPAGE, kind="select",
           choices=list(CONFIG_SETTINGS["HOMEPAGE_THEME"].enum), description="The palette for Homepage on every device."),
     field("HOMEPAGE_HEADING", "Heading", SEC_HOMEPAGE, kind="select",
@@ -259,10 +262,10 @@ FIELDS = [
     field("HOMEPAGE_CLOCK", "Clock", SEC_HOMEPAGE, kind="select",
           choices=list(CONFIG_SETTINGS["HOMEPAGE_CLOCK"].enum), description="Show the date and time in the header or hide the clock."),
     # Network & access
-    field("VESSELSTACK_WEB_BIND_ADDRESS", "Web pages visible to", SEC_NETWORK, description="Grafana and the home page listen on this address. 127.0.0.1 means this device only; 0.0.0.0 means every device on the boat network."),
+    field("VESSELSTACK_WEB_BIND_ADDRESS", "Web pages visible to", SEC_NETWORK, description="Grafana, Homepage and AIS-catcher ports listen on this address. Use 127.0.0.1 for this computer only. Use 0.0.0.0 for all networks only if you trust them and your firewall is on."),
     field("VESSELSTACK_DATA_BIND_ADDRESS", "Data services visible to", SEC_NETWORK, description="InfluxDB, Prometheus and MQTT listen on this address. Keep 127.0.0.1 unless another device must connect over a network you trust."),
-    field("HOMEASSISTANT_BIND_ADDRESS", "Home Assistant visible to", SEC_NETWORK, description="127.0.0.1 means this device only; 0.0.0.0 means every device on the boat network. Applied through a managed http block in Home Assistant's configuration.yaml when you apply your settings or run sudo vesselstackctl lan. Signal K has no such setting."),
-    field("CONTROL_PANEL_HOST", "Control Panel address", SEC_NETWORK, description="Keep 127.0.0.1 to reach the panel through an SSH tunnel only. To open it to a trusted network, run sudo vesselstackctl panel-access lan on the boat computer; that exposes unencrypted HTTP on every interface and a strict firewall may still block it. Undo it with sudo vesselstackctl panel-access local."),
+    field("HOMEASSISTANT_BIND_ADDRESS", "Home Assistant visible to", SEC_NETWORK, description="Use 127.0.0.1 for this computer only, or 0.0.0.0 for every device on the boat network. Choose Save and apply to write a managed http block in Home Assistant's configuration.yaml. Or run sudo vesselstackctl lan on the boat computer. Signal K has no such setting."),
+    field("CONTROL_PANEL_HOST", "Control Panel address", SEC_NETWORK, description="Keep 127.0.0.1 to reach the panel through an SSH tunnel only. After changing this address, choose Save only, then open Maintenance and choose Restart Control Panel. To open it to a trusted network instead, run sudo vesselstackctl panel-access lan on the boat computer; that exposes unencrypted HTTP on every interface and a strict firewall may still block it. Undo it with sudo vesselstackctl panel-access local."),
     field("CONTROL_PANEL_PORT", "Control Panel port", SEC_NETWORK, kind="port", description="The port the panel listens on. Restart the Control Panel after changing it."),
     field("VESSELSTACK_FIREWALL_ENABLE", "Protect the boat network with a firewall", SEC_NETWORK, kind="boolean", description="Blocks incoming connections on the interface named below. Strict mode allows only the ports you list, so keep another way in."),
     field("VESSELSTACK_UNTRUSTED_INTERFACE", "Untrusted network interface", SEC_NETWORK, description="The interface facing the marina or shore Wi-Fi, for example wlan0."),
@@ -274,7 +277,7 @@ FIELDS = [
     field("BOAT_CHAT_MODEL", "Primary model", SEC_CHAT, source="chat", description="Model name for the provider you picked."),
     field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_CHAT, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
     field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_CHAT, source="chat", description="Model name for the fallback provider."),
-    field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="The address Boat Chat listens on. 127.0.0.1 keeps it on this device."),
+    field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="The address Boat Chat listens on. 127.0.0.1 keeps it on this computer only."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
     field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge."),
     field("TELEMETRY_INDEXER_ENABLE", "Refresh telemetry memory", SEC_CHAT, kind="boolean", description="Keeps Boat Chat's memory of your boat data up to date so it can answer questions about past readings."),
@@ -289,8 +292,8 @@ FIELDS = [
     field("GOOGLE_API_KEY", "Google API key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only when Google is a provider."),
     field("GOOGLE_CLOUD_PROJECT", "Google Cloud project", SEC_CHAT, source="chat", description="The project name, if your Google setup needs one."),
     field("TELEGRAM_ENABLE", "Ask Boat Chat from Telegram", SEC_CHAT, kind="boolean", description="Runs the Telegram bot so allowed chats can ask Boat Chat questions. It needs the bot token below and allowed chat ids in Boat Chat Settings. This does not send boat alerts; use \"Boat alerts to Telegram\" for those."),
-    field("REMOTE_ACCESS", "Remote access (Tailscale)", SEC_NETWORK, kind="select", choices=list(CONFIG_SETTINGS["REMOTE_ACCESS"].enum), description="Off by default. This only records the choice; Tailscale is installed and joined with 'sudo vesselstackctl remote enable' on the boat computer (needs internet). Applying settings never installs it."),
-    field("REMOTE_PANEL_SERVE", "Publish this panel on the tailnet", SEC_NETWORK, kind="boolean", description="With Tailscale remote access on, publish this panel to your tailnet only (https, port 8780) through tailscale serve. The panel itself stays on this device's loopback address."),
+    field("REMOTE_ACCESS", "Remote access (Tailscale)", SEC_NETWORK, kind="select", choices=list(CONFIG_SETTINGS["REMOTE_ACCESS"].enum), description="Off by default. This only records the choice. Install and join Tailscale on the boat computer with sudo vesselstackctl remote enable (needs internet), then apply settings. Applying settings never installs it."),
+    field("REMOTE_PANEL_SERVE", "Publish this panel on the tailnet", SEC_NETWORK, kind="boolean", description="With Tailscale remote access on, publish this panel to your private Tailscale network (your tailnet) only, over HTTPS on port 8780, through tailscale serve. The panel itself stays on this computer only (127.0.0.1)."),
     field("ALERTS_ENABLE", "Boat alerts to Telegram (opt-in)", SEC_CHAT, kind="boolean", description="Off by default. Sends Telegram messages for the alerts you configure below, using the bot token. A convenience, not a sole alarm system. Applies on the next apply."),
     field("ALERT_TELEGRAM_CHAT_IDS", "Alert chat ids", SEC_CHAT, kind="secret", description="Numeric Telegram chat ids, comma separated. Alerts go only to these chats. Kept private."),
     field("ALERT_BATTERY_LOW_V", "Low battery alert voltage", SEC_CHAT, description="Volts, for example 12.0 (12 V bank) or 24.0 (24 V bank). Alert after 2 minutes below it. Blank = no battery alert; no limit is assumed."),
@@ -339,13 +342,13 @@ FIELDS = [
     field("INFLUXDB_PORT", "InfluxDB port", SEC_SERVICES, kind="port", description="The port InfluxDB is published on."),
     field("INFLUXDB_CONTAINER_NAME", "InfluxDB container name", SEC_SERVICES, description="The Docker container name. Change only if it clashes with another container."),
     field("GRAFANA_PORT", "Grafana port", SEC_SERVICES, kind="port", description="The port Grafana is published on."),
-    field("HOMEPAGE_PORT", "Home page port", SEC_SERVICES, kind="port", description="The port the home page (Homepage) is published on."),
+    field("HOMEPAGE_PORT", "Homepage port", SEC_SERVICES, kind="port", description="The port Homepage is published on."),
     field("PROMETHEUS_PORT", "Prometheus port", SEC_SERVICES, kind="port", description="The port Prometheus is published on."),
     field("MQTT_USERNAME", "MQTT username", SEC_SERVICES, description="The account name used for the Mosquitto message broker."),
     field("MQTT_PASSWORD", "MQTT password", SEC_SERVICES, kind="secret", description="Applied to the Mosquitto password file on the next apply or start; update Home Assistant's MQTT integration to match."),
     field("MQTT_PORT", "MQTT port", SEC_SERVICES, kind="port", description="The port Mosquitto is published on."),
     field("NODE_EXPORTER_ENABLE", "Report Pi health numbers (Node Exporter)", SEC_SERVICES, kind="boolean", description="Runs the optional hardened host metrics exporter so Prometheus can record Pi temperature and disk use."),
-    field("NODERED_ENABLE", "Run Node-RED (flow editor)", SEC_SERVICES, kind="boolean", description="Optional. Adds a password-protected Node-RED editor wired to MQTT, InfluxDB (read-only) and Home Assistant. The editor can run code on the Pi: keep it on a trusted network. Save and Apply installs it; the editor passphrase (user admin) is NODERED_ADMIN_PASSWORD and the dashboard passphrase (user crew) is NODERED_DASHBOARD_PASSWORD in the stack's vesselstack.env."),
+    field("NODERED_ENABLE", "Run Node-RED (flow editor)", SEC_SERVICES, kind="boolean", description="Optional. Adds a password-protected Node-RED editor wired to MQTT, InfluxDB (read-only) and Home Assistant. The editor can run code on the Pi: keep it on a trusted network. Save and apply installs it; the editor passphrase (user admin) is NODERED_ADMIN_PASSWORD and the dashboard passphrase (user crew) is NODERED_DASHBOARD_PASSWORD in the stack's vesselstack.env."),
     field("NODERED_PORT", "Node-RED port", SEC_SERVICES, kind="port", description="The port the Node-RED editor is published on."),
     field("NODERED_BIND_ADDRESS", "Node-RED visible to", SEC_SERVICES, description="127.0.0.1 = only this computer (recommended; use an SSH tunnel or Tailscale); 0.0.0.0 = whole boat network, plain HTTP, password only."),
     # Advanced: AIS receiver
@@ -375,7 +378,7 @@ COMPONENT_INFO = {
     "grafana": ("Grafana", "Charts of your history: trips, batteries, temperatures.", SEC_SERVICES),
     "prometheus": ("Prometheus", "Collects Pi and service health numbers.", SEC_STORAGE),
     "mosquitto": ("Mosquitto", "Passes messages between devices (MQTT).", SEC_SERVICES),
-    "homepage": ("Home page", "The boat's start page, with a tile for every boat web page.", SEC_HOMEPAGE),
+    "homepage": ("Homepage", "Links to your boat’s web pages.", SEC_HOMEPAGE),
     "signalk": ("Signal K", "Reads boat data and shares it with everything else.", SEC_SIGNALK),
     "ais-catcher": ("AIS-catcher", "Shows nearby ships from your AIS receiver.", SEC_AIS),
     "node-exporter": ("Node Exporter", "Reports Pi health (temperature, disk) for Prometheus.", SEC_SERVICES),
@@ -652,7 +655,7 @@ def clear_chat_overrides(keys: set[str], vessel: dict[str, str]) -> None:
     """Drop keys saved here from the Settings-page override file.
 
     The override file wins over config/boat-chat.env, so without this a value
-    saved in the control panel would be silently shadowed by a stale UI value.
+    saved in the Control Panel would be silently shadowed by a stale UI value.
     The file lives in the service-user-writable state directory, so it is never
     read or written through a symlink.
     """
@@ -788,7 +791,7 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
         if spec["read_only"] and spec["kind"] == "secret" and raw == "":
             continue  # a blank secret means "keep the stored value"
         if spec["read_only"]:
-            raise ValueError(f"{spec['label']} is read-only in the control panel")
+            raise ValueError(f"{spec['label']} is read-only in the Control Panel")
         if spec["kind"] == "secret" and str(raw or "") == "":
             if raw is not None:
                 continue
@@ -898,13 +901,13 @@ def component_command(component: str, verb: str) -> list[str]:
         if component in CORE_COMPONENTS and component in disabled_components(settings) and verb in {"start", "restart"}:
             raise ValueError("Component is disabled by configuration")
         if component == "signalk" and settings.get("SIGNALK_MODE", "existing") != "docker":
-            raise ValueError("Docker SignalK is disabled by configuration")
+            raise ValueError("VesselStack is not set to run Signal K in Docker. Check Signal K mode in Settings.")
         if component == "ais-catcher" and settings.get("AIS_ENABLE", "false") != "true":
             raise ValueError("AIS-catcher is disabled by configuration")
         if component == "nodered" and settings.get("NODERED_ENABLE", "false") != "true" and verb in {"start", "restart"}:
             raise ValueError("Node-RED is disabled by configuration")
         if component == "nodered" and verb in {"start", "restart"} and not nodered_prepared(settings):
-            raise ValueError("Node-RED is not prepared (missing config/nodered.env or config/node-red/settings.js); run Save and Apply or rerun the installer")
+            raise ValueError("Node-RED is not prepared (missing config/nodered.env or config/node-red/settings.js); run Save and apply or rerun the installer")
         if component == "node-exporter" and settings.get("NODE_EXPORTER_ENABLE", "false") != "true" and verb in {"start", "restart"}:
             raise ValueError("node-exporter is disabled by configuration")
         service = COMPOSE_COMPONENTS[component]
@@ -913,7 +916,7 @@ def component_command(component: str, verb: str) -> list[str]:
         return compose_base() + [verb, service]
     if component in SYSTEMD_COMPONENTS:
         if component == "control-panel":
-            raise ValueError("Use systemctl from the recovery shell to restart the control panel")
+            raise ValueError("To restart the Control Panel, open Maintenance and choose Restart Control Panel.")
         settings = parse_env(VESSEL_ENV)
         enabled = {
             "telegram": settings.get("TELEGRAM_ENABLE", "false") == "true",
@@ -1017,6 +1020,29 @@ def command_output(command: list[str], timeout: int = 8) -> tuple[int, str]:
         return 1, str(exc)
 
 
+COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening."
+COMPONENT_MISSING_ERROR = "This system is not installed."
+COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Maintenance for the details."
+_SAFE_COMPONENT_DETAILS = {"failed", COMPONENT_MANAGER_ERROR, COMPONENT_MISSING_ERROR, COMPONENT_PROBLEM_ERROR}
+_SAFE_COMPONENT_STATES = RUNNING_STATES | {"paused", "exited", "inactive", "dead", "stopped", "failed", "unknown"}
+
+
+def _systemd_result(code: int, output: str) -> tuple[str, str | None]:
+    """Turn systemctl output into a safe state and allowlisted UI diagnostic."""
+    raw = str(output or "").strip()
+    lowered = raw.lower()
+    if code == 127 or "failed to connect to bus" in lowered or "system has not been booted" in lowered or "timed out" in lowered or "no such file or directory" in lowered and "systemctl" in lowered:
+        logging.getLogger(__name__).warning("systemctl unavailable: code=%s output=%r", code, raw)
+        return "unknown", COMPONENT_MANAGER_ERROR
+    if code == 4 or "not-found" in lowered or "could not be found" in lowered:
+        logging.getLogger(__name__).warning("systemd unit missing: code=%s output=%r", code, raw)
+        return "unknown", COMPONENT_MISSING_ERROR
+    if code != 0 and raw and raw not in _SAFE_COMPONENT_STATES:
+        logging.getLogger(__name__).warning("systemctl status error: code=%s output=%r", code, raw)
+        return "unknown", COMPONENT_PROBLEM_ERROR
+    return raw or ("active" if code == 0 else "inactive"), None
+
+
 # --- Displays tab (read-only): the fixed `vesselstackctl display ... --json` calls -------------------
 
 # Copy of displays/schema.py DISPLAY_ID (a test keeps them equal); only a validated id reaches argv.
@@ -1108,7 +1134,11 @@ def display_details(only: str | None = None) -> dict[str, Any]:
 
     def one(item: dict[str, Any]) -> dict[str, Any]:
         try:
-            return run_display_tool(["show", item["id"], "--json"])
+            detail = run_display_tool(["show", item["id"], "--json"])
+            readiness = detail.get("readiness")
+            if isinstance(readiness, dict):
+                readiness["settings_path"] = str(VESSEL_ENV)
+            return detail
         except DisplayToolError as exc:
             return {"id": item["id"], "name": str(item.get("name", ""))[:80], "board": str(item.get("board", ""))[:80], "error": exc.message}
 
@@ -1266,6 +1296,18 @@ def describe_component(name: str, kind: str, enabled: bool, state: str) -> dict[
     """One component as the UI shows it: real name, plain status, no contradictions."""
     label, description, section = COMPONENT_INFO.get(name, (name.replace("-", " ").title(), "", ""))
     raw = str(state or "unknown").strip().lower()
+    normalized = raw if raw in _SAFE_COMPONENT_STATES else "unknown"
+    if raw not in _SAFE_COMPONENT_STATES:
+        lowered = raw
+        if "failed to connect to bus" in lowered or "system has not been booted" in lowered or "timed out" in lowered or ("no such file or directory" in lowered and "systemctl" in lowered):
+            detail = COMPONENT_MANAGER_ERROR
+        elif "not-found" in lowered or "could not be found" in lowered:
+            detail = COMPONENT_MISSING_ERROR
+        else:
+            detail = COMPONENT_PROBLEM_ERROR
+        logging.getLogger(__name__).warning("unexpected component state normalized: state=%r", raw)
+    else:
+        detail = None
     running = raw.split(" ")[0] in RUNNING_STATES
     if not enabled:
         status = "disabled"
@@ -1277,11 +1319,13 @@ def describe_component(name: str, kind: str, enabled: bool, state: str) -> dict[
         status = "stopped"
     item: dict[str, Any] = {
         "id": name, "label": label, "description": description, "section": section,
-        "kind": kind, "enabled": enabled, "state": state, "status": status,
+        "kind": kind, "enabled": enabled, "state": normalized, "status": status,
         "still_running": status == "disabled" and running,
         "manageable": name in CORE_COMPONENTS,
     }
-    if status == "stopped" and raw not in {"stopped", "inactive", "dead", "exited"}:
+    if detail:
+        item["detail"] = detail
+    elif status == "stopped" and raw in _SAFE_COMPONENT_DETAILS:
         item["detail"] = raw
     return item
 
@@ -1347,7 +1391,11 @@ def component_status() -> list[dict[str, Any]]:
             enabled = vessel.get("VESSELSTACK_FIREWALL_ENABLE", "false") == "true"
         elif name == "displays-bridge":
             enabled = vessel.get("DISPLAYS_ENABLE", "false") == "true"
-        components.append(describe_component(name, "systemd", enabled, output or ("active" if code == 0 else "inactive")))
+        state, detail = _systemd_result(code, output)
+        item = describe_component(name, "systemd", enabled, state)
+        if detail in _SAFE_COMPONENT_DETAILS:
+            item["detail"] = detail
+        components.append(item)
     return components
 
 
@@ -1750,6 +1798,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         print("[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args), flush=True)
 
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        if str(code) == "500":
+            path = urllib.parse.urlsplit(self.path).path
+            self.log_message('"%s %s %s" %s %s', self.command, path, self.request_version, code, size)
+            return
+        super().log_request(code, size)
+
     def send_json(self, status: int, payload: Any, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload).encode()
         self.send_response(status)
@@ -2144,7 +2199,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 try:
                     if path.endswith("/discover"):
                         kind = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("kind", ["battery"])[0]
-                        response = equipment_discover(parse_env(VESSEL_ENV), kind)
+                        settings = parse_env(VESSEL_ENV)
+                        response = equipment_discover(settings, kind)
+                        response["candidates"] = [display_reading(item, settings) for item in response.get("candidates", [])]
                     else:
                         response = equipment_registry.public(equipment_registry.load(ROOT / "config"))
                     self.send_json(200, response)
@@ -2245,7 +2302,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     raise ValueError("settings object required")
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
-                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Apply configuration to render service changes. Restart the panel from the recovery shell after changing its listener."})
+                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Maintenance and choose Restart Control Panel."})
                 return
             if path in {"/api/owner-setup/draft", "/api/owner-setup/clear"}:
                 self.post_owner_setup(path, payload)
@@ -2305,7 +2362,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as exc:
             self.send_json(400, {"error": str(exc)})
         except Exception as exc:
-            self.send_json(500, {"error": str(exc)})
+            frames = "".join(traceback.format_tb(exc.__traceback__))
+            logging.getLogger(__name__).error(
+                "Control Panel request failed: method=%s path=%s exception=%s traceback=%s",
+                self.command,
+                path,
+                type(exc).__name__,
+                frames,
+            )
+            self.send_json(500, {"error": "The Control Panel could not complete your request. Please try again."})
 
 
 def main() -> None:

@@ -1,7 +1,6 @@
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -35,7 +34,8 @@ class GrafanaDashboardTests(unittest.TestCase):
         self.assertIn("vesselstack-boat-overview", uids)
 
     def test_panel_ids_are_unique_and_the_layout_does_not_overlap(self):
-        panels = load("boat-overview.json")["panels"]
+        dashboard = load("boat-overview.json")
+        panels = dashboard["panels"] + list(leaf_panels(dashboard))
         ids = [p["id"] for p in panels]
         self.assertEqual(len(ids), len(set(ids)))
         cells = set()
@@ -68,7 +68,14 @@ class GrafanaDashboardTests(unittest.TestCase):
 
     def test_no_data_is_explained_on_every_panel(self):
         for panel in leaf_panels(load("boat-overview.json")):
-            self.assertEqual(panel["fieldConfig"]["defaults"]["noValue"], "No data yet", panel["title"])
+            self.assertEqual(panel["fieldConfig"]["defaults"]["noValue"], "Nothing on your boat reports this yet.", panel["title"])
+
+    def test_rows_are_collapsed_and_panels_are_nested(self):
+        dashboard = load("boat-overview.json")
+        rows = [p for p in dashboard["panels"] if p["type"] == "row"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["collapsed"] and row.get("panels") for row in rows))
+        self.assertTrue(all(p["type"] != "row" for row in rows for p in row["panels"]))
 
     def test_requested_rows_and_signals_are_present(self):
         dashboard = load("boat-overview.json")
@@ -80,10 +87,64 @@ class GrafanaDashboardTests(unittest.TestCase):
             self.assertIn(path, queries)
         by_title = {p["title"]: p for p in leaf_panels(dashboard)}
         # Signal K is SI: radians and kelvin are converted for display.
-        self.assertIn("57.29578", by_title["Course over ground"]["targets"][0]["query"])
-        self.assertEqual(by_title["Course over ground"]["fieldConfig"]["defaults"]["unit"], "degree")
-        self.assertIn("273.15", by_title["Outside temperature"]["targets"][0]["query"])
-        self.assertEqual(by_title["Outside temperature"]["fieldConfig"]["defaults"]["unit"], "celsius")
+        self.assertIn("57.29578", by_title["True course over ground"]["targets"][0]["query"])
+        self.assertEqual(by_title["True course over ground"]["fieldConfig"]["defaults"]["unit"], "degree")
+        self.assertIn("__TEMP_VALUE__", by_title["Outside temperature"]["targets"][0]["query"])
+        self.assertEqual(by_title["Outside temperature"]["fieldConfig"]["defaults"]["unit"], "__TEMP_UNIT__")
+        self.assertIn("__OIL_VALUE__", by_title["Oil pressure"]["targets"][0]["query"])
+        self.assertIn("__DEPTH_VALUE__", by_title["Depth below transducer"]["targets"][0]["query"])
+        self.assertIn("__BARO_VALUE__", by_title["Barometric pressure"]["targets"][0]["query"])
+
+    def test_dynamic_legends_are_named_after_aggregation(self):
+        for panel in leaf_panels(load("boat-overview.json")):
+            query = panel["targets"][0]["query"]
+            name = panel["fieldConfig"]["defaults"]["displayName"]
+            self.assertNotIn("_measurement", name)
+            if name == "${__field.labels.series}":
+                self.assertIn('import "strings"', query, panel["title"])
+                self.assertIn('rename(columns: {_measurement: "series"})', query, panel["title"])
+                self.assertLess(query.index("aggregateWindow"), query.index("_measurement: "))
+            else:
+                self.assertEqual(name, panel["title"])
+
+    def test_paths_match_only_their_own_panels(self):
+        panels = list(leaf_panels(load("boat-overview.json")))
+
+        def matching(path):
+            hits = []
+            for panel in panels:
+                query = panel["targets"][0]["query"].split("aggregateWindow")[0]
+                filters = re.findall(r"r\._measurement ([=!])~ /([^/]+)/", query)
+                self.assertTrue(filters)
+                for _, pattern in filters:
+                    self.assertNotIn("(?", pattern, "Flux does not support lookaround")
+                if all(bool(re.search(pattern, path)) == (op == "=") for op, pattern in filters):
+                    hits.append(panel["title"])
+            return hits
+
+        for kind, title in (("fuel", "Fuel tanks"), ("freshWater", "Fresh water tanks"),
+                            ("blackWater", "Black water tanks"), ("wasteWater", "Waste water tanks"),
+                            ("custom", "Other tank types")):
+            self.assertEqual(matching(f"tanks.{kind}.1.currentLevel"), [title])
+        for field in ("temperature", "coolantTemperature"):
+            self.assertEqual(matching(f"propulsion.port.{field}"), ["Engine and coolant temperature"])
+        self.assertEqual(matching("propulsion.port.runTime"), ["Engine hours"])
+        self.assertEqual(matching("propulsion.port.oilTemperature"), [])
+        self.assertEqual(matching("electrical.batteries.house.voltage"), ["Battery voltage"])
+        by_title = {p["title"]: p for p in panels}
+        self.assertIn("/ 3600.0", by_title["Engine hours"]["targets"][0]["query"])
+        self.assertIn('"Fuel tank "', by_title["Fuel tanks"]["targets"][0]["query"])
+        self.assertIn('" engine"', by_title["Engine speed"]["targets"][0]["query"])
+
+    def test_course_does_not_draw_lines_across_north(self):
+        panels = [p for p in leaf_panels(load("boat-overview.json")) if "course over ground" in p["title"]]
+        self.assertEqual(len(panels), 2)
+        for panel in panels:
+            defaults = panel["fieldConfig"]["defaults"]
+            self.assertEqual((defaults["min"], defaults["max"]), (0, 360))
+            self.assertEqual(defaults["custom"]["drawStyle"], "points")
+            self.assertEqual(defaults["custom"]["lineWidth"], 0)
+            self.assertIn("57.29578", panel["targets"][0]["query"])
 
     def test_position_data_is_never_shown(self):
         text = (DASHBOARDS / "boat-overview.json").read_text()

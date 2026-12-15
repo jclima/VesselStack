@@ -1,6 +1,8 @@
+import datetime as dt
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "boat-chat"))
 import app
@@ -16,8 +18,12 @@ class AnswerEvidenceTests(unittest.TestCase):
                 "timestamps": {"electrical.batteries.house.voltage": "2026-12-10T20:30:00Z"},
             },
         }
-        evidence = app.answer_experience(context)["evidence"]
-        self.assertTrue(any(item["label"] == "Signal K reading" and "12.7 V" in item["detail"] and "2026-12-10" in item["detail"] for item in evidence))
+        with mock.patch.object(app, "LOCAL_TZ", dt.timezone(dt.timedelta(hours=2), name="Test/Plus2")):
+            evidence = app.answer_experience(context)["evidence"]
+        reading = next(item for item in evidence if item["label"] == "House battery voltage")
+        self.assertIn("12.7 V · Signal K · ", reading["detail"])
+        self.assertTrue(reading["detail"].endswith("22:30"))
+        self.assertEqual("electrical.batteries.house.voltage · 2026-12-10T20:30:00Z", reading["title"])
 
     def test_model_copy_preserves_fresh_and_stale_source_timestamps(self):
         snapshot = {

@@ -2186,7 +2186,12 @@ DISPLAYS_JSON="$VESSELSTACK_ROOT/config/displays.json"
 if [ "$DISPLAYS_ENABLE" = true ]; then
     if [ ! -e "$DISPLAYS_JSON" ] && [ ! -L "$DISPLAYS_JSON" ]; then
         displays_seed=$(mktemp)
-        jq '.displays = {}' "$VESSELSTACK_ROOT/displays/displays.example.json" > "$displays_seed"
+        jq --arg units "$BOAT_UNITS" '
+            .displays = {} |
+            if $units == "metric" then
+                .instruments.depth += {"convert": "none", "unit": "m"}
+            else . end
+        ' "$VESSELSTACK_ROOT/displays/displays.example.json" > "$displays_seed"
         install -m 0644 "$displays_seed" "$DISPLAYS_JSON"
         rm -f -- "$displays_seed"
         echo "Seeded $DISPLAYS_JSON with the example instruments and no displays"
@@ -2452,8 +2457,31 @@ install -m 0644 "$SCRIPT_DIR/templates/grafana/provisioning/dashboards/vesselsta
     "$VESSELSTACK_ROOT/config/grafana/provisioning/dashboards/vesselstack.yml"
 install -m 0644 "$SCRIPT_DIR/templates/grafana/dashboards/system-health.json" \
     "$VESSELSTACK_ROOT/config/grafana/dashboards/system-health.json"
-# The Boat overview reads the raw bucket; its name was validated at the start of the run.
-sed "s/__VESSELSTACK_RAW_BUCKET__/$INFLUXDB_RAW_BUCKET/g" "$SCRIPT_DIR/templates/grafana/dashboards/boat-overview.json" \
+# Signal K stores SI values. Keep the labels and Flux conversions together, using
+# the setup wizard and Boat Chat presets. The raw bucket name was validated above.
+render_boat_overview() {
+    local temp_unit oil_unit depth_unit baro_unit temp_value oil_value depth_value baro_value
+    if [ "$BOAT_UNITS" = metric ]; then
+        temp_unit=celsius; oil_unit='suffix: kPa'; depth_unit='suffix: m'; baro_unit='suffix: hPa'
+        temp_value='float(v: r._value) - 273.15'
+        oil_value='float(v: r._value) / 1000.0'
+        depth_value='float(v: r._value)'
+        baro_value='float(v: r._value) / 100.0'
+    else
+        temp_unit=fahrenheit; oil_unit='suffix: psi'; depth_unit='suffix: ft'; baro_unit='suffix: inHg'
+        temp_value='(float(v: r._value) - 273.15) * 1.8 + 32.0'
+        oil_value='float(v: r._value) / 6894.757293168'
+        depth_value='float(v: r._value) / 0.3048'
+        baro_value='float(v: r._value) / 3386.389'
+    fi
+    sed -e "s/__VESSELSTACK_RAW_BUCKET__/$INFLUXDB_RAW_BUCKET/g" \
+        -e "s|__TEMP_UNIT__|$temp_unit|g" -e "s|__TEMP_VALUE__|$temp_value|g" \
+        -e "s|__OIL_UNIT__|$oil_unit|g" -e "s|__OIL_VALUE__|$oil_value|g" \
+        -e "s|__DEPTH_UNIT__|$depth_unit|g" -e "s|__DEPTH_VALUE__|$depth_value|g" \
+        -e "s|__BARO_UNIT__|$baro_unit|g" -e "s|__BARO_VALUE__|$baro_value|g" \
+        "$SCRIPT_DIR/templates/grafana/dashboards/boat-overview.json"
+}
+render_boat_overview \
     > "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 chmod 0644 "$VESSELSTACK_ROOT/config/grafana/dashboards/boat-overview.json"
 safe_data_path "$VESSELSTACK_DATA/homeassistant/blueprints/automation/vesselstack"
@@ -3434,7 +3462,8 @@ else:
         case "$state" in
             unclaimed)
                 echo "WARNING: $name has no owner account yet: $url"
-                echo "         The first person to open it becomes the owner; do it now from a trusted device." ;;
+                echo "         The first person to open it becomes the owner. Use a trusted device now."
+                echo "         To see which address to open, run sudo vesselstackctl claim" ;;
             claimed) echo "$name: owner account already exists." ;;
             nosecurity)
                 echo "WARNING: $name has no security enabled: anyone on the network can change settings ($url)."

@@ -1,28 +1,38 @@
+![VesselStack banner](brand/github-banner.png)
+
 # VesselStack
 
 **See what’s happening on your boat from one place.**
 
-VesselStack brings instrument readings, dashboards, and automation together on a Raspberry Pi you control. Check your boat from a phone on the local network, even when internet access drops.
+VesselStack brings instrument readings, dashboards, and automation together on a Raspberry Pi you control. Check your boat from a phone on the local network, even when internet access drops. VesselStack is not a chartplotter.
 
-[Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Try the v0.13.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.13.0) · [Browse the docs](docs/README.md)
+[Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Browse the docs](docs/README.md)
 
-![VesselStack Control Panel showing service, backup, and software status and the Check boat data action](docs/images/control-panel-home.png)
+Use the [v0.13.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.13.0) only on a test Pi. This guide includes [unreleased changes](CHANGELOG.md#unreleased), so labels in downloaded releases may differ.
+
+![Control Panel Home](docs/images/control-panel-home.png)
 
 ## What you can do
 
-- **See the readings that matter.** Bring in data from Signal K, compatible NMEA 2000 and NMEA 0183 instruments, or Home Assistant. Pin battery voltage or generator hours to your onboard dashboard.
-- **Find out what changed.** See recent observations and what needs attention. Use Boat Chat to ask about your boat’s recorded data.
-- **Set up your boat computer from one place.** Follow the setup wizard, check that a source is reporting, and manage backups and updates in the Control Panel. Preview layouts for supported instrument displays before sending them to the screen.
+- **Check your boat.** Home in the Control Panel shows your latest boat reading. Open **Boat data** to connect a source or check for a reading.
+- **Ask about your readings.** On the boat, Boat Chat shows the readings it used and their times. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed.
+- **Manage your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
 
-VesselStack is an open-source project from the maker of VesselTwin. The core tools run onboard. You choose whether to connect external services, including the [optional VesselTwin integration](docs/VESSELTWIN.md).
+VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
+
+**Know your boat.**
+
+Read the [optional connection guide](docs/VESSELTWIN.md) to set up the plugin. Fresh managed Signal K installs can preload it; update an existing plugin through the Signal K Appstore.
 
 ## What it looks like
 
-The setup wizard saves your place if you refresh the tab. In Boat Chat, open **Sources and reading times** to see the source readings and their observation times when available. Boat Chat keeps boat coordinates available to models on the boat and explains when a hosted answer needs location context. The screenshots show Sea Glass (Yanmar 3YM20), a sample boat. Fresh managed Signal K installs can preload VesselTwin for Signal K 0.3.0. Update an existing plugin through the Signal K Appstore.
+The setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh.
+
+In Boat Chat, open **Sources and reading times** to check an answer against your instruments. The examples below use fictional data.
 
 <p>
-  <img src="docs/images/wizard-resume.png" width="320" alt="Setup wizard resumed at the vessel name step with the draft name still filled in">
-  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat on a phone with sample readings and the Open Home Assistant action">
+  <img src="docs/images/wizard-resume.png" width="320" alt="VesselStack setup wizard">
+  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat on a phone">
 </p>
 
 [See the instrument display editor and preview](docs/images/control-panel-display-preview.png)
@@ -42,10 +52,10 @@ Start with a Raspberry Pi running 64-bit Raspberry Pi OS or Debian. Use the [get
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
 
-Release changes and validation status are in the [changelog](CHANGELOG.md).
+Read the [changelog](CHANGELOG.md) and [validation notes](VALIDATION.md).
 
 ## License and security
 
 [Apache License 2.0](LICENSE) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-Use independent marine instruments and alarms for navigation and safety.
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.

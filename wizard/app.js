@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,checks:[],fieldErrors:{},values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -18,7 +18,12 @@ function readDraft() {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const saved = JSON.parse(raw);
-    if (saved?.version === 1 && typeof saved.token === "string" && TOKEN_PATTERN.test(saved.token)) return saved;
+    if (saved?.version === 1 && Number.isInteger(saved.step)) {
+      // Map the old seven pages to their new homes without losing a draft.
+      saved.step = [0, 0, 0, 2, 1, 2, 3][saved.step];
+      saved.version = 2;
+    }
+    if (saved?.version === 2 && typeof saved.token === "string" && TOKEN_PATTERN.test(saved.token)) return saved;
     clearDraft();
   } catch { clearDraft(); }
   return null;
@@ -43,7 +48,7 @@ function persist() {
     chat: state.passphraseTyped.chat || Boolean(state.secrets.CHAT_PASSPHRASE || state.secrets.CHAT_PASSPHRASE2),
   };
   try {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 1, token, values, step: state.step, checks: state.checks, passphrases }));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, token, values, step: state.step, passphrases }));
   } catch {
     clearDraft();
     state.storageUnavailable = true;
@@ -60,10 +65,9 @@ function restore() {
     const value = saved.values?.[key];
     if (value === "true" || value === "false") state.values[key] = value;
   }
-  if (Array.isArray(saved.checks)) state.checks = saved.checks.slice(0, hardware.length).map(value => value === true);
   state.step = saved.step;
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
-  if (state.step === pages.length - 1 && needsPassphrase()) state.step = stepNames.indexOf("Network");
+  if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel())) state.step = 2;
 }
 
 function needsPassphrase() {
@@ -72,36 +76,174 @@ function needsPassphrase() {
 }
 
 const esc=v=>String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-const stepNames=['Preflight','Hardware','Vessel','Storage','Signal K','Network','Review'];
+const stepNames=['Your boat','Where your data comes from','Who can open it','Review'];
+const navNames=['Boat','Data','Access','Review'];
 const unitChoices=[['us_customary','US customary (feet, °F, psi, US gallons)'],['metric','Metric (metres, °C, kPa, litres)']];
-const modeChoices=[['docker','Install managed Docker Signal K'],['existing','Use an existing Signal K server'],['native','Install native Signal K']];
-const modeSummary={docker:'built-in (Docker)',existing:'existing server',native:'native on this Pi'};
-const panelChoices=[['127.0.0.1','This Pi only (SSH tunnel)'],['0.0.0.0','Trusted network (access token required)']];
-const lanChoices=[['local','Only this Pi (SSH tunnel for everything)','Grafana, Home page, Boat Chat and Home Assistant listen on this Pi only (Home Assistant through a managed http block in its configuration.yaml). Signal K (3000) runs in a host-network container whose server has no bind-address setting, so it still listens on every interface; limit it with the firewall’s strict mode.'],['dashboards','Dashboards on the boat network (recommended)','Grafana, Home page, Boat Chat (needs its access token), Home Assistant and Signal K are reachable on your boat network; InfluxDB, Prometheus and MQTT stay on this Pi.'],['all','Dashboards plus MQTT, InfluxDB, Prometheus on the network','Also InfluxDB (API token), MQTT (password) and Prometheus (no login at all) are open to every device on the network. Turn on the firewall (and keep Ethernet or a VPN as your way in), or use the “dashboards” option.']];
-const hardware=['Raspberry Pi 5 (8 GB recommended)','High-endurance USB 3 SSD (256 GB+)','Pi 5 active cooling','10–32 V marine DC/DC power supply','Isolated CAN interface for NMEA 2000','Micro-C drop cable and terminated backbone','Ventilated splash-resistant enclosure','Ethernet cable or configured Wi-Fi'];
+const modeChoices = [
+  ['docker','VesselStack runs Signal K (recommended)'],
+  ['existing','Use your existing Signal K server'],
+  ['native','Install Signal K on your computer'],
+];
+const panelChoices = [['127.0.0.1','This computer only'],['0.0.0.0','Devices on your boat network']];
+const networkPanel = () => state.values.CONTROL_PANEL_HOST !== '127.0.0.1';
+const lanChoices = [
+  ['local','This computer only','Only your boat computer can open the dashboards. Signal K is still reachable on every network.'],
+  ['dashboards','Devices on your boat network (recommended)','You can open the dashboards on your boat network. InfluxDB, Prometheus and MQTT stay on your boat computer.'],
+  ['all','Boat network, including data services','Anyone on your network can reach Prometheus (no login at all). Turn on the firewall or share only dashboards.'],
+];
 const noTokenMessage='This page was opened without its access token, so it cannot save anything. Open the full address printed in the terminal (it ends in #token=…) to continue.';
 const URL_RE=/^https?:\/\/[A-Za-z0-9_.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9_.\/-]*)?$/;
 const IFACE_RE=/^[A-Za-z][A-Za-z0-9_.-]{0,14}$/;
 const labelOf=(list,value)=>{const c=list.find(x=>x[0]===value);return c?c[1]:value};
 const field=(id,label,value,help)=>{const error=state.fieldErrors[id],described=[help&&`${id}-help`,error&&`${id}-error`].filter(Boolean).join(' ');return `<label for="${id}">${label}</label><input id="${id}" value="${esc(value)}"${described?` aria-describedby="${described}"`:''}${error?' aria-invalid="true"':''}>${help?`<p class="hint" id="${id}-help">${help}</p>`:''}${error?`<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>`:''}`};
-const pwField=(id,label)=>`<label for="${id}">${label}</label><input id="${id}" type="password" autocomplete="new-password" value="${esc(state.secrets[id])}">`;
+const pwField=(id,label,required=false)=>`<label for="${id}">${label}</label><input id="${id}" type="password" autocomplete="new-password"${required?' required':''} value="${esc(state.secrets[id])}">`;
 const selectField = (id, label, list, value) => {
   const error = state.fieldErrors[id];
   const attributes = error ? ` aria-invalid="true" aria-describedby="${id}-error"` : "";
-  return `<label for="${id}">${label}</label><select id="${id}"${attributes}>${list.map(choice => `<option value="${esc(choice[0])}"${choice[0] === value ? " selected" : ""}>${esc(choice[1])}</option>`).join("")}</select>${error ? `<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>` : ""}`;
+  return `<label for="${id}">${label}</label><div class="select-wrap"><select id="${id}"${attributes}>${list.map(choice => `<option value="${esc(choice[0])}"${choice[0] === value ? " selected" : ""}>${esc(choice[1])}</option>`).join("")}</select></div>${error ? `<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>` : ""}`;
 };
-const checkChoice=(id,title,text)=>`<div class="choice"><input id="${id}" type="checkbox"${state.values[id]==='true'?' checked':''} aria-describedby="${id}-help"><label for="${id}"><strong>${title}</strong></label><p id="${id}-help">${text}</p></div>`;
-function lanText(){const c=lanChoices.find(x=>x[0]===state.values.LAN_ACCESS)||lanChoices[1];return c[2]+' The Control Panel has its own access choice below.'}
-function lanWarning(){if(state.values.LAN_ACCESS==='local'||state.values.VESSELSTACK_FIREWALL_ENABLE!=='true')return '';const i=esc(state.values.VESSELSTACK_UNTRUSTED_INTERFACE||'wlan0');return `<strong>Warning:</strong> the firewall is on and treats ${i} as untrusted. Devices that reach this Pi over ${i} (usually Wi-Fi) are blocked from Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel. If this Pi is on your network over ${i}, those services will not be reachable from other devices: change the untrusted interface above, or turn the firewall off.`}
+const checkChoice = (id, title, text) => `<label class="choice">
+  <input id="${id}" type="checkbox"${state.values[id]==='true'?' checked':''} aria-labelledby="${id}-label" aria-describedby="${id}-help">
+  <span><strong id="${id}-label">${title}</strong> <span class="hint" id="${id}-help">${text}</span></span></label>`;
+function lanText() {
+  const choice = lanChoices.find(x=>x[0]===state.values.LAN_ACCESS) || lanChoices[1];
+  return choice[2];
+}
+function lanWarning() {
+  if (state.values.VESSELSTACK_FIREWALL_ENABLE !== 'true' || (state.values.LAN_ACCESS === 'local' && !networkPanel())) return '';
+  const iface = esc(state.values.VESSELSTACK_UNTRUSTED_INTERFACE || 'wlan0');
+  return `Devices that reach your boat computer over <code>${iface}</code> (usually Wi-Fi) are blocked from Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel. Check which connection the firewall blocks under Advanced. Keep another way to connect.`;
+}
+function systemCheck() {
+  const s = state.system || {};
+  if (state.sysStatus === 'loading') return '<p>Checking your boat computer…</p>';
+  if (state.sysStatus === 'failed') return '<p class="warn">Needs attention. The check could not run. You can still continue.</p>';
+  if (state.sysStatus !== 'ok') return `<p role="alert">${esc(state.invalidToken ? rejectedLink : noTokenMessage)}</p>`;
+  return `<p class="${s.docker && s.compose ? 'ok' : 'warn'}">${s.docker && s.compose
+    ? 'Pass. The software that starts your apps is ready.'
+    : 'Needs attention. Check the required software before installation.'}</p>
+    <p class="${s.can0 ? 'ok' : 'warn'}">${s.can0
+    ? 'Pass. Your boat computer can see the default instrument connection.'
+    : 'Needs attention only if you use NMEA 2000. Check your adapter before you turn it on.'}</p>
+    <details><summary>Technical details</summary><p>${esc(s.architecture || 'Unknown processor')} · ${esc(s.memory_gib || '?')} GiB RAM<br>
+    Docker Compose ${s.docker && s.compose ? 'ready' : 'not ready'}<br>
+    Network connections: ${esc((s.interfaces || []).join(', ') || 'none found')}<br>
+    <code>can0</code> ${s.can0 ? 'detected' : 'not detected'}</p></details>`;
+}
+
+function boatPage() {
+  const v = state.values;
+  return `<h2 tabindex="-1">Your boat</h2>
+    <div class="grid"><div>${field('BOAT_NAME','Boat name',v.BOAT_NAME)}
+    ${field('BOAT_TYPE','Boat type',v.BOAT_TYPE,'Use a description such as motorboat or sailing yacht.')}</div>
+    <div>${field('BOAT_TIMEZONE','Time zone',v.BOAT_TIMEZONE,'Use a name such as <code>Europe/Lisbon</code>.')}
+    ${selectField('BOAT_UNITS','Display units',unitChoices,v.BOAT_UNITS)}
+    <p class="hint">Speeds stay in knots and distances in nautical miles.</p></div></div>
+    <h3>Check this Pi</h3><div id="system-check" aria-live="polite">${systemCheck()}</div>
+    <p class="hint">You can continue. The setup wizard does not change startup settings, network rules or connected equipment.</p>`;
+}
+
+function dataPage() {
+  const v = state.values;
+  return `<h2 tabindex="-1">Where your data comes from</h2>
+    <p>Signal K collects readings from your instruments for the apps on your boat.</p>
+    ${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
+    <p class="hint" id="signalk-mode-help">Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.</p>
+    <div id="signalk-url-row"${v.SIGNALK_MODE==='existing'?'':' hidden'}>
+      ${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'VesselStack leaves your existing server and plugins unchanged.')}
+    </div>
+    <p class="hint" id="plugin-note"${v.SIGNALK_MODE==='existing'?' hidden':''}>You can choose Signal K plugins under Advanced on the next step.</p>
+    ${checkChoice('SOCKETCAN_ENABLE','Read your NMEA 2000 instruments','Off by default. Use an isolated adapter if possible. Turn this on only after you set up and test the adapter and check that the network has power and correct termination. See <code>docs/BOM.md</code>.')}
+    ${checkChoice('AIS_ENABLE','Use a USB AIS receiver','Off by default. Connect your receiver to see nearby vessels.')}
+    <p class="callout">Never power your boat computer from two sources. Leave termination off on a normal drop connection. Read <code>docs/INSTALLATION.md</code> before connecting to NMEA 2000.</p>`;
+}
+
+function panelPassphrases(required) {
+  return `<p>${required ? 'Choose a Control Panel passphrase' : 'You can set a Control Panel passphrase'} with at least 12 characters.</p>
+    <div class="grid"><div>${pwField('PANEL_PASSPHRASE','Control Panel passphrase',required)}</div>
+    <div>${pwField('PANEL_PASSPHRASE2','Repeat Control Panel passphrase',required)}</div></div>`;
+}
+
+function advancedSettings() {
+  const v = state.values;
+  const managed = v.SIGNALK_MODE !== 'existing';
+  return `<details id="advanced"${state.advancedOpen ? ' open' : ''}><summary>Advanced</summary>
+    <div><h3>Optional passphrases</h3>
+    ${networkPanel() ? '' : panelPassphrases(false)}
+    <p>Choose a different passphrase for Boat Chat with at least 8 characters.</p>
+    <div class="grid"><div>${pwField('CHAT_PASSPHRASE','Boat Chat crew passphrase')}</div>
+    <div>${pwField('CHAT_PASSPHRASE2','Repeat Boat Chat passphrase')}</div></div>
+    <p class="hint">For private access from another device, use an SSH tunnel. You can change passphrases later with <code>sudo vesselstackctl passphrase set panel</code> and <code>sudo vesselstackctl passphrase set chat</code>. The setup wizard never saves the text of your passphrases.</p>
+    ${managed ? `<h3>Signal K plugins</h3>
+    ${checkChoice('SIGNALK_VESSELTWIN_PRELOAD','Include the VesselTwin for Signal K plugin, switched off.',"Nothing is sent until you pair it and turn sending on. VesselTwin keeps your boat's long-term record. You do not need a VesselTwin account to use VesselStack.")}
+    ${checkChoice('SIGNALK_DATAPATH_AUTOCONFIG','Save readings for your history and dashboard','Let VesselStack connect Signal K to InfluxDB and set up your NMEA 2000 adapter if you selected one.')}
+    ${checkChoice('SIGNALK_MARINE_BUNDLE','Add marine apps and an anchor alarm','Off by default. Includes an automatic logbook, KIP, Freeboard-SK and NMEA 0183 on port <code>10110</code> for chartplotter apps. You need internet access during installation.')}` : ''}
+    <h3>Instrument connections</h3>
+    ${field('SOCKETCAN_INTERFACE','NMEA 2000 adapter name',v.SOCKETCAN_INTERFACE ?? 'can0','Install the driver and check that the adapter appears before you enable NMEA 2000. Check for USB AIS receivers under <code>/dev/bus/usb</code>.')}
+    <h3>Firewall</h3>
+    ${checkChoice('VESSELSTACK_FIREWALL_ENABLE','Block access over an untrusted connection','Off by default. Check the connection name first. Make sure you can still reach your boat computer another way, such as Ethernet.')}
+    <div id="iface-row"${v.VESSELSTACK_FIREWALL_ENABLE==='true'?'':' hidden'}>
+    ${field('VESSELSTACK_UNTRUSTED_INTERFACE','Connection to block',v.VESSELSTACK_UNTRUSTED_INTERFACE,'Wi-Fi is usually <code>wlan0</code>. Ethernet is usually <code>eth0</code>.')}</div>
+    <h3>Dashboard access notes</h3>
+    <p class="hint">Signal K can still be reached on every network when dashboards are local, so use strict firewall rules to limit access. Boat Chat requires sign-in. The Control Panel has its own access choice.</p>
+    <p class="hint">After installation, change dashboard access with <code>sudo vesselstackctl lan</code>. In Control Panel settings, choose Save, then Apply if prompted. The setup wizard keeps your firewall rules in place.</p>
+    <h3>Account and folders</h3>
+    <p>Keep your data separate from the application. Use a removable drive for backups.</p>
+    <div class="grid"><div>${field('VESSELSTACK_USER','Linux service account',v.VESSELSTACK_USER)}
+    ${field('VESSELSTACK_ROOT','Application folder',v.VESSELSTACK_ROOT ?? '/opt/vesselstack')}</div>
+    <div>${field('VESSELSTACK_DATA','Data folder',v.VESSELSTACK_DATA ?? '/opt/vesselstack-data')}
+    ${field('VESSELSTACK_BACKUP','Backup folder',v.VESSELSTACK_BACKUP ?? '/media/vesselstack-backup/backups')}</div></div></div></details>`;
+}
+
+function accessPage() {
+  const v = state.values;
+  const required = networkPanel();
+  return `<h2 tabindex="-1">Who can open it</h2>
+    ${selectField('CONTROL_PANEL_HOST','Who can open the Control Panel?',panelChoices,v.CONTROL_PANEL_HOST)}
+    ${required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
+      : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}
+    ${needsPassphrase() ? `<div class="callout"><p>Enter your passphrases again after refreshing. Your other answers are saved.</p>
+      ${!required || state.passphraseTyped.chat ? '<button type="button" id="skip-passphrases">Skip optional passphrases</button>' : ''}</div>` : ''}
+    ${selectField('LAN_ACCESS','Who should be able to reach the dashboards?',lanChoices,v.LAN_ACCESS)}
+    <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p>
+    <p id="lan-warning" class="callout"${lanWarning()?'':' hidden'}>${lanWarning()}</p>
+    ${advancedSettings()}`;
+}
+
+function reviewPage() {
+  const v = state.values, d = state.done;
+  const firewallSummary = v.VESSELSTACK_FIREWALL_ENABLE === 'true'
+    ? `The VesselStack firewall will block connections over ${esc(v.VESSELSTACK_UNTRUSTED_INTERFACE)}.`
+    : 'The VesselStack firewall will be off.';
+  const signalSummary = v.SIGNALK_MODE === 'existing'
+    ? `Signal K runs on your existing server at ${esc(v.SIGNALK_URL)}.`
+    : `${v.SIGNALK_MODE === 'docker' ? 'VesselStack will run Signal K.' : 'Signal K will be installed directly on your boat computer.'} ${v.SIGNALK_VESSELTWIN_PRELOAD === 'true' ? 'If available, VesselTwin for Signal K will be included but switched off. Nothing is sent.' : 'VesselTwin for Signal K will not be included.'}`;
+  const dashboardSummary = v.LAN_ACCESS === 'local'
+    ? 'You can open the dashboards only on this computer.'
+    : v.LAN_ACCESS === 'all'
+      ? 'You can open the dashboards and data services on your boat network.'
+      : 'You can open the dashboards on your boat network.';
+  const panelSummary = v.CONTROL_PANEL_HOST === '127.0.0.1'
+    ? 'this computer only'
+    : 'devices on your boat network';
+  const done = d?.installer ? `<div class="callout saved" role="status"><strong>Configuration saved.</strong> Return to the terminal where you started the installer. It will check your settings and show what happens next.</div>`
+    : d ? `<div class="callout saved" role="status"><strong>Configuration saved</strong> to <code>${esc(d.saved)}</code>. Nothing has been installed yet. Run these commands from the VesselStack folder on your boat computer.
+    <pre>sudo ./install.sh --config ${esc(d.saved)} --dry-run\nsudo ./install.sh --config ${esc(d.saved)} --start\nsudo vesselstackctl doctor</pre>
+    The first command checks your settings. The second installs and starts the apps. The third checks your installation. The setup wizard may close automatically.</div>` : '';
+  return `<h2 tabindex="-1">Review</h2>
+    <p>The setup wizard saves your settings in a private file. The installer creates access tokens, including the one for Boat Chat.</p>
+    ${!d ? '<p>' + (state.system?.installer ? 'After saving, return to the installer in your terminal.' : 'After saving, you will see the installation commands.') + '</p>' : ''}
+    <div class="grid">
+    <div class="card"><strong>Your boat</strong><p>Boat name: ${esc(v.BOAT_NAME)}.<br>Boat type: ${esc(v.BOAT_TYPE)}.<br>Time zone: ${esc(v.BOAT_TIMEZONE)}.<br>Display units: ${esc(labelOf(unitChoices,v.BOAT_UNITS).split(' (')[0])}.</p></div>
+    <div class="card"><strong>Signal K</strong><p>${signalSummary} ${v.SIGNALK_MODE !== 'existing' && v.SIGNALK_MARINE_BUNDLE === 'true' ? 'Marine apps and an anchor alarm are selected. ' : ''}NMEA 2000 is ${v.SOCKETCAN_ENABLE === 'true' ? 'on' : 'off'}, and USB AIS is ${v.AIS_ENABLE === 'true' ? 'on' : 'off'}.</p></div>
+    <div class="card"><strong>Dashboards</strong><p>${dashboardSummary}</p></div>
+    <div class="card"><strong>Control Panel</strong><p>You can open the Control Panel on ${panelSummary}. ${firewallSummary}</p></div></div>
+    <p class="callout">VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.</p>
+    ${done}<p>Read <code>docs/INSTALLATION.md</code> before connecting to NMEA 2000.</p>`;
+}
+
 const panel=document.querySelector('#panel'),status=document.querySelector('#status'),next=document.querySelector('#next'),back=document.querySelector('#back');
-const pages=[
-()=>{const s=state.system||{},st=state.sysStatus;let body;if(st==='ok')body=`<div class="grid"><div class="card"><strong>Host</strong>${esc(s.architecture||'unknown')} · ${esc(s.memory_gib||'?')} GiB RAM<br><span class="${s.docker&&s.compose?'ok':'warn'}">${s.docker&&s.compose?'✓ Docker Compose ready':'! Docker Compose is not ready'}</span></div><div class="card"><strong>Network interfaces</strong>${esc((s.interfaces||[]).join(', ')||'none found')}<br><span class="${s.can0?'ok':'warn'}">${s.can0?'✓ can0 detected':'○ can0 not enabled yet'}</span></div></div>`;else if(st==='loading')body='<p class="card">Checking this Pi…</p>';else if(st==='failed')body='<p class="callout" role="alert">Could not read the system details. You can still continue; the checks are for information only.</p>';else body=`<p class="callout" role="alert">${esc(state.invalidToken?rejectedLink:noTokenMessage)}</p>`;return `<h2 tabindex="-1">Preflight at a glance</h2><p class="lead">${s.installer?'Save your configuration here, then return to the installer in your terminal.':'Save your configuration here to get the install commands.'}</p>${body}<p class="lead">This assistant never changes boot firmware, network rules, or attached marine hardware.</p>`},
-()=>`<h2 tabindex="-1">Hardware checklist</h2><p class="lead">Confirm the dry, fused, serviceable computer installation before software setup. This list is for your reference only: it is kept while you use the wizard but is not saved to the configuration and does not block setup.</p><div class="grid">${hardware.map((x,i)=>`<div class="card tick"><input class="hw" id="hw-${i}" type="checkbox"${state.checks[i]?' checked':''}><label for="hw-${i}">${esc(x)}</label></div>`).join('')}</div>`,
-()=>`<h2 tabindex="-1">Name the vessel</h2><p class="lead">Public identifiers are optional and remain on this Pi.</p><div class="grid"><div>${field('BOAT_NAME','Boat name',state.values.BOAT_NAME)}${field('BOAT_TYPE','Boat type',state.values.BOAT_TYPE,'For example Motor vessel, Sailing yacht or Catamaran.')}</div><div>${field('BOAT_TIMEZONE','Timezone (for example Europe/Lisbon)',state.values.BOAT_TIMEZONE)}${selectField('BOAT_UNITS','Units',unitChoices,state.values.BOAT_UNITS)}<p class="hint">Speeds stay in knots and distances in nautical miles either way.</p></div></div>`,
-()=>`<h2 tabindex="-1">Storage and service account</h2><p class="lead">Keep data separate from the checkout and backups on removable media.</p><div class="grid"><div>${field('VESSELSTACK_USER','Linux service account',state.values.VESSELSTACK_USER||'boat')}${field('VESSELSTACK_ROOT','Application path',state.values.VESSELSTACK_ROOT||'/opt/vesselstack')}</div><div>${field('VESSELSTACK_DATA','Data path',state.values.VESSELSTACK_DATA||'/opt/vesselstack-data')}${field('VESSELSTACK_BACKUP','Backup path',state.values.VESSELSTACK_BACKUP||'/media/vesselstack-backup/backups')}</div></div>`,
-()=>`<h2 tabindex="-1">Signal K and NMEA 2000</h2><p class="lead">An isolated CAN interface is preferred (safest); a non-isolated one such as the PiCAN-M works with caveats (see docs/BOM.md). Enable it only after its vendor overlay is installed and <code>can0</code> appears.</p>${selectField('SIGNALK_MODE','Signal K installation',modeChoices,state.values.SIGNALK_MODE)}<div id="signalk-url-row"${state.values.SIGNALK_MODE==='existing'?'':' hidden'}>${field('SIGNALK_URL','Address of your Signal K server',state.values.SIGNALK_URL,'For example http://127.0.0.1:3000, or another computer on the boat network.')}</div>${checkChoice('SIGNALK_VESSELTWIN_PRELOAD','Preload VesselTwin plugin','Managed modes install the pinned plugin; existing Signal K is never changed.')}${checkChoice('SIGNALK_DATAPATH_AUTOCONFIG','Configure the Signal K data path','Managed modes install the pinned signalk-to-influxdb2 plugin, add the CAN provider and give the plugin its own InfluxDB token, so history and the Boat overview dashboard fill without manual steps. Existing Signal K is never changed.')}${state.values.SIGNALK_MODE!=='existing'?checkChoice('SIGNALK_MARINE_BUNDLE','Marine essentials bundle','Managed modes only: NMEA 0183 on port 10110 for chartplotter apps, anchor alarm, automatic logbook, KIP and Freeboard-SK. Off by default; needs internet during install.'):''}${checkChoice('SOCKETCAN_ENABLE','Enable SocketCAN / NMEA 2000','Requires a CAN interface (isolated preferred; see docs/BOM.md), a correctly powered and terminated backbone, and <code>can0</code> before preflight.')}${field('SOCKETCAN_INTERFACE','CAN interface',state.values.SOCKETCAN_INTERFACE||'can0')}<p class="callout"><strong>Warning:</strong> never power the Pi from two sources. Leave termination disabled on a normal drop connection.</p>`,
-()=>`<h2 tabindex="-1">Optional inputs and network policy</h2><p class="lead">After installation, use Control Panel Settings on the installed system; choose Save, then Apply where appropriate.</p>${checkChoice('AIS_ENABLE','USB AIS receiver','Requires a connected receiver under <code>/dev/bus/usb</code>.')}${checkChoice('VESSELSTACK_FIREWALL_ENABLE','Block administration ports on Wi-Fi','Enable only after confirming the interface and an alternate administration path.')}<div id="iface-row"${state.values.VESSELSTACK_FIREWALL_ENABLE==='true'?'':' hidden'}>${field('VESSELSTACK_UNTRUSTED_INTERFACE','Untrusted network interface',state.values.VESSELSTACK_UNTRUSTED_INTERFACE,'The interface to protect, usually the Wi-Fi adapter. wlan0 is the usual name of the Pi’s built-in Wi-Fi; wired Ethernet is usually eth0.')}</div><h3 id="lan-heading">Who should be able to reach the dashboards?</h3><select id="LAN_ACCESS" aria-labelledby="lan-heading">${lanChoices.map(c=>`<option value="${c[0]}"${c[0]===state.values.LAN_ACCESS?' selected':''}>${esc(c[1])}</option>`).join('')}</select><p id="lan-note" class="${state.values.LAN_ACCESS==='all'?'warn':''}">${lanText()}</p><p id="lan-warning" class="callout" ${lanWarning()?'':'hidden'}>${lanWarning()}</p><p class="lead">You can change this later with: <code>sudo vesselstackctl lan</code></p><h3 id="panel-heading">Who can open the Control Panel?</h3><select id="CONTROL_PANEL_HOST" aria-labelledby="panel-heading">${panelChoices.map(c=>`<option value="${c[0]}"${c[0]===state.values.CONTROL_PANEL_HOST?' selected':''}>${esc(c[1])}</option>`).join('')}</select><p class="lead">This affects the Control Panel only; strict firewall rules may block it. The wizard never relaxes the firewall.</p><h3 id="signin-heading">Sign-in passphrases (optional)</h3><p class="lead">Choose a passphrase to unlock the Control Panel (at least 12 characters) and a different crew passphrase for Boat Chat (at least 8). Leave both empty to skip: you can set them later with <code>sudo vesselstackctl passphrase set panel</code> and <code>sudo vesselstackctl passphrase set chat</code>. Only a salted hash is saved; the passphrase itself is never written to disk.</p><div class="grid"><div>${pwField('PANEL_PASSPHRASE','Control Panel passphrase')}${pwField('PANEL_PASSPHRASE2','Repeat it')}</div><div>${pwField('CHAT_PASSPHRASE','Boat Chat crew passphrase')}${pwField('CHAT_PASSPHRASE2','Repeat it')}</div></div>`,
-()=>{const v=state.values,d=state.done;const done=d?.installer?`<div class="callout saved" role="status"><strong>Configuration saved</strong>. Return to the terminal where you started the installer. It will check your settings and show what happens next.</div>`:d?`<div class="callout saved" role="status"><strong>Configuration saved</strong> to <code>${esc(d.saved)}</code> (mode 600). Nothing has been installed yet. Next, from the VesselStack folder on the Pi:<pre>sudo ./install.sh --config ${esc(d.saved)} --dry-run\nsudo ./install.sh --config ${esc(d.saved)} --start\nsudo vesselstackctl doctor</pre>The first command only checks and renders; the second installs and starts the services. If the wizard has stopped by itself, that is expected.</div>`:'';return `<h2 tabindex="-1">Ready to create the configuration</h2><p class="lead">The file is written beside the installer with mode 600. Credentials, including the Boat Chat access token, are generated during installation.</p><div class="grid"><div class="card"><strong>Vessel</strong>${esc(v.BOAT_NAME)}<br>${esc(v.BOAT_TIMEZONE)} · ${esc(labelOf(unitChoices,v.BOAT_UNITS).split(' (')[0])}</div><div class="card"><strong>Data source</strong>Signal K: ${esc(modeSummary[v.SIGNALK_MODE]||v.SIGNALK_MODE)}${v.SIGNALK_MODE==='existing'?' at '+esc(v.SIGNALK_URL):''}<br>NMEA 2000 (CAN): ${v.SOCKETCAN_ENABLE==='true'?'enabled':'not enabled'}</div><div class="card"><strong>Dashboards</strong>${esc(labelOf(lanChoices,v.LAN_ACCESS))}</div><div class="card"><strong>Control Panel</strong>${esc(labelOf(panelChoices,v.CONTROL_PANEL_HOST))}<br>Firewall: ${v.VESSELSTACK_FIREWALL_ENABLE==='true'?'on ('+esc(v.VESSELSTACK_UNTRUSTED_INTERFACE)+' untrusted)':'off'}</div></div>${done}<p>Read <code>docs/INSTALLATION.md</code> before connecting the NMEA backbone.</p>`}];
+const pages = [boatPage, dataPage, accessPage, reviewPage];
 const rejectedLink = "This terminal link is no longer valid. Open the fresh link printed in the terminal.";
 restore();
 persist();
@@ -112,8 +254,9 @@ function clearRejectedToken() {
   state.invalidToken = true;
   state.sysStatus = "none";
   state.step = 0;
+  state.fieldErrors = {};
+  state.advancedOpen = false;
   state.values = { ...defaults };
-  state.checks = [];
   for (const key of Object.keys(state.secrets)) state.secrets[key] = "";
   state.passphraseTyped = { panel: false, chat: false };
   draw();
@@ -128,7 +271,8 @@ async function loadSystem() {
     state.system = await response.json();
     state.sysStatus = "ok";
   } catch { state.sysStatus = "failed"; }
-  if (state.step === 0) draw();
+  const check = document.getElementById("system-check");
+  if (check) check.innerHTML = systemCheck();
 }
 
 function sync() {
@@ -144,17 +288,23 @@ function sync() {
     const input = document.getElementById(key);
     if (input) state.secrets[key] = input.value;
   }
-  panel.querySelectorAll(".hw").forEach((input, index) => { state.checks[index] = input.checked; });
 }
 
-const FIELD_STEPS={BOAT_NAME:2,BOAT_TYPE:2,BOAT_TIMEZONE:2,BOAT_UNITS:2,VESSELSTACK_USER:3,VESSELSTACK_ROOT:3,VESSELSTACK_DATA:3,VESSELSTACK_BACKUP:3};
+const FIELD_STEPS = {
+  BOAT_NAME:0, BOAT_TYPE:0, BOAT_TIMEZONE:0, BOAT_UNITS:0, SIGNALK_URL:1,
+  VESSELSTACK_USER:2, VESSELSTACK_ROOT:2, VESSELSTACK_DATA:2, VESSELSTACK_BACKUP:2,
+  SOCKETCAN_INTERFACE:2, VESSELSTACK_UNTRUSTED_INTERFACE:2,
+};
 const PLAIN_VALUE_RE=/^[A-Za-z0-9 _.,:/@()+\-]*$/;
 const SHARED_DATA_PATHS = new Set(["/", "/var/lib", "/srv", "/opt", "/usr", "/etc", "/var", "/mnt", "/media", "/tmp", "/boot", "/dev"]);
 const VALUE_CHARACTERS = "Use letters A–Z, numbers, spaces or these symbols: _ . , : / @ + ( ) -";
 const WIZARD_FIELD_HELP = {
+  SIGNALK_URL: "Enter the address of your Signal K server, including http:// or https://.",
+  SOCKETCAN_INTERFACE: "Enter an adapter name such as can0 or vcan0.",
+  VESSELSTACK_UNTRUSTED_INTERFACE: "Enter a connection name such as wlan0, up to 15 characters.",
   BOAT_NAME: "Use up to 60 letters A–Z, numbers, spaces, periods, underscores or hyphens.",
   BOAT_TYPE: VALUE_CHARACTERS,
-  BOAT_TIMEZONE: "Enter a timezone such as UTC or America/Los_Angeles.",
+  BOAT_TIMEZONE: "Enter a time zone such as UTC or America/Los_Angeles.",
   BOAT_UNITS: "Choose US customary or metric.",
   VESSELSTACK_USER: "Enter a dedicated service account such as boat.",
   VESSELSTACK_ROOT: "Enter an absolute application path such as /opt/vesselstack.",
@@ -162,14 +312,14 @@ const WIZARD_FIELD_HELP = {
   VESSELSTACK_BACKUP: "Enter a backup path such as /media/vesselstack-backup/backups.",
 };
 
-function validateVesselStorage() {
+function validateFields() {
   const values = state.values;
   const fields = Object.keys(FIELD_STEPS).filter(id => FIELD_STEPS[id] === state.step);
   const pathIsValid = value => /^\/[A-Za-z0-9._/-]*$/.test(value)
     && !value.split("/").includes("..") && (value === "/" || !value.endsWith("/"));
   for (const id of fields) delete state.fieldErrors[id];
   for (const id of fields) {
-    const value = values[id].trim();
+    const value = (values[id] || "").trim();
     let valid = PLAIN_VALUE_RE.test(value);
     if (id === "BOAT_NAME") valid = /^[A-Za-z0-9_. -]{1,60}$/.test(value);
     if (["BOAT_TIMEZONE", "VESSELSTACK_USER", "VESSELSTACK_BACKUP"].includes(id)) valid = valid && Boolean(value);
@@ -177,6 +327,9 @@ function validateVesselStorage() {
     if (id === "VESSELSTACK_USER") valid = valid && value !== "root";
     if (id === "VESSELSTACK_ROOT") valid = pathIsValid(value);
     if (id === "VESSELSTACK_DATA") valid = pathIsValid(value) && !SHARED_DATA_PATHS.has(value);
+    if (id === "SIGNALK_URL") valid = values.SIGNALK_MODE !== "existing" || URL_RE.test(value);
+    if (id === "SOCKETCAN_INTERFACE") valid = /^v?can[0-9]{1,3}$/.test(value);
+    if (id === "VESSELSTACK_UNTRUSTED_INTERFACE") valid = values.VESSELSTACK_FIREWALL_ENABLE !== "true" || IFACE_RE.test(value);
     if (!valid) {
       state.fieldErrors[id] = WIZARD_FIELD_HELP[id];
       return "Check the highlighted field.";
@@ -184,7 +337,43 @@ function validateVesselStorage() {
   }
   return "";
 }
-function problem(){const v=state.values;if(!token)return state.invalidToken?rejectedLink:noTokenMessage;if(state.step===2||state.step===3){const issue=validateVesselStorage();if(issue)return issue}if(state.step===4){if(v.SIGNALK_MODE==='existing'&&!URL_RE.test(v.SIGNALK_URL))return 'Enter the Signal K address as http://host:port, for example http://127.0.0.1:3000.';if(v.SOCKETCAN_ENABLE==='true'&&!IFACE_RE.test(v.SOCKETCAN_INTERFACE))return 'The CAN interface name uses letters, digits, dot, underscore or hyphen (up to 15 characters), for example can0.'}if(state.step===5&&v.VESSELSTACK_FIREWALL_ENABLE==='true'&&!IFACE_RE.test(v.VESSELSTACK_UNTRUSTED_INTERFACE))return 'The untrusted interface name uses letters, digits, dot, underscore or hyphen (up to 15 characters), for example wlan0.';if(state.step===5){const c=state.secrets;if(state.passphraseTyped.panel&&!c.PANEL_PASSPHRASE)return 'Re-enter the Control Panel passphrase before saving; it is never restored from the browser.';if(state.passphraseTyped.chat&&!c.CHAT_PASSPHRASE)return 'Re-enter the Boat Chat passphrase before saving; it is never restored from the browser.';if(c.PANEL_PASSPHRASE||c.PANEL_PASSPHRASE2){if(c.PANEL_PASSPHRASE.length<12)return 'The Control Panel passphrase needs at least 12 characters.';if(c.PANEL_PASSPHRASE!==c.PANEL_PASSPHRASE2)return 'The two Control Panel passphrases differ.'}if(c.CHAT_PASSPHRASE||c.CHAT_PASSPHRASE2){if(c.CHAT_PASSPHRASE.length<8)return 'The Boat Chat passphrase needs at least 8 characters.';if(c.CHAT_PASSPHRASE!==c.CHAT_PASSPHRASE2)return 'The two Boat Chat passphrases differ.'}if(c.PANEL_PASSPHRASE&&c.PANEL_PASSPHRASE===c.CHAT_PASSPHRASE)return 'Choose different passphrases for the Control Panel and Boat Chat.'}return ''}
+function problem() {
+  if (!token) return state.invalidToken ? rejectedLink : noTokenMessage;
+  state.invalidSecret = null;
+  const issue = validateFields();
+  if (issue || state.step < 2) return issue;
+  const c = state.secrets;
+  for (const [key, name, min, required, reenter] of [
+    ["PANEL_PASSPHRASE", "Control Panel", 12, networkPanel(), state.passphraseTyped.panel],
+    ["CHAT_PASSPHRASE", "Boat Chat", 8, false, state.passphraseTyped.chat],
+  ]) {
+    const value = c[key], repeat = c[key+"2"];
+    if (!required && !reenter && !value && !repeat) continue;
+    state.invalidSecret = key;
+    if (!value && reenter) return `Enter your ${name} passphrase again after refreshing.`;
+    if (!value && required) return "Enter a Control Panel passphrase to allow access from your boat network.";
+    if ([...value].length < min || [...value].length > 256) return `Use ${min} to 256 characters for your ${name} passphrase.`;
+    if (value !== repeat) {
+      state.invalidSecret = key+"2";
+      return `The two ${name} passphrases differ.`;
+    }
+  }
+  if (c.PANEL_PASSPHRASE && c.PANEL_PASSPHRASE === c.CHAT_PASSPHRASE) return "Choose different passphrases for the Control Panel and Boat Chat.";
+  state.invalidSecret = null;
+  return "";
+}
+
+function focusField(id) {
+  const input = document.getElementById(id);
+  if (input && state.invalidSecret) {
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", "status");
+  }
+  const details = input?.closest("details");
+  if (details) details.open = true;
+  input?.focus();
+}
+
 function showProgress() {
   status.className = "";
   status.textContent = token
@@ -193,21 +382,30 @@ function showProgress() {
 }
 
 function skipPassphrases() {
-  for (const key of Object.keys(state.secrets)) state.secrets[key] = "";
-  state.passphraseTyped = { panel: false, chat: false };
+  for (const key of Object.keys(state.secrets)) {
+    if (!networkPanel() || key.startsWith("CHAT_")) state.secrets[key] = "";
+  }
+  state.passphraseTyped = { panel: networkPanel() && state.passphraseTyped.panel, chat: false };
   persist();
   draw();
-  document.querySelector("#PANEL_PASSPHRASE").focus();
+  document.querySelector(networkPanel() ? "#PANEL_PASSPHRASE" : "#CONTROL_PANEL_HOST").focus();
 }
 
 function draw() {
-  document.querySelector("#steps").innerHTML = "<ol>" + stepNames.map((name, index) =>
+  document.querySelector("#steps").innerHTML = "<ol>" + navNames.map((name, index) =>
     `<li class="${index < state.step ? "done" : ""}${index === state.step ? " active" : ""}"${index === state.step ? ' aria-current="step"' : ""}><span class="num" aria-hidden="true">${index + 1}</span><span class="name"><span class="vh">Step ${index + 1}: </span>${name}</span></li>`).join("") + "</ol>";
   panel.innerHTML = pages[state.step]();
-  if (state.step === 5 && needsPassphrase()) {
-    document.querySelector("#signin-heading").insertAdjacentHTML("afterend",
-      '<div class="callout"><p>Re-enter your passphrases after refreshing. Your other answers are ready to review.</p><button type="button" class="secondary" id="skip-passphrases">Skip passphrase setup</button></div>');
-    document.querySelector("#skip-passphrases").onclick = skipPassphrases;
+  if (state.step === 2) {
+    const advanced = document.querySelector("#advanced");
+    if (needsPassphrase() && (!networkPanel() || state.passphraseTyped.chat)) advanced.open = true;
+    const skip = document.querySelector("#skip-passphrases");
+    if (skip) skip.onclick = skipPassphrases;
+    document.querySelector("#CONTROL_PANEL_HOST").addEventListener("change", () => {
+      state.advancedOpen = advanced.open;
+      storeCurrentStep();
+      draw();
+      document.querySelector("#CONTROL_PANEL_HOST").focus();
+    });
   }
   back.disabled = state.step === 0 || state.saving || Boolean(state.done?.finished);
   next.disabled = !token || state.saving || Boolean(state.done?.finished);
@@ -222,7 +420,7 @@ function draw() {
     const note = document.querySelector("#lan-note");
     const warning = document.querySelector("#lan-warning");
     note.textContent = lanText();
-    note.className = state.values.LAN_ACCESS === "all" ? "warn" : "";
+    note.classList.toggle("warn", state.values.LAN_ACCESS === "all");
     warning.innerHTML = lanWarning();
     warning.hidden = !warning.innerHTML;
     document.querySelector("#iface-row").hidden = !firewall.checked;
@@ -234,6 +432,7 @@ function draw() {
   }
   const mode = document.querySelector("#SIGNALK_MODE");
   mode?.addEventListener("change", () => {
+    document.querySelector("#plugin-note").hidden = mode.value === "existing";
     document.querySelector("#signalk-url-row").hidden = mode.value !== "existing";
   });
 }
@@ -268,11 +467,16 @@ next.onclick = async () => {
   sync();
   const issue = problem();
   if (issue) {
+    if (state.invalidSecret) {
+      state.step = 2;
+      state.done = null;
+      persist();
+    }
     draw();
     status.className = "error";
     status.textContent = issue;
     const invalid = Object.keys(state.fieldErrors).find(id => FIELD_STEPS[id] === state.step);
-    document.getElementById(invalid)?.focus();
+    focusField(state.invalidSecret || invalid);
     return;
   }
   if (state.step < pages.length - 1) {
@@ -319,10 +523,10 @@ next.onclick = async () => {
         draw();
         status.className = "error";
         status.textContent = "Check the highlighted field before saving.";
-        document.getElementById(mapped)?.focus();
+        focusField(mapped);
         return;
       }
-      throw new Error(result.error || `The wizard answered with status ${response.status}.`);
+      throw new Error(result.error || `The setup wizard answered with status ${response.status}.`);
     }
     state.done = { saved: result.saved, finished: result.finished, installer: result.installer };
     clearDraft();
@@ -338,7 +542,7 @@ next.onclick = async () => {
     state.saving = false;
     draw();
     status.className = "error";
-    status.textContent = "Could not save: " + (error?.message || "the wizard could not be reached. Is it still running in the terminal?");
+    status.textContent = "Could not save: " + (error?.message || "the setup wizard could not be reached. Is it still running in the terminal?");
   }
 };
 

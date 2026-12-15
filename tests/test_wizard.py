@@ -91,6 +91,35 @@ class WizardTests(unittest.TestCase):
             wizard.apply_settings(values, ["CONTROL_PANEL_HOST=0.0.0.0", f"LAN_ACCESS={preset}"])
             self.assertEqual(values["CONTROL_PANEL_HOST"], "0.0.0.0")
 
+    def test_terminal_network_selection_warns_and_retries_required_panel_secret(self):
+        values = wizard.DEFAULTS.copy()
+        script = Scripted(["2", "", "-", "short", SignInPassphraseTests.PANEL, SignInPassphraseTests.PANEL], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        self.assertIsNone(wizard.ask_field(session, wizard.FIELD_INDEX["CONTROL_PANEL_HOST"]))
+        self.assertEqual(values["CONTROL_PANEL_HOST"], "0.0.0.0")
+        self.assertTrue(wizard.auth_module().verify_passphrase(SignInPassphraseTests.PANEL, values["CONTROL_PANEL_PASSPHRASE_HASH"]))
+        self.assertIn("Who can open the Control Panel?", script.text)
+        self.assertIn("This computer only", script.text)
+        self.assertIn("Devices on your boat network", script.text)
+        self.assertIn("travels unencrypted", script.text)
+        self.assertNotIn(SignInPassphraseTests.PANEL, script.text)
+
+    def test_terminal_network_selection_can_back_to_access_choice(self):
+        values = wizard.DEFAULTS.copy()
+        script = Scripted(["2", "b", "1"], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        self.assertIsNone(wizard.ask_field(session, wizard.FIELD_INDEX["CONTROL_PANEL_HOST"]))
+        self.assertEqual(values["CONTROL_PANEL_HOST"], "127.0.0.1")
+
+    def test_vesseltwin_prompt_is_managed_only_and_explains_sending(self):
+        field = wizard.FIELD_INDEX["SIGNALK_VESSELTWIN_PRELOAD"]
+        self.assertEqual(field["label"], "Include the VesselTwin for Signal K plugin, switched off.")
+        self.assertFalse(field["when"](types.SimpleNamespace(values={"SIGNALK_MODE": "existing"})))
+        script = Scripted([])
+        session = wizard.Session(script.console(), {**wizard.DEFAULTS, "SIGNALK_MODE": "docker"}, {})
+        wizard.ask_field(session, field)
+        self.assertIn("Nothing is sent until you pair it and turn sending on.", script.text)
+
     def test_control_panel_friendly_choices_and_custom_ip_validation(self):
         field = wizard.FIELD_INDEX["CONTROL_PANEL_HOST"]
         values = wizard.DEFAULTS.copy()
@@ -101,6 +130,11 @@ class WizardTests(unittest.TestCase):
             self.assertEqual(values["CONTROL_PANEL_HOST"], custom)
         for invalid in ("hostname", "3", "999", "2001:db8::25"):
             with self.assertRaises(ValueError): wizard.apply_settings(wizard.DEFAULTS.copy(), [f"CONTROL_PANEL_HOST={invalid}"])
+
+    def test_network_control_panel_gate_handles_normalized_host_values(self):
+        self.assertTrue(wizard.panel_passphrase_required({"CONTROL_PANEL_HOST": " 0.0.0.0 "}))
+        with self.assertRaisesRegex(ValueError, "passphrase is required"):
+            wizard.require_panel_passphrase({"CONTROL_PANEL_HOST": " 0.0.0.0 "}, typed=True)
 
     def test_component_membership_defaults_empty_and_canonicalizes(self):
         self.assertEqual(wizard.DEFAULTS["VESSELSTACK_DISABLED_COMPONENTS"], "")
@@ -187,6 +221,19 @@ class WizardHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("BOAT_NAME=Test", self.output.read_text())
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+
+    def test_network_control_panel_requires_typed_panel_passphrase(self):
+        values = {"CONTROL_PANEL_HOST": "0.0.0.0"}
+        status, body = self.request("POST", "/api/save", {"values": values}, self.good())
+        self.assertEqual(status, 400)
+        self.assertIn(b"passphrase is required", body)
+        self.assertFalse(self.output.exists())
+        status, _ = self.request("POST", "/api/save", {"values": {
+            **values, "PANEL_PASSPHRASE": SignInPassphraseTests.PANEL
+        }}, self.good())
+        self.assertEqual(status, 200)
+        saved = wizard.load_env(self.output)
+        self.assertTrue(wizard.auth_module().verify_passphrase(SignInPassphraseTests.PANEL, saved["CONTROL_PANEL_PASSPHRASE_HASH"]))
 
     def test_lan_access_presets_expand_through_the_save_api(self):
         expected = {
@@ -497,6 +544,21 @@ def drive(answers, values=None, facts=None, strict=False):
 
 # One Enter for each question of an all-default walk (see SECTIONS), the advanced gate, then the review choice.
 class CliWizardTests(unittest.TestCase):
+    def test_existing_network_enabled_base_skips_blank_panel_passphrase_even_after_edit(self):
+        values = dict(wizard.DEFAULTS, CONTROL_PANEL_HOST="0.0.0.0", CONTROL_PANEL_PASSPHRASE_HASH="")
+        script = Scripted([""] * 100 + ["s"], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        values["CONTROL_PANEL_HOST"] = "127.0.0.1"
+        wizard.walk(session, [wizard.FIELD_INDEX["CONTROL_PANEL_PASSPHRASE_HASH"]])
+        self.assertNotIn("  Control Panel passphrase [not set]:", script.text)
+
+    def test_existing_network_enabled_base_can_save_without_panel_passphrase(self):
+        values = dict(wizard.DEFAULTS, CONTROL_PANEL_HOST="0.0.0.0", CONTROL_PANEL_PASSPHRASE_HASH="")
+        script = Scripted([""] * 100 + ["s"], strict=True)
+        result = wizard.run_cli(script.console(), values, {})
+        self.assertIs(result, values)
+        self.assertNotIn("  Control Panel passphrase [not set]:", script.text)
+
     def test_every_setting_has_a_prompt_and_every_default_passes_its_own_check(self):
         self.assertEqual(set(wizard.FIELD_INDEX) - {"LAN_ACCESS"}, set(wizard.DEFAULTS))  # LAN_ACCESS is a pseudo-setting
         values = wizard.DEFAULTS.copy()
@@ -527,6 +589,7 @@ class CliWizardTests(unittest.TestCase):
         self.assertIn("Boat name [My Boat]", output)
         self.assertIn("Timezone [Europe/Oslo]", output)
         self.assertIn("Review (secrets are never shown)", output)
+        self.assertIn("Never depend on this software as the sole source of safety data.", output)
         self.assertIn("installer default (30d on a new install)", output)
 
     def test_edits_invalid_input_help_and_back(self):
@@ -670,8 +733,8 @@ class CliWizardTests(unittest.TestCase):
         wizard.ask_field(session, field)
         self.assertEqual(wizard.lan_preset_of(values), "local")
         notes = " ".join(wizard.lan_notes(values))
-        self.assertIn("Home Assistant (8123) is limited to this Pi", notes)
-        self.assertIn("SignalK (3000)", notes); self.assertIn("STILL listens on every interface", notes)
+        self.assertIn("Home Assistant (8123) only opens on this boat computer", notes)
+        self.assertIn("Signal K (3000)", notes); self.assertIn("still reachable on every network", notes)
         # Strict mode: the note names the allow-list.
         wizard.apply_settings(values, ["LAN_ACCESS=dashboards", "VESSELSTACK_FIREWALL_ENABLE=true", "VESSELSTACK_FIREWALL_STRICT=true", "VESSELSTACK_FIREWALL_ALLOW_TCP=22"])
         self.assertIn("allow-listed ports (22)", wizard.firewall_note(values))

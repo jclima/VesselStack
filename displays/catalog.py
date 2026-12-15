@@ -740,6 +740,15 @@ def merged_catalog(catalog: dict, live: dict | None, units: str, config: dict, r
                 if value is not None:
                     row["value"] = value
             rows.append(row)
+    # Catalogue names have room for plain words; firmware labels remain limited to 16 characters.
+    names = {"sog": "Speed over ground", "awa": "Wind angle", "depth": "Depth", "batt_soc": "Battery charge"}
+    for row in rows:
+        name = names.get(row.get("catalog_key"))
+        if not name:
+            name = {"SOG": "Speed over ground", "AWA": "Wind angle", "Depth (xdcr)": "Depth",
+                    "SoC": "Battery charge"}.get(row.get("label"))
+        if name:
+            row["label"] = name + (f" ({row['instance']})" if row.get("instance") else "")
     return rows
 
 

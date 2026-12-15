@@ -1,6 +1,10 @@
 # Getting started
 
 Start here to set up VesselStack on an existing Raspberry Pi or a new build.
+Installation is done in a terminal, with about nine commands for setup and checks. The installer asks you questions along the way.
+
+On Windows, open **Terminal** or **PowerShell** from Start. On macOS, open **Terminal** from **Applications > Utilities**. Run the SSH commands there to connect to your boat computer.
+
 For a complete hardware-to-commissioning run, use
 [INSTALLATION.md](INSTALLATION.md).
 
@@ -21,51 +25,30 @@ For a complete hardware-to-commissioning run, use
 - A quiet commissioning window. Do not install or validate while underway, and
   do not use VesselStack as your only alarm or navigation system.
 
-For a new Pi, start with the [BOM](BOM.md). For an existing Pi, check the
-operating system, architecture, free space, Docker, and Compose before making
-changes:
+## Prepare a new Pi
 
-```bash
-cat /etc/os-release
-uname -m
-dpkg --print-architecture
-df -h /
-docker --version
-docker compose version
-```
+For hardware choices, start with the [BOM](BOM.md). If your Pi already runs a supported 64-bit operating system, skip to the install below.
+
+1. Open Raspberry Pi Imager. Choose your Raspberry Pi model, **Raspberry Pi OS Lite (64-bit)** and the storage card you want to erase.
+2. In the customization settings, set a name for your boat computer, your username, a strong password and your timezone. Add Wi-Fi details only if you need them.
+3. Enable **SSH** and choose password sign-in. You can use an SSH public key instead if you already have one.
+4. Write the card, put it in the Pi and boot with Ethernet attached. Find the boat computer's address on your router. In the commands below, replace `BOAT_COMPUTER` with that address and `YOUR_USER` with your username.
 
 ## First boot: online install
 
 On an internet-connected Pi, the normal path is one SSH session and one guided
-installer. `-t` gives the session a terminal so the installer can ask questions:
+installer. Replace `BOAT_COMPUTER` with your boat computer's address and `YOUR_USER` with your username. `-t` gives the session a terminal so the installer can ask questions:
 
 ```bash
-ssh -t YOUR_USER@raspberrypi.local
+ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-The Latest URL follows the published boat-stable release (0.10.0 until 0.11.1 is promoted). To pin a
-release explicitly, use `https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh`
-or `--version 0.11.1`. Pre-releases such as 0.11.1 are documented separately and should be used
-only on a lab Pi. For a lab Pi and an offline boat, follow [DEPLOYMENT.md](DEPLOYMENT.md).
+The one-line command installs the current stable release. Pre-releases are for a test Pi. See [Updating](UPDATING.md#from-the-pinned-installer) to pin a version, and the [changelog](../CHANGELOG.md) for release notes. For a test Pi and an offline boat, follow [Deployment](DEPLOYMENT.md).
 
-**0.10.0 is the stable release** (Latest since 2026-12-06). It was tested on a Debian 13 arm64 virtual
-machine and on a Raspberry Pi, but it was published directly as Latest without the 48-hour soak.
-**0.11.1 is a pre-release** on top of it: its update path is still to be exercised on the maintainer's
-boat Pi and the 48-hour soak is still to do. Use the pinned 0.11.1 URL above on a lab Pi only, and a boat uses 0.10.0
-(the `releases/latest` one-liner) until 0.11.1 is promoted. Read the 0.10.0, 0.11.0 and 0.11.1 upgrade notes in
-the [changelog](../CHANGELOG.md#0100---2026-12-06) before you update. To install the previous stable
-release, 0.9.1, use its pinned URL:
-
-```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.9.1/get-vesselstack.sh | sudo bash
-```
-
-0.9.0 cannot be installed with Docker Compose older than 2.35: use 0.9.1 or newer.
-
-```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.8.0/get-vesselstack.sh | sudo bash
-```
+The guided installer has six steps. Expect about 25 setup questions on a new
+installation. Allow 5 to 15 minutes for downloads and installation, longer on
+a slow connection. If interrupted, run the same command again to continue.
 
 The script checks the host first. It asks before installing missing Debian
 packages or Docker Engine and Compose v2 from Docker's official apt repository
@@ -83,40 +66,44 @@ provider credentials.
 
 ### The optional browser wizard
 
-`--web-wizard` (or `python3 vesselstack-wizard.py` on its own) serves a browser version of the
-same questions on loopback only. It prints a per-run address of the form
+`--web-wizard` (or `python3 vesselstack-wizard.py` on its own) opens the shorter browser wizard on loopback only. It prints a per-run address of the form
 `http://127.0.0.1:PORT/#token=...`; open that exact address on the Pi, or from your laptop
-through `ssh -L PORT:127.0.0.1:PORT YOUR_USER@YOUR_PI.local`. It has seven steps:
-**Preflight**, **Hardware**, **Vessel**, **Storage**, **Signal K**, **Network** and **Review**.
-**Back** keeps what you entered, and **Continue** stays blocked until the page has its address
-token.
+through `ssh -L PORT:127.0.0.1:PORT YOUR_USER@BOAT_COMPUTER`. It has four steps:
+**Your boat**, **Where your data comes from**, **Who can open it** and **Review**. Use
+**Advanced** for storage, service account, adapters, plugins, firewall and optional passphrase
+settings. **Back** keeps what you entered, and **Continue** stays blocked until the page has its
+address token. The draft survives a browser refresh. Passphrases are never restored into a draft.
+If a required access value is missing, the wizard returns you to **Who can open it**.
 
-![Browser wizard Preflight step showing the host, memory, Docker Compose and can0 checks](images/wizard-preflight.png)
+![Setup wizard showing the boat and data questions](images/wizard-preflight.png)
 
-*Step 1, Preflight: host architecture and memory, Docker Compose, network interfaces and
-whether `can0` is present. The checks are for information only.*
+On **Your boat**, enter the name, type, time zone and display units. Read **Check this Pi**.
+**Where your data comes from** covers Signal K, NMEA 2000 and a USB AIS receiver. **Who can open it** covers dashboard access and Control Panel access. The review includes
+the exact choices and keeps secrets hidden:
 
-Steps 2 to 4 are a hardware checklist for your reference (not saved), the boat name, type,
-timezone and units (US customary or metric; knots and nautical miles are always kept), and the
-service account and paths. **Signal K** chooses a managed or existing server and, if you enable
-NMEA 2000, the CAN interface:
+![Setup wizard showing Signal K and NMEA 2000 choices](images/wizard-nmea.png)
 
-![Browser wizard Signal K and NMEA 2000 step with the CAN interface warning](images/wizard-nmea.png)
+Saving writes a private file with mode `600`. The installer generates credentials later.
 
-*Step 5, Signal K and NMEA 2000: enable SocketCAN only after the vendor overlay is installed
-and `can0` appears.*
+![Setup wizard review page with the next commands](images/wizard-done.png)
 
-**Network** asks who can reach the dashboards and who can open the Control Panel, with an optional
-firewall for Wi-Fi. **Review** writes the file with mode 600; credentials, including the Boat
-Chat access code, are generated later, during installation.
+Choose **Save configuration**. With `--web-wizard`, return to the installer in your
+terminal. If you started the wizard on its own, follow the [manual installation
+commands](INSTALLATION.md#6-preflight-install-and-start). The wizard can stop after saving.
 
-![Browser wizard final page: Configuration saved, with the commands to run next](images/wizard-done.png)
+## Finish setup
 
-*The last page after saving: nothing is installed yet. Run the `--dry-run` command, then the
-`--start` command, then `sudo vesselstackctl doctor`. If the wizard has stopped by itself, that is
-expected.*
+Keep **This computer only** for the Control Panel. If you choose **Devices on
+your boat network** during interactive setup, enter and confirm a passphrase of
+at least 12 characters. Plain HTTP sends it unencrypted. Use this option only
+on a network you trust.
 
-On a fresh install `doctor` reports "attention required" until Signal K and Home Assistant have owner
+When missing owner accounts are the only failed check, the installer exits
+with status `0`. "Installed. One step left." means you still need to create
+accounts or approve Signal K access. "Installed. Two steps left." means you
+need to do both. Follow the steps the installer prints.
+
+On a fresh install `sudo vesselstackctl doctor` reports "attention required" until Signal K and Home Assistant have owner
 accounts: whoever opens them first becomes the owner. Run `sudo vesselstackctl claim`, open the printed
 addresses from a trusted device and create both accounts before the boat joins a shared network. See
 [Installation](INSTALLATION.md#6-preflight-install-and-start).
@@ -127,15 +114,11 @@ hour). Without it Boat Chat, the displays and the alerts cannot read Signal K. `
 signalk-token status` exits 0 when reading works; `sudo vesselstackctl signalk-token request` asks again.
 See [Signal K read token](REFERENCE.md#signal-k-read-token).
 
-The terminal wizard asks the same things; its wording and values may differ slightly.
-
 Optional, once Home Assistant is running and you have created its owner account: `sudo vesselstackctl ha-setup plan`
 shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
 ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](REFERENCE.md#starter-sensors-and-dashboard-ha-setup).
 
-From 0.11.0 the Control Panel also has an **Equipment** tab (pin a battery or generator-hours reading to the Homepage) and a
-**Set up boat data** guide (choose how data arrives and see what the boat computer can see). Both are optional; see
-[Control Panel: Equipment](CONTROL_PANEL.md#equipment) and [Set up boat data](CONTROL_PANEL.md#set-up-boat-data).
+The Control Panel **Equipment** tab lets you pin a battery or generator-hours reading to the Homepage. See [Equipment](CONTROL_PANEL.md#equipment). Check your data next with [See your first reading](#see-your-first-reading).
 
 ## How to access it
 
@@ -147,17 +130,21 @@ laptop with a link and QR code. With `--yes` or `--defaults` it asks nothing and
 to do it later. The long access tokens still exist for scripts; keep them private and never
 commit `config/*.env`.
 
+When you rerun the interactive terminal wizard with `--base FILE`, existing network access is kept and you
+are not asked for another Control Panel passphrase. Non-interactive commands keep their existing
+behavior and do not change access settings unless you set them explicitly.
+
 ## First sign-in to the Control Panel
 
 The Control Panel is administration-only and binds to loopback by default. Reach it through an
 SSH tunnel from your own computer:
 
 ```bash
-ssh -L 8780:127.0.0.1:8780 YOUR_USER@PI
+ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
 ```
 
 Then open `http://127.0.0.1:8780` and sign in with the passphrase you chose during installation
-(tick **Remember this device** to skip it for 30 days). If you skipped it:
+(tick **Remember this device (30 days)** to skip it for 30 days). If you skipped it:
 
 ```bash
 sudo vesselstackctl passphrase set panel   # choose a passphrase
@@ -184,6 +171,15 @@ the untrusted interface (default mode always; strict mode unless the port is in
 `sudo vesselstackctl panel-access local`. The command prints the token retrieval
 command but never prints the token itself.
 
+## See your first reading
+
+Open the [Control Panel](#first-sign-in-to-the-control-panel). Check **Latest boat reading**
+on **Home**. Choose **Boat data**, then **Check for a reading**. Compare the
+value, units, source and observation time with your instrument. The units
+follow your **Display units** choice (`BOAT_UNITS`).
+
+If the result is empty and you have no instruments connected, that is expected: installing VesselStack does not create boat readings. Choose **Data source** under **How does your boat data arrive?** and follow its setup steps, then check again. See [Boat data](CONTROL_PANEL.md#boat-data) for the supported sources.
+
 ## Lab Pi versus boat Pi
 
 Use an internet-connected home-lab Pi to stage and soak a release, test backup
@@ -201,11 +197,10 @@ are present. It may still be required by an explicitly selected remote Boat
 Chat provider or another separately configured integration.
 
 For a fresh offline managed Docker install, the default
-`SIGNALK_VESSELTWIN_PRELOAD=true` reuses a valid existing plugin. From 0.11.1,
-if the plugin is absent the installer warns and continues without it, and
+`SIGNALK_VESSELTWIN_PRELOAD=true` reuses a valid existing plugin. If the plugin is absent the installer warns and continues without it, and
 retries on the next online install or update; set
 `SIGNALK_VESSELTWIN_PRELOAD=false` in the carried configuration to avoid the
-warning (0.11.0 and earlier failed before mutation instead). Enabling,
+warning. See the [changelog](../CHANGELOG.md) for earlier release behavior. Enabling,
 pairing, and readings remain separate owner choices. Native Signal K is
 unsupported offline. If `DISPLAYS_ENABLE=true`, provision the displays bridge
 virtual environment on that Pi while it is online, or set
@@ -237,15 +232,11 @@ keep generated tokens per host. Do not copy lab secrets to the boat. Do not
 publish vessel positions, MMSIs, call signs, device identifiers, telemetry
 databases, backups, logs, or environment files.
 
-An optional VesselTwin connection uses the `signalk-vesseltwin` plugin, pairing,
-and explicit reading opt-ins. Managed Docker/native Signal K installs preload the
-pinned plugin package by default; that preload does not enable the plugin, pair
-the account, or authorize readings. Consult the
-[VesselTwin integration guide](VESSELTWIN.md)
-and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents, equipment and
-logbook records.
+[VesselTwin for Signal K](VESSELTWIN.md) is optional. Preloading the plugin does not enable it, pair your account or authorize readings. Read the connection guide before you turn it on.
 
 ## If something goes wrong
+
+Run the same command again to continue.
 
 Start with the read-only checks in [Troubleshooting](REFERENCE.md#troubleshooting):
 `sudo vesselstackctl status`, `sudo vesselstackctl doctor`, and `sudo vesselstackctl urls`,

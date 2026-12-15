@@ -11,9 +11,9 @@ rest of the stack is stopped, so you can start it again from the same page. The
 `vesselstackctl` command remains the recovery path if the panel itself is
 unavailable.
 
-![Control Panel Home tab: services, backup and software status, a Back up now button, and the component cards](images/control-panel-home.png)
+![Control Panel Home with fictional boat data](images/control-panel-home.png)
 
-*Home: three status cells, one Back up now button, and the components.*
+*Check your latest boat reading and see whether any systems need attention.*
 
 ## Open the panel
 
@@ -47,11 +47,15 @@ panel-access local` restores the loopback-only default.
 
 ## Sign in
 
-![Control Panel unlock screen with a token field, a Show token switch and a How do I reach this panel section](images/control-panel-login.png)
+![Control Panel sign-in options](images/control-panel-login.png)
 
-*The unlock screen. It explains how to read the token and how to reach the panel.*
+If you have a code, open **Have a pairing code?**, enter it and choose
+**Pair this device**. If you set a passphrase, enter it and choose **Unlock**.
+For the long token, open **Use the long token instead** and choose **Unlock with token**.
 
-You can unlock with a **passphrase you choose** or with the long **token**.
+Open **On the boat computer** for commands to make a pairing code, set a
+passphrase, find the token or connect from your laptop. Keep the SSH tunnel
+for private access. Plain HTTP sends your passphrase and device token unencrypted.
 
 ### Passphrase (easiest)
 
@@ -71,7 +75,7 @@ words work well. Then on the unlock screen type the passphrase and press
   in for 12 hours or until the tab closes, whichever comes first.
 - **Name for this device** defaults to something like "Safari on Mac" and is
   what you will see in the device list.
-- **Lock** signs this device out on the boat and forgets it in the browser.
+- **Sign out** signs this device out on the boat and forgets it in the browser.
 
 The browser keeps a random 256-bit device token (in local storage when you
 remember the device, in session storage otherwise) and sends it in the
@@ -145,13 +149,12 @@ sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env
 Paste the result into **Control Panel token** and press **Unlock with token**.
 Either form works: the whole `CONTROL_PANEL_TOKEN=…` line or just the value after
 the equals sign. **Show token** reveals what you pasted. The token is kept in
-this browser tab's session storage, cleared by **Lock** or when the tab closes,
+this browser tab's session storage, cleared by **Sign out** or when the tab closes,
 and sent only in the `X-VesselStack-Token` request header. Scripts keep using it
 exactly as before.
 
-If no passphrase is set yet, the unlock screen says so and shows the command
-above. If you press **Lock** with unsaved Settings edits, the panel asks first,
-because locking discards them.
+If you have no passphrase, open **On the boat computer** for the commands. If you press **Sign out** with unsaved Settings edits, the panel asks first,
+because signing out discards them.
 
 ### Sign-in reference
 
@@ -254,14 +257,16 @@ HTTP on the boat network. Requires the vendored `common/qrcodegen.py` (Nayuki, M
 versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
 it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 
-## The seven tabs
+<a id="the-seven-tabs"></a>
+## The tabs
 
-The header shows the installed version and a connection state (Connected,
-Disconnected or Locked). The tabs are **Home**, **Equipment**, **Set up boat data**, **Settings**, **Displays**, **Updates** and
-**Maintenance**. Equipment and Set up boat data are new in 0.11.0. The Updates tab shows a number when an update is known.
-
-On a phone the tabs and cards stack in one column, and the page follows the device's light or
-dark setting.
+On wide screens the header shows **VesselStack Control Panel** and the installed
+version. On narrow screens it says **Control Panel** and hides the version.
+The connection state is **Connected**, **Disconnected** or **Locked**.
+The tabs are **Home**, **Equipment**, **Boat data**, **Settings**, **Displays**,
+**Updates** and **Maintenance**. **Updates** shows a number when an update is
+available. On a phone the cards stack in one column. The page follows your
+device's light or dark setting.
 
 ![Control Panel on a phone in dark mode](images/control-panel-phone-dark.png)
 
@@ -269,10 +274,23 @@ dark setting.
 
 ### Home
 
-Home is for looking, not for changing.
+**Latest boat reading** shows the value and unit. Check **What**, **Source**
+and **Observed** to see what was measured, where it came from and when.
+If the source has no name or label, you see **Unknown source**.
 
-- **Services** says "All systems running", or how many components are stopped
-  and which ones.
+- **Fresh at last check** means “This reading arrived in the last 15 minutes.”
+- **Last known reading** means “This is the last reading received. Nothing newer has arrived.”
+
+Expand **All systems running** to see the controls. **Check your systems** opens
+automatically when a system needs attention. If a check fails, the card shows
+a plain message in place of the technical error.
+
+- “VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.”
+- “This system is not installed.”
+- “This system has a problem. Open Maintenance for the details.”
+
+Home also shows your backup and software status.
+
 - **Backup** shows when the last backup was made and whether the backup drive is
   mounted (read-only; "unknown" when they cannot be read). It warns when there is no backup yet, when the drive is not mounted,
   when the folder is not writable, or when backups sit on the computer's own
@@ -283,17 +301,16 @@ Home is for looking, not for changing.
   reinstall). A scheduled backup stops the whole stack while it runs.
 - **Software** shows the installed version, or the newer version found by the
   last update check, with a link to the Updates tab. It never checks by itself.
-- **Back up now** is the one action on this page. It asks for confirmation first, because a backup stops every
-  service until it finishes. It runs `vesselstackctl backup`.
+- **Back up now** asks for confirmation first, because a backup stops every
+  service until it finishes. It runs `sudo vesselstackctl backup`.
 
-Below the status row, every component has a card with its plain name, a status
+In the expanded list, each component has a card with its plain name, a status
 word (Running, Stopped, Disabled or Unknown) and what it does. Running
 components offer **Restart** and **Stop**; stopped ones offer **Start**.
 **Configure** jumps to that component's section in Settings. A **⋯** menu on a
 core component holds **Disable**, which stops it, removes its container and
 keeps it off, including after a restart or **Start all**. **Enable** brings it
 back. Optional workers that are not core show **Turn on in Settings** instead.
-The search box and the All, Running, Stopped and Disabled filters narrow the list.
 Stopping, restarting and disabling a component ask in a dialog first.
 
 ### Equipment
@@ -301,17 +318,25 @@ Stopping, restarting and disabling a component ask in a dialog first.
 *New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
 counter) to the onboard Homepage, so the dashboard shows it with its name, value and time.
 
-![Control Panel Equipment tab: a reading kind, the configured feeds, candidate readings, an equipment name field and the Pin to dashboard and Save for later buttons](images/control-panel-equipment.png)
+![Control Panel Equipment tab: a reading kind, the configured feeds, candidate readings, an equipment name field and the Pin to Homepage and Save for later buttons](images/control-panel-equipment.png)
 
 *Equipment, with fictional demo data (an "Example Boat"; no real vessel, address or reading).*
 
-1. Choose the reading kind and select **Find configured feeds**. The panel reads `SIGNALK_URL` and
+1. Choose the reading kind and select **Find readings**. The panel reads `SIGNALK_URL` and
    `HOME_ASSISTANT_URL` and lists each feed's state and the candidate readings it found, each with its
    source, unit and observation time.
-2. When two feeds report the same reading, choose the candidate that belongs to your equipment.
-3. Type a name and select **Pin to dashboard**. The Homepage tile shows the saved value and its time
+2. When two feeds report the same reading, choose **Use this reading** on the candidate that belongs to your equipment.
+3. Type a name and select **Pin to Homepage**. The Homepage tile shows the saved value and its time
    (in `BOAT_TIMEZONE`) until you check and pin a fresh reading. Pins are visible to anyone who can open
    the local Homepage; nothing is sent to VesselTwin or any cloud service.
+
+Use **Settings** to change a feed address or your Home Assistant token.
+If Signal K asks you to sign in, VesselStack needs permission to read it.
+Open **On the boat computer**. The instruction says “Run this command, then approve the request in Signal K.”
+
+```bash
+sudo vesselstackctl signalk-token request
+```
 
 Things to know:
 
@@ -323,33 +348,36 @@ Things to know:
   resolves to. Only local network and loopback addresses are checked. A secured Signal K server needs a read
   token: run `sudo vesselstackctl signalk-token request` on the boat computer and approve it in Signal K.
 - **Save for later** keeps a draft (not a pin) that Equipment restores the next time you open it.
-- **Remove from dashboard** hides a pinned reading's tile and keeps the record; choosing the same reading again
+- **Remove from Homepage** hides a pinned reading's tile and keeps the record; choosing the same reading again
   pins it back.
 - **Replace equipment** is for new hardware: the old record keeps its last observation and the replacement time.
 - **NMEA 2000 source addresses.** A pin is tied to the reading it was made from, including the Signal K source
   label (for example `can0.43`). If the NMEA 2000 source address behind that label changes (a device re-addresses
   after a power cycle or is replaced), the reading no longer matches: pin it again, or use Replace equipment to
   keep the history.
-- If a pin was saved but the Homepage could not refresh, retry **Pin to dashboard** or run
+- If a pin was saved but the Homepage could not refresh, retry **Pin to Homepage** or run
   `sudo vesselstackctl homepage sync`. Saving answers "VesselStack is busy" (409) only while another operation runs.
 - Mappings, pins and the draft live in `config/equipment.json` (included in the normal backup). At most 256
   active records; names and labels may not contain control, direction-changing or invisible characters.
 
 Details and rollback: [README: Add equipment from the dashboard](REFERENCE.md#add-equipment-from-the-dashboard).
 
-### Set up boat data
+<a id="set-up-boat-data"></a>
+### Boat data
 
-*New in 0.11.0.* A resumable guide for connecting a data source and checking, as separate pieces of
+*New in 0.11.0.* A guide for connecting a data source and checking, as separate pieces of
 evidence, what the boat computer can actually see. It does not add sources or equipment and does not change
 settings.
 
-![Control Panel Set up boat data tab: a data source choice, the evidence grid with adapter, traffic, measurement, saved history and storage, and the Add features cards](images/control-panel-setup.png)
+![Boat data in the Control Panel](images/control-panel-setup.png)
 
-*Set up boat data, with fictional demo data (an "Example Boat" on an example Raspberry Pi; no real vessel, path or reading).*
+*Boat data, with fictional demo data (an "Example Boat" on an example Raspberry Pi; no real vessel, path or reading).*
 
-- **Latest boat reading** shows the measurement, source and observation time, with a status for fresh,
-  last-known, missing or failed checks. Choose **Check for a reading** to try again or **Add equipment** to open Equipment.
-- **How does your boat data arrive?** Choose a source and select **Save source choice** to remember your plan.
+- **Latest boat reading** shows the value and unit, with **Fresh at last check**, **Last known reading**,
+  **No observation** or **Check failed**, and the **What**, **Source** and **Observed** captions. Speed stays in knots. Depth follows `BOAT_UNITS`
+  in feet or metres. The panel rounds voltage to two decimal places and other values
+  to one. Stored precision stays the same. Choose **Check for a reading** to try again or **Add equipment** to open Equipment.
+- **How does your boat data arrive?** Select **Data source** to see the next steps immediately. This does not save a new choice. You can still see and clear an older one.
   NMEA 2000 and Existing Signal K offer a shortcut to the relevant field in Settings.
   Use the setup instructions beside the selected route for NMEA 0183, Wi-Fi,
   Ethernet or Bluetooth, then return to **Check for a reading**.
@@ -357,26 +385,42 @@ settings.
 - **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.
 
-![Set up boat data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
+![Boat data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
 
 *The same tab at phone width in dark mode (fictional demo data).*
 
-Details and rollback: [README: Set up boat data](REFERENCE.md#set-up-boat-data).
+Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
 ### Settings
 
-![Control Panel Settings tab with a jump list, sections, and the Save and Apply bar](images/control-panel-settings.png)
+![Control Panel Settings tab with a jump list, sections, and the Save and apply bar](images/control-panel-settings.png)
 
 *Settings: a jump list, one section per topic, Advanced sections collapsed, and one save bar.*
 
-Nothing changes on the boat until you press **Save** and then **Apply**.
+Choose **Save and apply** to put edits into effect now. Affected services may
+restart. On a wide screen, fields within a Settings section use two columns.
+They stack into one column on a phone. **Save only** writes your changes to disk. To use them later, choose
+**Apply saved settings** with no unsaved edits, even on another device. The
+save bar appears for edits or a reminder in this tab. A reminder can survive a
+refresh, but it cannot tell you what another device applied.
 
 - A jump list at the top goes to Vessel, Network & access, Boat Chat, Signal K &
   NMEA 2000, and Displays. Under **Advanced** it lists Storage & history,
   Services & ports, AIS receiver, Home Assistant and Installation. Advanced
   sections start collapsed; Installation is read-only here.
-- Every field has plain help text. Mistakes show inline, next to the field. The
-  server checks the timezone against the system's timezone list (a valid IANA
+- The **Boat Chat** section shows the primary and fallback provider fields. It
+  shows provider-specific fields for the providers you choose. **Advanced**
+  contains less common ports, firewall lists and custom web addresses.
+- The read-only **VesselTwin** card shows installation settings. Choose
+  **Open Signal K admin to pair** when available to check installation.
+  You need no VesselTwin account for VesselStack. Nothing is sent until you
+  [pair the plugin and turn sending on](VESSELTWIN.md).
+
+- Every field has plain help text, with setting names and commands shown clearly
+  where needed. For example, **Publish this panel on the tailnet** explains
+  that Tailscale shares the panel over HTTPS on “your private Tailscale network (your tailnet)”
+  while the panel itself stays on this computer. Mistakes show inline, next to
+  the field. The server checks the timezone against the system's timezone list (a valid IANA
   name such as `Europe/Lisbon`; some legacy aliases like `US/Eastern` may be
   rejected on systems that moved them to `tzdata-legacy`), boat length (above 0,
   up to 500 m), beam (above 0, up to 100 m) and CAN speed (whole number, 10000
@@ -389,10 +433,10 @@ Nothing changes on the boat until you press **Save** and then **Apply**.
   generate a replacement the next time settings are applied, and dependent
   clients must then be updated.
 - The save bar at the bottom shows how many changes are waiting. **Discard**
-  resets the form to the saved values. **Save** writes the configuration
+  resets the form to the saved values. **Save only** writes the configuration
   atomically with mode 600 and keeps a rollback copy under
   `/opt/vesselstack-data/control-panel/config-backups/`; it does not restart
-  anything. **Apply** then renders and installs the saved settings (see
+  anything. **Save and apply** renders and installs the saved settings (see
   [Backup, update, apply and reinstall](#backup-update-apply-and-reinstall)).
 - The Telegram and telemetry-indexer switches take effect when settings are
   applied. Configure the Telegram bot token and allowed chat IDs before enabling
@@ -410,10 +454,11 @@ asked for unless you unlocked with the token), and see **Signed-in devices** wit
 name, when it signed in, last seen, when it expires and **this device**.
 **Revoke** signs one device out immediately; **Revoke all devices** signs out
 every device including this one. Changing the passphrase signs out every other
-device. These are not part of Save and Apply and take effect at once.
+device. These changes take effect immediately.
 
-On the boat computer: `sudo vesselstackctl devices list`, `devices revoke ID`,
-`devices revoke-all`, `passphrase status` and `passphrase clear panel`.
+On the boat computer, run `sudo vesselstackctl devices list`,
+`sudo vesselstackctl devices revoke ID`, `sudo vesselstackctl devices revoke-all`,
+`sudo vesselstackctl passphrase status` or `sudo vesselstackctl passphrase clear panel`.
 
 **Rotating a token signs out every device.** A new `CONTROL_PANEL_TOKEN` (re-running the installer with a
 different value) revokes all Control Panel devices and waiting pairing links; a new Boat Chat access code
@@ -422,8 +467,8 @@ the command to run if that failed). To do it by hand: `sudo vesselstackctl devic
 `sudo vesselstackctl devices revoke-all chat`. Admin pairing for Boat Chat uses the admin code Boat Chat
 actually enforces (its Settings-page value first, then `config/boat-chat.env`).
 
-In **Settings → Homepage**, select a VesselStack palette, heading, tile layout, and clock. **Save**
-and **Apply**, then reload Homepage to see the changes.
+In **Settings → Homepage**, select a VesselStack palette, heading, tile layout, and clock. Choose
+**Save and apply**, or **Save only** and later **Apply saved settings**, then reload Homepage.
 
 ### Displays
 
@@ -435,7 +480,7 @@ links to it.
 
 - **One card per display** with its name, id, board, colour theme and a firmware chip:
   **Firmware sent** (the last successful upload matches your saved settings), **Changes not on screen** (the settings changed after the firmware was built, or
-  a newer build exists than the one flashed), **Never flashed**, **Not built**, **Last flash failed** or
+  a newer build exists than the one flashed), **Not on the screen yet**, **Sending failed** or
   **Unknown**.
 - **A preview of every page**, drawn from the same geometry the firmware generator uses (the panel
   does not repeat layout maths) with the display's theme colours: the round screen, the safe area, the
@@ -474,6 +519,10 @@ links to it.
 - **Upload and live data checks** show whether the display bridge is enabled, the required credentials
   are stored, and MQTT is configured to listen on the network. The checks also show missing build tools
   and low disk space. After upload, check the physical screen for live readings.
+  If MQTT is not reachable, set only `MQTT_BIND_ADDRESS` in
+  `/opt/vesselstack/config/vesselstack.env` to the boat computer's trusted LAN
+  IPv4 address and rerun the installer. Use the settings path shown in the checklist
+  if yours differs. Check whether your firewall allows the display to connect.
 - **Available data**: a searchable, grouped list of the Signal K values a page can show, with badges
   **Live**, **No live data**, **Uncatalogued** and **Used on** a display, and the current value when it
   is live. Opening the tab asks your Signal K server once (at most every 30 s) which values have data;
@@ -507,7 +556,7 @@ that was current when that older firmware was built; once the settings match, **
 **Builder image.** A missing ESPHome builder image does not block Apply: the checklist shows it as a to-do (about 250 MB, needs internet),
 and when the computer is offline the deploy fails with a `To fix:` hint. This is accepted behaviour.
 
-Adding a display (`sudo vesselstackctl display add ID --board BOARD --name NAME`) and entering Wi-Fi
+Adding a display (`sudo vesselstackctl display add ID [--board BOARD] [--name NAME]`) and entering Wi-Fi
 (`sudo vesselstackctl display wifi`) stay on the command line, so passwords never pass through this
 page. Nothing from the secrets file reaches the browser: the panel shows only yes/no for stored
 passwords. Rollback: nothing is changed by this tab, so there is nothing to roll back.
@@ -600,7 +649,7 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 | | **Stop all** | Turns off every service. The Control Panel stays available. | `vesselstackctl stop` |
 | Setup & repair | **Check setup** | Checks saved settings and this Pi; changes nothing. | `install.sh --config … --dry-run` |
 | | **Reinstall & start** | Re-applies saved settings and restarts every service; live data pauses for about a minute. Unsaved Settings edits are not included. | `install.sh --config … --start` |
-| | **Go to Settings** | Applying a change is done with **Apply** on the Settings tab. | none |
+| | **Go to Settings** | Applying a change is done with **Apply saved settings** on the Settings tab. | none |
 | History storage | **Provision history** | Creates the places where history is kept and the small job that builds one-minute averages. Safe to run again. | `installer/scripts/bootstrap-influx.sh` |
 | Panel | **Restart Control Panel** | Restarts only the panel. Boat services keep running and the page reconnects in a few seconds. | detached `systemctl restart` of the panel service |
 
@@ -644,11 +693,11 @@ what is affected and has a plain **Cancel**.
 | Action | Takes a backup | Changes software | Applies saved settings | Interrupts |
 |---|---|---|---|---|
 | **Back up now** | It is the backup | No | No | Services pause during the copy |
-| **Apply** (Settings) | No | No | Renders the service files and brings enabled services up; affected services may restart or be recreated | Depends on the affected services; check Home for their current status |
+| **Save and apply** or **Apply saved settings** (Settings) | No | No | Renders the service files and brings enabled services up; affected services may restart or be recreated | Depends on the affected services; check Home for their current status |
 | **Reinstall & start** | No | No | Yes | Every service restarts, about a minute |
 | **Back up & install** (Updates) | Yes, first, drive must be mounted (or you choose otherwise in the dialog) | Yes, to the chosen release | Yes | Panel and services, a few minutes |
 
-**Apply** runs the installer against your saved settings with its start behavior.
+**Save and apply** and **Apply saved settings** run the installer with `--start`.
 It renders the service files and brings enabled services up; an affected service
 may restart or be recreated. The panel reports completion of that operation, not
 that every service is active—check Home for current service status. Hardware
@@ -682,8 +731,10 @@ probes and the Signal K connectivity check still gate installer actions.
   the device was revoked. Enter the passphrase again.
 - **That token wasn't accepted.** Re-read the token on the Pi. A leftover space
   or an old token from before a reinstall is the usual cause.
-- **Couldn't reach the Control Panel.** At the unlock screen this means the
-  tunnel is closed or the panel is not running. Restart it from the Pi:
+- **Can't reach the boat computer.** For `127.0.0.1` or `localhost`, check
+  your SSH tunnel. For a boat-network address, check your connection to that
+  network. Check access with `sudo vesselstackctl panel-access`. If the
+  service has stopped, restart it on the boat computer and check the logs.
 
   ```bash
   sudo systemctl restart vesselstack-control-panel.service
@@ -740,7 +791,7 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
   installer keeps it only while `MQTT_TLS_ENABLE=true`. See [MQTT over TLS](MQTT.md#mqtt-over-tls-optional).
 - **Bluetooth overrides.** The panel includes each rendered Bluetooth override when recreating Home
   Assistant or Signal K. Change the Bluetooth setting in `config/vesselstack.env` and rerun the installer.
-  The **Set up boat data** tab links to Home Assistant's integration picker for Govee, Wyze, and other devices.
+  The **Boat data** tab links to Home Assistant's integration picker for Govee, Wyze, and other devices.
   [Bluetooth setup and recovery](REFERENCE.md#bluetooth-for-home-assistant)
 
 ## Troubleshooting

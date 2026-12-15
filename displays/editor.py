@@ -57,7 +57,13 @@ class EditError(lifecycle.LifecycleError):
 
     def __init__(self, errors, code: int = EXIT_INVALID, **extra):
         errors = [errors] if isinstance(errors, str) else list(errors)
-        super().__init__(errors[0] if errors else "failed", code)
+        next_step = {
+            EXIT_REVISION: "Reload your display in the Displays tab of the Control Panel and try again.",
+            EXIT_BUSY: "Wait for the display upload or build to finish, then try again.",
+            EXIT_FAILED: "Check your display files and access permissions, then try again.",
+        }.get(code, "Check the named setting in the Displays tab of the Control Panel or your request, then try again.")
+        errors = [f"{error} Next step: {next_step}" for error in (errors or ["The display request failed."])]
+        super().__init__(errors[0], code)
         self.errors = errors[:MAX_ERRORS]
         self.extra = extra
 
@@ -137,7 +143,8 @@ def catalog(ctx: lifecycle.Context, live: bool = False) -> dict:
     return {
         "schema": 1, "units": units, "heartbeat_s": catalog_mod._heartbeat(config),
         "live": {"requested": live, "ok": bool(result and result["ok"]) if live else None,
-                 "error": result["error"] if result else None,
+                 "error": (result["error"] + ". Check your Signal K connection and try again."
+                           if result and result.get("error") else None),
                  "truncated": bool(result and result.get("truncated")),
                  "leaf_count": len(result["leaves"]) if result else 0,
                  "notification_count": len(result["notifications"]) if result else 0},
@@ -320,7 +327,7 @@ def _readiness(ctx: lifecycle.Context, display_id: str, config: dict, registry: 
         "data_bind_non_loopback": non_loopback,
         "data_bind_hint": None if non_loopback else (
             "MQTT only listens on this device (MQTT_BIND_ADDRESS is a loopback address), so a display on the "
-            "network cannot connect. Set MQTT_BIND_ADDRESS to this device's LAN address (or 0.0.0.0) in "
+            "network cannot connect. Set MQTT_BIND_ADDRESS to your boat computer's network address in "
             "vesselstack.env and rerun the installer; this opens MQTT only, not InfluxDB or Prometheus."),
         "docker_available": docker_ok,
         "esphome_image_present": image_present,
@@ -794,7 +801,7 @@ def serial_ports(ctx: lifecycle.Context, by_id: Path = SERIAL_BY_ID, lstat=os.ls
         names = []
     except OSError as exc:
         names = []
-        lookup_error = f"cannot read USB serial aliases: {exc}"
+        lookup_error = f"cannot read USB serial aliases: {exc}. Check your USB connection and access permissions, then try again."
     found = {}
 
     def add(path: str) -> None:
@@ -813,7 +820,7 @@ def serial_ports(ctx: lifecycle.Context, by_id: Path = SERIAL_BY_ID, lstat=os.ls
     except OSError as exc:
         device_names = []
         if lookup_error is None:
-            lookup_error = f"cannot read USB serial devices: {exc}"
+            lookup_error = f"cannot read USB serial devices: {exc}. Check your USB connection and access permissions, then try again."
     for name in device_names:
         if name.startswith(("ttyACM", "ttyUSB")):
             add(str(Path(device_dir) / name))

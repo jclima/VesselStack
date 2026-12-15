@@ -1,6 +1,6 @@
 blueprint:
   name: VesselStack low battery alert
-  description: Notify when a selected battery voltage remains below a safe threshold.
+  description: Alert when your selected battery voltage stays below the level you choose.
   domain: automation
   input:
     voltage_sensor:
@@ -12,6 +12,7 @@ blueprint:
     low_voltage:
       name: Low-voltage threshold
       default: 12.0
+      description: The default of 12.0 V suits a 12 V lead-acid battery. Set a value for your own system voltage and battery chemistry from your battery manufacturer's guidance.
       selector:
         number:
           min: 8
@@ -25,13 +26,11 @@ blueprint:
       selector:
         duration: {}
     notification_actions:
-      name: Notification actions
+      name: What happens when the alert starts
       description: >-
-        What to do when this fires. The default creates a persistent notification
-        in Home Assistant, so the blueprint works as-is. To get a phone push
-        through the Home Assistant companion app instead, replace it with a
-        notify action, for example:
-        - action: notify.mobile_app_YOUR_PHONE (message: "Low battery")
+        This alert appears inside Home Assistant only until you add a notification action.
+        To send an alert to your phone, choose an action for your phone in the
+        Home Assistant companion app. The example below uses a fictional device name.
       default:
         # Example for the companion app (replace YOUR_PHONE with your device name):
         #   - action: notify.mobile_app_YOUR_PHONE
@@ -41,7 +40,7 @@ blueprint:
         - action: persistent_notification.create
           data:
             title: VesselStack
-            message: "Low battery. VesselStack alerts are a convenience, not a sole alarm system."
+            message: "Low battery. VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data."
       selector:
         action: {}
 

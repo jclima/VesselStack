@@ -1,6 +1,33 @@
 # Validation
 
-Current automated gates come first. The 0.3.0 record that follows is kept for history.
+## Unreleased changes
+
+**Checked on a development machine.** The final full development run executed
+3,581 tests with no failures except six pairing timeouts: three classes each
+for `test_admin_pairing_binds_to_the_effective_settings_token` and
+`test_chat_pairing_is_written_to_the_chat_store_with_role`. The identical
+starting-commit timeouts were not investigated further. Interface checks
+passed. The Control Panel, setup wizard and Boat Chat were rendered in a
+browser with fictional data.
+
+Four rounds of independent review checked what Boat Chat sends to Telegram
+and to the answer model. The last test used a model that repeated its input
+across 34 questions and four providers. No Telegram prompt or reply in that
+test contained location or identity data. This does not cover private details
+you type yourself or replies that give your boat's name.
+
+**Still to verify**
+
+- Installation on a physical Raspberry Pi and the shell tests that need root or Docker.
+- Live Grafana charts after unit substitution, a Home Assistant update with an existing low-battery automation and a physical instrument display.
+- Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.
+- Screen readers, real phones in sunlight and the Control Panel with every system running.
+
+The README screenshots `docs/images/control-panel-home.png`,
+`docs/images/boat-chat-phone-dark.png` and `docs/images/wizard-resume.png`
+were replaced with new interface captures using fictional sample data labelled
+“Sea Glass · Yanmar 3YM20 · Sample”. Other `docs/images` images still show
+0.12.0 interfaces.
 
 ## Current automated gates
 
@@ -263,7 +290,7 @@ Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFI
   `tests/test_signalk_datapath.py` and `tests/test_signalk_vesseltwin.py`: 104 passed, 2 skipped (the two Linux-only preload
   tests). The same equipment, owner-setup, datapath and preload tests as root in a `debian:stable` container, with no skips:
   75 passed (includes the real atomic `renameat2` package install).
-- The Control Panel UI regression script (`node tests/test_control_panel_ui.cjs`, the Equipment and Set up boat data tabs
+- The Control Panel UI regression script (`node tests/test_control_panel_ui.cjs`, the Equipment and Boat data tabs
   included) passed.
 - `tests/test-lifecycle.sh` as root in a `debian:stable` container passed with `common/equipment.py` in its installed-tree
   fixtures; the same script failed in CI on the Codex branches with `ImportError: cannot import name 'equipment' from 'common'`
@@ -279,7 +306,7 @@ Assistant, or a display, and the owner-field protocol (`docs/OWNER-FIELD-QUALIFI
   Equipment tile on a real boat, Signal K and Home Assistant reads through Equipment, the first-install one-liner against the
   published Latest release (it resolves only after the release is published), and, from 0.11.1, the 0.2.4 preload against the live npm archive (the pinned SHA-512 was compared with `npm view signalk-vesseltwin@0.2.4 dist.integrity` on 2026-12-08 and matched; the install itself was not run against the live archive).
 
-- Documentation screenshots (`docs/images/control-panel-*.png`, including Equipment and Set up boat data) were captured from a local
+- Documentation screenshots (`docs/images/control-panel-*.png`, including Equipment and Boat data) were captured from a local
   Control Panel demo with fictional data (an "Example Boat" and stub feeds), not from a Raspberry Pi or a real boat.
 
 ## Historical 0.3.0 validation (schema 1.3)

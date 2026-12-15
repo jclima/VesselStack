@@ -158,7 +158,7 @@ class UnitTests(unittest.TestCase):
 
     def test_slightly_over_full_tank_is_not_unavailable(self):
         profile = {"engines": [], "battery_banks": [], "fuel_tanks": [{"id": "f", "path": "tanks.fuel.0", "label": "Fuel"}]}
-        for level, expect in ((102.0, "100% (sensor reads 102%)"), (150.0, "100% (sensor reads 150%)"), (80.0, "80%")):
+        for level, expect in ((102.0, "100 % (sensor reads 102 %)"), (150.0, "100 % (sensor reads 150 %)"), (80.0, "80 %")):
             cached = {"cache": {"age_seconds": 1}, "current_telemetry": {"values": {"tanks.fuel.0.currentLevel": level}}}
             card = next(c for c in status_model.normalize(cached, profile)["cards"] if c["id"] == "fuel")
             self.assertIn(expect, card["value"])

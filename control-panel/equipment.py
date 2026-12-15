@@ -180,6 +180,29 @@ def observation(endpoint, source, path, label, value, stamp, kind, now):
             "unit": KINDS[kind], "observed_at": stamp, "fresh": age <= FRESH_SECONDS}
 
 
+def _units(settings):
+    return "metric" if str(settings.get("BOAT_UNITS", "")).strip().lower() in {"metric", "nautical"} else "us_customary"
+
+
+def display_reading(reading, settings):
+    """Return a UI copy in the owner's units while retaining canonical raw fields."""
+    result = dict(reading)
+    raw_value = reading.get("raw_value", reading.get("value"))
+    raw_unit = reading.get("raw_unit", reading.get("unit"))
+    result["raw_value"], result["raw_unit"] = raw_value, raw_unit
+    value, unit = raw_value, raw_unit
+    if raw_unit == "m/s":
+        value, unit = raw_value * 3600 / 1852, "kn"
+    elif raw_unit == "m" and _units(settings) == "us_customary":
+        value, unit = raw_value / 0.3048, "ft"
+    if unit == "V":
+        value = round(value, 2)
+    else:
+        value = round(value, 1)
+    result["value"], result["unit"] = value, unit
+    return result
+
+
 def signalk_candidates(instances, endpoint, kind, now):
     """Readings from the Signal K ``electrical/batteries`` (battery) or ``propulsion`` (generator-hours) subtree."""
     field = "voltage" if kind == "battery" else "runTime"
@@ -305,4 +328,4 @@ def setup_observations(settings, now=None):
                 observations.extend(ha_candidates(entities, endpoint, kind, now))
         except (OSError, ValueError, RecursionError, http.client.HTTPException):
             pass
-    return observations
+    return [display_reading(item, settings) for item in observations]

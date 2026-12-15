@@ -118,34 +118,67 @@ Pairing links, rotation, throttle and the other sign-in details that apply to bo
 
 ## A tour of the interface
 
+Every web answer shows the answer time, reading count and age of the oldest
+timed reading. Open **Sources and reading times** for up to eight readings,
+their sources and when each was taken. A missing time says **time not reported**.
+If the answer used none, you see **No boat readings were used.** A **Latest**
+value has a reading time. An **Average** covers a period.
+
+Here is a fictional example. “Answered 12:45. 3 readings, oldest under 1 min ago.”
+Open **Sources and reading times** to see plain labels and times in your boat's
+time zone. One row might say “House battery charge: 82 % · Signal K · today 12:45”.
+Point to a row for the exact source and time.
+
 ![Boat Chat Overview: boat condition, observations, needs attention and suggested actions](images/boat-chat-overview.png)
 
 *Overview: the boat's condition, how recent the observations are, what needs attention, and
 what you might want to do next.*
 
-The header has a connection status, an **Overview** and **Chat** switch, and a **More** menu.
+The header shows **Checking…** while Boat Chat checks the connection.
 
-- **Overview** opens first. It shows the boat condition, the latest observations with their age,
-  **Needs attention**, and **What would you like to do?** with **Prepare for an outing**,
-  **Review my last trip** and **Trips & maintenance**. **System status** expands underneath.
-  **Refresh** re-reads the boat.
+- **Connected** means Boat Chat can reach the service.
+- **Limited data** means some readings are unavailable or out of date.
+- **Status outdated** means the last status is over 10 minutes old or its age is unknown.
+- **Offline** means Boat Chat cannot reach the service.
+
+**Overview** opens first. It shows only readings you have set up. Expand
+“N more readings can be set up.” to see their names. Open **Boat data** in
+the Control Panel to set them up. Choose **Refresh** for a new check.
+
+- **Nothing needs attention** tells you what the check covered. For example,
+  with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
+- **Nothing is being checked yet** means you need to set up checks first.
+- **Not reporting** means equipment sent readings before and has gone quiet.
+  **Needs attention** appears only when there is something to check.
+
+Open **System status** for details. The checks include **Boat health**,
+**Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**
+you can choose **Prepare for an outing**, **Review my last trip** or **Trips & maintenance**.
+
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
   Explain, Diagnose and Checklist. **Ask** sends, **Cancel** stops a running request (requests
   time out after 3 minutes), and **Clear** is a two-step action that confirms before it clears
   the conversation.
 
-- **More** holds **Connect** (when an access code is needed), **Boat Hub**, **Prompts** and
+- **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
   **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
-  trip report downloads as `vesselstack-trip-<date>.txt`. **Prompts** lists what Boat Chat can
+  trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
   inline note form.
-- **Connect** asks for the **Access code**, keeps it in that browser tab only, and
-  **Disconnect** forgets it.
+- **Connect** lets you sign in. If you enter an **Access code**, it stays in
+  this browser tab. Choose **Manage connection**, then **Disconnect** to forget it.
 - **Settings** (opens only once the current values have loaded) shows Models, Budgets, and the
   settings for each provider. Under **Advanced** are Telegram and the Server section, which has
   the **Access code**, the **Admin code** and a field for a new admin code. If Settings reports
   that an access code is needed, choose **Connect** from the message. Saving sends only the
   fields you changed; blank secret fields keep their saved value.
+
+The route notice says **Answers are written on the boat.** for local providers.
+For a hosted provider it says **Answers are written by PROVIDER. Readings leave
+the boat. Position is withheld.** Saving a hosted provider asks you to confirm.
+Hosted fallback providers are disclosed too. If the answer model is unavailable,
+`POST /api/chat` returns HTTP `503`. You can still check the readings and
+choose **Retry question**. The failed answer stays out of conversation history.
 
 ![Boat Chat on a phone in dark mode with the More menu](images/boat-chat-phone-dark.png)
 
@@ -275,16 +308,46 @@ is renamed to `*.corrupt-<time>` and the day restarts at 0. It is a token cap, n
 is no price table), and not a security control. Rollback: unset it or set `0`; deleting the file resets
 today's count.
 
+### Boat Chat on Telegram
+
+Boat Chat on Telegram is off by default (`TELEGRAM_ENABLE=true` turns it on).
+**Telegram answers are less detailed than answers on the boat.** Telegram
+receives anything you type in a question as you typed it. Boat Chat sends
+your boat's name when you ask which boat it is. Keep private details out of
+your questions.
+
+For boat data, the answer model gets only readings from a fixed list that
+excludes position. It gets standard labels such as “Battery 1 voltage”, UTC
+times, a count of active notifications and whether the boat watch is OK.
+Boat Chat keeps position, routes, anchor and watch details, nearby vessels,
+MMSI, call sign, document text, conversation history and your own sensor
+names out of the model's boat data and Telegram replies. For a follow-up,
+Boat Chat can pass along a topic such as battery without the earlier messages.
+
+The bot does not offer `/nearby`. If you type it, you get the location reply.
+
+| What you ask about | What you see |
+|---|---|
+| Location | “Boat location is available in Boat Chat on the boat.” |
+| Trip summary | “Trip summaries are available in Boat Chat on the boat.” |
+| Other details that need to stay on the boat | “That is available in Boat Chat on the boat.” |
+
+Replies show the answer time and up to five readings with their times.
+If readings are withheld, you see “Some readings are shown only in Boat Chat on the boat.”
+If a backup service answers, you see only “A backup answer service was used.”
+The bot relays only answers the server has marked for Telegram. If the request
+fails or the reply is invalid or unmarked, you see “Boat Chat could not answer your question. Try again shortly.”
+
+See [Telegram setup and commands](../boat-chat/README.md#telegram-bot).
+
 ### Sharing boat identity with cloud providers
 
 Boat Chat withholds boat coordinates from hosted models, including a hosted
 fallback or Ollama running at an off-boat address. Onboard answers and Ollama
 on the same boat computer can use local position readings. A hosted answer
-says when Boat Chat withheld location context. Use the onboard Boat Chat
-interface for location questions. Telegram replies with a pointer to Boat
-Chat for those questions.
+says when Boat Chat withheld location context. Use Boat Chat on the boat for location questions.
 
-`BOAT_CHAT_SHARE_IDENTITY` (off by default in Boat Chat Settings) controls
+In the web app, `BOAT_CHAT_SHARE_IDENTITY` (off by default in Boat Chat Settings) controls
 whether hosted models may receive MMSI and call sign. It cannot enable
 coordinate sharing. Web search continues to withhold those identifiers.
 Boat Chat removes position fields and recognizable coordinates from hosted
@@ -332,7 +395,7 @@ while missing optional entities remain unknown.
 
 ## Optional host metrics
 
-Enable **Host metrics** in the Control Panel's Prometheus settings (Settings → Advanced), **Save**, and
+Enable **Host metrics** in the Control Panel's Prometheus settings (Settings → Advanced), **Save only**, and
 use **Reinstall & start** on the Maintenance tab. Equivalently, set `NODE_EXPORTER_ENABLE=true` in the
 installed vessel configuration and apply it with the reviewed installer.
 The pinned exporter runs on the private Compose network without publishing
@@ -347,17 +410,17 @@ scrape target. Existing Prometheus data, retention, and listener settings are
 preserved. Offline bundles must be rebuilt with this release so the exporter
 image is available before enabling it offline.
 
-**Apply** (Settings tab) followed by **Start all** (Maintenance tab) also applies exporter scrape
+**Apply saved settings** in **Settings** also applies exporter scrape
 changes to a running Prometheus instance. The controller records the last
 successfully applied configuration hash in `config/.prometheus-conf.sha256`;
-render-only Apply does not advance it. Missing or changed hashes cause only
+running the installer without `--start` does not advance it. Missing or changed hashes cause only
 Prometheus to be recreated, and a failed recreation leaves the previous stamp
 intact for retry. Unchanged starts do not force another recreation. The first
 start after upgrading an installation without this stamp recreates Prometheus
 once. A disabled Prometheus component is neither started nor marked applied.
 This preserves its data volume, retention, and listener configuration and adds
 no reload endpoint or published port.
-The render-only Apply → installed Start regressions run with
+The tests for rendering and then starting services run with
 `sudo tests/test-offline-install.sh` on Linux using fake external commands.
 
 After updating an existing installation, rerun the reviewed installer to apply
@@ -477,7 +540,7 @@ By default, Boat Chat uses the configured `BOAT_TIMEZONE` for query windows and
 displayed timestamps and `BOAT_UNITS` for presentation. A user may request a
 grounded display timezone or unit conversion; that changes presentation only,
 not the application's resolved query window. Source instants, authoritative
-unit labels, and canonical cache values are preserved. Save and **Apply** the setting
+unit labels, and canonical cache values are preserved. Choose **Save and apply** in the Control Panel
 and restart the service after changing the timezone. Updated local knowledge is
 picked up by the existing telemetry index refresh path.
 
@@ -494,10 +557,13 @@ Boat Chat fuel totals require finite, non-negative values and complete channel c
 - **Limits.** A chat message may be 4,000 characters at most. The server closes a socket that stalls for
   15 s and reads the request body before it takes the chat slot. `/api/models` needs access and caches the
   Ollama list for 60 s; `/health` gives only limited detail without access. The Claude CLI gets its prompt
-  on stdin from a temporary directory.
+  on stdin from a temporary directory. Conversation turns are capped at 4,000 characters each and the
+  stored web and Telegram histories retain at most eight turns. The bot can filter coordinates before
+  forwarding your question to Boat Chat. Telegram has already received what you typed.
 - **History.** Long windows are read in 31-day chunks and stop at 100 000 rows. A question that needs more
-  gets a message asking you to narrow the period. Indexed summaries are cached for 45 minutes, so a new
-  reading can take that long to show in them. Measurement, bucket and path names are escaped in queries,
+  gets a message asking you to narrow the period. Indexed summaries are considered ready for up to 45 minutes,
+  while live cache-backed summaries use a 15-minute freshness window; a new reading may therefore wait for
+  the relevant refresh. Measurement, bucket and path names are escaped in queries,
   and a name with control characters is skipped.
 - **Direction averages.** Heading, course, bearing and wind direction are vector means built from the
   sine and cosine means of each window; wind angles and yaw are reported in -180 to 180. Directions have no
@@ -513,10 +579,11 @@ Boat Chat fuel totals require finite, non-negative values and complete channel c
   [VALIDATION.md](../VALIDATION.md).
 - **State of charge and tanks.** A state of charge with Signal K units `ratio` is converted per the
   specification (1.0 is 100 %); without unit metadata, a value above 1.2 is read as a percentage. An
-  over-full tank or battery shows `100% (sensor reads N%)` instead of Unavailable.
+  over-full tank or battery shows `100 % (sensor reads N %)` instead of Unavailable.
 - **Embedding model.** After you change `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only
   until the index is rebuilt.
 - **Maintenance API.** `POST /api/maintenance` returns 400 for a malformed request and 503 when the store
   cannot be written; nothing is partly saved.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
+- **Browser alerts.** Alerts work only while the page is open. They are not an alarm.

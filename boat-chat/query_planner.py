@@ -22,16 +22,16 @@ LOCAL_TZ = _configured_timezone()
 MAX_LOOKBACK_DAYS = 36500  # 100 years: bigger amounts are clamped, never OverflowError
 SIGNAL_TERMS = {
     "ais": ("ais", "nearby vessel", "nearest vessel", "closest vessel", "marine traffic", "other boat", "other vessel"),
-    "battery": ("battery", "batteries", "smartshunt", "shunt", "state of charge", "soc", "house bank"),
-    "bilge": ("bilge", "water aboard", "water in the boat"), "depth": ("depth", "deepest", "shallow", "shallowest"),
-    "engine": ("engine", "engines", "motor", "motors", "propulsion"),
-    "fuel_level": ("fuel left", "fuel level", "fuel remains", "fuel remaining", "fuel tank", "fuel tanks", "range"),
+    "battery": ("battery", "batteries", "smartshunt", "shunt", "state of charge", "soc", "house bank", "starter bank"),
+    "bilge": ("bilge", "bilges", "water aboard", "water in the boat"), "depth": ("depth", "deepest", "shallow", "shallowest"),
+    "engine": ("engine", "engines", "motor", "motors", "outboard", "propulsion"),
+    "fuel_level": ("fuel is left", "fuel left", "fuel level", "fuel remains", "fuel remaining", "fuel tank", "fuel tanks", "range"),
     "fuel_rate": ("fuel rate", "fuel burn", "burn rate", "consumption", "gph", "gallons per hour"),
     "generator": ("generator", "genset"), "humidity": ("humidity", "humid"),
     "position": ("position", "location", "where is the boat", "where are we", "latitude", "longitude", "gps"),
-    "rpm": ("rpm", "revolutions"), "shore_power": ("shore power", "charger", "charging"),
+    "rpm": ("rpm", "revolutions"), "shore_power": ("shore power", "dock power", "plugged in", "charger", "charging"),
     "solar": ("solar", "photovoltaic", "pv panel", "pv panels"), "speed": ("speed", "sog", "speed over ground"),
-    "tank": ("fresh tank", "water tank", "waste tank", "holding tank", "tank level"),
+    "tank": ("fresh tank", "fresh water", "water is in the tank", "water tank", "waste tank", "holding tank", "tank level"),
     "temperature": ("temperature", "temperatures", "temp", "coolant", "how hot", "overheat", "overheated"),
     "weather": ("weather", "forecast", "wind", "storm"),
 }

@@ -74,7 +74,7 @@ class QueryPlannerTests(unittest.TestCase):
         try:
             payload = app.experience_status()
             self.assertEqual(6, len(payload["cards"]))
-            self.assertIn("88%", next(card["value"] for card in payload["cards"] if card["id"] == "battery"))
+            self.assertIn("88 %", next(card["value"] for card in payload["cards"] if card["id"] == "battery"))
         finally:
             app.telemetry_cache.get_summary = original
 

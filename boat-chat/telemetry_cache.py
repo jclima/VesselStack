@@ -7,6 +7,7 @@ and Home Assistant remain the sources of truth.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import math
@@ -460,6 +461,85 @@ def power_tracking_status(path: Path | None = None) -> dict[str, Any]:
             else None
         ),
     }
+
+
+def last_cached_status() -> dict[str, Any] | None:
+    """Read the last status without creating or migrating a cache on a live question."""
+    try:
+        uri = memory_index.db_path().resolve().as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute("select payload from telemetry_summaries where category = ? and key = ?",
+                               ("latest_context", "boat_status")).fetchone()
+            payload = json.loads(row[0]) if row else None
+            return payload if isinstance(payload, dict) else None
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def prior_power_observation(path: Path | None = None, profile_fingerprint: str | None = None,
+                            legacy: bool = False) -> bool | None:
+    """Return whether retained battery history proves prior reporting.
+
+    This is deliberately read-only and does not initialize or migrate the
+    power database. ``None`` means the history could not be inspected; it is
+    different from an inspected database with no qualifying observation.
+    Zero is a valid reading and therefore qualifies as reported data.
+    """
+    target = path or power_db_path()
+    if not target.exists():
+        return None
+    try:
+        uri = target.resolve().as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute(
+                """select 1 from power_observations
+                   where (profile_fingerprint is ? or (? and profile_fingerprint is null))
+                     and (battery_power_w is not null or battery_current_a is not null
+                          or battery_voltage_v is not null or battery_soc_pct is not null)
+                   limit 1""",
+                (profile_fingerprint, legacy),
+            ).fetchone()
+            return bool(row)
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def record_status_history(
+    profile_fingerprint: str,
+    seen: dict[str, bool],
+    *,
+    path: Path | None = None,
+) -> dict[str, bool]:
+    """Keep prior reporting evidence when the sample and full index jobs overlap."""
+    with contextlib.closing(connect(path)) as conn, conn:
+        conn.execute("begin immediate")
+        row = conn.execute("select payload from telemetry_summaries where category = ? and key = ?",
+                           ("status_history", profile_fingerprint)).fetchone()
+        previous = json.loads(row[0]).get("seen", {}) if row else {}
+        merged = {**previous, **{key: True for key, value in seen.items() if value}}
+        if merged != previous:
+            conn.execute(
+                """insert or replace into telemetry_summaries (category, key, payload, source, updated_at)
+                   values (?, ?, ?, ?, ?)""",
+                ("status_history", profile_fingerprint, json.dumps({"seen": merged}), "telemetry_indexer", int(time.time())),
+            )
+    return merged
+
+
+def status_history(profile_fingerprint: str, *, path: Path | None = None) -> dict[str, bool]:
+    """Return retained reporting evidence for one equipment profile."""
+    target = path or memory_index.db_path()
+    if not target.exists():
+        return {}
+    try:
+        uri = target.resolve().as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute("select payload from telemetry_summaries where category = ? and key = ?",
+                               ("status_history", str(profile_fingerprint))).fetchone()
+            payload = json.loads(row[0]) if row else {}
+            return {str(name): bool(value) for name, value in (payload.get("seen") or {}).items()}
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return {}
 
 
 def put_summary(

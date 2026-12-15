@@ -4,6 +4,18 @@ Purpose: reference for the optional ESP32 touch-screen instrument displays: brid
 
 [Back to README](../README.md) · [Documentation index](README.md)
 
+## Your first screen
+
+You need a Waveshare ESP32-S3-Touch-LCD-2.8C, a USB data cable, Wi-Fi and a working Signal K reading. Displays are a preview and off by default. The name `helm` below is fictional example data.
+
+1. In the Control Panel, turn on **Enable instrument displays** and choose **Save and apply**. For the screen to reach MQTT, set `MQTT_BIND_ADDRESS` to your boat computer's trusted LAN IPv4 address in `/opt/vesselstack/config/vesselstack.env`, then run the installer as described in [Displays bridge service](#displays-bridge-service). Keep `VESSELSTACK_DATA_BIND_ADDRESS` on loopback; see [Network and offline requirements](#network-and-offline-requirements).
+2. Run `sudo vesselstackctl display add helm`. When one board is supported, `--board` is optional. If more than one board is available, add `--board BOARD`. The command builds a generic first page with speed over ground, depth, battery voltage and course. Depth follows `BOAT_UNITS`; speed stays in knots. It prefers a saved battery voltage path, then a live Signal K voltage path. In each group, battery `2` comes before `10`. If neither source has a voltage path, the tile uses battery `0` and may be blank. Run `sudo vesselstackctl display wifi` and enter your Wi-Fi details when asked.
+3. Open **Displays** in the Control Panel, choose `helm` and choose the readings and pages you want. Save your layout. Check it with `sudo vesselstackctl display validate`.
+4. Connect the screen by USB. Run `sudo vesselstackctl display build helm`, then `sudo vesselstackctl display serial-ports --json`. Use the device path it reports in `sudo vesselstackctl display flash helm --serial DEVICE`. The first build needs internet and can take several minutes; see [Building and flashing on the Pi](#building-and-flashing-on-the-pi).
+5. Run `sudo vesselstackctl display status`. Compare a reading and its age on the screen with Signal K and your independent instrument. An empty or old reading needs a connected source; it is not a zero reading. For recovery, see [Firmware: generate, build and flash](#firmware-generate-build-and-flash).
+
+## Preview status
+
 VesselStack is gaining configurable live-instrument displays: small ESP32 touch
 screens that show Signal K values (speed, depth, wind angle, battery voltage and
 so on) on pages you define. The first board is the Waveshare
@@ -30,7 +42,9 @@ primary documented path. The always-on Mosquitto ACL does affect existing instal
 (see [MQTT access control](MQTT.md)). `displays/` is copied to
 `$VESSELSTACK_ROOT/displays` by the installer.
 
-**Network and offline requirements.** Compose publishes MQTT on
+## Network and offline requirements
+
+Compose publishes MQTT on
 `${MQTT_BIND_ADDRESS:-127.0.0.1}`, loopback by default (empty `MQTT_BIND_ADDRESS` means the same as
 `VESSELSTACK_DATA_BIND_ADDRESS`; see [Network security](NETWORK.md#network-security) and [Reaching
 VesselStack from other devices](NETWORK.md#reaching-vesselstack-from-other-devices)), so a display on the
@@ -59,11 +73,11 @@ adds no listening port.
 Enable it:
 
 1. Set `DISPLAYS_ENABLE=true` in `/opt/vesselstack/config/vesselstack.env` (or
-   the Displays section of the Control Panel). If Signal K security is on, also
+   the Displays section of the Control Panel). If Signal K security is on,
    the bridge uses `DISPLAYS_SIGNALK_TOKEN` or, when that is empty, the shared
    `SIGNALK_READ_TOKEN` ([Signal K read token](REFERENCE.md#signal-k-read-token)).
 2. Run `sudo ./install.sh --config /opt/vesselstack/config/vesselstack.env
-   --start` (or Control Panel Apply). On the first run the installer seeds
+   --start` (or choose **Save and apply** in the Control Panel). On the first run the installer seeds
    `/opt/vesselstack/config/displays.json` (mode 0644, no secrets) with the
    example instruments and an **empty** `displays` map, so no display account is
    created implicitly. It never overwrites an existing `displays.json`, and
@@ -85,8 +99,7 @@ dependency change when bumping a version. This runs through
 `scripts/install-displays-venv.sh` *before* anything is rendered: it needs the
 internet (PyPI) only the first time, an offline first install aborts with
 "Could not install the displays bridge dependencies" and the installation
-untouched, and once the pinned versions are installed a re-run (for example a
-Control Panel Apply while offline) needs no network. The installer runs under
+untouched, and once the pinned versions are installed a repeat run of this helper needs no network. The installer runs under
 `umask 077`, so the helper builds the environment under `umask 022` and then
 normalises it to `u=rwX,go=rX`: the environment and the copied `displays/`
 sources stay **root-owned** (the service user can run but not modify the code it
@@ -97,7 +110,7 @@ service user. The installer also writes `config/displays-bridge.env` (`root:root
 mode 0600; systemd reads it as PID 1 before dropping to the service account, so
 the service user never needs read access; it contains the bridge MQTT password
 and the optional Signal K token), renders and enables the unit, and starts it with
-`--start`. A render-only run (Control Panel Apply) runs `systemctl try-restart`
+`--start`. An installer run without `--start` runs `systemctl try-restart`
 on the bridge so a running bridge picks up the rewritten environment; a stopped
 bridge is only started by `--start` or `vesselstackctl start`. The unit runs as the unprivileged service account with the same
 hardening as Boat Chat plus a read-only filesystem view; it only reads
@@ -213,7 +226,7 @@ the broker) are the same tool. `validate`, `sync-mqtt` and `bridge-env` behave
 as before and are also reachable through `vesselstackctl display`.
 
 ```bash
-sudo vesselstackctl display add helm --board waveshare-esp32-s3-touch-lcd-2.8c --name Helm
+sudo vesselstackctl display add helm --name Helm   # add --board BOARD when needed
 sudo vesselstackctl display wifi            # prompts for SSID and (hidden) password
 sudo vesselstackctl display list
 sudo vesselstackctl display status
@@ -224,7 +237,7 @@ sudo vesselstackctl display remove helm --yes
 | Command | What it changes |
 | --- | --- |
 | `list [--json]` | Nothing. Table of id, name, board, page count, MQTT username, whether generated credentials exist (`SECRETS`) and whether Wi-Fi credentials are stored (`WIFI`). Works without root if the files are readable; without root the secrets/Wi-Fi columns show `unknown`. Never prints secret values. `--json` prints only `{"schema": 1, "displays": [{"id", "name", "board", "pages"}]}` (an empty list when `displays.json` does not exist yet), which is what the Control Panel Displays tab uses to find the displays. |
-| `add ID --board BOARD [--name NAME] [--home-assistant-api]` | Appends the display to `displays.json` with one default page: title `Main`, the board's largest layout, and the first N instruments in `displays.json` order (N = layout capacity, fewer if you have fewer instruments). It refuses an existing id, an unknown board or a configuration with no instruments, and validates the whole resulting file before writing. It then syncs MQTT like `sync-mqtt`: creates the display password in `displays.secrets.json`, rewrites the ACL/passwords and signals the broker. It prints the MQTT username (`vsdisp-ID`) and next steps, never the password. Edit the pages in `displays.json` afterwards and check with `validate`; then generate the firmware project with `render` or `export` (see [Firmware: generate, build and flash](#firmware-generate-build-and-flash)). |
+| `add ID [--board BOARD] [--name NAME] [--home-assistant-api]` | Appends the display to `displays.json` with one generic first page. With one supported board, `--board` is optional. The page includes speed over ground, depth, battery voltage and course. It prefers the first saved battery voltage path in natural order, then the first live Signal K voltage path in the same order, then battery `0` as the fallback. It adds missing starter instruments even when the configuration has none, then validates the whole resulting file before writing. It refuses an existing id or an unknown board. It syncs MQTT like `sync-mqtt`, creates the display password, rewrites the ACL and signals the broker. It prints the MQTT username and next steps, never the password. |
 | `remove ID --yes` | Deletes the display from `displays.json` and its entry from `displays.secrets.json`, then syncs: the broker reload disconnects the connected device and refuses it afterwards. Without `--yes` it refuses. Adding the same id again generates new credentials. The Wi-Fi block and other displays are untouched. It also deletes the display's whole build tree (`build/displays/ID/`: rendered project with `secrets.yaml`, stored firmware with the compiled-in credentials, and old-layout `ID.new`/`ID.prev`; exactly those names, never another display's) and says so; it first waits for a running build or flash of that display (30 s, then fails without changing anything). |
 | `rotate ID` | Regenerates every generated secret of that display (the MQTT password, the OTA password and the Home Assistant API encryption key), then syncs. Other displays are untouched. The device is refused until it is **reflashed** (over USB) with the new credentials. |
 | `render ID`, `export ID` | Generate the ESPHome project for a display; see [Firmware: generate, build and flash](#firmware-generate-build-and-flash). Root. |
@@ -297,6 +310,13 @@ The quantity decides the conversion and unit from `BOAT_UNITS` (`metric` or `us_
 pressure `hPa`, volume `L` or `gal`, flow `L/h` or `gal/h`, speed `kn`, heading `deg_360`, angle `deg_signed`,
 ratio `%`, `rpm`, charge `Ah`, distance `nmi`, engine hours `h`; volts, amperes and watts are shown as they
 are. Only conversions that exist in `displays/conversions.py` are used.
+
+Engine temperature accepts both Signal K paths, `propulsion.*.temperature` and
+`propulsion.*.coolantTemperature`. The catalogue uses plain labels such as
+**Speed over ground**, **Wind angle**, **Depth** and **Battery charge**. Short
+labels remain where the display has limited space. Metric oil pressure on an
+instrument display remains bar because the display conversion helpers do not
+provide a kPa conversion.
 
 **Live data.** `catalog --live` makes one `GET {SIGNALK_URL}/signalk/v1/api/vessels/self` (Bearer token only when
 `DISPLAYS_SIGNALK_TOKEN` is set, redirects refused, 4 MiB cap, no proxy; the whole request - connect, headers and body - is bounded by a 10 s total, so a server that answers one byte at a time or never answers ends as "the Signal K server answered too slowly" after 10 s) and keeps only
@@ -1537,7 +1557,7 @@ Then set it, with the URL if HA is not on the Pi:
 - **Redirects are refused.** The HA (and Signal K) websocket upgrade does not follow HTTP
   redirects (websockets 17.3 would follow them, even to another host, which would
   hand the token to that host); point `HOME_ASSISTANT_URL` at the final address.
-- Re-run the installer (or Control Panel Apply). The token is written only to the
+- Re-run the installer (or choose **Save and apply** in the Control Panel). The token is written only to the
   root-only 0600 `config/displays-bridge.env` (included in backups, like the Signal K
   token) and sent once in the websocket `auth` message; the bridge never logs it,
   and removes it from any log text. With no token the bridge logs one warning,

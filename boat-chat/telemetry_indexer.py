@@ -350,10 +350,14 @@ def refresh_latest_context() -> dict[str, Any]:
     runtime = profile_runtime.current()
     with profile_runtime.scope(runtime=runtime):
         current_telemetry = app.current_telemetry_snapshot(
-            "solar battery power current voltage state of charge engine RPM alternator position latitude longitude"
+            "solar battery power current voltage state of charge engine RPM alternator position latitude longitude",
+            include_status=True,
         )
-        ha_states = app.get_ha_states(HEALTH_ENTITY_IDS)
+        bilge_entity = app.setting_value("ALERT_BILGE_ENTITY", "")
+        health_entities = HEALTH_ENTITY_IDS + ([str(bilge_entity)] if bilge_entity else [])
+        ha_states = app.get_ha_states(health_entities)
         solar_inference = refresh_solar_inference(current_telemetry, ha_states, runtime=runtime)
+    status_history_seen = _record_status_history(runtime, current_telemetry, ha_states)
     ha_errors = [item.get("error", "") for item in ha_states.values() if isinstance(item, dict) and item.get("error")]
     ha_configured = bool(_ha_token_configured())
     non_404_ha_error = any(not re.search(r"(?:HTTP Error )?404\b", str(error), re.IGNORECASE) for error in ha_errors)
@@ -362,6 +366,8 @@ def refresh_latest_context() -> dict[str, Any]:
         "current_telemetry": current_telemetry,
         "ha_states": ha_states,
         "solar_inference": solar_inference,
+        "status_history_seen": status_history_seen,
+        "bilge_entity": str(bilge_entity) if bilge_entity else None,
         "profile_fingerprint": runtime["fingerprint"],
         "profile_diagnostic": runtime.get("diagnostic"),
         "ais": app.current_ais_context(limit=12),
@@ -374,6 +380,17 @@ def refresh_latest_context() -> dict[str, Any]:
     }
     telemetry_cache.put_summary("latest_context", "boat_status", payload, source="telemetry_indexer")
     return payload
+
+
+def _record_status_history(runtime: dict[str, Any], telemetry: dict[str, Any], ha_states: dict[str, Any]) -> dict[str, bool]:
+    """Retain only profile-scoped proof that a status source reported before."""
+    current = app.status_model.reported_equipment(
+        telemetry, ha_states, runtime["profile"], app.setting_value("ALERT_BILGE_ENTITY", "")
+    )
+    if not telemetry_cache.status_history(runtime["fingerprint"]):
+        # Seed the first refresh after upgrade from the previous usable snapshot.
+        current.update(app.previous_equipment(runtime))
+    return telemetry_cache.record_status_history(runtime["fingerprint"], current)
 
 
 def _unit_factor_to_ft(unit: Any) -> float | None:

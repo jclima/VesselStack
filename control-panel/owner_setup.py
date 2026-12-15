@@ -24,14 +24,14 @@ from typing import Any
 
 
 ROUTES = [
-    {"id": "nmea2000", "label": "NMEA 2000 adapter", "detail": "A supported CAN adapter and powered NMEA 2000 backbone.", "guide": "Check the adapter and SocketCAN settings; traffic is only verified after RX increases."},
+    {"id": "nmea2000", "label": "NMEA 2000 adapter", "detail": "A supported CAN adapter and powered NMEA 2000 backbone.", "guide": "Check your adapter and SocketCAN settings. Check for a reading again so we can tell if your adapter is receiving data."},
     {"id": "nmea0183", "label": "NMEA 0183 serial or network", "detail": "A serial port or network feed from a gateway.", "guide": "Choose the gateway in its existing configuration; formatting and migration are never automatic."},
     {"id": "wifi_gateway", "label": "Wi-Fi gateway", "detail": "A supported gateway reachable on the boat network.", "guide": "Join the trusted boat network, then add the source through the existing Signal K settings."},
     {"id": "ethernet_gateway", "label": "Ethernet gateway", "detail": "A supported wired gateway reachable on the boat network.", "guide": "Connect the gateway, then add the source through the existing Signal K settings."},
     {"id": "bluetooth", "label": "Bluetooth sensor", "detail": "A supported Bluetooth sensor paired locally.", "guide": "Enable the existing Home Assistant Bluetooth integration only after the sensor is present."},
     {"id": "signalk", "label": "Existing Signal K", "detail": "Use an existing local Signal K server without changing its plugins.", "guide": "Open Settings → Signal K and use the existing read-only access request flow if required."},
     {"id": "mixed", "label": "More than one source", "detail": "Combine supported sources; add each source separately.", "guide": "Add each source separately, then confirm which feed owns a matching reading."},
-    {"id": "dock_later", "label": "I will connect it at the dock", "detail": "Save this plan and resume when the boat data is available.", "guide": "Your choice is saved locally; resume when the boat and gateway are powered."},
+    {"id": "dock_later", "label": "I will connect it at the dock", "detail": "You can connect your source later.", "guide": "Return to Boat data when your boat and gateway are powered on."},
 ]
 ROUTE_IDS = {item["id"] for item in ROUTES}
 _RX_LOCK = threading.Lock()
@@ -220,14 +220,17 @@ def _equipment_evidence(settings, discover):
     fresh = [item for item in candidates if item["fresh"]]
     sample = max(fresh or candidates, key=lambda item: datetime.fromisoformat(
         item["observed_at"].replace("Z", "+00:00")), default=None)
-    measurement = {key: sample[key] for key in ("value", "unit", "observed_at", "source", "source_path", "label")} if sample else None
+    measurement = None
+    if sample:
+        measurement = {key: sample[key] for key in ("value", "unit", "observed_at", "source", "source_path", "label")}
+        measurement.update(raw_value=sample.get("raw_value", sample["value"]), raw_unit=sample.get("raw_unit", sample["unit"]))
     if fresh:
-        return {"status": "fresh", "reason": "A configured feed reported a supported reading within 15 minutes.",
+        return {"status": "fresh", "reason": "This reading arrived in the last 15 minutes.",
                 "sources": sorted({item["source"] for item in fresh}), "measurement": measurement}
     if candidates:
-        return {"status": "last known", "reason": "A reading was found. Recheck when the device is reporting.",
+        return {"status": "last known", "reason": "This is the last reading received. Nothing newer has arrived.",
                 "sources": [], "measurement": measurement}
-    return {"status": "not verified", "reason": "No supported reading has been observed yet.", "sources": []}
+    return {"status": "not verified", "reason": "No readings yet. Check that your source is connected and turned on.", "sources": []}
 
 
 def read(root: Path, data_dir: str, settings: dict[str, str] | None = None, *, discover=None, env: dict[str, str] | None = None) -> dict[str, Any]:
@@ -245,6 +248,8 @@ def read(root: Path, data_dir: str, settings: dict[str, str] | None = None, *, d
         "waiting for a change" if current_rx else "not verified")
     state["history"] = _history(settings, data_dir)
     state["reading"] = _equipment_evidence(settings, discover)
+    if changed and state["reading"]["status"] == "not verified":
+        state["reading"]["reason"] = "Data is arriving, but none of the readings shown here yet."
     state["features"] = _features(settings, state)
     if traffic != "verified" and state["reading"]["status"] == "fresh":
         traffic = "reporting through a configured feed"

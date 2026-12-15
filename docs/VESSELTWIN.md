@@ -1,36 +1,32 @@
 # Optional VesselTwin connection
 
-VesselStack is the onboard system for monitoring, automation, local history, and
-Boat Chat. [VesselTwin](https://www.vesseltwin.io/) is a separate service for your
-long-term boat record: service, manuals, parts, photos, and expenses.
-[See how the tools fit together](https://www.vesseltwin.io/connected-boat).
-Managed Docker and native installs preload the separate VesselTwin Signal K
-plugin by default, but the connection remains opt-in.
+VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
 
-If you choose to connect them, the supported path is the separate
-[VesselTwin Signal K plugin](https://github.com/jclima/signalk-vesseltwin). It
-can send selected sensor values from your Signal K server to your VesselTwin
-account. Pairing is optional, and pairing by itself does not send readings.
+**Know your boat.**
+
+## Where VesselStack shows VesselTwin
+
+- In the setup wizard for managed Signal K, open **Advanced** under **Who can open it**.
+  Leave **Include the VesselTwin for Signal K plugin, switched off.** checked to install it when available.
+  Sending stays off until you pair it and turn sending on.
+- In Control Panel **Settings**, the **VesselTwin** card is read-only. It tells you whether the
+  installation settings include the plugin and can link to Signal K admin. Check there to confirm installation.
+- On the Homepage, **Pair VesselTwin** appears only when the plugin was installed for a
+  managed Signal K server and `SIGNALK_VESSELTWIN_PRELOAD=true`. It opens the local pairing page and says **Optional. Off until you
+  pair it.**
+
+Opening these pages sends no readings. Use the owner setup below when you are
+ready to connect the plugin.
+
+[See how the tools fit together](https://www.vesseltwin.io/connected-boat). The connection is optional and off by default. Pairing alone sends no readings.
 
 ## Before you install anything
 
-Managed Docker and native installs preload the pinned `signalk-vesseltwin`
-0.3.0 package by default (0.2.4 in 0.11.1 and 0.12.0, 0.2.3 before 0.11.1) when the optional npm archive is available; from 0.11.1 an unavailable archive is a warning, not an installer failure. Preloading the package does not enable the plugin,
-pair the account, or send readings. An existing copy of the plugin is never
-overwritten, so a boat that already has the plugin keeps its version; update it
-from the Signal K Appstore. If a re-run of the installer newly preloads the
-plugin into a running Docker Signal K container, the installer restarts that
-container so the plugin loads. The preload also lists the plugin under
-`dependencies` in `signalk/package.json` (created if missing, other keys kept),
-because a later `npm install --save` from the Signal K Appstore removes
-packages that file does not list. Existing mode is untouched;
-`SIGNALK_VESSELTWIN_PRELOAD=false` skips future preloads without uninstalling.
-Offline Docker installs reuse a valid existing plugin; from 0.11.1, if preload
-is enabled and the plugin is missing, the installer warns and continues without
-the plugin and retries on the next online install or update (0.11.0 and earlier
-fail before mutation). Native Signal K is
-unsupported offline. Disable the plugin itself separately in Signal K's Plugin
-Config UI.
+Managed Docker and native installs preload the pinned plugin when its optional npm archive is available. Preloading does not enable the plugin, pair your account or send readings. An existing plugin is preserved; update it through the Signal K Appstore.
+
+If a re-run newly preloads the plugin into a running Docker Signal K container, the installer restarts that container. The preload lists the plugin in `signalk/package.json` under `dependencies` so later Appstore installs do not remove it. Existing Signal K mode is untouched. Set `SIGNALK_VESSELTWIN_PRELOAD=false` to skip future preloads without uninstalling.
+
+Offline Docker installs reuse a valid existing plugin. If it is missing, the installer warns, continues locally and retries on the next online install or update. Native Signal K is unsupported offline. See the [changelog](../CHANGELOG.md) for release history.
 
 Check the account and rollout first:
 
@@ -63,7 +59,7 @@ changing it. VesselStack's existing install and first-boot guidance is in
 flowchart LR
     A[Onboard instruments] --> B[Signal K server]
     B --> L[VesselStack local views\nautomation + history]
-    B --> C{VesselTwin plugin\nmaster + category switches}
+    B --> C{The plugin\nmaster + category switches}
     C -->|selected readings only\noutbound HTTPS| D[VesselTwin]
     D --> E[Owner maps and confirms\neach channel]
     E --> F[Optional maintenance\nrecord history]
@@ -86,28 +82,29 @@ directory and administrator account as private.
 Do this while safely alongside, with Signal K security enabled and an
 administrator session open.
 
-1. Install the plugin if the VesselStack installer did not preload it: in the
+1. Run `sudo vesselstackctl claim`. Follow the printed steps to create your Signal K administrator account and turn on sign-in before you enable or pair the plugin. If you use an existing Signal K server, enable its security and sign in as its administrator there first.
+2. Install the plugin if the VesselStack installer did not preload it: in the
    Signal K admin UI, open **Appstore**, search for **VesselTwin**, choose
    **Install**, and restart Signal K.
-2. Open **Server > Plugin Config**, enable **VesselTwin**, and save. Preloading
+3. Open **Server > Plugin Config**, enable **VesselTwin**, and save. Preloading
    or installing never enables the plugin, so this step applies to everyone.
-3. Open **Webapps > VesselTwin** and choose **Pair**. The page shows a link and
+4. Open **Webapps > VesselTwin** and choose **Pair**. The page shows a link and
    a short code. Open the link, sign in to VesselTwin, enter the code, choose
    the boat, and approve it. The code expires after 10 minutes; choose
    **Try again** if it does.
-4. Wait for the page to say **Paired with …**. Pairing alone sends no readings.
-5. Return to **Server > Plugin Config > VesselTwin**. Turn on the master switch
+5. Wait for the page to say **Paired with …**. Pairing alone sends no readings.
+6. Return to **Server > Plugin Config > VesselTwin**. Turn on the master switch
    **Send readings to VesselTwin**, then explicitly choose the categories you
    want. Engine/generator hours, battery readings, and tank levels are off by
    default.
-6. For each category, choose **All instances** or **Only the ids listed below**.
+7. For each category, choose **All instances** or **Only the ids listed below**.
    Prefer the narrow list when you know which engine, battery bank, or tank you
    want. Instance ids are the names Signal K uses in its paths: `main` for
    `propulsion.main.runTime`, `house` for `electrical.batteries.house.voltage`,
    and `fuel.0` for `tanks.fuel.0.currentLevel` (tank type, a dot, then the tank
    id). A list with no valid entries records nothing for that category. Save
    the settings.
-7. In VesselTwin, open the boat **Details > Sensor channels** panel. Map each
+8. In VesselTwin, open the boat **Details > Sensor channels** panel. Map each
    channel to the proper equipment or boat-level meter. For an engine or
    generator runtime channel, compare the sensor value with the current physical
    hour-meter reading. If they differ, explicitly choose the offset you want;
@@ -146,11 +143,11 @@ those local services are configured; the cloud connection cannot.
 
 ## Reaching the admin page
 
-Open the Signal K admin UI on the boat network at `http://<boat-host>:3000`, or
+Open the Signal K admin UI on the boat network at `http://BOAT_COMPUTER:3000` (only if you have deliberately enabled trusted-network access), or
 from elsewhere through an SSH tunnel:
 
 ```sh
-ssh -L 3000:127.0.0.1:3000 <user>@<boat-host>
+ssh -L 3000:127.0.0.1:3000 YOUR_USER@BOAT_COMPUTER
 ```
 
 then browse to `http://localhost:3000`. Open **Webapps > VesselTwin** from that
@@ -175,6 +172,20 @@ To disconnect, choose **Unpair** in **Webapps > VesselTwin** and confirm. That
 removes the local connection, but it does not revoke the connection shown in
 VesselTwin. Remove or revoke the boat connection there as a separate step.
 
+## Operational impact
+
+The plugin needs internet access for pairing and sending selected readings. Your local VesselStack services can keep running without that connection. Installing a missing plugin can restart Signal K briefly. Pairing stores a credential; protect your Signal K administrator account and the plugin data directory.
+
+## Verify
+
+Check that Signal K requires sign-in before you open the pairing page. After pairing, check the boat shown on the plugin page. After you complete the three consent steps above, compare a selected instrument reading with the channel in VesselTwin. Confirm its value and reading time before you use it in your boat record.
+
+## Rollback
+
+To stop uploads, turn off **Send readings to VesselTwin** and save. Waiting readings are cleared. To disconnect fully, choose **Unpair** in **Webapps > VesselTwin**, then remove or revoke the boat connection in VesselTwin too.
+
+To remove the plugin, disable it in **Server > Plugin Config**, uninstall it from the Signal K **Appstore** and restart Signal K. For a managed VesselStack install, first set `SIGNALK_VESSELTWIN_PRELOAD=false` in `/opt/vesselstack/config/vesselstack.env` so a later installer run does not preload it again. For an installation outside the Appstore, use the [upstream installation guide](https://github.com/jclima/signalk-vesseltwin) for your Signal K configuration directory. Keep your backup until you have checked that Signal K and your local readings still work.
+
 ## Troubleshooting
 
 | What you see | What to check |
@@ -196,7 +207,7 @@ Turn **Send readings to VesselTwin** off before replaying `candump` logs onto
 
 ## About this guide
 
-Use the upstream [signalk-vesseltwin GitHub repository](https://github.com/jclima/signalk-vesseltwin)
+Use the upstream [plugin GitHub repository](https://github.com/jclima/signalk-vesseltwin)
 and the [VesselTwin home page](https://www.vesseltwin.io/) for current
 requirements and behavior. Appstore listing and account availability may vary;
 verify the first reading in a safe lab or dockside session before relying on

@@ -49,7 +49,7 @@ uses the full icon in the existing social layout.
 2. Put the default and the recommendation first. Optional features say "off by default" and name the setting or command that turns them on.
 3. Describe a feature or change by what it does, then **Operational impact**, **Verify** and **Rollback**.
 4. Be honest about safety. Quote the canonical statement, "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.", and use it as written. Say plainly what is unverified. Never drop a warning, limit, rollback or command without linking to where it now lives.
-5. Spell names exactly: VesselStack, Signal K (two words; `signalk` only in code, paths and package names), Control Panel, Boat Chat, Home Assistant, Node-RED, Tailscale, InfluxDB, Grafana, Prometheus, Mosquitto, Homepage, ESPHome, NMEA 2000, NMEA 0183, KIP, Freeboard-SK.
+5. Spell names exactly: VesselStack, VesselTwin, VesselTwin for Signal K, Signal K (two words; `signalk` only in code, paths and package names), Control Panel, Boat Chat, Home Assistant, Node-RED, Tailscale, InfluxDB, Grafana, Prometheus, Mosquitto, Homepage, ESPHome, NMEA 2000, NMEA 0183, KIP, Freeboard-SK.
 6. Put `vesselstackctl` and every command, path, setting and value in code format. Commands that touch the system start with `sudo`.
 7. Write "pre-release" in prose; `prerelease` only inside code, flags or API names. Write "Raspberry Pi" on first use, then "the Pi", and "boat computer" when the host need not be a Pi.
 8. Use SI units with a space: 12 V, 5 A, 64 MB, 10 s. Configuration values keep their code spelling.

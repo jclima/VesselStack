@@ -368,26 +368,21 @@ usage() {
     cat <<'EOF'
 Usage: vesselstackctl COMMAND [ARGUMENTS]
 
-Commands:
-  status                       Show a concise service and endpoint summary
-  profile show|validate FILE|set FILE
-                               Show, validate, or install the shared boat profile
-  alerts test|status           Send one Telegram test alert, or show the active alerts and the
-                               last send result (opt-in alerts, ALERTS_ENABLE; no secrets shown)
-  remote enable [--dry-run] [--hostname NAME] [--auth-key-stdin] | status [--json] | disable [--purge]
-                               Optional Tailscale remote access (off by default; enable needs
-                               internet). enable installs Tailscale if absent, joins your tailnet
-                               (sign in with the printed link) and, with REMOTE_PANEL_SERVE=true,
-                               publishes the Control Panel to the tailnet only. disable undoes it;
-                               --purge also removes a Tailscale package VesselStack installed
-  component versions [--json] Show each component's release default, the version you chose, and
-                               what is running (read-only; works while a restore is pending)
+Everyday commands:
+  status                       See which services are running
+  urls                         Show who can reach each service (real listening state) and the
+                               addresses to use from other devices
   doctor [--wait [SECONDS]]    Validate config, dependencies, disk, and health (also
                                hardware watchdog, journal cap, scheduled backups and
                                power/under-voltage warnings; FAIL while Signal K or Home
                                Assistant has no owner account yet). --wait first re-checks
                                only the service health every 5 s (default 180 s, 1-3600)
                                while services are still starting, then runs doctor once
+  logs [chat|telegram|indexer|control|displays|containers|all]
+                               Show recent diagnostic logs (default: all)
+  version                      Print installed and command versions
+
+Set up your accounts and sign in:
   claim [--wait [SECONDS]]     Show whether Signal K and Home Assistant have an owner account
                                and, for an unclaimed one, the address to open (the first
                                visitor becomes the owner); --wait re-checks every 10 s until
@@ -403,18 +398,54 @@ Commands:
                                expired, 7 token rejected or revoked, 8 a token is needed.
                                status --quiet (the timer) files one new request when Signal K
                                restarted within the hour and exits 0 when the request expired
-  urls                         Show who can reach each service (real listening state) and the
-                               addresses to use from other devices
-  version                      Print installed and command versions
+  passphrase set panel|chat [--stdin] | clear panel|chat | status [panel|chat]
+                               Set or remove the Control Panel or Boat Chat passphrase (read from a hidden
+                               prompt, or one line of standard input with --stdin; never an
+                               argument). Setting or clearing signs every device out.
+  panel-link [--for panel|chat] [--admin] [--label TEXT]
+                               Print a single-use, 10-minute pairing link, code and QR code that signs a
+                               phone in without typing (--admin: Boat Chat admin rights)
+  devices list|revoke ID|revoke-all [panel|chat]
+                               Show or sign out devices remembered by the Control Panel or Boat Chat
+
+Set up your boat and displays:
+  profile show|validate FILE|set FILE
+                               Show, validate, or install the shared boat profile
+  display list|add|remove|rotate|wifi|status|render|export|build|flash|deploy|themes|set-theme|catalog|show|set-pages|history|restore-config|serial-ports|validate|sync-mqtt [ARGUMENTS]
+                               Manage instrument displays, generate their ESPHome
+                               projects and optionally build/flash firmware on this
+                               host (display build ID; display flash ID --serial
+                               DEVICE | --ota HOST [--previous]). The Control Panel
+                               Displays tab runs list --json, catalog [--live]
+                               --json, show ID --json, themes --json,
+                               serial-ports --json, set-pages ID --if-revision
+                               SHA --stdin, history --json, restore-config STAMP
+                               and deploy (display deploy ID --ota HOST |
+                               --serial DEVICE); see "vesselstackctl display --help"
+  homepage sync|refresh|remove-heimdall
+                               Re-render the home page (Homepage) tiles and allowed hosts
+                               from the installed settings; or remove the old Heimdall
+                               container (its data folder is left on disk)
+  alerts test|status           Send one Telegram test alert, or show the active alerts and the
+                               last send result (opt-in alerts, ALERTS_ENABLE; no secrets shown)
+
+Choose who can connect:
   lan [local|dashboards|all] [--dry-run] [--yes] [--allow-firewall-conflict]
-                               Show or change who on the network can reach the dashboards
-                               (rewrites the bind settings, re-applies; the control panel
-                               leaves the control-panel setting unchanged)
+                               Change network access without changing the Control Panel.
+                               With all, you also share MQTT, InfluxDB and Prometheus.
+                               Prometheus has no login. For an instrument display,
+                               you only need to set MQTT_BIND_ADDRESS.
   panel-access [local|lan] [--dry-run]
-                               Bind the administration control panel to this device
+                               Bind the Control Panel to this device
                                or all interfaces (never changes other listeners)
-  ha-http sync|status          Re-apply or show the managed Home Assistant http bind block
-                               (HOMEASSISTANT_BIND_ADDRESS); used by the installer and lan
+  remote enable [--dry-run] [--hostname NAME] [--auth-key-stdin] | status [--json] | disable [--purge]
+                               Optional Tailscale remote access (off by default; enable needs
+                               internet). enable installs Tailscale if absent, joins your tailnet
+                               (sign in with the printed link) and, with REMOTE_PANEL_SERVE=true,
+                               publishes the Control Panel to the tailnet only. disable undoes it;
+                               --purge also removes a Tailscale package VesselStack installed
+
+Connect Home Assistant:
   ha-setup [plan [--json]|apply [--yes] [--force] [--no-restart] [--answers-stdin]|status|remove [--yes] [--purge] [--no-restart]]
                                Optional Home Assistant starter: generate Signal K sensors and a
                                dashboard for this boat (units from BOAT_UNITS). plan writes
@@ -429,41 +460,23 @@ Commands:
                                long-lived token (used once, never stored), makes a write-only
                                InfluxDB token and creates Home Assistant's InfluxDB entry; no
                                restart. disable undoes it; rotate replaces the token
-  homepage sync|refresh|remove-heimdall
-                               Re-render the home page (Homepage) tiles and allowed hosts
-                               from the installed settings; or remove the old Heimdall
-                               container (its data folder is left on disk)
-  reindex                      Rebuild Boat Chat's memory index as the service user
-                               (fixes "memory ... not ready" and a failing doctor check)
-  logs [chat|telegram|indexer|control|displays|containers|all]
-                               Show recent diagnostic logs (default: all)
-  passphrase set panel|chat [--stdin] | clear panel|chat | status [panel|chat]
-                               Set or remove the Control Panel or Boat Chat passphrase (read from a hidden
-                               prompt, or one line of standard input with --stdin; never an
-                               argument). Setting or clearing signs every device out.
-  devices list|revoke ID|revoke-all [panel|chat]
-                               Show or sign out devices remembered by the Control Panel or Boat Chat
-  panel-link [--for panel|chat] [--admin] [--label TEXT]
-                               Print a single-use, 10-minute pairing link, code and QR code that signs a
-                               phone in without typing (--admin: Boat Chat admin rights)
-  display list|add|remove|rotate|wifi|status|render|export|build|flash|deploy|themes|set-theme|catalog|show|set-pages|history|restore-config|serial-ports|validate|sync-mqtt [ARGUMENTS]
-                               Manage instrument displays, generate their ESPHome
-                               projects and optionally build/flash firmware on this
-                               host (display build ID; display flash ID --serial
-                               DEVICE | --ota HOST [--previous]). The Control Panel
-                               Displays tab runs list --json, catalog [--live]
-                               --json, show ID --json, themes --json,
-                               serial-ports --json, set-pages ID --if-revision
-                               SHA --stdin, history --json, restore-config STAMP
-                               and deploy (display deploy ID --ota HOST |
-                               --serial DEVICE); see "vesselstackctl display --help"
+  ha-http sync|status          Re-apply or show the managed Home Assistant http bind block
+                               (HOMEASSISTANT_BIND_ADDRESS); used by the installer and lan
+
+Start, stop and maintain services:
   start                        Start the stack
   stop                         Stop the stack
   restart                      Restart the stack
   resume [--boot]              Start the stack after an interrupted stop or restart left it down
                                (a pending-restart record exists; --boot is for the boot unit)
+  component versions [--json] Show each component's release default, the version you chose, and
+                               what is running (read-only; works while a restore is pending)
   component add ID             Enable one core component and start it
   component remove ID          Disable one core component and remove its container (data preserved)
+  reindex                      Rebuild Boat Chat's memory index as the service user
+                               (fixes "memory ... not ready" and a failing doctor check)
+
+Back up and restore:
   backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]
                                Create a checksummed, consistent backup (stops the
                                whole stack briefly). Refuses /media and /mnt
@@ -510,6 +523,8 @@ Commands:
                                (without --yes it only says what it would do). Works even
                                when /opt/vesselstack is missing; also available as
                                /var/lib/vesselstack/restore/current/recover
+
+Update or uninstall:
   update [--offline] SOURCE_DIRECTORY
                                Back up and apply a reviewed release; --offline (or
                                VESSELSTACK_OFFLINE=true) installs without network
@@ -1952,10 +1967,11 @@ show_urls() {
     esac
     show_service Grafana "${GRAFANA_PORT:-43000}" http "$web_bind" no '' 'to change: sudo vesselstackctl lan dashboards'
     [ "${NODERED_ENABLE:-false}" != true ] || show_service Node-RED "${NODERED_PORT:-1880}" http "${NODERED_BIND_ADDRESS:-127.0.0.1}" no 'sign-in required; the editor can run code' 'to change: set NODERED_BIND_ADDRESS (127.0.0.1 = this computer only, recommended; 0.0.0.0 = whole boat network, plain HTTP)'
-    show_service InfluxDB "${INFLUXDB_PORT:-8086}" http "$data_bind" no 'API token required' 'to change: sudo vesselstackctl lan all'
-    show_service Prometheus "${PROMETHEUS_PORT:-9090}" http "$data_bind" no 'NO login' 'to change: sudo vesselstackctl lan all'
-    show_service MQTT "${MQTT_PORT:-1883}" mqtt "${MQTT_BIND_ADDRESS:-$data_bind}" no 'password required' 'to change: sudo vesselstackctl lan all'
-    printf '\nChange who can reach the dashboards with: sudo vesselstackctl lan [local|dashboards|all]\n'
+    show_service InfluxDB "${INFLUXDB_PORT:-8086}" http "$data_bind" no 'stays on this boat computer by default; API token required; see docs/NETWORK.md if you need network access'
+    show_service Prometheus "${PROMETHEUS_PORT:-9090}" http "$data_bind" no 'stays on this boat computer by default; NO login; see docs/NETWORK.md if you need network access'
+    show_service MQTT "${MQTT_PORT:-1883}" mqtt "${MQTT_BIND_ADDRESS:-$data_bind}" no 'password required' 'For an instrument display, you only need to set MQTT_BIND_ADDRESS.'
+    printf '\nInfluxDB and Prometheus stay on this boat computer by default. See docs/NETWORK.md if you need network access. Prometheus has no login.\n'
+    printf 'Change who can reach the dashboards with: sudo vesselstackctl lan [local|dashboards]\n'
 }
 
 show_version() {
@@ -4065,9 +4081,11 @@ Presets (sudo vesselstackctl lan PRESET [--dry-run]):
   local       everything this machine publishes is limited to this device (use an SSH tunnel)
   dashboards  Grafana, Home page and Boat Chat on the network; InfluxDB, Prometheus and MQTT
               stay on this device (recommended)
-  all         also InfluxDB, Prometheus (NO login) and MQTT on the network; needs --yes
+  all         also shares InfluxDB, MQTT and Prometheus with your network.
+              Prometheus has no login. This choice requires --yes.
+For an instrument display, you only need to set MQTT_BIND_ADDRESS.
 Home Assistant (8123) follows the preset (managed http block in its configuration.yaml).
-SignalK (3000) has no bind-address setting and listens on every interface in every preset;
+Signal K (3000) has no bind-address setting and listens on every interface in every preset;
 see docs/NETWORK.md. 'vesselstackctl urls' shows how everything really listens.
 EOF
         return 0
@@ -4091,7 +4109,9 @@ EOF
     esac
     printf '  Control panel stays on %s (never changed by this command).\n' "$panel_host"
     if [ "$preset" = all ]; then
-        echo "WARNING: Prometheus has no login and InfluxDB/MQTT would be open to every device on the network. Enable the firewall (VESSELSTACK_FIREWALL_ENABLE) and keep Ethernet or a VPN as your way in." >&2
+        echo "WARNING: This shares InfluxDB, MQTT and Prometheus with every device on your network. Prometheus has no login." >&2
+        echo "For an instrument display, you only need to set MQTT_BIND_ADDRESS." >&2
+        echo "Enable the firewall (VESSELSTACK_FIREWALL_ENABLE) and keep Ethernet or a VPN as your way in." >&2
     fi
     if [ "$preset" = local ]; then
         echo "NOTE: SignalK (3000) is host-networked and its server has no bind-address setting, so it keeps listening on every interface; the firewall's strict mode is the only way to limit it. Home Assistant (8123) is limited to this device by the managed http block." >&2
@@ -5318,21 +5338,30 @@ claim_services() {
 }
 
 check_firstrun_accounts() {
-    local name url state failed=0
+    local name url state failed=0 other=0
+    FIRSTRUN_ONLY_PENDING=0
     while IFS=$'\t' read -r name url state; do
         case "$state" in
             claimed) printf 'OK   %s owner account exists (%s)\n' "$name" "$url" ;;
             unclaimed)
-                printf 'FAIL %s has no owner account yet (%s): the first visitor becomes owner; run: sudo vesselstackctl claim\n' "$name" "$url" >&2
+                if [ "${VESSELSTACK_INSTALLER_DOCTOR_CONTEXT:-}" = 1 ]; then
+                    printf 'INFO %s needs an owner account (%s). Run sudo vesselstackctl claim\n' "$name" "$url"
+                else
+                    printf 'FAIL %s has no owner account yet (%s): the first visitor becomes owner; run: sudo vesselstackctl claim\n' "$name" "$url" >&2
+                fi
                 failed=1 ;;
             nosecurity)
+                other=1
                 printf 'FAIL %s has no security enabled (%s): anyone on the network can change settings; open it from a trusted device and enable security with an admin account (see: sudo vesselstackctl claim)\n' "$name" "$url" >&2
                 failed=1 ;;
             native) printf 'INFO %s (native) owner account not checked: if it has no admin account yet, the first visitor to %s becomes owner\n' "$name" "$url" ;;
-            indeterminate) printf 'WARN could not confirm whether %s has an owner account (%s answered, but not in a form VesselStack recognizes); open it from a trusted device to check; run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
-            *) printf 'WARN could not confirm whether %s has an owner account (%s unreachable or gave no JSON answer); run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
+            indeterminate) other=1; printf 'WARN could not confirm whether %s has an owner account (%s answered, but not in a form VesselStack recognizes); open it from a trusted device to check; run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
+            *) other=1; printf 'WARN could not confirm whether %s has an owner account (%s unreachable or gave no JSON answer); run: sudo vesselstackctl claim\n' "$name" "$url" >&2 ;;
         esac
     done < <(claim_services)
+    if [ "$failed" -eq 1 ] && [ "$other" -eq 0 ]; then
+        FIRSTRUN_ONLY_PENDING=1
+    fi
     return "$failed"
 }
 
@@ -5463,7 +5492,7 @@ doctor_command() {
 }
 
 doctor_stack() {
-    local failed=0 command free_kib
+    local failed=0 command free_kib account_prior_failed FIRSTRUN_ONLY_PENDING=0
     printf 'VesselStack diagnostics\n\n'
     check_restore_state || failed=1
     check_restore_leftovers
@@ -5512,13 +5541,18 @@ doctor_stack() {
     check_alerts
     check_nodered
     check_remote
-    check_firstrun_accounts || failed=1
     check_signalk_data doctor
     check_power
     component_versions_lines doctor || failed=1
     status_stack quiet || failed=1
+    # Keep this owner-account check last so the installer marker means that account setup
+    # is the only failed doctor area, not merely the first one encountered.
+    account_prior_failed=$failed
+    check_firstrun_accounts || failed=1
     if [ "$failed" -eq 0 ]; then
         echo 'RESULT healthy'
+    elif [ "${VESSELSTACK_INSTALLER_DOCTOR_CONTEXT:-}" = 1 ] && [ "$account_prior_failed" -eq 0 ] && [ "$FIRSTRUN_ONLY_PENDING" -eq 1 ]; then
+        echo 'RESULT pending-owner-accounts' >&2
     else
         echo 'RESULT attention required' >&2
     fi

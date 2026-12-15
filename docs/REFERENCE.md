@@ -76,11 +76,11 @@ Power sources and instrument-reading coverage for Boat Chat are in
 - A [hardware watchdog](#unattended-operation-and-power), armed by default on a Raspberry Pi that has
   `/dev/watchdog`. Set `VESSELSTACK_WATCHDOG="false"` to opt out.
 
-![VesselStack local data flow](images/vesselstack-map.svg)
+![VesselStack architecture](images/vesselstack-map.svg)
 
 ### What runs locally
 
-![VesselStack architecture](images/vesselstack-hero.svg)
+![VesselStack local data flow](images/vesselstack-hero.svg)
 
 | Purpose | Local service or view | Typical use |
 |---|---|---|
@@ -180,13 +180,9 @@ These features are off or inert until you deliberately enable them. Neither is n
 
 ### Optional VesselTwin connection
 
-An optional VesselTwin connection uses the
-[VesselTwin for Signal K plugin](https://github.com/jclima/signalk-vesseltwin),
-pairing, and explicit reading opt-ins. Managed Docker/native Signal K modes preload the pinned
-plugin (version 0.3.0 from 0.13.0; 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0 and earlier) by default when the npm archive is reachable; VesselStack does not enable, pair, or authorize readings for you.
-See the [VesselTwin integration guide](VESSELTWIN.md)
-for setup and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents,
-equipment and logbook records.
+VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
+
+Use [the plugin](VESSELTWIN.md) only if you want to send selected readings. Managed Docker/native Signal K installs can preload the plugin; enabling it, pairing and reading consent remain your choices. See the [connection guide](VESSELTWIN.md) for setup and the [changelog](../CHANGELOG.md) for release history.
 
 ### Instrument displays (preview)
 
@@ -250,7 +246,7 @@ it from your laptop (use `ssh -t` so the installer can ask its questions on that
 session), run the guided installer and answer the questions in the same terminal:
 
 ```bash
-ssh -t YOUR_USER@raspberrypi.local
+ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
@@ -328,36 +324,30 @@ stops before changing anything and lists these options.
 
 If you run the guided installer with `--web-wizard`, return to its terminal after saving in the browser. The installer picks up the configuration and continues there.
 The browser wizard starts from the installer defaults for a first install; on an existing installation, use Control Panel **Settings** for input and network edits so the saved configuration remains the source of truth.
-While the wizard is running, refresh resumes the current step, checklist and
-non-secret answers in the same browser tab. If you entered a passphrase, the
-Network step asks you to enter it again or skip passphrase setup. Saving the
-configuration clears the draft. Vessel and Storage show validation messages
-at the affected field before you continue. If the server rejects one of those
-fields at Save, the wizard returns to it and keeps the draft. If the terminal
-link expires, open the new link from the terminal to start a fresh draft.
+Refresh the same tab to resume your draft. Enter passphrases again under
+**Who can open it**. You can skip only optional passphrases. Saving clears the
+draft. If the link expires, open the new link from the terminal.
 
 ### Headless Raspberry Pi: open the panel from your laptop
 
 Use Raspberry Pi Imager to prepare **Raspberry Pi OS Lite (64-bit)**. In its
 customization screen, set a hostname, username, password and Wi-Fi details, and
 turn on SSH. Boot the Pi, then connect once from your laptop with
-`ssh -t YOUR_USER@YOUR_PI.local` (use the Pi's router-assigned IP if the name does
+`ssh -t YOUR_USER@BOAT_COMPUTER` (use the Pi's router-assigned IP if the name does
 not resolve). You do not need a screen, keyboard or SSH tunnel on the Pi.
 
-Run the guided installer above in that terminal. In **Who can reach what**, the
-question **Control panel listens on** defaults to **this Pi only (SSH tunnel)**. Keep
-that answer: it is the recommended setting. The installer ends by printing the tunnel
-command; run it on your own computer, open `http://127.0.0.1:8780`, and paste the
-panel token into **Unlock**:
+Run the guided installer in that terminal. Under **Who can open the Control Panel?**,
+keep **This computer only**. On your laptop, run the tunnel command the installer prints.
 
 ```bash
-ssh -L 8780:127.0.0.1:8780 YOUR_USER@YOUR_PI.local
-sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env
+ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
 ```
 
-Reaching the panel directly over the boat network is an opt-in choice for a trusted
-lab or boat LAN: answer **trusted network (token required)** instead, or apply it to an
-installed system with this command and use the address it prints:
+Open `http://127.0.0.1:8780` and [sign in](CONTROL_PANEL.md#sign-in).
+For direct access on a trusted network, choose **Devices on your boat network**.
+When you first enable it in interactive setup, confirm a passphrase of at least
+12 characters. Plain HTTP sends the passphrase unencrypted. To change access
+after installation, run the following commands on the boat computer.
 
 ```bash
 sudo vesselstackctl panel-access lan
@@ -382,7 +372,7 @@ use `panel-access lan` after updating instead of passing configuration overrides
 to the installer.
 
 Network access binds the panel to **all IPv4 interfaces**. Use it only on a trusted
-lab or boat network: its token is still required, but ordinary HTTP does not encrypt
+lab or boat network. You still need to sign in. Plain HTTP does not encrypt
 administration traffic. Do not forward this port from the internet. The firewall drops new
 connections to the panel port that arrive on the untrusted interface (`VESSELSTACK_UNTRUSTED_INTERFACE`) in
 both modes; the default mode has no allow rule for it, and in strict mode only a port listed in
@@ -392,22 +382,22 @@ opens firewall ports. Local-only (SSH tunnel) is the default and the recommendat
 The guided installer explains each step in plain language and asks before it
 does anything beyond installing ordinary Debian packages:
 
-1. checks the computer (Linux, root, Debian family, 64-bit ARM; warns, does not
-   fail, on other systems), disk space, memory and internet access, and detects an
+1. Checks for Linux and root access. It checks the operating system and processor and warns about unsupported systems.
+2. Checks disk space, memory and internet access, and detects an
    existing installation (an existing install is **never overwritten silently**: it
    is offered the built-in `vesselstackctl update` upgrade, with its backup);
-2. installs the packages VesselStack needs with `apt-get` (`ca-certificates curl jq
+3. Installs the packages VesselStack needs with `apt-get` (`ca-certificates curl jq
    openssl python3 python3-venv rsync tar gzip`; no `git`) and, if Docker Engine or
    the Compose v2 plugin is missing, **asks** before adding Docker's official apt
    repository (key fingerprint checked) and installing `docker-ce docker-ce-cli
    containerd.io docker-buildx-plugin docker-compose-plugin` (details and undo steps in
    the Docker box above; conflicting unofficial packages are only removed after you
    confirm, 32-bit Raspberry Pi OS is refused);
-3. downloads `vesselstack-<version>.tar.gz` and its `.sha256` from the GitHub
+4. Downloads `vesselstack-<version>.tar.gz` and its `.sha256` from the GitHub
    release, verifies the checksum, refuses unsafe archives (absolute or `..` paths,
    links, devices, setuid bits) and unpacks to `/opt/vesselstack-release/<version>`,
    owned by root and not writable by others;
-4. asks the configuration questions **in the terminal** (the terminal wizard,
+5. Asks the configuration questions **in the terminal** (the terminal wizard,
    `vesselstack-wizard.py --cli`, the default). It reads your answers from the terminal
    (`/dev/tty`, so the piped `curl | sudo bash` form works), validates every answer
    immediately, and offers sections for the boat (name, type, units, timezone detected
@@ -426,13 +416,15 @@ does anything beyond installing ordinary Debian packages:
    wizard (`--web-wizard`) serves loopback only and cannot be combined with `--config`,
    `--set` or `--defaults`. How the wizards validate, stage and install the file is described
    in [Development: wizard internals](DEVELOPMENT.md#wizard-internals);
-5. shows a summary of the chosen configuration (no secrets), asks for confirmation,
+6. Shows a summary of the chosen configuration (no secrets), asks for confirmation,
    runs `install.sh --dry-run`, then `install.sh --start`, then `vesselstackctl
    doctor`, and prints `vesselstackctl urls` plus, as plain text, the service
    addresses to use from another computer (host name or IP), the command that shows
    the Boat Chat access token and either the panel network address or its local-only access hint
    (information only), where the generated tokens are stored and the next steps.
-   It ends with a list of everything it changed.
+   If missing owner accounts are the only failed check, the installer exits with
+   status `0`. Complete the [first sign-in steps](GETTING_STARTED.md) immediately.
+   Other health failures still give status `3` after a retry.
 
 Options (`sudo bash get-vesselstack.sh --help`):
 
@@ -504,9 +496,10 @@ python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 The terminal wizard (`--cli`) asks in the terminal and writes `vesselstack.env`; add
 `--defaults` and `--set KEY=VALUE` to configure without questions, `--base FILE` to start
 from an existing file, and `--validate FILE` to check an existing env file with the wizard's
-rules (exit 0 if valid, 1 otherwise, no server started). The browser wizard walks seven steps
-(Preflight, Hardware, Vessel, Storage, Signal K, Network, Review); Back keeps your choices and
-Continue stays blocked until the page has its address token. It prints a per-run
+rules (exit 0 if valid, 1 otherwise, no server started). The browser wizard asks three questions and shows a review.
+Choose **Your boat**, **Where your data comes from**, **Who can open it** and
+**Review** in order. **Back** keeps your choices. **Continue** needs the address token.
+It prints a per-run
 loopback address of the form `http://127.0.0.1:PORT/#token=...`; open that exact address, on
 the Pi or through an `ssh -L` tunnel. Both wizards write a private `vesselstack.env` and
 change nothing else: no boot firmware, firewall rules, marine wiring or services. The browser
@@ -515,7 +508,7 @@ wizard's options, token handling and request protections are described in
 saves the file, its last page shows the commands to run next (a `--dry-run` check, then
 `--start`, then `sudo vesselstackctl doctor`) and the wizard may then stop by itself, which is
 expected. Run `sudo ./install.sh --config vesselstack.env --dry-run` and `--start` as described
-in the sections below. The pages are shown with screenshots in [Getting started](GETTING_STARTED.md#the-optional-browser-wizard).
+in the sections below. See the steps in [Getting started](GETTING_STARTED.md#the-optional-browser-wizard).
 
 Rollback: delete the generated `vesselstack.env`; if a browser-wizard run was killed with
 SIGKILL, remove its temporary account with `sudo userdel vesselstack-wizard`.
@@ -631,7 +624,7 @@ checks a few settings as you save. The timezone must be a valid IANA name such a
 most 100 (plain numbers in metres, no units), and CAN speed a whole number from 10000 to 1000000.
 The checks apply only to fields you edit, so an existing saved value you do not touch is never
 rejected or cleared; errors appear next to the field.
-If an update newly preloads the pinned `signalk-vesseltwin` plugin into an already-running Signal K
+If an update newly preloads the pinned plugin into an already-running Signal K
 container, the installer restarts that container so the plugin loads; an existing preloaded copy is
 never overwritten. Plan for a short gap in Signal K data. Unauthenticated loopback settings writes
 need a local `Host` name: reach Boat Chat through `127.0.0.1` or `localhost`, or send the token.
@@ -882,7 +875,7 @@ nano vesselstack.env
 | `INFLUXDB_URL` | InfluxDB address used by Boat Chat and the alerts; default `http://127.0.0.1:8086` when absent |
 | `HOME_ASSISTANT_URL` | Home Assistant address used by Boat Chat and the displays bridge; default `http://127.0.0.1:8123` when absent |
 | `VESSELSTACK_UNTRUSTED_INTERFACE` | Network interface the firewall treats as untrusted; default `wlan0` when absent. 1-15 characters from letters, digits, `_`, `.`, `:` and `-`, not starting with `-` |
-| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload immutable `signalk-vesseltwin` (0.3.0 from 0.13.0, 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 before) when reachable (default `true`); from 0.11.1 an offline/unreachable optional archive warns and retries on a later run (0.11.0 stops instead); from 0.11.1 the Homepage also shows a VesselTwin connection guide link while it is `true` (also in existing mode and when the plugin is not installed; `false` hides it); existing mode ignores it, and `false` skips without uninstalling |
+| `SIGNALK_VESSELTWIN_PRELOAD` | Managed Docker/native modes preload the pinned plugin when reachable (default `true`); unavailable optional packages warn and retry on a later run. The Homepage shows a connection guide link while this is `true`, including in existing mode or when the plugin is absent. Existing mode skips package installation. `false` hides the guide and skips future preloads without uninstalling. See [the connection guide](VESSELTWIN.md) and [release history](../CHANGELOG.md). |
 | `SIGNALK_DATAPATH_AUTOCONFIG` | Managed Docker/native modes install `signalk-to-influxdb2` 2.3.0, add the NMEA 2000 provider and write the plugin's InfluxDB configuration (default `true`, see [Signal K and InfluxDB](#signal-k-and-influxdb)); existing mode ignores it, and `false` skips without removing anything |
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
@@ -1053,6 +1046,7 @@ configuration:
 sudo vesselstackctl status
 sudo vesselstackctl doctor
 sudo vesselstackctl urls
+sudo vesselstackctl help
 ```
 
 `status` reports every required and enabled Compose service separately and
@@ -1073,11 +1067,17 @@ reached (one 5 s try) or answers in a form VesselStack does not recognize (the W
 account exists, so `authenticationRequired: true` without `noUsers` counts as claimed; `authenticationRequired:
 false` means security is off. The installer's first-run note uses the same rule. Native Signal K gets an INFO reminder; existing mode and a disabled Home Assistant are
 skipped. Claim them as described in [Complete first-run setup](#9-complete-first-run-setup).
-`urls` shows who can really reach each service (see "Reaching VesselStack from
-other devices"). If Boat Chat stays "not ready", `sudo vesselstackctl reindex`
+If Boat Chat stays "not ready", `sudo vesselstackctl reindex`
 rebuilds its memory index (see Troubleshooting). Use
-`vesselstackctl logs chat`, `logs containers`, or `logs all` for recent
+`sudo vesselstackctl logs chat`, `sudo vesselstackctl logs containers`, or `sudo vesselstackctl logs all` for recent
 diagnostic output without remembering systemd or Compose commands.
+
+`sudo vesselstackctl help` starts with **Everyday commands**. The next groups
+cover sign-in, boat and display setup, who can connect, Home Assistant,
+maintenance and backups. Run `sudo vesselstackctl urls` to check addresses
+and access hints. InfluxDB and Prometheus stay on the boat computer by default.
+InfluxDB requires an API token. Prometheus has no login. For an instrument
+display, change only [`MQTT_BIND_ADDRESS`](NETWORK.md#reaching-vesselstack-from-other-devices).
 
 For direct checks:
 
@@ -1486,7 +1486,7 @@ are mounted read-only and neither container requires privileged mode for BlueZ d
 
 #### Add Govee, Wyze, and other integrations
 
-Open the Control Panel's **Set up boat data** tab and choose **Open Home Assistant integrations**,
+Open the Control Panel's **Boat data** tab and choose **Open Home Assistant integrations**,
 or open **Settings → Devices & services → Add Integration** directly in Home Assistant. The Control
 Panel deep link removes embedded credentials, query parameters, and fragments before it opens.
 
@@ -1538,13 +1538,13 @@ grants to the managed modes' writer. A write-only token makes the plugin retry i
 and write nothing.
 
 Managed Docker and native installs preload the pinned, zero-runtime-dependency
-`signalk-vesseltwin` package (0.3.0 from 0.13.0; 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0 and earlier) before
+plugin before
 Signal K starts when the npm archive is available. The archive is integrity-checked before publication; an existing plugin
 directory is preserved and never overwritten, so a boat that already has the plugin
-updates it from the Signal K App Store. From 0.11.1, if the optional archive is
+updates it from the Signal K Appstore. If the optional archive is
 unavailable (no network, a timeout, a dropped download or an offline install), the
 local installation continues with the preload preference retained for a later retry;
-0.11.0 stops before changing anything instead. An unreadable
+See the [changelog](../CHANGELOG.md) for earlier release behavior. An unreadable
 `VESSELSTACK_VESSELTWIN_ARCHIVE` override file, and any integrity failure, still stop
 the installation.
 When a re-run newly preloads the plugin into an
@@ -1774,7 +1774,13 @@ installer. The VesselTwin preload does this for its own plugin.
   and wiring). A boat at the dock with the instruments off will rightly warn.
 
 The **VesselStack Boat Overview** Grafana dashboard (below) fills as soon as
-data arrives.
+data arrives. Its five task rows, **Batteries**, **Tanks**, **Engine**,
+**Navigation** and **Environment**, are collapsed until you open one. Panel
+titles and series names use plain words. The dashboard follows `BOAT_UNITS`.
+US customary shows °F, psi, ft and inHg. Metric shows °C, kPa, m and hPa.
+Speed remains knots in both presets. Instrument displays and Home Assistant
+show metric oil pressure in bar, while Grafana, the setup wizard and Boat Chat
+use kPa for metric oil pressure.
 
 **Roll back.** Set `SIGNALK_DATAPATH_AUTOCONFIG="false"` and rerun the installer
 (this stops future runs only), then, as you need:
@@ -1937,7 +1943,22 @@ The installer provisions the `VesselStack InfluxDB` and `VesselStack Prometheus`
 Boat Overview shows, the `INFLUXDB_RAW_BUCKET` rule and how to extend the dashboards are in
 [Installation: Grafana](INSTALLATION.md#grafana). Grafana reads InfluxDB with the read-only
 `INFLUXDB_READ_TOKEN`. Its InfluxDB data source defaults to the history bucket; a panel you write on that bucket
-must filter `r._field == "value"` (see [Signal K and InfluxDB](#signal-k-and-influxdb)).
+must filter `r._field == "value"` (see [Signal K and InfluxDB](#signal-k-and-influxdb)). On Homepage, **See charts and history** opens Boat Overview.
+
+Expand **Batteries**, **Tanks**, **Engine**, **Navigation** or **Environment**.
+All five rows start collapsed. Plain series names help you distinguish engines
+and batteries. Each tank type has its own chart. True and magnetic course
+appear as separate point charts.
+
+The installer sets Boat Overview units from `BOAT_UNITS`.
+
+| Display units | Temperature | Oil pressure | Depth | Air pressure | Speed |
+| --- | --- | --- | --- | --- | --- |
+| US customary (default) | °F | psi | ft | inHg | knots |
+| Metric | °C | kPa | m | hPa | knots |
+
+For metric oil pressure, instrument displays and Home Assistant use bar.
+Grafana, the setup wizard and Boat Chat use kPa.
 
 ### Boat Chat
 
@@ -1945,7 +1966,7 @@ When browser alerts are enabled, Boat Chat checks for updates while the page is 
 
 Open `http://HOST:8765`. The page opens on **Overview** (boat condition, observations, what
 needs attention and suggested actions); **Chat** is the question box. **More** holds
-**Boat Hub** (trips, position and maintenance), **Prompts** and **Settings**. When an access
+**Boat Hub** (trips, position and maintenance), **Questions** and **Settings**. When an access
 code is required, choose **Connect** and enter it; it is kept in that browser tab only. The
 access code is `BOAT_CHAT_ACCESS_TOKEN` in `config/boat-chat.env`, and the **Admin code**
 (`BOAT_CHAT_SETTINGS_TOKEN`) authorizes changing Settings. The default `local` provider sends
@@ -2013,15 +2034,15 @@ QR code (`sudo vesselstackctl panel-link`); the token keeps working. Boat Chat h
 passphrase and pairing. Each step, its limits, rollback and verification are in the
 [Control Panel guide](CONTROL_PANEL.md): [open the panel](CONTROL_PANEL.md#open-the-panel),
 [sign in](CONTROL_PANEL.md#sign-in) and [sign-in details, rollback and verification](CONTROL_PANEL.md#sign-in-reference),
-[the seven tabs](CONTROL_PANEL.md#the-seven-tabs), [updates](CONTROL_PANEL.md#updates) and
+[the tabs](CONTROL_PANEL.md#the-tabs), [updates](CONTROL_PANEL.md#updates) and
 [when the panel cannot connect](CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
 
 On a phone, open **More** for **Displays**, **Updates**, and **Maintenance**.
-**Save** stores edits on disk. **Apply** renders service configuration and runs
-the installer’s start path, which can restart or recreate affected services.
-Settings reports the Apply outcome observed in the current session. Check
-**Home** for service status and verify the setting in the affected service.
+Choose **Save and apply** to put your edits into effect. This can restart or
+recreate affected services. **Save only** writes your changes to disk. When
+you are ready, choose **Apply saved settings** in **Settings**, even from
+another device. Check **Home** and verify the change in the affected service.
 
 Control Panel behaviour. A request that stalls, including a stalled body, is closed after 15 seconds with the
 one-line `Request timed out`. Pairing has its own throttle budget. Sign-in throttling uses a monotonic clock
@@ -2036,8 +2057,13 @@ processes.
 
 ### Homepage (the front door)
 
-Open `http://HOST` (port 80) or `http://BOATNAME.local`. [Homepage](https://gethomepage.dev) shows one
-tile per enabled service and follows the address you opened it with. The Control Panel tile links only
+Open `http://HOST` (port 80) or `http://BOATNAME.local`. [Homepage](https://gethomepage.dev) shows task-named
+tiles and follows the address you opened it with. Common tiles include **Ask your boat**, **Automate your boat**,
+**Open boat data**, **Open instrument panels**, **See charts**, **Review the logbook**, **Watch the anchor**,
+**See nearby vessels**, **Manage displays**, **Manage equipment**, **Set up boat data**, **Build automations**,
+**See charts and history**, **Explore saved readings**, **Check system performance**, **Manage VesselStack**
+and **Pair VesselTwin** when each feature is
+available. The Control Panel tile links only
 when `panel-access` is `lan`; otherwise a note explains how to reach it through an SSH tunnel. Choose its
 palette, heading, tile layout and clock in **Control Panel → Settings → Homepage**; the manual keys are
 `HOMEPAGE_THEME`, `HOMEPAGE_COLUMNS`, `HOMEPAGE_HEADING` and `HOMEPAGE_CLOCK`, followed by
@@ -2228,7 +2254,7 @@ Mosquitto always enforces an access list and hashed passwords, rendered by `inst
 display accounts and rotation are in [MQTT access control](MQTT.md).
 
 **How a changed access list reaches the broker.** Every MQTT access sync (`displayctl sync-mqtt`, the Control
-Panel **Apply**, `vesselstackctl start` and display commands, `install.sh`) rewrites `passwords` and `acl` and,
+Panel **Apply saved settings**, `vesselstackctl start` and display commands, `install.sh`) rewrites `passwords` and `acl` and,
 when the broker is running, reloads it with `docker exec vesselstack-mosquitto kill -HUP 1` (Mosquitto is PID 1
 in its container); no restart, and removed accounts are disconnected. If that command fails (for example a
 custom image without `kill`), the sync stops with an error that names it; it never falls back to `docker kill`,
@@ -2561,10 +2587,24 @@ logged and retried on the next run, and state is saved after every delivered mes
    `/id`, or use a bot such as `@userinfobot`) and put it in `ALERT_TELEGRAM_CHAT_IDS`
    (comma separated; a group chat id is negative). Alerts go only to those chats. Send
    your bot one message first so it is allowed to message you.
-4. Set `ALERTS_ENABLE=true`, rerun the installer (or **Apply** in the Control Panel) and run
+4. Set `ALERTS_ENABLE=true`, rerun the installer (or **Apply saved settings** in the Control Panel) and run
    `sudo vesselstackctl alerts test`. On a running system the rerun starts the timer at once
    (`systemctl list-timers vesselstack-alerts.timer` shows a `NEXT` time); 0.10.0 and earlier left it
    inactive until reboot, workaround: `sudo systemctl start vesselstack-alerts.timer`.
+
+### Boat Chat on Telegram
+
+**Ask Boat Chat from Telegram** is separate from alerts and off by default
+(`TELEGRAM_ENABLE=true` turns it on). Telegram receives your question as you
+type it. Replies can include your boat's name.
+
+Answers are less detailed than on the boat. For boat data, the model gets
+only readings from a fixed list that excludes position, with standard labels
+such as “Battery 1 voltage”, UTC times, a count of notifications and whether
+the boat watch is OK. Boat Chat leaves position, routes, anchor and watch
+details, nearby vessels, MMSI, call sign, document text, conversation history
+and your sensor names out of both the model's boat data and Telegram replies.
+The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat/README.md#telegram-bot).
 
 ### Settings
 
@@ -2663,10 +2703,13 @@ removed from anything the script prints.
 ### Home Assistant alternative: companion-app notifications
 
 The blueprints under `/opt/vesselstack-data/homeassistant/blueprints/automation/vesselstack/` (low battery, bilge
-activity, shore power lost) now work as installed: their **Notification actions** default to a Home Assistant
-persistent notification. To get a phone push without Telegram, install the Home Assistant companion app,
-and in the blueprint's automation replace the action with `notify.mobile_app_<your phone>` (an example is
-commented in each blueprint). This path needs Home Assistant to be running and the phone to reach it.
+activity, shore power lost) alert you inside Home Assistant by default. Under **What happens when the alert starts**,
+you can change the notification action. To get a phone push without Telegram, install the Home Assistant companion app,
+and in the blueprint's automation replace the action with `notify.mobile_app_YOUR_PHONE` (an example is
+commented in each blueprint). Each blueprint says, “This alert appears inside Home Assistant only until you
+add a notification action.” The low-battery blueprint keeps **Low-voltage threshold** at 12.0 V by default. It says that this suits a 12 V
+lead-acid battery and tells you to set a value for your own system voltage and battery chemistry from your battery
+manufacturer's guidance. This path needs Home Assistant to be running and the phone to reach it.
 
 ### Heartbeat setup
 
@@ -3754,7 +3797,7 @@ from the ACL (see [MQTT access control](#mqtt-access-control)).
 ### MQTT broker (or another container) is down after a reboot
 
 Versions before this fix reloaded Mosquitto with `docker kill -s HUP` after every MQTT access sync (Control
-Panel **Apply**, display changes, `vesselstackctl start`, the installer). Docker records that as a manual stop,
+Panel **Apply saved settings**, display changes, `vesselstackctl start`, the installer). Docker records that as a manual stop,
 so after the next reboot `vesselstack-mosquitto` stayed down even though it had kept running until then.
 `sudo vesselstackctl doctor` warns about a running VesselStack container in that state ("Docker marked ... as
 manually stopped"). To repair it, run `sudo vesselstackctl start` (or `sudo vesselstackctl resume`, or reinstall
@@ -3914,13 +3957,14 @@ The test-mechanics notes (directory-listing and `tar -t` assertions, `tests/test
 
 ## Add equipment from the dashboard
 
-![Control Panel Equipment tab with feed status, candidate readings, a name field and the Pin to dashboard button (fictional demo data)](images/control-panel-equipment.png)
+![Control Panel Equipment tab with feed status, candidate readings, a name field and the Pin to Homepage button (fictional demo data)](images/control-panel-equipment.png)
 
 *The Equipment tab, shown with fictional demo data. Tab-by-tab detail: [Control Panel guide](CONTROL_PANEL.md#equipment).*
 
-Open **Equipment** on the onboard Homepage and sign in to the Control Panel.
-Choose a battery bank or generator-hours reading, check its source, unit and
-observation time, then name it and select **Pin to dashboard**. When two feeds
+Open **Equipment** in the Control Panel. If you share the panel on your boat network,
+you can also choose **Manage equipment** on Homepage.
+Select **Find readings**. Choose a battery bank or generator-hours reading, check its source, unit and
+observation time, then name it and select **Pin to Homepage**. When two feeds
 report the same reading, choose the one that belongs to your equipment. A pin
 shows the saved value and time until you check and pin a fresh reading in
 Equipment. Pins are visible to anyone who can open your local Homepage.
@@ -3943,7 +3987,7 @@ Assistant, use the configured address and token with access to voltage or
 duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
 
 Choose **Replace equipment** for new hardware. The old record retains its
-last observation and the replacement time. **Remove from dashboard** hides a
+last observation and the replacement time. **Remove from Homepage** hides a
 pinned reading's tile and keeps the record (it is not deleted); choosing the
 same reading again pins it back. Only active records count toward the limit of
 256; the oldest retired records are dropped first when the file is full. A pin
@@ -3957,40 +4001,31 @@ only while another operation runs. Existing telemetry stays in its
 original store. VesselStack stores the local mappings, pins and draft in
 `config/equipment.json` under the installation root. The normal backup includes
 this file. Changing the dashboard does not enable cloud sharing. If a pin was
-saved but Homepage could not refresh, retry **Pin to dashboard** or run
+saved but Homepage could not refresh, retry **Pin to Homepage** or run
 `sudo vesselstackctl homepage sync`. The Linux browser-update acceptance
 fixture copies the panel and shared Python modules used by the installed service.
 
 Available from 0.11.0. The installer places `common/equipment.py` next to the other shared modules, and the release
 archive builder refuses to build without it. To undo the feature, revert to the pre-update backup (downgrades are refused,
-see [Updating](#updating)); the saved `config/equipment.json` is not read by earlier releases. `Set up boat data` (below)
-is available from 0.11.0 as well.
+see [Updating](#updating)); the saved `config/equipment.json` is not read by earlier releases. The guide below has been available since 0.11.0.
 
 ## Set up boat data
 
-![Control Panel Set up boat data tab showing the latest sample reading, its source and the selected setup route](images/control-panel-setup.png)
+![Control Panel Boat data tab with fictional readings](images/control-panel-setup.png)
 
-*The Set up boat data guide, shown with fictional demo data. Detail: [Control Panel guide](CONTROL_PANEL.md#set-up-boat-data).*
+On Home, choose **Boat data**. If your Control Panel is available over the
+boat network, you can also open **Set up boat data** from Homepage.
+[Choose your source](CONTROL_PANEL.md#boat-data) to see its instructions.
+Choosing a source does not connect it or save a new plan. If you have an
+older choice in `config/owner-setup.json`, **Start again** clears it even
+when the file is damaged.
 
-From the onboard Homepage, open **Set up boat data** and sign in to the
-Control Panel. Choose how data reaches the boat computer. The guide covers supported NMEA, gateway, Bluetooth, Signal K, mixed
-source and dock-later routes. It records a resumable choice in
-`config/owner-setup.json`, reports the configured data path and filesystem
-capacity without formatting storage, and labels adapter discovery, traffic,
-fresh readings and saved history as separate evidence. **Start again** clears
-the saved choice, including when its file is damaged. Adding a source,
-equipment and optional features remains separate; integrations are enabled
-through existing Settings and documented local guides. **Optional features** shows
-requirements and recovery paths for displays, Bluetooth, scheduled backups,
-and history. In the Control Panel, choose **Check boat data** from Home. **Check for a reading** looks for the latest supported measurement
-independently of a saved source choice and shows its label, value, source and
-observation time, distinguishing fresh, last-known, no-observation and failed
-checks. Saving a source choice remembers the plan. For NMEA 0183, Wi-Fi,
-Ethernet, or Bluetooth, open the setup steps beside the selected source.
-Follow the relevant Signal K or Home Assistant instructions, then return to
-**Check for a reading**. If the boat’s .local
-name does not resolve, open Homepage using the Pi address shown by
-`sudo vesselstackctl urls` and follow the same link.
+Choose **Check for a reading** to see the latest supported value, source and
+observation time. This check works independently of your source choice.
+**Technical checks** distinguishes adapter detection, traffic, saved history
+and storage space. Checking storage does not format it. Open **Optional features**
+for displays, Bluetooth, scheduled backups and history. If the `.local` name
+fails, use the address from `sudo vesselstackctl urls`.
 
 ## Documentation policy
 

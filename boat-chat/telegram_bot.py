@@ -147,6 +147,40 @@ def telegram_safe_text(text: str) -> str:
     return _COORD_PAIR_RE.sub("[location withheld]", text)
 
 
+FIXED_FAILURE_REPLY = "Boat Chat could not answer your question. Try again shortly."
+
+
+def valid_boat_response(response: Any) -> bool:
+    """Accept only a marked, answer-bearing payload reserved for Telegram."""
+    if not isinstance(response, dict) or response.get("bridge") != "telegram":
+        return False
+    answer = response.get("answer")
+    experience = response.get("experience", {})
+    if not isinstance(answer, str) or not answer.strip() or not isinstance(experience, dict):
+        return False
+    for values in (response.get("readings", []), experience.get("followups", [])):
+        if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+            return False
+    return isinstance(response.get("answered_at", ""), str)
+
+
+def format_boat_response(response: dict[str, Any], failed: bool = False) -> str:
+    """Add Telegram-only timing and reading context to a Boat Chat answer."""
+    answer = telegram_safe_text(str(response.get("answer") or "(No answer returned)").strip())
+    timestamp = str(response.get("answered_at") or time.strftime("%Y-%m-%d %H:%M:%S"))
+    label = "Tried at" if failed or response.get("error") else "Answered"
+    readings = response.get("readings")
+    reading_lines = [
+        f"- {telegram_safe_text(str(reading).strip())}"
+        for reading in (readings[:5] if isinstance(readings, list) else [])
+        if str(reading).strip()
+    ]
+    if response.get("readings_withheld"):
+        reading_lines.append("Some readings are shown only in Boat Chat on the boat.")
+    evidence = "\n".join(reading_lines) or "No boat readings were used."
+    return f"{answer}\n\n{label} {timestamp}.\n{evidence}"
+
+
 def send_message(
     token: str,
     chat_id: int | str,
@@ -220,13 +254,9 @@ def chat_with_boat(settings: dict[str, str], message: str, history: list[dict[st
         for turn in (history or [])
     ]
     response = http_json(url, payload={"message": telegram_safe_text(message), "history": safe_history, "session_id": settings.get("_SESSION_ID", "")}, timeout=240, headers=headers)
-    if not isinstance(response, dict):
-        return {"answer": str(response), "experience": {}}
-    if response.get("answer"):
-        return response
-    if response.get("error"):
-        return {"answer": f"Boat Chat error: {response['error']}", "experience": {}}
-    return {"answer": json.dumps(response, indent=2)[:12000], "experience": {}}
+    if not valid_boat_response(response):
+        return {}
+    return response
 
 
 def followup_keyboard(response: dict[str, Any]) -> dict[str, Any] | None:
@@ -252,8 +282,8 @@ def status_text(settings: dict[str, str]) -> str:
             f"Memory chunks: {memory.get('chunks', 'unknown')}\n"
             f"sqlite-vec: {memory.get('sqlite_vec', 'unknown')}"
         )
-    except Exception as exc:
-        return f"Boat Chat is not reachable: {exc}"
+    except Exception:
+        return FIXED_FAILURE_REPLY
 
 
 def help_text(chat_id: int | str, authorized: bool) -> str:
@@ -267,7 +297,6 @@ def help_text(chat_id: int | str, authorized: bool) -> str:
         "/alerts - active warnings and alarms\n"
         "/engines - compare both engines now\n"
         "/battery - current battery and charging status\n"
-        "/nearby - closest AIS vessel\n"
         "/clear - clear this conversation's context\n"
         "/id - show this Telegram chat ID\n"
         "/help - show this help\n\n"
@@ -356,32 +385,29 @@ def handle_message(token: str, settings: dict[str, str], message: dict[str, Any]
 
     send_action(token, chat_id, message_thread_id=message_thread_id)
     progress: dict[str, Any] | None = None
+    history = CONVERSATIONS.get(conversation_key, [])
     try:
-        progress = send_message(token, chat_id, "Gathering boat telemetry...", message_thread_id)
-        history = CONVERSATIONS.get(conversation_key, [])
+        progress = send_message(token, chat_id, "Checking your boat’s readings…", message_thread_id)
         request_settings = {**settings, "_SESSION_ID": f"telegram:{conversation_key}"}
         response = chat_with_boat(request_settings, text, history=history)
-        answer = str(response["answer"])
-        CONVERSATIONS[conversation_key] = (
-            history
-            + [
-                {"role": "user", "content": text},
-                {"role": "assistant", "content": answer},
-            ]
-        )[-8:]
-        save_conversations()
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")
-        answer = f"Request failed: HTTP {exc.code}\n{body[:2000]}"
-    except Exception as exc:
-        answer = f"Request failed: {exc}"
+    except Exception:
+        # HTTP errors and transport exceptions can include unfiltered server data.
+        response = {}
+    accepted = valid_boat_response(response)
     try:
-        keyboard = followup_keyboard(response) if "response" in locals() else None
+        answer = format_boat_response(response) if accepted else FIXED_FAILURE_REPLY
+        keyboard = followup_keyboard(response) if accepted else None
         message_id = progress.get("message_id") if progress else None
         if isinstance(message_id, int):
             edit_message(token, chat_id, message_id, answer, keyboard, message_thread_id)
-        else:
-            send_message(token, chat_id, answer, message_thread_id, keyboard)
+        elif send_message(token, chat_id, answer, message_thread_id, keyboard) is None:
+            return
+        if accepted and not response.get("error"):
+            CONVERSATIONS[conversation_key] = (history + [
+                {"role": "user", "content": text},
+                {"role": "assistant", "content": telegram_safe_text(response["answer"].strip())},
+            ])[-8:]
+            save_conversations()
     except Exception as exc:
         log(f"sendMessage failed for chat_id={chat_id}: {exc}")
 

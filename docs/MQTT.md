@@ -6,8 +6,7 @@ Purpose: how Mosquitto accounts, the access list, and display credentials are ge
 
 Mosquitto always enforces an access list (`acl_file /mosquitto/auth/acl`,
 `password_file /mosquitto/auth/passwords`). Every `install.sh` run that is not
-`--dry-run` (including render-only runs such as Control Panel "Apply
-configuration"), and `vesselstackctl start` when the files are missing, render
+`--dry-run` (including runs without `--start`), and `sudo vesselstackctl start` when the files are missing, render
 the list and hashed passwords through
 `python3 displays/displayctl.py sync-mqtt`. Passwords are hashed inside the
 pinned Mosquitto image (`mosquitto_passwd -U`) and are never placed on a
@@ -54,7 +53,7 @@ no-new-privileges` and `umask 077`; the plaintext file and any
 be present to hash passwords; if it is missing and cannot be pulled (for
 example offline), the installer stops with a clear message before changing any
 file. `sync-mqtt`, `bridge-env` and the lifecycle commands all hold the same
-exclusive lock (`config/.displays.lock`, 10 s wait), so a Control Panel Apply
+exclusive lock (`config/.displays.lock`, 10 s wait), so applying settings in the Control Panel
 cannot interleave with a concurrent `displayctl add`.
 
 With `DISPLAYS_ENABLE=false` (the default) only the administrator account
@@ -151,7 +150,7 @@ Operational notes:
   run repeats the same checks and pulls a missing image *before* it changes any
   file, then syncs the MQTT access files **before** it installs the new
   `compose.yml` and `config/mosquitto/mosquitto.conf`, so a failure leaves the
-  previous broker definition in place. **Apply** and **Reinstall & start** may
+  previous broker definition in place. **Apply saved settings** and **Reinstall & start** may
   pull the pinned Mosquitto image on first use and send `SIGHUP` to a running
   broker (through `docker exec`, as above).
 - Upgrade impact: the Mosquitto container is recreated (a brief MQTT
@@ -163,12 +162,12 @@ Operational notes:
   `config/mosquitto.conf` and reads the legacy `passwords` file in
   `$VESSELSTACK_DATA/mosquitto`, so existing clients keep working, but the new
   ACL, the bridge account and the display accounts do **not** exist on that
-  broker. A render-only run (Control Panel **Apply**, or
-  `install.sh --config ...` without `--start`) writes the new files but never
+  broker. A render-only run
+  (`sudo ./install.sh --config FILE` without `--start`) writes the new files but never
   recreates containers; it prints a `NOTICE` when the running broker predates
   the new definition (and when the displays bridge is enabled but not running)
-  telling you to run `sudo vesselstackctl start`. In particular, enabling
-  displays through Apply needs that start before the bridge can connect.
+  telling you to run `sudo vesselstackctl start`. In the Control Panel, **Save and apply**
+  and **Apply saved settings** already run the installer with `--start`.
   Further configuration-only changes are applied by the same commands: the
   installer records the hash of the last applied `mosquitto.conf` in
   `config/.mosquitto-conf.sha256` and force-recreates the broker when a later
