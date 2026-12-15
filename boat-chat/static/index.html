@@ -425,10 +425,10 @@
         <div id="capabilities-content">Loading the list of things you can ask…</div>
       </section>
     </dialog>
-    <dialog id="about-dialog">
+    <dialog id="about-dialog" aria-labelledby="about-title">
       <section class="about-panel">
-        <header class="dialog-header"><h2>About VesselStack</h2><button id="about-close" type="button">Close</button></header>
-        <p class="safety-note">VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.</p>
+        <header class="dialog-header"><h2 id="about-title"></h2><button id="about-close" type="button">Close</button></header>
+        <p class="safety-note" id="about-safety"></p>
       </section>
     </dialog>
     <dialog id="insights-dialog">
