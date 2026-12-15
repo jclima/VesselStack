@@ -13,7 +13,6 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -1334,7 +1333,7 @@ class DisplaysApiBase(unittest.TestCase):
         run = mock.patch.object(panel.subprocess, "run", side_effect=self.fake_run)
         run.start()
         self.addCleanup(run.stop)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), panel.ControlPanelHandler)
+        self.server = panel.ControlPanelServer(("127.0.0.1", 0), panel.ControlPanelHandler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -1893,7 +1892,7 @@ class SignInApiTests(DisplaysApiBase):
         logged: list[str] = []
         with mock.patch.object(panel.ControlPanelHandler, "timeout", 0.5), \
                 mock.patch.object(panel.ControlPanelHandler, "log_message", lambda self, fmt, *a: logged.append(fmt % a)), \
-                mock.patch.object(panel.ThreadingHTTPServer, "handle_error", side_effect=AssertionError("unhandled exception")):
+                mock.patch.object(panel.ControlPanelServer, "handle_error", side_effect=AssertionError("unhandled exception")):
             port = self.server.server_address[1]
             for path in ("/api/config", "/api/auth/login", "/api/auth/pair"):
                 with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
@@ -1919,11 +1918,7 @@ class SignInApiTests(DisplaysApiBase):
         self.assertEqual(results.count(429), 8 - panel.vsauth.LoginThrottle.IP_FREE_FAILURES)
 
     def test_chat_pairing_is_written_to_the_chat_store_with_role(self) -> None:
-        data = self.root / "data"
-        (data / "boat-chat").mkdir(parents=True)
-        env = self.root / "vesselstack.env"
-        env.write_text(f'VESSELSTACK_DATA="{data}"\n')
-        chat_env = self.root / "boat-chat.env"
+        data, env, chat_env = self.chat_dirs()
         chat_env.write_text('BOAT_CHAT_HOST="198.51.100.9"\nBOAT_CHAT_PORT="8765"\n')
         with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "CHAT_ENV", chat_env), mock.patch.dict(os.environ, {"BOAT_CHAT_ENV": str(chat_env)}):
             self.assertEqual(self.make_pairing("chat", admin=True)[0], 400, "admin pairing needs BOAT_CHAT_SETTINGS_TOKEN")
@@ -1939,8 +1934,9 @@ class SignInApiTests(DisplaysApiBase):
         self.assertNotIn(link["code"].replace("-", ""), json.dumps(stored))
         for _ in range(2):
             with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "CHAT_ENV", chat_env):
-                self.assertEqual(self.make_pairing("chat")[0], 200)
-            pass
+                status, followup, _ = self.make_pairing("chat")
+            self.assertEqual(status, 200)
+            self.assertTrue(followup["url"].startswith("http://198.51.100.9:8765/#pair="))
         with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "CHAT_ENV", chat_env):
             status, body, _ = self.make_pairing("chat")
         self.assertEqual(status, 400, "at most three outstanding")
@@ -1951,7 +1947,8 @@ class SignInApiTests(DisplaysApiBase):
         (data / "boat-chat").mkdir(parents=True, exist_ok=True)
         env = self.root / "vesselstack.env"
         env.write_text(f'VESSELSTACK_DATA="{data}"\n')
-        chat_env = self.root / "boat-chat.env"
+        (self.root / "config").mkdir(parents=True, exist_ok=True)
+        chat_env = self.root / "config" / "boat-chat.env"
         return data, env, chat_env
 
     def test_admin_pairing_binds_to_the_effective_settings_token(self) -> None:
@@ -1962,7 +1959,9 @@ class SignInApiTests(DisplaysApiBase):
         for text in ("", "BOAT_CHAT_SETTINGS_TOKEN='page-code'\n"):
             override.write_text(text)
             with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "CHAT_ENV", chat_env):
-                self.assertEqual(self.make_pairing("chat", admin=True)[0], 200)
+                status, link, _ = self.make_pairing("chat", admin=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(link["url"].startswith("http://198.51.100.9:8765/#pair="))
             stored = json.loads((data / "boat-chat" / "auth.json").read_text())
             bindings.append((stored["pairings"][-1]["binding"], stored["binding_key"]))
         self.assertEqual(bindings[0][0], panel.vsauth.admin_binding(bindings[0][1], "env-code"), "base file when no override")

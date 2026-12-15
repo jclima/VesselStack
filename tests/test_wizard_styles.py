@@ -40,6 +40,13 @@ class WizardStylesTests(unittest.TestCase):
     def test_help_spacing_is_scoped_to_controls(self):
         self.assertIn("input + .hint,select + .hint,.select-wrap + .hint { margin-top:-.65rem; }", CSS)
 
+    def test_pre_wraps_long_commands_without_losing_command_text(self):
+        pre = re.search(r"^pre \{([^}]*)\}", CSS, re.MULTILINE)
+        self.assertIsNotNone(pre)
+        self.assertIn("white-space:pre-wrap", pre.group(1))
+        self.assertIn("overflow-wrap:anywhere", pre.group(1))
+        self.assertIn("--config ${esc(d.saved)}", APP)
+
     def test_detail_summaries_match_field_label_size(self):
         summary = re.search(r"details > summary \{([^}]*)\}", CSS)
         self.assertIsNotNone(summary)

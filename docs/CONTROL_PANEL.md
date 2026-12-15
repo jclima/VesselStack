@@ -11,7 +11,7 @@ rest of the stack is stopped, so you can start it again from the same page. The
 `vesselstackctl` command remains the recovery path if the panel itself is
 unavailable.
 
-![Control Panel Home with fictional boat data](images/control-panel-home.png)
+![Control Panel Home with fictional Sea Glass sample boat data](images/control-panel-home.png)
 
 *Check your latest boat reading and see whether any systems need attention.*
 
@@ -318,9 +318,9 @@ Stopping, restarting and disabling a component ask in a dialog first.
 *New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
 counter) to the onboard Homepage, so the dashboard shows it with its name, value and time.
 
-![Control Panel Equipment tab: a reading kind, the configured feeds, candidate readings, an equipment name field and the Pin to Homepage and Save for later buttons](images/control-panel-equipment.png)
+![Control Panel Equipment tab for fictional Sea Glass sample data: a reading kind, configured feeds, candidate readings, an equipment name field and the Pin to Homepage and Save for later buttons](images/control-panel-equipment.png)
 
-*Equipment, with fictional demo data (an "Example Boat"; no real vessel, address or reading).*
+*Equipment, with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample; no real vessel, address or reading).*
 
 1. Choose the reading kind and select **Find readings**. The panel reads `SIGNALK_URL` and
    `HOME_ASSISTANT_URL` and lists each feed's state and the candidate readings it found, each with its
@@ -369,9 +369,9 @@ Details and rollback: [README: Add equipment from the dashboard](REFERENCE.md#ad
 evidence, what the boat computer can actually see. It does not add sources or equipment and does not change
 settings.
 
-![Boat data in the Control Panel](images/control-panel-setup.png)
+![Boat data in the Control Panel for fictional Sea Glass sample data](images/control-panel-setup.png)
 
-*Boat data, with fictional demo data (an "Example Boat" on an example Raspberry Pi; no real vessel, path or reading).*
+*Boat data, with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample; no real vessel, path or reading).*
 
 - **Latest boat reading** shows the value and unit, with **Fresh at last check**, **Last known reading**,
   **No observation** or **Check failed**, and the **What**, **Source** and **Observed** captions. Speed stays in knots. Depth follows `BOAT_UNITS`
@@ -385,24 +385,24 @@ settings.
 - **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.
 
-![Boat data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
+![Boat data for fictional Sea Glass sample data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
 
-*The same tab at phone width in dark mode (fictional demo data).*
+*The same tab at phone width in dark mode (fictional Sea Glass sample data).*
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
 ### Settings
 
-![Control Panel Settings tab with a jump list, sections, and the Save and apply bar](images/control-panel-settings.png)
+![Control Panel Settings tab with a jump list, sections, and the save bar](images/control-panel-settings.png)
 
-*Settings: a jump list, one section per topic, Advanced sections collapsed, and one save bar.*
+*Settings: a jump list, one section per topic, Advanced sections collapsed, and a save bar after a field edit; **Apply saved settings** is at the top.*
 
 Choose **Save and apply** to put edits into effect now. Affected services may
 restart. On a wide screen, fields within a Settings section use two columns.
 They stack into one column on a phone. **Save only** writes your changes to disk. To use them later, choose
-**Apply saved settings** with no unsaved edits, even on another device. The
-save bar appears for edits or a reminder in this tab. A reminder can survive a
-refresh, but it cannot tell you what another device applied.
+**Apply saved settings** at the top with no unsaved edits, even on another device. The
+save bar appears after you change a field or when a saved-settings reminder is pending in this tab.
+A reminder can survive a refresh, but it cannot tell you what another device applied.
 
 - A jump list at the top goes to Vessel, Network & access, Boat Chat, Signal K &
   NMEA 2000, and Displays. Under **Advanced** it lists Storage & history,
@@ -629,9 +629,9 @@ written to `vesselstack.env` or reused. A drive mounted by UUID is checked after
 outside the panel's own sandbox (in the update worker, or a transient `systemd-run` unit limited to 300 seconds
 for the folder update). This cannot help the upgrade that delivers it: the Control Panel worker uses the controller and panel that are already installed, so for the upgrade to 0.6.2 itself mount the drive by hand or run the update from a terminal. Rollback: `sudo umount` the drive.
 
-![Control Panel Updates tab with a newer release listed and a Back up and install button](images/control-panel-update-available.png)
+![Control Panel Updates tab with a newer release listed and a Back up and install button; picture from 0.12.0, details may differ](images/control-panel-update-available.png)
 
-*After a check, a newer release appears with its notes and a Back up & install button.*
+*After a check, a newer release appears with its notes and a Back up & install button. Picture from 0.12.0; details may differ in later releases.*
 
 **An update that did not finish.** The installer records `config/install-in-progress` at its first change and removes it only after the services have started. While it exists, every page shows a notice ("The update to X did not finish...") instead of the "newer Control Panel installed" notice, and `/api/status` carries it as `install_incomplete` (version, previous version, start time, backup path). Updates then lists that same release with a **Finish this update** button, even though its version is already recorded as installed. It uses the normal update flow, including the backup choice. When a pre-update backup was made, the notice names it and the terminal command to restore it (`sudo vesselstackctl restore <backup> --yes`). Only the marker file enables this; a release older than the marker's version stays refused. Rollback: restore the named backup.
 

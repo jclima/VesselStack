@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback-only first-run configuration wizard for VesselStack."""
 
-import argparse, contextlib, hmac, importlib.util, ipaddress, json, os, platform, re, secrets, shlex, shutil, subprocess, sys, threading
+import argparse, contextlib, hmac, importlib.util, ipaddress, json, os, platform, re, secrets, shlex, shutil, socketserver, subprocess, sys, threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -834,6 +834,13 @@ def cli_main(args):
     write("Configuration saved (secrets are generated during installation and are not shown).\n")
     return 0
 
+class WizardServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Skip HTTPServer's reverse DNS lookup, which can stall startup offline.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     global OUTPUT
     parser=argparse.ArgumentParser(description="VesselStack setup wizard"); parser.add_argument("--host",default="127.0.0.1",choices=["127.0.0.1","::1"]); parser.add_argument("--port",type=int,default=8088,help="TCP port; 0 picks a random free port")
@@ -857,7 +864,7 @@ def main():
     Handler.exit_after_save=args.exit_after_save
     Handler.launched_by_installer=args.exit_after_save and os.environ.get("VESSELSTACK_WIZARD_FROM_INSTALLER")=="1"
     Handler.token=secrets.token_urlsafe(32)
-    server=ThreadingHTTPServer((args.host,args.port),Handler); shown=f"[{args.host}]" if ":" in args.host else args.host
+    server=WizardServer((args.host,args.port),Handler); shown=f"[{args.host}]" if ":" in args.host else args.host
     port=server.server_address[1]; print(f"VesselStack setup wizard: http://{shown}:{port}",flush=True)
     # The token travels in the URL fragment: browsers never send it to the server, so it is
     # not in any request line, log or served file. app.js reads it and removes it from the address bar.

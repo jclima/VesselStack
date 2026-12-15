@@ -114,7 +114,7 @@ non-empty panel token, and restarts only the control-panel service.
 **First sign-in.** Run the tunnel command above on your own computer, open
 `http://127.0.0.1:8780`, and enter the Control Panel passphrase you chose (or use a pairing link from
 `sudo vesselstackctl panel-link`). No passphrase yet? `sudo vesselstackctl passphrase set panel`. The
-long token remains as a fallback for scripts: `sudo grep '^CONTROL_PANEL_TOKEN='
+long token remains as a fallback for scripts. Expand **Use the long token instead** before pasting it: `sudo grep '^CONTROL_PANEL_TOKEN='
 /opt/vesselstack/config/control-panel.env` (paste into **Control Panel token**, then **Unlock with token**). If you
 changed the panel port in Settings, use that number. See the
 [Control Panel guide](CONTROL_PANEL.md) for a tour of the tabs.
@@ -295,9 +295,9 @@ otherwise stop it with Ctrl-C.
 
 *The wizard checks the host for information, then asks for the boat and data sources.*
 
-![Optional browser wizard showing data source choices](images/wizard-nmea.png)
+![Optional browser wizard showing step 2 Data choices](images/wizard-nmea.png)
 
-*Use Advanced for technical settings such as the CAN interface.*
+*Step 2 shows your data source choices. Adapter settings are under Advanced on step 3, Access.*
 
 ![Optional browser wizard review page with the install commands](images/wizard-done.png)
 
