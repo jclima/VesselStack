@@ -416,6 +416,9 @@ for image in homeassistant/home-assistant:2026.6.4 influxdb:2.9.1 grafana/grafan
 done
 : > "$TEST_ROOT/docker.log"
 installer --offline --start >/dev/null 2>"$TEST_ROOT/err" || { cat "$TEST_ROOT/err" >&2; fail "offline install failed"; }
+dashboard="$APP_ROOT/config/grafana/dashboards/boat-overview.json"
+grep -q '"unit": "celsius"' "$dashboard" || fail "offline dashboard did not use metric units"
+if grep -Eq '__[A-Z_]+__' "$dashboard"; then fail "offline dashboard has unfilled placeholders"; fi
 grep -q -- "--only-binary=:all: --require-hashes --no-index --find-links $WHEELHOUSE -r .*boat-chat/requirements.lock" "$TEST_ROOT/pip.log" || fail "offline pip flags missing"
 grep -q -- 'compose .* up -d --pull never' "$TEST_ROOT/docker.log" || fail "offline start must not pull"
 if grep -E '^(pull|compose .* pull)' "$TEST_ROOT/docker.log"; then fail "offline install pulled an image"; fi

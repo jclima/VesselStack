@@ -186,6 +186,10 @@ if [ "$1" = update ]; then
     else [ "$#" -eq 2 ] || { echo "old ctl: unexpected extra arguments" >&2; exit 1; }; fi
 fi
 case "$1" in urls) echo "Boat Chat  http://0.0.0.0:8765" ;; esac
+if [ "$1" = doctor ] && [ "${FAKE_PENDING_ACCOUNTS:-}" = 1 ] && [ "${VESSELSTACK_INSTALLER_DOCTOR_CONTEXT:-}" = 1 ]; then
+    echo 'RESULT pending-owner-accounts' >&2
+    exit 1
+fi
 # Sign-in stubs: "passphrase set SCOPE --stdin" reads the passphrase from standard input (never argv) and keeps
 # a copy in $TEST_ROOT/pass-SCOPE so a test can compare it; policy: at least 8 characters.
 if [ "$1" = passphrase ]; then
@@ -349,7 +353,8 @@ reset_state() {
         "$TEST_ROOT/missing-pkgs" "$TEST_ROOT/answers" "$TEST_ROOT/wizard-mode" "$TEST_ROOT/pwned-wizard" "$SERVE"/*.fail \
         "$TEST_ROOT/etc-apt" "$TEST_ROOT/var-lib-docker" "$TEST_ROOT/installed-pkgs" "$TEST_ROOT/apt-update-fail" \
         "$TEST_ROOT/apt-install-fail" "$TEST_ROOT/docker-info-fail" "$TEST_ROOT/docker-containers" "$TEST_ROOT/docker-volumes" \
-        "$TEST_ROOT/gpg-unreadable" "$TEST_ROOT/bin-nodocker" "$TEST_ROOT/apt-sim-remove" "$TEST_ROOT/validate.log"
+        "$TEST_ROOT/gpg-unreadable" "$TEST_ROOT/bin-nodocker" "$TEST_ROOT/apt-sim-remove" "$TEST_ROOT/validate.log" \
+        "$TEST_ROOT/signalk-token"
     : > "$TEST_ROOT/apt-candidates"
     printf 'docker-ce 5:29.9.2-1~debian.12~bookworm\ndocker-compose-plugin 5.6.1-1~debian.12~bookworm\n' > "$TEST_ROOT/apt-candidates-repo"
     : > "$TEST_ROOT/installed-pkgs"
@@ -374,6 +379,7 @@ run() {  # args... (stdin is never a terminal)
         VESSELSTACK_OS_RELEASE="$TEST_ROOT/os-release" VESSELSTACK_APT_KEYRING_DIR="$TEST_ROOT/etc-apt/keyrings" \
         VESSELSTACK_APT_SOURCES_DIR="$TEST_ROOT/etc-apt/sources.list.d" VESSELSTACK_APT_SOURCES_FILE="$TEST_ROOT/etc-apt/sources.list" \
         VESSELSTACK_DOCKER_DATA_DIR="$TEST_ROOT/var-lib-docker" \
+        VESSELSTACK_SK_TOKEN_DIR="$TEST_ROOT/signalk-token" \
         ${EXTRA_ENV:+"$EXTRA_ENV"} ${EXTRA_ENV2:+"$EXTRA_ENV2"} \
         bash "$GET" --dir "$RELEASE_BASE" --base-url "https://example.invalid/releases/v$VER" "$@" \
         </dev/null >"$OUT" 2>&1 || RC=$?
@@ -393,7 +399,7 @@ expect_out() { grep -qE -- "$1" "$OUT" || fail_test "output lacks /$1/"; }
 # loopback tunnel hint is only asserted when no such installation exists.
 expect_panel_tunnel_hint() {
     if [ -f /opt/vesselstack/config/control-panel.env ]; then
-        expect_out "Control panel \\(administration, port [0-9]+\\):"
+        expect_out "Control Panel \\(administration, port [0-9]+\\):"
     else
         expect_out "$1"
     fi
@@ -555,6 +561,16 @@ EXTRA_ENV=
 expect_rc 1 "failed dry run"
 expect_out "preflight failed"
 refuse_log "^install .*--start"
+
+# A working install with pending owner accounts needs setup, not a repair.
+reset_state
+EXTRA_ENV=FAKE_PENDING_ACCOUNTS=1 run --yes --no-wizard --config "$TEST_ROOT/in.env"
+EXTRA_ENV=
+expect_rc 0 "pending owner accounts"
+expect_out "Installed. One step left."
+expect_out "Create your owner accounts: sudo vesselstackctl claim"
+refuse_out "Approve VesselStack read access in Signal K within one hour"
+refuse_out "doctor reported problems"
 
 # doctor failing is reported, with a non-zero exit but the install kept.
 reset_state

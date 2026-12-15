@@ -21,24 +21,32 @@ DEFAULT_CONFIG = schema.MODULE_DIR / "displays.example.json"
 DEFAULT_HA_URL = "http://127.0.0.1:8123"
 
 
+def error_text(message) -> str:
+    text = str(message)
+    if "Next step:" in text:
+        return text
+    return (text + " Next step: Check your command and display settings in the Displays tab "
+            "of the Control Panel, then try again.")
+
+
 def cmd_validate(args) -> int:
     try:
         registry = schema.load_registry()
         registry_errors = schema.validate_registry(registry)
         if registry_errors:
             for err in registry_errors:
-                print(f"registry: {err}", file=sys.stderr)
+                print(f"registry: {error_text(err)}", file=sys.stderr)
             return 1
         config = schema.load_json(args.file)
     except (OSError, ValueError) as exc:  # includes json.JSONDecodeError
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return 2
     errors = schema.validate_config(config, registry)
     if not errors:
         errors = render.check_glyphs(config)
     if errors:
         for err in errors:
-            print(f"{args.file}: {err}", file=sys.stderr)
+            print(f"{args.file}: {error_text(err)}", file=sys.stderr)
         print(f"{len(errors)} error(s); nothing written", file=sys.stderr)
         return 1
     for warning in schema.config_warnings(config):
@@ -55,7 +63,7 @@ def cmd_sync_mqtt(args) -> int:
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     data_text = args.data or os.environ.get("VESSELSTACK_DATA", "")
     if not root_text or not data_text:
-        print("error: VESSELSTACK_ROOT and VESSELSTACK_DATA (or --root/--data) are required",
+        print("error: Set VESSELSTACK_ROOT and VESSELSTACK_DATA or pass --root ROOT and --data DATA, then try again.",
               file=sys.stderr)
         return 2
     env = {key: os.environ[key] for key in
@@ -70,7 +78,7 @@ def cmd_sync_mqtt(args) -> int:
                                      image=args.image, container=args.container,
                                      compose=Path(args.compose) if args.compose else None)
     except (mqtt_auth.MqttAuthError, OSError) as exc:
-        print(f"error: sync-mqtt failed: {exc}", file=sys.stderr)
+        print(f"error: sync-mqtt failed: {error_text(exc)}", file=sys.stderr)
         return 1
     print(f"MQTT access control synced: {summary['accounts']} account(s), "
           f"{summary['displays']} display(s), displays "
@@ -83,7 +91,7 @@ def cmd_preflight(args) -> int:
     """Read-only checks the installer runs before it changes anything."""
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     if not root_text:
-        print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
+        print("error: Set VESSELSTACK_ROOT or pass --root ROOT, then run your command again.", file=sys.stderr)
         return 2
     env = {key: os.environ[key] for key in
            ("MQTT_USERNAME", "MQTT_PASSWORD", "DISPLAYS_ENABLE", "DISPLAYS_BRIDGE_MQTT_USERNAME",
@@ -95,7 +103,7 @@ def cmd_preflight(args) -> int:
             displays_config=Path(args.config) if args.config else None,
             image=args.image, image_mode=mode)
     except (mqtt_auth.MqttAuthError, OSError) as exc:
-        print(f"error: MQTT access preflight failed: {exc}", file=sys.stderr)
+        print(f"error: MQTT access preflight failed: {error_text(exc)}", file=sys.stderr)
         return 1
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -142,7 +150,7 @@ def cmd_bridge_env(args) -> int:
     """
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     if not root_text:
-        print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
+        print("error: Set VESSELSTACK_ROOT or pass --root ROOT, then run your command again.", file=sys.stderr)
         return 2
     root = Path(root_text)
     env = {key: os.environ[key] for key in
@@ -162,7 +170,7 @@ def cmd_bridge_env(args) -> int:
             if owner:
                 os.chown(output, *owner)
     except (mqtt_auth.MqttAuthError, OSError, ValueError, KeyError) as exc:
-        print(f"error: bridge-env failed: {exc}", file=sys.stderr)
+        print(f"error: bridge-env failed: {error_text(exc)}", file=sys.stderr)
         return 1
     print(f"Wrote {args.output} (mode 0600)")
     return 0
@@ -184,7 +192,7 @@ def run_lifecycle(args, action) -> int:
     """Run a lifecycle action with a Context built from the environment."""
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     if not root_text:
-        print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
+        print("error: Set VESSELSTACK_ROOT or pass --root ROOT, then run your command again.", file=sys.stderr)
         return 2
     ctx = lifecycle.Context(
         root=Path(root_text),
@@ -195,10 +203,10 @@ def run_lifecycle(args, action) -> int:
     try:
         result = action(ctx)
     except lifecycle.LifecycleError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return exc.code
     except (mqtt_auth.MqttAuthError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return 1
     return result if isinstance(result, int) else 0
 
@@ -212,7 +220,7 @@ def run_json(args, action, text_kind=None) -> int:
     """
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     if not root_text:
-        print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
+        print("error: Set VESSELSTACK_ROOT or pass --root ROOT, then run your command again.", file=sys.stderr)
         return 2
     ctx = lifecycle.Context(
         root=Path(root_text),
@@ -224,16 +232,16 @@ def run_json(args, action, text_kind=None) -> int:
         result = action(ctx)
     except editor.EditError as exc:
         print(json.dumps({"ok": False, "code": exc.code, "errors": exc.errors, **exc.extra}))
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return exc.code
     except lifecycle.LifecycleError as exc:
-        print(json.dumps({"ok": False, "code": exc.code, "errors": [str(exc)]}))
-        print(f"error: {exc}", file=sys.stderr)
+        print(json.dumps({"ok": False, "code": exc.code, "errors": [error_text(exc)]}))
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return exc.code
     except (mqtt_auth.MqttAuthError, OSError) as exc:
-        message = getattr(exc, "strerror", None) or str(exc)
+        message = error_text(getattr(exc, "strerror", None) or str(exc))
         print(json.dumps({"ok": False, "code": 1, "errors": [message]}))
-        print(f"error: {message}", file=sys.stderr)
+        print(f"error: {error_text(message)}", file=sys.stderr)
         return 1
     if text_kind and not getattr(args, "json", True):
         print(editor.format_text(text_kind, result))
@@ -309,7 +317,7 @@ def cmd_themes(args) -> int:
         data = schema.load_themes()
         ids = schema.theme_ids()
     except (OSError, ValueError) as exc:
-        print(f"error: cannot load the display themes: {exc}", file=sys.stderr)
+        print(f"error: cannot load the display themes: {error_text(exc)}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps({"schema": data["schema"], "themes": {name: data["themes"][name] for name in ids}},
@@ -318,7 +326,7 @@ def cmd_themes(args) -> int:
     width = max(len(name) for name in ids)
     for name in ids:
         print(f"{name.ljust(width)}  {data['themes'][name]['description']}")
-    print("Choose one with 'vesselstackctl display set-theme ID THEME', then rebuild and reflash the display.")
+    print("Choose one with 'sudo vesselstackctl display set-theme ID THEME', then rebuild and reflash the display.")
     return 0
 
 
@@ -333,7 +341,7 @@ def _warn(text: str) -> None:
 def run_render(args, action) -> int:
     root_text = args.root or os.environ.get("VESSELSTACK_ROOT", "")
     if not root_text:
-        print("error: VESSELSTACK_ROOT (or --root) is required", file=sys.stderr)
+        print("error: Set VESSELSTACK_ROOT or pass --root ROOT, then run your command again.", file=sys.stderr)
         return 2
     # Informational output goes to stderr so 'export --stdout' keeps stdout clean.
     ctx = lifecycle.Context(root=Path(root_text),
@@ -343,13 +351,13 @@ def run_render(args, action) -> int:
     try:
         action(ctx, args)
     except (render.RenderError, lifecycle.LifecycleError) as exc:
-        print(f"error: {exc}", file=sys.stderr, flush=True)
         hints = getattr(exc, "hints", None)
+        print(f"error: {exc if hints else error_text(exc)}", file=sys.stderr, flush=True)
         if hints:
             print("To fix: " + " ".join(hints), flush=True)
         return exc.code
     except (mqtt_auth.MqttAuthError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {error_text(exc)}", file=sys.stderr)
         return 1
     return 0
 
@@ -445,7 +453,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument("--json", action="store_true",
                              help="print only id, name, board and page count as JSON (for the Control Panel)")
     add = lifecycle_parser("add", "add a display with a default page (root)", cmd_add, True)
-    add.add_argument("--board", required=True, help="board id from the registry")
+    add.add_argument("--board", help="board id (optional when only one board is supported)")
     add.add_argument("--name", help="display name (default: derived from the id)")
     add.add_argument("--home-assistant-api", action="store_true",
                      help="enable the Home Assistant API on the display")

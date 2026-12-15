@@ -1,3 +1,4 @@
+const APPLY_PENDING_KEY = "vesselstack_apply_pending";
 const DEVICE_KEY = "vesselstack_device_token";
 const storedDevice = () => {
   // localStorage holds a remembered device; sessionStorage a tab-only sign-in. Either may be unavailable.
@@ -16,8 +17,7 @@ const state = {
   poller: null,
   components: [],
   status: null,
-  componentFilter: "all",
-  componentQuery: "",
+  systemsNeedAttention: null,
   menuOpen: null,
   componentSignature: "",
   busy: false,
@@ -65,18 +65,36 @@ const escapeHtml = (value) => String(value ?? "")
 
 const signedIn = () => Boolean(state.token || state.device);
 
+function isLoopback(host) {
+  return /^(?:localhost|127(?:\.\d+){3}|\[?::1\]?)$/i.test(host);
+}
+
+function connectionHelp() {
+  return isLoopback(location.hostname)
+    ? "If you use an SSH tunnel, check that it is still open."
+    : "Check your connection to the boat network.";
+}
+
 async function api(path, options = {}) {
   const headers = { ...(state.token ? { "X-VesselStack-Token": state.token } : {}), ...(state.device ? { "X-VesselStack-Device": state.device } : {}), ...(options.headers || {}) };
   if (options.body) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, { ...options, headers });
-  const payload = await response.json().catch(() => ({}));
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (_error) {
+    throw new Error(`Can't reach the boat computer. ${connectionHelp()}`);
+  }
+  const payload = await response.json().catch(() => null);
+  if (response.ok && !payload) throw new Error("The Control Panel did not send a complete reply. Try again.");
   if (!response.ok) {
-    const error = new Error(payload.error || `${response.status} ${response.statusText}`);
+    const message = payload?.error;
+    const error = new Error(typeof message === "string" && message && !/^(?:Failed to fetch|5\d\d\b)/i.test(message)
+      ? message : `The Control Panel could not complete your request. ${connectionHelp()}`);
     error.status = response.status;
-    if (payload.fields && typeof payload.fields === "object") error.fields = payload.fields;
-    if (Array.isArray(payload.errors)) error.errors = payload.errors;
-    if (typeof payload.code === "number") error.code = payload.code;
-    if (typeof payload.retry_after === "number") error.retryAfter = payload.retry_after;
+    if (payload?.fields && typeof payload.fields === "object") error.fields = payload.fields;
+    if (Array.isArray(payload?.errors)) error.errors = payload.errors;
+    if (typeof payload?.code === "number") error.code = payload.code;
+    if (typeof payload?.retry_after === "number") error.retryAfter = payload.retry_after;
     throw error;
   }
   return payload;
@@ -119,7 +137,7 @@ function setNotice(id, text, kind = "info") {
   if (text) state.notices[id] = { text, kind };
   else delete state.notices[id];
   const host = $("#notice");
-  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}" role="status"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
 }
 
 function installIncompleteText(marker) {
@@ -146,7 +164,7 @@ const CONFIRMS = {
   restart: { title: "Restart all services?", intro: "Every service stops and starts again. Live data pauses for under a minute.", ok: "Restart all" },
   start: { title: "Start all services?", intro: `Starts every enabled service that is stopped. ${LIVE_DATA_NOTE}`, ok: "Start all" },
   install: { title: "Reinstall & start?", intro: "This re-applies your saved settings and restarts every service.", items: ["Live data pauses for about a minute", "Unsaved edits on the Settings page are not included", "Your data and backups are not touched"], ok: "Reinstall & start" },
-  apply: { title: "Apply saved settings?", intro: "Renders your saved settings into VesselStack's service files and brings enabled services up. Affected services may restart or be recreated.", items: ["The Control Panel reports when the apply operation finishes", "Check Home for current service status", "Apply uses the values already saved to disk"], ok: "Apply" },
+  apply: { title: "Apply saved settings?", intro: "This starts the systems you turned on. Affected systems may restart or be recreated.", items: ["Check Home when the Control Panel finishes."], ok: "Apply" },
   "restart-panel": { title: "Restart the Control Panel?", intro: "This page will disconnect for a few seconds and reconnect by itself. Boat services are not affected.", ok: "Restart panel" },
 };
 const updateConfirm = (extra = {}) => ({
@@ -167,7 +185,7 @@ const componentConfirm = (verb, name) => ({
   restart: { title: `Restart ${name}?`, intro: `${name} stops and starts again. ${LIVE_DATA_NOTE}`, ok: "Restart" },
   remove: { title: `Disable ${name}?`, intro: `${name} will stop now and stay off, including after a restart or Start all. Anything that depends on it will stop working until you enable it again. Your saved data is kept.`, note: `Technically this removes the ${name} container and marks it disabled; Enable puts it back.`, ok: "Disable", danger: true },
 }[verb]);
-const LOCK_CONFIRM = { title: "Lock the panel?", intro: "You have unsaved edits on the Settings page. Locking discards them.", ok: "Lock and discard", danger: true };
+const LOCK_CONFIRM = { title: "Sign out and forget this device?", intro: "You will lose your unsaved changes in Settings.", ok: "Sign out and discard changes", danger: true };
 const discardConfirm = (count) => ({ title: "Discard your edits?", intro: `${count} unsaved ${count === 1 ? "change" : "changes"} on this page will be reset to the saved settings.`, ok: "Discard", danger: true });
 
 function ask(spec) {
@@ -263,7 +281,7 @@ function askBackupChoice(spec, first) {
     const dirty = isConfigDirty();
     $("#backup-choice-options").innerHTML = options.map((option) => {
       const blocked = option.id === "folder" && dirty;
-      return `<label class="choice${option.danger ? " danger-choice" : ""}"><input type="radio" name="backup-choice" value="${escapeHtml(option.id)}"${option.id === selected ? " checked" : ""}${blocked ? " disabled" : ""}> <span>${escapeHtml(option.label)}${blocked ? " — save or discard your unsaved Settings edits first" : ""}</span></label>`;
+      return `<label class="choice${option.danger ? " danger-choice" : ""}"><input type="radio" name="backup-choice" value="${escapeHtml(option.id)}"${option.id === selected ? " checked" : ""}${blocked ? " disabled" : ""}> <span>${escapeHtml(option.label)}${blocked ? ". Save or discard your unsaved Settings edits first." : ""}</span></label>`;
     }).join("");
     const notes = [
       ...(current.refused || []).map((item) => `${item.device} ${item.size} ${item.label ? `"${item.label}" ` : ""}${item.fstype}: ${item.reason}`),
@@ -392,6 +410,10 @@ function lock(force = false) {
   state.bootId = null;
   state.rollbackPath = "";
   state.componentSignature = "";
+  state.systemsNeedAttention = null;
+  $("#home-measurement").textContent = "Checking…";
+  $("#owner-setup-measurement").textContent = "Not checked yet.";
+  $("#owner-setup-source").value = "";
   $("#toast").className = "";
   $("#config-form").innerHTML = "";
   $("#banner").innerHTML = "";
@@ -409,16 +431,21 @@ function lock(force = false) {
   $("#boat-name").textContent = "";
   $("#token").value = "";
   $("#passphrase").value = "";
-  $("#login-error").textContent = "";
+  loginError("");
+  $("#token-disclosure").open = false;
+  $("#pair-disclosure").open = false;
   resetSignIn();
   setConnection("locked");
   refreshAuthStatus();
 }
 
-function loginError(message) {
+function loginError(message, field = "") {
   $("#login-error").textContent = message;
-  $("#token").setAttribute("aria-invalid", message ? "true" : "false");
-  $("#login").classList.toggle("bad", Boolean(message));
+  for (const id of ["token", "passphrase", "pair-code"]) {
+    $(`#${id}`).setAttribute("aria-invalid", String(Boolean(message) && field === id));
+  }
+  if (field === "pair-code") $("#pair-disclosure").open = true;
+  if (field === "token") $("#token-disclosure").open = true;
 }
 
 async function unlock() {
@@ -427,6 +454,10 @@ async function unlock() {
     const config = await api("/api/config");
     if (session !== state.session) return;
     state.config = config;
+    // Keep the reminder across a reload of this tab. Never store settings or secrets here.
+    try {
+      if (sessionStorage.getItem(APPLY_PENDING_KEY)) state.configApply = { revision: state.configRevision, status: "saved" };
+    } catch (_error) { /* storage blocked */ }
     if (state.token) sessionStorage.setItem("vesselstack_control_token", state.token);
     loginError("");
     $("#login").hidden = true;
@@ -443,6 +474,7 @@ async function unlock() {
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
     if (["displays", "equipment", "setup"].includes(requestedTab)) selectTab(requestedTab);
+    else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -453,7 +485,7 @@ async function unlock() {
     if (error.status === 401) { sessionStorage.removeItem("vesselstack_control_token"); state.token = ""; state.device = ""; forgetDevice(); refreshAuthStatus(); }
     loginError(error.status === 401
       ? (usedDevice ? "This device is no longer signed in. Enter the passphrase again." : "That token wasn't accepted. Paste only the token, or the whole CONTROL_PANEL_TOKEN=… line.")
-      : `Couldn't reach the Control Panel (${error.message}). Check that the SSH tunnel is still open.`);
+      : error.message, error.status === 401 && !usedDevice ? "token" : "");
   }
 }
 
@@ -524,12 +556,12 @@ async function refreshAuthStatus() {
   }
   $("#passphrase-form").hidden = state.passphraseSet === false;
   $("#passphrase-hint").hidden = state.passphraseSet !== false;
-  $("#token-disclosure").open = state.passphraseSet === false;
+  if (state.passphraseSet === false) $("#pair-disclosure").open = true;
 }
 
 async function passphraseLogin() {
   const passphrase = $("#passphrase").value;
-  if (!passphrase) { loginError("Enter your passphrase."); $("#passphrase").focus(); return; }
+  if (!passphrase) { loginError("Enter your passphrase.", "passphrase"); $("#passphrase").focus(); return; }
   const remember = Boolean($("#remember-device").checked);
   const label = $("#device-label").value.trim() || deviceLabel();
   loginError("");
@@ -545,9 +577,8 @@ async function passphraseLogin() {
   } catch (error) {
     $("#passphrase").value = "";
     if (error.status === 429) loginError(`Too many attempts. Try again in ${formatWait(error.retryAfter)}, or use the long token.`);
-    else if (error.status === 401) loginError("That passphrase wasn't accepted.");
-    else if (error.status === 409) { loginError(error.message); refreshAuthStatus(); }
-    else loginError(`Couldn't sign in (${error.message}).`);
+    else if (error.status === 401) loginError("That passphrase wasn't accepted.", "passphrase");
+    else { loginError(error.message); if (error.status === 409) refreshAuthStatus(); }
   }
 }
 
@@ -576,7 +607,7 @@ function renderSignIn() {
       h("span", { class: "small muted", text: `Signed in ${formatEpoch(device.created)} · last seen ${formatEpoch(device.last_seen)} · expires ${formatEpoch(device.expires)}` })),
     h("button", { type: "button", "data-revoke-device": device.id, text: device.current ? "Sign out" : "Revoke" })));
   root.replaceChildren(
-    info.error ? h("p", { class: "field-err", role: "alert", text: `Signed-in devices are unavailable: ${info.error}` }) : null,
+    info.error ? h("p", { class: "field-err", text: `Signed-in devices are unavailable: ${info.error}` }) : null,
     info.devices && !rows.length ? h("p", { class: "small muted", text: "No devices are signed in with a passphrase." }) : null,
     rows.length ? h("ul", { class: "device-list" }, rows) : null,
     rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null);
@@ -640,7 +671,7 @@ function takePairFragment() {
 
 async function redeemPairing(raw) {
   const code = normalizePairingCode(raw);
-  if (!code) { loginError("That pairing code doesn't look right. It has 10 letters and numbers, like ABCDE-FGHJK."); return false; }
+  if (!code) { loginError("That pairing code doesn't look right. It has 10 letters and numbers, like ABCDE-FGHJK.", "pair-code"); return false; }
   loginError("");
   try {
     const result = await api("/api/auth/pair", { method: "POST", body: JSON.stringify({ code, label: deviceLabel() }) });
@@ -655,8 +686,8 @@ async function redeemPairing(raw) {
   } catch (error) {
     $("#pair-code").value = "";
     if (error.status === 429) loginError(`Too many attempts. Try again in ${formatWait(error.retryAfter)}, or use the long token.`);
-    else if (error.status === 401) loginError("That pairing code was not accepted or has expired. Ask for a new one.");
-    else loginError(`Couldn't pair this device (${error.message}).`);
+    else if (error.status === 401) loginError("That pairing code was not accepted or has expired. Ask for a new one.", "pair-code");
+    else loginError(error.message);
     return false;
   }
 }
@@ -707,21 +738,11 @@ async function createPairing(target) {
 const compactTabs = window.matchMedia?.("(max-width: 760px)");
 
 function setTabSelection(name) {
-  const compact = Boolean(compactTabs?.matches);
   $$("[data-tab]").forEach((item) => {
     const selected = item.dataset.tab === name;
     item.classList.toggle("active", selected);
-    if (compact) {
-      item.removeAttribute("role");
-      item.removeAttribute("aria-selected");
-      if (selected) item.setAttribute("aria-current", "page");
-      else item.removeAttribute("aria-current");
-    } else {
-      item.setAttribute("role", "tab");
-      item.setAttribute("aria-selected", String(selected));
-      item.removeAttribute("aria-current");
-    }
-    item.tabIndex = compact || selected ? 0 : -1;
+    if (selected) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
   });
   const activeTab = $("[data-tab].active");
   const overflowSelected = Boolean(activeTab?.closest(".tabs-more"));
@@ -748,7 +769,7 @@ function selectTab(name, options = {}) {
   if (name === "settings") updateScrollSpy();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
-  if (name === "setup" && typeof loadOwnerSetup === "function") loadOwnerSetup();
+  if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
 }
 
 const equipmentFeedStates = {
@@ -771,19 +792,23 @@ function equipmentTime(stamp) {
   });
 }
 
+function readingValue(sample) {
+  return Number.isFinite(sample.value) ? sample.value.toFixed(sample.unit === "V" ? 2 : 1) : sample.value;
+}
+
 function renderEquipmentList() {
   const rows = state.equipment.rows;
   $("#equipment-list").innerHTML = rows.length ? rows.map((item) => `
     <article class="comp" id="equipment-${escapeHtml(item.id)}">
       <div class="top"><h3>${escapeHtml(item.name)}</h3>
-        <span class="status ${item.replaced_at || !item.pinned ? "stopped" : "running"}">${item.replaced_at ? "Retired" : item.pinned ? "Pinned" : "Not on dashboard"}</span>
+        <span class="status ${item.replaced_at || !item.pinned ? "stopped" : "running"}">${item.replaced_at ? "Retired" : item.pinned ? "Pinned" : "Not on Homepage"}</span>
       </div>
-      <p><strong>${escapeHtml(item.value)} ${escapeHtml(item.unit)}</strong><br>
+      <p><strong>${escapeHtml(readingValue(item))} ${escapeHtml(item.unit)}</strong><br>
         <span class="small muted">Last observed ${escapeHtml(equipmentTime(item.observed_at))}<br>
           ${escapeHtml(item.source.type)} · ${escapeHtml(item.source.label)}</span></p>
       ${item.replaced_at
         ? `<p class="small">Replaced ${escapeHtml(equipmentTime(item.replaced_at))}</p>`
-        : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from dashboard</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
+        : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from Homepage</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
     </article>`).join("") : `<p class="muted">No equipment pinned yet.</p>`;
 }
 
@@ -835,7 +860,7 @@ async function discoverEquipment() {
       <article class="comp">
         <div class="top"><h3>${escapeHtml(candidate.source)} · ${escapeHtml(candidate.label)}</h3>
           <span class="status ${candidate.fresh ? "running" : "stopped"}">${candidate.fresh ? "Fresh" : "Last known"}</span></div>
-        <p><strong>${escapeHtml(candidate.value)} ${escapeHtml(candidate.unit)}</strong><br>
+        <p><strong>${escapeHtml(readingValue(candidate))} ${escapeHtml(candidate.unit)}</strong><br>
           <span class="small muted">${escapeHtml(candidate.source_path)}<br>
             Observed ${escapeHtml(equipmentTime(candidate.observed_at))}</span></p>
         <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${candidate.fresh ? "" : "disabled"}>Use this reading</button>
@@ -886,8 +911,8 @@ async function pinEquipment() {
     const result = await api("/api/equipment/pin", { method: "POST",
       body: JSON.stringify({ ...selection, request_id: state.equipment.save.id }) });
     equipmentNotice(result.dashboard_pending
-      ? "Saved. Try Pin to dashboard again to refresh Homepage."
-      : "Reading pinned to the dashboard.", "ok");
+      ? "Saved. Choose Pin to Homepage again to refresh it."
+      : "Reading pinned to Homepage.", "ok");
     if (!result.dashboard_pending) {
       state.equipment.save = null;
       state.equipment.replaces = "";
@@ -933,7 +958,7 @@ async function unpinEquipment(button) {
     const result = await api("/api/equipment/unpin", { method: "POST", body: JSON.stringify({ id: button.dataset.equipmentUnpin }) });
     equipmentNotice(result.dashboard_pending
       ? "Removed. The Homepage did not refresh yet; run sudo vesselstackctl homepage sync."
-      : "Removed from the dashboard. The record is kept here.", "ok");
+      : "Removed from Homepage. The record is kept here.", "ok");
     await loadEquipment();
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
@@ -976,7 +1001,7 @@ function scheduleNote(backup) {
   if (!backup.schedule || backup.schedule === "off") return "Scheduled backups: off";
   const parts = [`Scheduled backups: ${backup.schedule}`];
   const last = backup.last_scheduled;
-  if (last) parts.push(last.result === "success" ? "last scheduled run succeeded" : last.result === "skipped_busy" ? "last scheduled run skipped (busy)" : "last scheduled run FAILED");
+  if (last) parts.push(last.result === "success" ? "last scheduled run succeeded" : last.result === "skipped_busy" ? "last scheduled run skipped (busy)" : "last scheduled run: Failed");
   if (backup.next_run) parts.push(`next ${backup.next_run}`);
   return parts.join(", ");
 }
@@ -1007,17 +1032,19 @@ function softwareSummary() {
 function renderBand() {
   const enabled = visibleComponents().filter((item) => item.status !== "disabled");
   const stopped = enabled.filter((item) => item.status === "stopped");
-  const unknown = enabled.filter((item) => item.status === "unknown");
+  const unknown = enabled.filter((item) => !["running", "stopped"].includes(item.status));
+  const leftovers = visibleComponents().filter((item) => item.still_running);
   let services;
   if (!state.components.length) services = { tone: "plain", value: "Loading…", sub: "" };
   else if (stopped.length) services = { tone: "warn", value: `${stopped.length} of ${enabled.length} stopped`, sub: stopped.map((item) => item.label).join(", ") + (unknown.length ? ` · status unknown for ${unknown.map((item) => item.label).join(", ")}` : "") };
   else if (unknown.length) services = { tone: "warn", value: "Status unknown", sub: unknown.map((item) => item.label).join(", ") };
-  else services = { tone: "good", value: "All systems running", sub: `${enabled.length} components` };
+  else if (leftovers.length) services = { tone: "warn", value: "Still running after you turned them off", sub: leftovers.map((item) => item.label).join(", ") };
+  else services = { tone: enabled.length ? "good" : "plain", value: enabled.length ? `${enabled.length} running` : "None enabled", sub: "" };
   const backup = backupSummary();
   const software = softwareSummary();
   const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${key}</span><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${item.html ?? escapeHtml(item.sub)}</span></div>`;
   const band = $("#band");
-  const desired = `${cell("services", "Services", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}<div class="act" data-band-cell="action"><button type="button" data-action="backup">Back up now</button></div>`;
+  const desired = `${cell("services", "Systems", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}<div class="act" data-band-cell="action"><button type="button" data-action="backup">Back up now</button></div>`;
   const updateCell = (selector, html) => {
     const current = band.querySelector?.(selector);
     if (!current) return false;
@@ -1032,7 +1059,7 @@ function renderBand() {
   const existing = band.querySelector?.("[data-band-cell]");
   if (!existing) band.innerHTML = desired;
   else {
-    updateCell('[data-band-cell="services"]', cell("services", "Services", services).replace(/^<div[^>]*>|<\/div>$/g, ""));
+    updateCell('[data-band-cell="services"]', cell("services", "Systems", services).replace(/^<div[^>]*>|<\/div>$/g, ""));
     updateCell('[data-band-cell="backup"]', cell("backup", "Backup", backup).replace(/^<div[^>]*>|<\/div>$/g, ""));
     updateCell('[data-band-cell="software"]', cell("software", "Software", software).replace(/^<div[^>]*>|<\/div>$/g, ""));
     updateCell('[data-band-cell="action"]', '<button type="button" data-action="backup">Back up now</button>');
@@ -1057,32 +1084,41 @@ function componentCard(component) {
   const menu = canMenu && state.menuOpen === component.id
     ? `<div class="menu" role="group" aria-label="More actions for ${name}"><p class="stat">Disable turns ${name} off and keeps it off, including after a restart or Start all. It stops ${name}, removes its container and marks it disabled. You can enable it again any time; your saved data is kept.</p><button type="button" data-disable="${id}" data-fk="${id}-disable">Disable…</button></div>` : "";
   const configure = component.section && status !== "disabled" ? `<button type="button" class="cfg" data-configure-section="${escapeHtml(component.section)}" data-fk="${id}-configure">Configure</button>` : "";
-  const detail = component.detail ? `<span class="detail">${escapeHtml(component.detail)}</span>` : "";
+  const detailText = safeComponentDetail(component.detail ?? component.last_error ?? component.lastError);
+  const detail = detailText ? `<span class="detail">${escapeHtml(detailText)}</span>` : "";
   const leftover = component.still_running ? `<p class="note">Still running although it is turned off.</p>` : "";
   return `<article class="comp ${status === "disabled" ? "is-disabled" : ""}"><div class="top"><h3>${name}</h3><span class="status ${status}">${STATUS_WORDS[status] || "Unknown"}</span></div><p>${escapeHtml(component.description || "")}</p>${detail}${leftover}${configure}<div class="acts">${acts}${more}</div>${menu}</article>`;
+}
+
+const COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.";
+const COMPONENT_MISSING_ERROR = "This system is not installed.";
+const COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Maintenance for the details.";
+function safeComponentDetail(value) {
+  if (!value) return "";
+  const text = String(value).trim();
+  if (["failed", COMPONENT_MANAGER_ERROR, COMPONENT_MISSING_ERROR, COMPONENT_PROBLEM_ERROR].includes(text)) return text;
+  const lowered = text.toLowerCase();
+  if (lowered.includes("failed to connect to bus") || lowered.includes("system has not been booted") || lowered.includes("timed out") || lowered.includes("no such file or directory") && lowered.includes("systemctl")) return COMPONENT_MANAGER_ERROR;
+  if (lowered.includes("not-found") || lowered.includes("could not be found") || lowered === "unknown") return COMPONENT_MISSING_ERROR;
+  return COMPONENT_PROBLEM_ERROR;
 }
 
 function renderComponents(components, force = false) {
   state.components = components || [];
   const list = visibleComponents();
-  const signature = JSON.stringify([list, state.componentFilter, state.componentQuery, state.menuOpen]);
-  const counts = { all: list.length, running: 0, stopped: 0, disabled: 0, unknown: 0 };
-  list.forEach((item) => { counts[item.status] = (counts[item.status] || 0) + 1; });
-  $$("[data-component-filter]").forEach((button) => {
-    const selected = button.dataset.componentFilter === state.componentFilter;
-    button.classList?.toggle("active", selected);
-    button.setAttribute?.("aria-pressed", String(selected));
-    const badge = button.querySelector(".n");
-    if (badge) badge.textContent = counts[button.dataset.componentFilter] ?? 0;
-  });
-  $("#component-note").textContent = `${counts.all} components: ${counts.running} running, ${counts.stopped} stopped, ${counts.disabled} disabled${counts.unknown ? `, ${counts.unknown} unknown` : ""}. Core services can be disabled from the ⋯ menu; the rest follow your Settings.`;
+  const signature = JSON.stringify([list, state.menuOpen]);
+  const needsAttention = list.some((item) => item.still_running || !["running", "disabled"].includes(item.status));
+  if (needsAttention !== state.systemsNeedAttention) {
+    $("#systems").open = needsAttention;
+    state.systemsNeedAttention = needsAttention;
+  }
+  $("#systems-summary").textContent = needsAttention ? "Check your systems"
+    : list.some((item) => item.status === "running") ? "All systems running" : "Systems";
   renderBand();
   if (signature === state.componentSignature && !force) return;
   state.componentSignature = signature;
   const active = document.activeElement?.dataset?.fk;
-  const query = state.componentQuery.toLowerCase();
-  const filtered = list.filter((item) => (state.componentFilter === "all" || item.status === state.componentFilter) && (!query || `${item.label} ${item.description || ""}`.toLowerCase().includes(query)));
-  $("#component-grid").innerHTML = filtered.length ? filtered.map(componentCard).join("") : `<div class="empty"><strong>No components match.</strong><p>Try a different search or choose All.</p></div>`;
+  $("#component-grid").innerHTML = list.map(componentCard).join("");
   const focusKey = state.pendingFocus || active;
   state.pendingFocus = null;
   if (focusKey) $(`[data-fk="${focusKey}"]`)?.focus();
@@ -1141,8 +1177,8 @@ function describeOperation(operation) {
   if (upload) {
     const name = displayName(entryById(upload[2])) || upload[2];
     return upload[1] === "rollback"
-      ? { running: `Putting the previous firmware back on ${name}…`, done: `The previous firmware was put back on ${name}`, failed: `Putting the previous firmware back on ${name} failed`, next: "Check the details, then try again." }
-      : { running: `Putting the settings on ${name}'s screen…`, done: `${name} updated`, failed: `Updating ${name} failed`, next: "Check the details, then try again." };
+      ? { running: `Putting the previous firmware back on ${name}…`, done: `Previous firmware sent. Check ${name} for live readings`, failed: `Putting the previous firmware back on ${name} failed`, next: "Check the details, then try again." }
+      : { running: `Putting the settings on ${name}'s screen…`, done: `Firmware sent. Check ${name} for live readings`, failed: `Updating ${name} failed`, next: "Check the details, then try again." };
   }
   if (label === "update-release") {
     const target = operation.target_version || "the update";
@@ -1172,7 +1208,7 @@ function renderBanner(operation, context) {
     const shown = operation?.label && operation.state === "running" ? text : describeOperation({ label: pendingLabel || operation?.label });
     const phase = operation?.phase && operation.state === "running" ? ` (${operation.phase})` : "";
     const waiting = context.verificationRequired ? "Finishing up… waiting for the Control Panel to confirm the new version." : shown.running + phase;
-    html = `<div class="banner progress" role="status"><span class="icon spin" aria-hidden="true"></span><div class="msg"><strong>${escapeHtml(waiting)}</strong>${log("Show progress")}</div></div>`;
+    html = `<div class="banner progress"><span class="icon spin" aria-hidden="true"></span><div class="msg"><strong>${escapeHtml(waiting)}</strong>${log("Show progress")}</div></div>`;
   } else if (operation && ["succeeded", "failed"].includes(operation.state) && operation.id != null) {
     const key = operationKey(operation);
     const finished = operation.finished_at || operation.started_at;
@@ -1182,9 +1218,9 @@ function renderBanner(operation, context) {
       const summary = operation.summary || {};
       if (operation.state === "succeeded") {
         let tail = "";
-        if (operation.label === "backup") tail = ` — saved to <span class="mono">${escapeHtml(summary.saved_path || state.status?.backup?.path || "the backup folder")}</span>`;
-        if (operation.label === "update-release") tail = " — the Control Panel confirmed the new version.";
-        html = `<div class="banner ok" role="status"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>${escapeHtml(text.done)}${escapeHtml(when)}</strong>${tail}${log("Details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
+        if (operation.label === "backup") tail = `. Saved to <span class="mono">${escapeHtml(summary.saved_path || state.status?.backup?.path || "the backup folder")}</span>`;
+        if (operation.label === "update-release") tail = ". The Control Panel confirmed the new version.";
+        html = `<div class="banner ok"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>${escapeHtml(text.done)}${escapeHtml(when)}</strong>${tail}${log("Details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
       } else {
         const reason = String(summary.reason || "see the details below").replace(/[.\s]+$/, "");
         const fix = String(summary.fix || "").trim();
@@ -1192,7 +1228,7 @@ function renderBanner(operation, context) {
         // The exact remedy the script printed; a trailing "sudo ..." command is set in monospace. Everything is escaped.
         const split = fix.match(/^(.*?)(\bsudo\s.*)$/s);
         const fixHtml = fix ? `<div class="fix"><strong>To fix:</strong> ${split ? `${escapeHtml(split[1])}<span class="mono">${escapeHtml(split[2])}</span>` : escapeHtml(fix)}</div>` : "";
-        html = `<div class="banner fail" role="alert"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>${escapeHtml(text.failed)}</strong> — ${escapeHtml(reason)}.${next ? ` ${escapeHtml(next)}` : ""}${fixHtml}${log("Show details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
+        html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>${escapeHtml(text.failed)}</strong>. ${escapeHtml(reason)}.${next ? ` ${escapeHtml(next)}` : ""}${fixHtml}${log("Show details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
       }
     }
   }
@@ -1228,6 +1264,9 @@ function renderOperation(operation) {
     && (pending.label !== "apply" || current.label === "apply");
   if (applyPending && matchesPending && ["succeeded", "failed", "running"].includes(current.state)) {
     state.configApply.status = current.state === "succeeded" ? "applied" : current.state;
+    if (current.state === "succeeded") {
+      try { sessionStorage.removeItem(APPLY_PENDING_KEY); } catch (_error) { /* storage blocked */ }
+    }
   }
   const terminalForPending = matchesPending && ["succeeded", "failed"].includes(current.state);
   if (terminalForPending) state.pendingOperation = null;
@@ -1279,7 +1318,7 @@ async function startOperation(payload, route = null) {
     }
     // A POST can be accepted even when its response is lost. Reconcile status
     // before releasing controls; only a terminal status may clear busy state.
-    toast(`${error.message}. Reconnecting to verify the operation…`, true);
+    toast(`${error.message} Reconnecting to verify the operation…`, true);
     if (label === "apply" && state.configApply?.revision === state.configRevision) state.configApply.status = "uncertain";
     updateConfigStatus();
     refreshStatus();
@@ -1347,7 +1386,7 @@ async function refreshStatus() {
     setBusy(true);
     state.reconnectAttempts += 1;
     const slow = state.reconnectAttempts >= 5;
-    setNotice("offline", `Can't reach the boat computer (${error.message}). Controls are paused until it answers. Retrying…${slow ? " Still trying every 15 seconds; press Retry now to try immediately." : ""}`);
+    setNotice("offline", `Can't reach the boat computer. ${connectionHelp()} Controls are paused until it answers. Retrying…${slow ? " Still trying every 15 seconds; press Retry now to try immediately." : ""}`);
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = setTimeout(refreshStatus, slow ? 15000 : 2000 * state.reconnectAttempts);
   }
@@ -1417,12 +1456,12 @@ function renderUpdates() {
   badge.textContent = String(available.length);
   badge.setAttribute?.("aria-label", `${available.length} update available`);
   let html = "";
-  if (state.releaseCheckPending) html = `<p role="status"><span class="spin" aria-hidden="true"></span>Contacting github.com…</p>`;
-  else if (state.releaseError) html = `<div class="banner fail" role="alert"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>Couldn't check for updates</strong> — ${escapeHtml(state.releaseError)}. Check the boat computer's internet connection and try again.</div></div>`;
+  if (state.releaseCheckPending) html = `<p><span class="spin" aria-hidden="true"></span>Contacting github.com…</p>`;
+  else if (state.releaseError) html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>Couldn't check for updates</strong>. ${escapeHtml(state.releaseError)} Check the boat computer's internet connection and try again.</div></div>`;
   else if (!state.releaseChecked) html = `<p class="muted">Not checked yet. Nothing is contacted until you press the button.</p>`;
-  else if (!available.length) html = `<div class="banner ok" role="status"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>You're up to date on ${escapeHtml(state.installedVersion)}</strong><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;
+  else if (!available.length) html = `<div class="banner ok"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>You're up to date on ${escapeHtml(state.installedVersion)}</strong><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;
   else {
-    html = `<div class="banner info" role="status"><span class="icon" aria-hidden="true">&#8593;</span><div class="msg"><strong>${escapeHtml(available[0].version)} is available</strong> <span class="muted">(you have ${escapeHtml(state.installedVersion)})</span><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;
+    html = `<div class="banner info"><span class="icon" aria-hidden="true">&#8593;</span><div class="msg"><strong>${escapeHtml(available[0].version)} is available</strong> <span class="muted">(you have ${escapeHtml(state.installedVersion)})</span><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;
     html += available.map((release) => `<div class="release-item"><h3>${escapeHtml(release.name)}${release.prerelease ? " (early test release)" : ""}</h3><p><a href="${releaseUrl(release.html_url)}" target="_blank" rel="noreferrer">Read the release notes on GitHub</a></p>${release.resume === true ? `<p class="muted">This update ${resumeDate()} and did not finish.</p>` : ""}<button type="button" class="primary" data-install="${escapeHtml(release.id)}">${release.resume === true ? "Finish this update" : `Back up &amp; install ${escapeHtml(release.version)}`}</button><span class="hint">Takes a backup first, then installs. The Control Panel may restart and this page will reconnect by itself. Boat services pause briefly.</span></div>`).join("");
     if (state.releaseChannel === "lab") html += `<p class="small warn-text">Early test releases are for testing. Read the release notes before installing.</p>`;
   }
@@ -1478,6 +1517,54 @@ async function installRelease(releaseId) {
 
 const slug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
+// Help is rendered as text nodes, with only these known values receiving a
+// visual code treatment. Unknown backticks and markup remain literal text.
+const HELP_CODE_TOKENS = [
+  "sudo vesselstackctl panel-access local", "sudo vesselstackctl panel-access lan",
+  "sudo vesselstackctl remote enable", "sudo vesselstackctl lan", "configuration.yaml",
+  "tailscale serve", "127.0.0.1", "0.0.0.0", "http",
+];
+
+function helpTokenAt(text, index, tokens) {
+  for (const token of tokens) {
+    if (text.slice(index, index + token.length) !== token) continue;
+    const before = index === 0 ? "" : text[index - 1];
+    const after = text[index + token.length] || "";
+    const afterNext = text[index + token.length + 1] || "";
+    const beforePrev = index > 1 ? text[index - 2] : "";
+    const adjacentWord = /[A-Za-z0-9_-]/;
+    if (adjacentWord.test(before) || adjacentWord.test(after)) continue;
+    if ((before === "." && adjacentWord.test(beforePrev)) || (after === "." && adjacentWord.test(afterNext))) continue;
+    if ((before === "/" && adjacentWord.test(beforePrev)) || (after === "/" && adjacentWord.test(afterNext))) continue;
+    return token;
+  }
+  return "";
+}
+
+function hydrateHelpSpan(span, text, extraTokens = []) {
+  const tokens = [...new Set([...HELP_CODE_TOKENS, ...extraTokens])].sort((a, b) => b.length - a.length);
+  const source = String(text);
+  span.replaceChildren();
+  let plain = "";
+  const flush = () => { if (plain) { span.appendChild(document.createTextNode(plain)); plain = ""; } };
+  for (let index = 0; index < source.length;) {
+    const token = helpTokenAt(source, index, tokens);
+    if (!token) { plain += source[index++]; continue; }
+    flush();
+    const code = document.createElement("code");
+    code.className = "inline";
+    code.textContent = token;
+    span.appendChild(code);
+    index += token.length;
+  }
+  flush();
+}
+
+function hydrateHelp(container, fields = []) {
+  const descriptions = Object.fromEntries(fields.map((item) => [`setting-${item.key}-help`, item.description || ""]));
+  container.querySelectorAll(".help").forEach((span) => hydrateHelpSpan(span, descriptions[span.id] || span.textContent, fields.map((item) => item.key)));
+}
+
 function fieldMarkup(spec, value) {
   const id = `setting-${spec.key}`;
   const help = spec.description ? `<span class="help" id="${id}-help">${escapeHtml(spec.description)}</span>` : "";
@@ -1509,6 +1596,94 @@ function fieldMarkup(spec, value) {
   return `<div class="field ${spec.kind}"><label for="${id}">${escapeHtml(spec.label)}${tag}</label>${input}${error}${help}${saved}${clear}</div>`;
 }
 
+const PROVIDER_FIELDS = {
+  OLLAMA_HOST: "ollama", BOAT_CHAT_BASE_URL: "openai_compatible", BOAT_CHAT_API_KEY: "openai_compatible",
+  OPENAI_API_KEY: "openai", AI_GATEWAY_API_KEY: "vercel", AWS_REGION: "bedrock",
+  AWS_ACCESS_KEY_ID: "bedrock", AWS_SECRET_ACCESS_KEY: "bedrock", GOOGLE_API_KEY: "google", GOOGLE_CLOUD_PROJECT: "google",
+};
+
+function updateProviderFields() {
+  const primary = $("#setting-BOAT_CHAT_PROVIDER")?.value;
+  const fallback = $("#setting-BOAT_CHAT_FALLBACK_PROVIDER")?.value;
+  const show = (key, visible) => {
+    const control = $(`#setting-${key}`);
+    const field = control?.closest(".field");
+    if (!field) return;
+    field.hidden = !visible;
+    if (!visible) clearFieldError(control);
+  };
+  show("BOAT_CHAT_MODEL", primary && primary !== "local");
+  show("BOAT_CHAT_FALLBACK_MODEL", fallback && fallback !== "local");
+  for (const [key, provider] of Object.entries(PROVIDER_FIELDS)) {
+    show(key, provider === primary || provider === fallback);
+  }
+}
+
+function webVisibility(spec) {
+  return `<div class="field wide" role="radiogroup" aria-labelledby="web-visibility-label" aria-describedby="web-visibility-help">
+    <strong id="web-visibility-label">${escapeHtml(spec.label)}</strong>
+    <div class="row"><label class="optcheck"><input type="radio" name="web-visibility" value="127.0.0.1">This computer only</label>
+    <label class="optcheck"><input type="radio" name="web-visibility" value="0.0.0.0">Devices on the boat network</label></div>
+    <span class="help" id="web-visibility-help">This affects Grafana, Homepage and AIS-catcher. The network choice shares them on every network connection. Use it only on trusted networks with your firewall on.</span>
+    <span id="web-custom" class="small" hidden>You set a specific address in Advanced.</span></div>`;
+}
+
+function syncWebVisibility(control) {
+  const address = $("#setting-VESSELSTACK_WEB_BIND_ADDRESS");
+  if (!address) return;
+  if (control?.name === "web-visibility") {
+    address.value = control.value;
+    clearFieldError(address);
+  }
+  // An empty setting uses the existing Compose default. Leave the saved value alone.
+  const value = address.value.trim() || "0.0.0.0";
+  $$('[name="web-visibility"]').forEach((radio) => { radio.checked = radio.value === value; });
+  $("#web-custom").hidden = ["127.0.0.1", "0.0.0.0"].includes(value);
+}
+
+function sectionFields(specs, values, advancedSection) {
+  const regular = [], advanced = [];
+  for (const spec of specs) {
+    const value = values[spec.key];
+    if (spec.key === "VESSELSTACK_WEB_BIND_ADDRESS") {
+      regular.push(webVisibility(spec));
+      advanced.push(fieldMarkup({ ...spec, label: "Web page IPv4 address" }, value));
+    } else if (!advancedSection && (spec.kind === "port" || ["VESSELSTACK_FIREWALL_ALLOW_TCP", "VESSELSTACK_FIREWALL_ALLOW_UDP"].includes(spec.key))) {
+      advanced.push(fieldMarkup(spec, value));
+    } else regular.push(fieldMarkup(spec, value));
+  }
+  const fields = (items) => `<div class="fields">${items.join("")}</div>`;
+  return fields(regular) + (advanced.length ? `<details class="disc"><summary>Advanced</summary>${fields(advanced)}</details>` : "");
+}
+
+function signalAdminUrl(raw) {
+  try {
+    const url = new URL(raw);
+    if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return "";
+    url.protocol = url.protocol.replace(/^ws/, "http");
+    if (isLoopback(url.hostname) && location.hostname && !isLoopback(location.hostname)) url.hostname = location.hostname;
+    url.username = url.password = url.search = url.hash = "";
+    url.pathname = url.pathname.replace(/(?:\/signalk)?\/*$/, "") + "/admin/";
+    return url.href;
+  } catch (_error) { return ""; }
+}
+
+function renderVesselTwin(values) {
+  const enabled = values.SIGNALK_VESSELTWIN_PRELOAD;
+  $("#vesseltwin-install").textContent = values.SIGNALK_MODE === "existing"
+    ? "VesselStack leaves your existing Signal K server unchanged. Check for VesselTwin for Signal K in its Appstore."
+    : enabled === "true" ? "VesselTwin for Signal K is included in your installation settings. Check Signal K to confirm it is installed."
+    : enabled === "false" ? "VesselStack skips installing VesselTwin for Signal K. If you installed it earlier, it stays installed."
+    : "Check the Signal K Appstore to see if VesselTwin for Signal K is installed.";
+  const link = $("#vesseltwin-admin");
+  const note = $("#vesseltwin-admin-note");
+  const target = signalAdminUrl(values.SIGNALK_URL);
+  link.hidden = !target;
+  note.hidden = !(target && isLoopback(location.hostname) && isLoopback(new URL(target).hostname));
+  if (target) link.href = target;
+  else link.removeAttribute("href");
+}
+
 function renderConfiguration(config) {
   $$("#config-form details[data-section]").forEach((item) => { if (item.open) state.openSections.add(item.dataset.section); });
   const names = (config.sections || []).map((item) => item.name);
@@ -1516,15 +1691,24 @@ function renderConfiguration(config) {
   const info = Object.fromEntries((config.sections || []).map((item) => [item.name, item]));
   const bySection = (name) => config.fields.filter((item) => item.section === name);
   const displaysLink = (name) => name === "Displays" ? `<p class="small"><button type="button" class="linklike" data-tab-link="displays">Choose what each display shows on the Displays tab &rarr;</button></p>` : "";
-  const body = (name) => `${displaysLink(name)}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}<div class="fields">${bySection(name).map((spec) => fieldMarkup(spec, config.values[spec.key])).join("")}</div>`;
+  const body = (name) => `${displaysLink(name)}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}${sectionFields(bySection(name), config.values, info[name]?.advanced)}`;
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
   const jump = `<nav class="jump" aria-label="Jump to a settings section">${common.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}${advanced.length ? `<span class="grp">Advanced</span>` : ""}${advanced.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}</nav>`;
   const commonHtml = common.map((name) => `<section class="card sect" id="s-${slug(name)}" data-section="${escapeHtml(name)}"><h2>${escapeHtml(name)}</h2><p class="lead">${escapeHtml(info[name]?.lead || "")}</p>${body(name)}</section>`).join("");
   const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a section only if you know you need it.</p>${advanced.map((name) => `<details class="sect" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body"><p class="small">${escapeHtml(info[name]?.lead || "")}</p>${body(name)}</div></details>`).join("")}</div>` : "";
   $("#config-form").innerHTML = `${jump}<div class="settings-body">${commonHtml}${advancedHtml}</div>`;
-  $("#config-form").oninput = (event) => { clearFieldError(event.target); updateConfigStatus(); };
-  $("#config-form").onchange = (event) => { clearFieldError(event.target); updateConfigStatus(); };
+  hydrateHelp($("#config-form"), config.fields);
+  updateProviderFields();
+  syncWebVisibility();
+  renderVesselTwin(config.values);
+  $("#config-form").oninput = $("#config-form").onchange = (event) => {
+    const control = event.target;
+    clearFieldError(control);
+    if (["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) updateProviderFields();
+    if (["web-visibility", "VESSELSTACK_WEB_BIND_ADDRESS"].includes(control.name)) syncWebVisibility(control);
+    updateConfigStatus();
+  };
   updateConfigStatus();
   updateScrollSpy();
 }
@@ -1575,10 +1759,10 @@ function currentSettings() {
   // Read editable controls directly: busy-state disables the form, and unchecked
   // switches are absent from FormData, so neither can be left to the browser.
   $$("#config-form input[name], #config-form select[name]").forEach((control) => {
-    if (control.dataset.readOnly === "true") return;
+    if (control.dataset.readOnly === "true" || control.name === "web-visibility" || control.closest?.(".field")?.hidden) return;
     settings[control.name] = control.dataset.bool === "true" ? String(Boolean(control.checked)) : control.value;
   });
-  $$('[data-clear-secret]').forEach((checkbox) => { if (checkbox.checked) settings[checkbox.dataset.clearSecret] = null; });
+  $$('[data-clear-secret]').forEach((checkbox) => { if (checkbox.checked && !checkbox.closest?.(".field")?.hidden) settings[checkbox.dataset.clearSecret] = null; });
   return settings;
 }
 
@@ -1619,11 +1803,11 @@ function updateConfigStatus() {
   });
   const stateNode = $("#sb-state");
   let cleanState = "No unsaved edits";
-  let cleanNote = state.config ? "Apply updates service configuration and may restart services" : "";
+  let cleanNote = "";
   if (state.configApply?.revision === state.configRevision) {
     if (state.configApply.status === "running") { cleanState = "Applying saved settings…"; cleanNote = "The Control Panel is checking the apply operation"; }
     else if (state.configApply.status === "uncertain") { cleanState = "Apply status unavailable"; cleanNote = "Controls stay locked while the Control Panel checks again"; }
-    else if (state.configApply.status === "saved") { cleanState = "Saved to disk"; cleanNote = "Choose Apply to update the service configuration"; }
+    else if (state.configApply.status === "saved") { cleanState = "Saved to disk"; cleanNote = "Choose Apply to put your saved settings into effect."; }
     else if (state.configApply.status === "applied") { cleanState = "Apply completed"; cleanNote = "Check Home for service status and verify the setting in the affected service"; }
     else if (state.configApply.status === "failed") { cleanState = "Apply failed"; cleanNote = "Check the details, fix the cause, then apply again"; }
     else if (state.configApply.status === "rejected") { cleanState = "Apply was rejected"; cleanNote = "Fix the cause, then apply again"; }
@@ -1631,14 +1815,29 @@ function updateConfigStatus() {
   const statusText = count ? `Unsaved changes (${count})${invalid ? ` · ${invalid} need${invalid === 1 ? "s" : ""} fixing` : ""}` : cleanState;
   if (stateNode.textContent !== statusText) stateNode.textContent = statusText;
   stateNode.className = `state${invalid ? " err" : count ? " dirty" : ""}`;
-  $("#sb-note").textContent = count ? "Save first to apply" : cleanNote;
+  const pending = state.configApply?.revision === state.configRevision && state.configApply.status !== "applied";
+  $("#savebar").hidden = !count && !pending;
+  $("#sb-note").textContent = count ? "Applying changes may restart affected systems." : cleanNote;
+  $("#sb-apply").textContent = count ? "Save and apply" : "Apply";
   $("#rollback-note").textContent = state.rollbackPath ? `Previous settings were kept at ${state.rollbackPath}` : "";
-  $("#sb-apply").disabled = count > 0 || state.busy || state.saving;
+  $("#sb-apply").disabled = (!count && !pending) || state.busy || state.saving ||
+    (pending && ["running", "uncertain"].includes(state.configApply.status));
+  const applySaved = $("#apply-saved");
+  if (applySaved) applySaved.disabled = Boolean(count || state.busy || state.saving || ["running", "uncertain"].includes(state.configApply?.status));
   $("#sb-save").disabled = !count || state.busy || state.saving;
   $("#sb-discard").disabled = !count || state.busy || state.saving;
 }
 
-async function saveConfiguration() {
+async function applyConfiguration() {
+  if ($("#sb-apply").disabled) return;
+  if (!isConfigDirty()) return runAction("apply");
+  const session = state.session;
+  if (!(await ask({ ...CONFIRMS.apply, title: "Save and apply your changes?", ok: "Save and apply" }))) return;
+  if (session !== state.session || state.busy || state.saving || !signedIn()) return;
+  if (await saveConfiguration(true) && session === state.session && signedIn()) await startOperation({ action: "apply" });
+}
+
+async function saveConfiguration(apply = false) {
   if (!isConfigDirty()) return toast("No settings changes to save.");
   const current = currentSettings();
   const session = state.session;
@@ -1663,14 +1862,17 @@ async function saveConfiguration() {
   try {
     const result = await api("/api/config", { method: "POST", body: JSON.stringify({ settings }) });
     if (session !== state.session || !signedIn()) return;
+    if (!result.configuration?.fields || !result.configuration.values) throw new Error("Could not confirm your saved settings. Check Settings before applying changes.");
     state.config = result.configuration;
     state.configRevision += 1;
     state.configApply = { revision: state.configRevision, status: "saved" };
+    try { sessionStorage.setItem(APPLY_PENDING_KEY, "1"); } catch (_error) { /* keep the in-memory reminder */ }
     renderConfiguration(state.config);
     if (result.backup) state.rollbackPath = result.backup;
     updateConfigStatus();
     const notes = Array.isArray(result.notes) && result.notes.length ? ` ${result.notes.join(" ")}` : "";
-    toast(`Settings saved. Nothing has changed on the boat yet. Press Apply to put them into effect.${notes}`);
+    if (!apply || notes) toast(`Settings saved.${apply ? "" : " Choose Apply to put them into effect."}${notes}`);
+    return true;
   } catch (error) {
     if (session !== state.session || !signedIn()) return;
     if (error.status === 401) { requireReauth("Your session ended."); return; }
@@ -1747,13 +1949,13 @@ function firmwareChip(readiness) {
   const firmware = readiness?.firmware;
   const flash = readiness?.last_flash || null;
   const status = firmware?.status;
-  if (flash && flash.ok === false) return { state: "flash-failed", label: "Last flash failed", tone: "bad", hint: "The last attempt to flash this display did not finish. Try again." };
+  if (flash && flash.ok === false) return { state: "flash-failed", label: "Sending failed", tone: "bad", hint: "Check that your display has power, then try again." };
   // The image on the screen was built from today's settings (even when it is the older, rolled-back build).
   if (flash && flash.matches_settings === true) return { state: "on-screen", label: "Firmware sent", tone: "good", hint: "The last upload matches your saved settings. Check the display for live readings." };
-  if (status === "none") return { state: "not-built", label: "Not built", tone: "warn", hint: "No firmware has been built for this display yet." };
+  if (status === "none") return { state: "not-built", label: "Not on the screen yet", tone: "warn", hint: "Choose Apply to screen to prepare and send your settings." };
   if (status === "outdated") return { state: "outdated", label: "Changes not on screen", tone: "warn", hint: "The settings changed after the firmware was built. Press Apply to screen to show them." };
   if (status === "current") {
-    if (!flash) return { state: "never-flashed", label: "Never flashed", tone: "warn", hint: "Firmware is built but has not been sent to the display from this computer." };
+    if (!flash) return { state: "never-flashed", label: "Not on the screen yet", tone: "warn", hint: "Your settings are ready to send. Choose Apply to screen." };
     if (flash.matches_settings === false || (flash.matches_settings === undefined && flash.built_at_utc !== firmware.built_at_utc)) return { state: "outdated", label: "Changes not on screen", tone: "warn", hint: "A newer build exists than the one that was sent. Press Apply to screen to show it." };
     return { state: "on-screen", label: "Firmware sent", tone: "good", hint: "The last upload matches your saved settings. Check the display for live readings." };
   }
@@ -1770,19 +1972,26 @@ const formatBytes = (value) => {
 function readinessItems(id, readiness) {
   const r = readiness || {};
   const items = [];
-  const add = (key, state, label, hint = "", command = "") => items.push({ key, state, label, hint, command });
+  const add = (key, state, label, hint = "", command = "", mono = []) => items.push({ key, state, label, hint, command, mono });
   add("enabled", r.displays_enabled ? "ok" : "todo", r.displays_enabled ? "Display bridge enabled in Settings" : "Boat data is unavailable while the display bridge is off",
-    r.displays_enabled ? "" : "Turn on “Enable instrument displays” in Settings, then Save and Apply.");
+    r.displays_enabled ? "" : "Turn on “Enable instrument displays” in Settings, then choose Save and apply.");
   if (r.secrets_readable === false) add("secrets", "unknown", "Display passwords could not be checked", "The Control Panel cannot read the displays secrets file, so the password and Wi-Fi checks below are unknown.");
   add("mqtt", r.secrets_readable === false ? "unknown" : r.mqtt_password_stored ? "ok" : "todo",
     r.mqtt_password_stored ? "This display has its own data password" : "This display has no data password yet",
-    r.mqtt_password_stored ? "" : "Create one (the display must then be flashed with it).", r.mqtt_password_stored ? "" : `sudo vesselstackctl display rotate ${id}`);
+    r.mqtt_password_stored ? "" : "Create a password, then choose Apply to screen to send it to your display.", r.mqtt_password_stored ? "" : `sudo vesselstackctl display rotate ${id}`);
   add("wifi", r.secrets_readable === false ? "unknown" : r.wifi_stored ? "ok" : "todo",
     r.wifi_stored ? "Wi-Fi details are stored" : "Wi-Fi details are not stored",
     r.wifi_stored ? "" : "The display needs the boat Wi-Fi name and password. They are typed on the boat computer so they never pass through this page.", r.wifi_stored ? "" : "sudo vesselstackctl display wifi");
   const lanBinding = r.data_bind_non_loopback === true;
+  const hasSettingsPath = typeof r.settings_path === "string" && r.settings_path.trim();
+  const settingsPath = hasSettingsPath ? r.settings_path.trim() : "vesselstack.env";
+  const serverHint = typeof r.data_bind_hint === "string" ? r.data_bind_hint.trim() : "";
+  const safeHint = serverHint && !/\blan\s+all\b|firewall/i.test(serverHint)
+    ? serverHint.replace(/(?<![\w./-])vesselstack\.env\b/gi, () => settingsPath)
+    : `On the boat computer, set only MQTT_BIND_ADDRESS in ${settingsPath} to the computer’s IPv4 address on your trusted boat network, then run the installer again.`;
+  const networkHint = !serverHint || !hasSettingsPath || safeHint.includes(settingsPath) ? safeHint : `${safeHint} Your settings file is ${settingsPath}.`;
   add("network", lanBinding ? "ok" : "todo", lanBinding ? "MQTT is configured to listen on the network" : "MQTT is configured for this computer only",
-    lanBinding ? "Check the screen for live readings after upload." : (r.data_bind_hint || "A display on the network needs access to MQTT."), lanBinding ? "" : "sudo vesselstackctl lan all --yes");
+    lanBinding ? "Check the screen for live readings after upload." : networkHint, "", [settingsPath, "MQTT_BIND_ADDRESS"]);
   if (r.docker_available === false) add("docker", "todo", "Docker is not available", "Building firmware on this computer needs Docker. You can instead export the project and build it elsewhere.", `sudo vesselstackctl display export ${id} --output FILE`);
   else if (r.docker_available === true) {
     if (r.esphome_image_present === false) add("image", "todo", "The firmware builder is not downloaded yet", "The first build downloads it, which needs an internet connection and a few minutes.");
@@ -1819,7 +2028,7 @@ const liveRowsByPath = (catalog) => {
 // A live number is shown only when the catalog converted it the same way this item does.
 function liveValue(info, live) {
   const row = info.kind === "instrument" ? live?.get(liveValueKey(info.path, info.convert)) : null;
-  if (!row || row.value === undefined || row.value === null || !Number.isFinite(Number(row.value))) return "—";
+  if (!row || row.value === undefined || row.value === null || !Number.isFinite(Number(row.value))) return "…";
   return Number(row.value).toFixed(info.precision);
 }
 
@@ -2004,10 +2213,15 @@ function checklist(entry) {
   const id = displayId(entry);
   const items = readinessItems(id, entry.readiness);
   const mark = { ok: "✓", todo: "!", unknown: "?" };
+  const renderHint = (text, values) => {
+    const escaped = (values || []).filter(Boolean).map((value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const parts = escaped.length ? text.split(new RegExp(`(${escaped.join("|")})`)) : [text];
+    return parts.map((part, index) => index % 2 ? h("span", { class: "mono", text: part }) : part);
+  };
   return h("ul", { class: "checks" }, items.map((item) => h("li", { class: `check ${item.state}` },
     h("span", { class: "mark", "aria-hidden": "true", text: mark[item.state] }),
     h("div", {}, h("strong", { text: item.label }), h("span", { class: "sr", text: item.state === "ok" ? " (done)" : item.state === "todo" ? " (needs attention)" : " (unknown)" }),
-      item.hint ? h("p", { class: "small", text: item.hint }) : null,
+      item.hint ? h("p", { class: "small" }, renderHint(item.hint, item.mono)) : null,
       item.command ? h("code", { text: item.command }) : null))));
 }
 
@@ -2093,9 +2307,10 @@ function renderDisplays() {
   root.textContent = "";
   if (d.error) {
     $("#displays-status").textContent = "";
-    $("#displays-status").append(h("div", { class: "banner fail", role: "alert" }, h("span", { class: "icon", "aria-hidden": "true", text: "!" }), h("div", { class: "msg", text: d.error })));
+    $("#displays-status").append(h("div", { class: "banner fail" }, h("span", { class: "icon", "aria-hidden": "true", text: "!" }), h("div", { class: "msg", text: d.error })));
   } else {
-    $("#displays-status").textContent = d.loading ? "Loading displays…" : "";
+    $("#displays-status").textContent = "";
+    if (d.loading) $("#displays-status").append(h("span", { text: "Loading displays…" }));
   }
   if (d.loaded && !d.error && !d.list.length) {
     root.append(h("div", { class: "card flat empty" }, h("h2", { text: "No displays yet" }), h("p", { text: "Add your first display from the boat computer, then come back here to see its pages and preview." }), h("code", { text: "sudo vesselstackctl display add helm --board BOARD --name Helm" })));
@@ -2749,10 +2964,10 @@ function renderHistory() {
   const history = d.history;
   if (!history) return;
   if (history.loading) { root.append(h("p", { class: "muted", text: "Loading…" })); return; }
-  if (history.error) { root.append(h("p", { class: "small warn-text", role: "alert", text: history.error })); return; }
+  if (history.error) { root.append(h("p", { class: "small warn-text", text: history.error })); return; }
   if (d.restored) {
     const names = d.list.filter((entry) => entry.readiness?.firmware?.rollback_possible).map((entry) => entry);
-    root.append(h("div", { class: "banner ok", role: "status" }, h("span", { class: "icon", "aria-hidden": "true", text: "✓" }),
+    root.append(h("div", { class: "banner ok" }, h("span", { class: "icon", "aria-hidden": "true", text: "✓" }),
       h("div", { class: "msg" }, "The settings were restored. A screen shows them again after you press Apply to screen.",
         names.length ? h("div", {}, "The previous firmware is still stored, so you can put it back without building: ", names.map((entry) => h("button", { type: "button", "data-act": "rollback", "data-display": displayId(entry), text: `Put previous firmware back on ${displayName(entry)}` }))) : null)));
   }
@@ -3057,11 +3272,12 @@ function addRowFromBrowser(rowId) {
 $("#login-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const token = normalizeToken($("#token").value);
-  if (!token) { loginError("Paste the token first. It is the long value after CONTROL_PANEL_TOKEN= on the boat computer."); $("#token").focus(); return; }
+  if (!token) { loginError("Paste the token first. It is the long value after CONTROL_PANEL_TOKEN= on the boat computer.", "token"); $("#token").focus(); return; }
   loginError("");
   state.token = token;
   unlock();
 });
+$("#pair-code").addEventListener("input", () => loginError(""));
 $("#token").addEventListener("input", () => loginError(""));
 $("#passphrase").addEventListener("input", () => loginError(""));
 $("#passphrase-form").addEventListener("submit", (event) => { event.preventDefault(); passphraseLogin(); });
@@ -3083,15 +3299,6 @@ const tabsMore = $(".tabs-more");
 
 function syncTabsMode() {
   const compact = Boolean(compactTabs?.matches);
-  const tabs = $(".tabs");
-  if (tabs) {
-    if (compact) tabs.removeAttribute("role");
-    else tabs.setAttribute("role", "tablist");
-  }
-  $$(".tab-panel").forEach((panel) => {
-    if (compact) panel.removeAttribute("role");
-    else panel.setAttribute("role", "tabpanel");
-  });
   if (tabsMore) tabsMore.open = !compact;
   setTabSelection($("[data-tab].active")?.dataset.tab || "home");
 }
@@ -3174,7 +3381,8 @@ $("#history-panel").addEventListener("toggle", (event) => { if (event.target.ope
 $("#catalog-search").addEventListener("input", (event) => { state.displays.query = event.target.value; renderDataBrowser(); });
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });
 $("#retry").addEventListener("click", () => { state.reconnectAttempts = 0; clearTimeout(state.reconnectTimer); refreshStatus(); });
-$("#sb-save").addEventListener("click", saveConfiguration);
+$("#sb-save").addEventListener("click", () => saveConfiguration());
+$("#sb-apply").addEventListener("click", applyConfiguration);
 $("#sb-discard").addEventListener("click", discardEdits);
 $("#run-update").addEventListener("click", () => runAction("update", { source_directory: $("#update-source").value.trim() }));
 $("#check-releases").addEventListener("click", checkReleases);
@@ -3189,11 +3397,6 @@ $("#include-lab").addEventListener("change", () => {
   renderUpdates();
 });
 $("#lock").addEventListener("click", () => lock());
-$("#component-search").addEventListener("input", (event) => { state.componentQuery = event.target.value; renderComponents(state.components, true); });
-$$("[data-component-filter]").forEach((button) => button.addEventListener("click", () => {
-  state.componentFilter = button.dataset.componentFilter;
-  renderComponents(state.components, true);
-}));
 // Waking a phone or regaining the network should not wait out the retry timer.
 function reconnectNow() {
   if (!signedIn()) return;

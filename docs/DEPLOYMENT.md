@@ -77,7 +77,7 @@ packages offline and tells you what is missing), then:
 For a first offline install, review the managed Signal K preload and displays
 bridge prerequisites in section 3.5.3; a bundle alone cannot provide a first
 offline plugin or bridge-virtualenv installation. From 0.11.1 a missing
-VesselTwin plugin only produces a warning (0.11.0 and earlier stop).
+VesselTwin for Signal K package only produces a warning. See the [changelog](../CHANGELOG.md) for earlier release behavior.
 
 ```bash
 sudo bash get-vesselstack.sh --offline --bundle /path/to/offline-bundle \
@@ -784,7 +784,7 @@ changed by this command.
   7. Confirm a restore that is running normally is not touched: during a restore, run `sudo systemctl daemon-reload` and `sudo systemctl start multi-user.target` in a second session. The restore must finish, and `/var/lib/vesselstack/restore/boot-recovery` must not appear.
   8. Record in your private lab notes how long the boot took with a pending journal compared with a normal boot. Do not attach logs or paths that contain vessel data.
 - [ ] Lab, 0.9.0: **leftover units after going back.** After restoring an older-release backup (the 0.8.0 backup from section 3.5.1) or rolling back from a newer one, run `systemctl list-units 'vesselstack-*' --all --plain --no-legend` and `sudo vesselstackctl doctor`. Expect the restore to have listed the managed features the older release does not have under "Turned off because the restored version does not have them" (for example scheduled backups and Telegram alerts for a 0.8.0 archive). Record whether any `vesselstack-*` unit that the installed release does not ship is still installed or enabled (`systemctl list-unit-files 'vesselstack-*'`), and file an issue if so. **[read-only]** after the restore itself.
-- [ ] Lab, 0.9.0: **new optional features, each off by default.** Enable, check and disable each one on the lab Pi only, and leave it off afterwards. Settings go in `vesselstack.env` or the Control Panel Settings page; rerun the installer (or **Apply**) after a change. **[MUTATES HOST]**
+- [ ] Lab, 0.9.0: **new optional features, each off by default.** Enable, check and disable each one on the lab Pi only, and leave it off afterwards. Settings go in `vesselstack.env` or the Control Panel Settings page; rerun the installer (or **Apply saved settings**) after a change. **[MUTATES HOST]**
   - Telegram alerts ([Alerts](REFERENCE.md#alerts)): set `ALERTS_ENABLE=true` and `ALERT_TELEGRAM_CHAT_IDS`, check with `sudo vesselstackctl alerts test` and `alerts status`, disable with `ALERTS_ENABLE=false` (or `sudo systemctl disable --now vesselstack-alerts.timer`). The separate "Ask Boat Chat from Telegram" switch is `TELEGRAM_ENABLE`.
   - Tailscale remote access ([Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale)): `sudo vesselstackctl remote enable --dry-run`, then `remote enable` (needs internet), check with `sudo vesselstackctl remote status`, disable with `sudo vesselstackctl remote disable --purge`.
   - Node-RED ([Node-RED (optional)](REFERENCE.md#node-red-optional)): `NODERED_ENABLE=true`; `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1880/flows` must print `401` and `sudo vesselstackctl doctor` shows no Node-RED WARN; disable with `NODERED_ENABLE=false` (flows in `${VESSELSTACK_DATA}/node-red` are kept).

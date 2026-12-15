@@ -35,6 +35,31 @@ Open the Pi URL printed by the installer or `vesselstackctl` from a trusted boat
 
 Without a configured model provider, the app still gathers and returns local context so telemetry plumbing can be tested.
 
+Every web answer shows an answer summary with the answer time, reading count and
+age of the oldest timed reading. Open **Sources and reading times** to check up
+to eight labelled readings, their local sources and their observation times. A
+missing source time says **time not reported**, and an answer without readings says **No boat
+readings were used.** The route notice says **Answers are written on the boat.**
+for local providers. Hosted providers say **Answers are written by PROVIDER.
+Readings leave the boat. Position is withheld.** and require confirmation when
+you save them as primary or fallback. A model outage returns HTTP `503` from
+`POST /api/chat`. You can inspect the gathered readings and choose **Retry question**.
+The failed answer stays out of conversation history.
+
+For example, a fictional answer might say “Answered 12:45. 3 readings, oldest under 1 min ago.”
+A row in **Sources and reading times** might say “House battery charge: 82 % · Signal K · today 12:45”.
+Times use your boat's time zone.
+
+**Overview** shows only readings you set up. Expand “N more readings can be set up.”
+to see what you can add. Equipment that goes quiet after reporting shows
+**Not reporting**. With no checks, you see **Nothing is being checked yet**.
+When checks are clear, you see **Nothing needs attention** and a count, for
+example “Based on 3 readings. Boat Chat only knows about what is set up.”
+The [interface guide](../docs/BOAT_CHAT.md#a-tour-of-the-interface) explains
+**Connected**, **Limited data**, **Status outdated** and **Offline**.
+
+Browser alerts work only while the page is open and are not an alarm.
+
 ## Context strategy
 
 Boat Chat keeps context in tiers so common questions stay fast and small local models do not have to infer stable facts from long runbooks:
@@ -58,7 +83,12 @@ Complex questions use semantic signal groups instead of requiring every query wo
 
 Current Signal K values are converted to the configured `BOAT_UNITS` display units before model reasoning, and timestamps use the effective `BOAT_TIMEZONE` configured at service startup. Source instants, offsets, and unit labels remain authoritative; unknown units are not guessed. Nearby-vessel/AIS questions use the Signal K `/vessels` feed and include target distance, speed, course, position timestamp, and staleness. Home Assistant contributes current states, unavailable/stale review lists, and relevant retained state transitions for complex alert, shore-power, trip, bilge, and service questions.
 
-The web and Telegram clients send the last few conversation turns with each request. A short answer to a clarification, such as `last 30 days`, is combined with the prior user question instead of being treated as a new unrelated question. Telegram `/clear` and the web Clear button reset that context.
+The web client sends up to eight conversation turns with each request. A short
+clarification, such as `last 30 days`, is combined with the prior user question
+to understand the follow-up. The Telegram bot also keeps up to eight turns per
+chat and thread on the boat computer. It can use these to identify the topic
+without giving earlier messages to the answer model.
+Telegram `/clear` and the web **Clear** button reset that context.
 
 Basic identity questions such as the boat name, MMSI, call sign, LOA, or beam are answered directly from Tier 0 without calling the LLM. Simple health/status questions such as "is the boat OK?" are answered directly from Home Assistant health entities before falling back to the LLM.
 
@@ -310,12 +340,43 @@ python3 boat-chat/app.py
 
 ## Telegram bot
 
-The Telegram bridge runs as a separate systemd service and calls the local Boat Chat HTTP API. It uses the same provider/model settings as the web app.
+Boat Chat on Telegram is off by default (`TELEGRAM_ENABLE=true` turns it on).
+**Telegram answers are less detailed than answers on the boat.** Telegram
+receives anything you type in a question as you typed it. Boat Chat sends
+your boat's name when you ask which boat it is. Keep private details out of
+your questions.
+
+For boat data, the answer model gets only readings from a fixed list that
+excludes position. It gets standard labels such as “Battery 1 voltage”, UTC
+times, a count of active notifications and whether the boat watch is OK.
+Boat Chat keeps position, routes, anchor and watch details, nearby vessels,
+MMSI, call sign, document text, conversation history and your own sensor
+names out of the model's boat data and Telegram replies. For a follow-up,
+Boat Chat can pass along a topic such as battery without the earlier messages.
+
+The bot does not offer `/nearby`. If you type it, you get the location reply.
+
+| What you ask about | What you see |
+|---|---|
+| Location | “Boat location is available in Boat Chat on the boat.” |
+| Trip summary | “Trip summaries are available in Boat Chat on the boat.” |
+| Other details that need to stay on the boat | “That is available in Boat Chat on the boat.” |
+
+Replies show the answer time and up to five readings with their times.
+If readings are withheld, you see “Some readings are shown only in Boat Chat on the boat.”
+If a backup service answers, you see only “A backup answer service was used.”
+The bot relays only answers the server has marked for Telegram. If the request
+fails or the reply is invalid or unmarked, you see “Boat Chat could not answer your question. Try again shortly.”
+
+The bot runs as a separate service and uses the web app's provider settings.
+It checks for `bridge: telegram` and a valid answer. If the model is unavailable,
+the server can still return a marked HTTP `200` response with an `error` field.
+The bot shows **Tried at** and leaves that exchange out of the conversation history.
 
 1. Create a bot with Telegram BotFather and copy the token.
-2. In Boat Chat Settings, set `Telegram token`.
+2. In Boat Chat Settings, open **Advanced** and set **Telegram bot token**.
 3. Start a chat with the bot and send `/id`.
-4. Copy the returned chat ID into `Telegram chat IDs`.
+4. Copy the returned chat ID into **Telegram chat IDs**.
 5. Set `TELEGRAM_ENABLE=true` through the installer or Control Panel, then install/start the worker. The installer renders and enables `vesselstack-chat-telegram.service`:
 
 ```bash
@@ -324,12 +385,16 @@ sudo systemctl enable --now vesselstack-chat-telegram.service
 
 Useful commands in Telegram:
 
-- `/status` — Boat Chat service and memory status.
-- `/clear` — clear recent conversation context for that chat/thread.
-- `/id` — show the current Telegram chat ID.
-- `/help` — usage summary.
+- `/status` checks Boat Chat and its memory.
+- `/brief` summarises boat status. `/alerts` checks warnings.
+- `/battery` checks the battery and charging. `/engines` compares engines.
+- `/clear` clears the conversation for this chat and thread.
+- `/id` shows the chat ID. `/help` lists commands.
 
-If `TELEGRAM_BOT_TOKEN` is unset, the worker idles and logs that it is waiting for configuration. If `TELEGRAM_ALLOWED_CHAT_IDS` is unset, `/id`, `/help`, and `/status` work, but boat questions are refused until an allowed chat ID is configured.
+Without `TELEGRAM_BOT_TOKEN`, the service waits for you to configure it.
+Only chats in `TELEGRAM_ALLOWED_CHAT_IDS` can ask questions or use `/status`.
+Other chats get at most one reply an hour, including replies to `/id`, `/start`
+and `/help`.
 
 ## Read-only data sources
 

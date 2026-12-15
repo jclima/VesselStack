@@ -33,7 +33,136 @@ os.environ["VESSELSTACK_SYSTEM_ROOT"] = str(panel_system_root)
 sys.path[:0] = [str(ROOT / "displays"), str(ROOT / "tests"), str(ROOT / "tests" / "fixtures")]
 
 
+class OwnerExperienceTests(unittest.TestCase):
+    # The panel can import owner_setup directly or load it from the worktree.
+    owner_setup = sys.modules[panel.owner_setup_read.__module__] if panel.owner_setup_read.__module__ in sys.modules else panel._owner_setup_module
+
+    def test_settings_help_explains_private_network_and_on_page_actions(self) -> None:
+        fields = {item["key"]: item for item in panel.FIELDS}
+        self.assertEqual(fields["REMOTE_PANEL_SERVE"]["kind"], "boolean")
+        self.assertEqual(fields["REMOTE_ACCESS"]["kind"], "select")
+        tailnet = fields["REMOTE_PANEL_SERVE"]["description"]
+        self.assertIn("private Tailscale network (your tailnet)", tailnet)
+        self.assertIn("this computer only (127.0.0.1)", tailnet)
+        home_assistant = fields["HOMEASSISTANT_BIND_ADDRESS"]["description"]
+        self.assertLess(home_assistant.index("Choose Save and apply"), home_assistant.index("sudo vesselstackctl lan"))
+        self.assertIn("configuration.yaml", home_assistant)
+        panel_host = fields["CONTROL_PANEL_HOST"]["description"]
+        self.assertLess(panel_host.index("choose Save only"), panel_host.index("sudo vesselstackctl panel-access lan"))
+        self.assertIn("127.0.0.1", panel_host)
+
+    def test_equipment_display_reading_converts_units_without_changing_raw_identity(self) -> None:
+        reading = {"id": "a" * 64, "value": 1.2345, "unit": "m", "raw_value": 1.2345, "raw_unit": "m"}
+        customary = panel.display_reading(reading, {"BOAT_UNITS": "us_customary"})
+        metric = panel.display_reading(reading, {"BOAT_UNITS": "nautical"})
+        self.assertEqual((customary["value"], customary["unit"]), (4.1, "ft"))
+        self.assertEqual((metric["value"], metric["unit"]), (1.2, "m"))
+        self.assertEqual((customary["raw_value"], customary["raw_unit"], customary["id"]), (1.2345, "m", "a" * 64))
+
+    def test_equipment_display_reading_rounds_voltage_to_two_decimals(self) -> None:
+        reading = {"value": 12.3456, "unit": "V", "raw_value": 12.3456, "raw_unit": "V"}
+        shown = panel.display_reading(reading, {})
+        self.assertEqual((shown["value"], shown["unit"]), (12.35, "V"))
+
+    def test_equipment_display_reading_keeps_speeds_in_knots(self) -> None:
+        reading = {"value": 1.2345, "unit": "m/s", "raw_value": 1.2345, "raw_unit": "m/s"}
+        for units in ("us_customary", "metric", "nautical", ""):
+            with self.subTest(units=units):
+                shown = panel.display_reading(reading, {"BOAT_UNITS": units})
+                self.assertEqual((shown["value"], shown["unit"]), (2.4, "kn"))
+
+    def test_owner_setup_evidence_preserves_raw_reading_fields(self) -> None:
+        candidate = {"value": 4.1, "unit": "ft", "raw_value": 1.25, "raw_unit": "m",
+                     "observed_at": "2026-12-07T11:59:00Z", "source": "Signal K",
+                     "source_path": "environment.depth.belowTransducer", "label": "depth", "fresh": True}
+        evidence = self.owner_setup._equipment_evidence({}, lambda settings: [candidate])
+        self.assertEqual(evidence["measurement"]["raw_value"], 1.25)
+        self.assertEqual(evidence["measurement"]["raw_unit"], "m")
+
+    def test_owner_setup_fresh_and_stale_evidence_use_owner_facing_reasons(self) -> None:
+        base = {"value": 4.1, "unit": "V", "raw_value": 4.1, "raw_unit": "V",
+                "observed_at": "2026-12-07T11:59:00Z", "source": "Signal K",
+                "source_path": "electrical.batteries.house.voltage", "label": "House battery"}
+        fresh = self.owner_setup._equipment_evidence({}, lambda settings: [{**base, "fresh": True}])
+        stale = self.owner_setup._equipment_evidence({}, lambda settings: [{**base, "fresh": False}])
+        self.assertEqual(fresh["reason"], "This reading arrived in the last 15 minutes.")
+        self.assertEqual(stale["reason"], "This is the last reading received. Nothing newer has arrived.")
+
+    def test_owner_setup_empty_reading_has_plain_recovery_message(self) -> None:
+        evidence = self.owner_setup._equipment_evidence({}, lambda settings: [])
+        self.assertEqual(evidence["reason"], "No readings yet. Check that your source is connected and turned on.")
+
+    def test_owner_setup_verified_traffic_with_no_supported_reading_uses_plain_message(self) -> None:
+        module = self.owner_setup
+        with mock.patch.object(module, "_RX_BASELINES", {"can0": 0}), \
+             mock.patch.object(module, "_read", return_value={"draft": None}), \
+             mock.patch.object(module, "_storage", return_value={}), \
+             mock.patch.object(module, "_adapter_evidence", return_value={"rx_packets": {"can0": 2}}), \
+             mock.patch.object(module, "_history", return_value={"status": "none"}), \
+             mock.patch.object(module, "_features", return_value=[]):
+            state = module.read(Path("/tmp"), "/tmp", {}, discover=lambda settings: [])
+        self.assertEqual(state["boundaries"]["traffic"], "verified")
+        self.assertEqual(state["reading"]["reason"], "Data is arriving, but none of the readings shown here yet.")
+
+    def test_unexpected_post_failure_is_private(self) -> None:
+        handler = mock.Mock(path="/api/config?secret=query-value", headers={}, command="POST")
+        handler.auth_context.return_value = {"kind": "token"}
+        handler.read_payload.return_value = {"settings": {}}
+        with mock.patch.object(panel, "update_configuration", side_effect=RuntimeError("private detail")), \
+             self.assertLogs(panel.__name__, level="ERROR") as logged:
+            panel.ControlPanelHandler.do_POST(handler)
+        self.assertEqual(handler.send_json.call_args.args[0], 500)
+        self.assertNotIn("private detail", str(handler.send_json.call_args))
+        self.assertNotIn("private detail", str(logged.output))
+        self.assertNotIn("secret=query-value", str(logged.output))
+        self.assertIn("method=POST", str(logged.output))
+        self.assertIn("path=/api/config", str(logged.output))
+        self.assertIn("exception=RuntimeError", str(logged.output))
+        self.assertIn("traceback=", str(logged.output))
+        self.assertIn("do_POST", str(logged.output))
+
+    def test_500_access_log_uses_query_free_path(self) -> None:
+        handler = mock.Mock(path="/api/config?secret=query-value", command="POST", request_version="HTTP/1.1")
+        panel.ControlPanelHandler.log_request(handler, 500, 123)
+        handler.log_message.assert_called_once_with('"%s %s %s" %s %s', "POST", "/api/config", "HTTP/1.1", 500, 123)
+        self.assertNotIn("query-value", str(handler.log_message.call_args))
+
+    def test_display_readiness_includes_custom_settings_path_and_preserves_hints(self) -> None:
+        custom_env = Path("/fictional/config/custom.env")
+        responses = {
+            ("list", "--json"): {"schema": 1, "displays": [{"id": "helm", "name": "Helm", "board": "b"}]},
+            ("show", "helm", "--json"): {
+                "schema": 1,
+                "display": {"id": "helm"},
+                "readiness": {"data_bind_hint": "keep this", "last_flash": None},
+            },
+        }
+
+        def fake_display_tool(args: list[str], **_: object) -> dict:
+            return responses[tuple(args)]
+
+        with mock.patch.object(panel, "VESSEL_ENV", custom_env), \
+             mock.patch.object(panel, "run_display_tool", side_effect=fake_display_tool):
+            result = panel.display_details()
+        readiness = result["displays"][0]["readiness"]
+        self.assertEqual(readiness["settings_path"], str(custom_env))
+        self.assertEqual(readiness["data_bind_hint"], "keep this")
+        self.assertIsNone(readiness["last_flash"])
+
+    def test_discovery_rounds_only_the_ui_copy(self) -> None:
+        handler = mock.Mock(path="/api/equipment/discover?kind=battery", headers={})
+        original = {"id": "sample", "value": 12.3456, "unit": "V"}
+        with mock.patch.object(panel, "parse_env", return_value={}), \
+             mock.patch.object(panel, "equipment_discover", return_value={"candidates": [original]}):
+            panel.ControlPanelHandler.do_GET(handler)
+        self.assertEqual(handler.send_json.call_args.args[0], 200)
+        sample = handler.send_json.call_args.args[1]["candidates"][0]
+        self.assertEqual((sample["value"], sample["raw_value"], sample["raw_unit"]), (12.35, 12.3456, "V"))
+        self.assertEqual(original["value"], 12.3456)
+
+
 class EnvironmentFileTests(unittest.TestCase):
+
     def test_round_trip_supports_spaces_and_empty_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.env"
@@ -541,6 +670,25 @@ class ComponentVersionEnvironmentTests(unittest.TestCase):
 
 
 class LifecycleStateTests(unittest.TestCase):
+    def test_systemd_manager_failure_is_safe_for_every_systemd_component(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "vessel.env"
+            panel.write_env(env, {}, [])
+            def output(command: list[str], timeout: int = 8) -> tuple[int, str]:
+                if command[:2] == ["docker", "compose"]:
+                    return (0, "[]")
+                return (1, "[Errno 2] No such file or directory: 'systemctl'")
+            with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", side_effect=output), \
+                    self.assertLogs(panel.__name__, level="WARNING") as logged:
+                statuses = panel.component_status()
+            systemd = [item for item in statuses if item["kind"] == "systemd"]
+            self.assertTrue(systemd)
+            self.assertTrue(all(item["detail"] == panel.COMPONENT_MANAGER_ERROR for item in systemd))
+            serialized = json.dumps(statuses)
+            self.assertNotIn("No such file or directory", serialized)
+            self.assertNotIn("systemctl", serialized)
+            self.assertIn("systemctl unavailable", "\n".join(logged.output))
+
     def test_status_reports_unknown_for_malformed_docker_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             env = Path(directory) / "vessel.env"
@@ -845,7 +993,7 @@ class StatusFieldTests(unittest.TestCase):
     def test_components_use_real_names_and_one_plain_status(self) -> None:
         expected = {"signalk": "Signal K", "ais-catcher": "AIS-catcher", "socketcan": "SocketCAN", "node-exporter": "Node Exporter",
                     "homeassistant": "Home Assistant", "influxdb": "InfluxDB", "mosquitto": "Mosquitto", "boat-chat": "Boat Chat",
-                    "telegram": "Telegram chat bot", "prometheus": "Prometheus", "homepage": "Home page", "displays-bridge": "Displays bridge"}
+                    "telegram": "Telegram chat bot", "prometheus": "Prometheus", "homepage": "Homepage", "displays-bridge": "Displays bridge"}
         for name, label in expected.items():
             self.assertEqual(panel.describe_component(name, "container", True, "running")["label"], label)
         self.assertEqual(panel.describe_component("grafana", "container", True, "running")["status"], "running")
@@ -861,6 +1009,19 @@ class StatusFieldTests(unittest.TestCase):
             info = panel.describe_component(name, "container", True, "running")
             self.assertTrue(info["label"] and info["label"] == info["label"].strip(), name)
             self.assertNotIn(info["label"], {"Signalk", "Ais Catcher", "Socketcan", "Node Exporter ", "Boat Chat ", "Displays Bridge"}, name)
+
+    def test_systemd_errors_are_allowlisted_and_raw_diagnostics_are_logged(self) -> None:
+        self.assertEqual(panel._systemd_result(4, "unknown"), ("unknown", "This system is not installed."))
+        self.assertEqual(panel._systemd_result(3, "Unit vesselstack.service could not be found."), ("unknown", "This system is not installed."))
+        self.assertEqual(panel._systemd_result(1, "Command '['systemctl']' timed out after 3 seconds"), ("unknown", panel.COMPONENT_MANAGER_ERROR))
+        for state in panel.RUNNING_STATES:
+            self.assertEqual(panel._systemd_result(3, state), (state, None))
+            self.assertEqual(panel.describe_component("grafana", "systemd", True, state)["state"], state)
+        with self.assertLogs(panel.__name__, level="WARNING") as logs:
+            state, detail = panel._systemd_result(1, "Failed to connect to bus: permission denied; secret-token")
+        self.assertEqual((state, detail), ("unknown", "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening."))
+        self.assertIn("secret-token", logs.output[0])
+        self.assertNotIn("secret-token", json.dumps(panel.describe_component("grafana", "systemd", True, "unexpected secret-token")))
 
     def test_backup_status_reads_newest_checksummed_archive_without_writing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

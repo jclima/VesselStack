@@ -21,7 +21,7 @@ class OwnerStatusTests(unittest.TestCase):
         result=model.normalize(self.fixture())
         self.assertEqual('No reported issues',result['condition'])
         self.assertTrue(all(x['severity']=='ok' for x in result['alerts']))
-        self.assertEqual('0% / 50%',result['cards'][-1]['value'])
+        self.assertEqual('0 % / 50 %',result['cards'][-1]['value'])
     def test_stale_cache(self):
         cached=self.fixture();cached['cache']['age_seconds']=1801
         result=model.normalize(cached)

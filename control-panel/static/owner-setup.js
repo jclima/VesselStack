@@ -1,5 +1,6 @@
 let ownerSetupState = null;
 let ownerSetupBusy = false;
+let ownerSetupSession = null;
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
   reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", automatic: "Automatic", optional: "Optional", available: "Source ready",
@@ -55,17 +56,16 @@ function renderSourceRoute(route) {
       : null;
 
   guidance.textContent = route
-    ? `${route.detail} ${guide ? "" : route.guide + " "}Saving this choice remembers your plan.`
+    ? [route.detail, guide ? "" : route.guide].filter(Boolean).join(" ")
     : "";
-  $("#owner-setup-save").disabled = ownerSetupBusy || !route;
   actions.innerHTML = setting
     ? `<button type="button" data-owner-setting="${setting.field}">${setting.label}</button><p class="small">After setting up your source, return here and choose Check for a reading.</p>`
     : "";
   if (guide) {
     const link = docs ? `<p><a href="${docs.href}" target="_blank" rel="noopener noreferrer">${docs.label}</a></p>` : "";
-    actions.innerHTML = `<details class="disc"><summary>${guide.label}</summary>
+    actions.innerHTML = `<h3>${guide.label}</h3>
       <ol>${guide.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
-      ${link}<p class="small">Return here and choose Check for a reading.</p></details>`;
+      ${link}<p class="small">Return here and choose Check for a reading.</p>`;
   }
 }
 const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "not verified": "No observation", "check failed": "Check failed" };
@@ -142,40 +142,58 @@ function renderOwnerSetup(state, preferredRoute = "") {
   $("#owner-setup-source").innerHTML = `<option value="">Choose a source</option>` + state.routes.map((item) =>
     `<option value="${escapeHtml(item.id)}" ${route?.id === item.id ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
   renderSourceRoute(route);
-  const sample = state.reading?.measurement;
-  const status = state.reading?.status || "not verified";
-  $("#owner-setup-measurement").innerHTML = sample
-    ? `<div class="measurement-value"><strong>${escapeHtml(sample.value)} ${escapeHtml(sample.unit)}</strong><span class="${status === "fresh" ? "fresh" : status === "last known" ? "last-known" : ""}">${escapeHtml(readingStatus[status] || status)}</span></div><dl><div><dt>What</dt><dd>${escapeHtml(sample.label || "Boat reading")}</dd></div><div><dt>Source</dt><dd>${escapeHtml(sample.source)}</dd></div><div><dt>Observed</dt><dd>${escapeHtml(equipmentTime(sample.observed_at))}</dd></div></dl><p class="small muted">${escapeHtml(state.reading.reason || "")}</p>`
-    : `<p><strong>${escapeHtml(readingStatus[status] || status)}</strong></p><p class="small muted">${escapeHtml(state.reading?.reason || "No supported reading has been observed yet.")}</p>`;
+  renderReading(state.reading);
   ownerEvidence(state);
   renderHomeAssistantIntegrations();
 }
 
+function renderReading(reading) {
+  const sample = reading?.measurement;
+  const status = reading?.status || "not verified";
+  const instruments = {
+    "environment.wind.speedApparent": "Apparent wind speed",
+    "environment.depth.belowTransducer": "Depth below the transducer",
+    "navigation.speedThroughWater": "Speed through water",
+  };
+  const what = instruments[sample?.source_path] || ({ V: "Battery voltage", h: "Generator hours" })[sample?.unit] || "Boat reading";
+  const markup = sample
+    ? `<div class="measurement-value"><strong>${escapeHtml(readingValue(sample))} ${escapeHtml(sample.unit)}</strong><span class="${status === "fresh" ? "fresh" : status === "last known" ? "last-known" : ""}">${escapeHtml(readingStatus[status] || status)}</span></div><dl><div><dt>What</dt><dd>${escapeHtml(what)}</dd></div><div><dt>Source</dt><dd>${escapeHtml(sample.source || sample.label || "Unknown source")}</dd></div><div><dt>Observed</dt><dd>${escapeHtml(equipmentTime(sample.observed_at))}</dd></div></dl><p class="small muted">${escapeHtml(reading.reason || "")}</p>`
+    : `<p>${escapeHtml(reading?.reason || "No readings yet. Check that your source is connected and turned on.")}</p>`;
+  $("#home-measurement").innerHTML = markup;
+  $("#owner-setup-measurement").innerHTML = markup;
+}
+
 function setOwnerSetupBusy(busy) {
   ownerSetupBusy = busy;
-  ["#owner-setup-source", "#owner-setup-save", "#owner-setup-clear", "#owner-setup-resume"].forEach((id) => { $(id).disabled = busy; });
-  if (!busy) $("#owner-setup-save").disabled = !$("#owner-setup-source").value;
+  ["#owner-setup-source", "#owner-setup-clear", "#owner-setup-resume"].forEach((id) => { $(id).disabled = busy; });
 }
 
 async function runOwnerSetupOperation(work) {
-  if (ownerSetupBusy) return false;
+  const session = state.session;
+  if (ownerSetupBusy && ownerSetupSession === session) return false;
+  ownerSetupSession = session;
   setOwnerSetupBusy(true);
-  try { return await work(); } finally { setOwnerSetupBusy(false); }
+  try { return await work(); } finally {
+    if (session === ownerSetupSession) setOwnerSetupBusy(false);
+  }
 }
 
 async function refreshOwnerSetup() {
+  const session = state.session;
   const preferredRoute = $("#owner-setup-source").value;
   ownerSetupMessage("Checking your local sources and storage…");
   try {
     const result = await api("/api/owner-setup");
+    if (session !== state.session) return null;
     ownerSetupState = result;
     renderOwnerSetup(result, preferredRoute);
-    ownerSetupMessage(result.draft && !preferredRoute ? "Your saved route is ready to continue." : "");
+    ownerSetupMessage("");
     return true;
   } catch (error) {
+    if (session !== state.session) return null;
     if (error.status === 401) { requireReauth("Your session ended."); return null; }
     else {
-      $("#owner-setup-measurement").innerHTML = `<p><strong>Check failed</strong></p><p class="small muted">The previous result may be out of date. ${escapeHtml(error.message)}</p>`;
+      renderReading({ reason: "Could not check your readings. Try again in Boat data." });
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
     }
     return false;
@@ -194,19 +212,9 @@ function ownerSetting(field) {
 
 $("#owner-setup-source").addEventListener("change", (event) => {
   const route = ownerSetupState?.routes.find((item) => item.id === event.target.value);
+  ownerSetupMessage("");
   renderSourceRoute(route);
 });
-$("#owner-setup-save").addEventListener("click", () => runOwnerSetupOperation(async () => {
-  const route = $("#owner-setup-source").value;
-  try {
-    const result = await api("/api/owner-setup/draft", { method: "POST", body: JSON.stringify({ route }) });
-    ownerSetupState.draft = result.draft;
-    ownerSetupMessage("Source choice saved on this boat computer.", "ok");
-  } catch (error) {
-    if (error.status === 401) requireReauth("Your session ended.");
-    else ownerSetupMessage(error.message, "fail");
-  }
-}));
 $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(async () => {
   try {
     await api("/api/owner-setup/clear", { method: "POST", body: "{}" });
@@ -214,10 +222,9 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
     $("#owner-setup-source").value = "";
     $("#owner-setup-guidance").textContent = "";
     $("#owner-setup-route-settings").textContent = "";
-    $("#owner-setup-save").disabled = true;
     const refreshed = await refreshOwnerSetup();
     if (refreshed === null) return;
-    ownerSetupMessage(refreshed ? "Your saved source choice was cleared. Choose a source to start again." : "Your saved source choice was cleared, but checks could not refresh. Try Check for a reading again.", refreshed ? "ok" : "fail");
+    ownerSetupMessage(refreshed ? "Choose a source to start again." : "Your choice was cleared. Choose Check for a reading to try again.", refreshed ? "ok" : "fail");
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
     else ownerSetupMessage(error.message, "fail");
@@ -233,3 +240,6 @@ $("#owner-setup-route-settings").addEventListener("click", (event) => {
   const button = event.target.closest("[data-owner-setting]");
   if (button) ownerSetting(button.dataset.ownerSetting);
 });
+
+// A remembered device may have unlocked before this script finished loading.
+if (!$("#app").hidden && typeof signedIn === "function" && signedIn() && (!$("#home").hidden || !$("#setup").hidden)) loadOwnerSetup();

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 560" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">VesselStack — your boat, one connected view</title>
+  <title id="hero-title">VesselStack: see what's happening on your boat from one place</title>
   <desc id="hero-desc">A stylized boat connects to an onboard Raspberry Pi, local dashboards and history, with an optional dashed connection to VesselTwin.</desc>
   <defs>
     <linearGradient id="hero-bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0a2341"/><stop offset="1" stop-color="#123451"/></linearGradient>
@@ -16,8 +16,8 @@
   <g fill="#eaf2f6" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
     <text x="86" y="88" font-size="15" letter-spacing="3" fill="#4aaebe">ON BOARD · OPEN SOURCE · OWNER CONTROLLED</text>
     <text x="82" y="168" font-size="62" font-weight="700" letter-spacing="-2">VesselStack</text>
-    <text x="86" y="222" font-size="29" fill="#a8d8d3">Your boat. One connected view.</text>
-    <text x="86" y="278" font-size="17" fill="#a9c5c6">Keep useful boat data close at hand —</text>
+    <text x="86" y="222" font-size="18" textLength="470" lengthAdjust="spacingAndGlyphs" fill="#a8d8d3">See what's happening on your boat from one place.</text>
+    <text x="86" y="278" font-size="17" fill="#a9c5c6">Keep useful boat data close at hand,</text>
     <text x="86" y="304" font-size="17" fill="#a9c5c6">local first, understandable, and yours to connect.</text>
   </g>
   <g transform="translate(575 94)">
@@ -42,7 +42,7 @@
     <path d="M37 78h254" stroke="#438e91" stroke-width="4"/><circle cx="68" cy="96" r="5" fill="#b3382e"/><circle cx="236" cy="96" r="5" fill="#b3382e"/>
   </g>
   <g stroke="#4aaebe" stroke-width="2.5" fill="none" marker-end="url(#hero-arrow)"><path d="M848 192h42"/><path d="M760 328v-36"/><path d="M1002 328V286"/></g>
-  <g transform="translate(1170 116)"><rect width="190" height="126" rx="18" fill="#193b4b" stroke="#b3382e" stroke-width="2" stroke-dasharray="7 6"/><circle cx="34" cy="35" r="15" fill="#b3382e" fill-opacity=".18" stroke="#b3382e"/><path d="M27 35h14M34 28v14" stroke="#b3382e" stroke-width="2"/><text x="61" y="39" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#f5d6d0">VesselTwin</text><text x="20" y="77" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#a9c5c6">OPTIONAL INTEGRATION</text><text x="20" y="97" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#a9c5c6">availability varies</text></g>
+  <g transform="translate(1170 116)"><rect width="190" height="126" rx="18" fill="#193b4b" stroke="#b3382e" stroke-width="2" stroke-dasharray="7 6"/><circle cx="34" cy="35" r="15" fill="#b3382e" fill-opacity=".18" stroke="#b3382e"/><path d="M27 35h14M34 28v14" stroke="#b3382e" stroke-width="2"/><text x="61" y="39" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#f5d6d0">VesselTwin</text><text x="20" y="77" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#a9c5c6">OPTIONAL INTEGRATION</text><text x="20" y="97" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#a9c5c6">off by default</text></g>
   <path d="M1113 188h51" fill="none" stroke="#b3382e" stroke-width="2" stroke-dasharray="7 7"/><text x="1163" y="280" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12" text-anchor="middle" fill="#8fb6b8">opt-in link</text>
   <g transform="translate(86 474)" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#a9c5c6"><circle cx="8" cy="-4" r="5" fill="#4aaebe"/><text x="22" y="0">Raspberry Pi / local services</text><circle cx="258" cy="-4" r="5" fill="#b3382e"/><text x="272" y="0">Cloud connection is always your choice</text></g>
 </svg>

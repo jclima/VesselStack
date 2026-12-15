@@ -238,7 +238,7 @@ generated during installation, are read without echo when you do type one and ar
 never printed or logged. It detects the architecture, Docker, `can0` and the network
 interface names to inform defaults and hints; it never turns hardware on by itself.
 The browser wizard asks the same "Who should be able to reach the dashboards?" question
-(`local`, `dashboards` default, `all`) on its network step. The page sends only the
+(`local`, `dashboards` default, `all`) under **Who can open it**. The page sends only the
 preset name (`LAN_ACCESS`); the server validates it (an unknown name is refused with HTTP 400,
 nothing is written) and expands it with the terminal wizard's `LAN_PRESETS` mapping
 into `VESSELSTACK_WEB_BIND_ADDRESS`, `VESSELSTACK_DATA_BIND_ADDRESS`, `BOAT_CHAT_HOST` and `HOMEASSISTANT_BIND_ADDRESS`;

@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#0a1826" media="(prefers-color-scheme: dark)" />
     <title>VesselStack Boat Chat</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=20261102-brand-a11y" />
+    <link rel="stylesheet" href="/styles.css?v=20261215-presentation" />
   </head>
   <body data-view="overview">
     <main class="app">
@@ -20,44 +20,52 @@
           </div>
           <div class="header-actions">
             <div class="status-stack" aria-live="polite" aria-label="Connection status">
-              <div id="status" class="status">Starting</div>
-              <div id="route-status" class="status status-secondary" hidden>Local</div>
+              <div id="status" class="status" hidden>Starting</div>
             </div>
             <div class="view-toggle" role="group" aria-label="View">
               <button id="overview-open" type="button" aria-pressed="true" aria-current="page">Overview</button>
               <button id="chat-open" type="button" aria-pressed="false">Chat</button>
             </div>
-            <details class="more-menu" open>
+            <details class="more-menu">
               <summary aria-label="More actions">More</summary>
               <div class="more-items">
                 <button id="connect-open" type="button" hidden>Connect</button>
                 <button id="insights-open" type="button">Boat Hub</button>
-                <button id="capabilities-open" type="button">Prompts</button>
+                <button id="capabilities-open" type="button">Questions</button>
+                <button id="about-open" type="button">About</button>
                 <button id="settings-open" type="button">Settings</button>
               </div>
             </details>
           </div>
         </header>
+        <p id="route-status" class="status-secondary" hidden></p>
 
         <div class="examples" aria-label="Example questions">
-          <button data-prompt="How much fuel did I use this weekend?">How much fuel did I use this weekend?</button>
-          <button data-prompt="How has the battery voltage looked over the past 2 weeks?">How has the battery voltage looked over the past 2 weeks?</button>
-          <button data-prompt="When did shore power turn off?">When did shore power turn off?</button>
-          <button data-prompt="Is the boat healthy right now?">Is the boat healthy right now?</button>
+          <button data-prompt="Give me a current boat status briefing">How is my boat?</button>
+          <button data-prompt="What readings are available?">What readings are available?</button>
+          <button id="equipment-question" type="button" data-prompt="" hidden></button>
+          <button data-prompt="What happened during the last trip?">Review my last trip</button>
+          <button data-prompt="What can you help me with?">What can I ask?</button>
         </div>
 
-        <section id="owner-overview" class="owner-overview" aria-label="Boat overview">
-          <div class="overview-heading"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Connect to your boat</h2></div><button id="refresh-status" type="button">Refresh</button></div>
-          <p id="observation-age" role="status">Connect this device to view boat observations.</p>
+        <section id="owner-overview" class="owner-overview" data-connection="disconnected" aria-label="Boat overview">
+          <div id="signed-out-card" class="signed-out-card"><p>Connect to see your boat.</p><button id="owner-connect" type="button">Connect</button></div>
+          <div class="overview-heading"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Connect to your boat</h2></div></div>
+          <p id="condition-detail" class="condition-detail" hidden></p>
+          <div class="overview-meta">
+            <p id="observation-age" role="status">Connect this device to see your boat’s readings.</p>
+            <div class="overview-controls"><button id="refresh-status" type="button">Refresh</button></div>
+          </div>
           <section id="boat-status-strip" class="boat-status-strip" aria-label="Boat observations" hidden></section>
-          <h3>Needs attention</h3><div id="owner-attention"><p>Boat status has not been checked.</p></div>
+          <details id="setup-readings" class="setup-readings" hidden><summary id="setup-readings-summary"></summary><ul id="setup-readings-list"></ul><p>Open Boat data in the Control Panel.</p></details>
+          <h3 id="owner-attention-heading" hidden>Needs attention</h3><div id="owner-attention" hidden></div>
           <h3>What would you like to do?</h3>
           <div class="owner-actions">
             <button data-prompt="Give me a full departure readiness briefing for today">Prepare for an outing</button>
             <button data-prompt="Give me a detailed report for the last trip">Review my last trip</button>
             <button id="maintenance-open" type="button">Trips &amp; maintenance</button>
           </div>
-          <details><summary>System status</summary><p id="owner-system">Connect to check system status.</p></details>
+          <details><summary>System status</summary><p id="owner-system">Connect to check system status.</p><p>Individual sensors may report less often.</p></details>
         </section>
 
         <section id="messages" class="messages" tabindex="0" aria-label="Conversation"></section>
@@ -87,7 +95,7 @@
       <form id="connect-form">
         <header class="dialog-header"><h2>Connect this device</h2><button id="connect-close" type="button">Close</button></header>
         <div id="passphrase-block">
-          <p>Sign in with the Boat Chat passphrase your skipper chose.</p>
+          <p>Sign in with your Boat Chat passphrase.</p>
           <label>Passphrase <input id="connect-passphrase" type="password" autocomplete="current-password" /></label>
           <label class="check-row"><input id="connect-remember" type="checkbox" /> Remember this device (30 days)</label>
         </div>
@@ -124,7 +132,8 @@
             <div class="setting-fields">
               <label>
                 Primary provider
-                <select name="BOAT_CHAT_PROVIDER" id="setting-provider"></select>
+                <select name="BOAT_CHAT_PROVIDER" id="setting-provider" aria-describedby="primary-provider-note"></select>
+                <small class="setting-help" id="primary-provider-note"></small>
               </label>
               <label>
                 Primary model
@@ -136,7 +145,8 @@
               </label>
               <label>
                 Fallback provider
-                <select name="BOAT_CHAT_FALLBACK_PROVIDER" id="setting-fallback-provider"></select>
+                <select name="BOAT_CHAT_FALLBACK_PROVIDER" id="setting-fallback-provider" aria-describedby="fallback-provider-note"></select>
+                <small class="setting-help" id="fallback-provider-note"></small>
               </label>
               <label>
                 Fallback model
@@ -146,10 +156,6 @@
                 Custom fallback model
                 <input id="setting-fallback-model-custom" autocomplete="off" placeholder="exact model id" />
               </label>
-              <div class="route-summary">
-                <span id="primary-provider-note"></span>
-                <span id="fallback-provider-note"></span>
-              </div>
             </div>
           </fieldset>
 
@@ -157,20 +163,20 @@
             <legend>Budgets</legend>
             <div class="setting-fields">
               <label>
-                Max tokens
+                Answer length limit (tokens)
                 <input name="BOAT_CHAT_MAX_TOKENS" id="setting-max-tokens" inputmode="numeric" />
               </label>
               <label>
                 Daily token budget
                 <input name="BOAT_CHAT_DAILY_TOKEN_BUDGET" id="setting-daily-token-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
-                <small class="setting-help">Daily token cap for answer models; 0 = off. Local telemetry answers still work when reached.</small>
+                <small class="setting-help">Set <code>0</code> to turn the limit off. You can still get answers from readings on the boat when you reach the limit.</small>
               </label>
               <label>
-                Context chars
+                Background information limit (characters)
                 <input name="BOAT_CHAT_CONTEXT_CHARS" id="setting-context-chars" inputmode="numeric" />
               </label>
               <label>
-                CLI timeout
+                Time to wait for a command (seconds)
                 <input name="BOAT_CHAT_CLI_TIMEOUT" id="setting-cli-timeout" inputmode="numeric" placeholder="120" />
               </label>
             </div>
@@ -419,12 +425,18 @@
         <div id="capabilities-content">Loading the list of things you can ask…</div>
       </section>
     </dialog>
+    <dialog id="about-dialog">
+      <section class="about-panel">
+        <header class="dialog-header"><h2>About VesselStack</h2><button id="about-close" type="button">Close</button></header>
+        <p class="safety-note">VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.</p>
+      </section>
+    </dialog>
     <dialog id="insights-dialog">
       <section class="insights-panel">
         <header class="dialog-header"><div><h2>Boat Hub</h2><p>Safety, trip, position, and maintenance at a glance.</p></div><button id="insights-close" type="button">Close</button></header>
         <div id="insights-content" class="insights-content">Loading Boat Hub…</div>
       </section>
     </dialog>
-    <script src="/app.js?v=20261107-pairing"></script>
+    <script src="/app.js?v=20261215-presentation"></script>
   </body>
 </html>

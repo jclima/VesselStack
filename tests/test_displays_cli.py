@@ -123,7 +123,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(entry, {
             "name": "Helm", "board": BOARD, "home_assistant_api": True,
             "pages": [{"title": "Main", "layout": "grid-2x2",
-                       "items": ["sog", "depth", "awa", "house_v"]}]})
+                       "items": ["sog", "depth", "house_v", "cog"]}]})
         self.assertIn("user vsdisp-helm", (self.mdir / "acl").read_text())
         self.assertIn("vsdisp-helm:", self.runner.passwords)
         self.assertTrue(self.sec()["displays"]["helm"]["mqtt_password"])
@@ -141,7 +141,7 @@ class CliTests(unittest.TestCase):
         self.write_config(two, {})
         self.add("aux")
         page = self.cfg()["displays"]["aux"]["pages"][0]
-        self.assertEqual((page["layout"], page["items"]), ("grid-2x2", ["sog", "depth"]))
+        self.assertEqual((page["layout"], page["items"]), ("grid-2x2", ["sog", "depth", "batt_voltage", "cog"]))
         self.assertEqual(self.cfg()["displays"]["aux"]["name"], "Aux")
 
     def test_add_largest_layout_per_board_registry(self):
@@ -181,12 +181,73 @@ class CliTests(unittest.TestCase):
             self.add("helm\n")  # a trailing newline is not a valid id
         self.assertEqual(self.cfg()["displays"], {})
 
-    def test_add_with_zero_instruments_refused(self):
+    def test_add_seeds_generic_values_when_no_instruments_exist(self):
         self.write_config({}, {})
-        with self.assertRaises(lifecycle.LifecycleError) as caught:
-            self.add("helm")
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("no instruments", str(caught.exception))
+        self.add("helm")
+        self.assertEqual(len(self.cfg()["instruments"]), 4)
+        self.assertIn("Control Panel", self.output())
+
+    def test_add_defaults_the_only_board(self):
+        self.add("helm", board=None)
+        self.assertEqual(self.cfg()["displays"]["helm"]["board"], BOARD)
+        self.assertIsNone(displayctl.build_parser().parse_args(["add", "helm"]).board)
+
+    def test_add_requires_board_when_several_are_supported(self):
+        registry = lifecycle.load_registry()
+        registry["boards"]["another"] = registry["boards"][BOARD]
+        with mock.patch.object(lifecycle, "load_registry", return_value=registry):
+            with self.assertRaisesRegex(lifecycle.LifecycleError, "--board BOARD"):
+                self.add("helm", board=None)
+
+    def test_add_prefers_saved_battery_and_owner_units_without_editing_saved_values(self):
+        before = self.cfg()["instruments"]
+        ctx = self.ctx()
+        ctx.env.update(BOAT_UNITS="metric", SIGNALK_URL="http://127.0.0.1:3000")
+        live = {"ok": True, "leaves": [{"path": "electrical.batteries.7.voltage"},
+                                        {"path": "electrical.batteries.2.voltage"}]}
+        with mock.patch.object(lifecycle.catalog_mod, "fetch_live", return_value=live):
+            lifecycle.add(ctx, "helm")
+        cfg = self.cfg()
+        items = cfg["displays"]["helm"]["pages"][0]["items"]
+        self.assertEqual(cfg["instruments"][items[1]]["unit"], "m")
+        self.assertEqual(cfg["instruments"][items[2]]["path"], "electrical.batteries.house.voltage")
+        self.assertEqual(cfg["instruments"][items[3]]["path"], "navigation.courseOverGroundTrue")
+        for key, definition in before.items():
+            self.assertEqual(cfg["instruments"][key], definition)
+
+    def test_add_uses_natural_live_battery_order_and_fallback_warning(self):
+        self.write_config({}, {})
+        ctx = self.ctx()
+        ctx.env["SIGNALK_URL"] = "http://127.0.0.1:3000"
+        with mock.patch.object(lifecycle.catalog_mod, "fetch_live", return_value={
+                "ok": True, "leaves": [{"path": "electrical.batteries.10.voltage"},
+                                         {"path": "electrical.batteries.2.voltage"}]}):
+            lifecycle.add(ctx, "helm")
+        cfg = self.cfg(); items = cfg["displays"]["helm"]["pages"][0]["items"]
+        self.assertEqual(cfg["instruments"][items[2]]["path"], "electrical.batteries.2.voltage")
+        self.assertNotIn("uses battery 0", self.output())
+
+        self.write_config({}, {})
+        lifecycle.add(self.ctx(), "aux")
+        self.assertIn("uses battery 0", self.output())
+
+    def test_add_prefers_saved_battery_natural_order_offline_and_preserves_definitions(self):
+        saved = {
+            "battery10": {"path": "electrical.batteries.10.voltage", "label": "Ten", "convert": "none",
+                           "unit": "V", "precision": 2, "stale_after_s": 30},
+            "battery2": {"path": "electrical.batteries.2.voltage", "label": "Two", "convert": "none",
+                          "unit": "V", "precision": 2, "stale_after_s": 30},
+        }
+        self.write_config(saved, {})
+        before = json.loads(json.dumps(saved))
+        ctx = self.ctx()
+        with mock.patch.object(lifecycle.catalog_mod, "fetch_live") as fetch:
+            lifecycle.add(ctx, "helm")
+        cfg = self.cfg(); items = cfg["displays"]["helm"]["pages"][0]["items"]
+        self.assertEqual(cfg["instruments"][items[2]]["path"], "electrical.batteries.2.voltage")
+        self.assertEqual({key: cfg["instruments"][key] for key in saved}, before)
+        fetch.assert_not_called()
+        self.assertNotIn("uses battery 0", self.output())
 
     def test_add_invalid_name_refused_before_writing(self):
         before = self.config.read_text()
@@ -1637,7 +1698,21 @@ class EditorTests(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual(data["live"]["ok"], False)
         self.assertTrue(data["live"]["error"])
-        self.assertEqual(len(data["rows"]), 42)
+        self.assertEqual(len(data["rows"]), 43)
+        rows = {row["row_id"]: row for row in data["rows"]}
+        self.assertIn("engine_temperature:main", rows)
+        self.assertEqual(rows["batt_voltage:house"]["configured_as"], "house_v")
+        self.assertNotIn("configured:batt_voltage", rows)
+
+    def test_catalog_cli_live_without_url_reports_error_without_socket(self):
+        code, out, err = self.run_cli("catalog", "--live", "--json", "--allow-non-root", SIGNALK_URL="")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertFalse(data["live"]["ok"])
+        self.assertEqual(len(data["rows"]), 43)
+        rows = {row["row_id"]: row for row in data["rows"]}
+        self.assertIn("engine_temperature:main", rows)
+        self.assertEqual(rows["batt_voltage:house"]["configured_as"], "house_v")
 
     def test_catalog_only_asks_the_configured_server(self):
         server, url = self.serve()

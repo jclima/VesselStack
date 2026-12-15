@@ -29,3 +29,29 @@ Adding a board is data only: a new entry in `boards/registry.json` that lists ex
 (`schema.SUPPORTED_LAYOUTS`) plus its ESPHome package. Adding a layout is code: teach `render.py` to draw it
 and add its id to `SUPPORTED_LAYOUTS` in `schema.py`. `validate_registry` rejects a board that lists a layout
 the generator cannot render (`list-6` is defined in the registry but not offered on any board).
+
+## First display setup
+
+The display `helm` and the data in `displays.example.json` are fictional.
+Follow [Your first screen](../docs/DISPLAYS.md#your-first-screen) to set
+`MQTT_BIND_ADDRESS` and connect your display.
+
+Run `sudo vesselstackctl display add helm`. You can omit `--board` when only
+one board is supported. The generic first page shows speed over ground, depth
+below the transducer, battery voltage and true course over ground. New depth
+readings follow `BOAT_UNITS`. Speed stays in knots.
+
+**Operational impact.** VesselStack adds missing instruments and keeps your
+saved definitions and pages. It looks for a saved battery voltage path first,
+then a live Signal K voltage path. In each group, numbers sort in order, so
+`2` comes before `10`. If neither exists, the tile uses battery `0` and may be blank.
+
+**Verify.** Open **Displays** and check the battery, readings and units before
+uploading. Look for **Speed over ground**, **Wind angle**, **Depth** and
+**Battery charge**. Screen labels can be shorter. Engine temperature supports
+`propulsion.*.temperature` and `propulsion.*.coolantTemperature`. Displays and
+Home Assistant use bar for metric oil pressure. Grafana, the setup wizard and
+Boat Chat use kPa.
+
+**Rollback.** In **Displays**, restore the previous layout and choose **Apply to screen**.
+Check the readings on the display.

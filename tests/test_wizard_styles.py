@@ -1,0 +1,50 @@
+import re
+import unittest
+from pathlib import Path
+
+
+CSS = (Path(__file__).resolve().parents[1] / "wizard" / "styles.css").read_text()
+APP = (Path(__file__).resolve().parents[1] / "wizard" / "app.js").read_text()
+
+
+class WizardStylesTests(unittest.TestCase):
+    def test_signal_k_mode_choices_and_help_copy(self):
+        self.assertIn("['docker','VesselStack runs Signal K (recommended)']", APP)
+        self.assertIn("['existing','Use your existing Signal K server']", APP)
+        self.assertIn("['native','Install Signal K on your computer']", APP)
+        self.assertIn("Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.", APP)
+        self.assertRegex(APP, r"selectField\('SIGNALK_MODE'[\s\S]*?\n\s*<p class=\"hint\" id=\"signalk-mode-help\">")
+
+    def test_script_focused_panel_heading_has_only_scoped_suppression(self):
+        self.assertIn('#panel h2[tabindex="-1"]:focus { outline:none; }', CSS)
+        self.assertNotIn("h2:focus { outline:none; }", CSS)
+
+    def test_mobile_step_names_remain_visible_and_steps_equal(self):
+        self.assertNotIn("nav li.active { flex:3; }", CSS)
+        self.assertNotIn("nav li:not(.active) .name", CSS)
+        self.assertRegex(CSS, r"nav li \{ flex:1; min-width:0;")
+
+    def test_text_and_select_controls_share_explicit_geometry(self):
+        self.assertRegex(
+            CSS,
+            r"input,select \{ display:block; width:100%; height:2\.75rem; min-height:2\.75rem; margin-bottom:1rem; padding:\.6rem \.75rem;",
+        )
+        self.assertIn("select { appearance:none; }", CSS)
+        self.assertIn(".select-wrap select { padding-right:2.25rem; }", CSS)
+
+    def test_select_wrapper_draws_noninteractive_chevron(self):
+        self.assertRegex(CSS, r"\.select-wrap \{ position:relative; \}")
+        self.assertRegex(CSS, r"\.select-wrap::after \{[^}]*pointer-events:none;")
+        self.assertRegex(CSS, r"\.select-wrap::after \{[^}]*border-right:2px solid var\(--muted\);")
+
+    def test_help_spacing_is_scoped_to_controls(self):
+        self.assertIn("input + .hint,select + .hint,.select-wrap + .hint { margin-top:-.65rem; }", CSS)
+
+    def test_detail_summaries_match_field_label_size(self):
+        summary = re.search(r"details > summary \{([^}]*)\}", CSS)
+        self.assertIsNotNone(summary)
+        self.assertIn("font-size:.88rem", summary.group(1))
+
+
+if __name__ == "__main__":
+    unittest.main()

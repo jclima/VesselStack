@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Live boat data from Signal K, written to InfluxDB by the signalk-to-influxdb2 plugin. Panels stay empty (No data yet) until the matching instrument reports.",
+  "description": "Live boat readings from Signal K. Panels stay empty until a matching instrument reports.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -10,7 +10,7 @@
   "links": [],
   "panels": [
     {
-      "collapsed": false,
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -18,188 +18,189 @@
         "y": 0
       },
       "id": 1,
-      "panels": [],
+      "panels": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Voltage reported by each battery.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "volt"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 1
+          },
+          "id": 2,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\.[^.]+\\.voltage$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[2])}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Battery voltage",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Current reported by each battery. Negative values usually mean discharge.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "amp"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 1
+          },
+          "id": 3,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\.[^.]+\\.current$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[2])}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Battery current",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "State of charge reported by each battery.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 1
+          },
+          "id": 4,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\.[^.]+\\.capacity\\.stateOfCharge$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[2])}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Battery state of charge",
+          "type": "timeseries"
+        }
+      ],
       "title": "Batteries",
       "type": "row"
     },
     {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "electrical.batteries.*.voltage",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "volt"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 1
-      },
-      "id": 2,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\..*\\.voltage$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
-          "refId": "A"
-        }
-      ],
-      "title": "Battery voltage",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "electrical.batteries.*.current (negative while discharging)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "amp"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 1
-      },
-      "id": 3,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\..*\\.current$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
-          "refId": "A"
-        }
-      ],
-      "title": "Battery current",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "electrical.batteries.*.capacity.stateOfCharge",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "percentunit",
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 1
-      },
-      "id": 4,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^electrical\\.batteries\\..*\\.capacity\\.stateOfCharge$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
-          "refId": "A"
-        }
-      ],
-      "title": "State of charge",
-      "type": "timeseries"
-    },
-    {
-      "collapsed": false,
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -207,690 +208,1414 @@
         "y": 9
       },
       "id": 5,
-      "panels": [],
+      "panels": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Fuel tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 10
+          },
+          "id": 6,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.fuel\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Fuel tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Fuel tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Fresh water tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 10
+          },
+          "id": 20,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.freshWater\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Fresh water tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Fresh water tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Waste water tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 10
+          },
+          "id": 24,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.wasteWater\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Waste water tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Waste water tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Black water tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 18
+          },
+          "id": 25,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.blackWater\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Black water tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Black water tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Lubrication tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 18
+          },
+          "id": 26,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.lubrication\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Lubrication tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Lubrication tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Live well tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 18
+          },
+          "id": 27,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.liveWell\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Live well tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Live well tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Bait well tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 26
+          },
+          "id": 28,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.baitWell\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Bait well tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Bait well tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Ballast tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 26
+          },
+          "id": 29,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.ballast\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Ballast tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Ballast tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Gas tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 26
+          },
+          "id": 30,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.gas\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"Gas tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Gas tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "LPG tank levels reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 34
+          },
+          "id": 31,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.lpg\\.[^.]+\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: \"LPG tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "LPG tanks",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Other tank types reported by Signal K.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 34
+          },
+          "id": 32,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\.[^.]+\\.[^.]+\\.currentLevel$/ and r._measurement !~ /^tanks\\.(fuel|freshWater|wasteWater|blackWater|lubrication|liveWell|baitWell|ballast|gas|lpg)\\./)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _measurement: strings.split(v: r._measurement, t: \".\")[1] + \" tank \" + strings.split(v: r._measurement, t: \".\")[2]}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Other tank types",
+          "type": "timeseries"
+        }
+      ],
       "title": "Tanks",
       "type": "row"
     },
     {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "tanks.*.currentLevel",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "percentunit",
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
-      },
+      "collapsed": true,
       "gridPos": {
-        "h": 8,
-        "w": 8,
+        "h": 1,
+        "w": 24,
         "x": 0,
-        "y": 10
+        "y": 42
       },
-      "id": 6,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
+      "id": 7,
+      "panels": [
         {
           "datasource": {
             "type": "influxdb",
             "uid": "vesselstack-influx"
           },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^tanks\\..*\\.currentLevel$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
-          "refId": "A"
+          "description": "How fast each engine turns, in revolutions per minute.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "rotrpm"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 43
+          },
+          "id": 8,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\.[^.]+\\.revolutions$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 60.0, _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[1]) + \" engine\"}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Engine speed",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Compare engine and coolant readings when your engine reports both.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "__TEMP_UNIT__"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 43
+          },
+          "id": 9,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\.[^.]+\\.(temperature|coolantTemperature)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: __TEMP_VALUE__, _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[1]) + (if r._measurement =~ /\\.coolantTemperature$/ then \" coolant\" else \" engine\")}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Engine and coolant temperature",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Oil pressure for each engine.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "__OIL_UNIT__"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 51
+          },
+          "id": 10,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\.[^.]+\\.oilPressure$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: __OIL_VALUE__, _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[1]) + \" engine\"}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Oil pressure",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Total hours each engine has run.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "${__field.labels.series}",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "suffix: h"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 51
+          },
+          "id": 21,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "import \"strings\"\nfrom(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\.[^.]+\\.runTime$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) / 3600.0, _measurement: strings.title(v: strings.split(v: r._measurement, t: \".\")[1]) + \" engine\"}))\n  |> rename(columns: {_measurement: \"series\"})",
+              "refId": "A"
+            }
+          ],
+          "title": "Engine hours",
+          "type": "timeseries"
         }
       ],
-      "title": "Tank levels",
-      "type": "timeseries"
-    },
-    {
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 18
-      },
-      "id": 7,
-      "panels": [],
       "title": "Engine",
       "type": "row"
     },
     {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "propulsion.*.revolutions (Hz in Signal K, shown in rpm)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "rotrpm"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 19
-      },
-      "id": 8,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\..*\\.revolutions$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value * 60.0}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Engine speed",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "propulsion.*.temperature (kelvin in Signal K, shown in degrees Celsius)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "celsius"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 19
-      },
-      "id": 9,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\..*\\.temperature$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value - 273.15}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Engine temperature",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "propulsion.*.oilPressure (pascal in Signal K, shown in bar)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "pressurebar"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 19
-      },
-      "id": 10,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^propulsion\\..*\\.oilPressure$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value / 100000.0}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Oil pressure",
-      "type": "timeseries"
-    },
-    {
-      "collapsed": false,
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 59
       },
       "id": 11,
-      "panels": [],
+      "panels": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Speed over ground converted to knots.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Speed over ground",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "velocityknot"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 60
+          },
+          "id": 12,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^navigation\\.speedOverGround$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 1.943844}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Speed over ground",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Each point shows your course. A change across north goes from 359° to 0° or back.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "points",
+                "fillOpacity": 0,
+                "lineWidth": 0,
+                "showPoints": "always",
+                "spanNulls": false,
+                "pointSize": 4
+              },
+              "displayName": "True course over ground",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "degree",
+              "min": 0,
+              "max": 360
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 60
+          },
+          "id": 13,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^navigation\\.courseOverGroundTrue$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 57.29578}))",
+              "refId": "A"
+            }
+          ],
+          "title": "True course over ground",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Each point shows your course. A change across north goes from 359° to 0° or back.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "points",
+                "fillOpacity": 0,
+                "lineWidth": 0,
+                "showPoints": "always",
+                "spanNulls": false,
+                "pointSize": 4
+              },
+              "displayName": "Magnetic course over ground",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "degree",
+              "min": 0,
+              "max": 360
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 68
+          },
+          "id": 22,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^navigation\\.courseOverGroundMagnetic$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 57.29578}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Magnetic course over ground",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Depth below the transducer.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Depth below transducer",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "__DEPTH_UNIT__"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 68
+          },
+          "id": 14,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.depth\\.belowTransducer$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: __DEPTH_VALUE__}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Depth below transducer",
+          "type": "timeseries"
+        }
+      ],
       "title": "Navigation",
       "type": "row"
     },
     {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "navigation.speedOverGround (metres per second in Signal K, shown in knots)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "velocityknot"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 28
-      },
-      "id": 12,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^navigation\\.speedOverGround$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value * 1.943844}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Speed over ground",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "navigation.courseOverGround* (radians in Signal K, shown in degrees)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "degree",
-          "min": 0,
-          "max": 360
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 28
-      },
-      "id": 13,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^navigation\\.courseOverGround(True|Magnetic)$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value * 57.29578}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Course over ground",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "environment.depth.belowTransducer",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "lengthm"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 28
-      },
-      "id": 14,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.depth\\.belowTransducer$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)",
-          "refId": "A"
-        }
-      ],
-      "title": "Depth below transducer",
-      "type": "timeseries"
-    },
-    {
-      "collapsed": false,
+      "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 76
       },
       "id": 15,
-      "panels": [],
+      "panels": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Apparent wind speed in knots.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Apparent wind speed",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "velocityknot"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 77
+          },
+          "id": 16,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.wind\\.speedApparent$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 1.943844}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Apparent wind speed",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Apparent wind angle converted to degrees.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Apparent wind angle",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "degree"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 77
+          },
+          "id": 17,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.wind\\.angleApparent$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: float(v: r._value) * 57.29578}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Apparent wind angle",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Air temperature outside your boat.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Outside temperature",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "__TEMP_UNIT__"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 85
+          },
+          "id": 18,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.outside\\.temperature$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: __TEMP_VALUE__}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Outside temperature",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "vesselstack-influx"
+          },
+          "description": "Air pressure outside your boat.",
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "fillOpacity": 10,
+                "lineWidth": 1,
+                "showPoints": "never",
+                "spanNulls": true
+              },
+              "displayName": "Barometric pressure",
+              "noValue": "Nothing on your boat reports this yet.",
+              "unit": "__BARO_UNIT__"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 85
+          },
+          "id": 19,
+          "options": {
+            "legend": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "influxdb",
+                "uid": "vesselstack-influx"
+              },
+              "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.outside\\.pressure$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: __BARO_VALUE__}))",
+              "refId": "A"
+            }
+          ],
+          "title": "Barometric pressure",
+          "type": "timeseries"
+        }
+      ],
       "title": "Environment",
       "type": "row"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "environment.wind.speedApparent (metres per second in Signal K, shown in knots)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "velocityknot"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 37
-      },
-      "id": 16,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.wind\\.speedApparent$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value * 1.943844}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Apparent wind speed",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "environment.wind.angleApparent (radians in Signal K, shown in degrees)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "degree"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 37
-      },
-      "id": 17,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.wind\\.angleApparent$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value * 57.29578}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Apparent wind angle",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "environment.outside.temperature (kelvin in Signal K, shown in degrees Celsius)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "celsius"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 37
-      },
-      "id": 18,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.outside\\.temperature$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value - 273.15}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Outside temperature",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "influxdb",
-        "uid": "vesselstack-influx"
-      },
-      "description": "environment.outside.pressure (pascal in Signal K, shown in hectopascal)",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": true
-          },
-          "displayName": "${__field.labels._measurement}",
-          "noValue": "No data yet",
-          "unit": "pressurehpa"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 45
-      },
-      "id": 19,
-      "options": {
-        "legend": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "influxdb",
-            "uid": "vesselstack-influx"
-          },
-          "query": "from(bucket: \"__VESSELSTACK_RAW_BUCKET__\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.self == \"true\" and r._field == \"value\" and r._measurement =~ /^environment\\.outside\\.pressure$/)\n  |> aggregateWindow(every: v.windowPeriod, fn: last, createEmpty: false)\n  |> map(fn: (r) => ({r with _value: r._value / 100.0}))",
-          "refId": "A"
-        }
-      ],
-      "title": "Barometric pressure",
-      "type": "timeseries"
     }
   ],
   "refresh": "30s",

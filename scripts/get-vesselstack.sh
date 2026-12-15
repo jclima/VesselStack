@@ -91,6 +91,7 @@ DOCKER_CODENAME=
 DOCKER_ARCH=
 DOCKER_INSTALLED_NOW=0
 HEALTHY=1
+OWNER_SETUP_PENDING=0
 INSTALLED_VERSION=
 CHANGES=()
 
@@ -134,7 +135,7 @@ Options:
                       rules; on top of --config, a saved configuration or the defaults.
                       Avoid secrets here (they show in the process list): leave them to be
                       generated. Example: --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
-  --panel-lan         Bind the control panel to all interfaces (token required; firewall unchanged).
+  --panel-lan         Bind the Control Panel to all interfaces (token required; firewall unchanged).
   --config FILE       Existing vesselstack.env to use (copied to a root-only location)
   --no-wizard         Skip the wizard; use --config FILE
   --cli, --terminal   Ask the configuration questions in this terminal (the default)
@@ -880,9 +881,9 @@ die_install_failed() {
     read_install_marker quiet
     if [ "$MARKER_PRESENT" -eq 1 ]; then
         die "The installation stopped part-way (see above). Your settings are saved." \
-            "Run the same command again to continue; it picks up where it stopped: $(resume_rerun_cmd "$VERSION")"
+            "Run the same command again to continue: $(resume_rerun_cmd "$VERSION")"
     fi
-    die "The installation failed (see above). The installer is transactional: it makes no changes if the Python environment cannot be built." \
+    die "The installation failed (see above). If the installer cannot prepare the software VesselStack needs, it leaves your existing installation unchanged." \
         "After fixing the problem, re-run: $(rerun_cmd --no-wizard --config "$ENV_FILE")"
 }
 
@@ -1606,20 +1607,32 @@ step_install() {
     ctl=$(find_ctl) || die "Installed, but vesselstackctl was not found on the PATH. Try: /usr/local/sbin/vesselstackctl doctor"
     say ""
     say "  Checking health (vesselstackctl doctor)..."
-    local healthy=1
-    if ! "$ctl" doctor </dev/null; then
+    # Older controllers have no account-only result. Treat any other failure
+    # as before, including one accompanied by an owner-account warning.
+    local attempt doctor_output doctor_rc
+    for attempt in 1 2; do
+        doctor_rc=0
+        doctor_output=$(VESSELSTACK_INSTALLER_DOCTOR_CONTEXT=1 "$ctl" doctor </dev/null 2>&1) || doctor_rc=$?
+        if [ "$doctor_rc" -eq 1 ] && [ "${doctor_output##*$'\n'}" = 'RESULT pending-owner-accounts' ]; then
+            OWNER_SETUP_PENDING=1
+            printf '%s' "${doctor_output%RESULT pending-owner-accounts}"
+            break
+        fi
+        printf '%s\n' "$doctor_output"
+        if [ "$doctor_rc" -eq 0 ] || [ "$attempt" -eq 2 ]; then break; fi
         if [ "$DOCTOR_WAIT" -gt 0 ]; then
-            warn "Services can take a minute to start. Waiting ${DOCTOR_WAIT}s and checking again."
+            warn "Services can take a minute to start. Waiting ${DOCTOR_WAIT} s and checking again."
             sleep "$DOCTOR_WAIT"
         fi
-        "$ctl" doctor </dev/null || healthy=0
-    fi
+    done
     offer_signin "$ctl"
     say ""
     say "  Where to find things:"
     "$ctl" urls </dev/null || true
     print_access_info
-    if [ "$healthy" -eq 0 ]; then
+    if [ "$OWNER_SETUP_PENDING" -eq 1 ]; then
+        return 0
+    elif [ "$doctor_rc" -ne 0 ]; then
         HEALTHY=0
         warn "doctor reported problems. Re-check with 'sudo vesselstackctl doctor' and 'sudo vesselstackctl status'."
     else
@@ -1727,8 +1740,24 @@ print_signin_lines() {
 }
 
 final_report() {
+    local approval_pending=0 steps=0 next_step=1 cfg=$ENV_FILE token='' token_dir
+    # After an upgrade the installed settings are authoritative, just as they
+    # are in print_access_info. A request is pending only when the controller's
+    # real state file exists; mode or service state alone is not evidence.
+    if [ "$UPGRADE" -eq 1 ]; then cfg=$INSTALL_ROOT/config/vesselstack.env; fi
+    token=$(env_get "$cfg" SIGNALK_READ_TOKEN 2>/dev/null || true)
+    token_dir=${VESSELSTACK_SK_TOKEN_DIR:-/var/lib/vesselstack/signalk-token}
+    if [ -z "$token" ] && [ -f "$token_dir/pending.json" ]; then approval_pending=1; fi
+    [ "$OWNER_SETUP_PENDING" -eq 1 ] && steps=$((steps + 1))
+    [ "$approval_pending" -eq 1 ] && steps=$((steps + 1))
     say ""
-    say "$C_BOLD== Done ==$C_OFF"
+    if [ "$steps" -eq 1 ]; then
+        say "${C_BOLD}Installed. One step left.$C_OFF"
+    elif [ "$steps" -eq 2 ]; then
+        say "${C_BOLD}Installed. Two steps left.$C_OFF"
+    else
+        say "$C_BOLD== Done ==$C_OFF"
+    fi
     if [ "${#CHANGES[@]}" -gt 0 ]; then
         say "This run changed:"
         local item
@@ -1736,13 +1765,26 @@ final_report() {
     else
         say "This run changed nothing on the system."
     fi
-    say ""
-    say "Next steps:"
-    info "1. First-run setup of Home Assistant, Grafana and Boat Chat happens in a browser, whenever you like,"
-    info "   on any computer on the boat network (the addresses are listed above; see docs/GETTING_STARTED.md for access instructions)."
-    info "2. Connect NMEA 2000 only after the bench checks: docs/INSTALLATION.md, section 7."
-    info "3. Make and verify a backup:  sudo vesselstackctl backup   then   sudo vesselstackctl verify-backup FILE"
-    info "4. Later upgrades: re-run this installer with a newer --version, or use 'sudo vesselstackctl update DIR'."
+    if [ "$steps" -gt 0 ]; then
+        say ""
+        say "Next steps:"
+        if [ "$OWNER_SETUP_PENDING" -eq 1 ]; then
+            info "$next_step. Create your owner accounts: sudo vesselstackctl claim"
+            info "   Open the addresses it shows on a trusted device. The first visitor becomes the owner."
+            next_step=$((next_step + 1))
+        fi
+        if [ "$approval_pending" -eq 1 ]; then
+            info "$next_step. Approve VesselStack read access in Signal K within one hour"
+            info "   Open Security > Access Requests. Choose Read Only and set expiration to NEVER."
+            info "   If you need a new request, run sudo vesselstackctl signalk-token request"
+        fi
+        say ""
+        say "After setup:"
+        info "Open Home Assistant, Grafana and Boat Chat in your browser. See docs/GETTING_STARTED.md."
+    fi
+    info "Connect NMEA 2000 only after the bench checks in docs/INSTALLATION.md, section 7."
+    info "Make and verify a backup: sudo vesselstackctl backup, then sudo vesselstackctl verify-backup FILE"
+    info "For later upgrades, run this installer with a newer --version or use sudo vesselstackctl update DIR"
     info "Roll back: 'sudo vesselstackctl stop' stops everything; see docs/UPDATING.md for restore or docs/REFERENCE.md for uninstall."
 }
 
@@ -1797,7 +1839,7 @@ print_access_info() {
     if [ -n "$ip" ]; then info "(or $host.local instead of $ip if your network resolves that name)"; fi
     say ""
     say "  Generated passwords and tokens are stored root-only under $app_root/config/."
-    say "  Control panel (administration, port $panel_port):"
+    say "  Control Panel (administration, port $panel_port):"
     if [ "$panel_host" = 127.0.0.1 ] || [ "$panel_host" = ::1 ]; then
         info "It is limited to this Pi. From your own computer:"
         panel_url_host=127.0.0.1
@@ -1806,12 +1848,12 @@ print_access_info() {
         info "then browse to http://127.0.0.1:$panel_port on that computer."
     elif [ "$panel_host" = 0.0.0.0 ]; then
         info "It listens on all interfaces: http://$where:$panel_port"
-        info "The control panel requires sign-in. HTTP is unencrypted; strict firewall rules may block this access, and this installer never relaxes them."
+        info "The Control Panel requires sign-in. HTTP is unencrypted; strict firewall rules may block this access, and this installer never relaxes them."
     else
         panel_url_host=$panel_host
         case "$panel_url_host" in *:*) panel_url_host="[$panel_url_host]" ;; esac
         info "It listens on the configured interface: http://$panel_url_host:$panel_port"
-        info "The control panel requires sign-in. HTTP is unencrypted; strict firewall rules may block this access, and this installer never relaxes them."
+        info "The Control Panel requires sign-in. HTTP is unencrypted; strict firewall rules may block this access, and this installer never relaxes them."
     fi
     print_signin_lines "$(find_ctl 2>/dev/null || true)" "$app_root"
 }
@@ -1826,12 +1868,18 @@ confirm_plan() {
     say ""
     say "${C_BOLD}VesselStack guided installer${C_OFF}  (release $VERSION)"
     say ""
-    say "This will, step by step, and tell you before each change:"
-    info "1. check this computer and the internet connection"
-    info "2. install the Debian packages VesselStack needs (and ask before installing Docker)"
-    info "3. download VesselStack $VERSION from GitHub and verify its sha256 checksum"
-    info "4. ask a few configuration questions right here in the terminal (no browser needed)"
-    info "5. run the VesselStack installer (a dry run first) and start the services"
+    say "The installer will guide you through six steps."
+    info "1. Check this computer."
+    info "2. Check disk space, memory and the connection if needed."
+    info "3. Install the software VesselStack needs and ask before installing Docker."
+    info "4. Get VesselStack $VERSION and verify the download."
+    info "5. Set up VesselStack."
+    info "6. Check your settings, install VesselStack, start the services and check their health."
+    say ""
+    if [ "$ASSUME_YES" -eq 0 ] && [ "$DEFAULTS_ONLY" -eq 0 ] && [ "$NO_WIZARD" -eq 0 ] && [ "$WEB_WIZARD" -eq 0 ]; then
+        info "A new installation has about 25 setup questions. Press Enter to accept a suggested answer."
+    fi
+    info "Allow about 5 to 15 minutes for downloads and installation. A slow connection can take longer."
     say ""
     if ! ask_yn "Continue?" y; then
         say "Stopped. Nothing was changed."
@@ -1857,7 +1905,7 @@ require_terminal_or_options() {
 main() {
     parse_args "$@"
     trap cleanup EXIT
-    trap 'printf "\nInterrupted. Re-run the same command to continue; finished steps are skipped.\n" >&2; exit 130' INT TERM
+    trap 'printf "\nInterrupted. Run the same command again to continue. Finished steps are skipped.\n" >&2; exit 130' INT TERM
     step_check_computer
     discover_install_root
     require_terminal_or_options
@@ -1869,7 +1917,7 @@ main() {
     fi
     if [ "$UPGRADE" -eq 1 ] && [ "${#SETS[@]}" -gt 0 ]; then
         die "--set cannot change the configuration of an installed system: an upgrade keeps it." \
-            "Edit $INSTALL_ROOT/config/vesselstack.env and re-run install.sh, or use the control panel. Nothing was changed."
+            "Edit $INSTALL_ROOT/config/vesselstack.env and re-run install.sh, or use the Control Panel. Nothing was changed."
     fi
     step_prerequisites
     step_download

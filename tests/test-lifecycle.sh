@@ -1515,9 +1515,17 @@ for hidden in 198.51.100 http://0.0.0.0; do
 done
 grep -q 'Grafana .*ALL interfaces' <<<"$urls_output"
 grep -q 'Home page .*ALL interfaces' <<<"$urls_output"
-grep -q 'Prometheus .*this device only; NO login' <<<"$urls_output"
-grep -Fq 'to change: sudo vesselstackctl lan all' <<<"$urls_output"
+grep -q 'InfluxDB .*this device only; stays on this boat computer by default; API token required; see docs/NETWORK.md' <<<"$urls_output"
+grep -q 'Prometheus .*this device only; stays on this boat computer by default; NO login; see docs/NETWORK.md' <<<"$urls_output"
 grep -q 'MQTT .*this device only' <<<"$urls_output"
+grep -Fq 'For an instrument display, you only need to set MQTT_BIND_ADDRESS.' <<<"$urls_output"
+grep -Fq 'InfluxDB and Prometheus stay on this boat computer by default. See docs/NETWORK.md if you need network access. Prometheus has no login.' <<<"$urls_output"
+grep -Fq 'Change who can reach the dashboards with: sudo vesselstackctl lan [local|dashboards]' <<<"$urls_output"
+# `lan all` publishes InfluxDB and Prometheus (no login), so urls must never suggest it.
+if grep -Fq 'lan all' <<<"$urls_output"; then
+    echo 'urls suggested lan all, which publishes InfluxDB and Prometheus' >&2
+    exit 1
+fi
 grep -Fq 'ssh -L 8780:127.0.0.1:8780 USER@HOST' <<<"$urls_output"
 grep -q 'SignalK .*existing server, not managed here: http://127.0.0.1:3000' <<<"$urls_output"
 if grep -q 'Control Panel .*ALL interfaces' <<<"$urls_output"; then

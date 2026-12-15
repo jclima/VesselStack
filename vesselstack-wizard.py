@@ -47,6 +47,18 @@ def expand_signin(values):
     for pseudo,text in typed.items(): values[PASSPHRASE_PSEUDO[pseudo][0]]=hash_signin(pseudo,text,{})
     return values
 
+def panel_passphrase_required(values):
+    """Whether a non-loopback Control Panel bind needs a typed panel passphrase."""
+    try: return not ipaddress.ip_address(str(values.get("CONTROL_PANEL_HOST", DEFAULTS["CONTROL_PANEL_HOST"])).strip()).is_loopback
+    except ValueError: return False
+
+def require_panel_passphrase(values, *, typed=False):
+    """Enforce the network-panel passphrase gate at an explicit save boundary."""
+    if not panel_passphrase_required(values): return
+    key = "PANEL_PASSPHRASE" if typed else "CONTROL_PANEL_PASSPHRASE_HASH"
+    if not values.get(key):
+        raise ValueError("A Control Panel passphrase is required when devices on your boat network can open the Control Panel")
+
 def normalize_disabled_components(value):
     items=[item.strip() for item in value.split(",") if item.strip() and item.strip() != "heimdall"]  # Heimdall was retired
     if len(items) != len(set(items)) or any(item not in CORE_COMPONENTS for item in items):
@@ -89,7 +101,7 @@ def validate(values):
         path=result.get(key,"")
         if not path.startswith("/") or ".." in path.split("/") or (path!="/" and path.endswith("/")) or not re.fullmatch(r"[A-Za-z0-9._/-]+",path): raise ValueError(f"Invalid {key}: use an absolute path of letters, numbers, dot, underscore, hyphen and slash")
     if result.get("VESSELSTACK_DATA") in {"/","/var/lib","/srv","/opt","/usr","/etc","/var","/mnt","/media","/tmp","/boot","/dev"}: raise ValueError("Invalid VESSELSTACK_DATA: choose a dedicated folder such as /opt/vesselstack-data, not a shared system directory")
-    if result["SIGNALK_MODE"] not in {"existing","docker","native"}: raise ValueError("Invalid SignalK mode")
+    if result["SIGNALK_MODE"] not in {"existing","docker","native"}: raise ValueError("Invalid Signal K mode")
     result["BOAT_UNITS"]=normalize_units(result["BOAT_UNITS"])
     if result["BOAT_UNITS"] not in {"us_customary","metric"}: raise ValueError("Invalid BOAT_UNITS: use us_customary or metric")
     if _any_ip(result["CONTROL_PANEL_HOST"]): raise ValueError("Invalid CONTROL_PANEL_HOST: enter an IP address")
@@ -191,7 +203,9 @@ class Handler(SimpleHTTPRequestHandler):
             size=int(self.headers.get("Content-Length","0"))
             if size>65536: raise ValueError("Request too large")
             values=json.loads(self.rfile.read(size)).get("values",{})
-            save_env(OUTPUT,render(expand_signin(expand_lan_access(values))))
+            values=expand_lan_access(values)
+            require_panel_passphrase(values, typed=True)
+            save_env(OUTPUT,render(expand_signin(values)))
             self.reply(200,{"saved":str(OUTPUT),"next":f"sudo ./install.sh --config {OUTPUT.name} --dry-run",
                             "finished":type(self).exit_after_save,"installer":type(self).launched_by_installer})
             if type(self).exit_after_save: threading.Thread(target=self.server.shutdown,daemon=True).start()
@@ -263,7 +277,7 @@ NAME=_re(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}","Letters, digits, dot, underscore an
 URL=_re(r"https?://[A-Za-z0-9_.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_./-]*)?","Enter an address such as http://127.0.0.1:3000.")
 SECRET=_re(r"\S{12,128}","At least 12 characters, no spaces. (Press Enter to have one generated instead.)")
 TOKEN=_re(r"\S{1,2048}","No spaces.")
-BOATCHAT_PROVIDERS=[("local","built into this Pi, no cloud account needed (recommended)"),("openai","OpenAI (API key added later in Boat Chat Settings)"),("vercel","Vercel AI Gateway"),("bedrock","Amazon Bedrock"),("google","Google Gemini"),("ollama","an Ollama server you run"),("openai_compatible","any OpenAI-compatible endpoint")]
+BOATCHAT_PROVIDERS=[("local","built into your boat computer, no cloud account needed (recommended)"),("openai","OpenAI (API key added later in Boat Chat Settings)"),("vercel","Vercel AI Gateway"),("bedrock","Amazon Bedrock"),("google","Google Gemini"),("ollama","an Ollama server you run"),("openai_compatible","any OpenAI-compatible endpoint")]
 
 def F(key,label,help,kind="text",**extra):
     spec={"key":key,"label":label,"help":help,"kind":kind,"advanced":False,"optional":False,"required":False}
@@ -307,8 +321,8 @@ def firewall_note(values):
         what="everything except the allow-listed ports ("+(values.get("VESSELSTACK_FIREWALL_ALLOW_TCP") or "none")+")"
     else:
         what="Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel"
-    return (f"The firewall is ON and treats {iface} as untrusted: devices that reach this Pi over {iface} (usually Wi-Fi) are blocked from {what}. "
-            f"If this Pi is on your network over {iface}, those services will NOT be reachable from other devices: pick another untrusted interface, or turn the firewall off.")
+    return (f"The firewall is ON and treats {iface} as untrusted: devices that reach this boat computer over {iface} (usually Wi-Fi) are blocked from {what}. "
+            f"If this boat computer is on your network over {iface}, those services will NOT be reachable from other devices: pick another untrusted interface, or turn the firewall off.")
 
 def lan_notes(values):
     """Warnings that go with the chosen access level (never secrets)."""
@@ -317,11 +331,11 @@ def lan_notes(values):
     if preset in ("all","custom") and values.get("VESSELSTACK_DATA_BIND_ADDRESS")!="127.0.0.1":
         notes.append("InfluxDB (API token), MQTT (password) and Prometheus (NO login at all) are open to every device on the network. Turn on the firewall (and keep Ethernet or a VPN as your way in), or use the 'dashboards' option.")
     if preset=="local":
-        notes.append("Home Assistant (8123) is limited to this Pi: the installer adds a managed http server_host block to its configuration.yaml (and refuses, with instructions, if you already have your own http: section). SignalK (3000) runs in a host-network container whose server has no bind-address setting, so it STILL listens on every interface; limit it with the firewall (strict mode) or by keeping this Pi off untrusted networks. Check with: sudo vesselstackctl urls")
+        notes.append("Home Assistant (8123) only opens on this boat computer. If your existing http settings conflict, the installer stops. See docs/NETWORK.md. Signal K (3000) is still reachable on every network. Use strict firewall rules or keep your boat computer off untrusted networks. Check with sudo vesselstackctl urls.")
     return notes
 
 def _lan_hint(s):
-    lines=["Grafana, Home page, Boat Chat (needs its access token), Home Assistant and SignalK; the control panel has its own access choice below."]
+    lines=["Grafana, Homepage, Boat Chat (needs its access token), Home Assistant and Signal K; the Control Panel has its own access choice below."]
     note=firewall_note(s.values)
     if note: lines.append("WARNING: "+note)
     return "\n    ".join(lines)
@@ -331,12 +345,12 @@ def _secret(key,label,what):
         "secret",advanced=True,check=SECRET,generate=True)
 
 SECTIONS=[
- {"title":"Your boat","intro":"Names shown in dashboards and Boat Chat. Everything stays on this Raspberry Pi.","fields":[
+ {"title":"Your boat","intro":"Your dashboards and Boat Chat use these details to identify your boat.","fields":[
   F("BOAT_NAME","Boat name","Shown in dashboards and Boat Chat. Letters, digits, spaces, dot, underscore, hyphen.",required=True,check=_re(r"[A-Za-z0-9_. -]{1,60}","Letters, digits, spaces, dot, underscore and hyphen only (up to 60).")),
   F("BOAT_TYPE","Boat type","For example Motor vessel, Sailing yacht, Catamaran. Free text.",required=True),
-  F("BOAT_UNITS","Units","How depths, temperatures, pressures and volumes are shown. Speeds stay in knots and distances in nautical miles either way.","choice",choices=[("us_customary","feet, degrees F, psi, US gallons"),("metric","metres, degrees C, kPa, litres")]),
+  F("BOAT_UNITS","Display units","How depths, temperatures, pressures and volumes are shown. Speeds stay in knots and distances in nautical miles either way.","choice",choices=[("us_customary","feet, degrees F, psi, US gallons"),("metric","metres, degrees C, kPa, litres")]),
   F("BOAT_TIMEZONE","Timezone","Used for timestamps, daily summaries and charts. Detected from this computer when possible.",required=True,check=_timezone,hint=lambda s:"Detected from this computer: "+s.facts["timezone"] if s.facts.get("timezone") else None),
-  F("@details","Add optional vessel details (MMSI, call sign, length, beam)?","All of these are optional and private: they are stored only in the root-only configuration on this Pi, never sent anywhere, and only used to label your own data (for example to recognise your own vessel in AIS). Skip them if unsure.","gate",
+  F("@details","Add optional vessel details (MMSI, call sign, length, beam)?","All of these are optional and private: they are stored only in the root-only configuration on your boat computer, never sent anywhere, and only used to label your own data (for example to recognise your own vessel in AIS). Skip them if unsure.","gate",
     default=lambda s:any(s.values[k] for k in ("BOAT_MMSI","BOAT_CALLSIGN","BOAT_LOA_M","BOAT_BEAM_M"))),
   F("BOAT_MMSI","MMSI (9 digits)","Your Maritime Mobile Service Identity. Optional and private. Type - to clear.",optional=True,private=True,check=_re(r"[0-9]{9}","An MMSI has exactly 9 digits."),when=lambda s:s.flags.get("@details")),
   F("BOAT_CALLSIGN","Call sign","Your radio call sign. Optional and private. Type - to clear.",optional=True,private=True,check=_re(r"[A-Za-z0-9]{3,10}","Letters and digits only, 3 to 10 characters."),when=lambda s:s.flags.get("@details")),
@@ -350,9 +364,9 @@ SECTIONS=[
   F("VESSELSTACK_BACKUP","Backup folder","Where backups are written; removable media is best.",advanced=True,required=True,check=_backup_path),
   F("VESSELSTACK_DISABLED_COMPONENTS","Disabled core components","Managed by the Control Panel or vesselstackctl; this membership is preserved by the wizard.",advanced=True,when=lambda s:False)]},
  {"title":"Signal K (the boat data hub)","intro":"Signal K collects data from your instruments and serves it to everything else.","fields":[
-  F("SIGNALK_MODE","How should Signal K run?","docker: VesselStack installs and manages Signal K in a container (recommended) and preloads the pinned VesselTwin plugin by default. existing: you already run Signal K elsewhere and VesselStack does not modify its plugins. native: installed directly on the Pi (not in a container).","choice",
-    choices=[("docker","VesselStack runs Signal K for you (recommended)"),("existing","use a Signal K server you already have"),("native","install Signal K directly on this Pi")]),
-  F("SIGNALK_VESSELTWIN_PRELOAD","Preload VesselTwin plugin","Managed Docker/native modes install pinned signalk-vesseltwin 0.3.0 when available. Existing mode is never modified; this does not enable, pair, or send readings.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
+  F("SIGNALK_MODE","How should Signal K run?","docker: VesselStack installs and manages Signal K in a container (recommended) and can include the VesselTwin plugin. existing: you already run Signal K elsewhere and VesselStack does not modify its plugins. native: installed directly on your boat computer.","choice",
+    choices=[("docker","VesselStack runs Signal K for you (recommended)"),("existing","use a Signal K server you already have"),("native","install Signal K directly on your boat computer")]),
+  F("SIGNALK_VESSELTWIN_PRELOAD","Include the VesselTwin for Signal K plugin, switched off.","VesselStack can install this plugin when it sets up Signal K for you. It leaves existing servers unchanged.","bool",advanced=True,hint=lambda s:"Nothing is sent until you pair it and turn sending on. VesselTwin keeps your boat's long-term record. You do not need a VesselTwin account to use VesselStack.",when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_DATAPATH_AUTOCONFIG","Configure the Signal K data path","Managed Docker/native modes install the pinned signalk-to-influxdb2 plugin, add the CAN provider when SocketCAN is on, and give the plugin its own InfluxDB token (read and write on the raw bucket only). Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_MARINE_BUNDLE","Marine essentials bundle","Managed Docker/native modes only: NMEA 0183 on TCP port 10110 for chartplotter apps, an anchor alarm, an automatic logbook, and the KIP and Freeboard-SK web apps. Off by default; needs internet during install. Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_URL","Address of your Signal K server","For example http://127.0.0.1:3000 (or another computer on the boat network).",required=True,check=URL,when=lambda s:s.values["SIGNALK_MODE"]=="existing"),
@@ -376,7 +390,7 @@ SECTIONS=[
   F("HOMEASSISTANT_BLUETOOTH_RECOVERY","Let Home Assistant reset a stuck Bluetooth adapter itself?","Adds NET_ADMIN and NET_RAW for full adapter management. These permissions also let Home Assistant change the computer's network interfaces, routes and firewall.","bool",advanced=True,when=lambda s:s.values.get("HOMEASSISTANT_BLUETOOTH") in {"auto","true"}),
   F("HOMEASSISTANT_WYZE","Make Wyze available in Home Assistant?","Preloads the pinned Wyze integration during an online install. Connect your account in Home Assistant.","bool",advanced=True),
   F("HOMEASSISTANT_INFLUXDB","Record Home Assistant history in InfluxDB?","Records Home Assistant history in the VesselStack InfluxDB bucket. After the install, run sudo vesselstackctl ha-influx enable: it asks for a Home Assistant admin token once, and a write-only token is stored in Home Assistant. Off by default.","bool",when=lambda s:not({"homeassistant","influxdb"} & set(s.values.get("VESSELSTACK_DISABLED_COMPONENTS","").split(",")))),
-  F("HOME_ASSISTANT_URL","Home Assistant address","Where your Home Assistant runs; the default is the one VesselStack installs on this Pi.",check=URL,optional=True),
+  F("HOME_ASSISTANT_URL","Home Assistant address","Where your Home Assistant runs; the default is the one VesselStack installs on your boat computer.",check=URL,optional=True),
   F("HOME_ASSISTANT_TOKEN","Home Assistant access token (optional)","A long-lived access token from your Home Assistant profile, so Boat Chat can read it. Optional: press Enter to skip, you can add it later in Boat Chat Settings. Input is hidden and never printed.","secret",optional=True,check=TOKEN,generate=False),
   F("BOAT_CHAT_PROVIDER","Boat Chat language model","Boat Chat answers questions about your boat's data. local needs no account and sends nothing out. Other providers need an API key, which you add later in Boat Chat Settings.","choice",choices=BOATCHAT_PROVIDERS),
   F("BOAT_CHAT_SHARE_IDENTITY","Share boat identity with hosted AI providers","Set in Boat Chat Settings. This permits MMSI and call sign for hosted models when web search is off. Boat coordinates stay on the boat. Off by default.","bool",advanced=True,when=lambda s:False),
@@ -409,8 +423,8 @@ SECTIONS=[
   F("BOAT_CHAT_PORT","Boat Chat port","TCP port of Boat Chat.",advanced=True,required=True,check=PORT),
   _secret("BOAT_CHAT_ACCESS_TOKEN","Boat Chat access token","Needed to open Boat Chat from another device."),
   _secret("BOAT_CHAT_SETTINGS_TOKEN","Boat Chat settings token","Protects the Boat Chat settings page.")]},
- {"title":"Sign-in passphrases","intro":"Optional. A passphrase is easier to type than the long access tokens, and with it other devices can be remembered. Skip both (Enter) and set them later.","fields":[
-  F("CONTROL_PANEL_PASSPHRASE_HASH","Control Panel passphrase (optional)","At least 12 characters; a few random words work well. It is typed twice, hashed right here and only the salted hash is saved; the installer stores the hash and the text is never written. Later: sudo vesselstackctl passphrase set panel. Type - to clear.","secret",optional=True,passphrase=("PANEL_PASSPHRASE",),confirm=True),
+ {"title":"Sign-in passphrases","intro":"A Control Panel passphrase is required when devices on your boat network can open the Control Panel. Otherwise it is optional. A passphrase is easier to type than the long access tokens, and with it other devices can be remembered.","fields":[
+  F("CONTROL_PANEL_PASSPHRASE_HASH","Control Panel passphrase","Use at least 12 characters. Enter the passphrase twice. The setup wizard never saves the text of your passphrase. You can change it later with sudo vesselstackctl passphrase set panel. Type - to clear it if access is limited to this computer.","secret",optional=True,passphrase=("PANEL_PASSPHRASE",),confirm=True,when=lambda s: not s.initial_network_enabled),
   F("BOAT_CHAT_PASSPHRASE_HASH","Boat Chat crew passphrase (optional)","At least 8 characters and different from the Control Panel one. Hashed here; only the hash is saved. Later: sudo vesselstackctl passphrase set chat. Type - to clear.","secret",optional=True,passphrase=("CHAT_PASSPHRASE",),confirm=True)]},
  {"title":"Network protection (firewall)","intro":"Optionally block administration ports on an untrusted network such as marina Wi-Fi.","fields":[
   F("VESSELSTACK_FIREWALL_ENABLE","Enable the VesselStack firewall rules?","Blocks administration ports on the untrusted interface. Turn it on only after confirming the interface name and that you have another way in (for example Ethernet or a VPN).","bool",hint=_fw_hint),
@@ -441,27 +455,27 @@ SECTIONS=[
   F("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","Allow scheduled backups onto the system disk?","Normally scheduled backups need a mounted external drive. Say yes only if the backup folder is on the system disk on purpose (it will not survive a card or SSD failure).","bool",advanced=True,when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off"),
   F("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED","Backups when the backup drive is not mounted","Empty (default): an update asks what to do. true allows backing up to the system disk without asking; false turns off the system-disk and no-backup choices.",advanced=True,check=lambda v: None if v in ("","true","false") else "Enter true, false or leave it empty."),
   F("VESSELSTACK_DISK_WARN_PERCENT","Disk use warning (percent)","vesselstackctl doctor warns when the data disk is fuller than this. 1 to 100; default 80.",advanced=True,check=lambda v: None if not v else _number(1,100,"Percent")(v))]},
- {"title":"Who can reach what","intro":"Which devices on your network can open the dashboards. The default shares the dashboards and keeps the databases private to this Pi. You can change this later with: sudo vesselstackctl lan","fields":[
-  F("LAN_ACCESS","Who should be able to reach the dashboards?","local: only this Pi (reach everything through an SSH tunnel). dashboards (recommended): Grafana, Home page, Boat Chat, Home Assistant and SignalK on your boat network, while InfluxDB, Prometheus and MQTT stay on this Pi. all: also InfluxDB, Prometheus (it has no login) and MQTT on the network; turn the firewall on if you choose this. The control panel has a separate access choice.","choice",
-    choices=[("local","only this Pi (SSH tunnel for everything)"),("dashboards","dashboards on the boat network (recommended)"),("all","dashboards plus MQTT, InfluxDB, Prometheus on the network")],hint=_lan_hint),
-  F("VESSELSTACK_WEB_BIND_ADDRESS","Dashboards (Grafana, Home page) listen on","0.0.0.0 shares them with every device on the boat network (default). 127.0.0.1 keeps them on this Pi only. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
-  F("VESSELSTACK_DATA_BIND_ADDRESS","Databases (InfluxDB, Prometheus, MQTT) listen on","127.0.0.1 keeps them private to this Pi (default and recommended). Change it only to a trusted LAN or VPN address. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
+ {"title":"Who can reach what","intro":"Which devices on your network can open the dashboards. By default, your boat network can reach the dashboards. The databases stay on your boat computer. You can change this later with sudo vesselstackctl lan.","fields":[
+  F("LAN_ACCESS","Who should be able to reach the dashboards?","local: only this boat computer (reach everything through an SSH tunnel). dashboards (recommended): Grafana, Homepage, Boat Chat, Home Assistant and Signal K on your boat network, while InfluxDB, Prometheus and MQTT stay on this boat computer. all: also InfluxDB, Prometheus (it has no login) and MQTT on the network; turn the firewall on if you choose this. The Control Panel has a separate access choice.","choice",
+    choices=[("local","your boat computer only (SSH tunnel for remote access)"),("dashboards","dashboards on the boat network (recommended)"),("all","dashboards plus MQTT, InfluxDB, Prometheus on the network")],hint=_lan_hint),
+  F("VESSELSTACK_WEB_BIND_ADDRESS","Dashboards (Grafana, Homepage) listen on","0.0.0.0 shares them with every device on the boat network (default). 127.0.0.1 keeps them on this boat computer only. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
+  F("VESSELSTACK_DATA_BIND_ADDRESS","Databases (InfluxDB, Prometheus, MQTT) listen on","127.0.0.1 keeps them private to your boat computer (default and recommended). Change it only to a trusted LAN or VPN address. (Set by the question above.)",advanced=True,required=True,check=_ipv4),
   F("MQTT_BIND_ADDRESS","MQTT listens on","Empty: the same address as the databases above. Set this device's LAN address (or 0.0.0.0) so ESPHome displays can reach MQTT without opening InfluxDB and Prometheus.",advanced=True,check=lambda v: None if not v else _ipv4(v)),
-  F("MQTT_TLS_ENABLE","Also offer MQTT over TLS?","Adds an encrypted MQTT listener with a certificate from a CA created on this Pi (config/mqtt-ca/ca.crt). Same accounts and ACL as plain MQTT. Off by default.","bool",advanced=True),
+  F("MQTT_TLS_ENABLE","Also offer MQTT over TLS?","Adds an encrypted MQTT listener with a certificate from a CA created on your boat computer (config/mqtt-ca/ca.crt). Same accounts and ACL as plain MQTT. Off by default.","bool",advanced=True),
   F("MQTT_TLS_PORT","MQTT over TLS port","TCP port of the encrypted MQTT listener.",advanced=True,required=True,check=PORT,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
   F("MQTT_TLS_BIND_ADDRESS","MQTT over TLS listens on","Empty: the same address as MQTT.",advanced=True,check=lambda v: None if not v else _ipv4(v),when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
-  F("MQTT_TLS_EXTRA_NAMES","Extra certificate names","Comma-separated host names or IP addresses clients use to reach this Pi, beyond its host name, .local name and LAN addresses.",advanced=True,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
-  F("HOMEASSISTANT_BIND_ADDRESS","Home Assistant listens on","0.0.0.0 shares it with every device on the boat network (default). 127.0.0.1 keeps it on this Pi only; the installer then manages a delimited http block in Home Assistant's configuration.yaml (see docs/NETWORK.md). (Set by the question above. SignalK has no such setting.)",advanced=True,required=True,check=_ipv4),
-  F("CONTROL_PANEL_HOST","Control panel listens on","127.0.0.1 keeps administration on this Pi (use an SSH tunnel). 0.0.0.0 shares the HTTP panel on every interface and requires its access token; keep the firewall rules you have chosen. A specific IP is also accepted for an existing trusted interface.","choice",choices=[("127.0.0.1","this Pi only (SSH tunnel)"),("0.0.0.0","trusted network (token required)")],required=True,check=_any_ip),
-  F("CONTROL_PANEL_PORT","Control panel port","TCP port of the control panel.",advanced=True,required=True,check=PORT),
+  F("MQTT_TLS_EXTRA_NAMES","Extra certificate names","Comma-separated host names or IP addresses clients use to reach your boat computer, beyond its host name, .local name and LAN addresses.",advanced=True,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
+  F("HOMEASSISTANT_BIND_ADDRESS","Home Assistant listens on","0.0.0.0 shares it with every device on the boat network (default). 127.0.0.1 keeps it on this boat computer only; the installer then manages a delimited http block in Home Assistant's configuration.yaml (see docs/NETWORK.md). (Set by the question above. Signal K has no such setting.)",advanced=True,required=True,check=_ipv4),
+  F("CONTROL_PANEL_HOST","Who can open the Control Panel?","Keep access on your boat computer unless you trust every network it connects to. You can use an SSH tunnel for private access. You can also enter a specific IP address. Your firewall rules still apply.","choice",choices=[("127.0.0.1","This computer only"),("0.0.0.0","Devices on your boat network")],required=True,check=_any_ip),
+  F("CONTROL_PANEL_PORT","Control Panel port","TCP port of the Control Panel.",advanced=True,required=True,check=PORT),
   F("GRAFANA_PORT","Grafana port","TCP port of Grafana.",advanced=True,required=True,check=PORT),
-  F("HOMEPAGE_PORT","Home page port","TCP port of the home page (Homepage, HTTP).",advanced=True,required=True,check=PORT),
+  F("HOMEPAGE_PORT","Homepage port","TCP port of the Homepage (HTTP).",advanced=True,required=True,check=PORT),
   F("HOMEPAGE_THEME","Homepage appearance","Choose the VesselStack palette.","choice",advanced=True,choices=[("dark","VesselStack dark"),("light","VesselStack light")]),
   F("HOMEPAGE_COLUMNS","Homepage tiles per row","Applies on wide screens.","choice",advanced=True,choices=[("compact","two"),("standard","three"),("wide","four")]),
   F("HOMEPAGE_HEADING","Homepage heading","Choose what appears next to the VesselStack logo.","choice",advanced=True,choices=[("boat","boat name"),("brand","VesselStack")]),
   F("HOMEPAGE_CLOCK","Homepage clock","Choose how time appears in the header.","choice",advanced=True,choices=[("24h","24-hour"),("12h","12-hour"),("hidden","hidden")]),
-  F("HOMEPAGE_ALLOWED_HOSTS_EXTRA","Extra home page host names","Optional comma-separated host names (HOST or HOST:PORT) the home page should also answer to, for example a reverse proxy name. This Pi's names and addresses are added automatically.",advanced=True,check=_host_list),
-  F("HOMEPAGE_ALLOWED_HOSTS","Home page allowed hosts","Generated at every start; not edited by hand.",advanced=True,when=lambda s:False),
+  F("HOMEPAGE_ALLOWED_HOSTS_EXTRA","Extra Homepage host names","Optional comma-separated host names (HOST or HOST:PORT) the Homepage should also answer to, for example a reverse proxy name. This boat computer's names and addresses are added automatically.",advanced=True,check=_host_list),
+  F("HOMEPAGE_ALLOWED_HOSTS","Homepage allowed hosts","Generated at every start; not edited by hand.",advanced=True,when=lambda s:False),
   F("PROMETHEUS_PORT","Prometheus port","TCP port of Prometheus.",advanced=True,required=True,check=PORT),
   F("PROMETHEUS_RETENTION","Prometheus retention","How long Prometheus keeps metrics, for example 30d, 8w or 720h.",advanced=True,required=True),
   F("MQTT_PORT","MQTT port","TCP port of the MQTT broker.",advanced=True,required=True,check=PORT),
@@ -491,6 +505,10 @@ class Session:
     """Everything a prompt needs: the settings so far, the yes/no gates, the console and system facts."""
     def __init__(self,console,values,facts):
         self.console=console; self.values=values; self.facts=facts; self.flags={}
+        # Preserve the access state at the start of an interactive run. The
+        # installer moves the panel hash into its sign-in store, so a rerun can
+        # legitimately have a network host without a hash in this env file.
+        self.initial_network_enabled=panel_passphrase_required(values)
 
 class Console:
     def __init__(self,read_line,read_secret,write,quiet=None):
@@ -629,6 +647,7 @@ def describe(field,value):
         if value=="GENERATE": return "generated during installation"
         return "set (hidden)" if value else "not set"
     if field.get("private"): return "set (hidden)" if value else "none"
+    if field["key"]=="CONTROL_PANEL_HOST": return dict(field["choices"]).get(value,value)
     if field["kind"]=="choice": return value
     if field["kind"]=="bool": return "yes" if value=="true" else "no"
     if field["key"]=="INFLUXDB_RAW_RETENTION" and not value: return "installer default (30d on a new install)"
@@ -637,7 +656,7 @@ def describe(field,value):
 def prompt_text(field,value):
     shown=describe(field,value)
     if field["kind"]=="bool": return "  "+field["label"]+(" [Y/n]: " if value=="true" else " [y/N]: ")
-    if field["kind"]=="choice": return f"  {field['label']} - choose 1-{len(field['choices'])} [{value}]: "
+    if field["kind"]=="choice": return f"  {field['label']} - choose 1-{len(field['choices'])} [{shown}]: "
     return f"  {field['label']} [{shown}]: "
 
 def show_help(console,field):
@@ -645,6 +664,7 @@ def show_help(console,field):
     if field["kind"]=="choice":
         for number,(name,text) in enumerate(field["choices"],1): console.say(f"      {number}) {name:<18} {text}")
     elif field["kind"]=="bool": console.say("    Answer y or n; Enter keeps the answer in the brackets.")
+    elif field.get("passphrase") and field["required"]: console.say("    Enter a passphrase or type b to change who can open the Control Panel.")
     elif field["optional"] or field["kind"]=="secret" and not field.get("generate"): console.say("    Enter keeps the value in the brackets; type - to clear it.")
     else: console.say("    Enter keeps the value in the brackets.")
     console.say("    b = previous question")
@@ -669,14 +689,35 @@ def ask_field(session,field):
         text=hint(session)
         if text: console.say("    "+text)
     if field["kind"]=="choice":
-        for number,(name,text) in enumerate(field["choices"],1): console.say(f"    {number}) {name:<18} {text}")
+        for number,(name,text) in enumerate(field["choices"],1):
+            console.say(f"    {number}) {text}" if field["key"]=="CONTROL_PANEL_HOST" else f"    {number}) {name:<18} {text}")
     current=lan_preset_of(session.values) if field["key"]=="LAN_ACCESS" else session.values[field["key"]]
+
+    def network_panel_followup():
+        if field["key"]!="CONTROL_PANEL_HOST" or not panel_passphrase_required(session.values): return None
+        console.say("    Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. Keep your access token private. Your firewall may still block access.")
+        if session.initial_network_enabled: return None
+        if session.values.get("CONTROL_PANEL_PASSPHRASE_HASH"): return None
+        required=dict(FIELD_INDEX["CONTROL_PANEL_PASSPHRASE_HASH"])
+        required["optional"]=False
+        required["required"]=True
+        required["label"]="Control Panel passphrase (required, at least 12 characters)"
+        return ask_field(session,required)
+
     while True:
         raw=console.ask(prompt_text(field,current),secret=field["kind"]=="secret")
         if raw=="?": show_help(console,field); continue
         if raw.lower()=="b": return BACK
-        if raw=="": return None  # Enter keeps the value shown in the brackets (already valid)
+        if raw=="":
+            if field.get("passphrase") and field["required"] and not current:
+                console.say("    This setting cannot be empty. Type ? for help.")
+                continue
+            if network_panel_followup() is BACK: continue
+            return None  # Enter keeps the value shown in the brackets
         if raw=="-":
+            if field["key"]=="CONTROL_PANEL_PASSPHRASE_HASH" and panel_passphrase_required(session.values):
+                console.say("    A Control Panel passphrase is required when devices on your boat network can open the Control Panel.")
+                continue
             if field["optional"]: session.values[field["key"]]=""; return None
             console.say("    This setting cannot be cleared. Press Enter to keep it, or type ? for help."); continue
         value,message=normalize(field,raw,session.values)
@@ -689,6 +730,9 @@ def ask_field(session,field):
             return None
         session.values[field["key"]]=value
         if field.get("after"): field["after"](session)
+        if network_panel_followup() is BACK:
+            session.values[field["key"]]=current
+            continue
         return None
 
 def walk(session,fields):
@@ -715,6 +759,7 @@ def run_section(session,number,advanced=False):
 def review(session):
     c=session.console
     c.say(); c.say("Review (secrets are never shown):")
+    c.say('  VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.')
     for number,section in enumerate(SECTIONS):
         lines=[]
         for f in section["fields"]:
@@ -734,9 +779,9 @@ def review(session):
 def run_cli(console,values,facts):
     """Walk through every section, then review. Returns the final values, or None if the user quits."""
     session=Session(console,values,facts)
-    console.say("VesselStack setup. Press Enter to accept the answer in [brackets]. ? explains a question, b goes back one question.")
-    console.say("Everything stays on this computer; no secrets are shown or printed.")
-    console.say(f"This computer: {facts.get('architecture','?')}, {facts.get('memory_gib','?')} GiB RAM, Docker {'ready' if facts.get('docker') and facts.get('compose') else 'not ready yet'}; "
+    console.say("VesselStack setup wizard. Press Enter to accept the answer in [brackets]. ? explains a question, b goes back one question.")
+    console.say("Your settings stay on your Raspberry Pi. The setup wizard hides your passwords and access tokens.")
+    console.say(f"Your boat computer: {facts.get('architecture','?')}, {facts.get('memory_gib','?')} GiB RAM, Docker {'ready' if facts.get('docker') and facts.get('compose') else 'not ready yet'}; "
                 f"CAN: {'can0 found' if facts.get('can0') else 'no can0 yet'}; network: {', '.join(facts.get('interfaces',[])) or 'none found'}.")
     for number in range(len(SECTIONS)): 
         if any(not f["advanced"] for f in SECTIONS[number]["fields"]): run_section(session,number)
@@ -749,7 +794,10 @@ def run_cli(console,values,facts):
         console.say()
         answer=console.ask("  [s] save and continue   [e] edit a section   [q] quit without saving - choose [s]: ").lower() or "s"
         if answer in ("s","save"):
-            try: render(values)
+            try:
+                if not session.initial_network_enabled:
+                    require_panel_passphrase(values)
+                render(values)
             except ValueError as exc: console.say("  Cannot save: "+str(exc)); continue
             return values
         if answer in ("q","quit"): return None
@@ -773,7 +821,7 @@ def cli_main(args):
     if args.set and any(pair.partition("=")[0]=="LAN_ACCESS" for pair in args.set):
         for note in lan_notes(values): write("NOTE: "+note+"\n")
     if args.non_interactive:
-        write("VesselStack setup: no questions asked"+(f" ({len(args.set)} setting(s) given with --set)" if args.set else "")+".\n")
+        write("VesselStack setup wizard: no questions asked"+(f" ({len(args.set)} setting(s) given with --set)" if args.set else "")+".\n")
     else:
         reader=FdInput(args.input_fd,write)
         try: result=run_cli(Console(reader.line,reader.secret,write,reader.quiet),values,facts)
@@ -788,7 +836,7 @@ def cli_main(args):
 
 def main():
     global OUTPUT
-    parser=argparse.ArgumentParser(description="VesselStack first-run wizard"); parser.add_argument("--host",default="127.0.0.1",choices=["127.0.0.1","::1"]); parser.add_argument("--port",type=int,default=8088,help="TCP port; 0 picks a random free port")
+    parser=argparse.ArgumentParser(description="VesselStack setup wizard"); parser.add_argument("--host",default="127.0.0.1",choices=["127.0.0.1","::1"]); parser.add_argument("--port",type=int,default=8088,help="TCP port; 0 picks a random free port")
     parser.add_argument("--output",help="where to write the generated env file (default: vesselstack.env next to this script)")
     parser.add_argument("--validate",metavar="FILE",help="check an existing env file with the wizard's own rules (known keys, allowed characters, enums); exit 0 if valid, 1 otherwise; starts no server")
     parser.add_argument("--exit-after-save",action="store_true",help="stop the wizard after the configuration has been saved once")
@@ -810,10 +858,10 @@ def main():
     Handler.launched_by_installer=args.exit_after_save and os.environ.get("VESSELSTACK_WIZARD_FROM_INSTALLER")=="1"
     Handler.token=secrets.token_urlsafe(32)
     server=ThreadingHTTPServer((args.host,args.port),Handler); shown=f"[{args.host}]" if ":" in args.host else args.host
-    port=server.server_address[1]; print(f"VesselStack wizard: http://{shown}:{port}",flush=True)
+    port=server.server_address[1]; print(f"VesselStack setup wizard: http://{shown}:{port}",flush=True)
     # The token travels in the URL fragment: browsers never send it to the server, so it is
     # not in any request line, log or served file. app.js reads it and removes it from the address bar.
-    print(f"Open this address (valid for this run only): http://{shown}:{port}/#token={Handler.token}",flush=True); print(f"Configuration will be written to: {OUTPUT}",flush=True); print("The wizard stops by itself after you save." if args.exit_after_save else "Press Ctrl-C to stop.",flush=True)
+    print(f"Open this address (valid for this run only): http://{shown}:{port}/#token={Handler.token}",flush=True); print(f"Configuration will be written to: {OUTPUT}",flush=True); print("The setup wizard stops by itself after you save." if args.exit_after_save else "Press Ctrl-C to stop.",flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally: server.server_close()

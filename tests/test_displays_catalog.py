@@ -67,6 +67,32 @@ class CatalogFileTests(unittest.TestCase):
                 self.assertLessEqual(len(unit), 8)
                 self.assertEqual(render.unsupported_chars(unit), [], (quantity, system))
 
+    def test_offline_catalog_count_names_catalogue_and_preserved_values(self):
+        config = json.loads((ROOT / "displays" / "displays.example.json").read_text())
+        rows = catalog.merged_catalog(CATALOG, None, "us_customary", config, REGISTRY)
+        by_id = {row["row_id"]: row for row in rows}
+        self.assertEqual(len(rows), 43)
+        self.assertEqual(by_id["engine_temperature:main"]["path"], "propulsion.main.temperature")
+        self.assertEqual(by_id["batt_voltage:house"]["path"], "electrical.batteries.house.voltage")
+        self.assertEqual(by_id["batt_voltage:house"]["configured_as"], "house_v")
+
+        old_config = json.loads(json.dumps(config))
+        old_config["instruments"]["batt_voltage"] = {
+            "path": "electrical.batteries.0.voltage", "label": "Battery", "convert": "none", "unit": "V",
+            "precision": 2, "stale_after_s": 30,
+        }
+        old_rows = catalog.merged_catalog(CATALOG, None, "us_customary", old_config, REGISTRY)
+        old_by_id = {row["row_id"]: row for row in old_rows}
+        self.assertEqual(len(old_rows), 44)
+        self.assertEqual(old_by_id["configured:batt_voltage"]["path"], "electrical.batteries.0.voltage")
+
+    def test_socket_free_kelvin_leaf_is_uncatalogued(self):
+        live = catalog.extract_leaves(fake_signalk.REST_TREE)
+        live["leaves"].append({"path": "sensors.kelvinExample", "si_units": "K", "age_s": 0, "value": 300.0})
+        rows = catalog.merged_catalog(CATALOG, live | {"ok": True}, "metric", base_config(), REGISTRY)
+        unc = {row["path"]: row for row in rows if row["group"] == "Uncatalogued"}
+        self.assertEqual(unc["sensors.kelvinExample"]["convert"], "K->C")
+
     def test_validator_rejects_bad_entries(self):
         def broken(mutate):
             data = copy.deepcopy(CATALOG)
@@ -496,7 +522,10 @@ class MergedCatalogTests(ServerCase):
         self.assertEqual(self.by_id["engine_rpm:main"]["value"], 1500)
 
     def test_uncatalogued_rows_follow_the_defaults_and_validate(self):
-        unc = {r["path"]: r for r in self.rows if r["group"] == "Uncatalogued"}
+        live = copy.deepcopy(self.live)
+        live["leaves"].append({"path": "sensors.kelvinExample", "si_units": "K", "age_s": 0, "value": 300.0})
+        rows = catalog.merged_catalog(CATALOG, live, "metric", base_config(), REGISTRY)
+        unc = {r["path"]: r for r in rows if r["group"] == "Uncatalogued"}
         self.assertIn("sensors.weird.mystery", unc)
         mystery = unc["sensors.weird.mystery"]
         self.assertEqual((mystery["convert"], mystery["unit"], mystery["precision"]), ("none", "", 1))
@@ -508,7 +537,7 @@ class MergedCatalogTests(ServerCase):
         volts = unc["propulsion.main.alternatorVoltage"]
         self.assertEqual((volts["convert"], volts["unit"], volts["precision"]), ("none", "V", 2))
         self.assertEqual(volts["label"], "alternatorVoltag")    # 16 characters at most
-        self.assertEqual(unc["propulsion.main.temperature"]["convert"], "K->C")
+        self.assertEqual(unc["sensors.kelvinExample"]["convert"], "K->C")
         self.assertEqual(unc["navigation.courseRhumbline.nextPoint.bearingTrue"]["convert"], "rad->deg_360")
         self.assertEqual(unc["navigation.courseRhumbline.nextPoint.bearingTrue"]["precision"], 0)
         self.assertEqual(unc["navigation.anchor.maxRadius"]["convert"], "none")   # metric: metres

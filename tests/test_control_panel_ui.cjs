@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv };';
 const nodes = new Map();
+const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
 class FakeEl {
   constructor(tag, ns) { this.tagName = tag; this.namespaceURI = ns || null; this.nodeType = 1; this.attrs = {}; this.children = []; this.styleVars = {}; this.listeners = {}; this._text = ''; }
@@ -17,6 +18,8 @@ class FakeEl {
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   append(...items) { items.forEach((item) => this.children.push(item)); }
+  appendChild(item) { this.children.push(item); return item; }
+  replaceChildren(...items) { this.children = items; }
   replaceWith() {}
   closest() { return null; }
   find(predicate, out = []) { if (predicate(this)) out.push(this); this.children.forEach((child) => child.find && child.find(predicate, out)); return out; }
@@ -26,13 +29,14 @@ const allText = (element) => element.textContent;
 const makeNode = () => ({
   value: '', checked: false, disabled: false, textContent: '', hidden: false, className: '', innerHTML: '', dataset: {}, open: false,
   classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
-  addEventListener() {}, setAttribute() {}, removeAttribute() {}, closest: () => null, focus() {}, scrollIntoView() {},
+  attrs: {}, addEventListener() {}, setAttribute(key, value) { this.attrs[key] = value; }, removeAttribute(key) { delete this.attrs[key]; }, closest: () => null, focus() {}, scrollIntoView() {},
   querySelector() { return null; }, querySelectorAll() { return []; }, isConnected: true, children: [], replaceChildren(...items) { this.children = items; },
 });
 const node = (id) => nodes.get(id) || nodes.set(id, makeNode()).get(id);
 const fields = {};
 const formControls = [];
 const clearBoxes = [];
+const webRadios = ['127.0.0.1', '0.0.0.0'].map(value => ({ name: 'web-visibility', value }));
 const dialogTitles = [];
 let dialogAnswer = 'ok';
 const dialog = node('#confirm-dialog');
@@ -62,9 +66,9 @@ const context = {
   window: { addEventListener() {}, confirm: () => { throw new Error('window.confirm must not be used'); }, location: { reload() {} } },
   document: {
     createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag, ns), createTextNode: (text) => new FakeText(text),
-    hidden: false, activeElement: { dataset: {} }, addEventListener() {},
+    hidden: false, activeElement: { dataset: {} }, addEventListener(type, callback) { documentListeners[type] = callback; },
     querySelector: (selector) => node(selector),
-    querySelectorAll: (selector) => selector.includes('#config-form') ? formControls : selector.includes('data-clear-secret') ? clearBoxes : [],
+    querySelectorAll: (selector) => selector === '[name="web-visibility"]' ? webRadios : selector.includes('#config-form') ? formControls : selector.includes('data-clear-secret') ? clearBoxes : [],
   },
   URL, URLSearchParams, Date,
   fetch: (...args) => fetchImpl(...args),
@@ -79,23 +83,38 @@ const control = (name, value, extra = {}) => { const item = { name, value, type:
 // ---- static structure -------------------------------------------------------
 assert.doesNotMatch(appSource, /\bconfirm\s*\(/, 'no window.confirm (or any confirm call) is left in app.js');
 assert.doesNotMatch(appSource, /\balert\s*\(|\bprompt\s*\(/, 'no blocking native dialogs');
-assert.equal((html.match(/data-action="apply"/g) || []).length, 1, 'exactly one Apply control');
+assert.equal((html.match(/id="sb-apply"/g) || []).length, 1, 'exactly one Apply control');
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Equipment', 'Set up boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`role="tab"[^>]*>${name}`)));
-assert.equal((html.match(/role="tab"/g) || []).length, 7);
+['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>${name}`)));
+assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
+assert.match(html, /aria-current="page" data-tab="home"/);
+assert.match(html, /id="home-measurement"[\s\S]*id="band"[\s\S]*<details id="systems">/);
+assert.doesNotMatch(html + appSource, /component-search|data-component-filter|component-note|lan all|—/);
+assert.match(html, /Sign out and forget this device/);
+assert.match(html, /<p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account./);
+assert.match(html, /Nothing is sent until you pair it and turn on sending/);
+assert.equal(html.split("VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.").length, 2);
+assert.match(css, /\.banner\.info\{color:var\(--ink\)/);
+assert.match(css, /\.field\{[^}]*align-content:start/);
+assert.match(css, /\.login input\[aria-invalid="true"\]/);
+assert.match(html, /id="sb-save">Save only[\s\S]*id="sb-apply"[^>]*disabled>Save and apply/);
 assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
+assert.match(html, /<span class="nowrap"><button[^>]*>Settings<\/button>\.<\/span>/, 'Settings and its punctuation stay together');
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
 assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
 assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /data-equipment-unpin/); assert.match(appSource, /use_ip_address/);
+assert.match(appSource, /function safeComponentDetail\(value\)/);
+assert.match(appSource, /COMPONENT_MANAGER_ERROR/);
+assert.match(appSource, /component\.last_error \?\? component\.lastError/);
 {
   const ownerSource = fs.readFileSync('control-panel/static/owner-setup.js', 'utf8');
-  assert.match(html, /Check boat data/); assert.match(html, /id="owner-setup-measurement"/);
+  assert.match(html, /data-tab-link="setup">Boat data/); assert.match(html, /id="owner-setup-measurement"/);
   assert.match(html, /<details class="card setup-technical">/);
   assert.match(ownerSource, /SOCKETCAN_ENABLE/); assert.match(ownerSource, /SIGNALK_URL/);
   assert.match(ownerSource, /ownerSetupBusy/); assert.match(ownerSource, /setOwnerSetupBusy/);
-  assert.match(ownerSource, /Saving this choice remembers your plan/);
+  assert.doesNotMatch(ownerSource + html, /owner-setup-save|Save source choice|remembers your plan|lan all/);
   assert.match(ownerSource, /Set up an NMEA 0183 connection/);
   assert.match(ownerSource, /Set up a Wi-Fi gateway/);
   assert.match(ownerSource, /Set up an Ethernet gateway/);
@@ -104,6 +123,8 @@ assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /dat
   assert.match(html, /id="owner-setup-clear"/); assert.match(ownerSource, /\/api\/owner-setup\/clear/);
   assert.match(ownerSource, /target="_blank" rel="noopener noreferrer"/, 'external guide link opens safely');
   assert.match(ownerSource, /requireReauth/, 'a 401 returns to sign-in');
+  assert.match(ownerSource, /sample\.source \|\| sample\.label/);
+  assert.doesNotMatch(ownerSource, /\[sample\.source, sample\.label\]\.filter/);
 }
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
@@ -111,9 +132,12 @@ assert.match(html, /<dialog id="confirm-dialog"/);
 assert.match(html, /<dialog id="backup-choice-dialog"/); assert.match(html, /id="backup-choice-ack"/);
 assert.match(html, /I understand there is no backup|backup-choice-ack-text/);
 assert.match(appSource, /I understand there is no backup to restore if this update fails/);
-assert.match(html, /How do I reach this panel\?/); assert.match(html, /ssh -L 8780:127\.0\.0\.1:8780/); assert.match(html, /id="show-token"/);
+assert.match(html, /id="pair-code"[\s\S]*<summary>On the boat computer<\/summary>[\s\S]*sudo vesselstackctl panel-link/); assert.match(html, /ssh -L 8780:127\.0\.0\.1:8780/); assert.match(html, /id="show-token"/);
 assert.match(html, /Contacts github\.com only when you press it/);
-assert.match(html, /id="banner" aria-live="polite"/);
+for (const id of ['notice', 'banner', 'signin-root', 'history-root', 'release-result', 'displays-status']) assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="polite"`));
+assert.match(html, /id="apply-saved"[^>]*data-action="apply"/);
+assert.match(html, /id="lock"[^>]*aria-label="Sign out and forget this device"[^>]*>Sign out</);
+assert.match(html, /In Settings, choose Apply saved settings to put your saved changes into effect\./);
 assert.doesNotMatch(html, /\bstyle="/, 'CSP forbids inline styles');
 // The SVG namespace identifier (never fetched) is the one allowed non-local URL.
 assert.doesNotMatch(html + appSource, /https?:\/\/(?!127\.0\.0\.1|github\.com|www\.w3\.org\/2000\/svg")/, 'no external requests');
@@ -129,6 +153,68 @@ assert.equal(ui.normalizeToken("CONTROL_PANEL_TOKEN='abc 123'"), 'abc 123');
 assert.equal(ui.normalizeToken('export CONTROL_PANEL_TOKEN="abc"'), 'abc');
 assert.equal(ui.normalizeToken(' abc=def '), 'abc=def');
 assert.equal(ui.normalizeToken('CONTROL_PANEL_TOKEN='), '');
+
+// Fictional configuration. The two shortcuts share a single saved address.
+{
+  const web = { key: 'VESSELSTACK_WEB_BIND_ADDRESS', kind: 'text', label: 'Web pages visible to' };
+  const markup = ui.sectionFields([web, { key: 'VESSELSTACK_FIREWALL_ALLOW_TCP' }, { key: 'VESSELSTACK_FIREWALL_ALLOW_UDP' }, { key: 'CONTROL_PANEL_PORT', kind: 'port' }], {});
+  const [simple, advanced] = markup.split('<summary>Advanced</summary>');
+  assert.equal((simple.match(/type="radio"/g) || []).length, 2);
+  for (const key of [web.key, 'VESSELSTACK_FIREWALL_ALLOW_TCP', 'VESSELSTACK_FIREWALL_ALLOW_UDP', 'CONTROL_PANEL_PORT']) {
+    assert.ok(advanced.includes('name="' + key + '"'));
+    assert.ok(!simple.includes('name="' + key + '"'));
+  }
+  const custom = node('#setting-' + web.key);
+  custom.value = '192.0.2.4';
+  ui.syncWebVisibility();
+  assert.equal(custom.value, '192.0.2.4');
+  assert.equal(node('#web-custom').hidden, false);
+  assert.equal(webRadios.some(radio => radio.checked), false);
+  ui.syncWebVisibility(webRadios[0]);
+  assert.equal(custom.value, '127.0.0.1');
+  assert.equal(webRadios[0].checked, true);
+  custom.value = '';
+  ui.syncWebVisibility();
+  assert.equal(custom.value, '', 'a blank saved address stays blank');
+  assert.equal(webRadios[1].checked, true);
+  const primary = node('#setting-BOAT_CHAT_PROVIDER'), fallback = node('#setting-BOAT_CHAT_FALLBACK_PROVIDER');
+  const providerRows = {};
+  for (const key of ['AWS_REGION', 'AWS_SECRET_ACCESS_KEY', 'OPENAI_API_KEY', 'BOAT_CHAT_MODEL', 'BOAT_CHAT_FALLBACK_MODEL']) {
+    providerRows[key] = makeNode();
+    node('#setting-' + key).closest = () => providerRows[key];
+  }
+  primary.value = 'local'; fallback.value = '';
+  ui.updateProviderFields();
+  assert.ok(Object.values(providerRows).every(row => row.hidden));
+  primary.value = 'openai'; fallback.value = 'bedrock';
+  ui.updateProviderFields();
+  assert.ok(Object.values(providerRows).every(row => !row.hidden));
+  fallback.value = 'local'; ui.updateProviderFields();
+  assert.equal(providerRows.AWS_SECRET_ACCESS_KEY.hidden, true);
+  assert.equal(providerRows.OPENAI_API_KEY.hidden, false);
+  control('AWS_REGION', 'edited', { closest: () => providerRows.AWS_REGION });
+  assert.equal(Object.hasOwn(ui.currentSettings(), 'AWS_REGION'), false, 'hidden edits are not submitted');
+  formControls.length = 0;
+  context.location.hostname = '192.0.2.10';
+  const values = { SIGNALK_URL: 'http://127.0.0.1:3000/signalk?extra=1#fragment', SIGNALK_MODE: 'docker', SIGNALK_VESSELTWIN_PRELOAD: 'true' };
+  ui.renderVesselTwin(values);
+  assert.match(node('#vesseltwin-install').textContent, /included in your installation settings/);
+  assert.equal(node('#vesseltwin-admin-note').hidden, true);
+  assert.equal(node('#vesseltwin-admin').href, 'http://192.0.2.10:3000/admin/');
+  assert.equal(ui.signalAdminUrl('wss://192.0.2.12:3443/signalk/'), 'https://192.0.2.12:3443/admin/');
+  assert.equal(ui.signalAdminUrl('javascript:void(0)'), '');
+  ui.renderVesselTwin({ ...values, SIGNALK_MODE: 'existing' });
+  assert.match(node('#vesseltwin-install').textContent, /unchanged/);
+  ui.renderVesselTwin({ ...values, SIGNALK_VESSELTWIN_PRELOAD: 'false', SIGNALK_URL: '' });
+  assert.match(node('#vesseltwin-install').textContent, /stays installed/);
+  assert.equal(node('#vesseltwin-admin').hidden, true); assert.equal(node('#vesseltwin-admin-note').hidden, true);
+  context.location.hostname = '127.0.0.1';
+  ui.renderVesselTwin({ SIGNALK_URL: 'http://127.0.0.1:3000/signalk' });
+  assert.equal(node('#vesseltwin-admin-note').hidden, false);
+  context.location.hostname = '192.0.2.10';
+  assert.equal(ui.readingValue({ value: 12.3, unit: 'V' }), '12.30');
+  assert.equal(ui.readingValue({ value: 2, unit: 'kn' }), '2.0');
+}
 
 // ---- dirty tracking, switches and secrets -----------------------------------
 ui.state.config = { fields: [
@@ -151,23 +237,28 @@ ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false 
 ui.setBusy(true);
 assert.equal(ui.isConfigDirty(), true, 'disabled busy form still reports unsaved edits');
 assert.equal(node('#sb-state').textContent, 'Unsaved changes (1)');
-assert.equal(node('#sb-note').textContent, 'Save first to apply');
+assert.match(node('#sb-note').textContent, /restart/);
 assert.equal(node('#sb-apply').disabled, true, 'Apply is off while edits are unsaved');
+assert.equal(node('#apply-saved').disabled, true, 'saved apply is off while edits are unsaved');
 ui.setBusy(false);
 assert.equal(node('#sb-save').disabled, false); assert.equal(node('#sb-discard').disabled, false);
 formControls[0].value = 'Original';
 ui.updateConfigStatus();
 assert.equal(node('#sb-state').textContent, 'No unsaved edits');
-assert.equal(node('#sb-note').textContent, 'Apply updates service configuration and may restart services');
-assert.equal(node('#sb-apply').disabled, false, 'Apply is available once nothing is unsaved');
+assert.equal(node('#savebar').hidden, true);
+assert.equal(node('#sb-apply').disabled, true, 'nothing to apply');
+assert.equal(node('#apply-saved').disabled, false, 'saved apply stays available when clean');
 ui.state.configApply = { revision: ui.state.configRevision, status: 'saved' }; ui.updateConfigStatus();
 assert.equal(node('#sb-state').textContent, 'Saved to disk');
+assert.equal(node('#savebar').hidden, false);
+assert.equal(node('#sb-apply').disabled, false);
+assert.equal(node('#sb-apply').textContent, 'Apply');
 ui.state.configApply.status = 'running'; ui.updateConfigStatus();
 assert.equal(node('#sb-state').textContent, 'Applying saved settings…');
 ui.state.configApply.status = 'uncertain'; ui.updateConfigStatus();
 assert.equal(node('#sb-state').textContent, 'Apply status unavailable');
 ui.state.configApply.status = 'applied'; ui.updateConfigStatus();
-assert.equal(node('#sb-state').textContent, 'Apply completed');
+assert.equal(node('#sb-state').textContent, 'Apply completed'); assert.equal(node('#savebar').hidden, true);
 ui.state.configApply.status = 'failed'; ui.updateConfigStatus();
 assert.equal(node('#sb-state').textContent, 'Apply failed');
 ui.state.configApply.status = 'rejected'; ui.updateConfigStatus();
@@ -176,6 +267,20 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
 // ---- dialogs replace window.confirm -------------------------------------------
 (async () => {
+  fetchImpl = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(ui.api('/api/status'), error => /boat network/.test(error.message) && !/SSH|Failed to fetch/.test(error.message));
+  context.location.hostname = '127.0.0.1';
+  fetchImpl = async () => ({ ok: false, status: 502, statusText: 'Bad Gateway', json: async () => { throw new Error(); } });
+  await assert.rejects(ui.api('/api/status'), error => error.status === 502 && /SSH tunnel/.test(error.message) && !/502|Bad Gateway/.test(error.message));
+  fetchImpl = async () => ok({ passphrase_set: false });
+  await ui.refreshAuthStatus();
+  assert.equal(node('#pair-disclosure').open, true);
+  assert.equal(node('#token-disclosure').open, false);
+  for (const field of ['pair-code', 'passphrase', 'token', '']) {
+    ui.loginError('Try again.', field);
+    for (const id of ['pair-code', 'passphrase', 'token']) assert.equal(node('#' + id).attrs['aria-invalid'], String(id === field));
+  }
+  ui.loginError('');
   const posts = [];
   fetchImpl = async (path, options = {}) => {
     if (options.method === 'POST') { posts.push({ path, body: JSON.parse(options.body) }); return ok({ id: 1, label: 'x', state: 'running', output: [] }); }
@@ -203,6 +308,34 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.state.releases = [{ id: 9, tag: 'v0.6.1', version: '0.6.1', name: 'Fixes', html_url: 'https://github.com/jclima/VesselStack/releases/tag/v0.6.1' }];
   const install = await askedFor(() => ui.installRelease(9));
   assert.equal(install[0].title, 'Back up & install 0.6.1?'); assert.equal(posts.length, 0);
+  // The permanent Settings control applies clean saved values directly, without a save POST.
+  {
+    const applyAction = html.match(/id="apply-saved"[^>]*data-action="([^"]+)"/)[1];
+    const applyTarget = { id: 'apply-saved', dataset: { action: applyAction }, closest() { return this; } };
+    const clickApply = () => documentListeners.click({ target: applyTarget });
+    const savedConfigApply = ui.state.configApply;
+    const savedPendingOperation = ui.state.pendingOperation;
+    const savedBusy = ui.state.busy;
+    const savedSaving = ui.state.saving;
+    const savedFieldValue = formControls[0]?.value;
+    const savedPosts = posts.slice();
+    formControls[0].value = 'Original';
+    assert.equal(ui.isConfigDirty(), false, 'the populated Settings form is clean');
+    ui.state.configApply = null; ui.state.busy = false; ui.state.saving = false;
+    try { context.sessionStorage.removeItem('vesselstack_apply_pending'); } catch (_error) {}
+    ui.updateConfigStatus(); assert.equal(node('#apply-saved').disabled, false);
+    posts.length = 0; dialogAnswer = 'cancel'; clickApply(); await tick();
+    assert.equal(posts.length, 0, 'cancelling clean Apply posts nothing');
+    dialogAnswer = 'ok'; clickApply(); await tick(); await tick();
+    assert.deepEqual(posts.map((post) => post.path), ['/api/action'], 'clean Apply posts only the action');
+    assert.deepEqual(posts[0].body, { action: 'apply' });
+    ui.state.busy = false; ui.state.configApply = { revision: ui.state.configRevision, status: 'running' }; ui.updateConfigStatus(); assert.equal(node('#apply-saved').disabled, true);
+    ui.state.busy = false; ui.state.configApply.status = 'uncertain'; ui.updateConfigStatus(); assert.equal(node('#apply-saved').disabled, true);
+    ui.state.configApply = savedConfigApply; ui.state.pendingOperation = savedPendingOperation; ui.state.busy = savedBusy; ui.state.saving = savedSaving;
+    formControls[0].value = savedFieldValue;
+    posts.splice(0, posts.length, ...savedPosts);
+    ui.updateConfigStatus();
+  }
   // ---- backup choice: the normal dialog when the backup works, a choice dialog when it does not ----------
   {
     const pre = (extra = {}) => ({ path: '/media/backup-drive/backups', mount: 'not_mounted', default_ok: false, fstab_mount: false, drives: [], refused: [], mounted_elsewhere: [],
@@ -311,7 +444,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   formControls[0].value = 'Edited'; ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
   assert.equal((await askedFor(() => ui.discardEdits()))[0].title, 'Discard your edits?');
   const locked = await askedFor(() => ui.lock());
-  assert.equal(locked[0].title, 'Lock the panel?'); assert.equal(ui.state.token, 'test-token', 'cancelling the lock keeps the session');
+  assert.equal(locked[0].title, 'Sign out and forget this device?'); assert.equal(ui.state.token, 'test-token', 'cancelling the lock keeps the session');
   formControls[0].value = 'Original';
   // Starting everything, restarting one component and the safe actions.
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;
@@ -343,6 +476,46 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(Object.keys(ui.CONFIRMS).sort().join(), ['apply', 'backup', 'install', 'restart', 'restart-panel', 'start', 'stop'].join());
   ui.state.pendingOperation = null; ui.state.busy = false;
 
+  // A cancelled or failed save must never apply the previous configuration.
+  {
+    const requests = [];
+    const field = formControls[0];
+    field.value = 'Fictional boat';
+    ui.state.configApply = null;
+    ui.updateConfigStatus();
+    assert.equal(node('#sb-apply').disabled, false);
+    assert.equal(node('#sb-apply').textContent, 'Save and apply');
+    let refuse = true;
+    fetchImpl = async (path, options = {}) => {
+      if (options.method === 'POST') requests.push([path, JSON.parse(options.body)]);
+      if (path === '/api/config') return refuse
+        ? { ok: false, status: 400, json: async () => ({ error: 'Check your settings.' }) }
+        : ok({ configuration: { fields: ui.state.config.fields, values: { BOAT_NAME: field.value } } });
+      const operation = { id: 80, state: 'succeeded', label: 'apply' };
+      return ok(path === '/api/action' ? operation : { components: [], operation });
+    };
+    dialogAnswer = 'cancel'; await ui.applyConfiguration();
+    assert.equal(requests.length, 0);
+    dialogAnswer = 'ok'; await ui.applyConfiguration();
+    assert.deepEqual(requests.map(([path]) => path), ['/api/config']);
+    assert.equal(ui.isConfigDirty(), true);
+    refuse = false; requests.length = 0;
+    await ui.applyConfiguration(); await tick();
+    assert.deepEqual(requests, [['/api/config', { settings: { BOAT_NAME: field.value } }], ['/api/action', { action: 'apply' }]]);
+    assert.equal(node('#savebar').hidden, true);
+    assert.ok(!context.sessionStorage.getItem('vesselstack_apply_pending'));
+    requests.length = 0;
+    field.value = 'Another fictional boat'; ui.updateConfigStatus();
+    await ui.saveConfiguration();
+    assert.equal(requests.length, 1);
+    assert.equal(node('#sb-apply').textContent, 'Apply');
+    assert.equal(node('#sb-apply').disabled, false);
+    assert.equal(context.sessionStorage.getItem('vesselstack_apply_pending'), '1');
+    await ui.applyConfiguration(); await tick();
+    assert.equal(requests[1][0], '/api/action');
+    assert.equal(node('#savebar').hidden, true);
+  }
+
   // ---- components: names, statuses, menu, configure -----------------------
   const comps = [
     { id: 'grafana', label: 'Grafana', description: 'Charts', section: 'Services & ports', manageable: true, enabled: true, state: 'running', status: 'running' },
@@ -364,7 +537,11 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.doesNotMatch(grid, /data-verb="remove"[^>]*>Remove/, 'no Remove button, only the menu');
   assert.match(grid, /aria-label="More actions for Grafana"/);
   assert.doesNotMatch(grid, /aria-label="More actions for (Telegram|SocketCAN|AIS)/, 'only core services can be disabled');
-  assert.match(node('#component-note').textContent, /^5 components: 1 running, 1 stopped, 2 disabled, 1 unknown/, 'count note matches what is shown');
+  assert.equal(node('#systems').open, true);
+  assert.equal(node('#systems-summary').textContent, 'Check your systems');
+  node('#systems').open = false;
+  ui.renderComponents(comps);
+  assert.equal(node('#systems').open, false, 'polling respects a manual collapse');
   assert.match(node('#band').innerHTML, /1 of 3 stopped/);
   ui.state.menuOpen = 'grafana'; ui.renderComponents(comps, true);
   assert.match(node('#component-grid').innerHTML, /removes its container and marks it disabled/, 'the menu explains what Disable does');
@@ -376,14 +553,33 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.renderComponents([{ id: 'socketcan', label: 'SocketCAN', manageable: false, enabled: true, state: 'active', status: 'running' }], true);
   assert.doesNotMatch(node('#component-grid').innerHTML, /Add component|Remove|Retry removal|data-verb="add"/, 'hardware never offers membership actions');
   ui.renderComponents([{ id: 'a', label: 'A', status: 'running' }, { id: 'b', label: 'B', status: 'running' }], true);
-  assert.match(node('#band').innerHTML, /All systems running/);
+  assert.equal(node('#systems-summary').textContent, 'All systems running');
+  assert.equal(node('#systems').open, false);
+  assert.match(node('#band').innerHTML, /2 running/);
+  node('#systems').open = true;
+  ui.renderComponents(ui.state.components);
+  assert.equal(node('#systems').open, true, 'polling respects a manual expansion');
+
+  // Rendered diagnostics never expose raw systemctl text, regardless of which
+  // server field supplied it; deliberate safe messages remain unchanged.
+  for (const field of ['detail', 'last_error', 'lastError']) {
+    const raw = { id: 'grafana', label: 'Grafana', status: 'stopped', [field]: 'private-token Failed to connect to bus' };
+    ui.renderComponents([raw], true);
+    const markup = node('#component-grid').innerHTML;
+    assert.match(markup, /VesselStack could not check this system/);
+    assert.doesNotMatch(markup, /private-token/);
+  }
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped', detail: "Command '['systemctl']' timed out after 3 seconds" }], true);
+  assert.match(node('#component-grid').innerHTML, /VesselStack could not check this system/);
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped', detail: 'This system is not installed.' }], true);
+  assert.match(node('#component-grid').innerHTML, /This system is not installed\./);
 
   // ---- result banner -----------------------------------------------------------
   ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }];
   ui.state.bootId = 'boot'; ui.state.status = { backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) - 60 } };
   const now = Math.floor(Date.now() / 1000);
   ui.renderOperation({ id: 3, label: 'backup', state: 'failed', started_at: now - 5, finished_at: now, output: ['ctl: running backup', 'ERROR: backup mount /media/backup is not mounted'], summary: { reason: 'backup mount /media/backup is not mounted' } });
-  assert.match(node('#banner').innerHTML, /role="alert"/); assert.match(node('#banner').innerHTML, /Backup failed<\/strong> — backup mount \/media\/backup is not mounted\. Plug in or mount the backup drive and try again\./);
+  assert.doesNotMatch(node('#banner').innerHTML, /role="(?:alert|status)"/); assert.match(node('#banner').innerHTML, /Backup failed<\/strong>\. backup mount \/media\/backup is not mounted\. Plug in or mount the backup drive and try again\./);
   assert.match(node('#banner').innerHTML, /<details class="disc"><summary>Show details<\/summary><pre class="log"[^>]*>ctl: running backup\nERROR/, 'details hold the operation log');
   assert.doesNotMatch(node('#banner').innerHTML, /Update failed/, 'no update wording for a backup');
   assert.match(node('#banner').innerHTML, /aria-label="Dismiss message"/);
@@ -391,7 +587,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#banner').innerHTML, /<div class="fix"><strong>To fix:<\/strong> mount the backup drive at \/media\/backup and run again, or pass &lt;b&gt;--allow-unmounted&lt;\/b&gt;\. <span class="mono">sudo env X=1 vesselstackctl update &lt;i&gt;<\/span><\/div>/, 'the fix is shown escaped with the command in monospace');
   assert.doesNotMatch(node('#banner').innerHTML, /<b>|<i>/, 'no injected markup');
   ui.renderOperation({ id: 4, label: 'backup', state: 'succeeded', started_at: now, finished_at: now, output: ['x'], summary: { saved_path: '/media/backup/vesselstack-1.tar.gz' } });
-  assert.match(node('#banner').innerHTML, /Backup finished [^<]*<\/strong> — saved to <span class="mono">\/media\/backup\/vesselstack-1\.tar\.gz<\/span>/);
+  assert.match(node('#banner').innerHTML, /Backup finished [^<]*<\/strong>\. Saved to <span class="mono">\/media\/backup\/vesselstack-1\.tar\.gz<\/span>/);
   assert.doesNotMatch(node('#banner').innerHTML, /restart vesselstack-control-panel/, 'no routine restart advice on success');
   ui.renderOperation({ id: 5, label: 'stop grafana', state: 'running', started_at: now, output: [] });
   assert.match(node('#banner').innerHTML, /Stopping Grafana…/); assert.equal(ui.state.busy, true);
@@ -432,6 +628,31 @@ ui.state.configApply = null; ui.updateConfigStatus();
   const secretMarkup = ui.fieldMarkup({ key: 'OPENAI_API_KEY', label: 'OpenAI API key', kind: 'secret', description: 'x', read_only: false }, { configured: true });
   assert.match(secretMarkup, /Saved · leave blank to keep/); assert.doesNotMatch(secretMarkup, /value="[^"]+"[^>]*name="OPENAI/);
   assert.doesNotMatch(selectMarkup + switchMarkup + secretMarkup, /`/, 'no literal backticks');
+  const codeHelp = ui.fieldMarkup({ key: 'REMOTE_ACCESS', label: 'Remote access', kind: 'select', choices: ['off'], description: 'Run `sudo vesselstackctl remote enable` on the boat computer', read_only: false }, 'off');
+  assert.match(codeHelp, /Run `sudo vesselstackctl remote enable` on the boat computer/);
+  const unsafeHelp = ui.fieldMarkup({ key: 'HELP', label: 'Help', kind: 'text', description: 'Use `<script>` and <b>never trust HTML</b>', read_only: false }, '');
+  assert.doesNotMatch(unsafeHelp, /<script>/); assert.match(unsafeHelp, /&lt;script&gt;/); assert.match(unsafeHelp, /&lt;b&gt;never trust HTML&lt;\/b&gt;/);
+  const helpNode = new FakeEl('span');
+  const helpInput = 'Run `sudo vesselstackctl remote enable`; unknown `backticks` and <b>markup</b>. 127.0.0.1, but not 127.0.0.10.';
+  ui.hydrateHelpSpan(helpNode, helpInput);
+  assert.equal(helpNode.textContent, helpInput, 'help hydration preserves every input character');
+  assert.equal(helpNode.children.filter((child) => child.tagName === 'code').map((child) => child.textContent).join('|'), 'sudo vesselstackctl remote enable|127.0.0.1');
+  assert.equal(helpNode.children.filter((child) => child.tagName === 'code').length, 2, 'known tokens are styled with boundaries and longest matches');
+  const punctuationNode = new FakeEl('span');
+  ui.hydrateHelpSpan(punctuationNode, 'sudo vesselstackctl panel-access local. 127.0.0.1, 127.0.0.1/foo 127.0.0.10');
+  assert.equal(punctuationNode.textContent, 'sudo vesselstackctl panel-access local. 127.0.0.1, 127.0.0.1/foo 127.0.0.10');
+  assert.deepEqual(punctuationNode.children.filter((child) => child.tagName === 'code').map((child) => child.textContent), ['sudo vesselstackctl panel-access local', '127.0.0.1']);
+  const repeatedOne = new FakeEl('span'), repeatedTwo = new FakeEl('span');
+  const repeatedInput = '127.0.0.1 and 127.0.0.1; CUSTOM_SETTING and CUSTOM_SETTINGX';
+  ui.hydrateHelpSpan(repeatedOne, repeatedInput, ['CUSTOM_SETTING']);
+  ui.hydrateHelpSpan(repeatedTwo, repeatedInput, ['CUSTOM_SETTING']);
+  assert.equal(repeatedOne.textContent, repeatedInput); assert.equal(repeatedTwo.textContent, repeatedInput);
+  assert.deepEqual(repeatedOne.children.filter((child) => child.tagName === 'code').map((child) => child.textContent), ['127.0.0.1', '127.0.0.1', 'CUSTOM_SETTING']);
+  const mapped = new FakeEl('span'); mapped.id = 'setting-CUSTOM_SETTING-help'; mapped.setAttribute('id', mapped.id);
+  const mappedContainer = { querySelectorAll: () => [mapped] };
+  ui.hydrateHelp(mappedContainer, [{ key: 'CUSTOM_SETTING', description: 'Use CUSTOM_SETTING twice: CUSTOM_SETTING.' }]);
+  assert.equal(mapped.textContent, 'Use CUSTOM_SETTING twice: CUSTOM_SETTING.');
+  assert.equal(mapped.children.filter((child) => child.tagName === 'code').length, 2, 'configuration fields hydrate through the container mapping');
 
   // ---- toasts --------------------------------------------------------------
   ui.toast('Something failed', true);
@@ -439,7 +660,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(node('#toast-close').hidden, false, 'error toast offers a dismiss button');
   ui.toast('Fine'); assert.equal(node('#toast-close').hidden, true);
   assert.match(css, /#toast button\{min-height:44px/, 'toast Dismiss is a 44px target');
-  assert.match(css, /filters button\{[^}]*padding/); assert.doesNotMatch(css, /\.filters button\{[^}]*min-height:(?!44)/);
+  assert.match(css, /#systems>summary\{[^}]*min-height:56px/, "Systems summary has a large touch target");
 
   // ---- updates --------------------------------------------------------------
   ui.state.busy = false; ui.state.installedVersion = '0.6.0'; ui.state.releaseChecked = false; ui.state.releases = [];
@@ -495,7 +716,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(ui.state.releases[0].id, 2, 'out-of-order catalog response cannot replace the newest channel');
   fetchImpl = () => Promise.reject(new Error('offline'));
   await ui.checkReleases();
-  assert.match(node('#release-result').innerHTML, /Couldn't check for updates<\/strong> — offline/); assert.equal(ui.state.releaseChecked, false);
+  assert.match(node('#release-result').innerHTML, /Couldn't check for updates<\/strong>\. Can&#039;t reach the boat computer/); assert.equal(ui.state.releaseChecked, false);
 
   // ---- operations, reconciliation and connection states -------------------------
   ui.state.token = 'async-token'; ui.state.busy = false; ui.state.operationRunning = false; ui.state.pendingOperation = null;
@@ -514,13 +735,13 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(ui.state.busy, false, 'new terminal operation releases the pending request');
   ui.state.token = 'async-token'; ui.state.busy = false; ui.state.pendingOperation = null;
   fetchImpl = (path, options = {}) => options.method === 'POST'
-    ? Promise.reject(Object.assign(new Error('invalid release'), { status: 400 }))
+    ? Promise.resolve({ ok: false, status: 400, json: async () => ({ error: 'invalid release' }) })
     : Promise.resolve(ok({ components: [], operation: { state: 'idle' } }));
   await ui.startOperation({ action: 'update-release', release_id: 2, channel: 'stable' });
   await Promise.resolve(); await Promise.resolve();
   assert.equal(ui.state.busy, false, 'known HTTP 400 allows retry after clearing the rejected request');
   fetchImpl = (path, options = {}) => options.method === 'POST'
-    ? Promise.reject(Object.assign(new Error('another operation is running'), { status: 409 }))
+    ? Promise.resolve({ ok: false, status: 409, json: async () => ({ error: 'another operation is running' }) })
     : Promise.resolve(ok({ components: [], operation: { id: 55, label: 'backup', state: 'running' } }));
   await ui.startOperation({ action: 'backup' });
   await tick();
@@ -592,22 +813,30 @@ ui.state.configApply = null; ui.updateConfigStatus();
   const ready = (extra = {}) => ({ displays_enabled: true, secrets_readable: true, mqtt_password_stored: true, wifi_stored: true, data_bind_non_loopback: true, data_bind_hint: 'HINT-TEXT', docker_available: true, esphome_image_present: true, toolchain_cache_present: true, free_disk_bytes: 5e10, min_free_bytes_first_build: 3221225472, min_free_bytes_warm_build: 1073741824, firmware: { status: 'current', built_at_utc: 'T1', esphome_version: 'x', reasons: [], credentials_checked: true, has_previous: false }, last_flash: { at: 'T2', method: 'serial', ok: true, built_at_utc: 'T1', ota_target: null, credentials_changed: false }, ...extra });
   const chip = (extra) => ui.firmwareChip(ready(extra));
   deq([chip().state, chip().label], ['on-screen', 'Firmware sent']);
-  assert.equal(chip({ last_flash: null }).label, 'Never flashed');
+  assert.equal(chip({ last_flash: null }).label, 'Not on the screen yet');
   assert.equal(chip({ last_flash: { ok: false, built_at_utc: 'T1' } }).state, 'flash-failed');
   assert.equal(chip({ last_flash: { ok: true, built_at_utc: 'OLD' } }).label, 'Changes not on screen', 'a flash of an older build is not on screen');
   assert.equal(chip({ last_flash: { ok: true, built_at_utc: 'OLD', matches_settings: true } }).label, 'Firmware sent');
   assert.equal(chip({ firmware: { status: 'outdated', built_at_utc: 'NEW' }, last_flash: { ok: true, built_at_utc: 'OLD', matches_settings: true } }).label, 'Firmware sent');
   assert.equal(chip({ last_flash: { ok: true, built_at_utc: 'T1', matches_settings: false } }).label, 'Changes not on screen');
   assert.equal(chip({ firmware: { status: 'outdated', built_at_utc: 'T1' } }).label, 'Changes not on screen');
-  assert.equal(chip({ firmware: { status: 'none', built_at_utc: null }, last_flash: null }).label, 'Not built');
+  assert.equal(chip({ firmware: { status: 'none', built_at_utc: null }, last_flash: null }).label, 'Not on the screen yet');
   assert.equal(chip({ firmware: { status: 'unknown' } }).label, 'Unknown');
   assert.equal(ui.firmwareChip(null).state, 'unknown');
 
   const todo = (items) => items.filter((item) => item.state === 'todo').map((item) => item.key);
   deq(todo(ui.readinessItems('helm', ready())), []);
   assert.match(ui.readinessItems('helm', ready()).find((item) => item.key === 'network').label, /configured to listen/);
-  const loop = ui.readinessItems('helm', ready({ data_bind_non_loopback: false })).find((item) => item.key === 'network');
-  assert.equal(loop.state, 'todo'); assert.equal(loop.hint, 'HINT-TEXT'); assert.equal(loop.command, 'sudo vesselstackctl lan all --yes');
+  const loop = ui.readinessItems('helm', ready({ data_bind_non_loopback: false, data_bind_hint: '' })).find((item) => item.key === 'network');
+  assert.equal(loop.state, 'todo'); assert.match(loop.hint, /set only MQTT_BIND_ADDRESS.*IPv4.*trusted boat network.*installer/);
+  assert.doesNotMatch(loop.hint, /firewall|shared only/);
+  const custom = ui.readinessItems('helm', ready({ data_bind_non_loopback: false, settings_path: '/tmp/custom.env', data_bind_hint: 'Set MQTT_BIND_ADDRESS in vesselstack.env, then rerun installer.' })).find((item) => item.key === 'network');
+  assert.match(custom.hint, /\/tmp\/custom\.env/); assert.doesNotMatch(custom.hint, /vesselstack\.env/);
+  const fallbackHint = ui.readinessItems('helm', ready({ data_bind_non_loopback: false, settings_path: '/tmp/custom.env', data_bind_hint: 'Use lan all and firewall.' })).find((item) => item.key === 'network');
+  assert.match(fallbackHint.hint, /\/tmp\/custom\.env.*run the installer again/); assert.doesNotMatch(fallbackHint.hint, /lan all|firewall/);
+  assert.doesNotMatch(loop.hint + loop.command, /lan all|--yes|0\.0\.0\.0|VESSELSTACK_DATA_BIND_ADDRESS/);
+  assert.equal(loop.command, '');
+  assert.equal(chip({ last_flash: { ok: false } }).label, 'Sending failed');
   const noWifi = ui.readinessItems('helm', ready({ wifi_stored: false })).find((item) => item.key === 'wifi');
   assert.equal(noWifi.command, 'sudo vesselstackctl display wifi');
   assert.equal(ui.readinessItems('helm', ready({ mqtt_password_stored: false })).find((item) => item.key === 'mqtt').command, 'sudo vesselstackctl display rotate helm');
@@ -625,9 +854,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(grid.round, true); deq(grid.cells.map((cell) => cell.box), fixture.preview[0].cells);
   deq(grid.header, fixture.preview[0].header); assert.equal(grid.footer.pages, 5);
   assert.equal(grid.cells[0].label, 'SOG'); assert.equal(grid.cells[0].value, '6.4', 'live value uses the item precision');
-  assert.equal(grid.cells[1].value, '—', 'a value converted differently is not shown as this item');
-  assert.equal(grid.cells[2].value, '—', 'no live data gives a placeholder');
-  assert.equal(ui.previewModel(fixture, 0, themesJson, {}, null).cells[0].value, '—');
+  assert.equal(grid.cells[1].value, '…', 'a value converted differently is not shown as this item');
+  assert.equal(grid.cells[2].value, '…', 'no live data gives a placeholder');
+  assert.equal(ui.previewModel(fixture, 0, themesJson, {}, null).cells[0].value, '…');
   const status = ui.previewModel(fixture, 1, themesJson, {});
   assert.equal(status.cells.length, 9); assert.equal(status.cells[0].cellKind, 'status'); assert.equal(status.cells[0].valueSize, 30, 'three-column status grid uses the small font');
   assert.equal(ui.previewModel(fixture, 2, themesJson, {}).cells[0].cellKind, 'bar');
@@ -1085,7 +1314,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.state.operation = { id: 10, label: 'backup', state: 'running', output: [], started_at: 1 };
     assert.equal(allText(ui.deployPanel(base)), '');
     assert.equal(ui.describeOperation({ label: 'display deploy helm' }).running, 'Putting the settings on Helm\'s screen…');
-    assert.match(ui.describeOperation({ label: 'display rollback helm' }).done, /previous firmware was put back on Helm/);
+    assert.match(ui.describeOperation({ label: 'display rollback helm' }).done, /Previous firmware sent. Check Helm for live readings/);
     // While an operation runs, saving is off and says why.
     ui.state.operationRunning = true; st.editing = null; ui.runDisplayAction({ act: 'edit', display: 'helm' }); ui.runDisplayAction({ act: 'theme', display: 'helm', themeId: 'daylight' });
     const busyBar = node('#displays-root').children[0].find((el) => el.attrs && el.attrs['data-savebar'] === 'helm')[0];
@@ -1208,6 +1437,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     forget();
     node('#passphrase').value = 'wrong'; loginReply = failure(401, { error: 'x' });
     await ui.passphraseLogin();
+    assert.equal(node('#passphrase').attrs['aria-invalid'], 'true');
+    assert.equal(node('#token').attrs['aria-invalid'], 'false');
     assert.match(node('#login-error').textContent, /wasn't accepted/); assert.equal(ui.signedIn(), false); assert.deepEqual(context.localStorage.values, {});
     node('#passphrase').value = 'wrong'; loginReply = failure(429, { error: 'Too many', retry_after: 290 });
     await ui.passphraseLogin();

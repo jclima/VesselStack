@@ -6,7 +6,7 @@ Run with ``python3 -I``. Standard library only. Two sub-commands:
   render         write the Homepage configuration directory
   allowed-hosts  print the value for HOMEPAGE_ALLOWED_HOSTS
 
-Only an allow-list of appearance, host, port, bind and enable keys is read from
+Only an allow-list of appearance, data folder, host, port, bind and enable keys is read from
 vesselstack.env, control-panel.env and boat-chat.env. Tokens, passwords and every
 other key are never read into the renderer, so they cannot reach a rendered file.
 """
@@ -18,6 +18,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 from datetime import timezone
@@ -39,7 +40,7 @@ VESSELSTACK_KEYS = frozenset({
     "AIS_ENABLE", "AIS_WEB_PORT", "SIGNALK_MODE", "SIGNALK_URL", "HOME_ASSISTANT_URL",
     "CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT",
     "DISPLAYS_ENABLE", "NODERED_ENABLE", "NODERED_PORT", "NODERED_BIND_ADDRESS", "SIGNALK_MARINE_BUNDLE",
-    "SIGNALK_VESSELTWIN_PRELOAD",
+    "SIGNALK_VESSELTWIN_PRELOAD", "VESSELSTACK_DATA",
 })
 ENV_FILES = ("vesselstack.env", "control-panel.env", "boat-chat.env")
 MAX_CUSTOM_BYTES = 256 * 1024
@@ -457,24 +458,24 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
         tiles.append(Tile(name, group, description, href, monitor))
 
     chat_port = effective_chat_port(env)
-    link("Boat Chat", "Boat", "Ask your boat", chat_port, env.get("BOAT_CHAT_HOST", "0.0.0.0"),
+    link("Ask your boat", "Boat", "Boat Chat answers questions about your readings", chat_port, env.get("BOAT_CHAT_HOST", "0.0.0.0"),
          tunnel="Limited to this device; share it with: sudo vesselstackctl lan dashboards")
 
     ha_host, ha_port = url_parts(env.get("HOME_ASSISTANT_URL"), 8123)
     if "homeassistant" not in disabled and bind_kind(ha_host) == "loopback":
-        link("Home Assistant", "Boat", "Automation and history", ha_port,
+        link("Automate your boat", "Boat", "Set up routines and review history in Home Assistant", ha_port,
              env.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0"))
 
     if env.get("SIGNALK_MODE", "existing") in ("docker", "native"):
         _, sk_port = url_parts(env.get("SIGNALK_URL"), 3000)
-        link("Signal K", "Boat", "Boat data server", sk_port, "0.0.0.0")
+        link("Open boat data", "Boat", "Review data with Signal K", sk_port, "0.0.0.0")
         if env.get("SIGNALK_MARINE_BUNDLE", "false") == "true":
             # Web apps served by Signal K itself (optional marine essentials bundle).
             for name, description, path in (
-                    ("KIP", "Instrument panels", "/@mxtommy/kip/"),
-                    ("Freeboard", "Chart plotter", "/@signalk/freeboard-sk/"),
-                    ("Logbook", "Automatic logbook", "/@meri-imperiumi/signalk-logbook/"),
-                    ("Anchor alarm", "Set and watch the anchor", "/signalk-anchoralarm-plugin/")):
+                    ("Open instrument panels", "View live readings in KIP", "/@mxtommy/kip/"),
+                    ("See charts", "Open the chart plotter in Freeboard-SK", "/@signalk/freeboard-sk/"),
+                    ("Review the logbook", "Review entries with Logbook", "/@meri-imperiumi/signalk-logbook/"),
+                    ("Watch the anchor", "Set the anchor alarm in Signal K", "/signalk-anchoralarm-plugin/")):
                 link(name, "Boat", description, sk_port, "0.0.0.0", path=path)
     else:
         # An existing Signal K server elsewhere on the network: link it (no monitoring).
@@ -487,64 +488,72 @@ def build_tiles(env: dict[str, str], hostname: str) -> list[Tile]:
         if sk and sk.scheme in ("http", "https") and sk_host and bind_kind(sk_host) != "loopback" \
                 and re.fullmatch(r"[A-Za-z0-9.-]+|[0-9A-Fa-f:]+", sk_host):
             shown = f"[{sk_host}]" if ":" in sk_host else sk_host
-            tiles.append(Tile("Signal K", "Boat", "Boat data server (on another computer)",
+            tiles.append(Tile("Open boat data", "Boat", "Review data with Signal K (on another computer)",
                               f"{sk.scheme}://{shown}" + (f":{sk_port}" if sk_port else "")))
 
     if env.get("AIS_ENABLE", "false") == "true":
-        link("AIS", "Boat", "Nearby vessels", port_of(env.get("AIS_WEB_PORT"), 8100), "0.0.0.0")
+        link("See nearby vessels", "Boat", "Check the vessels your AIS receiver detects", port_of(env.get("AIS_WEB_PORT"), 8100), "0.0.0.0")
 
-    if env.get("DISPLAYS_ENABLE", "false") == "true":
-        panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
-        panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
-        link("Displays", "Boat", "Open the Displays tab of the Control Panel", panel_port, panel_bind,
-             tunnel="Open the Control Panel through an SSH tunnel, then its Displays tab",
-             path="/?tab=displays", monitor_host=False)
-
-    # Equipment is always available in the owner Control Panel, including on
-    # loopback-only installs.  Keep the normal tunnel guidance and never
-    # expose a telemetry endpoint from Homepage.
     panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
     panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
-    link("Equipment", "Boat", "Pin an observed reading",
-         panel_port, panel_bind,
-         tunnel="Open the Control Panel through an SSH tunnel, then its Equipment tab",
-         path="/?tab=equipment", monitor_host=False)
-    link("Set up boat data", "Boat", "Check data sources and local storage",
-         panel_port, panel_bind,
-         tunnel="Open the Control Panel through an SSH tunnel, then Set up boat data",
-         path="/?tab=setup", monitor_host=False)
+    if bind_kind(panel_bind) != "loopback":
+        if env.get("DISPLAYS_ENABLE", "false") == "true":
+            link("Manage displays", "Boat", "Choose what your displays show in the Control Panel", panel_port, panel_bind,
+                 path="/?tab=displays", monitor_host=False)
+        link("Manage equipment", "Boat", "Pin a reading in the Control Panel",
+             panel_port, panel_bind, path="/?tab=equipment", monitor_host=False)
+        link("Set up boat data", "Boat", "Check data sources and storage in the Control Panel",
+             panel_port, panel_bind, path="/?tab=setup", monitor_host=False)
 
     if env.get("NODERED_ENABLE", "false") == "true":
-        link("Node-RED", "Data", "Flow editor (sign-in required)", port_of(env.get("NODERED_PORT"), 1880),
+        link("Build automations", "Data", "Edit flows in Node-RED (sign-in required)", port_of(env.get("NODERED_PORT"), 1880),
              env.get("NODERED_BIND_ADDRESS") or "127.0.0.1",
              tunnel="Limited to this device; reach it with an SSH tunnel to the Node-RED port")
 
     if "grafana" not in disabled:
-        link("Grafana", "Data", "Dashboards", port_of(env.get("GRAFANA_PORT"), 43000), web_bind)
+        link("See charts and history", "Data", "Open Boat Overview in Grafana", port_of(env.get("GRAFANA_PORT"), 43000), web_bind,
+             path="/d/vesselstack-boat-overview/vesselstack-boat-overview")
     if bind_kind(data_bind) != "loopback":
         if "influxdb" not in disabled:
-            link("InfluxDB", "Data", "Time-series database (token required)",
+            link("Explore saved readings", "Data", "Search your history in InfluxDB (token required)",
                  port_of(env.get("INFLUXDB_PORT"), 8086), data_bind)
         if "prometheus" not in disabled:
-            link("Prometheus", "Data", "Metrics (no login)", port_of(env.get("PROMETHEUS_PORT"), 9090), data_bind)
+            link("Check system performance", "Data", "View system readings in Prometheus (no login)", port_of(env.get("PROMETHEUS_PORT"), 9090), data_bind)
 
-    panel_bind = env.get("CONTROL_PANEL_HOST", "127.0.0.1")
-    panel_port = port_of(env.get("CONTROL_PANEL_PORT"), 8780)
     if bind_kind(panel_bind) == "loopback":
-        tiles.append(Tile("Control Panel", "System",
-                          f"Settings and updates. Reach it with: ssh -L {panel_port}:127.0.0.1:{panel_port} "
-                          "USER@HOST (SSH tunnel), or: sudo vesselstackctl panel-access lan"))
+        tiles.append(Tile("Manage VesselStack", "System",
+                          f"To open the Control Panel, run ssh -L {panel_port}:127.0.0.1:{panel_port} USER@HOST, "
+                          f"then browse to http://localhost:{panel_port}."))
     else:
-        link("Control Panel", "System", "Settings and updates (token required)", panel_port, panel_bind)
+        link("Manage VesselStack", "System", "Manage settings and updates with the Control Panel (token required)", panel_port, panel_bind)
 
-    # Keep the optional cloud path discoverable (only while the VesselTwin plugin
-    # preload is on, default true) without making dashboard loads call the
-    # external site. This must remain a plain href-only tile, appended last.
-    if env.get("SIGNALK_VESSELTWIN_PRELOAD", "true") == "true":
-        tiles.append(Tile("VesselTwin connection guide", "Boat",
-                          "Connect selected boat readings to VesselTwin",
-                          "https://www.vesseltwin.io/connected-boat"))
+    # Preload can be skipped offline. Link only to the local pairing page, without a monitor.
+    if env.get("SIGNALK_MODE", "existing") in ("docker", "native") \
+            and env.get("SIGNALK_VESSELTWIN_PRELOAD", "true") == "true" \
+            and signalk_vesseltwin_package_present(env):
+        _, sk_port = url_parts(env.get("SIGNALK_URL"), 3000)
+        tiles.append(Tile("Pair VesselTwin", "Boat", "Optional. Off until you pair it.",
+                          f"http://{host}:{sk_port}/signalk-vesseltwin/"))
     return tiles
+
+
+def signalk_vesseltwin_package_present(env: dict[str, str]) -> bool:
+    """Check only the managed Signal K package marker, without reading its contents."""
+    data = env.get("VESSELSTACK_DATA", "")
+    if not data or not os.path.isabs(data):
+        return False
+    try:
+        current = Path(data)
+        for name in ("signalk", "node_modules", "signalk-vesseltwin"):
+            current = current / name
+            info = current.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+        package = current / "package.json"
+        info = package.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode)
 
 
 def reading_text(value: float) -> str:

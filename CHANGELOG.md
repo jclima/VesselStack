@@ -5,6 +5,85 @@ Semantic Versioning.
 
 ## Unreleased
 
+Nothing in this change set widens default network access.
+
+### Boat Chat
+
+On the boat, **Overview** shows the readings you set up. Equipment that stops
+sending readings stays visible as **Not reporting**. Open **Sources and reading
+times** under an answer to check its readings in your boat's local time.
+
+[Telegram](boat-chat/README.md#telegram-bot) is off by default (`TELEGRAM_ENABLE`).
+Answers are less detailed. Boat Chat gives the model a fixed list of readings
+that excludes position, with standard labels and UTC times, a notification
+count and whether the boat watch is OK.
+The bot relays only answers marked for Telegram. Telegram receives
+your question as typed and can receive your boat's name. Use Boat Chat on the
+boat for location, nearby vessels, trip summaries and watch details.
+
+- **Operational impact.** The web chat endpoint `POST /api/chat` returns HTTP `503` when the answer model is unavailable. You can still inspect the readings. Boat Chat asks you to confirm a hosted provider before saving. Browser alerts work only while the page is open.
+- **Verify.** Ask about a known reading and open **Sources and reading times**. Check the time against your instrument.
+- **Rollback.** To keep answers on the boat, choose an on-boat provider and remove any hosted fallback. See [Boat Chat](docs/BOAT_CHAT.md).
+
+### Control Panel
+
+Home shows **Latest boat reading** in your `BOAT_UNITS`. **Check your systems**
+opens when something needs attention. Cards explain problems in plain words.
+Choose a source in **Boat data** for instructions. In **Equipment**, choose
+**Find readings**. **Sign out** forgets this device.
+
+- **Operational impact.** **Save and apply** can restart affected services. To wait, choose **Save only**, then **Apply saved settings** when ready. For display access, change only `MQTT_BIND_ADDRESS` and rerun the installer.
+- **Verify.** Check the source and time of your first reading on Home. After applying settings, check the affected service.
+- **Rollback.** Restore your previous values and choose **Save and apply**. For a manual MQTT change, restore the previous address and rerun the installer.
+
+### Setup wizard
+
+Answer three questions about your boat, data and access, then check **Review**.
+Open **Advanced** for optional settings.
+
+- **Operational impact.** **This computer only** remains the Control Panel default. To share it during interactive setup, confirm a passphrase of at least 12 characters. Plain HTTP sends it unencrypted. Use only a network you trust.
+- **Verify.** Check dashboard and Control Panel access separately on **Review**.
+- **Rollback.** Go back before saving or run `sudo vesselstackctl panel-access local` on the boat computer after installation.
+
+### Installer and commands
+
+The guided installer shows six steps and asks about 25 questions on a new
+installation. Command help puts everyday tasks first. `sudo vesselstackctl urls`
+explains which services stay on the boat computer.
+
+- **Operational impact.** If missing owner accounts are the only failed check, the installer exits with status `0`. It says "Installed. One step left." or, if Signal K approval is also pending, "Installed. Two steps left." Standalone `sudo vesselstackctl doctor` still flags missing accounts.
+- **Verify.** Run `sudo vesselstackctl claim` and create your accounts from a trusted device immediately. The first visitor becomes the owner. Approve any pending Signal K request within one hour, then run `sudo vesselstackctl doctor`.
+- **Rollback.** For an upgrade, follow the [backup and restore instructions](docs/UPDATING.md).
+
+### Instrument displays
+
+`sudo vesselstackctl display add ID` chooses the board when only one is supported.
+The generic first page shows speed over ground, depth, battery voltage and course.
+The catalogue uses plain names and recognises both engine temperature paths.
+
+- **Operational impact.** Existing pages stay in place. New pages prefer a saved battery voltage, then a live one, then battery `0`.
+- **Verify.** Check the battery and depth units in **Displays**. After sending the page, check the readings on the screen.
+- **Rollback.** Restore the previous layout and send it again using the [display guide](docs/DISPLAYS.md).
+
+### Dashboards and alerts
+
+Homepage names tasks such as **Ask your boat** and **See charts and history**.
+Grafana opens Boat Overview with collapsed rows and plain series names.
+
+- **Operational impact.** First readings and Boat Overview follow `BOAT_UNITS`. The installer sets the Grafana units. The Home Assistant low-battery blueprint keeps its 12.0 V default and now asks you to set your own value.
+- **Verify.** Expand a row and compare the units with [the reference](docs/REFERENCE.md#grafana). Check your threshold against the battery manufacturer's guidance for your system voltage and chemistry. Alerts stay in Home Assistant until you add a notification action.
+- **Rollback.** Restore your previous threshold in the automation. To restore dashboard units, restore the previous `BOAT_UNITS` and rerun the installer.
+
+### Documentation and brand
+
+The guides take you from preparing a Raspberry Pi to checking your first
+reading. The banner and guides explain how VesselStack and VesselTwin work
+independently.
+
+- **Operational impact.** You need no VesselTwin account to use VesselStack.
+- **Verify.** Follow [Getting started](docs/GETTING_STARTED.md) and check the [validation limits](VALIDATION.md#unreleased-changes).
+- **Rollback.** If you use an older release, follow the guides that came with it. You do not need to change any settings.
+
 ## 0.13.0 - 2026-12-10
 
 Pre-release. Physical Raspberry Pi acceptance and the lab soak remain pending.

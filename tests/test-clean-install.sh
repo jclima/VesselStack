@@ -984,6 +984,7 @@ test -s "$DJSON"
 test "$(stat -c '%a' "$DJSON")" = 644
 test "$(jq -c '.displays' "$DJSON")" = '{}'
 test "$(jq '.instruments | length' "$DJSON")" -eq 4
+jq -e '.instruments.depth | .convert == "none" and .unit == "m"' "$DJSON" >/dev/null
 python3 "$REPO_ROOT/displays/displayctl.py" validate "$DJSON" >/dev/null
 test ! -e "$ON_APP/config/mosquitto-auth/acl" || ! grep -q 'vsdisp-' "$ON_APP/config/mosquitto-auth/acl"
 BENV="$ON_APP/config/displays-bridge.env"
@@ -1752,15 +1753,17 @@ dashboard_json="$APP_ROOT/config/grafana/dashboards/boat-overview.json"
 test -s "$dashboard_json"
 python3 -m json.tool "$dashboard_json" >/dev/null
 test "$(stat -c '%a' "$dashboard_json")" = 644
-if grep -q '__VESSELSTACK_RAW_BUCKET__' "$dashboard_json"; then
-    echo 'the dashboard still has the bucket placeholder' >&2; exit 1
+if grep -Eq '__[A-Z_]+__' "$dashboard_json"; then
+    echo 'the dashboard still has an installer placeholder' >&2; exit 1
 fi
+grep -q '"unit": "celsius"' "$dashboard_json"
 grep -q 'from(bucket: \\"signalk\\")' "$dashboard_json"
 if grep -q 'navigation.position' "$dashboard_json"; then echo 'the dashboard shows position' >&2; exit 1; fi
 BUCKET_CONFIG="$TEST_ROOT/bucket.env"
-{ grep -v '^INFLUXDB_RAW_BUCKET=' "$CONFIG"; printf 'INFLUXDB_RAW_BUCKET="my.raw-1_x"\n'; } > "$BUCKET_CONFIG"
+{ grep -Ev '^(INFLUXDB_RAW_BUCKET|BOAT_UNITS)=' "$CONFIG"; printf 'INFLUXDB_RAW_BUCKET="my.raw-1_x"\nBOAT_UNITS=us_customary\n'; } > "$BUCKET_CONFIG"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$REPO_ROOT/install.sh" --config "$BUCKET_CONFIG" >/dev/null
 grep -q 'from(bucket: \\"my.raw-1_x\\")' "$dashboard_json"
+grep -q '"unit": "fahrenheit"' "$dashboard_json"
 python3 -m json.tool "$dashboard_json" >/dev/null
 for hostile in 'a"b' 'a b' 'a/b' 'a&b' "$(printf 'x%.0s' $(seq 1 65))"; do
     { grep -v '^INFLUXDB_RAW_BUCKET=' "$CONFIG"; printf 'INFLUXDB_RAW_BUCKET="%s"\n' "$hostile"; } > "$BUCKET_CONFIG"

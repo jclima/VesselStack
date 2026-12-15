@@ -52,6 +52,7 @@ class Fixture:
             "HOME_ASSISTANT_URL": "http://127.0.0.1:8123",
             "VESSELSTACK_WEB_BIND_ADDRESS": "0.0.0.0",
             "VESSELSTACK_DATA_BIND_ADDRESS": "127.0.0.1",
+            "VESSELSTACK_DATA": str(self.root / "data"),
             "GRAFANA_PORT": "43000",
             "HOMEPAGE_PORT": "80",
             **SECRETS,
@@ -62,6 +63,7 @@ class Fixture:
                                                  "CONTROL_PANEL_TOKEN": SECRETS["CONTROL_PANEL_TOKEN"], **(panel or {})})
         write_env(config / "boat-chat.env", {"BOAT_CHAT_HOST": "0.0.0.0", "BOAT_CHAT_PORT": "8765",
                                              "BOAT_CHAT_ACCESS_TOKEN": SECRETS["BOAT_CHAT_ACCESS_TOKEN"], **(chat or {})})
+        (self.root / "data").mkdir()
 
     def run(self, command="render", hostname="boat", addresses="192.0.2.7"):
         return subprocess.run(
@@ -84,51 +86,85 @@ class TilesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return fixture, fixture.read("services.yaml")
 
-    def test_vesseltwin_guide_tile_follows_the_preload_setting_and_comes_last(self):
-        for value in ("true", None):  # unset means the installer default, true
-            env = {} if value is None else {"SIGNALK_VESSELTWIN_PRELOAD": value}
-            names = [tile.name for tile in render_homepage.build_tiles(env, "boat")]
-            self.assertEqual(names[-1], "VesselTwin connection guide", env)
-        names = [tile.name for tile in render_homepage.build_tiles({"SIGNALK_VESSELTWIN_PRELOAD": "false"}, "boat")]
-        self.assertNotIn("VesselTwin connection guide", names)
-        _, off = self.tiles(vs={"SIGNALK_VESSELTWIN_PRELOAD": "false"})
-        self.assertNotIn("connected-boat", off)
+    def test_missing_plugin_is_hidden_even_when_preload_is_enabled(self):
+        _, services = self.tiles(vs={"SIGNALK_VESSELTWIN_PRELOAD": "true"})
+        self.assertNotIn("Pair VesselTwin", services)
+
+    def test_vesseltwin_tile_requires_managed_enabled_and_installed(self):
+        def rendered(mode, **values):
+            fixture = Fixture(self, vs={"SIGNALK_MODE": mode, "SIGNALK_URL": "http://127.0.0.1:3123", **values})
+            package = fixture.root / "data" / "signalk" / "node_modules" / "signalk-vesseltwin" / "package.json"
+            package.parent.mkdir(parents=True)
+            package.write_text("{}\n")
+            self.assertEqual(fixture.run().returncode, 0)
+            return fixture.read("services.yaml")
+
+        for mode in ("docker", "native"):
+            services = rendered(mode)
+            self.assertIn('- "Pair VesselTwin":', services)
+            self.assertIn('description: "Optional. Off until you pair it."', services)
+            self.assertIn('href: "http://boat.local:3123/signalk-vesseltwin/"', services)
+        self.assertNotIn("Pair VesselTwin", rendered("docker", SIGNALK_VESSELTWIN_PRELOAD="false"))
+        self.assertNotIn("Pair VesselTwin", rendered("existing"))
+
+    def test_loopback_panel_has_one_tunnel_tile_and_reachable_panel_has_subtabs(self):
+        _, services = self.tiles()
+        self.assertEqual(services.count('- "Manage VesselStack":'), 1)
+        self.assertNotIn('"Manage equipment"', services)
+        self.assertNotIn('"Set up boat data"', services)
+        _, services = self.tiles(panel={"CONTROL_PANEL_HOST": "0.0.0.0"})
+        self.assertIn('href: "http://boat.local:8780/?tab=equipment"', services)
+        self.assertIn('href: "http://boat.local:8780/?tab=setup"', services)
+        self.assertNotIn('"Manage displays"', services)
+
+    def test_vesseltwin_symlinked_plugin_folder_is_not_installed(self):
+        fixture = Fixture(self, vs={"SIGNALK_MODE": "docker"})
+        signalk = fixture.root / "data" / "signalk"
+        signalk.mkdir()
+        target = fixture.root / "elsewhere"
+        (target / "signalk-vesseltwin").mkdir(parents=True)
+        (target / "signalk-vesseltwin/package.json").write_text("{}")
+        (signalk / "node_modules").symlink_to(target, target_is_directory=True)
+        self.assertEqual(fixture.run().returncode, 0)
+        self.assertNotIn("Pair VesselTwin", fixture.read("services.yaml"))
 
     def test_default_tiles_follow_the_enabled_components(self):
         _, services = self.tiles()
-        for name in ("Boat Chat", "Home Assistant", "Signal K", "Grafana", "Control Panel", "VesselTwin connection guide"):
+        for name in ("Ask your boat", "Automate your boat", "Open boat data", "See charts and history", "Manage VesselStack"):
             self.assertIn(f'- "{name}":', services)
-        guide = services.split('- "VesselTwin connection guide":')[1].split("- \"")[0]
-        self.assertIn('href: "https://www.vesseltwin.io/connected-boat"', guide)
-        self.assertNotIn("siteMonitor", guide)
-        self.assertIn('href: "http://boat.local:43000"', services)
-        self.assertNotIn('"AIS"', services)
-        self.assertNotIn('"Displays"', services)
+        self.assertNotIn("Pair VesselTwin", services)
+        self.assertIn("Boat Chat answers questions about your readings", services)
+        self.assertIn("Home Assistant", services)
+        self.assertIn("Review data with Signal K", services)
+        self.assertIn('href: "http://boat.local:43000/d/vesselstack-boat-overview/vesselstack-boat-overview"', services)
+        self.assertNotIn('"See nearby vessels"', services)
+        self.assertNotIn('"Manage displays"', services)
         # Databases stay off the page while they listen on loopback only.
         self.assertNotIn("InfluxDB", services)
         self.assertNotIn("Prometheus", services)
 
     def test_nodered_tile_only_when_enabled_and_follows_its_own_bind_address(self):
         _, services = self.tiles()
-        self.assertNotIn("Node-RED", services)
+        self.assertNotIn("Build automations", services)
         _, services = self.tiles(vs={"NODERED_ENABLE": "true", "NODERED_PORT": "1881"})  # local-only by default
-        tile = services.split('- "Node-RED":')[1].split("- \"")[0]
+        tile = services.split('- "Build automations":')[1].split("- \"")[0]
         self.assertNotIn("href", tile)
         _, services = self.tiles(vs={"NODERED_ENABLE": "true", "NODERED_PORT": "1881", "NODERED_BIND_ADDRESS": "0.0.0.0"})
-        tile = services.split('- "Node-RED":')[1].split("- \"")[0]
+        tile = services.split('- "Build automations":')[1].split("- \"")[0]
         self.assertIn('href: "http://boat.local:1881"', tile)
         self.assertIn("sign-in required", tile.lower())
         _, services = self.tiles(vs={"NODERED_ENABLE": "true", "NODERED_BIND_ADDRESS": "127.0.0.1"})
-        tile = services.split('- "Node-RED":')[1].split("- \"")[0]
+        tile = services.split('- "Build automations":')[1].split("- \"")[0]
         self.assertNotIn("href", tile)
         self.assertIn("SSH tunnel", tile)
 
     def test_marine_bundle_tiles_only_in_managed_modes_with_the_bundle_on(self):
         for vs in ({}, {"SIGNALK_MARINE_BUNDLE": "false"}, {"SIGNALK_MODE": "existing", "SIGNALK_MARINE_BUNDLE": "true"}):
             _, services = self.tiles(vs=vs)
-            for name in ("KIP", "Freeboard", "Logbook", "Anchor alarm"):
+            for name in ("Open instrument panels", "See charts", "Review the logbook", "Watch the anchor"):
                 self.assertNotIn(f'- "{name}":', services)
         _, services = self.tiles(vs={"SIGNALK_MODE": "docker", "SIGNALK_MARINE_BUNDLE": "true"})
+        self.assertIn("Freeboard-SK", services)
         for href in ("http://boat.local:3000/@mxtommy/kip/", "http://boat.local:3000/@signalk/freeboard-sk/",
                      "http://boat.local:3000/@meri-imperiumi/signalk-logbook/",
                      "http://boat.local:3000/signalk-anchoralarm-plugin/"):
@@ -137,29 +173,25 @@ class TilesTests(unittest.TestCase):
     def test_removed_and_unmanaged_components_have_no_tile(self):
         _, services = self.tiles(vs={"VESSELSTACK_DISABLED_COMPONENTS": "grafana,homeassistant",
                                      "SIGNALK_MODE": "existing"})
-        for name in ("Grafana", "Home Assistant", "Signal K"):
+        for name in ("See charts and history", "Automate your boat", "Open boat data"):
             self.assertNotIn(f'"{name}"', services)
         _, services = self.tiles(vs={"HOME_ASSISTANT_URL": "http://192.0.2.99:8123"})
         self.assertNotIn("Home Assistant", services)
 
     def test_existing_signalk_on_another_host_is_linked_without_monitoring(self):
         _, services = self.tiles(vs={"SIGNALK_MODE": "existing", "SIGNALK_URL": "http://192.0.2.50:3000/signalk"})
-        sk = services.split('- "Signal K":')[1].split("- \"")[0]
+        sk = services.split('- "Open boat data":')[1].split("- \"")[0]
         self.assertIn('href: "http://192.0.2.50:3000"', sk)
         self.assertNotIn("siteMonitor", sk)
         _, services = self.tiles(vs={"SIGNALK_MODE": "existing", "SIGNALK_URL": "http://127.0.0.1:3000"})
-        self.assertNotIn('"Signal K"', services)
+        self.assertNotIn('"Open boat data"', services)
         _, services = self.tiles(vs={"SIGNALK_MODE": "existing", "SIGNALK_URL": "javascript:alert(1)"})
-        self.assertNotIn('"Signal K"', services)
+        self.assertNotIn('"Open boat data"', services)
 
     def test_ais_and_displays_tiles_only_when_enabled(self):
         _, services = self.tiles(vs={"AIS_ENABLE": "true", "AIS_WEB_PORT": "8101", "DISPLAYS_ENABLE": "true"})
         self.assertIn('href: "http://boat.local:8101"', services)
-        self.assertIn('- "Displays":', services)
-        # Panel is loopback only: the Displays tile explains the tunnel and has no link.
-        displays = services.split('- "Displays":')[1].split("- \"")[0]
-        self.assertNotIn("href", displays)
-        self.assertIn("SSH tunnel", displays)
+        self.assertNotIn('- "Manage displays":', services)
         _, services = self.tiles(vs={"DISPLAYS_ENABLE": "true"}, panel={"CONTROL_PANEL_HOST": "0.0.0.0"})
         self.assertIn('href: "http://boat.local:8780/?tab=displays"', services)
 
@@ -167,31 +199,32 @@ class TilesTests(unittest.TestCase):
         _, services = self.tiles(vs={"VESSELSTACK_DATA_BIND_ADDRESS": "0.0.0.0"})
         self.assertIn('href: "http://boat.local:8086"', services)
         self.assertIn('href: "http://boat.local:9090"', services)
-        self.assertIn("no login", services.split('"Prometheus"')[1])
+        self.assertIn("no login", services.split('"Check system performance"')[1])
         _, services = self.tiles(vs={"VESSELSTACK_DATA_BIND_ADDRESS": "0.0.0.0",
                                      "VESSELSTACK_DISABLED_COMPONENTS": "prometheus"})
-        self.assertIn('"InfluxDB"', services)
-        self.assertNotIn('"Prometheus"', services)
+        self.assertIn('"Explore saved readings"', services)
+        self.assertNotIn('"Check system performance"', services)
 
     def test_control_panel_links_only_in_lan_mode(self):
         _, services = self.tiles()
-        panel = services.split('- "Control Panel":')[1]
+        panel = services.split('- "Manage VesselStack":')[1]
         self.assertNotIn("href", panel)
-        self.assertIn("SSH tunnel", panel)
+        self.assertIn("ssh -L 8780:127.0.0.1:8780 USER@HOST", panel)
+        self.assertIn("http://localhost:8780", panel)
         _, services = self.tiles(panel={"CONTROL_PANEL_HOST": "0.0.0.0"})
-        panel = services.split('- "Control Panel":')[1]
+        panel = services.split('- "Manage VesselStack":')[1]
         self.assertIn('href: "http://boat.local:8780"', panel)
 
     def test_loopback_services_are_not_linked_or_monitored(self):
         _, services = self.tiles(chat={"BOAT_CHAT_HOST": "127.0.0.1"})
-        chat = services.split('- "Boat Chat":')[1].split("- \"")[0]
+        chat = services.split('- "Ask your boat":')[1].split("- \"")[0]
         self.assertNotIn("href", chat)
         self.assertNotIn("siteMonitor", chat)
 
     def test_site_monitor_only_for_services_listening_on_all_interfaces(self):
         _, services = self.tiles(vs={"VESSELSTACK_WEB_BIND_ADDRESS": "192.0.2.7"})
-        grafana = services.split('- "Grafana":')[1].split("- \"")[0]
-        self.assertIn('href: "http://boat.local:43000"', grafana)
+        grafana = services.split('- "See charts and history":')[1].split("- \"")[0]
+        self.assertIn('href: "http://boat.local:43000/d/vesselstack-boat-overview/vesselstack-boat-overview"', grafana)
         self.assertNotIn("siteMonitor", grafana)
         _, services = self.tiles()
         self.assertIn('siteMonitor: "http://host.docker.internal:43000"', services)
@@ -211,7 +244,7 @@ class TilesTests(unittest.TestCase):
         self.assertIn("disableUpdateCheck: true", settings)
         self.assertIn("/icons/vesselstack.png", settings)
         self.assertEqual((fixture.root / "config" / "homepage-icons" / "vesselstack.png").read_bytes(), ICON.read_bytes())
-        self.assertNotRegex(settings + fixture.read("widgets.yaml") + fixture.read("services.yaml"), r"https?://(?!(boat\.local|host\.docker\.internal|www\.vesseltwin\.io/connected-boat))")
+        self.assertNotRegex(settings + fixture.read("widgets.yaml") + fixture.read("services.yaml"), r"https?://(?!(boat\.local|localhost|host\.docker\.internal))")
         self.assertNotIn("connected-boat", fixture.read("custom.js"))
         self.assertIn('"boat.local"', fixture.read("custom.js"))
         # The Docker integration is empty: the socket is never offered to Homepage.
@@ -277,7 +310,7 @@ class CustomFileTests(unittest.TestCase):
         fixture.run()
         services = fixture.read("services.yaml")
         self.assertTrue(services.endswith(mine))
-        self.assertLess(services.index('"Boat Chat"'), services.index("Marina"))
+        self.assertLess(services.index('"Ask your boat"'), services.index("Marina"))
         # The generated tiles are intact when the custom file is only comments.
         (fixture.root / "config" / "homepage-custom" / "services.yaml").write_text("# nothing\n")
         fixture.run()
@@ -301,7 +334,7 @@ class CustomFileTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, bad)
             self.assertIn("Skipping", result.stderr, bad)
             services = fixture.read("services.yaml")
-            self.assertIn('"Boat Chat"', services)
+            self.assertIn('"Ask your boat"', services)
             self.assertNotIn("nul", services)
             self.assertNotIn("key: value", services)
         (custom / "services.yaml").write_bytes(b"\xff\xfe- bad\n")

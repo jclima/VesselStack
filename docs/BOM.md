@@ -1,5 +1,13 @@
 # VesselStack hardware bill of materials
 
+## Choose your starting point
+
+- **Your boat has NMEA 2000.** Use a compatible interface and your existing powered, terminated backbone. The reference build below shows that route; check the [interface choices](#nmea-interface) before buying.
+- **Your small boat has one battery and no NMEA 2000.** You can run VesselStack without CAN. It can show battery voltage or state of charge already published by a compatible source in Signal K, and supported Home Assistant sensor readings. The Raspberry Pi does not measure your battery by itself, and VesselStack does not include a direct battery wiring or analogue voltage input path. Without a connected sensor, there is no battery reading. See [Boat data](CONTROL_PANEL.md#boat-data) before choosing hardware.
+- **Your boat already runs Signal K.** Choose existing Signal K mode and supply its endpoint; you do not need another server or a CAN interface on this boat computer. VesselStack leaves that server's configuration alone. See [Installation](INSTALLATION.md) for setup and read-access approval.
+
+## Reference build
+
 This is a reference build for a Raspberry Pi 5 connected to an existing NMEA
 2000 backbone. Confirm availability, compatibility, cable gender, and current
 manufacturer instructions before ordering.

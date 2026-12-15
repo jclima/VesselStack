@@ -137,18 +137,18 @@ capacity is low or if any device/data path is unclear.
 
 With the stack running, walk each tab once and record anything that differs:
 
-1. Unlock with the pasted `CONTROL_PANEL_TOKEN=...` line, then lock and unlock with the
-   bare value. A wrong token shows "That token wasn't accepted".
-2. **Home** shows Services, Backup and Software cells and one **Back up now** button.
+1. Open **Use the long token instead**. Try **Unlock with token** with the full `CONTROL_PANEL_TOKEN=...` line.
+   Choose **Sign out** and try again with just the value. A wrong token shows "That token wasn't accepted".
+2. **Home** shows **Latest boat reading**, **Systems**, **Backup** and **Software** and one **Back up now** button.
    Press it: a "Back up now?" dialog lists what goes dark until the backup finishes (**Cancel**
    changes nothing); confirm it, and a banner reports the result and the saved path, and
    **Details** shows the log. Unmount the backup drive and repeat: the banner fails with a mount
    message and the Backup cell no longer says "Backup drive OK".
 3. **Stop all** (Maintenance) opens a dialog listing what goes dark; **Cancel** changes
    nothing. Confirm it, check the panel stays up, then **Start all**.
-4. **Settings**: enter an unknown timezone and an out-of-range number. **Save** is
-   rejected with an inline message per field and nothing is written. Fix them, **Save**
-   (nothing restarts), then **Apply**.
+4. **Settings**: enter an unknown timezone and an out-of-range number. **Save only** is
+   rejected with an inline message per field and nothing is written. Fix them and choose **Save only**.
+   Check that nothing restarts. Choose **Apply saved settings**.
 5. **Maintenance → Restart Control Panel**: the header shows Disconnected, then reconnects
    by itself, and boat services keep running. Close the SSH tunnel to see Disconnected
    and **Retry now**; the page keeps retrying by itself and reconnects once the tunnel is back
@@ -205,8 +205,8 @@ disk. Wi-Fi (OTA) updates are not yet verified on hardware: record what actually
    (try a full page and an incompatible layout to see the disabled reasons), move and remove an item.
    **Save**; check `sudo vesselstackctl display history` lists a new backup and `displays.json` has the edit.
    Edit `displays.json` in a shell while the draft is open and **Save**: expect the conflict offer.
-2. **Apply to screen → By USB cable** with the display plugged in: the stepper walks Preparing, Building,
-   Sending, Done; during the run Maintenance buttons and Save are refused (409); the display restarts
+2. **Apply to screen → By USB cable** with the display plugged in: look for **Preparing**, **Building the firmware**,
+   **Sending it to the screen** and **Done**; during the run Maintenance buttons and Save are refused (409); the display restarts
    with the new theme and page. `build/displays/ID/last-flash.json` exists with mode 0600.
 3. Repeat Apply with no change: Building is skipped ("Firmware was already up to date").
 4. **Apply to screen → Over Wi-Fi** with the display's IP (for example `192.0.2.50`). Also try a wrong

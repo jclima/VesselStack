@@ -17,6 +17,10 @@ a preset that sets the real bind settings; `LAN_ACCESS` itself is never written 
 | `dashboards` (default, recommended) | `0.0.0.0` | `0.0.0.0` | `127.0.0.1` | `0.0.0.0` |
 | `all` | `0.0.0.0` | `0.0.0.0` | `0.0.0.0` | `0.0.0.0` |
 
+Keep the recommended `dashboards` preset for dashboard access. The `all` preset
+requires `--yes` with `sudo vesselstackctl lan`. It exposes InfluxDB and
+Prometheus to your network. Prometheus has no login.
+
 MQTT has its own `MQTT_BIND_ADDRESS`. Empty means the same as `VESSELSTACK_DATA_BIND_ADDRESS`, and the
 installer writes the effective value to `vesselstack.env`. To let displays reach MQTT without exposing
 InfluxDB and Prometheus, set `MQTT_BIND_ADDRESS` to the Pi's LAN address and rerun the installer; this
@@ -84,7 +88,6 @@ sudo vesselstackctl ha-http status           # Home Assistant bind setting and c
 sudo vesselstackctl ha-http sync             # re-apply HOMEASSISTANT_BIND_ADDRESS (repair drift)
 sudo vesselstackctl lan local --dry-run      # print what would change, change nothing
 sudo vesselstackctl lan dashboards           # apply (root); rewrites the keys atomically
-sudo vesselstackctl lan all --yes            # 'all' needs --yes
 ```
 
 `lan` rewrites `VESSELSTACK_WEB_BIND_ADDRESS`, `VESSELSTACK_DATA_BIND_ADDRESS` and

@@ -4,13 +4,15 @@ Use this page as the short map. VesselStack is self-hosted: your boat data and
 credentials stay on the Pi unless you separately configure an integration or a
 Boat Chat provider that sends data elsewhere.
 
+VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
+
 ## Start here
 
-- [Getting started](GETTING_STARTED.md) — prerequisites, first boot, SSH access,
+- [Getting started](GETTING_STARTED.md): prerequisites, first boot, SSH access,
   local addresses, tokens, and the difference between a lab Pi and a boat Pi.
-- [Hardware bill of materials](BOM.md) — the reference Pi, storage, power,
+- [Hardware bill of materials](BOM.md): the reference Pi, storage, power,
   enclosure, network, and NMEA 2000 interface choices.
-- [End-to-end installation](INSTALLATION.md) — assemble, configure, verify, and
+- [End-to-end installation](INSTALLATION.md): assemble, configure, verify, and
   recover a new installation.
 
 ## Choose a task
@@ -41,15 +43,10 @@ Boat Chat provider that sends data elsewhere.
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
 | Read the complete technical reference | [Technical reference](REFERENCE.md) |
-| Upgrade the current stable release | [Updating to 0.12.0](UPDATING.md#upgrading-to-0120) |
-| Upgrade to 0.11.1 (pre-release) | [Changelog: 0.11.1](../CHANGELOG.md#0111---2026-12-08), [Updating](UPDATING.md#upgrading-to-0111) |
 | Pin a battery or generator-hours reading to the Homepage (Equipment tab) | [Control Panel: Equipment](CONTROL_PANEL.md#equipment) |
-| Connect a boat data source and check what the boat computer can see (Set up boat data) | [Control Panel: Set up boat data](CONTROL_PANEL.md#set-up-boat-data) |
+| Connect a boat data source and check what the boat computer can see (Boat data) | [Control Panel: Boat data](CONTROL_PANEL.md#boat-data) |
 | Generate Home Assistant starter sensors, or record its history in InfluxDB (off by default) | [Technical reference: ha-setup](REFERENCE.md#starter-sensors-and-dashboard-ha-setup), [Technical reference: ha-influx](REFERENCE.md#home-assistant-history-in-influxdb-ha-influx) |
-| Upgrade to 0.11.0 (pre-release) | [Changelog: 0.11.0](../CHANGELOG.md#0110---2026-12-07), [Updating](UPDATING.md#upgrading-to-0110) |
-| Upgrade to 0.10.1 (pre-release) | [Changelog: 0.10.1](../CHANGELOG.md#0101---2026-12-07), [Updating](UPDATING.md#upgrading-to-0101) |
-| Upgrade to 0.10.0 (stable) | [Changelog: 0.10.0](../CHANGELOG.md#0100---2026-12-06), [Updating](UPDATING.md#upgrading-to-0100) |
-| Upgrade to 0.9.1 (previous stable; see 0.9.0) | [Technical reference: Upgrading to 0.9.0](REFERENCE.md#upgrading-to-090), [Updating](UPDATING.md#upgrading-to-090) |
+| Update to the current stable release or test a pre-release | [Updating](UPDATING.md) · [Release notes](../CHANGELOG.md) |
 | Upgrade from 0.6.x or older | [Updating: upgrading from 0.6.x or older](UPDATING.md#upgrading-from-06x-or-older) |
 | Get alerts on Telegram (off by default) | [Technical reference: Alerts](REFERENCE.md#alerts) |
 | Reach the Control Panel from anywhere with Tailscale (off by default) | [Technical reference: Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale) |
@@ -69,7 +66,7 @@ repository. The administration Control Panel listens on loopback by default and
 should be reached through an SSH tunnel:
 
 ```bash
-ssh -L 8780:127.0.0.1:8780 YOUR_USER@PI
+ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
 ```
 
 The tunnel is the recommended default. Panel access from a trusted LAN is opt-in: preview
@@ -79,14 +76,7 @@ drops the panel port on the untrusted interface (default mode always; strict mod
 `VESSELSTACK_FIREWALL_ALLOW_TCP`).
 Restore the tunnel-only default with `sudo vesselstackctl panel-access local`.
 
-An optional VesselTwin connection uses the `signalk-vesseltwin` plugin, pairing,
-and explicit reading opt-ins. Managed Docker/native Signal K installs preload the
-pinned plugin by default (0.3.0 from 0.13.0, 0.2.4 in 0.11.1 and 0.12.0, 0.2.3 in 0.11.0 and earlier; from 0.11.1 an unavailable optional archive no longer stops a local install); existing mode is untouched and uses the upstream
-install path. VesselStack never enables, pairs, or authorizes readings for you.
-See the [VesselTwin integration guide](VESSELTWIN.md)
-and [VesselTwin](https://www.vesseltwin.io/) for maintenance documents, equipment and
-logbook records. Review any external Boat Chat provider's network and retention terms
-before enabling it.
+Managed Docker/native Signal K installs preload the plugin by default when its package is available. VesselStack never enables, pairs or authorizes readings for you. See the [connection guide](VESSELTWIN.md) and the [changelog](../CHANGELOG.md) for release history. Review any external Boat Chat provider's network and retention terms before enabling it.
 
 ## Troubleshooting
 

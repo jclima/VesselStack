@@ -12,6 +12,12 @@ if (new URLSearchParams(window.location.search).get("embedded") === "ha") {
 }
 
 const form = document.querySelector("#chat-form");
+if ("ResizeObserver" in window) {
+  const overview = document.querySelector("#owner-overview");
+  new ResizeObserver(() => {
+    overview.style.setProperty("--composer-height", `${form.offsetHeight}px`);
+  }).observe(form, {box: "border-box"});
+}
 const input = document.querySelector("#message");
 const messages = document.querySelector("#messages");
 const announcer = document.querySelector("#sr-announcer");
@@ -29,8 +35,9 @@ const capabilitiesDialog = document.querySelector("#capabilities-dialog");
 const capabilitiesContent = document.querySelector("#capabilities-content");
 const insightsDialog = document.querySelector("#insights-dialog");
 const insightsContent = document.querySelector("#insights-content");
+const aboutDialog = document.querySelector("#about-dialog");
 const providerLabels = {
-  local: "Local context",
+  local: "On the boat",
   codex_cli: "Codex CLI",
   claude_cli: "Claude CLI",
   openai: "OpenAI",
@@ -133,8 +140,8 @@ window.fetch = async (input, init) => {
   return response;
 };
 function describeHttpError(status, data) {
-  if (status === 401) return "Access code needed or not accepted. Choose Connect.";
-  if (status === 429) return "Too many requests. Wait a minute, then try again.";
+  if (status === 401) return "Connect this device to sign in.";
+  if (status === 429 && !data?.error) return "Too many requests. Wait a minute, then try again.";
   return (data && typeof data.error === "string" && data.error) || `The boat returned an error (HTTP ${status}).`;
 }
 async function fetchJson(url, options = {}) {
@@ -151,8 +158,8 @@ function appendInline(parent, text) {
   parts.forEach(part => {
     const bold = part.startsWith("**") && part.endsWith("**");
     const code = part.startsWith("`") && part.endsWith("`");
-    if (bold || code) { const node = document.createElement(bold ? "strong" : "code"); node.textContent = part.slice(bold ? 2 : 1, bold ? -2 : -1); parent.appendChild(node); }
-    else parent.appendChild(document.createTextNode(part));
+    if (bold || code) { const node = document.createElement(bold ? "strong" : "code"); node.textContent = bold ? part.slice(2, -2).replace(/(\d)%/g, "$1 %") : part.slice(1, -1); parent.appendChild(node); }
+    else parent.appendChild(document.createTextNode(part.replace(/(\d)%/g, "$1 %")));
   });
 }
 function renderAnswer(parent, text) {
@@ -181,23 +188,98 @@ function addMessage(role, text) {
   messages.scrollTop = messages.scrollHeight;
   return item;
 }
-function addAnswerEvidence(item, experience, answeredAt) {
+function readingAge(seconds) {
+  if (!Number.isFinite(seconds)) return "time not reported";
+  if (seconds < -60) return "time is in the future";
+  if (seconds < 60) return "under 1 min ago";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  const days = Math.floor(seconds / 86400);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
+}
+
+function boatTime(date, timeZone, reading = false) {
+  if (!Number.isFinite(date.getTime())) return "time not reported";
+  const options = {timeZone: timeZone || undefined};
+  let day, clock;
+  try {
+    day = new Intl.DateTimeFormat("en-US", {...options, year:"numeric", month:"short", day:"numeric"});
+    clock = new Intl.DateTimeFormat("en-GB", {...options, hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+  } catch {
+    // A saved answer may use a zone this browser does not recognize.
+    return date.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  }
+  const today = day.format(date) === day.format(Date.now());
+  const prefix = today ? (reading ? "today " : "") : day.format(date).split(",")[0] + ", ";
+  return prefix + clock.format(date);
+}
+
+function updateReadingSummary(summary) {
+  const { answeredAt, timeZone, count, oldest, untimed, failed } = summary.dataset;
+  const date = new Date(answeredAt || "");
+  const stamp = Number.isFinite(date.getTime())
+    ? `${failed ? "Tried at" : "Answered"} ${boatTime(date, timeZone)}.`
+    : "Answer time not reported.";
+  let note = "No boat readings were used.";
+  if (Number(count)) {
+    note = `${count} ${count === "1" ? "reading" : "readings"}`;
+    if (oldest) note += `, ${untimed ? "oldest timed reading" : "oldest"} ${readingAge(Date.now() / 1000 - Number(oldest))}`;
+    if (untimed) note += `, time not reported for ${untimed}`;
+    note += ".";
+  }
+  summary.textContent = `${stamp} ${note}`;
+}
+
+function addAnswerEvidence(item, experience, answeredAt, failed = false) {
   const evidence = Array.isArray(experience?.evidence) ? experience.evidence : [];
-  if (!evidence.length && !answeredAt) return;
+  // Older saved answers have only labels and display text.
+  const readings = evidence.filter(row => row.reading || /reading|historical extrema/i.test(row.label));
+  const times = readings.map(row => {
+    if (row.reading) return row.observed_at;
+    const stamp = row.detail?.match(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/);
+    return stamp ? Date.parse(stamp[0]) / 1000 : null;
+  }).filter(Number.isFinite);
+  const summary = document.createElement("p");
+  summary.className = "answer-summary";
+  summary.dataset.answeredAt = answeredAt || "";
+  summary.dataset.timeZone = experience?.time_zone || "";
+  if (failed) summary.dataset.failed = "true";
+  summary.dataset.count = String(readings.length);
+  if (times.length) summary.dataset.oldest = String(Math.min(...times));
+  if (readings.length > times.length) summary.dataset.untimed = String(readings.length - times.length);
+  updateReadingSummary(summary);
+  item.appendChild(summary);
+  if (!evidence.length) return;
   const details = document.createElement("details"); details.className = "message-evidence";
-  const summary = document.createElement("summary"); summary.textContent = "Sources and reading times"; details.appendChild(summary);
-  if (answeredAt) { const stamp = document.createElement("p"); stamp.textContent = `Answered ${new Date(answeredAt).toLocaleString()}. This answer is a snapshot, not live status.`; details.appendChild(stamp); }
+  const title = document.createElement("summary"); title.textContent = "Sources and reading times"; details.appendChild(title);
   const list = document.createElement("ul");
-  evidence.forEach(source => { const row = document.createElement("li"); const label = document.createElement("strong"); label.textContent = `${source.label}: `; row.append(label, document.createTextNode(source.detail || "")); list.appendChild(row); });
+  evidence.forEach(source => {
+    const row = document.createElement("li");
+    if (source.title) row.title = source.title;
+    if (!["Current reading", "Signal K reading"].includes(source.label)) {
+      const label = document.createElement("strong");
+      label.textContent = `${source.label}: `;
+      row.appendChild(label);
+    }
+    let detail = source.detail || "";
+    if (source.source && Number.isFinite(source.observed_at)) {
+      // Recompute "today" when a saved conversation is opened on another day.
+      detail = `${source.value} · ${source.source} · ${boatTime(new Date(source.observed_at * 1000), experience.time_zone, true)}`;
+    } else {
+      detail = detail.replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/g,
+        stamp => boatTime(new Date(stamp), experience.time_zone, true));
+    }
+    row.appendChild(document.createTextNode(detail)); list.appendChild(row);
+  });
   details.appendChild(list); item.appendChild(details);
 }
 function decorateAnswer(item, turn, question) {
   const verify = document.createElement("p");
   verify.textContent = "Verify before acting.";
   item.appendChild(verify);
+  addAnswerEvidence(item, turn.experience, turn.answered_at);
   addMetricCards(item, turn.experience?.metrics);
   addCharts(item, turn.experience?.charts);
-  addAnswerEvidence(item, turn.experience, turn.answered_at);
   addFollowups(item, turn.experience?.followups);
   addFeedbackControls(item, turn.request_id, question, turn.session_id || sessionId);
 }
@@ -216,31 +298,41 @@ function setStatus(text, state = "ready") {
 let healthState = "unknown";
 function refreshConnectionStatus() {
   if (activeController) return;
-  if (accessTokenRequired && !hasAccess()) setStatus("Not connected", "error");
+  const signedOut = accessTokenRequired && !hasAccess();
+  status.hidden = signedOut;
+  if (signedOut) return;
   else if (connectionState === "offline" || healthState === "offline") setStatus("Offline", "error");
-  else if (healthState === "limited") setStatus("Limited data", "error");
   else if (connectionState === "connected" && lastBoatStatus) {
-    if (isStatusOutdated()) setStatus("Status outdated", "busy"); else setStatus("Connected");
-  } else setStatus("Checking…", "busy");
+    if (isStatusOutdated()) setStatus("Status outdated", "busy");
+    else if (lastBoatStatus.unavailable_count || lastBoatStatus.freshness === "outdated") setStatus("Limited data", "busy");
+    else setStatus("Connected");
+  } else setStatus("Checking…");
 }
 
 function providerName(value) {
   return providerLabels[value] || value || "none";
 }
 
-function setRoute(provider, fallbackProvider, models) {
-  const withModel = (name, model) => (model ? `${providerName(name)} (${model})` : providerName(name));
-  const primaryText = withModel(provider, models?.primary_model);
-  const route = fallbackProvider
-    ? `${primaryText} -> ${withModel(fallbackProvider, models?.fallback_model)}`
-    : primaryText;
-  routeStatus.textContent = route;
-  routeStatus.title = route;
+function hostedProvider(provider, ollamaLocal) {
+  return Boolean(provider && provider !== "local" && !(provider === "ollama" && ollamaLocal));
+}
+function providerNotice(provider, ollamaLocal) {
+  return hostedProvider(provider, ollamaLocal)
+    ? `Answers are written by ${providerName(provider)}. Readings leave the boat. Position is withheld.`
+    : "Answers are written on the boat.";
+}
+function setRoute(provider, fallbackProvider, ollamaLocal) {
+  let note = providerNotice(provider, ollamaLocal);
+  if (fallbackProvider && fallbackProvider !== provider && hostedProvider(fallbackProvider, ollamaLocal)) {
+    note += ` If ${providerName(fallbackProvider)} steps in, readings leave the boat. Position is withheld.`;
+  }
+  routeStatus.textContent = note;
+  routeStatus.hidden = false;
 }
 
 function clearRoute() {
   routeStatus.textContent = "";
-  routeStatus.title = "";
+  routeStatus.hidden = true;
 }
 
 function setBusy(isBusy) {
@@ -331,33 +423,101 @@ function ageText() {
   if (!lastBoatStatus) return;
   const seconds = statusSeconds();
   const outdated = isStatusOutdated();
-  output.textContent = `${connectionState === "offline" ? "Connection lost — retained observations. " : ""}${seconds == null ? "Observation time unavailable" : `Snapshot collected ${Math.floor(seconds / 60)} min ago`}. ${outdated ? "Outdated or incomplete — refresh before relying on it." : "Individual sensors may report less often."}`;
+  output.textContent = `${connectionState === "offline" ? "Connection lost. Showing saved readings. " : ""}${seconds == null ? "Update time unavailable." : seconds < 60 ? "Updated just now." : `Updated ${readingAge(seconds)}.`}${outdated ? " Refresh to check the latest readings." : ""}`;
+  const elapsed = (Date.now() - lastStatusReceived) / 1000;
+  boatStatusStrip.querySelectorAll("[data-reading-age]").forEach(node => {
+    node.textContent = readingAge(Number(node.dataset.readingAge) + elapsed);
+  });
   document.querySelector("#owner-overview").dataset.outdated = String(outdated);
-  if (outdated) document.querySelector("#boat-condition").textContent = "Status needs refreshing";
+  if (outdated && !lastBoatStatus.setup_guidance) document.querySelector("#boat-condition").textContent = "Status needs refreshing";
+  const detail = document.querySelector("#condition-detail");
+  if (outdated && !lastBoatStatus.setup_guidance) detail.hidden = true;
   refreshConnectionStatus();
 }
 function renderStatusCards(cards) {
   boatStatusStrip.replaceChildren();
-  boatStatusStrip.hidden = false;
-  cards.forEach((card) => {
+  const visibleCards = cards.filter(card => card.value !== "Not set up");
+  boatStatusStrip.dataset.cardCount = String(visibleCards.length);
+  boatStatusStrip.hidden = !visibleCards.length;
+  const example = document.querySelector("#equipment-question");
+  const equipment = cards.find(card => ["battery", "engines", "fuel"].includes(card.id) && card.tone === "normal" && card.prompt);
+  example.hidden = !equipment;
+  example.textContent = example.dataset.prompt = equipment?.prompt || "";
+  visibleCards.forEach((card) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "status-card";
     button.dataset.tone = card.tone;
+    const lines = String(card.value ?? "").split("\n");
+    if (lines.length > 1) button.dataset.multiline = "true";
     button.dataset.statusFocus = JSON.stringify(["card", card.id || card.label]);
     const label = document.createElement("span");
     label.textContent = card.label;
     const value = document.createElement("strong");
-    value.textContent = card.value;
+    if (card.id !== "battery") value.textContent = card.value;
+    else {
+      lines.forEach((line) => {
+        const match = /^(.*?)(\s+[-+]?\d[\d.,]*\s*%(?:\s*[·/]\s*[-+]?\d[\d.,]*\s*V)?|\s+[-+]?\d[\d.,]*\s*V)$/.exec(line);
+        const lineNode = document.createElement("span");
+        lineNode.className = "status-card-value-line";
+        if (!match) {
+          lineNode.classList.add("fallback");
+          lineNode.textContent = line;
+          value.appendChild(lineNode);
+          return;
+        }
+        // Keep the descriptive name shrinkable while keeping the numeric suffix
+        // intact. If a provider sends an unrecognised format, preserve it whole.
+        const name = document.createElement("span");
+        name.className = "status-card-value-name";
+        name.textContent = match[1];
+        const reading = document.createElement("span");
+        reading.className = "status-card-value-reading";
+        reading.textContent = match[2].trim();
+        lineNode.append(name, reading);
+        value.appendChild(lineNode);
+      });
+    }
+    if (card.id === "battery") value.setAttribute("aria-label", card.value);
     button.append(label, value);
+    if (card.note) {
+      const note = document.createElement("small");
+      note.className = "status-card-note";
+      note.textContent = card.note;
+      button.appendChild(note);
+    }
+    if (card.tone !== "neutral") {
+      const state = document.createElement("small");
+      state.textContent = ({warning:"Needs attention", unknown:"Unconfirmed", normal:"Normal", ok:"OK"})[card.tone] || "Unconfirmed";
+      if (Object.hasOwn(card, "source_age_seconds")) {
+        const age = document.createElement("span");
+        if (Number.isFinite(card.source_age_seconds)) age.dataset.readingAge = String(card.source_age_seconds);
+        age.textContent = readingAge(card.source_age_seconds);
+        state.append(" · ", age);
+      }
+      button.appendChild(state);
+    }
     button.addEventListener("click", () => ask(card.prompt));
     boatStatusStrip.appendChild(button);
   });
 }
 
+function renderSetupReadings(cards) {
+  const details = document.querySelector("#setup-readings");
+  const items = cards.filter(card => card.value === "Not set up").map(card => card.label);
+  details.hidden = !items.length;
+  if (!items.length) return;
+  const count = items.length;
+  document.querySelector("#setup-readings-summary").textContent = `${count} more reading${count === 1 ? "" : "s"} can be set up.`;
+  const list = document.querySelector("#setup-readings-list");
+  list.replaceChildren(...items.map(label => { const li = document.createElement("li"); li.textContent = label; return li; }));
+}
+
 function renderStatusAttention(attention, data) {
   attention.replaceChildren();
-  if (!data.attention.length) attention.textContent = "No issues reported by the available status checks.";
+  const heading = document.querySelector("#owner-attention-heading");
+  heading.hidden = attention.hidden = !data.attention.length;
+  if (!data.attention.length) return;
   const homeAssistant = homeAssistantDestination(data.home_assistant);
   let showHomeAssistantHelp = false;
   data.attention.forEach((item) => {
@@ -403,9 +563,24 @@ function renderBoatStatus(data) {
 
   lastBoatStatus = data;
   lastStatusReceived = Date.now();
-  document.querySelector("#boat-condition").textContent = data.condition;
-  if (JSON.stringify(previous?.cards) !== JSON.stringify(data.cards)) renderStatusCards(data.cards);
-  if (JSON.stringify([previous?.attention, previous?.home_assistant]) !== JSON.stringify([data.attention, data.home_assistant])) {
+  const overview = document.querySelector("#owner-overview");
+  overview.dataset.connection = "connected";
+  document.querySelector("#signed-out-card").hidden = true;
+  const cards = Array.isArray(data.cards) ? data.cards : [];
+  // The Boat card already represents the Boat health alert.
+  const reportingCount = cards.filter(card => ["normal", "ok"].includes(card.tone)).length
+    + (data.alerts || []).filter(alert => alert.label !== "Boat health" && alert.severity === "ok").length;
+  const clear = !data.attention.length && reportingCount > 0;
+  document.querySelector("#boat-condition").textContent = clear ? "Nothing needs attention" : data.condition;
+  const detail = document.querySelector("#condition-detail");
+  detail.textContent = data.setup_guidance || (clear
+    ? `Based on ${reportingCount} reading${reportingCount === 1 ? "" : "s"}. Boat Chat only knows about what is set up.` : "");
+  detail.hidden = !detail.textContent;
+  if (JSON.stringify(previous?.cards) !== JSON.stringify(data.cards)) {
+    renderSetupReadings(cards);
+    renderStatusCards(cards);
+  }
+  if (JSON.stringify([previous?.attention, previous?.home_assistant, previous?.setup_guidance]) !== JSON.stringify([data.attention, data.home_assistant, data.setup_guidance])) {
     renderStatusAttention(attention, data);
   }
   if (focusKey && !focus.isConnected) {
@@ -415,15 +590,41 @@ function renderBoatStatus(data) {
   }
 
   document.querySelector("#owner-system").textContent = data.system_status;
-  document.querySelector("#connect-open").textContent = "Connected";
+  document.querySelector("#connect-open").textContent = "Manage connection";
   updateAccessControls();
   ageText();
 }
+function addConnectButton(parent) {
+  const button = document.createElement("button");
+  button.type = "button"; button.textContent = "Connect";
+  button.addEventListener("click", () => {
+    parent.closest("dialog")?.close();
+    openConnect();
+  });
+  parent.append(" ", button);
+}
 function clearDeviceStatus(message) {
   lastBoatStatus=null; boatStatusStrip.replaceChildren(); boatStatusStrip.hidden=true;
+  const example = document.querySelector("#equipment-question");
+  example.hidden = true;
+  example.textContent = example.dataset.prompt = "";
+  const overview = document.querySelector("#owner-overview");
+  const signedOut = connectionState === "disconnected";
+  overview.dataset.connection = signedOut ? "disconnected" : "offline";
+  document.querySelector("#signed-out-card").hidden = !signedOut;
   document.querySelector("#boat-condition").textContent="Connect to your boat";
-  document.querySelector("#observation-age").textContent=message;
-  document.querySelector("#owner-attention").textContent="Boat status has not been checked.";
+  const observation = document.querySelector("#observation-age");
+  observation.textContent = message;
+  if (connectionState === "disconnected") {
+    clearRoute();
+  }
+  document.querySelector("#owner-attention-heading").hidden = true;
+  document.querySelector("#condition-detail").hidden = true;
+  document.querySelector("#condition-detail").textContent = "";
+  document.querySelector("#setup-readings").hidden = true;
+  document.querySelector("#setup-readings-list").replaceChildren();
+  document.querySelector("#owner-attention").replaceChildren();
+  document.querySelector("#owner-attention").hidden = true;
   document.querySelector("#owner-system").textContent="Connect to check system status.";
   insightsContent.replaceChildren(); document.querySelector("#connect-open").textContent="Connect"; updateAccessControls();
   refreshConnectionStatus();
@@ -431,11 +632,11 @@ function clearDeviceStatus(message) {
 async function loadBoatStatus() {
   if(statusBusy) return;
   const token=accessCode();
-  if(accessTokenRequired && !hasAccess()) { connectionState="disconnected"; clearDeviceStatus("Connect this device to view boat observations."); return; }
+  if(accessTokenRequired && !hasAccess()) { connectionState="disconnected"; clearDeviceStatus("Connect this device to see your boat’s readings."); return; }
   statusBusy=true;
   try {
     const response=await fetch("/api/status",{headers:{"X-Boat-Chat-Token":token},signal:AbortSignal.timeout(10000)});
-    if(response.status===401) { accessTokenRequired=true; updateAccessControls(); connectionState="disconnected"; clearDeviceStatus("Sign-in not accepted. Choose Connect to sign in again."); return; }
+    if(response.status===401) { accessTokenRequired=true; updateAccessControls(); connectionState="disconnected"; clearDeviceStatus("Connect this device to see your boat’s readings."); return; }
     if(!response.ok) throw new Error(`HTTP ${response.status}`);
     connectionState="connected"; renderBoatStatus(await response.json());
   } catch(error) {
@@ -458,6 +659,7 @@ async function prepareConnectDialog() {
 }
 function openConnect() { connectDialog.showModal(); prepareConnectDialog(); }
 document.querySelector("#connect-open").addEventListener("click",openConnect);
+document.querySelector("#owner-connect").addEventListener("click",openConnect);
 document.querySelector("#connect-close").addEventListener("click",()=>connectDialog.close());
 document.querySelector("#disconnect-device").addEventListener("click",async()=>{
   if(deviceToken()) { try { await fetch("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); } catch { /* the token is forgotten here regardless */ } }
@@ -510,7 +712,13 @@ async function redeemPairing(raw, fromLink) {
 document.querySelector("#connect-pair-submit").addEventListener("click", () => redeemPairing(document.querySelector("#connect-pair-code").value, false));
 document.querySelector("#connect-pair-code").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); redeemPairing(event.target.value, false); } });
 if (PAIR_FRAGMENT) redeemPairing(PAIR_FRAGMENT, true);
-setInterval(()=>{if(!document.hidden) {ageText();loadBoatStatus();}},30000);
+setInterval(()=>{
+  if (!document.hidden) {
+    ageText();
+    document.querySelectorAll(".answer-summary").forEach(updateReadingSummary);
+    loadBoatStatus();
+  }
+},30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)loadBoatStatus();});
 window.addEventListener("online",loadBoatStatus);
 
@@ -530,23 +738,24 @@ async function saveMaintenance(task) {
 }
 
 function alertSignature(data) {
-  return (data.alerts || []).filter((item)=>item.severity!=="ok").map((item)=>`${item.label}:${item.value}`).sort().join("|");
+  return (data.alerts || []).filter((item)=>["warning", "danger", "unknown"].includes(item.severity)).map((item)=>`${item.label}:${item.value}`).sort().join("|");
 }
 
 function processProactiveAlerts(data) {
   const signature=alertSignature(data); const previous=localStorage.getItem("boatChatAlertSignature");
   localStorage.setItem("boatChatAlertSignature",signature);
   if (previous !== null && signature && signature !== previous && localStorage.getItem("boatChatBrowserAlerts")==="on" && Notification.permission==="granted") {
-    const warnings=(data.alerts || []).filter((item)=>item.severity!=="ok");
+    const warnings=(data.alerts || []).filter((item)=>["warning", "danger", "unknown"].includes(item.severity));
     new Notification("Boat Chat alert",{body:warnings.map((item)=>`${item.label}: ${item.value}`).join(" · "),tag:"boat-health",renotify:true});
   }
 }
 
+const alertLimit = "Alerts work only while this page is open. This is not an alarm.";
 async function enableBrowserAlerts(button) {
   if (!("Notification" in window)) { button.textContent="Notifications unavailable"; return; }
   const permission=await Notification.requestPermission();
   localStorage.setItem("boatChatBrowserAlerts",permission==="granted" ? "on" : "off");
-  button.textContent=permission==="granted" ? "Browser alerts enabled" : "Browser alerts blocked";
+  button.textContent=permission==="granted" ? `Browser alerts enabled. ${alertLimit}` : "Browser alerts blocked";
 }
 
 function addAisRadar(card, ais) {
@@ -570,11 +779,11 @@ function dueLabel(status) { return status === "overdue" ? "Overdue" : status ===
 async function loadInsights() {
   const token=accessCode();
   insightsContent.textContent="Loading Boat Hub…";
-  if (accessTokenRequired && !hasAccess()) { insightsContent.textContent="Choose Connect to sign in to this device and view your trips and maintenance."; return; }
+  if (accessTokenRequired && !hasAccess()) { insightsContent.textContent="Connect this device to see your trips and maintenance."; addConnectButton(insightsContent); return; }
   try {
     const data=await fetchJson("/api/insights",{headers:{"X-Boat-Chat-Token":token}}); insightsContent.replaceChildren();
     const alerts=hubCard(`Boat · ${data.status.condition}`); const alertList=document.createElement("ul"); alertList.className="alert-list";
-    data.alerts.forEach((item)=>{const row=document.createElement("li"); row.className="alert-row"; row.dataset.severity=item.severity; const label=document.createElement("span"); label.className="alert-label"; const dot=document.createElement("i"); dot.className="alert-dot"; dot.setAttribute("aria-hidden","true"); const name=document.createElement("span"); name.textContent=item.label; label.append(dot,name); const value=document.createElement("strong"); const level=document.createElement("span"); level.className="sr-only"; level.textContent=`${item.severity}: `; value.append(level,document.createTextNode(item.value)); row.append(label,value); alertList.appendChild(row);}); alerts.appendChild(alertList); const enableAlerts=document.createElement("button"); enableAlerts.type="button"; enableAlerts.className="alert-opt-in"; enableAlerts.textContent=localStorage.getItem("boatChatBrowserAlerts")==="on" ? "Browser alerts enabled" : "Enable browser alerts"; enableAlerts.addEventListener("click",()=>enableBrowserAlerts(enableAlerts)); alerts.appendChild(enableAlerts); processProactiveAlerts(data);
+    data.alerts.forEach((item)=>{const row=document.createElement("li"); row.className="alert-row"; row.dataset.severity=item.severity; const label=document.createElement("span"); label.className="alert-label"; const dot=document.createElement("i"); dot.className="alert-dot"; dot.setAttribute("aria-hidden","true"); const name=document.createElement("span"); name.textContent=item.label; label.append(dot,name); const value=document.createElement("strong"); const level=document.createElement("span"); level.className="sr-only"; level.textContent=`${item.severity}: `; value.append(level,document.createTextNode(item.value)); row.append(label,value); alertList.appendChild(row);}); alerts.appendChild(alertList); const enableAlerts=document.createElement("button"); enableAlerts.type="button"; enableAlerts.className="alert-opt-in"; enableAlerts.textContent=(localStorage.getItem("boatChatBrowserAlerts")==="on" ? "Browser alerts enabled. " : "Enable browser alerts. ") + alertLimit; enableAlerts.addEventListener("click",()=>enableBrowserAlerts(enableAlerts)); alerts.appendChild(enableAlerts); processProactiveAlerts(data);
     const trip=hubCard("Last recorded trip");
     if (data.trip) { const summary=document.createElement("p"); summary.textContent=data.trip.trip_summary || `${data.trip.start_local} to ${data.trip.stop_local}`; const actions=document.createElement("div"); actions.className="trip-actions"; const askTrip=document.createElement("button"); askTrip.type="button"; askTrip.textContent="Analyze trip"; askTrip.addEventListener("click",()=>{insightsDialog.close();ask("Give me a detailed report for the last trip");}); const download=document.createElement("button"); download.type="button"; download.textContent="Download report"; download.addEventListener("click",()=>downloadTripReport(data.trip)); actions.append(askTrip,download); trip.append(summary,actions); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="No recorded trip window is available yet."; trip.appendChild(empty); }
     const position=hubCard("Vessel position");
@@ -582,7 +791,7 @@ async function loadInsights() {
     const ais=hubCard(`Nearby AIS · ${data.ais?.target_count || 0}`,true); addAisRadar(ais,data.ais);
     const maintenance=hubCard(`Maintenance · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`,true); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
-    const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; };
+    const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; if (error.status === 401) addConnectButton(maintenanceError); };
     if (!data.maintenance.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
     data.maintenance.forEach((task)=>{
       const row=document.createElement("li"); row.className="maintenance-row"; row.dataset.due=task.due_status;
@@ -607,7 +816,7 @@ async function loadInsights() {
     addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
     maintenance.append(list,addForm,maintenanceError);
     insightsContent.append(alerts,trip,position,ais,maintenance);
-  } catch(error) { insightsContent.textContent=`Boat Hub unavailable: ${error.message}`; }
+  } catch(error) { insightsContent.textContent=`Boat Hub unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
 }
 
 function addFeedbackControls(messageElement, requestId, question, feedbackSessionId = sessionId) {
@@ -652,7 +861,20 @@ function addFeedbackControls(messageElement, requestId, question, feedbackSessio
 function addMetricCards(messageElement, metrics) {
   if (!metrics?.length) return;
   const grid=document.createElement("div"); grid.className="metric-grid";
-  metrics.forEach((metric)=>{ const card=document.createElement("div"); card.className="metric-card"; const latest=metric.latest ?? metric.avg; card.innerHTML="<span></span><strong></strong><small></small>"; card.querySelector("span").textContent=metric.label; card.querySelector("strong").textContent=`${latest ?? "—"} ${metric.unit || ""}`; card.querySelector("small").textContent=`min ${metric.min ?? "—"} · avg ${metric.avg ?? "—"} · max ${metric.max ?? "—"}`; grid.appendChild(card); });
+  metrics.forEach(metric => {
+    const card = document.createElement("div"); card.className = "metric-card";
+    const label = document.createElement("span");
+    const value = document.createElement("strong");
+    const when = document.createElement("small");
+    const range = document.createElement("small");
+    const number = metric.latest ?? metric.avg;
+    label.textContent = metric.label;
+    value.textContent = number == null ? "Unavailable" :
+      `${metric.latest == null ? "Average" : "Latest"} ${number} ${metric.unit || ""}`.trim();
+    when.textContent = metric.time || "time not reported";
+    range.textContent = `Low ${metric.min ?? "unknown"} · Average ${metric.avg ?? "unknown"} · High ${metric.max ?? "unknown"}`;
+    card.append(label, value, when, range); grid.appendChild(card);
+  });
   messageElement.appendChild(grid);
 }
 
@@ -691,7 +913,7 @@ async function ask(message) {
   let timedOut = false; let statusIsError = false;
   const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, CHAT_TIMEOUT_MS);
   const began = Date.now();
-  progressTimer = setInterval(() => { counter.textContent = ` ${Math.floor((Date.now() - began) / 1000)}s`; }, 1000);
+  progressTimer = setInterval(() => { counter.textContent = ` ${Math.floor((Date.now() - began) / 1000)} s`; }, 1000);
   try {
     const token = accessCode();
     const headers = {"Content-Type": "application/json"};
@@ -699,12 +921,16 @@ async function ask(message) {
     const response = await fetch("/api/chat", {method:"POST", headers, signal:controller.signal,
       body:JSON.stringify({message, history, session_id:requestSession, answer_mode:answerMode.value})});
     const data = await response.json().catch(() => null);
-    if (!response.ok) { const error = new Error((data && data.error) || `HTTP ${response.status}`); error.status = response.status; throw error; }
+    if (!response.ok || data?.error) {
+      const error = new Error(describeHttpError(response.status, data));
+      error.status = response.status; error.experience = data?.experience; error.answeredAt = data?.answered_at;
+      throw error;
+    }
     if (!data || typeof data.answer !== "string" || !data.answer.trim()) throw new Error("The boat returned an empty answer.");
     clearInterval(progressTimer);
     pending.classList.remove("is-pending"); pending.replaceChildren(); renderAnswer(pending, data.answer);
     const turn = {role:"assistant", content:data.answer, experience:data.experience || {}, request_id:data.request_id,
-      answered_at:new Date().toISOString(), session_id:requestSession};
+      answered_at:data.answered_at || new Date().toISOString(), session_id:requestSession};
     decorateAnswer(pending, turn, message);
     conversation.push({role:"user", content:message}, turn); conversation = conversation.slice(-8);
     const saved = persistConversation();
@@ -713,12 +939,15 @@ async function ask(message) {
   } catch (error) {
     clearInterval(progressTimer); pending.classList.remove("is-pending"); pending.replaceChildren();
     const cancelled = error.name === "AbortError" && !timedOut;
-    const explanation = timedOut ? "The boat did not answer within 3 minutes. Your question is back in the message box; try again or ask something simpler." :
-      cancelled ? "Stopped waiting. The boat may still finish processing this question. Your question is back in the message box." :
-      error.status === 401 ? "Connect this device to ask questions. Your question is back in the message box." :
-      error.status === 429 ? "Boat Chat is busy. Wait a moment, then try again. Your question is back in the message box." :
-      "Couldn't get an answer. Check your connection and try again. Your question is back in the message box.";
+    const explanation = timedOut ? "The boat did not answer within 3 minutes. Try again or ask a shorter question." :
+      cancelled ? "Stopped waiting. The boat may still finish processing your question." :
+      error instanceof TypeError ? "Could not reach Boat Chat. Check your boat Wi-Fi or remote connection." : error.message;
     renderAnswer(pending, explanation);
+    if (error.experience) {
+      addAnswerEvidence(pending, error.experience, error.answeredAt, true);
+      const details = pending.querySelector(".message-evidence");
+      if (details) details.open = true;
+    }
     announce(explanation);
     // Put the question back so nothing typed is lost (unless the user already started a new one).
     if (!input.value.trim()) { input.value = message; resizeInput(); }
@@ -726,9 +955,10 @@ async function ask(message) {
     // so that an unseen answer cannot contaminate the next conversational turn.
     sessionId = createSessionId(); sessionStorage.setItem("boatChatSessionId", sessionId);
     const actions = document.createElement("div"); actions.className = "followups";
-    if(error.status === 401) { const connect=document.createElement("button"); connect.type="button"; connect.textContent="Connect"; connect.addEventListener("click",openConnect); actions.appendChild(connect); }
+    if (error.status === 401) addConnectButton(actions);
     const retry=document.createElement("button"); retry.type="button"; retry.textContent="Retry question"; retry.addEventListener("click",()=>{ if (input.value.trim() === message) { input.value = ""; resizeInput(); } ask(message); });
     actions.appendChild(retry); pending.appendChild(actions);
+    messages.scrollTop = messages.scrollHeight;
     statusIsError = !cancelled;
     setStatus(timedOut ? "Timed out" : cancelled ? "Stopped waiting" : error.status === 401 ? "Sign-in needed" : "Try again", cancelled ? "ready" : "error");
   } finally {
@@ -753,8 +983,8 @@ async function loadHealth() {
     accessTokenRequired = data.access_token_required === true;
     updateAccessControls();
     healthState = data.ready ? "ready" : "limited";
-    // Without access the response carries no provider: show a neutral chip rather than guessing "local".
-    if (data.provider) setRoute(data.provider, data.fallback_provider || "", data.models || {});
+    // Wait for an authenticated route before describing where readings go.
+    if (data.provider) setRoute(data.provider, data.fallback_provider || "", data.ollama_local === true);
     else clearRoute();
   } catch (error) {
     healthState = "offline";
@@ -853,16 +1083,25 @@ function selectedModel(role) {
   return controls.select.value.trim();
 }
 
+function localOllamaSetting() {
+  const raw = settingsForm.elements.OLLAMA_HOST.value.trim();
+  if (!raw) return true;
+  // Match only literal loopback addresses, never names that merely start with 127.
+  const host = raw.replace(/^https?:\/\//i, "").split("/")[0].replace(/:\d+$/, "").toLowerCase();
+  return host === "localhost" || host === "[::1]" ||
+    (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host) && host.split(".").every(octet => Number(octet) <= 255));
+}
+
 function updateProviderSettingsState() {
   const primary = settingsForm.elements.BOAT_CHAT_PROVIDER?.value || "";
   const fallback = settingsForm.elements.BOAT_CHAT_FALLBACK_PROVIDER?.value || "";
   const primaryNote = document.querySelector("#primary-provider-note");
   const fallbackNote = document.querySelector("#fallback-provider-note");
   if (primaryNote) {
-    primaryNote.textContent = `Primary: ${providerName(primary)}`;
+    primaryNote.textContent = providerNotice(primary, localOllamaSetting());
   }
   if (fallbackNote) {
-    fallbackNote.textContent = fallback ? `Fallback: ${providerName(fallback)}` : "Fallback: none";
+    fallbackNote.textContent = fallback ? `If the first provider cannot answer, this one takes over. ${providerNotice(fallback, localOllamaSetting())}` : "No fallback provider.";
   }
 
   document.querySelectorAll("[data-provider-config]").forEach((section) => {
@@ -891,8 +1130,8 @@ let settingsLoaded = false;
 let initialSettings = {};
 const REQUIRED_SETTING_LABELS = {
   BOAT_CHAT_PROVIDER: "Primary provider",
-  BOAT_CHAT_MAX_TOKENS: "Max tokens",
-  BOAT_CHAT_CONTEXT_CHARS: "Context chars",
+  BOAT_CHAT_MAX_TOKENS: "Answer length limit (tokens)",
+  BOAT_CHAT_CONTEXT_CHARS: "Background information limit (characters)",
   BOAT_CHAT_HOST: "Host",
   BOAT_CHAT_PORT: "Port",
 };
@@ -911,7 +1150,7 @@ async function loadSettings() {
   const response = await fetch("/api/settings", { headers: accessToken ? { "X-Boat-Chat-Token": accessToken } : {} });
   const data = await response.json().catch(() => null);
   if (response.status === 401) {
-    const error = new Error("Connect this device with your access code before opening Settings.");
+    const error = new Error("Connect this device before opening Settings.");
     error.status = 401;
     throw error;
   }
@@ -1025,6 +1264,19 @@ async function saveSettings(event) {
   let settings;
   try { settings = changedSettings(); } catch (error) { settingsMessage.textContent = error.message; return; }
   if (!Object.keys(settings).length) { settingsMessage.textContent = "No changes to save."; return; }
+  const hosted = new Set();
+  for (const key of ["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"]) {
+    const provider = settingsForm.elements[key].value;
+    if (hostedProvider(provider, localOllamaSetting()) &&
+        (key in settings || (provider === "ollama" && "OLLAMA_HOST" in settings) ||
+         (provider === "openai_compatible" && "BOAT_CHAT_BASE_URL" in settings))) {
+      hosted.add(provider);
+    }
+  }
+  if (hosted.size) {
+    const notices = [...hosted].map(provider => providerNotice(provider, false));
+    if (!window.confirm([...notices, "Save these settings?"].join("\n"))) return;
+  }
   settingsMessage.textContent = "Saving...";
 
   const token = settingsToken();
@@ -1043,7 +1295,7 @@ async function saveSettings(event) {
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      if (response.status === 401) throw new Error("Access code needed or not accepted. Close Settings and choose Connect.");
+      if (response.status === 401) { showSettingsError("Connect this device to save your settings.", true); return; }
       if (response.status === 403) throw new Error("Settings can only be changed from this device, or with the correct admin code.");
       throw new Error((data && data.error) || `HTTP ${response.status}`);
     }
@@ -1134,9 +1386,11 @@ clearButton.addEventListener("click", () => {
 
 document.querySelector("#capabilities-open").addEventListener("click", async () => {
   capabilitiesContent.textContent = "Loading the list of things you can ask…"; capabilitiesDialog.showModal();
-  try { const data=await fetchJson("/api/capabilities"); capabilitiesContent.replaceChildren(); data.groups.forEach((group)=>{ const section=document.createElement("section"); section.className="capability-group"; const title=document.createElement("h2"); title.textContent=group.name; const prompts=document.createElement("div"); prompts.className="capability-prompts"; group.prompts.forEach((prompt)=>{ const button=document.createElement("button"); button.type="button"; button.textContent=prompt; button.addEventListener("click",()=>{capabilitiesDialog.close(); ask(prompt);}); prompts.appendChild(button); }); section.append(title,prompts); capabilitiesContent.appendChild(section); }); } catch(error) { capabilitiesContent.textContent=`The list of things you can ask is unavailable: ${error.message}`; }
+  try { const data=await fetchJson("/api/capabilities", {headers:{"X-Boat-Chat-Token":accessCode()}}); capabilitiesContent.replaceChildren(); data.groups.forEach((group)=>{ const section=document.createElement("section"); section.className="capability-group"; const title=document.createElement("h2"); title.textContent=group.name; const prompts=document.createElement("div"); prompts.className="capability-prompts"; group.prompts.forEach((prompt)=>{ const button=document.createElement("button"); button.type="button"; button.textContent=prompt; button.addEventListener("click",()=>{capabilitiesDialog.close(); ask(prompt);}); prompts.appendChild(button); }); section.append(title,prompts); capabilitiesContent.appendChild(section); }); } catch(error) { capabilitiesContent.textContent=`The list of things you can ask is unavailable: ${error.message}`; }
 });
 document.querySelector("#capabilities-close").addEventListener("click",()=>capabilitiesDialog.close());
+document.querySelector("#about-open").addEventListener("click",()=>aboutDialog.showModal());
+document.querySelector("#about-close").addEventListener("click",()=>aboutDialog.close());
 document.querySelector("#insights-open").addEventListener("click",()=>{insightsDialog.showModal();loadInsights();});
 document.querySelector("#maintenance-open").addEventListener("click",()=>{insightsDialog.showModal();loadInsights();});
 document.querySelector("#insights-close").addEventListener("click",()=>insightsDialog.close());
@@ -1151,6 +1405,7 @@ document.querySelector("#settings-close").addEventListener("click", () => {
   settingsDialog.close();
 });
 
+settingsForm.elements.OLLAMA_HOST.addEventListener("input", updateProviderSettingsState);
 settingsForm.elements.BOAT_CHAT_PROVIDER?.addEventListener("change", () => {
   populateModelSelect("primary");
   updateProviderSettingsState();
@@ -1179,7 +1434,8 @@ function addWelcomeMessage() {
   }
   addMessage(
     "assistant",
-    "Ask about the boat now, look into a change, or review a trip. Each answer shows where its information came from."
+    "Ask about your boat, look into a change or review a trip.\n\n" +
+    "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data."
   );
 }
 
@@ -1191,14 +1447,23 @@ loadBoatStatus();
 // Header: on phones everything except the two view toggles lives under "More".
 const moreMenu = document.querySelector(".more-menu");
 const narrowHeader = window.matchMedia("(max-width: 480px)");
-function syncMoreMenu() { moreMenu.open = !narrowHeader.matches; }
+const moreItems = moreMenu.querySelector(".more-items");
+function syncMoreMenu() {
+  moreMenu.open = false;
+  moreMenu.hidden = !narrowHeader.matches;
+  if (narrowHeader.matches) moreMenu.appendChild(moreItems);
+  else moreMenu.after(moreItems);
+}
 syncMoreMenu();
 narrowHeader.addEventListener("change", syncMoreMenu);
-moreMenu.querySelector(".more-items").addEventListener("click", (event) => {
+moreItems.addEventListener("click", (event) => {
   if (narrowHeader.matches && event.target.closest("button")) moreMenu.open = false;
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && narrowHeader.matches && moreMenu.open) { moreMenu.open = false; moreMenu.querySelector("summary").focus(); }
+});
+document.addEventListener("pointerdown", (event) => {
+  if (narrowHeader.matches && moreMenu.open && !moreMenu.contains(event.target)) moreMenu.open = false;
 });
 showView(document.body.dataset.view || "overview");
 
@@ -1212,7 +1477,7 @@ async function loadSignin() {
     const headers = adminHeaders(); delete headers["Content-Type"];
     const response = await fetch("/api/auth/devices", { headers });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) { state.textContent = "Connect this device to manage sign-in."; return; }
+    if (!response.ok) { state.textContent = "Connect this device to manage sign-in."; addConnectButton(state); return; }
     // Crew can sign out only this device; signing out others or everyone, and setting the first passphrase, need the admin code.
     const admin = data.admin === true;
     document.querySelector("#signin-revoke-all").hidden = !admin;

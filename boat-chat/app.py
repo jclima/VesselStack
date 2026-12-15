@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import env_config
@@ -190,21 +190,61 @@ CHAT_SEMAPHORE = threading.BoundedSemaphore(2)
 MAX_CONNECTIONS = 32  # concurrent connections (handler threads); more are refused with 503 instead of queued
 TELEGRAM_SESSION_PREFIX = "telegram:"
 BRIDGE_HEADER = "X-Boat-Chat-Bridge"
+BRIDGE_LOCATION = "Boat location is available in Boat Chat on the boat."
+BRIDGE_ON_BOARD = "That is available in Boat Chat on the boat."
+BRIDGE_RULE = (
+    "Use only the supplied readings. Never guess or infer missing boat information. "
+    f'If the data needed to answer was withheld, say exactly "{BRIDGE_ON_BOARD}"'
+)
 MAX_WEB_SESSION_ID_CHARS = 100  # leaves room for the principal prefix inside the 128-character stored limit
 IDENTITY_KEY_RE = re.compile(r"mmsi|call[_ .-]?sign", re.IGNORECASE)
 POSITION_KEY_RE = re.compile(r"(^|[._ -])(lat|lon|lng|latitude|longitude|position|gps|coordinates?|location|device_tracker)($|[._ -])", re.IGNORECASE)
-POSITION_CONCEPTS = {"position", "weather", "tide", "navigation", "route", "anchor"}
-POSITION_QUESTION_RE = re.compile(r"\b(where|position|location|latitude|longitude|gps|weather|forecast|tide|tides|navigat\w*|route|anchor\w*|nearest|nearby|distance|heading|bearing)\b", re.IGNORECASE)
+POSITION_CONCEPTS = {"position", "weather", "tide", "navigation", "route", "anchor", "ais", "heading"}
+POSITION_QUESTION_RE = re.compile(
+    r"\b(?:where|positions?|locations?|co[- ]?ord(?:inate)?s?|lat(?:itude)?|"
+    r"lon(?:gitude)?|lng|latlong|latlon|gps|weather|forecast|tides?|navigat\w*|routes?|way\s?points?|"
+    r"marinas?|ports?(?!\s+(?:engine|side|tank|bank|battery|and|or)\b)|harbou?rs?|berth\w*|slips?|dock(?:s|ed|ing|side)?(?!\s+(?:power|lines?)\b)|moor(?:ed|ings?)?|anchor\w*|drag(?:s|ged|ging)?|"
+    r"drift\w*|nearest|closest|nearby|distances?|how\s+far|head(?:ing|ed)|bearings?|ais|"
+    r"d[oó]nde|onde|où|ou\s+(?:est|se trouve)|wo\s+(?:ist|liegt|befindet|steht)|dove|dov['’][eè])\b",
+    re.IGNORECASE,
+)
+BRIDGE_LOCATION_TEXT_RE = re.compile(
+    r"\b(?:marinas?|harbou?rs?|berths?|slips?|dock(?:ed|side)?(?!\s+(?:power|lines?)\b)|moor(?:ed|ing)|anchor\w*|dragging|"
+    r"drift\w*|waypoints?|bearings?|distance (?:to|from)|ais|in port|"
+    r"(?:boat|vessel) is (?:at|in|near|off)|\d+(?:\.\d+)?\s*(?:nm|miles?|ft|km|m)\s+(?:to|from|away|off))\b",
+    re.IGNORECASE,
+)
 MMSI_TEXT_RE = re.compile(r"(?i)(mmsi\D{0,3})\d{9}")
 COORD_LABEL_RE = re.compile(
-    r"(?i)\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\b[\s:=]+[-+]?\d{1,3}(?:\.\d+)?(?:\s*°)?(?:\s*[NSEW]\b)?"
+    r"(?i)\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\b[\s:=]+[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*°)?(?:\s*[NSEW]\b)?"
 )
+_DEGREES = r"[-+]?\d{1,3}"
+_MINUTES = r"\d{1,2}(?:[.,]\d+)?"
+_DEGREE_MARK = r"(?:°|deg(?:rees?)?\.?)"
+_MINUTE_MARK = r"(?:['′]|min(?:utes?)?\.?)"
+_SECOND_MARK = r'(?:["″]|sec(?:onds?)?\.?)'
+_PRECISE = rf"{_DEGREES}[.,]\d{{3,}}"
+_MARKED = rf"{_DEGREES}(?:[.,]\d+)?\s*{_DEGREE_MARK}"
+_DM = (rf"(?:{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}\s*{_MINUTE_MARK}?|"
+       rf"{_DEGREES}\s+{_MINUTES}\s*{_MINUTE_MARK}|{_DEGREES}\s+\d{{1,2}}[.,]\d{{3,}})")
+_DIRECTED = rf"(?:{_DM}(?:\s*{_MINUTES}\s*{_SECOND_MARK})?|{_MARKED}|{_PRECISE})"
 COORD_DIRECTION_RE = re.compile(
-    r"(?i)[-+]?\d{1,3}(?:\.\d+)?\s*°(?:\s*\d{1,2}(?:\.\d+)?\s*['′](?:\s*\d{1,2}(?:\.\d+)?\s*[\"″])?)?\s*[NSEW]\b"
+    rf"(?<![\w.])(?:[NSEW]\s*{_DIRECTED}(?!\d)|{_DIRECTED}\s*[NSEW]\b|"
+    rf"{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}\s*{_MINUTE_MARK}(?:\s*{_MINUTES}\s*{_SECOND_MARK})?|"
+    rf"{_DEGREES}(?:[.,]\d+)?\s*(?:north|south|east|west)\b)",
+    re.IGNORECASE,
 )
+# Paired axes and marked pairs are explicit, even at low precision.
+_AXIS = rf"(?:{_MARKED}|{_DEGREES}[.,]\d+)\s*"
+COORD_DIRECTED_PAIR_RE = re.compile(
+    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w))", re.I)
 COORD_PAIR_RE = re.compile(
-    r"(?<![\w.])([-+]?\d{1,2}(?:\.\d+)?)\s*[,/]\s*([-+]?\d{1,3}(?:\.\d+)?)(?![\w.])"
+    r"(?<![\w.])(?<!\d,)([-+]?\d{1,3}(?:[.,]\d+)?)(\s*[,;/]\s*|\s+)"
+    r"([-+]?\d{1,3}(?:[.,]\d+)?)(?!\w|[.]\d)"
 )
+COORD_NUMBER_RE = re.compile(r"(?<![\w.])[-+]?\d{1,3}[.,]\d+(?!\d)")
+PLUS_CODE_RE = re.compile(
+    r"(?<!\w)(?:[23456789CFGHJMPQRVWX]{2}){1,4}(?:00)*\+(?:[23456789CFGHJMPQRVWX]{2,7})?(?!\w)", re.I)
 POSITION_ROW_KEYS = {"_measurement", "measurement", "signal", "path", "entity_id", "id", "label", "name", "friendly_name"}
 POSITION_WITHHELD = "Location context was withheld from the hosted answer for privacy."
 UNTRUSTED_TELEMETRY_RULE = (
@@ -223,7 +263,14 @@ def question_needs_position(message: str, context: dict[str, Any]) -> bool:
     concepts = set((context.get("question_type") or {}).get("concepts") or [])
     if concepts & POSITION_CONCEPTS:
         return True
-    return bool(POSITION_QUESTION_RE.search(message or ""))
+    def location_text(value: str) -> str:
+        # Port/starboard equipment wording is not a request for the vessel's
+        # location. Keep standalone "which port are we in" positional.
+        if re.search(r"\bport\b.*\bstarboard\b|\bstarboard\b.*\bport\b", value, re.I):
+            value = re.sub(r"\b(?:port|starboard)\b", " ", value, flags=re.I)
+        return value
+    return bool(POSITION_QUESTION_RE.search(location_text(message or ""))
+                or POSITION_QUESTION_RE.search(location_text(context.get("interpreted_question") or "")))
 
 
 def _own_identity_values(context: dict[str, Any]) -> set[str]:
@@ -247,17 +294,51 @@ def position_row(row: dict[str, Any]) -> bool:
 
 def redact_coordinates(text: str, known_values: set[str] | None = None) -> str:
     def redact_pair(match: re.Match[str]) -> str:
-        latitude, longitude = match.groups()
-        is_decimal = "." in latitude or "." in longitude or longitude.startswith(("+", "-"))
-        return "[location withheld]" if is_decimal and abs(float(latitude)) <= 90 and abs(float(longitude)) <= 180 else match[0]
+        latitude, separator, longitude = match.groups()
+        first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
+        if separator.isspace():
+            precise = all(re.fullmatch(_PRECISE, value) for value in (latitude, longitude))
+            known_pair = (longitude.startswith(("+", "-")) and
+                          any(matches_known_coordinate(value, known_values) for value in (latitude, longitude)))
+        else:
+            precise = any(char in latitude + longitude for char in ".,") or longitude.startswith(("+", "-"))
+            known_pair = False
+        plausible = min(abs(first), abs(second)) <= 90 and max(abs(first), abs(second)) <= 180
+        return "[location withheld]" if plausible and (precise or known_pair) else match[0]
 
-    text = COORD_PAIR_RE.sub(redact_pair, text)
+    def redact_known(match: re.Match[str]) -> str:
+        return "[location withheld]" if matches_known_coordinate(match[0], known_values or set()) else match[0]
+
+    text = PLUS_CODE_RE.sub("[location withheld]", text)
+    text = COORD_DIRECTED_PAIR_RE.sub("[location withheld]", text)
     text = COORD_DIRECTION_RE.sub("[location withheld]", text)
+    text = COORD_PAIR_RE.sub(redact_pair, text)
     text = COORD_LABEL_RE.sub("[location withheld]", text)
     if known_values:
-        exact = "|".join(re.escape(value) for value in sorted(known_values, key=len, reverse=True))
-        text = re.sub(rf"(?<![\w.])(?:{exact})(?!\w|\.\d)", "[location withheld]", text)
+        text = COORD_NUMBER_RE.sub(redact_known, text)
     return text
+
+
+def matches_known_coordinate(value: Any, known_values: set[str] | None) -> bool:
+    """Match signed or unsigned coordinates rounded or truncated at display precision."""
+    if not known_values or value is None:
+        return False
+    text = str(value).strip().replace(",", ".")
+    try:
+        candidate = abs(float(text))
+    except ValueError:
+        return False
+    if not math.isfinite(candidate) or candidate > 180:
+        return False
+    precision = min(16, max(1, len(text.partition(".")[2])))
+    scale = 10 ** precision
+    for known in known_values:
+        coordinate = abs(float(known))
+        if (round(coordinate, 2) == round(candidate, 2)
+                or round(coordinate, precision) == candidate
+                or math.trunc(coordinate * scale) / scale == candidate):
+            return True
+    return False
 
 
 def position_values(context: dict[str, Any]) -> set[str]:
@@ -271,16 +352,13 @@ def position_values(context: dict[str, Any]) -> set[str]:
         elif isinstance(node, (list, tuple)):
             for value in node:
                 visit(value, location)
-        elif location and isinstance(node, (float, str)) and not isinstance(node, bool):
+        elif location and isinstance(node, (int, float, str)) and not isinstance(node, bool):
             try:
-                number = float(node)
+                number = float(str(node).replace(",", "."))
             except ValueError:
                 return
             if math.isfinite(number) and abs(number) <= 180:
-                for precision in range(3, 9):
-                    rendered = f"{number:.{precision}f}".rstrip("0").rstrip(".")
-                    if "." in rendered:
-                        values.add(rendered)
+                values.add(str(number))
 
     visit(context)
     return values
@@ -347,6 +425,10 @@ RATE_LIMIT_MAX_REQUESTS = 20
 RATE_LIMIT_WINDOW_SECONDS = 60
 
 
+class ModelUnavailable(str):
+    """A safe failure message for text callers, distinguishable from an answer."""
+
+
 class ModelCallError(RuntimeError):
     """Raised when a configured LLM provider cannot return an answer."""
 
@@ -369,8 +451,13 @@ def load_system_prompt() -> str:
 _SYSTEM_PROMPT_CACHE: dict[str, Any] = {"mtime": None, "text": ""}
 
 
-def system_prompt() -> str:
+def system_prompt(context: dict[str, Any] | None = None) -> str:
     """Return the system prompt, reloading BOAT_CHAT_AGENT.md when it changes on disk."""
+    if context and context.get("_bridge"):
+        # The on-board instructions are editable and include the local time zone.
+        return ("You are Boat Chat. Give a short, plain answer. " + BRIDGE_RULE
+                + " Cite reading times in UTC. Never describe stale, untimed or historical readings as current."
+                + " Missing engine data does not mean the engine is running at zero RPM.")
     try:
         mtime: float | None = BOAT_CHAT_AGENT.stat().st_mtime
     except OSError:
@@ -1464,6 +1551,7 @@ def telemetry_overview_requested(message: str) -> bool:
             "available telemetry",
             "telemetry history",
             "what telemetry",
+            "what readings are available",
             "what data",
             "what information",
             "what can you see",
@@ -3746,25 +3834,29 @@ from(bucket: "{flux_string(INFLUX_RAW_BUCKET)}")
     }
 
 
-def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None) -> dict[str, Any]:
+def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None, *, include_status: bool = False,
+                               bridge_coordinates: set[str] | None = None) -> dict[str, Any]:
     now = now or dt.datetime.now(dt.timezone.utc)
     signalk = get_signalk_self()
     flat = flatten_signalk(signalk) if "error" not in signalk else {}
     runtime = profile_runtime.current()
     equipment = runtime["profile"]
-    baseline = {
-        "navigation.speedOverGround",
-        "navigation.courseOverGroundTrue",
-        "navigation.headingMagnetic",
-        "navigation.position",
-        "environment.depth.belowTransducer",
-    }
+    baseline = {"environment.depth.belowTransducer"}
+    if bridge_coordinates is None:
+        baseline.update(("navigation.speedOverGround", "navigation.courseOverGroundTrue",
+                         "navigation.headingMagnetic", "navigation.position"))
+    else:
+        # Kept by the caller for numeric alias checks, never in the model input.
+        bridge_coordinates.update(position_values(flat))
     for bank in equipment.get("battery_banks", []):
         baseline.update(f"{bank['path']}.{suffix}" for suffix in ("capacity.stateOfCharge", "voltage", "current", "power"))
     for engine in equipment.get("engines", []):
         baseline.update(f"{engine['path']}.{suffix}" for suffix in ("revolutions", "fuel.rate", "engineLoad", "engineTorque", "temperature", "oilPressure"))
     for tank in equipment.get("fuel_tanks", []):
         baseline.add(f"{tank['path']}.currentLevel")
+    if include_status:
+        # Non-fuel senders are discovered from Signal K, outside the fuel profile.
+        baseline.update(path for path in flat if re.fullmatch(r"tanks\.(?!fuel\.)[^.]+\.[^.]+\.currentLevel", path))
     current_prefixes = ("electrical.", "environment.", "navigation.", "notifications.", "performance.", "propulsion.", "tanks.")
     concepts = telemetry_concepts(message)
     matched = {
@@ -3777,6 +3869,10 @@ def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None
         and semantic_match_score(key, message) > 0
     }
     selected_paths = matched if concepts == {"ais"} else baseline.union(matched)
+    if bridge_coordinates is not None:
+        # Keep configured equipment for local status checks, including custom
+        # paths. Only canonical rows qualify for model input or evidence.
+        selected_paths = baseline | {path for path in matched if _bridge_label(path)}
     values: dict[str, Any] = {}
     units: dict[str, str] = {}
     timestamps = {}
@@ -3857,7 +3953,7 @@ def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None
     ]
 
     result: dict[str, Any] = {}
-    if "ais" in concepts:
+    if bridge_coordinates is None and "ais" in concepts:
         result["ais"] = current_ais_context()
     signalk_failed = bool(signalk.get("error")) if isinstance(signalk, dict) else True
     notifications_summary = (
@@ -4503,22 +4599,60 @@ def answer_from_facts(message: str, facts: dict[str, Any]) -> str | None:
     return "\n".join(lines)
 
 
+def _live_status(context: dict[str, Any]) -> dict[str, Any]:
+    snapshot = {**context, "cache": {"age_seconds": 0}}
+    # A live health request with no returned HA states and no token is an
+    # optional, unconfigured source, not an unavailable/faulted source.
+    ha_rows = context.get("ha_states") or {}
+    ha_rows_are_errors = bool(ha_rows) and all(
+        isinstance(item, dict) and item.get("error") for item in ha_rows.values()
+    )
+    if (not context.get("ha_states") or ha_rows_are_errors) and "source_availability" not in context:
+        try:
+            snapshot["source_availability"] = {"home_assistant_configured": "Authorization" in load_auth_headers("ha")}
+        except Exception:
+            pass
+    return status_model.normalize(status_snapshot(snapshot))
+
+
+def _health_question(message: str) -> bool:
+    return any(term in message.lower() for term in (
+        "boat ok", "boat health", "boat status", "overall health", "overall status", "status of the boat",
+    ))
+
+
 def answer_from_health_state(message: str, context: dict[str, Any]) -> str | None:
     kind = context.get("question_type", {})
-    if not kind.get("health") or kind.get("fuel_balance"):
+    if not kind.get("health") or kind.get("fuel_balance") or not _health_question(message):
         return None
-    lower = message.lower()
-    if not any(term in lower for term in ["is the boat ok","is the boat okay","boat ok","boat okay","boat health","boat status","overall health","overall status","status of the boat"]):
-        return None
-    normalized = status_model.normalize({**context, "cache": {"age_seconds": 0}})
+    normalized = _live_status(context)
     issues = normalized["attention"]
     if issues:
         details = "; ".join(f"{item['label']}: {item['reason']}" for item in issues[:3])
         return f"{normalized['condition']}. {details}."
-    return f"No issues reported by the current status checks. {normalized['watch_summary']}."
+    if normalized.get("setup_guidance"):
+        return f"{normalized['condition']}. {normalized['setup_guidance']}"
+    watch = normalized["watch_summary"]
+    return "No issues reported by the current status checks." + (f" {watch}." if watch != "Not set up" else "")
 
 
-def answer_from_briefing(message: str, context: dict[str, Any]) -> str | None:
+def _bridge_status(context: dict[str, Any]) -> str:
+    """Only locally defined conditions may leave the boat, never alert reasons or watch modes."""
+    status = _live_status(context)
+    if status.get("setup_guidance"):
+        return f"{status['condition']}. {status['setup_guidance']}"
+    parts = [status["condition"] + "."]
+    watch = next(item for item in status["alerts"] if item["label"] == "Boat watch")
+    if watch["severity"] == "ok":
+        parts.append("Boat watch: clear.")
+    elif watch["severity"] != "neutral":
+        parts.append("Boat watch needs attention.")
+    if status["attention"]:
+        parts.append("Details are in Boat Chat on the boat.")
+    return " ".join(parts)
+
+
+def answer_from_briefing(message: str, context: dict[str, Any], *, bridge: bool = False) -> str | None:
     if "brief" not in message.lower():
         return None
     if context.get("question_type", {}).get("outing_briefing"):
@@ -4549,28 +4683,32 @@ def answer_from_briefing(message: str, context: dict[str, Any]) -> str | None:
     runtime = profile_runtime.current()
     profile = runtime["profile"]
     primary = next((b for b in profile.get("battery_banks", []) if b.get("id") == profile.get("primary_battery_bank")), None)
-    lines=[f"Boat briefing: {state('sensor.boat_health_summary','health unknown')}; {state('sensor.boat_watch_summary','watch state unavailable')}."]
+    lines = [_bridge_status(context) if bridge else
+             f"Boat briefing: {state('sensor.boat_health_summary','health unknown')}; {state('sensor.boat_watch_summary','watch state unavailable')}."]
     if runtime.get("diagnostic"):
-        lines.append(runtime["diagnostic"] + ".")
+        if not bridge:
+            lines.append(runtime["diagnostic"] + ".")
     elif primary:
         soc_text = qualify("SOC", f"{primary['path']}.capacity.stateOfCharge", lambda v: f"{v:g}%")
         voltage_text = qualify("voltage", f"{primary['path']}.voltage", lambda v: f"{v:.2f} V")
-        lines.append(f"Battery ({primary.get('label', primary['id'])}): {soc_text}, {voltage_text}.")
+        label = "Battery" if bridge else f"Battery ({primary.get('label', primary['id'])})"
+        lines.append(f"{label}: {soc_text}, {voltage_text}.")
     else:
         lines.append("Battery: not configured.")
     engines = profile.get("engines", [])
     if engines:
-        def engine_label(e):
-            return e['id'] if e.get('id') in {'port', 'starboard'} and e.get('label') in {'Port', 'Starboard'} else e.get('label', e['id'])
         current_parts, stale_parts = [], []
-        for e in engines:
+        for index, e in enumerate(engines, 1):
+            label = e['id'] if e.get('id') in {'port', 'starboard'} and e.get('label') in {'Port', 'Starboard'} else e.get('label', e['id'])
+            if bridge:
+                label = f"Engine {index}"
             engine_state, rpm, age = reading(f"{e['path']}.revolutions")
             if engine_state == "fresh":
-                current_parts.append(f"{engine_label(e)} {rpm:.0f} RPM")
+                current_parts.append(f"{label} {rpm:.0f} RPM")
             elif engine_state == "stale":
-                stale_parts.append(f"{engine_label(e)} {rpm:.0f} RPM, {data_age.describe_age(age)} ago")
+                stale_parts.append(f"{label} {rpm:.0f} RPM, {data_age.describe_age(age)} ago")
             else:
-                current_parts.append(f"{engine_label(e)} unavailable")
+                current_parts.append(f"{label} unavailable")
         engine_text = ", ".join(current_parts)
         if stale_parts:
             not_reporting = (
@@ -4580,11 +4718,23 @@ def answer_from_briefing(message: str, context: dict[str, Any]) -> str | None:
             engine_text = f"{engine_text}. {not_reporting}" if engine_text else not_reporting
         elif engine_text:
             engine_text += "."
-        lines.append(f"Engines: {engine_text} Shore charging proxy: {state('binary_sensor.shore_power_connected')}.")
+        charging = state('binary_sensor.shore_power_connected')
+        if bridge and charging not in {"on", "off"}:
+            charging = "unavailable"
+        lines.append(f"Engines: {engine_text} Shore charging proxy: {charging}.")
     else:
         lines.append("Engines: not configured.")
     alarms=(context.get("current_telemetry") or {}).get("alarm_summary")
-    if alarms: lines.append(str(alarms))
+    if alarms:
+        telemetry = context["current_telemetry"]
+        if not bridge:
+            lines.append(str(alarms))
+        elif telemetry.get("active_notifications"):
+            lines.append("Signal K has active notifications. Details are in Boat Chat on the boat.")
+        elif telemetry.get("signalk_error") or not telemetry.get("available_path_count"):
+            lines.append("Signal K notifications are unavailable.")
+        else:
+            lines.append("No active Signal K notifications.")
     return "\n".join(lines)
 
 
@@ -5030,16 +5180,9 @@ def answer_from_telemetry_overview(context: dict[str, Any]) -> str | None:
     history_bucket = buckets.get(INFLUX_HISTORY_BUCKET, {}) if isinstance(buckets, dict) else {}
     homeassistant = buckets.get(INFLUX_HOME_ASSISTANT_BUCKET, {}) if isinstance(buckets, dict) else {}
     lines = [
-        "I can read current Home Assistant state and retained InfluxDB history.",
-        (
-            f"Current HA state: {ha.get('telemetry_state_count', 0)} telemetry-relevant entities "
-            f"out of {ha.get('total_states', 0)} total states."
-        ),
-        (
-            "Retained InfluxDB history: "
-            f"{history_bucket.get('measurement_count', 0)} SignalK/downsample measurements in `{INFLUX_HISTORY_BUCKET}`, "
-            f"{homeassistant.get('measurement_count', 0)} Home Assistant measurements in `{INFLUX_HOME_ASSISTANT_BUCKET}`."
-        ),
+        f"Home Assistant has {ha.get('telemetry_state_count', 0)} boat readings.",
+        f"InfluxDB has saved {history_bucket.get('measurement_count', 0)} types of Signal K readings "
+        f"and {homeassistant.get('measurement_count', 0)} types of Home Assistant readings.",
     ]
     sample_measurements = []
     for payload in [history_bucket, homeassistant]:
@@ -5182,7 +5325,10 @@ def answer_from_event_history(context: dict[str, Any]) -> str | None:
     return f"{name} was active for approximately {total_seconds / 3600:.2f} hours during {label}, based on retained Home Assistant transitions."
 
 
-def _collect_context(message: str, history: list[dict[str, str]] | None = None, prior_query_plan: dict[str, Any] | None = None) -> dict[str, Any]:
+def _collect_context(
+    message: str, history: list[dict[str, str]] | None = None, prior_query_plan: dict[str, Any] | None = None,
+    *, bridge_coordinates: set[str] | None = None,
+) -> dict[str, Any]:
     started = time.monotonic()
     now = dt.datetime.now(dt.timezone.utc)
     now_utc = now.isoformat().replace("+00:00", "Z")
@@ -5220,24 +5366,36 @@ def _collect_context(message: str, history: list[dict[str, str]] | None = None, 
             "tier_3": "local docs for support/runbook context",
         },
     }
-    if prior_query_plan:
-        context["prior_query_plan"] = prior_query_plan
-    if conversation:
-        context["conversation"] = conversation
     if query != message:
         context["interpreted_question"] = query
+    if bridge_coordinates is not None:
+        if question_needs_position(query, context):
+            return context
+    else:
+        if prior_query_plan:
+            context["prior_query_plan"] = prior_query_plan
+        if conversation:
+            context["conversation"] = conversation
+    status_request = kind.get("health") or "brief" in query.lower() or query.lower() == "show active warnings"
     if should_read_live_telemetry(kind):
-        context["current_telemetry"] = current_telemetry_snapshot(query, now=now)
-    entity_ids = ha_entity_ids_for_question(kind)
+        context["current_telemetry"] = current_telemetry_snapshot(
+            query, now=now, include_status=status_request, bridge_coordinates=bridge_coordinates,
+        )
+    entity_ids = ha_entity_ids_for_question({**kind, "health": True} if status_request else kind)
     if entity_ids:
+        if status_request:
+            bilge = setting_value("ALERT_BILGE_ENTITY", "")
+            if bilge:
+                entity_ids.append(bilge)
+                context["bilge_entity"] = bilge
         context["ha_states"] = get_ha_states(entity_ids)
-    if kind.get("outing_briefing"):
+    if bridge_coordinates is None and kind.get("outing_briefing"):
         context["outing_brief"] = outing_brief_context(query, context.get("ha_states", {}))
         context["answer_focus"] = {
             "kind": "future_outing_readiness",
             "sections": ["Bottom line", "Weather timeline", "Boat readiness", "Fuel and range", "Navigation considerations", "Departure checklist", "Unknowns"],
         }
-    if should_search_docs(kind, query):
+    if bridge_coordinates is None and should_search_docs(kind, query):
         try:
             context["local_docs"] = search_local_docs(query, limit=4)
         except Exception as exc:  # a damaged or locked memory index must not fail the question
@@ -5383,10 +5541,13 @@ def _collect_context(message: str, history: list[dict[str, str]] | None = None, 
     return context
 
 
-def collect_context(message: str, history: list[dict[str, str]] | None = None, prior_query_plan: dict[str, Any] | None = None) -> dict[str, Any]:
+def collect_context(
+    message: str, history: list[dict[str, str]] | None = None, prior_query_plan: dict[str, Any] | None = None,
+    *, bridge_coordinates: set[str] | None = None,
+) -> dict[str, Any]:
     """Collect one internally consistent equipment snapshot per request."""
     with profile_runtime.scope():
-        return _collect_context(message, history, prior_query_plan)
+        return _collect_context(message, history, prior_query_plan, bridge_coordinates=bridge_coordinates)
 
 
 def configured_provider() -> str:
@@ -5498,12 +5659,49 @@ def readiness_status() -> dict[str, Any]:
     return {"ready": all(layer["ready"] for layer in layers.values()), "layers": layers}
 
 
+def previous_equipment(runtime: dict[str, Any]) -> dict[str, bool]:
+    previous = telemetry_cache.last_cached_status()
+    if not previous or not profile_cache_usable(previous, runtime):
+        return {}
+    return status_model.reported_equipment(
+        previous.get("current_telemetry") or {}, previous.get("ha_states") or {},
+        runtime["profile"], previous.get("bilge_entity") or setting_value("ALERT_BILGE_ENTITY", ""),
+    )
+
+
+def status_snapshot(cached: dict[str, Any] | None, runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Add read-only profile-scoped reporting evidence before normalization."""
+    snapshot = dict(cached or {})
+    runtime = runtime or profile_runtime.current()
+    retained = telemetry_cache.status_history(runtime["fingerprint"])
+    if not retained and "question_type" in snapshot:
+        retained = previous_equipment(runtime)
+    if retained:
+        snapshot["status_history_seen"] = {**(snapshot.get("status_history_seen") or {}), **retained}
+    if not runtime.get("legacy"):
+        return snapshot
+    paths = {f"{bank['path']}.{suffix}" for bank in runtime["profile"].get("battery_banks", [])
+             for suffix in ("capacity.stateOfCharge", "voltage", "current", "power")}
+
+    def has_bank(data):
+        telemetry = data.get("current_telemetry") or {}
+        return any(safe_float((telemetry.get(field) or {}).get(key)) is not None
+                   for field in ("values", "stale_values") for key in paths)
+
+    if has_bank(snapshot):
+        snapshot["power_history_seen"] = True
+        return snapshot
+    seen = telemetry_cache.prior_power_observation(profile_fingerprint=runtime["fingerprint"], legacy=True)
+    snapshot["power_history_seen"] = seen
+    return snapshot
+
+
 def experience_status() -> dict[str, Any]:
     runtime = profile_runtime.current()
     cached = telemetry_cache.get_summary("latest_context", "boat_status") or {}
     if profile_cache_usable(cached, runtime):
         with profile_runtime.scope(runtime=runtime):
-            payload = status_model.normalize(cached)
+            payload = status_model.normalize(status_snapshot(cached, runtime))
     else:
         payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable"}
     destination = home_assistant_status()
@@ -5518,6 +5716,7 @@ def experience_insights() -> dict[str, Any]:
     if not profile_cache_usable(cached, runtime):
         return {"insights": [], "diagnostic": "Insights are unavailable until telemetry is refreshed for the current equipment profile."}
     with profile_runtime.scope(runtime=runtime):
+        cached = status_snapshot(cached, runtime)
         values = (cached.get("current_telemetry") or {}).get("values", {})
         status = status_model.normalize(cached)
     alerts = status["alerts"]
@@ -5549,7 +5748,7 @@ def experience_insights() -> dict[str, Any]:
     return {
         "status": status,
         "alerts": alerts,
-        "alert_count": sum(item["severity"] != "ok" for item in alerts),
+        "alert_count": sum(item["severity"] in {"warning", "unknown"} for item in alerts),
         "trip": trip_payload,
         "position": position,
         "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais.get("error")},
@@ -5559,105 +5758,575 @@ def experience_insights() -> dict[str, Any]:
     }
 
 
-def capabilities_payload() -> dict[str, Any]:
-    return {"groups":[
-        {"name":"Current status","prompts":["Give me a current boat status briefing","Where is the boat?","Is anything stale?"]},
-        {"name":"Trip planning","prompts":["Give me a full brief for going out on Sunday","Give me a full departure readiness briefing for tomorrow"]},
-        {"name":"Engines & fuel","prompts":["Compare both engines right now","How much fuel did I use this weekend?","Graph engine temperatures during the last trip"]},
-        {"name":"Electrical","prompts":["Battery voltage over the past 2 weeks","When did shore power turn off?","How much did solar contribute last week?"]},
-        {"name":"Safety & history","prompts":["Did the bilge pump run last night?","What happened during the last trip?","Show active warnings"]},
-    ],"limitations":["Solar production is inferred until a dedicated controller is connected.","Mechanical diagnoses require inspection; telemetry shows observations, not certainty."]}
+def capabilities_payload(profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    groups = [
+        {"name": "Current status", "prompts": ["Give me a current boat status briefing", "What readings are available?", "Show active warnings"]},
+        {"name": "Trips", "prompts": ["Give me a departure briefing for tomorrow", "What happened during the last trip?"]},
+    ]
+    equipment = profile or {}
+    engines = equipment.get("engines") or []
+    prompts = []
+    if engines:
+        prompts.append("Compare the engines right now" if len(engines) > 1 else "How is the engine running?")
+    if equipment.get("fuel_tanks"):
+        prompts.append("How much fuel is left?")
+    if equipment.get("battery_banks"):
+        prompts.append("Show battery voltage over the past 2 weeks")
+    if prompts:
+        groups.append({"name": "Your equipment", "prompts": prompts})
+    return {"groups": groups, "limitations": ["Solar production is inferred until a dedicated controller is connected.", "Check mechanical problems in person. Readings alone cannot confirm the cause."]}
+
+
+def _reading_stamp(value: Any) -> dt.datetime | None:
+    stamp = data_age.parse_timestamp(value)
+    if stamp:
+        return stamp.astimezone(LOCAL_TZ)
+    # Older summaries store only the boat's formatted local time. Check the
+    # zone abbreviation too, including the repeated hour when clocks go back.
+    if isinstance(value, str):
+        try:
+            local = dt.datetime.strptime(value[:16], "%Y-%m-%d %H:%M")
+        except ValueError:
+            return None
+        for fold in (0, 1):
+            candidate = local.replace(tzinfo=LOCAL_TZ, fold=fold)
+            if candidate.strftime("%Y-%m-%d %H:%M %Z") == value:
+                return candidate
+    return None
+
+
+def _reading_time(value: Any) -> str:
+    stamp = _reading_stamp(value)
+    return stamp.strftime("%Y-%m-%d %H:%M %Z") if stamp else "time not reported"
+
+
+def _metric_time(stats, window):
+    if stats.get("latest") is not None:
+        return _reading_time(stats.get("latest_time_utc") or stats.get("latest_time_local")
+                             or stats.get("last_time_utc") or stats.get("last_time_local"))
+    start = stats.get("first_time_utc") or stats.get("first_time_local") or window.get("start_local")
+    end = stats.get("last_time_utc") or stats.get("last_time_local") or window.get("stop_local")
+    if start and end:
+        return f"{_reading_time(start)} to {_reading_time(end)}"
+    return f"Through {_reading_time(end)}" if end else "time not reported"
+
+
+def _answer_followups(context: dict[str, Any], plan: dict[str, Any]) -> list[str]:
+    signals = set(plan.get("signals") or [])
+    followups = []
+    equipment = context.get("profile") or {}
+    if signals.intersection({"engine", "rpm", "temperature", "fuel_rate"}):
+        if len(equipment.get("engines") or []) > 1 and not (context.get("_profile_runtime") or {}).get("legacy"):
+            followups.append("Compare the engines right now")
+        followups.append("Show the last trip")
+    if "battery" in signals and (equipment.get("battery_banks") or (context.get("battery_voltage") or {}).get("voltage")):
+        followups.extend(["Graph battery voltage", "What happened at the lowest voltage?"])
+    if "ais" in signals:
+        followups.append("Which vessel is closest?")
+    if plan.get("historical"):
+        followups.append("Compare it with the previous period")
+    if not followups:
+        followups = ["Give me a current boat status briefing", "What can you help me with?"]
+    return list(dict.fromkeys(followups))[:3]
 
 
 def answer_experience(context: dict[str, Any]) -> dict[str, Any]:
-    plan=context.get("query_plan") or {}; profile=context.get("context_profile") or {}; window=plan.get("window") or {}; evidence=[]
-    if profile.get("live_telemetry"): evidence.append({"label":"Signal K","detail":"Latest available boat readings"})
-    if profile.get("ha_entities"): evidence.append({"label":"Home Assistant","detail":f"{profile['ha_entities']} selected entities"})
-    if profile.get("history"): evidence.append({"label":"Retained history","detail":window.get("label") or "historical telemetry"})
-    if window: evidence.append({"label":"Time window","detail":f"{window.get('start_local')} to {window.get('stop_local')}"})
-    if plan.get("filters"): evidence.append({"label":"Filters","detail":", ".join(f"{key.replace('_',' ')} {value}" for key,value in plan["filters"].items())})
-    evidence.extend(_answer_reading_evidence(context, plan))
-    signals=set(plan.get("signals") or []); followups=[]
-    if signals.intersection({"engine","rpm","temperature","fuel_rate"}): followups.extend(["Compare port and starboard","Show the last trip"])
-    if "battery" in signals: followups.extend(["Graph battery voltage","What happened at the lowest voltage?"])
-    if "ais" in signals: followups.append("Which vessel is closest?")
-    if plan.get("historical"): followups.append("Compare it with the previous period")
-    if not followups: followups=["Give me a current boat status briefing","What can you help me with?"]
-    metrics=[]; charts=[]
-    battery=context.get("battery_voltage") or {}
+    plan = context.get("query_plan") or {}
+    profile = context.get("context_profile") or {}
+    window = plan.get("window") or {}
+    evidence = _answer_reading_evidence(context, plan)
+    if window and (window.get("start_local") or window.get("stop_local")):
+        evidence.append({"label": "Time period", "detail": f"{_reading_time(window.get('start_local'))} to {_reading_time(window.get('stop_local'))}"})
+    if plan.get("filters"):
+        evidence.append({"label": "Filters", "detail": ", ".join(f"{key.replace('_',' ')} {value}" for key, value in plan["filters"].items())})
+    metrics = []
+    charts = []
+    battery = context.get("battery_voltage") or {}
     if battery.get("voltage"):
-        stats=battery["voltage"]; metrics.append({"label":"Battery voltage","unit":"V","min":stats.get("min"),"avg":stats.get("avg"),"max":stats.get("max"),"latest":stats.get("latest")})
-    history=context.get("influx_history") or {}
+        stats = battery["voltage"]
+        timing = {**stats, "first_time_local": battery.get("first_sample_local"),
+                  "last_time_local": battery.get("last_sample_utc") or battery.get("last_sample_local")}
+        metrics.append({"label": "Battery voltage", "unit": "V", "time": _metric_time(timing, window),
+                        **{key: stats.get(key) for key in ("min", "avg", "max", "latest")}})
+    history = context.get("influx_history") or {}
     for bucket in (history.get("buckets") or {}).values():
-        if not isinstance(bucket,dict): continue
+        if not isinstance(bucket, dict):
+            continue
         charts.extend(bucket.get("chart_series") or [])
-        units=bucket.get("units") or {}
-        for measurement,stats in list((bucket.get("numeric_summary") or {}).items())[:3]:
+        units = bucket.get("units") or {}
+        for measurement, stats in list((bucket.get("numeric_summary") or {}).items())[:3]:
+            if not isinstance(stats, dict):
+                continue
             pref = display_units.preference(setting_value)
             source_unit = units.get(measurement)
             shown_unit = display_units.unit_for_measurement(measurement, pref, source_unit)
-            metrics.append({"label":display_measurement_name(measurement),"unit":shown_unit,"min":display_units.display_value(measurement, stats.get("min"), pref, source_unit) if isinstance(stats.get("min"),(int,float)) else stats.get("min"),"avg":display_units.display_value(measurement, stats.get("avg"), pref, source_unit) if isinstance(stats.get("avg"),(int,float)) else stats.get("avg"),"max":display_units.display_value(measurement, stats.get("max"), pref, source_unit) if isinstance(stats.get("max"),(int,float)) else stats.get("max"),"latest":display_units.display_value(measurement, stats.get("latest"), pref, source_unit) if isinstance(stats.get("latest"),(int,float)) else stats.get("latest")})
-    return {"evidence":evidence,"followups":list(dict.fromkeys(followups))[:3],"metrics":metrics[:4],"charts":charts[:3],"calculation":{"operation":plan.get("operation"),"signals":plan.get("signals",[])},"elapsed_ms":profile.get("elapsed_ms")}
+            metric = {"label": display_measurement_name(measurement), "unit": shown_unit, "time": _metric_time(stats, window)}
+            for key in ("min", "avg", "max", "latest"):
+                value = stats.get(key)
+                if key == "latest" and value is None and stats.get("last") is not None:
+                    value = stats["last"]
+                    metric["time"] = _reading_time(stats.get("last_time_utc") or stats.get("last_time_local"))
+                metric[key] = display_units.display_value(measurement, value, pref, source_unit) if isinstance(value, (int, float)) else value
+            metrics.append(metric)
+    return {"time_zone": getattr(LOCAL_TZ, "key", "UTC"), "evidence": evidence, "followups": _answer_followups(context, plan), "metrics": metrics[:4], "charts": charts[:3],
+            "calculation": {"operation": plan.get("operation"), "signals": plan.get("signals", [])}, "elapsed_ms": profile.get("elapsed_ms")}
 
 
-def _answer_reading_evidence(context: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, str]]:
-    """Expose a small, typed set of source readings used by the answer context.
+# Match measurement names, never arbitrary text in a sensor state. The planner
+# uses snake_case for compound signals and Signal K uses camelCase for paths.
+_EVIDENCE_TERMS = {
+    **TELEMETRY_CONCEPT_TERMS,
+    "position": ("position", "location", "latitude", "longitude", "gps", "navigation", "anchor",
+                 "waypoint", "watch", "geofence", "distance", "bearing", "heading", "course"),
+    "fuel_level": ("tanks fuel", "fuel tank", "fuel level", "fuel remaining", "fuel range"),
+    "tank": ("tank", "tanks"),
+    "generator": ("generator", "genset"),
+}
 
-    This is a disclosure of available source records, not a claim that every
-    reading was consumed by the model. Missing timestamps remain unavailable.
-    """
-    out: list[dict[str, str]] = []
-    signals = {str(item).lower() for item in plan.get("signals") or []}
-    terms = {
-        "battery": ("battery", "electrical."), "voltage": ("voltage",),
-        "temperature": ("temperature", "temp"), "engine": ("propulsion.",),
-        "rpm": ("revolutions", "rpm"), "fuel": ("fuel", "tank"),
-        "depth": ("depth",), "speed": ("speed",), "position": ("position", "latitude", "longitude"),
-    }
-    wanted = tuple(term for signal in signals for term in terms.get(signal, ()))
-    snapshot = context.get("current_telemetry")
-    if isinstance(snapshot, dict):
-        values, units, stamps = snapshot.get("values") or {}, snapshot.get("units") or {}, snapshot.get("timestamps") or {}
-        freshness = snapshot.get("freshness") or {}
-        for path, value in values.items():
-            if wanted and not any(term in str(path).lower() for term in wanted):
-                continue
-            stamp = data_age.parse_timestamp(stamps.get(path))
-            if stamp is None:
-                continue
-            unit = str(units.get(path) or "")
-            shown = display_units.display_value(path, value, display_units.preference(setting_value), unit) if isinstance(value, (int, float)) else value
-            shown_unit = display_units.unit_for_measurement(path, display_units.preference(setting_value), unit)
-            detail = f"{display_measurement_name(path)}: {shown} {shown_unit}".strip()
-            state = freshness.get(path)
-            label = {"fresh": "Current reading", "stale": "Last known reading", "future": "Unverified reading"}.get(state, "Signal K reading")
-            out.append({"label": label, "detail": f"{detail} · Signal K · {stamp.astimezone(LOCAL_TZ).isoformat()}"})
-            if len(out) >= 3:
-                break
-    ha = context.get("ha_telemetry")
-    for item in (ha.get("matched") if isinstance(ha, dict) else []) or []:
-        if not isinstance(item, dict) or not item.get("last_updated_local"):
-            continue
-        name = item.get("friendly_name") or item.get("entity_id") or "Home Assistant reading"
-        unit = str(item.get("unit") or "")
-        out.append({"label": "Home Assistant reading", "detail": f"{name}: {item.get('state')}{(' ' + unit) if unit else ''} — Home Assistant at {item['last_updated_local']}"})
-        if len(out) >= 5:
+
+# Full source paths identify the quantity. Only bounded instance numbers and
+# fixed side names can contribute to a label. Units are specific to each kind.
+_BATTERY_SOURCE = r"(?:electrical\.batteries\.(?:house|shunt|[0-9]{1,3})\.|sensor\.battery(?:_(?:house|shunt|[0-9]{1,3}))?_|battery )"
+_ENGINE_SOURCE = r"(?:propulsion\.(?:engines\.)?(?:port|starboard|main|[0-9]{1,3})\.|sensor\.(?:(?:port|starboard)_engine|engine(?:_[0-9]{1,3})?)_)"
+_TEMPERATURE_UNITS = {"°C", "°F", "C", "F", "K"}
+_BRIDGE_READING_SPECS = (
+    (_BATTERY_SOURCE + r"voltage", "Battery {n} voltage", {"V"}),
+    (_BATTERY_SOURCE + r"current", "Battery {n} current", {"A"}),
+    (_BATTERY_SOURCE + r"power", "Battery {n} power", {"W"}),
+    (_BATTERY_SOURCE + r"(?:capacity\.stateofcharge|stateofcharge|state_of_charge|soc)", "Battery {n} state of charge", {"%"}),
+    (_ENGINE_SOURCE + r"temperature", "{engine} temperature", _TEMPERATURE_UNITS),
+    (_ENGINE_SOURCE + r"oil_?pressure", "{engine} oil pressure", {"psi", "bar", "kPa", "Pa"}),
+    (_ENGINE_SOURCE + r"(?:revolutions|rpm)|propulsion revolutions", "{engine} RPM", {"RPM"}),
+    (_ENGINE_SOURCE + r"(?:runtime|hours)", "{engine} hours", {"h"}),
+    (r"tanks\.fuel\.[0-9]{1,3}\.currentlevel|sensor\.fuel_tank_[0-9]{1,3}_level", "Fuel tank {n}", {"%"}),
+    (r"tanks\.freshwater\.[0-9]{1,3}\.currentlevel|sensor\.water_tank_[0-9]{1,3}_level", "Fresh water tank {n}", {"%"}),
+    (r"tanks\.blackwater\.[0-9]{1,3}\.currentlevel", "Black water tank {n}", {"%"}),
+    (r"tanks\.wastewater\.[0-9]{1,3}\.currentlevel", "Waste water tank {n}", {"%"}),
+    (r"electrical\.shorepowerconnected|(?:binary_)?sensor\.shore_power(?:_connected)?|shore power", "Shore power", None),
+    (r"bilge\.pump|(?:binary_)?sensor\.(?:vesselstack_)?bilge(?:_pump)?", "Bilge pump", None),
+    (r"environment\.(?:inside\.)?cabin\.temperature|sensor\.cabin_temperature", "Cabin temperature", _TEMPERATURE_UNITS),
+    (r"environment\.water\.temperature|sensor\.water_temperature", "Water temperature", _TEMPERATURE_UNITS),
+    (r"environment\.(?:barometricpressure|outside\.pressure)|sensor\.barometric_pressure", "Barometric pressure", {"Pa", "hPa", "kPa", "inHg"}),
+    (r"environment\.wind\.speed(?:apparent|true|overground)?|sensor\.wind_speed", "Wind speed", {"kn", "m/s"}),
+    (r"environment\.wind\.angle(?:apparent|truewater|trueground)?|sensor\.wind_angle", "Wind angle", {"°", "deg", "rad"}),
+    (r"environment\.depth(?:\.below(?:transducer|keel|surface))?|sensor\.depth", "Depth", {"m", "ft"}),
+)
+_BRIDGE_STATES = {"on", "off", "open", "closed", "ok", "alarm", "unavailable"}
+
+
+_BRIDGE_LIMITS = {
+    "V": (-100.0, 100.0), "A": (-10000.0, 10000.0), "W": (-1000000.0, 1000000.0),
+    "%": (0.0, 100.0), "°C": (-100.0, 250.0), "°F": (-148.0, 482.0), "C": (-100.0, 250.0),
+    "F": (-148.0, 482.0), "K": (0.0, 500.0), "RPM": (0.0, 30000.0), "h": (0.0, 200000.0),
+    "kn": (0.0, 200.0), "m/s": (0.0, 150.0), "°": (0.0, 360.0), "deg": (0.0, 360.0),
+    "rad": (0.0, 6.284), "m": (0.0, 10000.0), "ft": (0.0, 32808.4),
+    "kPa": (80.0, 120.0), "Pa": (80000.0, 120000.0),
+    "hPa": (800.0, 1200.0), "inHg": (20.0, 40.0),
+}
+_BRIDGE_OIL_LIMITS = {"Pa": (0, 5000000), "kPa": (0, 5000), "psi": (0, 725), "bar": (0, 50)}
+
+
+def _bridge_spec(source_key: str) -> tuple[str, set[str] | None] | None:
+    """Return the canonical label and allowed units for one bounded instance."""
+    key = str(source_key or "").lower()
+    for pattern, template, units in _BRIDGE_READING_SPECS:
+        if re.fullmatch(pattern, key):
             break
-    history = context.get("influx_history")
-    for bucket_name, bucket in ((history or {}).get("buckets") or {}).items() if isinstance(history, dict) else []:
+    else:
+        return None
+    instance = re.search(r"[0-9]{1,3}", key)
+    n = int(instance[0]) if instance else 1
+    if key.startswith("tanks."):
+        n += 1  # Signal K tank instances start at zero.
+    if n > (16 if "{engine}" in template else 32):
+        return None
+    side = re.search(r"[._](port|starboard)[._]", key)
+    engine = f"{side[1].title()} engine" if side else f"Engine {n}"
+    return template.format(n=n, engine=engine), units
+
+
+def _bridge_label(source_key: str) -> str | None:
+    spec = _bridge_spec(source_key)
+    return spec[0] if spec else None
+
+
+def _bridge_reading(source_key: str, value: Any, unit: str, known_values: set[str], *, raw: Any = None) -> str | None:
+    """Construct a Telegram reading without copying names, IDs or arbitrary text."""
+    spec = _bridge_spec(source_key)
+    if spec is None:
+        return None
+    label, units = spec
+    shown = str(value).strip()
+    if units is None:
+        if unit or shown.lower() not in _BRIDGE_STATES:
+            return None
+        return f"{label}: {shown.lower()}"
+    if (not isinstance(unit, str) or unit not in units or len(shown) > 20
+            or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", shown)):
+        return None
+    numeric = float(shown)
+    angle = unit in {"°", "deg", "rad"}
+    # Only angles can be coordinates. Check both the source value and the
+    # displayed value because conversion may change the representation.
+    if (not math.isfinite(numeric)
+            or (angle and (matches_known_coordinate(raw, known_values)
+                           or matches_known_coordinate(shown, known_values)))):
+        return None
+    limits = _BRIDGE_OIL_LIMITS if label.endswith("oil pressure") else _BRIDGE_LIMITS
+    if unit not in limits or not limits[unit][0] <= numeric <= limits[unit][1]:
+        return None
+    return f"{label}: {shown} {unit}"
+
+
+def _web_reading_label(path: str, profile: dict[str, Any]) -> str:
+    def tidy(text):
+        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", display_measurement_name(text)).strip()
+        return words[:1].upper() + words[1:]
+
+    for group, prefix, noun, quantities in (
+        ("battery_banks", r"electrical\.batteries", "battery", {
+            "capacity.stateOfCharge": "charge", "stateOfCharge": "charge",
+            "voltage": "voltage", "current": "current", "power": "power", "temperature": "temperature"}),
+        ("engines", r"propulsion(?:\.engines)?", "engine", {
+            "revolutions": "speed", "fuel.rate": "fuel use", "engineLoad": "load", "engineTorque": "torque",
+            "temperature": "temperature", "oilPressure": "oil pressure", "runTime": "hours"}),
+        ("fuel_tanks", r"tanks\.fuel", "fuel tank", {"currentLevel": "level"}),
+    ):
+        match = re.fullmatch(prefix + r"\.([^.]+)\.(.+)", path)
+        if not match or match[2] not in quantities:
+            continue
+        base = path.removesuffix("." + match[2])
+        item = next((entry for entry in profile.get(group, []) if entry.get("path") == base), {})
+        name = item.get("label")
+        if not name and match[1].isdigit():
+            number = int(match[1]) + (1 if group == "fuel_tanks" else 0)
+            name = f"{noun.capitalize()} {number}"
+        name = name or tidy(match[1])
+        if noun not in name.lower() and not (group == "fuel_tanks" and "fuel" in name.lower()):
+            name += " " + noun
+        return f"{name} {quantities[match[2]]}"
+
+    known = {
+        "navigation.speedOverGround": "Speed over ground", "navigation.courseOverGroundTrue": "True course over ground",
+        "navigation.headingMagnetic": "Magnetic heading", "navigation.headingTrue": "True heading",
+        "navigation.position": "Position", "navigation.position.latitude": "Latitude",
+        "navigation.position.longitude": "Longitude", "navigation.speedThroughWater": "Speed through water",
+        "environment.depth.belowTransducer": "Depth below transducer", "environment.depth.belowKeel": "Depth below keel",
+        "environment.depth.belowSurface": "Depth below surface", "environment.outside.temperature": "Outside temperature",
+        "environment.wind.speedApparent": "Apparent wind speed", "environment.wind.speedTrue": "True wind speed",
+    }
+    return known.get(path) or _bridge_label(path) or tidy(path)
+
+
+def _web_reading_value(value: Any, unit: str) -> str:
+    if isinstance(value, bool) or not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", str(value)):
+        return str(value)
+    if unit in ("%", "V", "A", "RPM", "rpm", "W", "°C", "°F", "F", "kn", "ft", "m"):
+        return f"{float(value):.2f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
+def _answer_reading_evidence(
+    context: dict[str, Any], plan: dict[str, Any], *,
+    bridge_row: Callable[[str, Any, str, Any], str | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Keep source times separate from the answer time, including untimed readings."""
+    signals = set(plan.get("signals") or [])
+    # The bridge may be asked for a reading before the planner has identified a
+    # signal.  Its callback still performs the closed-schema validation, so it
+    # is safe to omit only the concept-term filter in that case.  Keep the web
+    # evidence contract unchanged: no planned signals means no evidence.
+    if not signals and bridge_row is None:
+        return []
+    terms = {f" {normalize_match_text(term)} " for signal in signals
+             for term in _EVIDENCE_TERMS.get(signal, (signal,)) if term}
+    out = []
+    pref = display_units.preference(setting_value)
+
+    def add(label, name, value, unit, when, source, source_key, explicit_signals=(), *, raw=None):
+        if value is None or len(out) >= 8:
+            return
+        measurement = f" {normalize_match_text(f'{source_key} {name}')} "
+        if signals and not signals.intersection(explicit_signals) and not any(term in measurement for term in terms):
+            return
+        stamp = _reading_stamp(when)
+        if bridge_row is not None:
+            reading = bridge_row(source_key, value, unit, raw)
+            if reading is not None:
+                now = data_age.parse_timestamp(context.get("now_utc")) or dt.datetime.now(dt.timezone.utc)
+                age = data_age.classify(stamp, now)
+                out.append({"reading": f"{reading}, {_bridge_time(stamp)}", "source": source,
+                            "freshness": age.state, "historical": label.endswith(("history", "change")) or label == "Historical reading"})
+            return
+        # Only the on-boat view uses equipment names and raw source paths.
+        if label in ("Signal K reading", "Last known reading", "Unverified reading", "Historical reading"):
+            suffix = name.removeprefix(display_measurement_name(source_key))
+            name = _web_reading_label(source_key, context.get("profile") or {}) + suffix
+        elif source == "Home Assistant" and name in (source_key, display_measurement_name(source_key)):
+            name = _web_reading_label(source_key, {})
+        if label in ("Last known reading", "Unverified reading"):
+            name = f"{label}: {name}"
+        time_text = "time not reported"
+        if stamp:
+            today = dt.datetime.now(LOCAL_TZ).date()
+            day = "today" if stamp.date() == today else f"{stamp:%b} {stamp.day},"
+            time_text = f"{day} {stamp:%H:%M}"
+        shown = f"{_web_reading_value(value, unit)} {unit or ''}".strip()
+        out.append({"label": name, "detail": f"{shown} · {source} · {time_text}",
+                    "value": shown, "source": source,
+                    "title": f"{source_key} · {when if stamp else time_text}",
+                    "reading": f"{name}: {shown}, {time_text}", "observed_at": stamp.timestamp() if stamp else None})
+
+    battery = context.get("battery_voltage") or {}
+    voltage = battery.get("voltage") or {}
+    add("Battery history", "Latest battery voltage", voltage.get("latest"), "V",
+        battery.get("last_sample_utc") or battery.get("last_sample_local"), "InfluxDB", "battery voltage", {"battery"})
+    for key, label in (("min", "Lowest"), ("max", "Highest")):
+        add("Battery history", f"{label} battery voltage", voltage.get(key), "V",
+            voltage.get(f"{key}_time_utc") or voltage.get(f"{key}_time_local"), "InfluxDB", "battery voltage", {"battery"})
+    for key in ("engine_run_history", "engine_first_run"):
+        sample = (context.get(key) or {}).get("selected") or {}
+        add("Engine history", sample.get("engine_label") or "Engine speed", sample.get("rpm"), "RPM",
+            sample.get("time_utc") or sample.get("time_local"), "InfluxDB", "propulsion revolutions", {"engine", "rpm"})
+    shore = (context.get("shore_power_history") or {}).get("latest_matching_change") or {}
+    add("Power history", "Shore power", shore.get("state"), "", shore.get("last_changed_utc") or shore.get("last_changed_local"), "Home Assistant", "shore power", {"shore_power"})
+    fuel = context.get("fuel_usage") or {}
+    add("Fuel history", "Fuel used through the last running sample", (fuel.get("totals") or {}).get("total_liters"), "L",
+        fuel.get("last_running_sample_utc") or fuel.get("last_running_sample_local"), "InfluxDB", "fuel usage", {"fuel_rate"})
+    economy = context.get("fuel_economy") or {}
+    for key, label, unit in (("fuel_liters", "Fuel used", "L"), ("distance_nm", "Distance", "NM")):
+        add("Trip history", label, (economy.get("totals") or {}).get(key), unit,
+            economy.get("last_running_sample_utc") or economy.get("last_running_sample_local"), "InfluxDB", f"trip {key}", {"trip", "fuel_rate"})
+    latest = (context.get("solar_inference") or {}).get("latest_observation") or {}
+    source_time = latest.get("source_observed_at")
+    if latest.get("source_timestamp_quality") == "verified" and isinstance(source_time, (int, float)):
+        source_time = dt.datetime.fromtimestamp(source_time, dt.timezone.utc)
+    else:
+        source_time = None
+    for key, label, unit in (("battery_power_w", "Battery power", "W"), ("battery_current_a", "Battery current", "A"),
+                             ("battery_voltage_v", "Battery voltage", "V")):
+        add("Battery history", label, latest.get(key), unit, source_time, "Signal K", label.lower(), {"solar"})
+    for entity, events in ((context.get("ha_event_history") or {}).get("entities") or {}).items():
+        if not isinstance(events, dict):
+            continue
+        for event in reversed(events.get("transitions") or []):
+            add("Home Assistant change", events.get("friendly_name") or display_measurement_name(entity),
+                event.get("state"), "", event.get("time_utc") or event.get("time_local"), "Home Assistant", entity)
+    history = context.get("influx_history") or {}
+    for bucket in (history.get("buckets") or {}).values():
         if not isinstance(bucket, dict):
             continue
-        for measurement, stats in (bucket.get("numeric_summary") or {}).items():
-            if not isinstance(stats, dict) or not any(stats.get(key) for key in ("min_time_local", "max_time_local")):
+        for path, stats in (bucket.get("numeric_summary") or {}).items():
+            if not isinstance(stats, dict):
                 continue
-            unit = (bucket.get("units") or {}).get(measurement, "")
-            for key, label in (("min", "minimum"), ("max", "maximum")):
-                stamp = stats.get(f"{key}_time_local")
-                if stamp and stats.get(key) is not None:
-                    out.append({"label": "Historical extrema", "detail": f"{display_measurement_name(measurement)} {label}: {stats[key]} {unit}".strip() + f" — {bucket_name} at {stamp}"})
+            unit = (bucket.get("units") or {}).get(path, "")
+            latest_key = "latest" if stats.get("latest") is not None else "last"
+            fields = (("min", "minimum"), ("max", "maximum"), (latest_key, "latest"))
+            if all(stats.get(key) is None for key, _ in fields):
+                fields = (("avg", "average"),)
+            for key, label in fields:
+                value = stats.get(key)
+                if value is None:
+                    continue
+                shown = display_units.display_value(path, value, pref, unit)
+                add("Historical reading", f"{display_measurement_name(path)} {label}", shown,
+                    display_units.unit_for_measurement(path, pref, unit),
+                    stats.get(f"{key}_time_utc") or stats.get(f"{key}_time_local"), "InfluxDB", path, raw=value)
             if len(out) >= 8:
                 return out
+    ha = context.get("ha_telemetry") or {}
+    seen = set()
+    for item in (ha.get("unavailable") or []) + (ha.get("stale_over_6h") or []) + (ha.get("matched") or []):
+        if not isinstance(item, dict) or item.get("entity_id") in seen:
+            continue
+        if item.get("entity_id"):
+            seen.add(item["entity_id"])
+        add("Home Assistant reading", item.get("friendly_name") or item.get("entity_id") or "Reading",
+            item.get("state"), item.get("unit"), item.get("last_updated") or item.get("last_updated_local"), "Home Assistant", item.get("entity_id") or "")
+    snapshot = context.get("current_telemetry") or {}
+    for target in (snapshot.get("ais") or {}).get("targets") or []:
+        if isinstance(target, dict):
+            add("AIS reading", "Distance to nearby boat", target.get("distance_nm"), "NM",
+                target.get("position_timestamp_utc"), "Signal K", "ais distance", {"ais"})
+    for path, value in (snapshot.get("values") or {}).items():
+        unit = (snapshot.get("units") or {}).get(path, "")
+        shown = display_units.display_value(path, value, pref, unit) if isinstance(value, (int, float)) else value
+        state = (snapshot.get("freshness") or {}).get(path)
+        label = {"stale": "Last known reading", "future": "Unverified reading"}.get(state, "Signal K reading")
+        add(label, display_measurement_name(path), shown, display_units.unit_for_measurement(path, pref, unit),
+            (snapshot.get("timestamps") or {}).get(path), "Signal K", path, raw=value)
+        if len(out) >= 8:
+            return out
+    for entity, item in (context.get("ha_states") or {}).items():
+        if entity in seen or not isinstance(item, dict):
+            continue
+        # A position-named Home Assistant attribute dictionary may have
+        # been removed during minimization. Do not relabel its state as safe.
+        attrs = item.get("attributes", {})
+        if not isinstance(attrs, dict):
+            continue
+        add("Home Assistant reading", attrs.get("friendly_name") or display_measurement_name(entity),
+            item.get("state"), attrs.get("unit_of_measurement"), item.get("last_updated") or item.get("last_updated_local"), "Home Assistant", entity)
     return out
+
+
+def _bridge_time(value: Any) -> str:
+    stamp = _reading_stamp(value)
+    return stamp.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if stamp else "time not reported"
+
+
+def build_bridge_context(context: dict[str, Any], coords: set[str]) -> tuple[dict[str, Any], bool]:
+    """Project local evidence onto a closed schema before any provider sees it.
+
+    No source dictionaries, computed prose, prior turns or free-form query
+    plans cross this boundary. Even old conversations only inform local routing.
+    """
+    withheld = False
+
+    def bridge_row(key, value, unit, raw):
+        nonlocal withheld
+        # Angles remain location-sensitive on both sides of conversion. For a
+        # canonical, range-checked non-angle reading, a coincidental voltage,
+        # temperature, or other scalar equal to a latitude is not a location.
+        reading = _bridge_reading(key, value, unit, coords, raw=raw)
+        if reading is None:
+            withheld = True
+        return reading
+
+    plan = context.get("query_plan") or {}
+    rows = _answer_reading_evidence(context, plan, bridge_row=bridge_row)
+    safe = {"_bridge": True, "readings": rows}
+    now = data_age.parse_timestamp(context.get("now_utc"))
+    if now:
+        safe["now_utc"] = now.isoformat()
+    snapshot = context.get("current_telemetry") or {}
+    notifications = snapshot.get("active_notifications")
+    if isinstance(notifications, (dict, list)) and not snapshot.get("signalk_error") and (
+        notifications or snapshot.get("available_path_count")
+    ):
+        safe["active_notification_count"] = len(notifications)
+    watch = (context.get("ha_states") or {}).get("sensor.boat_watch_summary") or {}
+    if watch.get("state"):
+        safe["watch_ok"] = status_model.classify("Boat watch", watch["state"]) == "ok"
+    # Only the topic of a follow-up may be carried forward. Prior text can
+    # include locations even if it came from an earlier version of this bot.
+    if context.get("interpreted_question"):
+        safe["topics"] = sorted(set(plan.get("signals") or []) & {
+            "battery", "bilge", "depth", "engine", "fuel_level", "rpm", "shore_power", "solar", "tank", "temperature",
+        })
+    return safe, withheld
+
+
+def _bridge_sensor_answer(context: dict[str, Any]) -> str | None:
+    """Render sensor names, states and times from fixed labels and parsed values only."""
+    if "freshness" in (context.get("question_type") or {}).get("concepts", []):
+        unavailable = (context.get("ha_telemetry") or {}).get("unavailable") or []
+        if unavailable:
+            lines = []
+            for row in unavailable[:8]:
+                label = _bridge_label(row.get("entity_id"))
+                state = row.get("state")
+                if label and state in ("unavailable", "unknown"):
+                    when = _bridge_time(row.get("last_updated") or row.get("last_updated_local"))
+                    lines.append(f"- {label}: {state}, since {when}")
+            if len(lines) < len(unavailable):
+                lines.append(BRIDGE_ON_BOARD)
+            return "\n".join(lines)
+    plan = context.get("query_plan") or {}
+    if plan.get("operation") in ("transition", "event_count", "duration"):
+        entities = (context.get("ha_event_history") or {}).get("entities") or {}
+        for key, item in entities.items():
+            events = item.get("transitions") or []
+            if not events:
+                continue
+            label = _bridge_label(key)
+            if not label or any(event.get("state") not in _BRIDGE_STATES for event in events):
+                return BRIDGE_ON_BOARD
+            transitions = [{"state": event["state"], "time_utc": event.get("time_utc"),
+                            "time_local": _bridge_time(event.get("time_utc") or event.get("time_local"))}
+                           for event in events]
+            return answer_from_event_history({
+                "query_plan": plan,
+                "ha_event_history": {"entities": {label: {"transitions": transitions}}},
+            })
+    return None
+
+
+def bridge_experience(
+    message: str, context: dict[str, Any], answer: str | None = None, answered_at: dt.datetime | None = None,
+    *, known_coordinates: set[str] | None = None,
+) -> dict[str, Any]:
+    """Use only local, fixed-format answers or a model given the bridge allowlist."""
+    coords = position_values(context) | (known_coordinates or set())
+    vessel = (context.get("boat_facts") or {}).get("vessel") or {}
+    private_values = _own_identity_values(context)
+    for source in (vessel, context.get("profile") or {}):
+        for key in ("registration", "registration_number", "home_port"):
+            value = str(source.get(key) or "").strip()
+            if value and value.upper() != "UNSET":
+                private_values.add(value)
+
+    def bridge_text(text: str) -> str:
+        text = redact_coordinates(text, coords).strip()
+        for value in sorted(private_values, key=len, reverse=True):
+            text = re.sub(re.escape(value), "[withheld]", text, flags=re.I)
+        return text
+
+    plan = context.get("query_plan") or {}
+    location_question = question_needs_position(message, context)
+    safe, withheld = ({}, True) if location_question else build_bridge_context(context, coords)
+    rows = safe.get("readings", [])
+    if isinstance(answer, ModelUnavailable):
+        external = answer
+    elif location_question:
+        external = BRIDGE_LOCATION
+    elif re.fullmatch(
+        r"(?:trip summar(?:y|ies)|give me a trip summary|summar(?:ize|ise) (?:my|our|the) trip|"
+        r"(?:last|previous) trip summary|"
+        r"(?:show(?: me)?|summar(?:ize|ise)|review|report) (?:(?:my|our|the) )?(?:last|previous) trip|"
+        r"(?:what happened (?:during|on)|give me (?:a )?(?:detailed )?report for|give me a summary of) "
+        r"(?:(?:my|our|the) )?(?:last|previous) trip)[?.!]*",
+        " ".join(message.lower().split()),
+    ):
+        external = "Trip summaries are available in Boat Chat on the boat."
+        rows = []
+    elif ((context.get("question_type") or classify_question(message)).get("identity")
+          or re.search(r"\b(?:registration|(?:boat|vessel)['’]s name)\b", message, re.I)):
+        name = vessel.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = BOAT_NAME
+        external = f"The boat is {name.strip()}. Other details are in Boat Chat on the boat."
+        rows = []
+    elif _health_question(message) or "brief" in message.lower() or message.lower() == "show active warnings":
+        with profile_runtime.scope(runtime=context.get("_profile_runtime")):
+            external = answer_from_briefing(message, context, bridge=True) or _bridge_status(context)
+        withheld |= bool(context.get("ha_states") or (context.get("current_telemetry") or {}).get("alarm_summary"))
+    elif context.get("profile_diagnostic"):
+        external = BRIDGE_ON_BOARD
+    elif sensor_answer := _bridge_sensor_answer(context):
+        external = sensor_answer
+    else:
+        if answer is None:
+            safe = dict(safe)
+            safe["_bridge"] = True
+            answer = generate_answer(bridge_text(message), safe)
+        external = answer
+        if BRIDGE_LOCATION_TEXT_RE.search(answer):
+            external = BRIDGE_LOCATION
+            withheld = True
+    failed = isinstance(external, ModelUnavailable)
+    redacted = bridge_text(external)
+    history = [{"role": "user", "content": context.get("interpreted_question") or message}]
+    followups = [prompt for prompt in _answer_followups(context, plan)
+                 if not question_needs_position(effective_question(prompt, history), {})]
+    return {
+        "answer": redacted,
+        **({"error": redacted} if failed else {}),
+        "answered_at": _bridge_time(answered_at or dt.datetime.now(dt.timezone.utc)),
+        "readings": [row["reading"] for row in rows[:5]],
+        **({"readings_withheld": True} if withheld or len(rows) > 5 or redacted != external else {}),
+        "experience": {"followups": followups},
+    }
 
 
 def model_catalog() -> dict[str, Any]:
@@ -5686,12 +6355,14 @@ def model_call_error(message: str, context: dict[str, Any], reason: str, raise_o
 
 def fallback_answer(message: str, context: dict[str, Any], reason: str | None = None) -> str:
     if reason:
-        return "I gathered the available boat data, but the answer model is temporarily unavailable. Please try again shortly."
+        return ModelUnavailable("The answer model is temporarily unavailable. Try again shortly.")
     return "I gathered the available boat data, but no answer model is configured."
 
 
 def _generate_answer(message: str, context: dict[str, Any]) -> str:
     """Keep exact calculations while honoring requests for richer answers."""
+    if context.get("_bridge"):
+        return call_model(message, context)
     if context.get("profile_diagnostic"):
         return str(context["profile_diagnostic"])
     if context.get("question_type", {}).get("fuel_balance_complex") and not profile_runtime.legacy_pair(context.get("profile") or profile_runtime.current()["profile"]):
@@ -5733,10 +6404,14 @@ def _generate_answer(message: str, context: dict[str, Any]) -> str:
     )
     if deterministic and not rich_answer:
         return deterministic
+    if deterministic and deterministic.startswith(status_model.NO_CHECKS):
+        # Setup guidance is a deterministic safety/status result. Do not let
+        # a rich model response turn the absence of checks into reassurance.
+        return deterministic
     if deterministic:
         context["computed_answer"] = deterministic
     answer = call_model(message, context)
-    if deterministic and answer.startswith("I gathered the available boat data, but"):
+    if deterministic and (isinstance(answer, ModelUnavailable) or answer.startswith("I gathered the available boat data, but")):
         return deterministic
     return answer
 
@@ -5866,7 +6541,7 @@ def build_prompt(message: str, context: dict[str, Any], max_chars: int = 50000) 
     # KV cache for a shared prompt prefix, so keeping the stable content up
     # front makes repeat questions much faster. Compact separators cut ~25% of
     # the JSON tokens versus indent=2.
-    prompt_context = compact_context(context)
+    prompt_context = context if context.get("_bridge") else compact_context(context)
     context_json = serialize_context_with_budget(prompt_context, max_chars)
     mode=context.get("answer_mode","concise")
     if context.get("question_type", {}).get("outing_briefing"):
@@ -5874,7 +6549,9 @@ def build_prompt(message: str, context: dict[str, Any], max_chars: int = 50000) 
     else:
         instruction={"concise":"Answer every part of the question; keep simple answers concise and give complex questions enough explanation.","explain":"Explain the evidence and calculation clearly.","diagnose":"Organize the answer as observations, likely causes, and checks.","checklist":"Return a short actionable checklist."}.get(mode,"Answer every part of the question; keep simple answers concise and give complex questions enough explanation.")
     instruction += " When citing a reading, include its value, unit, source, and exact source time from the context. If the source time is unavailable, say the time is unavailable; never use request time as reading time."
-    if context.get("_location_withheld"):
+    if context.get("_bridge"):
+        instruction += " " + BRIDGE_RULE
+    elif context.get("_location_withheld"):
         instruction += " Location context was withheld for privacy. Say explicitly that location context was withheld if the question depends on location, weather, tide, navigation, route, or nearby vessels. Do not infer or reconstruct it."
     # The request-time line follows the (size-limited) context JSON, so it cannot be
     # trimmed away and does not disturb the cacheable prefix.
@@ -5884,6 +6561,8 @@ def build_prompt(message: str, context: dict[str, Any], max_chars: int = 50000) 
 def request_time_line(context: dict[str, Any]) -> str:
     now = data_age.parse_timestamp(context.get("now_utc")) or dt.datetime.now(dt.timezone.utc)
     clock = (context.get("current_telemetry") or {}).get("clock_status") if isinstance(context.get("current_telemetry"), dict) else None
+    if context.get("_bridge"):
+        return f"Request time: {now:%Y-%m-%d %H:%M UTC}."
     local = now.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M %Z")
     return f"Request time: {local} ({now.isoformat().replace('+00:00', 'Z')}). Boat clock: {clock if clock in ('ok', 'unverified', 'suspect') else 'unverified'}."
 
@@ -5954,7 +6633,7 @@ def build_cli_prompt(message: str, context: dict[str, Any]) -> str:
         "local context and telemetry. Do not run shell commands, browse, edit files, or inspect the filesystem. "
         "Use only the supplied prompt and context. Return only the user-facing answer.\n\n"
         "System rules:\n"
-        + system_prompt()
+        + system_prompt(context)
         + "\n\n"
         + build_prompt(message, context, max_chars=max_chars)
     )
@@ -5986,7 +6665,7 @@ def call_openai_compatible(
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": system_prompt()},
+            {"role": "system", "content": system_prompt(context)},
             {"role": "user", "content": build_prompt(message, context)},
         ],
         "temperature": 0.2,
@@ -6015,14 +6694,14 @@ def call_openai(
     if not api_key:
         return model_call_error(message, context, "OpenAI is selected but OPENAI_API_KEY is not configured.", raise_on_error)
     model = model or setting_value("BOAT_CHAT_MODEL", DEFAULT_OPENAI_MODEL) or DEFAULT_OPENAI_MODEL
-    web_search = setting_enabled("BOAT_CHAT_WEB_SEARCH", False)
+    web_search = not context.get("_bridge") and setting_enabled("BOAT_CHAT_WEB_SEARCH", False)
     if web_search:  # direct callers too: identity and position never go to a prompt that can reach a search tool
         message = redact_coordinates(message, position_values(context))
         context = minimized_context(message, context)
     payload = {
         "model": model,
         "input": [
-            {"role": "system", "content": system_prompt() + (UNTRUSTED_TELEMETRY_RULE if web_search else "")},
+            {"role": "system", "content": system_prompt(context) + (UNTRUSTED_TELEMETRY_RULE if web_search else "")},
             {"role": "user", "content": build_prompt(message, context)},
         ],
     }
@@ -6108,7 +6787,7 @@ def call_bedrock(
         return model_call_error(message, context, "Bedrock is selected but BOAT_CHAT_MODEL is not set to a Bedrock model ID.", raise_on_error)
 
     payload = {
-        "system": [{"text": system_prompt()}],
+        "system": [{"text": system_prompt(context)}],
         "messages": [{"role": "user", "content": [{"text": build_prompt(message, context)}]}],
         "inferenceConfig": {
             "temperature": 0.2,
@@ -6173,7 +6852,7 @@ def call_google(
 ) -> str:
     model = model or setting_value("BOAT_CHAT_MODEL", DEFAULT_GOOGLE_MODEL) or DEFAULT_GOOGLE_MODEL
     payload = {
-        "system_instruction": {"parts": [{"text": system_prompt()}]},
+        "system_instruction": {"parts": [{"text": system_prompt(context)}]},
         "contents": [{"role": "user", "parts": [{"text": build_prompt(message, context)}]}],
         "generationConfig": {
             "temperature": 0.2,
@@ -6241,8 +6920,9 @@ def call_ollama(
         "messages": [
             {
                 "role": "system",
-                "content": system_prompt()
-                + " Be concise. For health questions, answer from ha_states first, especially boat_health_summary, boat_ok, and boat_watch_summary.",
+                "content": system_prompt(context)
+                + ("" if context.get("_bridge") else
+                   " Be concise. For health questions, answer from ha_states first, especially boat_health_summary, boat_ok, and boat_watch_summary."),
             },
             {
                 "role": "user",
@@ -6489,7 +7169,7 @@ def call_provider(
         tokens = reported or 0
         if reported is None and answer is not None:  # CLIs and responses without usage: ~4 characters per token
             try:
-                tokens = chat_budget.estimate_tokens(system_prompt(), build_prompt(message, context), answer)
+                tokens = chat_budget.estimate_tokens(system_prompt(context), build_prompt(message, context), answer)
             except Exception:
                 tokens = chat_budget.estimate_tokens(message, answer)
         if tokens:
@@ -6596,11 +7276,11 @@ def call_model(message: str, context: dict[str, Any]) -> str:
                     raise_on_error=True,
                     fallback=True,
                 )
-                return (
-                    f"{answer}\n\n"
+                note = "A backup answer service was used." if context.get("_bridge") else (
                     f"Provider note: primary {provider} failed, so this answer used fallback "
                     f"{fallback_provider}/{setting_value('BOAT_CHAT_FALLBACK_MODEL', DEFAULT_OLLAMA_FALLBACK_MODEL) or DEFAULT_OLLAMA_FALLBACK_MODEL}."
                 )
+                return f"{answer}\n\n{note}"
             except ModelCallError as fallback_error:
                 return fallback_answer(
                     message,
@@ -6914,8 +7594,12 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             return True
 
     def bridge_request(self) -> bool:
-        """True for the Telegram bridge: loopback, its header, no proxy headers, and the access code when one is set."""
-        if (self.headers.get(BRIDGE_HEADER) or "").strip().lower() != "telegram":
+        """Request the restrictive response format. This confers no session privileges."""
+        return (self.headers.get(BRIDGE_HEADER) or "").strip().lower() == "telegram"
+
+    def bridge_session_allowed(self) -> bool:
+        """Only the direct local bridge may read, write or clear Telegram sessions."""
+        if not self.bridge_request():
             return False
         try:
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:
@@ -6932,7 +7616,7 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         """Stored session id for this caller, or "" (no stored session). Web ids are bound to the caller; telegram: ids to the bridge."""
         text = str(raw or "").strip()
         if text.lower().startswith(TELEGRAM_SESSION_PREFIX):
-            return session_store.normalize_session_id(text) if self.bridge_request() else ""
+            return session_store.normalize_session_id(text) if self.bridge_session_allowed() else ""
         session_id = session_store.normalize_session_id(text)
         if not session_id or len(session_id) > MAX_WEB_SESSION_ID_CHARS:
             return ""
@@ -7031,6 +7715,7 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                     "provider": configured_provider(),
                     "fallback_provider": configured_fallback_provider(),
                     "models": active_models(),
+                    "ollama_local": ollama_endpoint()[1] if "ollama" in (configured_provider(), configured_fallback_provider()) else False,
                     "settings_token_required": bool((setting_value("BOAT_CHAT_SETTINGS_TOKEN") or "").strip()),
                     "access_token_required": access_token_required(),
                     "memory": memory_index.status() if self.access_allowed() else {"available": memory_index.db_path().exists()},
@@ -7058,7 +7743,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error":"insights require BOAT_CHAT_ACCESS_TOKEN"}); return
             self.send_json(200, experience_insights()); return
         elif path == "/api/capabilities":
-            self.send_json(200, capabilities_payload()); return
+            runtime = profile_runtime.current() if self.access_allowed() else {}
+            self.send_json(200, capabilities_payload(None if runtime.get("legacy") else runtime.get("profile")))
+            return
         else:
             self.send_static(self.static_target(path))
 
@@ -7155,7 +7842,7 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             self.send_json(401, {"error": "invalid or missing X-Boat-Chat-Token header"})
             return
         if not self.rate_limit_allowed():
-            self.send_json(429, {"error": "Too many requests; try again in a minute"})
+            self.send_json(429, {"error": "Too many requests. Try again in a minute."})
             return
         # Read and validate the body before taking a chat slot, so a client that never sends it holds no slot.
         try:
@@ -7168,10 +7855,10 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "message is required"})
             return
         if len(message) > MAX_CHAT_MESSAGE_CHARS:
-            self.send_json(400, {"error": f"message must be at most {MAX_CHAT_MESSAGE_CHARS} characters"})
+            self.send_json(400, {"error": f"Shorten your question to {MAX_CHAT_MESSAGE_CHARS} characters or fewer."})
             return
         if not CHAT_SEMAPHORE.acquire(blocking=False):
-            self.send_json(429, {"error": "Boat Chat is busy; try again shortly"})
+            self.send_json(429, {"error": "Boat Chat is busy. Try again shortly."})
             return
         started = time.monotonic()
         request_id = hashlib.sha256(f"{time.time_ns()}:{self.client_address[0]}".encode()).hexdigest()[:12]
@@ -7183,39 +7870,44 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 self.log_message("request_id=%s could not read the session: %s", request_id, exc)
                 stored = {"turns": [], "query_plan": {}}
             history = sanitize_conversation_history(payload.get("history")) or sanitize_conversation_history(stored.get("turns"))
-            context = collect_context(message, history=history, prior_query_plan=stored.get("query_plan"))
-            answer_mode=str(payload.get("answer_mode","concise")).lower()
-            context["answer_mode"] = answer_mode if answer_mode in {"concise","explain","diagnose","checklist"} else "concise"
-            answer = generate_answer(message, context)
+            bridge = self.bridge_request()
+            if bridge:
+                coords: set[str] = set()
+                context = collect_context(message, history=history, bridge_coordinates=coords)
+                response = bridge_experience(message, context, known_coordinates=coords)
+                answer = response["answer"]
+                failed = "error" in response
+            else:
+                context = collect_context(message, history=history, prior_query_plan=stored.get("query_plan"))
+                answer_mode = str(payload.get("answer_mode", "concise")).lower()
+                context["answer_mode"] = answer_mode if answer_mode in {"concise","explain","diagnose","checklist"} else "concise"
+                answer = generate_answer(message, context)
+                answered_at = dt.datetime.now(LOCAL_TZ)
+                failed = isinstance(answer, ModelUnavailable)
             elapsed_ms = int((time.monotonic() - started) * 1000)
             # The answer is finished: a failed history write is logged, never turned into an error for the caller.
             try:
-                session_store.append_exchange(session_id, message, answer, context.get("query_plan", {}))
+                if not failed:
+                    session_store.append_exchange(session_id, message, answer, {} if bridge else context.get("query_plan", {}))
             except Exception as exc:
                 self.log_message("request_id=%s could not save the session: %s", request_id, exc)
             try:
-                session_store.record_request(request_id, session_id, hashlib.sha256(message.encode()).hexdigest(), context.get("query_plan", {}), context.get("context_profile", {}), elapsed_ms, "answered")
+                session_store.record_request(request_id, session_id, hashlib.sha256(message.encode()).hexdigest(), context.get("query_plan", {}), context.get("context_profile", {}), elapsed_ms, "error" if failed else "answered")
             except Exception as exc:
                 self.log_message("request_id=%s could not record the request: %s", request_id, exc)
             self.log_message("request_id=%s elapsed_ms=%s signals=%s history=%s", request_id, elapsed_ms, context.get("query_plan", {}).get("signals"), context.get("query_plan", {}).get("historical"))
-            if self.bridge_request():
-                # Telegram needs only the reply and follow-up buttons, never source payloads or debug context.
-                coords = position_values(context)
-                external_answer = redact_coordinates(answer, coords)
-                if question_needs_position(message, context):
-                    external_answer = "Boat location is available in Boat Chat on the boat."
-                followups = answer_experience(context)["followups"]
-                self.send_json(200, {
-                    "answer": external_answer,
-                    "experience": {"followups": [redact_coordinates(prompt, coords) for prompt in followups]},
-                    "request_id": request_id,
-                })
+            if bridge:
+                self.send_json(200, {**response, "bridge": "telegram", "request_id": request_id})
             else:
-                self.send_json(200, {"answer":answer,"context":self.safe_context(context),"experience":answer_experience(context),"request_id":request_id})
+                self.send_json(503 if failed else 200, {
+                    ("error" if failed else "answer"): answer, "answered_at": answered_at.isoformat(),
+                    "context": self.safe_context(context), "experience": answer_experience(context), "request_id": request_id,
+                })
         except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self.send_json(400, {"error": "Invalid Boat Chat request." if self.bridge_request() else str(exc)})
         except Exception as exc:
-            self.send_json(500, {"error": "Boat Chat could not answer." if self.bridge_request() else str(exc)})
+            self.log_message("request_id=%s chat failed: %s", request_id, type(exc).__name__)
+            self.send_json(500, {"error": "Boat Chat could not finish your question. Try again shortly."})
         finally:
             CHAT_SEMAPHORE.release()
 

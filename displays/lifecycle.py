@@ -24,6 +24,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import catalog as catalog_mod  # noqa: E402
 import mqtt_auth  # noqa: E402
 import schema  # noqa: E402
 import topics  # noqa: E402
@@ -45,6 +46,13 @@ GENERATED_SECRETS = {
 }
 STATUS_WAIT_S = 3
 SANITIZE_MAX = 40
+
+
+def _natural_path_key(path: str) -> tuple:
+    """Sort battery instance names naturally, so numeric ids use numeric order."""
+    import re
+    return tuple((0, int(part)) if part.isdigit() else (1, part.casefold())
+                 for part in re.split(r"(\d+)", path))
 
 
 class LifecycleError(Exception):
@@ -314,14 +322,61 @@ def default_page(registry: dict, config: dict, board_id: str) -> dict:
     return {"title": "Main", "layout": layout, "items": instruments[:specs[layout]["capacity"]]}
 
 
-def add(ctx: Context, display_id: str, board: str, name: str | None = None,
+def starter_page(ctx: Context, registry: dict, config: dict, board_id: str) -> dict:
+    """Add generic first-page values without changing any saved instrument definition."""
+    units = catalog_mod.normalize_units(ctx.env.get("BOAT_UNITS"))
+    saved_batteries = sorted(
+        (definition.get("path") for definition in (config.get("instruments") or {}).values()
+         if isinstance(definition, dict) and catalog_mod.match_path(
+             "electrical.batteries.*.voltage", definition.get("path", ""))),
+        key=_natural_path_key)
+    live = None
+    if not saved_batteries and ctx.env.get("SIGNALK_URL"):
+        token = ctx.env.get("DISPLAYS_SIGNALK_TOKEN") or ctx.env.get("SIGNALK_READ_TOKEN", "")
+        live = catalog_mod.fetch_live(ctx.env["SIGNALK_URL"], token)
+    leaves = (live or {}).get("leaves", []) if (live or {}).get("ok") else []
+    batteries = sorted((leaf["path"] for leaf in leaves
+                        if catalog_mod.match_path("electrical.batteries.*.voltage", leaf["path"])),
+                       key=_natural_path_key)
+    # Prefer an owner's saved definition, then a live path, then the common numeric instance.
+    battery = saved_batteries[0] if saved_batteries else (batteries[0] if batteries else "electrical.batteries.0.voltage")
+    try:
+        entries = {entry["key"]: entry for entry in catalog_mod.load_catalog()["entries"]}
+    except (OSError, ValueError) as exc:
+        raise LifecycleError("Cannot read the display catalogue. Check displays/catalog.json "
+                             "or reinstall VesselStack, then try again.", 2) from exc
+    items = []
+    for key, path in (("sog", "navigation.speedOverGround"),
+                      ("depth", "environment.depth.belowTransducer"),
+                      ("batt_voltage", battery), ("cog", "navigation.courseOverGroundTrue")):
+        entry = entries[key]
+        conversion, unit = catalog_mod.resolve_quantity(entry["quantity"], units)
+        row = {"kind": "instrument", "id_stem": key, "path": path,
+               "label": {"sog": "SOG", "depth": "Depth", "batt_voltage": "Battery", "cog": "Course"}[key],
+               "convert": conversion, "unit": unit, "precision": entry["precision"],
+               "stale_after_s": entry["stale_after_s"]}
+        item_id, definition = catalog_mod.materialise(row, config, units)
+        config["instruments"][item_id] = definition
+        items.append(item_id)
+    page = default_page(registry, config, board_id)
+    capacity = schema.layout_specs(registry)[page["layout"]]["capacity"]
+    page["items"] = items[:capacity]
+    if not saved_batteries and not batteries:
+        ctx.out("Choose your battery voltage reading in the Displays tab of the Control Panel. "
+                "Until then, the Battery tile uses battery 0 and may have no reading.")
+    return page
+
+
+def add(ctx: Context, display_id: str, board: str | None = None, name: str | None = None,
         home_assistant_api: bool = False) -> None:
     if not schema.DISPLAY_ID.fullmatch(display_id):
         raise LifecycleError("display id must match ^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$ (lowercase letters, "
                              "digits and hyphens, starting with a letter)", 2)
     registry = load_registry()
+    if board is None and len(registry["boards"]) == 1:
+        board = next(iter(registry["boards"]))
     if board not in registry["boards"]:
-        raise LifecycleError(f"unknown board {board!r}; supported: "
+        raise LifecycleError(f"choose a board with --board BOARD; supported: "
                              f"{', '.join(sorted(registry['boards']))}", 2)
     _require_root(ctx, "add")
     _check_sync_env(ctx)
@@ -332,11 +387,7 @@ def add(ctx: Context, display_id: str, board: str, name: str | None = None,
         if display_id in config["displays"]:
             raise LifecycleError(f"display {display_id!r} already exists; use 'rotate' to issue "
                                  "new credentials or 'remove' first", 2)
-        if not config["instruments"]:
-            raise LifecycleError(
-                f"{DISPLAYS_NAME} has no instruments to show; add at least one instrument "
-                "(see displays/displays.example.json) and run add again", 2)
-        page = default_page(registry, config, board)
+        page = starter_page(ctx, registry, config, board)
         entry = {"name": name if name is not None else display_id.replace("-", " ").title(),
                  "board": board}
         if home_assistant_api:
@@ -351,7 +402,8 @@ def add(ctx: Context, display_id: str, board: str, name: str | None = None,
     ctx.out(f"MQTT username: {username} (the password is generated and stored in "
             f"{mqtt_auth.SECRETS_NAME}; it is never printed)")
     ctx.out("Next steps:")
-    ctx.out(f"  1. Edit the pages in {ctx.config_dir / DISPLAYS_NAME} and check with 'validate'.")
+    ctx.out(f"  1. Open the Displays tab of the Control Panel to choose your readings and pages. "
+            f"Alternatively, edit {ctx.config_dir / DISPLAYS_NAME} and check with 'validate'.")
     ctx.out("  2. Store the shared Wi-Fi credentials with 'vesselstackctl display wifi'.")
     ctx.out(f"  3. Generate the firmware project: 'vesselstackctl display export {display_id} "
             "--stdout' (see the README for building and flashing).")
