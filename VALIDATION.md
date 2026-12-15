@@ -18,6 +18,7 @@ you type yourself or replies that give your boat's name.
 
 **Still to verify**
 
+- The About dialog branding defect was found on the OfficeLab Raspberry Pi 4 running main at `4d8628f`. The fix has not yet been reinstalled there.
 - Installation on a physical Raspberry Pi and the shell tests that need root or Docker.
 - Live Grafana charts after unit substitution, a Home Assistant update with an existing low-battery automation and a physical instrument display.
 - Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.

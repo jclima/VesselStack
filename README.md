@@ -16,6 +16,7 @@ Use the [v0.13.0 pre-release](https://github.com/jclima/VesselStack/releases/tag
 
 - **Check your boat.** Home in the Control Panel shows your latest boat reading. Open **Boat data** to connect a source or check for a reading.
 - **Ask about your readings.** On the boat, Boat Chat shows the readings it used and their times. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed.
+- **Read the safety limit.** Boat Chat's About dialog keeps the VesselStack safety statement word for word when the page title uses your boat name.
 - **Manage your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
 
 VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.

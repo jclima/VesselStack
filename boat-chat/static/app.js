@@ -36,6 +36,11 @@ const capabilitiesContent = document.querySelector("#capabilities-content");
 const insightsDialog = document.querySelector("#insights-dialog");
 const insightsContent = document.querySelector("#insights-content");
 const aboutDialog = document.querySelector("#about-dialog");
+const aboutTitle = document.querySelector("#about-title");
+const aboutSafety = document.querySelector("#about-safety");
+const SAFETY_STATEMENT = "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.";
+aboutTitle.textContent = "About VesselStack";
+aboutSafety.textContent = SAFETY_STATEMENT;
 const providerLabels = {
   local: "On the boat",
   codex_cli: "Codex CLI",
@@ -1435,7 +1440,7 @@ function addWelcomeMessage() {
   addMessage(
     "assistant",
     "Ask about your boat, look into a change or review a trip.\n\n" +
-    "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data."
+    SAFETY_STATEMENT
   );
 }
 

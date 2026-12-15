@@ -20,6 +20,8 @@ count and whether the boat watch is OK.
 The bot relays only answers marked for Telegram. Telegram receives
 your question as typed and can receive your boat's name. Use Boat Chat on the
 boat for location, nearby vessels, trip summaries and watch details.
+The About dialog keeps the VesselStack safety statement word for word, even when the page
+title is rendered with your boat name.
 
 - **Operational impact.** The web chat endpoint `POST /api/chat` returns HTTP `503` when the answer model is unavailable. You can still inspect the readings. Boat Chat asks you to confirm a hosted provider before saving. Browser alerts work only while the page is open.
 - **Verify.** Ask about a known reading and open **Sources and reading times**. Check the time against your instrument.

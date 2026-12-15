@@ -165,6 +165,8 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & m
   trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
   inline note form.
+- **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
+  your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in
   this browser tab. Choose **Manage connection**, then **Disconnect** to forget it.
 - **Settings** (opens only once the current values have loaded) shows Models, Budgets, and the

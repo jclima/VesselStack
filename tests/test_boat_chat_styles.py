@@ -63,10 +63,15 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
 
     def test_safety_statement_is_available_in_about(self) -> None:
         statement = "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data."
-        self.assertIn(statement, INDEX)
-        self.assertIn(statement, APP)
+        self.assertNotIn(statement, INDEX)
+        self.assertEqual(APP.count(statement), 1)
+        self.assertIn('const SAFETY_STATEMENT = "' + statement + '";', APP)
+        self.assertIn('aboutSafety.textContent = SAFETY_STATEMENT', APP)
+        self.assertIn('aboutTitle.textContent = "About VesselStack"', APP)
         self.assertIn('id="about-open"', INDEX)
-        self.assertIn('id="about-dialog"', INDEX)
+        self.assertIn('id="about-dialog" aria-labelledby="about-title"', INDEX)
+        self.assertIn('id="about-title"', INDEX)
+        self.assertIn('id="about-safety"', INDEX)
         self.assertIn('id="about-close"', INDEX)
 
     def test_desktop_composer_keeps_style_and_ask_aligned(self) -> None:
