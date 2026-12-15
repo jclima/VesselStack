@@ -10,7 +10,7 @@ HARNESS = r"""
 const assert = require("node:assert/strict");
 const script = new (require("node:vm").Script)(
   require("node:fs").readFileSync("wizard/app.js", "utf8") +
-  "\nthis.wizard = {pages, state, stepNames, navNames, persist, problem};"
+  "\nthis.wizard = {pages, state, stepNames, navNames, persist, problem, renderInstallCommands};"
 );
 let draft;
 function load(elements = {}) {
@@ -21,6 +21,8 @@ function load(elements = {}) {
     window: {addEventListener() {}}, document: {
       querySelector: selector => elements[selector] || node,
       getElementById: id => elements["#" + id],
+      createElement: tagName => ({tagName, className: "", textContent: "", nodeType: 1}),
+      createTextNode: textContent => ({textContent, nodeType: 3}),
     },
     fetch: () => new Promise(() => {}), // Leave the system check pending.
   };
@@ -73,6 +75,24 @@ state.values.VESSELSTACK_UNTRUSTED_INTERFACE = 'wlan0';
 assert.ok(pages[3]().includes('The VesselStack firewall will block connections over wlan0.'));
 state.values.SIGNALK_VESSELTWIN_PRELOAD = 'true';
 assert.ok(pages[3]().includes('If available, VesselTwin for Signal K will be included but switched off. Nothing is sent.'));
+""")
+
+    def test_saved_commands_are_plain_text_with_exact_newlines(self):
+        self.run_node(r"""
+const commandList = {children: [], textContent: "", appendChild(child) { this.children.push(child); return child; }};
+const savedPath = {textContent: ""};
+const {state, renderInstallCommands} = load({"#install-commands": commandList, "#saved-config-path": savedPath});
+state.done = {saved: '/tmp/boat config/<unsafe>&value'};
+renderInstallCommands();
+assert.equal(savedPath.textContent, '/tmp/boat config/<unsafe>&value');
+assert.equal(commandList.children.map(child => child.textContent).join(""), [
+  'sudo ./install.sh --config /tmp/boat config/<unsafe>&value --dry-run',
+  '\n',
+  'sudo ./install.sh --config /tmp/boat config/<unsafe>&value --start',
+  '\n',
+  'sudo vesselstackctl doctor',
+].join(""));
+assert.equal(commandList.children.filter(child => child.nodeType === 1).length, 3);
 """)
 
     def test_dashboard_help_keeps_its_size_when_access_changes(self):

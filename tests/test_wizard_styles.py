@@ -45,7 +45,18 @@ class WizardStylesTests(unittest.TestCase):
         self.assertIsNotNone(pre)
         self.assertIn("white-space:pre-wrap", pre.group(1))
         self.assertIn("overflow-wrap:anywhere", pre.group(1))
-        self.assertIn("--config ${esc(d.saved)}", APP)
+        self.assertIn("--config ${savedPath}", APP)
+
+    def test_saved_commands_use_text_nodes_and_hanging_indents(self):
+        self.assertIn('id="install-commands" class="command-list"', APP)
+        self.assertIn("commands.forEach((command, index)", APP)
+        self.assertIn('line.textContent = command', APP)
+        self.assertIn('list.appendChild(document.createTextNode("\\n"))', APP)
+        self.assertRegex(CSS, r"\.command-list \{[^}]*white-space:normal;")
+        command_rule = re.search(r"\.command-list \.command-line \{([^}]*)\}", CSS)
+        self.assertIsNotNone(command_rule)
+        for declaration in ("display:block", "margin:.2rem 0", "padding-left:1rem", "text-indent:-1rem", "white-space:pre-wrap", "overflow-wrap:anywhere"):
+            self.assertIn(declaration, command_rule.group(1))
 
     def test_detail_summaries_match_field_label_size(self):
         summary = re.search(r"details > summary \{([^}]*)\}", CSS)

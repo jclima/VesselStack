@@ -70,6 +70,8 @@ label.choice .hint { margin:.25rem 0 0; font-size:.84rem; font-weight:400; }
 code,pre { font-family:var(--font-mono); background:var(--panel-2); border-radius:.5rem; }
 code { padding:.1rem .3rem; overflow-wrap:anywhere; }
 pre { padding:.9rem; overflow:auto; font-size:.85rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+.command-list { white-space:normal; }
+.command-list .command-line { display:block; margin:.2rem 0; padding-left:1rem; text-indent:-1rem; white-space:pre-wrap; overflow-wrap:anywhere; }
 details { margin-top:1.25rem; background:var(--panel); border:1px solid var(--line); border-radius:1rem; box-shadow:var(--shadow); }
 details > summary { display:flex; align-items:center; min-height:2.75rem; padding:.75rem 1.1rem; color:var(--ink); font-size:.88rem; font-weight:700; cursor:pointer; list-style:none; }
 details > summary::-webkit-details-marker { display:none; }

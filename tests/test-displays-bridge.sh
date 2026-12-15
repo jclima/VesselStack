@@ -61,8 +61,60 @@ SK_TOKEN=$(openssl rand -hex 16)
 HA_TOKEN=$(openssl rand -hex 16)
 HA_BAD_TOKEN=$(openssl rand -hex 16)
 COUNT=0
-fail() { echo "FAIL: $*" >&2; docker logs "$BRIDGE" >&2 2>&1 || true; exit 1; }
+fail() {
+    echo "FAIL: $*" >&2
+    echo "--- bridge log ($BRIDGE) ---" >&2
+    docker logs "$BRIDGE" >&2 2>&1 || true
+    echo "--- fake SignalK ($SIGNALK): $(docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' "$SIGNALK" 2>&1 | tr '\n' ' ') ---" >&2
+    docker logs --tail 15 "$SIGNALK" >&2 2>&1 || true
+    echo "--- name resolution from inside $NETWORK (now): $SIGNALK -> $(resolves "$SIGNALK" 2>&1 | tr '\n' ' ') ---" >&2
+    exit 1
+}
 pass() { COUNT=$((COUNT + 1)); }
+
+# The bridge reconnects with a jittered backoff that doubles up to BACKOFF_MAX_S, so a bridge that has
+# been failing for a while (SignalK absent) may sleep that long before its next attempt. Read the cap
+# from the bridge instead of guessing, and size every "SignalK (re)appeared, bridge must reconnect" wait
+# as one full capped sleep plus a lookup, the websocket handshake and a few polls of slack.
+BACKOFF_MAX_S=$(sed -n 's/^BACKOFF_MAX_S = \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}.*/\1/p' displays/bridge.py)
+case "$BACKOFF_MAX_S" in ''|*[!0-9]*) echo "Cannot read BACKOFF_MAX_S from displays/bridge.py" >&2; exit 1 ;; esac
+RECONNECT_WAIT=$((BACKOFF_MAX_S + 30))
+# The fake SignalK serves one connection for SK_LIFETIME seconds counted from the moment the bridge
+# connects, then exits (that exit is what section 4 tests). Section 2 sees the alarm at 8 s and the
+# clear at 18 s after the connection, and its last timed wait (25 s) may start a few polls after the
+# clear. The fake must stay up past the end of that window (about 18 + 5 + 25 = 48 s), so it is never
+# the fake's own exit that the clear assertion races against.
+SK_LIFETIME=60
+
+# resolves NAME : resolve NAME exactly as the bridge does (the getaddrinfo of a container on the test
+# network, through Docker's embedded DNS); prints the address, or the error, and returns non-zero on failure.
+resolves() {
+    docker run --rm --network "$NETWORK" "$PYIMAGE" python -c \
+        'import socket,sys; print(socket.getaddrinfo(sys.argv[1], 3000, socket.AF_INET, socket.SOCK_STREAM)[0][4][0])' \
+        "$1" 2>&1 | tail -1
+    return "${PIPESTATUS[0]}"
+}
+# wait_resolves NAME SECONDS : a freshly started container is not always registered in Docker's embedded
+# DNS yet; block until its name resolves from inside the network, so the timed assertions that follow
+# measure the bridge and not the daemon.
+wait_resolves() {
+    local end=$((SECONDS + $2)) out=
+    while [ "$SECONDS" -lt "$end" ]; do
+        out=$(resolves "$1") && return 0
+        sleep 1
+    done
+    fail "the name $1 did not resolve from inside $NETWORK within ${2}s (last probe: ${out:-none})"
+}
+# run_signalk DURATION [fake_signalk.py options...] : (re)start the fake SignalK under its stable name and
+# wait until that name resolves on the network.
+run_signalk() {
+    local duration=$1; shift
+    docker rm -f "$SIGNALK" >/dev/null 2>&1 || true
+    docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
+        -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
+        /venv/bin/python /fx/fake_signalk.py --port 3000 --duration "$duration" --token "$SK_TOKEN" "$@" >/dev/null
+    wait_resolves "$SIGNALK" 30
+}
 
 # One instrument and one notification, fast heartbeat and staleness so the test stays short.
 # The bridge container runs with a fixed UTC+05:30 zone (POSIX TZ syntax, so no tz database is needed)
@@ -276,10 +328,9 @@ client mosquitto_pub -h "$BROKER" -u "$HELM" -P "$HELM_PASS" \
 pass
 
 # 2. SignalK appears (requires the bearer token), streams 10 kn for ~8 s, then exits.
-docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
-    -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
-    /venv/bin/python /fx/fake_signalk.py --port 3000 --duration 32 --alarm-at 8 --clear-at 18 --token "$SK_TOKEN" >/dev/null
-wait_for vesselstack/v1/bridge/signalk '^connected$' 40
+run_signalk "$SK_LIFETIME" --alarm-at 8 --clear-at 18
+wait_for vesselstack/v1/bridge/signalk '^connected$' "$RECONNECT_WAIT"
+SK_SEEN_AT=$SECONDS   # the fake's clock started no later than this, so it exits no later than SK_SEEN_AT + SK_LIFETIME
 wait_for vesselstack/v1/instruments/sog '"v":10\.0,"u":"kn","st":"ok"' 15
 # The notification is "not raised" (ok) once SignalK is connected, then follows the fake's
 # alarm and clear; the message text never reaches MQTT.
@@ -311,7 +362,7 @@ client mosquitto_pub -h "$BROKER" -u "$HELM" -P "$HELM_PASS" \
 pass
 
 # 4. The fake SignalK exits: signalk disconnected, sog becomes stale at once, value cleared.
-wait_for vesselstack/v1/bridge/signalk '^disconnected$' 30
+wait_for vesselstack/v1/bridge/signalk '^disconnected$' "$((SK_SEEN_AT + SK_LIFETIME + 15 - SECONDS))"
 wait_for vesselstack/v1/instruments/sog '"v":null,"u":"kn","st":"stale"' 15
 wait_for vesselstack/v1/notifications/anchor '"v":null,"u":"","st":"stale","sev":"unknown"' 15
 wait_for vesselstack/v1/alarms/summary '"max":"unknown","na":0,"nw":0,"nu":1,"nl":0,"ids":\[\]' 15
@@ -320,11 +371,8 @@ wait_for vesselstack/v1/alarms/summary '"max":"unknown","na":0,"nw":0,"nu":1,"nl
 pass
 
 # 5. SignalK returns: the bridge reconnects by itself and values flow again.
-docker rm -f "$SIGNALK" >/dev/null 2>&1 || true
-docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
-    -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
-    /venv/bin/python /fx/fake_signalk.py --port 3000 --duration 40 --token "$SK_TOKEN" >/dev/null
-wait_for vesselstack/v1/bridge/signalk '^connected$' 60
+run_signalk 40
+wait_for vesselstack/v1/bridge/signalk '^connected$' "$RECONNECT_WAIT"
 wait_for vesselstack/v1/instruments/sog '"v":10\.0,"u":"kn","st":"ok"' 15
 pass
 
@@ -343,10 +391,7 @@ pass
 
 # 7. A graceful SIGTERM publishes offline itself and exits 0, with no secrets logged. With
 # SignalK connected the summary is "ok" first; the clean stop leaves "unknown", not a stale "ok".
-docker rm -f "$SIGNALK" >/dev/null 2>&1 || true
-docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
-    -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
-    /venv/bin/python /fx/fake_signalk.py --port 3000 --duration 90 --alarm-at 1000 --clear-at 1001 --token "$SK_TOKEN" >/dev/null
+run_signalk 90 --alarm-at 1000 --clear-at 1001
 run_bridge
 wait_for vesselstack/v1/bridge/status '^online$' 20
 wait_for vesselstack/v1/alarms/summary '"max":"ok","na":0,"nw":0,"nu":0' 40
@@ -371,10 +416,7 @@ pass
 # instrument value is still there as "ok" (that is the old, stale-looking data), but no retained
 # bridge/status exists to make a display think the bridge is alive. bridge/service still says online
 # (last known) with the old ts.
-docker rm -f "$SIGNALK" >/dev/null 2>&1 || true
-docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
-    -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
-    /venv/bin/python /fx/fake_signalk.py --port 3000 --duration 90 --alarm-at 1000 --clear-at 1001 --token "$SK_TOKEN" >/dev/null
+run_signalk 90 --alarm-at 1000 --clear-at 1001
 run_bridge
 wait_for vesselstack/v1/bridge/status '^online$' 20
 wait_for vesselstack/v1/instruments/sog '"v":10\.0,"u":"kn","st":"ok"' 30
@@ -421,13 +463,7 @@ ha_env() { # ha_env FILE TOKEN : the bridge environment with the Home Assistant 
     printf 'HOME_ASSISTANT_URL=http://%s:8123\nDISPLAYS_HA_TOKEN=%s\n' "$HA" "$2" >> "$1"
     chmod 0600 "$1"
 }
-start_signalk() {
-    docker rm -f "$SIGNALK" >/dev/null 2>&1 || true
-    docker run -d --name "$SIGNALK" --network "$NETWORK" "${UNPRIV[@]}" \
-        -v "$REPO_ROOT/tests/fixtures:/fx:ro" -v "$VENV_VOL:/venv:ro" "$PYIMAGE" \
-        /venv/bin/python /fx/fake_signalk.py --port 3000 --duration 400 --alarm-at 1000 --clear-at 1001 \
-        --token "$SK_TOKEN" >/dev/null
-}
+start_signalk() { run_signalk 400 --alarm-at 1000 --clear-at 1001; }
 start_ha() { # start_ha [fake_homeassistant.py options...]
     docker rm -f "$HA" >/dev/null 2>&1 || true
     docker run -d --name "$HA" --network "$NETWORK" "${UNPRIV[@]}" \

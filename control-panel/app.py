@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import socketserver
 import stat
 import subprocess
@@ -169,6 +170,41 @@ def host_allowlist(address: Any) -> Any:
     if key not in _HOST_ALLOWLISTS:
         _HOST_ALLOWLISTS[key] = vsauth.HostAllowlist(host, port, extra=lambda: panel_settings().get("CONTROL_PANEL_ALLOWED_HOSTS", ""))
     return _HOST_ALLOWLISTS[key]
+
+
+def _pairing_addresses(request_socket: socket.socket, bind_host: str) -> list[str]:
+    """Use the local end of the request first, including on a LAN with no default route."""
+    found: list[str] = []
+
+    def add(value: str) -> None:
+        try:
+            address = ipaddress.ip_address(value.split("%", 1)[0])
+        except ValueError:
+            return
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if address.version == 6 and bind_host not in {"::", "[::]"}:
+            return
+        if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast:
+            return
+        rendered = f"[{address}]" if address.version == 6 else str(address)
+        if rendered not in found:
+            found.append(rendered)
+
+    try:
+        local = request_socket.getsockname()
+        if isinstance(local, tuple) and local:
+            add(local[0])
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            # Ask the kernel which source address it would use. No datagram is sent.
+            probe.connect(("192.0.2.1", 9))
+            add(probe.getsockname()[0])
+    except OSError:
+        pass
+    return found
 
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
@@ -1955,7 +1991,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             raise ValueError("Admin pairing needs an admin code: set BOAT_CHAT_SETTINGS_TOKEN in the Boat Chat settings first.")
         binding = store.admin_binding(admin_code, create=True) if admin else ""
         code, expires = store.create_pairing("admin" if admin else "access", label or "", binding)
-        links = vsauth.pairing_urls(code, str(bind), port)
+        host = str(bind).strip().lower()
+        addresses = _pairing_addresses(self.connection, host) if vsauth.is_wildcard(host) else []
+        links = vsauth.pairing_urls(code, str(bind), port, addresses=addresses)
         self.send_json(200, {"url": links["urls"][0], "urls": links["urls"], "tunnel": links["tunnel"], "code": vsauth.format_pairing_code(code),
                              "expires_at": expires, "modules": vsauth.qr_matrix(links["urls"][0]), "for": target, "admin": admin})
 

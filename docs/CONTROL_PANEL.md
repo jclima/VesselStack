@@ -105,7 +105,7 @@ sudo vesselstackctl panel-link --for chat             # sign a phone in to Boat 
 sudo vesselstackctl panel-link --for chat --admin --label Skipper   # Boat Chat with admin rights
 ```
 
-It prints the link (`http://boat.local:PORT/#pair=CODE` plus one line per boat-network IPv4 address), the
+It prints the link (for example, `http://raspberrypi.local:PORT/#pair=CODE`), the
 code to type as `XXXXX-XXXXX`, the expiry time and a QR code you can scan with the phone camera. When the
 panel only listens on this computer (the default) it prints the tunnel form
 `http://127.0.0.1:8780/#pair=CODE` with an `ssh -L` hint; pairing a phone directly needs
@@ -113,6 +113,16 @@ panel only listens on this computer (the default) it prints the tunnel form
 **Pair a device to the Control Panel** or **Pair a phone to Boat Chat** (optionally with admin rights) shows
 the QR code, link, code and a 10-minute countdown. On the unlock screen, **Have a pairing code?** accepts the
 typed code (case, dashes and spaces are ignored; I and L read as 1, O as 0).
+
+The Control Panel and `sudo vesselstackctl panel-link` create pairing links for either app
+without DNS. When the service listens on all interfaces, the Control Panel puts `HOSTNAME.local`
+first if your boat computer has a name. It then adds the local IP address that received your
+request, unless you connected over loopback. It adds the IPv4 address for outgoing traffic if
+available and different. The command uses only the name and the outgoing address.
+
+The Control Panel shows the first link and its QR code. The command prints every link. If your
+phone cannot open the name, open the app at the boat computer’s IP address and enter the pairing
+code. A service bound to one boat-network address keeps that address in its link.
 
 A pairing is single use, expires after 10 minutes, and at most three can be waiting at once. Opening the link
 signs that browser in as a remembered device (30 days) and removes the code from the address bar. Wrong codes
@@ -123,7 +133,8 @@ browsers never send to the server, so it is not logged.
 **Host names.** The panel answers only requests whose `Host` names this
 machine (`127.0.0.1`, `localhost`, `[::1]`, and with `panel-access lan` also the
 boat's hostname, `hostname.local` and its current addresses, each with the panel
-port). Other names get `421 Misdirected request`; this blocks DNS-rebinding
+port). Both the Control Panel and Boat Chat check local names and addresses without a DNS lookup.
+Other names get `421 Misdirected request`; this blocks DNS-rebinding
 attacks from web pages. If you reach the panel through another name (a reverse
 proxy or a custom DNS name), add it to `CONTROL_PANEL_ALLOWED_HOSTS` in
 `config/control-panel.env` (comma separated, `name` or `name:port`; names
@@ -133,6 +144,12 @@ remote access, README "Remote access with Tailscale"); `tailscale serve` passes 
 sign-in requires (it never trusts `X-Forwarded-Host`; a rewritten `Host` makes writes fail with 403).
 `GET /api/status` includes a read-only `remote` object (`enabled`, `online`, `name`,
 `panel_url`; `null` when Tailscale is not installed) that the Home tab shows.
+
+By default, both apps now reject addresses found only by the name resolver. These addresses
+no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the
+boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or
+`BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. These settings allow requests under
+that name without adding it to pairing links.
 
 > **Plain HTTP on the boat network.** If you opened the panel with
 > `panel-access lan`, the passphrase and device token cross the network
@@ -241,9 +258,11 @@ its own import is settled: it never overwrites a passphrase that is already stor
 notice, the key is scrubbed), and a failed import keeps only its own key for the next run. Rollback: `sudo vesselstackctl passphrase clear panel|chat`.
 
 **Pairing links and QR codes:** `sudo vesselstackctl panel-link [--for panel|chat] [--admin]
-[--label TEXT]` prints a single-use link (`http://HOST:PORT/#pair=CODE`, `$(hostname).local` plus each IPv4
-address; the SSH-tunnel form when the service is loopback-only), the code as `XXXXX-XXXXX`, its expiry and a
-terminal QR code. The Control Panel offers the same under Settings, Sign-in, **Pair a phone**
+[--label TEXT]` prints single-use links (`http://HOST:PORT/#pair=CODE`) without DNS, the code as
+`XXXXX-XXXXX`, its expiry and a terminal QR code. When the service listens on all interfaces,
+it uses the computer name and the IPv4 address the boat computer would use for outgoing traffic
+when available. A loopback-only listener uses the SSH tunnel form.
+The Control Panel offers pairing under Settings, Sign-in, **Pair a phone**
 (`POST /api/auth/pairing`, authenticated, `Origin` required, returns the link, code, expiry and QR module
 matrix; the root panel changes the Boat Chat store only by running `common/vesselstack_authctl.py` as a fresh process with the Boat Chat service user's uid/gid and no supplementary groups, never by forking itself or writing in that directory; `/api/auth/passphrase` on both services is a compare-and-set and answers 409 "passphrase changed, try again" if the passphrase changed between the check and the write). Redemption is
 `POST /api/auth/pair` on both services (same `Origin`/`Host` rules and throttle as login). Codes are 10
