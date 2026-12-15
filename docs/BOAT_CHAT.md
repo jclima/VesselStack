@@ -182,9 +182,9 @@ Hosted fallback providers are disclosed too. If the answer model is unavailable,
 `POST /api/chat` returns HTTP `503`. You can still check the readings and
 choose **Retry question**. The failed answer stays out of conversation history.
 
-![Boat Chat on a phone in dark mode with the More menu](images/boat-chat-phone-dark.png)
+![Boat Chat on a phone in dark mode with the More button](images/boat-chat-phone-dark.png)
 
-*On a phone the header collapses to the More menu, and the page follows the device's dark mode.*
+*On a phone the header collapses to the More button, which opens the menu; the page follows the device's dark mode.*
 
 ### Access code, admin code and the API
 

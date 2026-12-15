@@ -42,6 +42,8 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 
 Start with a Raspberry Pi running 64-bit Raspberry Pi OS or Debian. Use the [getting started guide](docs/GETTING_STARTED.md) to install VesselStack, open the Control Panel, and check your first reading.
 
+The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup.
+
 ## Documentation
 
 | I want to… | Guide |

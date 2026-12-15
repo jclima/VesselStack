@@ -3957,9 +3957,9 @@ The test-mechanics notes (directory-listing and `tar -t` assertions, `tests/test
 
 ## Add equipment from the dashboard
 
-![Control Panel Equipment tab with feed status, candidate readings, a name field and the Pin to Homepage button (fictional demo data)](images/control-panel-equipment.png)
+![Control Panel Equipment tab with fictional Sea Glass sample feed status, candidate readings, a name field and the Pin to Homepage button](images/control-panel-equipment.png)
 
-*The Equipment tab, shown with fictional demo data. Tab-by-tab detail: [Control Panel guide](CONTROL_PANEL.md#equipment).*
+*The Equipment tab, shown with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample). Tab-by-tab detail: [Control Panel guide](CONTROL_PANEL.md#equipment).*
 
 Open **Equipment** in the Control Panel. If you share the panel on your boat network,
 you can also choose **Manage equipment** on Homepage.
@@ -4011,7 +4011,7 @@ see [Updating](#updating)); the saved `config/equipment.json` is not read by ear
 
 ## Set up boat data
 
-![Control Panel Boat data tab with fictional readings](images/control-panel-setup.png)
+![Control Panel Boat data tab with fictional Sea Glass marked Sample readings](images/control-panel-setup.png)
 
 On Home, choose **Boat data**. If your Control Panel is available over the
 boat network, you can also open **Set up boat data** from Homepage.

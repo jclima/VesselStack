@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import signal
+import socketserver
 import stat
 import subprocess
 import tempfile
@@ -2373,13 +2374,20 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": "The Control Panel could not complete your request. Please try again."})
 
 
+class ControlPanelServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # Skip HTTPServer's reverse DNS lookup, which can stall startup offline.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main() -> None:
     settings = panel_settings()
     host = settings.get("CONTROL_PANEL_HOST", DEFAULT_HOST)
     port = int(settings.get("CONTROL_PANEL_PORT", str(DEFAULT_PORT)))
     if not settings.get("CONTROL_PANEL_TOKEN"):
         raise SystemExit("CONTROL_PANEL_TOKEN is required")
-    server = ThreadingHTTPServer((host, port), ControlPanelHandler)
+    server = ControlPanelServer((host, port), ControlPanelHandler)
     print(f"VesselStack Control Panel listening on http://{host}:{port}", flush=True)
     server.serve_forever()
 

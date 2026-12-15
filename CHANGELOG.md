@@ -6,6 +6,10 @@ Semantic Versioning.
 ## Unreleased
 
 Nothing in this change set widens default network access.
+The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup.
+
+- Setup wizard command blocks now wrap long commands without changing their bytes.
+- Refreshed documentation screenshots now identify fictional sample data.
 
 ### Boat Chat
 

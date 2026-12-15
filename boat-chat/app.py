@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shlex
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -7916,6 +7917,11 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a hard cap on concurrent connections: extra ones get 503 and are closed, never queued."""
 
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        # Skip HTTPServer's reverse DNS lookup, which can stall startup offline.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def __init__(self, *args: Any, max_connections: int = MAX_CONNECTIONS, **kwargs: Any) -> None:
         self._connection_slots = threading.BoundedSemaphore(max_connections)

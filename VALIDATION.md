@@ -2,13 +2,22 @@
 
 ## Unreleased changes
 
-**Checked on a development machine.** The final full development run executed
-3,581 tests with no failures except six pairing timeouts: three classes each
-for `test_admin_pairing_binds_to_the_effective_settings_token` and
-`test_chat_pairing_is_written_to_the_chat_store_with_role`. The identical
-starting-commit timeouts were not investigated further. Interface checks
-passed. The Control Panel, setup wizard and Boat Chat were rendered in a
-browser with fictional data.
+**Checked on a development machine.** The previous full run reported six
+pairing timeouts in 3,581 tests. The same two tests timed out in three classes
+on the starting commit. Interface checks passed. The Control Panel, setup
+wizard and Boat Chat were rendered in a browser with fictional data.
+
+The pairing tests put `boat-chat.env` outside `config/`. Some requests fell
+back to `0.0.0.0` and called `getaddrinfo` to find local addresses. With HTTP
+over local socket pairs, a simulated 10.1 s lookup exceeded the 10 s client
+timeout in all six tests. After the tests used `config/boat-chat.env`, all six
+passed without calling `getaddrinfo` or `getfqdn`. The separate `getfqdn`
+lookup ran at server startup. The natural slowdown did not recur. The sandbox
+blocked TCP port binding.
+
+After the pairing fixture and server-start fixes, the whole Python suite on a
+development Mac ran 3,585 tests with no failures and no errors (28 skipped).
+This change has not yet run in GitHub CI at the time of writing.
 
 Four rounds of independent review checked what Boat Chat sends to Telegram
 and to the answer model. The last test used a model that repeated its input
@@ -24,11 +33,15 @@ you type yourself or replies that give your boat's name.
 - Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.
 - Screen readers, real phones in sunlight and the Control Panel with every system running.
 
-The README screenshots `docs/images/control-panel-home.png`,
-`docs/images/boat-chat-phone-dark.png` and `docs/images/wizard-resume.png`
-were replaced with new interface captures using fictional sample data labelled
-“Sea Glass · Yanmar 3YM20 · Sample”. Other `docs/images` images still show
-0.12.0 interfaces.
+Sixteen documentation screenshots were retaken from main `e4bc6df` on a
+development Mac with a local fixture and fictional sample data labelled
+“Sea Glass · Yanmar 3YM20 · Sample”. `control-panel-home.png` and
+`wizard-resume.png` were kept from an earlier retake. The
+`control-panel-update-available.png` picture is from 0.12.0, so details may
+differ. `wizard-done.png` used a local saved-message path replaced with
+`vesselstack.env` before capture. It was retaken after the command-wrapping
+fix from the working tree. At phone width, two long commands wrap onto a
+second line without an indent.
 
 ## Current automated gates
 

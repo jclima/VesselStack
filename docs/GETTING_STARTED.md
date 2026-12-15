@@ -151,8 +151,9 @@ sudo vesselstackctl passphrase set panel   # choose a passphrase
 sudo vesselstackctl panel-link             # or print a one-time link and QR code for a phone or laptop
 ```
 
-The long token still works for scripts and as a fallback: `sudo grep '^CONTROL_PANEL_TOKEN='
-/opt/vesselstack/config/control-panel.env` (paste it into the token box). If you changed the panel
+The long token still works for scripts and as a fallback: run `sudo grep '^CONTROL_PANEL_TOKEN='
+/opt/vesselstack/config/control-panel.env`, expand **Use the long token instead**, and paste it into
+the token box. If you changed the panel
 port in Settings, use that number. Do not expose port 8780 directly to the internet.
 
 ![Control Panel unlock screen](images/control-panel-login.png)
