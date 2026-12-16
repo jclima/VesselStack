@@ -2,35 +2,82 @@
 
 # VesselStack
 
-**See what’s happening on your boat from one place.**
+**See what's happening on your boat from one place.**
 
-VesselStack brings instrument readings, dashboards, and automation together on a Raspberry Pi you control. Check your boat from a phone on the local network, even when internet access drops. VesselStack is not a chartplotter.
+VesselStack brings instrument readings, dashboards and automation together on a Raspberry Pi you control. You can check your boat from a phone on the local network, even when internet access drops.
 
-[Get started](docs/GETTING_STARTED.md) · [Download v0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) · [Browse the docs](docs/README.md)
+VesselStack is open source and modular. It runs on hardware you own and keeps your readings on board by default. You get independent components instead of one sealed box.
 
-VesselStack 0.14.1 is the current release (GitHub Latest). Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating. Labels in older releases may differ. Version 0.14.0 fixes Control Panel Boat Chat pairing on systemd 256 or later. On older releases, use `sudo vesselstackctl panel-link --for chat`.
+VesselStack is not a chartplotter.
 
-![Control Panel Home](docs/images/control-panel-home.png)
+## Why VesselStack
+
+| What you gain on board | How it works |
+| --- | --- |
+| **Open source.** You can use VesselStack without a subscription, check how it handles your readings and change the code to suit your boat. | VesselStack uses the [Apache License 2.0](LICENSE). There is no software license fee. |
+| **Yours.** You own the hardware and control your readings. You can check battery voltage on your boat network without internet, even beyond cellular coverage. | Your Pi can save readings locally in InfluxDB. They stay on board unless you set up a service that sends them elsewhere. |
+| **Modular.** VesselStack is built from independent components. Each has one job, such as collecting boat data, saving history, showing dashboards, running automations, passing messages or checking system health. You can start, stop or restart each one separately and turn off the ones you do not need. A problem in one need not stop the others. You can stop or restart Grafana to fix a dashboard while InfluxDB keeps recording. | Docker Compose runs each of these components in its own container, a package that holds one program and the software it needs. Each release pins the container images to specific versions. You can update one component without rebuilding the rest. |
+| **Tested together, updated independently.** You decide when to update. We recommend waiting for the next VesselStack release. Each release pins the component versions tested together. | Updating a single component is experimental. Read the [limits and recovery steps](docs/UPDATING.md#update-one-component-experimental) before choosing **Update version…**. You choose a newer version yourself. VesselStack pauses the whole system for a verified backup, then updates only the running container you selected. |
+| **Open standards.** Keep using compatible instruments. Bring readings from different sources together on a dashboard you can change. | A boat data server (Signal K) can read your instrument network (NMEA 2000) through a [compatible adapter](docs/BOM.md#nmea-interface). You can edit the [Grafana dashboards](docs/INSTALLATION.md#grafana). |
+| **Recoverable.** If an update fails, you can recover your previous settings and history. | [Restoring a verified backup](docs/UPDATING.md#rollback) rolls back the whole installation. You lose readings and changes made since that backup. |
+
+### VesselStack compared with typical proprietary monitoring systems
+
+With VesselStack, you set up and look after your own boat computer. If you want someone else to handle that work, a preconfigured system may suit you better.
+
+| What matters | VesselStack | Typical proprietary system |
+| --- | --- | --- |
+| Source code | You can read and change it | Usually closed |
+| Hardware and setup | You supply and configure the computer | Often ready to install, with no computer setup |
+| Where readings live | On board by default | Often copied to the vendor's cloud |
+| Without internet | Local dashboards and history still work | Local functions vary. Remote views need a connection. |
+| Subscription | None for VesselStack. Optional services may cost extra. | Often required for remote monitoring |
+| Adding or changing parts | Add compatible sources or disable individual components | Usually limited to supported accessories and integrations |
+| Updates | Each release specifies exact versions. You decide when to install it. | The vendor usually supplies updates and may install them automatically |
+| Support and warranty | You troubleshoot. The software comes without a warranty. | Often includes vendor support and a hardware warranty |
+| Certification | No certification for navigation or safety | Hardware may be certified for specific uses. Check which ones. |
+| Cellular access | You supply your own connection if needed | Often built in for remote monitoring |
+
+### What runs on your boat computer
+
+| Component | What it does | Setup |
+| --- | --- | --- |
+| Homepage | Links to your onboard tools | Included |
+| Home Assistant | Automates tasks using sensor readings | Included |
+| InfluxDB | Saves readings over time | Included |
+| Grafana | Charts your boat's history | Included |
+| Mosquitto | Passes messages between devices | Included. Uses a shared messaging protocol (MQTT) |
+| Prometheus | Tracks how services are running | Included |
+| Signal K | Collects and shares instrument readings | [Use an existing server or install one](docs/REFERENCE.md#signal-k-and-influxdb) |
+| AIS-catcher | Receives nearby vessels' radio reports | Off by default. Enable with `AIS_ENABLE=true` |
+| Node-RED | Builds automations with visual steps | Off by default. Enable with `NODERED_ENABLE=true` |
+| Node exporter | Reports computer resource use | Off by default. Enable with `NODE_EXPORTER_ENABLE=true` |
+
+These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
+
+## Current release
+
+[VesselStack 0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) is the current release. Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating.
+
+Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.1. [Checks with live readings](VALIDATION.md#0141-changes) are also pending.
 
 ## What you can do
 
-- **Check your boat.** Home in the Control Panel shows your latest boat reading. Open **Boat data** to connect a source or check for a reading.
-- **Ask about your readings.** On the boat, Boat Chat shows the readings it used and their times. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed.
-- **Read the safety limit.** Boat Chat's About dialog keeps the VesselStack safety statement word for word when the page title uses your boat name.
-- **Manage your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
-- **Update one component (experimental).** Wait for the next VesselStack release to get the version tested with the rest of the stack. If you need a newer version sooner, read the [limits, update steps and recovery instructions](docs/UPDATING.md#update-one-component-experimental) before choosing **Update version…**. VesselStack checks your backup folder before downloading the image. By default, an unmounted drive stops the update. Mount it at the shown path or change the backup folder in **Settings**. On Home, the buttons on a system card wrap onto a second row when they do not fit.
-
-VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
-
-**Know your boat.**
-
-Read the [optional connection guide](docs/VESSELTWIN.md) to set up the plugin. Fresh managed Signal K installs can preload it; update an existing plugin through the Signal K Appstore.
+- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading.
+- **Spot changes over time.** Open **Boat Overview** in Grafana to review recorded battery voltage or tank levels.
+- **Check a Boat Chat answer.** On board, Boat Chat shows the readings it used and when they were taken. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed and off by default. Enable them with `TELEGRAM_ENABLE=true`.
+- **Check the safety limits.** Boat Chat's **About** dialog keeps the VesselStack safety statement word for word, even when the page title uses your boat name.
+- **Look after your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
 
 ## What it looks like
 
-The setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh. On a phone, the [installation commands](docs/INSTALLATION.md) indent wrapped lines so you can see where each command starts.
+The examples below use fictional data. Labels in older releases may differ.
 
-In Boat Chat, open **Sources and reading times** to check an answer against your instruments. The examples below use fictional data.
+![Control Panel Home](docs/images/control-panel-home.png)
+
+The browser setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh. On a phone, the [installation commands](docs/INSTALLATION.md) indent wrapped lines so you can see where each command starts.
+
+In Boat Chat, open **Sources and reading times** to check an answer against your instruments.
 
 <p>
   <img src="docs/images/wizard-resume.png" width="320" alt="VesselStack setup wizard">
@@ -41,13 +88,25 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 
 ## Quick start
 
-Start with a Raspberry Pi running 64-bit Raspberry Pi OS or Debian. Use the [getting started guide](docs/GETTING_STARTED.md) to install VesselStack, open the Control Panel, and check your first reading.
+1. [Choose your hardware](docs/BOM.md). Start with a Raspberry Pi 4 or 5 running 64-bit Raspberry Pi OS, or a supported Debian computer.
+2. Follow the [getting started guide](docs/GETTING_STARTED.md) at the dock. Install VesselStack and [create your owner accounts](docs/GETTING_STARTED.md#finish-setup) before joining a shared network.
+3. Open the Control Panel and [check your first reading](docs/GETTING_STARTED.md#see-your-first-reading). Compare the value, units and time with your instrument.
 
-The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup. The Control Panel and Boat Chat check host names without DNS. Both the Control Panel and `sudo vesselstackctl panel-link` now create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for either app without DNS.
+**Pair a phone.** Use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 
-By default, both apps now reject addresses found only by the name resolver. These addresses no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file.
+**Use a custom network name.** By default, both apps reject addresses found only through a name lookup. Add the custom name to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. This does not add the name to pairing links. The [0.14.0 notes](CHANGELOG.md#0140---2026-12-16) cover startup, `/etc/hosts` and how buttons fit on small screens.
+
+## VesselStack and VesselTwin
+
+VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
+
+**Know your boat.**
+
+Sending is off by default. A managed Signal K installation can preload the plugin when available. Pairing alone sends no readings. Follow the [optional connection guide](docs/VESSELTWIN.md) to turn on **Send readings to VesselTwin** and choose what to share. Update an existing plugin through the Signal K Appstore.
 
 ## Documentation
+
+[Get started](docs/GETTING_STARTED.md) · [Browse the docs](docs/README.md)
 
 | I want to… | Guide |
 | --- | --- |
@@ -55,6 +114,7 @@ By default, both apps now reject addresses found only by the name resolver. Thes
 | Connect instruments and set up dashboards | [Control Panel](docs/CONTROL_PANEL.md) · [Instrument displays](docs/DISPLAYS.md) |
 | Use Boat Chat and Home Assistant | [Boat Chat](docs/BOAT_CHAT.md) · [Home Assistant setup](docs/REFERENCE.md#home-assistant) |
 | Update, back up, or recover an installation | [Updates and rollback](docs/UPDATING.md) · [Deployment](docs/DEPLOYMENT.md) |
+| Understand network access and remote connections | [Network guidance](docs/NETWORK.md) |
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
 
