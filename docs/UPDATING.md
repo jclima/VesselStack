@@ -523,14 +523,57 @@ command to continue and, when a backup was recorded, the command to go back; `su
 status` shows an `Installation INCOMPLETE` line (and exits non-zero) and `vesselstackctl version`
 adds a note.
 
+## Update one component
+
+**Unreleased.** Under **Control Panel → Home → Systems**, find the running system and choose
+**Update version…**. Read the component’s official release notes, enter the exact newer
+stable version, and choose **Back up & update**. This is a manual update, not an upstream
+version finder or an automatic security-update service. For Home Assistant, choose a
+[Home Assistant Core release](https://github.com/home-assistant/core/releases) and review
+the breaking changes between your current version and the target.
+
+Over SSH, use `sudo vesselstackctl component versions` first. Then preview and apply the
+same exact version. These commands use `VERSION` as a placeholder, not a recommendation:
+
+```bash
+sudo vesselstackctl component update homeassistant VERSION --plan
+sudo vesselstackctl component update homeassistant VERSION --yes
+```
+
+- This supports running VesselStack-managed containers, not native or external Signal K,
+  systemd services, or plugins. Update Signal K plugins in the Signal K Appstore. It
+  rejects moving tags, pre-releases, alternate image repositories, and downgrades.
+- Do it dockside with reliable power, registry access, and your configured backup drive
+  connected. VesselStack downloads the image first, then pauses the stack for a verified
+  backup. If the backup fails, it does not activate the update. After the backup, only the
+  selected container is recreated for the version change. A backup cannot be skipped.
+- Home Assistant must answer on its local plain HTTP port 8123 before anything changes.
+  Direct HTTPS or custom-port installs that do not answer there need a separate
+  maintenance workflow. The updater also refuses 2026.8 and newer if the installation
+  has a nondefault VesselStack bind address or a custom/unreadable HTTP YAML configuration.
+  [Home Assistant 2026.8 moves web settings into its own UI](https://www.home-assistant.io/blog/2026/08/05/release-20268/#what-this-means-for-yaml).
+  Do not loosen an existing listener restriction to get past the check.
+- **Verify.** The command checks the running image and Home Assistant’s local web endpoint.
+  For other components it watches for a stop or restart for 20 seconds, not application
+  health. Check the component’s own interface and your integrations before relying on it.
+  The version stays pinned across VesselStack releases.
+- **Rollback.** Use the pre-update recovery command in the operation details or select
+  the verified archive made immediately before the update. Restore reverts the whole
+  VesselStack installation, discarding readings and changes after that backup. Do not
+  revert the image alone over data the new image may have migrated. Follow the release
+  default again only when it is at least as new as the installed version.
+
 ## Component versions and updates
 
 A stack update moves every component that follows the release default to the new release's
 version. A component whose version you set yourself (`GRAFANA_VERSION`, `SIGNALK_VERSION` and the
 other component settings in `config/vesselstack.env`) stays at that version, which is not tested
-with the new release. Check with `sudo vesselstackctl component versions`. To follow the release
-again, empty the setting and run the installer (a backup first, because a component that holds data
-may have upgraded it one way). The first update to a release that has these settings clears a
+with the new release. Check with `sudo vesselstackctl component versions`. For any component marked
+`*`, keep the pin until you confirm that the release default is at least as new as the installed
+version. To go back to an older version, restore a verified backup made before the upgrade rather
+than running an older image over the current data. When the default is safe to use, make a verified
+backup, empty the setting and run the installer. The first update to a release that has these
+settings clears a
 Signal K or AIS-catcher version that an older installer wrote down, so they follow the release from
 then on; a value you chose yourself is kept. The old forms still work: a `SIGNALK_VERSION` such as
 `2.27.0` or `v2.28.0-beta.1`, and any plain `AIS_IMAGE` reference (a moving tag or no tag too, which

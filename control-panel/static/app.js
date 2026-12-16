@@ -200,15 +200,28 @@ function ask(spec) {
   $("#confirm-note").hidden = !spec.note;
   $("#confirm-ok").textContent = spec.ok;
   $("#confirm-ok").className = spec.danger ? "danger solid" : "primary";
+  const versionInput = $("#confirm-version");
+  $("#confirm-version-wrap").hidden = !spec.version;
+  $("#confirm-ha-releases").hidden = !spec.haReleases;
+  versionInput.value = "";
   const opener = document.activeElement;
   return new Promise((resolve) => {
     dialog.onclose = () => {
       dialog.onclose = null;
       const target = spec.returnFocus ? $(spec.returnFocus) : opener;
       if (target && target.isConnected !== false && typeof target.focus === "function") target.focus();
-      resolve(dialog.returnValue === "ok");
+      resolve(dialog.returnValue === "ok" ? (spec.version ? versionInput.value.trim() : true) : false);
     };
-    $("#confirm-ok").onclick = () => dialog.close("ok");
+    $("#confirm-ok").onclick = () => {
+      if (spec.version && !/^v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-alpine|-debian)?$/.test(versionInput.value.trim())) {
+        versionInput.setCustomValidity("Enter an exact numbered version, for example 2026.6.5.");
+        versionInput.reportValidity();
+        return;
+      }
+      dialog.close("ok");
+    };
+    versionInput.setCustomValidity?.("");
+    versionInput.oninput = () => versionInput.setCustomValidity("");
     $("#confirm-cancel").onclick = () => dialog.close("cancel");
     // Escape closes the dialog without a return value: that is Cancel.
     dialog.returnValue = "";
@@ -1087,7 +1100,7 @@ function componentCard(component) {
   const detailText = safeComponentDetail(component.detail ?? component.last_error ?? component.lastError);
   const detail = detailText ? `<span class="detail">${escapeHtml(detailText)}</span>` : "";
   const leftover = component.still_running ? `<p class="note">Still running although it is turned off.</p>` : "";
-  return `<article class="comp ${status === "disabled" ? "is-disabled" : ""}"><div class="top"><h3>${name}</h3><span class="status ${status}">${STATUS_WORDS[status] || "Unknown"}</span></div><p>${escapeHtml(component.description || "")}</p>${detail}${leftover}${configure}<div class="acts">${acts}${more}</div>${menu}</article>`;
+  return `<article class="comp ${status === "disabled" ? "is-disabled" : ""}"><div class="top"><h3>${name}</h3><span class="status ${status}">${STATUS_WORDS[status] || "Unknown"}</span></div><p>${escapeHtml(component.description || "")}</p>${detail}${leftover}${configure}<div class="acts">${acts}${status === "running" && component.version_update ? verb("update", "Update version…") : ""}${more}</div>${menu}</article>`;
 }
 
 const COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.";
@@ -1137,6 +1150,18 @@ function jumpToConfiguration(sectionName) {
 async function runComponent(component, action) {
   const known = state.components.find((item) => item.id === component);
   const name = known ? known.label : component;
+  if (action === "update") {
+    if (!known?.version_update || known.status !== "running") return;
+    const session = state.session;
+    const intro = "Enter the exact version from the component’s official release notes.";
+    const version = await ask({ title: `Update ${name}?`, version: true, haReleases: component === "homeassistant",
+      intro: known.configured_version ? `Configured version: ${known.configured_version}. ${intro}` : intro,
+      items: ["This version is not tested with this VesselStack release. It downloads over the internet.", "The stack stops and restarts for a verified backup. Only this container is recreated for the version change.", "This version stays selected across VesselStack updates."],
+      note: "Do this dockside. Restoring the backup reverts the whole VesselStack installation and discards readings and changes made after the backup.",
+      ok: "Back up & update", returnFocus: `[data-fk="${component}-update"]` });
+    if (version && session === state.session && signedIn()) startOperation({ component, action, version, confirmed: true });
+    return;
+  }
   if (["stop", "restart", "remove"].includes(action)) {
     if (!(await ask({ ...componentConfirm(action, name), returnFocus: `[data-fk="${component}-${action === "remove" ? "more" : action}"]` }))) return;
   }
@@ -1158,6 +1183,7 @@ const OPERATION_TEXT = {
   "restart-panel": ["Restarting the Control Panel…", "Control Panel restarted", "Control Panel restart failed", "Check the details, then try again."],
 };
 const COMPONENT_VERBS = {
+  update: (n) => [`Downloading and backing up before updating ${n}…`, `${n} updated. Check it before relying on it.`, `${n} update did not pass`],
   start: (n) => [`Starting ${n}…`, `${n} started`, `${n} did not start`],
   stop: (n) => [`Stopping ${n}…`, `${n} stopped`, `${n} did not stop`],
   restart: (n) => [`Restarting ${n}…`, `${n} restarted`, `${n} did not restart`],
@@ -1167,11 +1193,11 @@ const COMPONENT_VERBS = {
 
 function describeOperation(operation) {
   const label = String(operation.label || "");
-  const component = /^(start|stop|restart|add|remove) (.+)$/.exec(label);
+  const component = /^(start|stop|restart|add|remove|update) (.+)$/.exec(label);
   if (component) {
     const known = state.components.find((item) => item.id === component[2]);
     const [running, done, failed] = COMPONENT_VERBS[component[1]](known?.label || component[2]);
-    return { running, done, failed, next: "Check the details, then try again." };
+    return { running, done, failed, next: component[1] === "update" ? "Check the operation details and recovery instructions." : "Check the details, then try again." };
   }
   const upload = UPLOAD_LABEL_RE.exec(label);
   if (upload) {

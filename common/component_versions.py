@@ -13,6 +13,8 @@ import argparse
 import json
 import os
 import re
+import stat
+import tempfile
 from dataclasses import dataclass
 
 try:  # package import (common.X) ...
@@ -241,6 +243,91 @@ def compare(component_id: str, value: str = "") -> str:
     return "newer" if a > b else "older"
 
 
+_UPDATE_TAG_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-alpine|-debian)?")
+
+
+def homeassistant_uses_ui_http(version: str = "") -> bool:
+    """Home Assistant 2026.8 imports HTTP YAML and manages these settings in its UI."""
+    tag = (version or BY_ID["homeassistant"].default).split("@", 1)[0]
+    numeric = _version_numbers(tag)
+    return bool(numeric and len(numeric) >= 2 and numeric[:2] >= (2026, 8))
+
+
+def configured_update_version(component_id: str, current: str) -> str | None:
+    """Display a version only for a supported managed image, not arbitrary env values."""
+    comp = _get(component_id)
+    repo, tag, _ = _split_reference(comp, current or comp.default)
+    if repo == comp.repository and _UPDATE_TAG_RE.fullmatch(tag) and not validate(component_id, current):
+        return tag
+    return None
+
+
+def update_target(component_id: str, current: str, version: str) -> tuple[str, str]:
+    """Choose a strictly newer stable tag from the built-in image repository."""
+    comp = _get(component_id)
+    if len(version) > 64 or not _UPDATE_TAG_RE.fullmatch(version):
+        raise ValueError("Enter an exact stable numbered version, not a channel, registry, or prerelease.")
+    old_repository, old_tag, _ = _split_reference(comp, current or comp.default)
+    if old_repository != comp.repository:
+        raise ValueError("This component uses a custom image repository. Update it using its existing workflow.")
+    value = f"{comp.repository}:{version}" if component_id == "ais-catcher" else version
+    image = effective(component_id, value)
+    old_version = _version_numbers(old_tag)
+    new_version = _version_numbers(version)
+    default_version = _version_numbers(_split_reference(comp, comp.default)[1])
+    if not old_version:
+        raise ValueError("This component uses a non-numbered version. No safe forward comparison is available.")
+    # Normalize v prefixes, distro suffixes and a missing patch number for comparisons.
+    def pad(parts):
+        return (parts + (0, 0, 0))[:3]
+    if pad(new_version) <= pad(old_version) or pad(new_version) < pad(default_version):
+        raise ValueError("Choose a version newer than the configured version and not below the release default.")
+    return value, image
+
+
+def save_update_pin(path: str, component_id: str, expected: str, version: str) -> None:
+    """Replace only the selected setting, preserving unrelated bytes and file permissions."""
+    comp = _get(component_id)
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("Refusing to write a settings file that is not a regular file.")
+    with open(path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    records = _env_file.parse_all(text)
+    current = next((r.value for r in reversed(records) if r.key == comp.setting), "")
+    if current != expected:
+        raise ValueError("The component version changed since the update started. Review it and try again.")
+    value, _ = update_target(component_id, current, version)
+    remove = {r.line for r in records if r.key == comp.setting}
+    lines = text.split("\n")
+    body = "\n".join(line for n, line in enumerate(lines, 1) if n not in remove)
+    if body and not body.endswith("\n"):
+        body += "\n"
+    body += _env_file.canonical_line(comp.setting, value) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".component-update-", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            tmp_stat = os.fstat(handle.fileno())
+            if (tmp_stat.st_uid, tmp_stat.st_gid) != (st.st_uid, st.st_gid):
+                os.fchown(handle.fileno(), st.st_uid, st.st_gid)
+            os.fchmod(handle.fileno(), stat.S_IMODE(st.st_mode))
+            handle.write(body)
+            handle.flush()
+            os.fsync(handle.fileno())
+        now = os.lstat(path)
+        if (now.st_dev, now.st_ino, now.st_mtime_ns, now.st_ctime_ns) != (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns):
+            raise ValueError("The settings file changed during the update. Review it and try again.")
+        os.replace(tmp, path)
+        # Do not start a potentially data-migrating image until the new pin survives loss of power.
+        directory_fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
 def describe() -> list[dict]:
     return [{"id": c.id, "label": c.label, "setting": c.setting, "repository": c.repository, "default": c.default,
              "default_image": effective(c.id, ""), "one_way": c.one_way, "service": c.service} for c in COMPONENTS]
@@ -433,7 +520,9 @@ def format_table(rows: list[dict]) -> str:
             out.append(f"{r['label']} {_short(r['chosen'])} is older than the release default {_short(r['release_default'])}. Its data may already have been upgraded by a newer version; an older version may not start or may damage it. Restore a backup made with that version if you need to go back.")
         out.extend(r.get("notes") or [])
     if any(r["state"] != "release default" for r in rows):
-        out.append("A version other than the release default is not tested with this release. To go back, empty its setting in the settings file and run the installer again.")
+        out.append("A version other than the release default is not tested with this release.")
+    if any(r["one_way"] and r["chosen"] and r["relation"] != "default" and not r["invalid"] for r in rows):
+        out.append("For a component marked *, keep its version pinned until the release default is at least as new as the installed version. To roll back, restore a verified backup made before the upgrade. Do not reinstall an older image over the current data.")
     return "\n".join(out)
 
 
@@ -503,6 +592,9 @@ def _main(argv: list[str] | None = None) -> int:
     group.add_argument("--json", action="store_true")
     group.add_argument("--validate", nargs=2, metavar=("ID", "VALUE"))
     group.add_argument("--effective", nargs=2, metavar=("ID", "VALUE"))
+    group.add_argument("--update-target", nargs=3, metavar=("ID", "CURRENT", "VERSION"))
+    group.add_argument("--save-update-pin", nargs=4, metavar=("FILE", "ID", "CURRENT", "VERSION"))
+    group.add_argument("--ha-ui-http", metavar="VERSION", help="exit 0 if Home Assistant manages HTTP in its UI")
     group.add_argument("--default", metavar="ID")
     group.add_argument("--compare", nargs=2, metavar=("ID", "VALUE"))
     group.add_argument("--report", action="store_true", help="configured against running; needs --env-file")
@@ -546,12 +638,20 @@ def _main(argv: list[str] | None = None) -> int:
         if args.effective:
             print(effective(*args.effective))
             return 0
+        if args.ha_ui_http is not None:
+            return 0 if homeassistant_uses_ui_http(args.ha_ui_http) else 1
+        if args.update_target:
+            print(update_target(*args.update_target)[1])
+            return 0
+        if args.save_update_pin:
+            save_update_pin(*args.save_update_pin)
+            return 0
         if args.compare:
             print(compare(*args.compare))
             return 0
         print(default(args.default))
         return 0
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(exc)
         return 1
 

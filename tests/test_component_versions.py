@@ -33,6 +33,50 @@ TABLE = {
 }
 
 
+class UpdateTests(unittest.TestCase):
+    def test_homeassistant_http_migration_version_boundary(self):
+        for version in ("", "2026.6.4", "2026.7.9"):
+            self.assertFalse(cv.homeassistant_uses_ui_http(version))
+        for version in ("2026.8.0", "2026.12.2", "2027.1.0"):
+            self.assertTrue(cv.homeassistant_uses_ui_http(version))
+
+    def test_only_forward_fixed_tags_from_the_managed_repository(self):
+        self.assertEqual(cv.update_target("homeassistant", "", "2026.6.5"),
+                         ("2026.6.5", "homeassistant/home-assistant:2026.6.5"))
+        self.assertEqual(cv.update_target("ais-catcher", "", "v0.71")[0],
+                         "ghcr.io/jvde-github/ais-catcher:v0.71")
+        self.assertEqual(cv.update_target("homepage", "", "v2.7.1")[0], "v2.7.1")
+        for version in ("latest", "2026.6.4", "2026.6.3", "2026.7.0-beta.1", "registry/ha:2026.7.0", "2026.6.5\n"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                cv.update_target("homeassistant", "", version)
+        for current in ("2026.6.8", "2026.6.5"):
+            with self.assertRaises(ValueError):
+                cv.update_target("homeassistant", current, "2026.6.5")
+        with self.assertRaises(ValueError):
+            cv.update_target("ais-catcher", "custom/ais:v0.70", "v0.71")
+        with self.assertRaises(ValueError):
+            cv.update_target("ais-catcher", "ghcr.io/jvde-github/ais-catcher:latest", "v0.71")
+        with self.assertRaises(ValueError):
+            cv.update_target("influxdb", "", "3.0.0")
+
+    def test_atomic_pin_removes_all_assignments_without_rewriting_unrelated_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "settings.env"
+            source = "# keep me\nHOMEASSISTANT_VERSION=2026.6.3\n export HOMEASSISTANT_VERSION='2026.6.4' # old\nMQTT_PASSWORD='a value'\n\n"
+            p.write_text(source)
+            p.chmod(0o640)
+            with self.assertRaises(ValueError):
+                cv.save_update_pin(str(p), "homeassistant", "", "2026.6.5")
+            self.assertEqual(p.read_text(), source)
+            cv.save_update_pin(str(p), "homeassistant", "2026.6.4", "2026.6.5")
+            self.assertEqual(p.read_text(), "# keep me\nMQTT_PASSWORD='a value'\n\nHOMEASSISTANT_VERSION=2026.6.5\n")
+            self.assertEqual(p.stat().st_mode & 0o777, 0o640)
+            symlink = p.with_name("link")
+            symlink.symlink_to(p)
+            with self.assertRaises(ValueError):
+                cv.save_update_pin(str(symlink), "homeassistant", "2026.6.5", "2026.6.6")
+
+
 class TableTests(unittest.TestCase):
     def test_the_component_table(self):
         self.assertEqual(cv.components(), list(TABLE))
@@ -507,6 +551,14 @@ class ControlCommandTests(unittest.TestCase):
         text = self.run_report(env, table).stdout
         self.assertRegex(text, r"InfluxDB \*\s+2\.9\.1\s+latest\s+.*invalid: nothing will start until fixed")
         self.assertIn("Nothing will start until it is fixed", text)
+
+    def test_newer_stateful_component_pin_does_not_suggest_reinstalling_an_older_default(self):
+        env = self.BASE + 'HOMEASSISTANT_VERSION="2026.12.2"\n'
+        image = "vesselstack-homeassistant|homeassistant/home-assistant:2026.12.2|sha256:b|true"
+        text = self.run_report(env, [image]).stdout
+        self.assertIn("keep its version pinned until the release default is at least as new", text)
+        self.assertIn("restore a verified backup made before the upgrade", text)
+        self.assertNotIn("empty its setting", text)
 
     def test_older_override_of_a_one_way_component_gets_the_stronger_line(self):
         env = self.BASE + 'INFLUXDB_VERSION="2.8.0"\nPROMETHEUS_VERSION="v2.50.0"\n'

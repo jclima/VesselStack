@@ -731,9 +731,13 @@ def public_configuration() -> dict[str, Any]:
             value = panel.get(spec["key"], value)
         result[spec["key"]] = {"configured": bool(value)} if spec["kind"] == "secret" else value
     overridden = chat_overrides(vessel)
+    ha_ui_http = _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))
     fields = []
     for spec in FIELDS:
         spec = dict(spec)
+        if ha_ui_http and spec["key"] == "HOMEASSISTANT_BIND_ADDRESS":
+            spec["read_only"] = True
+            spec["description"] = "Home Assistant 2026.8+ manages its actual web listener. Change and verify the address in Home Assistant, not here."
         if spec["source"] == "chat" and spec["key"] in overridden:
             spec["description"] = (spec["description"] + " " if spec["description"] else "") + (
                 "Overridden by the Boat Chat Settings page; the value shown here is not in effect. "
@@ -817,6 +821,7 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
 def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     saved_chat_keys: set[str] = set()
     vessel = parse_env(VESSEL_ENV)
+    previous_ha_bind = vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0")
     chat = parse_env(CHAT_ENV)
     access_before = effective_chat_token("BOAT_CHAT_ACCESS_TOKEN", vessel)
     panel = parse_env(PANEL_ENV)
@@ -845,6 +850,10 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             saved_chat_keys.add(key)
         if key in {"CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT"}:
             panel[key] = value
+    if ("HOMEASSISTANT_BIND_ADDRESS" in updates
+            and vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0") != previous_ha_bind
+            and _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))):
+        problems["HOMEASSISTANT_BIND_ADDRESS"] = "Change and verify the web listener in Home Assistant 2026.8 or later."
     if problems:
         raise FieldErrors(problems)
     if vessel.get("DISPLAYS_ENABLE", "false") == "true":
@@ -926,7 +935,17 @@ def compose_base() -> list[str]:
     return ["docker", "compose", *profiles, "--env-file", str(VESSEL_ENV), *files]
 
 
-def component_command(component: str, verb: str) -> list[str]:
+def component_command(component: str, verb: str, version: Any = None, confirmed: Any = None) -> list[str]:
+    if verb == "update":
+        comp = _component_versions.BY_ID.get(component)
+        if comp is None or component not in COMPOSE_COMPONENTS:
+            raise ValueError("This system does not have a VesselStack-managed container update.")
+        if confirmed is not True or not isinstance(version, str):
+            raise ValueError("Confirm the exact version and the backup before applying this update.")
+        settings = parse_env(VESSEL_ENV)
+        _component_versions.update_target(component, settings.get(comp.setting, ""), version)
+        # The controller rechecks the selection, backup, and running state under the lifecycle lock.
+        return [str(CTL), "component", "update", component, version, "--yes"]
     if verb in {"add", "remove"}:
         if component not in CORE_COMPONENTS:
             raise ValueError("Unknown core component")
@@ -1359,6 +1378,7 @@ def describe_component(name: str, kind: str, enabled: bool, state: str) -> dict[
         "kind": kind, "enabled": enabled, "state": normalized, "status": status,
         "still_running": status == "disabled" and running,
         "manageable": name in CORE_COMPONENTS,
+        "version_update": kind == "container" and name in _component_versions.BY_ID,
     }
     if detail:
         item["detail"] = detail
@@ -1410,7 +1430,14 @@ def component_status() -> list[dict[str, Any]]:
         elif name == "nodered":
             enabled = vessel.get("NODERED_ENABLE", "false") == "true"
         state = compose_state.get(service, "unknown" if compose_parse_failed else "stopped")
-        components.append(describe_component(name, "container", enabled, state))
+        item = describe_component(name, "container", enabled, state)
+        comp = _component_versions.BY_ID.get(name)
+        if comp is not None:
+            version = _component_versions.configured_update_version(name, vessel.get(comp.setting, ""))
+            item["version_update"] = version is not None
+            if version is not None:
+                item["configured_version"] = version
+        components.append(item)
     for name, unit in SYSTEMD_COMPONENTS.items():
         code, output = command_output(["systemctl", "is-active", unit], timeout=3)
         enabled = True
@@ -2400,7 +2427,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path == "/api/component":
                 component = str(payload.get("component", ""))
                 verb = str(payload.get("action", ""))
-                self.send_json(202, OPERATIONS.start(f"{verb} {component}", lambda: component_command(component, verb)))
+                self.send_json(202, OPERATIONS.start(f"{verb} {component}", lambda: component_command(component, verb, payload.get("version"), payload.get("confirmed"))))
                 return
             self.send_json(404, {"error": "Not found"})
         except FieldErrors as exc:

@@ -109,8 +109,10 @@ for acceptance steps.
 ### Component versions
 
 Each release runs every container at a tested default version. If you need another version of
-one component, set its version in the settings file and run the installer again (this is an
-expert setting; a command and a Control Panel dialog for it come later):
+one managed container, use [Update one component](UPDATING.md#update-one-component) for
+a forward-only update with a verified backup (unreleased). The expert settings workflow
+below still applies to older VesselStack releases and to configurations the targeted
+update does not support:
 
 ```bash
 sudoedit /opt/vesselstack/config/vesselstack.env      # for example GRAFANA_VERSION="13.0.2"

@@ -1,5 +1,11 @@
 # Network access and security
 
+Home Assistant 2026.8 and later manages its web listener in Home Assistant’s own Settings.
+VesselStack refuses LAN preset changes that would depend on rewriting that listener in YAML.
+Do not assume an address entered in VesselStack restricts Home Assistant on these versions;
+verify its actual listener in Home Assistant.
+
+
 Purpose: who can reach which VesselStack service from other devices, what the firewall and bind settings enforce, and the minimum network hardening to apply.
 
 [Back to README](../README.md) · [Documentation index](README.md)

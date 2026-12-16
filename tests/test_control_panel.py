@@ -412,6 +412,29 @@ class CommandAllowlistTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     panel.component_command("grafana", "start")
 
+    def test_web_bind_change_on_ui_managed_home_assistant_is_refused(self):
+        with mock.patch.object(panel, "parse_env", side_effect=[
+                {"HOMEASSISTANT_VERSION": "2026.8.0", "HOMEASSISTANT_BIND_ADDRESS": "0.0.0.0"}, {}, {},
+        ]), mock.patch.object(panel, "effective_chat_token", return_value=""):
+            with self.assertRaises(panel.FieldErrors) as context:
+                panel._update_configuration({"HOMEASSISTANT_BIND_ADDRESS": "127.0.0.1"})
+            self.assertIn("HOMEASSISTANT_BIND_ADDRESS", context.exception.fields)
+
+    def test_component_update_requires_confirmation_and_fixed_upstream_version(self) -> None:
+        with mock.patch.object(panel, "parse_env", return_value={"HOMEASSISTANT_VERSION": "2026.6.4"}):
+            self.assertEqual(panel.component_command("homeassistant", "update", "2026.6.5", True)[1:],
+                             ["component", "update", "homeassistant", "2026.6.5", "--yes"])
+            for component, version, confirm in [
+                ("homeassistant", "2026.6.5", False),
+                ("homeassistant", "2026.6.5", "true"),
+                ("homeassistant", "latest", True),
+                ("homeassistant", "2026.6.3", True),
+                ("homeassistant", "--yes", True),
+                ("telegram", "2026.6.5", True),
+            ]:
+                with self.subTest(component=component, version=version, confirm=confirm), self.assertRaises(ValueError):
+                    panel.component_command(component, "update", version, confirm)
+
     def test_component_commands_are_argument_arrays(self) -> None:
         command = panel.component_command("grafana", "start")
         self.assertEqual(command[-3:], ["up", "-d", "grafana"])

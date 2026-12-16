@@ -412,6 +412,15 @@ settings.
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
+#### Update a single component (unreleased)
+
+Under **Home → Systems**, find a running managed container and choose **Update version…**. The
+dialog shows the configured version and asks for a newer exact upstream version.
+Home Assistant links to its official release notes. **Back up & update** downloads the
+image, stops and restarts the stack for a verified backup, then applies only the
+selected version. The update stops if it cannot back up, and any recovery command
+appears in the operation details. [See the full update and recovery steps](UPDATING.md#update-one-component).
+
 ### Settings
 
 ![Control Panel Settings tab with a jump list, sections, and the save bar](images/control-panel-settings.png)

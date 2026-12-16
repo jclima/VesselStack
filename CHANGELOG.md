@@ -5,6 +5,8 @@ Semantic Versioning.
 
 ## Unreleased
 
+- Add an explicit per-container version update in the Control Panel and CLI, with a verified backup and a Home Assistant local startup check.
+
 ## 0.14.0 - 2026-12-16
 
 Planned for publication as a pre-release. Physical Raspberry Pi acceptance of a clean install and an offline update is pending. Live-data qualification is pending.
