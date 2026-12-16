@@ -304,8 +304,12 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
 
   <dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog" id="confirm-form">
     <h2 id="confirm-title"></h2>
+    <p id="confirm-experimental" class="keep" hidden><strong>Experimental</strong></p>
+    <p id="confirm-recommendation" class="keep" hidden>The recommended path is to wait for the VesselStack release.</p>
     <p id="confirm-intro"></p>
     <ul id="confirm-items"></ul>
+    <p id="confirm-ha-releases" hidden><a href="https://github.com/home-assistant/core/releases" target="_blank" rel="noopener noreferrer">Home Assistant release notes</a></p>
+    <label id="confirm-version-wrap" hidden>Exact upstream version <span id="confirm-version-hint"></span><input id="confirm-version" type="text" maxlength="64" spellcheck="false" autocomplete="off"></label>
     <p id="confirm-note" class="keep" hidden></p>
     <div class="foot"><button type="button" id="confirm-cancel" autofocus>Cancel</button><button type="button" id="confirm-ok" class="primary"></button></div>
   </form></dialog>

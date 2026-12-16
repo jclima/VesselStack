@@ -57,4 +57,10 @@ assert.match(css, /\.nowrap\{white-space:nowrap\}/);
 // Settings fields become two equal, shrink-safe columns only on wide screens.
 assert.match(css, /@media \(min-width:900px\)\{\.settings \.fields\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}\}/);
 
+// System card actions wrap instead of overflowing the card, and labels such as
+// "Update version..." never break mid-label.
+assert.match(css, /\.comp \.acts\{[^}]*display:flex;flex-wrap:wrap;gap:\.45rem/);
+assert.match(css, /\.comp \.acts button:not\(\.more\)\{[^}]*flex:1 1 [0-9.]+rem;white-space:nowrap/);
+assert.match(css, /\.comp \.more\{[^}]*flex:none/);
+
 console.log('control panel layout regression checks passed');

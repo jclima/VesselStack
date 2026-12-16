@@ -271,7 +271,7 @@ Skip sections 5 and 6 if you used the one-line installer.
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.12.0                    # stable release; use pre-releases only on a test Pi
+git checkout v0.12.0                    # the pinned release example
 python3 vesselstack-wizard.py --cli     # questions in the terminal, works over plain SSH
 # python3 vesselstack-wizard.py         # the browser wizard (below)
 ```

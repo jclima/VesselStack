@@ -412,6 +412,29 @@ class CommandAllowlistTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     panel.component_command("grafana", "start")
 
+    def test_web_bind_change_on_ui_managed_home_assistant_is_refused(self):
+        with mock.patch.object(panel, "parse_env", side_effect=[
+                {"HOMEASSISTANT_VERSION": "2026.8.0", "HOMEASSISTANT_BIND_ADDRESS": "0.0.0.0"}, {}, {},
+        ]), mock.patch.object(panel, "effective_chat_token", return_value=""):
+            with self.assertRaises(panel.FieldErrors) as context:
+                panel._update_configuration({"HOMEASSISTANT_BIND_ADDRESS": "127.0.0.1"})
+            self.assertIn("HOMEASSISTANT_BIND_ADDRESS", context.exception.fields)
+
+    def test_component_update_requires_confirmation_and_fixed_upstream_version(self) -> None:
+        with mock.patch.object(panel, "parse_env", return_value={"HOMEASSISTANT_VERSION": "2026.6.4"}):
+            self.assertEqual(panel.component_command("homeassistant", "update", "2026.6.5", True)[1:],
+                             ["component", "update", "homeassistant", "2026.6.5", "--yes"])
+            for component, version, confirm in [
+                ("homeassistant", "2026.6.5", False),
+                ("homeassistant", "2026.6.5", "true"),
+                ("homeassistant", "latest", True),
+                ("homeassistant", "2026.6.3", True),
+                ("homeassistant", "--yes", True),
+                ("telegram", "2026.6.5", True),
+            ]:
+                with self.subTest(component=component, version=version, confirm=confirm), self.assertRaises(ValueError):
+                    panel.component_command(component, "update", version, confirm)
+
     def test_component_commands_are_argument_arrays(self) -> None:
         command = panel.component_command("grafana", "start")
         self.assertEqual(command[-3:], ["up", "-d", "grafana"])
@@ -1046,6 +1069,16 @@ class StatusFieldTests(unittest.TestCase):
             self.assertTrue(info["label"] and info["label"] == info["label"].strip(), name)
             self.assertNotIn(info["label"], {"Signalk", "Ais Catcher", "Socketcan", "Node Exporter ", "Boat Chat ", "Displays Bridge"}, name)
 
+    def test_component_status_includes_component_examples_for_update_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "vessel.env"
+            panel.write_env(env, {}, [])
+            with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", return_value=(0, "[]")):
+                statuses = {item["id"]: item for item in panel.component_status()}
+        self.assertEqual(statuses["homeassistant"]["example"], "2026.7.0")
+        self.assertEqual(statuses["ais-catcher"]["example"], "ghcr.io/jvde-github/ais-catcher:v0.71")
+        self.assertNotIn("example", statuses["socketcan"])
+
     def test_systemd_errors_are_allowlisted_and_raw_diagnostics_are_logged(self) -> None:
         self.assertEqual(panel._systemd_result(4, "unknown"), ("unknown", "This system is not installed."))
         self.assertEqual(panel._systemd_result(3, "Unit vesselstack.service could not be found."), ("unknown", "This system is not installed."))
@@ -1171,6 +1204,18 @@ class StatusFieldTests(unittest.TestCase):
         )
         self.assertEqual(units["reason"], "BOAT_UNITS=imperial in /etc/vesselstack/vesselstack.env is not supported.")
         self.assertTrue(units["fix"].startswith("set it to us_customary or metric, for example: sudo sed -i "))
+        home_assistant = failed(
+            "Home Assistant is running the requested image but has not answered yet. Check its logs, wait a few minutes, then open Home Assistant before restoring.",
+            "To fix: sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes",
+        )
+        self.assertEqual(home_assistant["reason"], "Home Assistant is running the requested image but has not answered yet. Check its logs, wait a few minutes, then open Home Assistant before restoring.")
+        self.assertEqual(home_assistant["fix"], "sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes")
+        restarted = failed(
+            "The updated container stopped, restarted, or could not be verified. Check its logs. Do not downgrade over current data.",
+            "To fix: sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes",
+        )
+        self.assertEqual(restarted["reason"], "The updated container stopped, restarted, or could not be verified. Check its logs. Do not downgrade over current data.")
+        self.assertEqual(restarted["fix"], "sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes")
         unsafe = failed(
             "  MQTT_PASSWORD: a multi-line value",
             "Refusing to continue: the settings above cannot be written safely to the environment files.",

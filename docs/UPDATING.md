@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. Physical Raspberry Pi acceptance and the lab soak for the pre-release remain pending.
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.14.0 checks still to run](#upgrading-to-0140).
 
 ## From the pinned installer
 
-The example below pins the stable release. To pin another version, replace `v0.12.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the stable release. To pin another version, replace `v0.14.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.12.0
+sudo vesselstackctl update /opt/vesselstack-release/0.14.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -108,9 +108,11 @@ unmounted mount folder empty.
 
 ### Upgrading to 0.14.0
 
-0.14.0 is planned as a pre-release for test Raspberry Pis only. Back up before updating.
-Once published, select **Include early test releases** in the Control Panel or use the
+0.14.0 is the current release (GitHub Latest). Back up before updating. In the
+Control Panel, choose **Updates → Check for updates** or use the
 [pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.14.0).
+The clean-install and offline-update checks on physical media have not been run
+for 0.14.0. See the [validation notes](../VALIDATION.md#0140-changes).
 
 - **Operational impact.** The setup wizard has four screens, **Your boat**, **Where your data comes from**, **Who can open it** and **Review**. Control Panel access defaults to **This computer only**. To open it to the boat network through the wizard, confirm a passphrase of at least 12 characters. Plain HTTP sends it unencrypted. Use only a network you trust.
 
@@ -140,9 +142,9 @@ Physical Raspberry Pi acceptance and the lab soak remain pending.
 
 ### Upgrading to 0.12.0
 
-0.12.0 is the stable release (Latest since 2026-12-09). It is listed in the
-Control Panel by default. You can also use the pinned installer below or run
-`sudo vesselstackctl update RELEASE_DIR` with the reviewed release.
+0.12.0 was marked Latest on 2026-12-09. To install that version, use the
+[pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.12.0)
+or run `sudo vesselstackctl update RELEASE_DIR` with the reviewed release.
 
 Bluetooth settings are retained across updates. `auto` enables the scoped proxy when the host has BlueZ, D-Bus, and a local adapter.
 If the installed settings contain `HOMEASSISTANT_BLUETOOTH=false` and you want discovery, change it to `auto` before applying
@@ -523,14 +525,98 @@ command to continue and, when a backup was recorded, the command to go back; `su
 status` shows an `Installation INCOMPLETE` line (and exits non-zero) and `vesselstackctl version`
 adds a note.
 
+## Update one component (experimental)
+
+Wait for the next VesselStack release if you can. That gives you a version tested
+with the rest of the stack. If you need a newer version sooner, you can update one
+running container that VesselStack manages. You choose the version yourself.
+VesselStack does not look for new component versions or install security updates automatically.
+
+Read the component’s official release notes first. For Home Assistant, choose a
+[Home Assistant Core release](https://github.com/home-assistant/core/releases) and
+check the breaking changes since your current version. In **Control Panel → Home → Systems**,
+choose **Update version…** on the running component’s card. Check the configured
+version, enter the exact newer stable version and choose **Back up & update**.
+
+Over SSH, run `sudo vesselstackctl component versions` first. Replace `VERSION` with
+the version you chose. Preview the change with `--plan`, then use `--yes` to apply it.
+
+```bash
+sudo vesselstackctl component update homeassistant VERSION --plan
+sudo vesselstackctl component update homeassistant VERSION --yes
+```
+
+**Operational impact**
+
+Do this dockside with reliable power and your backup drive connected. You need
+internet access to download the image. The whole stack pauses for a verified
+backup, including live readings. You cannot skip the backup. If it fails, the new
+version does not start. After the backup, only the selected container is recreated.
+For Home Assistant, VesselStack waits up to 300 s for a local response.
+The version you chose stays pinned across VesselStack releases.
+
+Home Assistant must answer on local plain HTTP port `8123` before the update.
+If you use direct HTTPS or a different port and it cannot answer there, use a
+separate maintenance procedure. For 2026.8 and later, the updater also refuses
+a nondefault VesselStack bind address or web settings in `configuration.yaml`
+that you customised or that VesselStack cannot read. Do not loosen an existing
+access restriction to get past this check.
+
+[Home Assistant 2026.8 moves web settings into its own interface](https://www.home-assistant.io/blog/2026/08/05/release-20268/#what-this-means-for-yaml).
+After this change, VesselStack refuses `sudo vesselstackctl lan local`. The
+`HOMEASSISTANT_BIND_ADDRESS` field in Control Panel **Settings** is read-only.
+`sudo vesselstackctl doctor` reports this as information. Change and verify
+[network access](NETWORK.md) in Home Assistant’s own **Settings**.
+
+**Known limits**
+
+- The download starts before VesselStack checks the backup destination. It does
+  not check free space for the image first. Check space on the Docker disk and
+  the backup drive before you start.
+- **Update version…** sits beside **Restart** and **Stop** on the running
+  component’s card. Check which action you chose before confirming.
+- Native or external Signal K, system services and plugins are outside this
+  updater. Update Signal K plugins in the Signal K Appstore. The updater refuses
+  moving tags, pre-releases, other image repositories, downgrades and version
+  numbers with leading zeros.
+
+**Verify**
+
+VesselStack checks the running image. If the new Home Assistant image is
+running but has not answered, wait a few minutes and open Home Assistant
+before deciding whether to restore. For other
+components, VesselStack watches for stops or restarts for 20 s. That check cannot
+tell you whether the application works. Open the component and check your
+integrations before relying on it.
+
+**Rollback**
+
+Use the recovery command in the operation details. To find the same file yourself,
+look in your backup folder for the newest `vesselstack-*.tar.gz` made just before
+this update. Check the time and replace `FILE` with the full path to that verified
+archive. **A restore returns the whole VesselStack installation to that backup. You lose every
+reading and every change made since then.**
+
+```bash
+sudo vesselstackctl restore FILE --yes
+```
+
+For components marked `*`, keep the version pinned until the release default
+catches up. Never install an older image over data the new version may have
+converted. See [Component versions and updates](#component-versions-and-updates)
+to return to a safe release default.
+
 ## Component versions and updates
 
 A stack update moves every component that follows the release default to the new release's
 version. A component whose version you set yourself (`GRAFANA_VERSION`, `SIGNALK_VERSION` and the
 other component settings in `config/vesselstack.env`) stays at that version, which is not tested
-with the new release. Check with `sudo vesselstackctl component versions`. To follow the release
-again, empty the setting and run the installer (a backup first, because a component that holds data
-may have upgraded it one way). The first update to a release that has these settings clears a
+with the new release. Check with `sudo vesselstackctl component versions`. For any component marked
+`*`, keep the pin until you confirm that the release default is at least as new as the installed
+version. To go back to an older version, restore a verified backup made before the upgrade rather
+than running an older image over the current data. When the default is safe to use, make a verified
+backup, empty the setting and run the installer. The first update to a release that has these
+settings clears a
 Signal K or AIS-catcher version that an older installer wrote down, so they follow the release from
 then on; a value you chose yourself is kept. The old forms still work: a `SIGNALK_VERSION` such as
 `2.27.0` or `v2.28.0-beta.1`, and any plain `AIS_IMAGE` reference (a moving tag or no tag too, which

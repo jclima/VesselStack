@@ -71,8 +71,10 @@ Power sources and instrument-reading coverage for Boat Chat are in
   [Node-RED](#node-red-optional) (`NODERED_ENABLE=true`), the
   [marine essentials bundle](#marine-essentials-optional) (`SIGNALK_MARINE_BUNDLE=true`) and
   [scheduled backups](#scheduled-backups) (`VESSELSTACK_BACKUP_SCHEDULE`).
-- A version setting for each component, with `sudo vesselstackctl component versions` to show what
-  runs against the release ([Component versions](#component-versions)).
+- Run `sudo vesselstackctl component versions` to compare running versions with the release.
+  Wait for the next release for tested updates. See [Component versions](#component-versions)
+  for the experimental `sudo vesselstackctl component update ID VERSION` options
+  `--plan` and `--yes`.
 - A [hardware watchdog](#unattended-operation-and-power), armed by default on a Raspberry Pi that has
   `/dev/watchdog`. Set `VESSELSTACK_WATCHDOG="false"` to opt out.
 
@@ -108,9 +110,11 @@ for acceptance steps.
 
 ### Component versions
 
-Each release runs every container at a tested default version. If you need another version of
-one component, set its version in the settings file and run the installer again (this is an
-expert setting; a command and a Control Panel dialog for it come later):
+Wait for the next VesselStack release to get the version tested with the rest of the stack.
+If you need a newer version sooner, see [Update one component (experimental)](UPDATING.md#update-one-component-experimental).
+This only moves a managed container forward and requires a verified backup.
+You can still use the expert settings below on older VesselStack releases and
+for configurations the updater does not support.
 
 ```bash
 sudoedit /opt/vesselstack/config/vesselstack.env      # for example GRAFANA_VERSION="13.0.2"
@@ -146,9 +150,12 @@ release. A version that is not the default is an override:
 - With Signal K installed natively (`SIGNALK_MODE=native`), an empty `SIGNALK_VERSION` also follows
   the release: the installer installs that version of the npm package when it runs.
 - Components that hold data (Signal K, Home Assistant, InfluxDB, Grafana, Node-RED, Mosquitto)
-  may upgrade their data one way. Make a backup first (`sudo vesselstackctl backup`).
-- To go back, empty the setting and run the installer again. Going back to an older version of a
-  component that holds data may need a restore of a backup made before the change.
+  may upgrade their data one way. Make a verified backup first with `sudo vesselstackctl backup`.
+  For components marked `*`, keep the pin until the release default catches up. To go back
+  to an older version, restore a verified backup made before the change. Do not run an
+  older image over data that the newer image may have migrated.
+- For other components, make a verified backup, empty the setting and run the installer again so
+  the release default is selected.
 
 To see what each component is set to and what is running, use the read-only command:
 
@@ -157,7 +164,19 @@ sudo vesselstackctl component versions          # a table
 sudo vesselstackctl component versions --json   # for tools
 ```
 
-For each component it shows the release default, your chosen version (or "release default"), the
+**Update one component (experimental)**
+
+```bash
+sudo vesselstackctl component update ID VERSION --plan
+sudo vesselstackctl component update ID VERSION --yes
+```
+
+`ID` and `VERSION` are placeholders. The `--plan` command previews the selected update and does
+not change the installation. The `--yes` command applies it after making and verifying the
+required backup. See [Update one component (experimental)](UPDATING.md#update-one-component-experimental)
+for supported components, limits, verification and rollback.
+
+For each component, `sudo vesselstackctl component versions` shows the release default, your chosen version (or "release default"), the
 image that is running, and a state: `release default`, `override (newer)`, `override (older)`,
 `override`, `invalid: nothing will start until fixed` (the value shown is what the file says, not
 the default) or `running a different image than configured`. It works while Docker is down (the
@@ -270,7 +289,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. It serves 0.12.0 as of 2026-12-09.
+> follows GitHub Latest. The current release is 0.14.0.
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -488,7 +507,7 @@ from the end-to-end guide:
 ```bash
 git clone https://github.com/jclima/VesselStack.git
 cd VesselStack
-git checkout v0.12.0                    # the stable release
+git checkout v0.12.0                    # the pinned release example
 python3 vesselstack-wizard.py --cli     # terminal questions (no browser)
 # python3 vesselstack-wizard.py        # or the optional browser wizard
 ```

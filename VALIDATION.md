@@ -2,6 +2,9 @@
 
 ## 0.14.0 changes
 
+0.14.0 is the current release (GitHub Latest). The clean-install and offline-update
+checks on physical media have not been run for 0.14.0. Live-data qualification is pending.
+
 **OfficeLab.** The Raspberry Pi 4 was healthy on `main` at `7958f2c` and after updating to `1b61445`. On both apps, `/api/auth/status` returned HTTP 200 for local names and addresses and HTTP 421 for five hostile `Host` values.
 
 Both `sudo vesselstackctl panel-link` and `sudo vesselstackctl panel-link --for chat` worked. The Control Panel also created a link for itself. All three results listed `OfficeLab.local` first, then the LAN address.
@@ -9,6 +12,27 @@ Both `sudo vesselstackctl panel-link` and `sudo vesselstackctl panel-link --for 
 **Pair a phone to Boat Chat** returned HTTP 500 and created no link. The Control Panel service could not switch to the Boat Chat account. The live request logged only the HTTP status. An isolated launch reproduced `PermissionError` (errno `1`). This release includes the fix.
 
 OfficeLab result for the pairing fix: PENDING
+
+OfficeLab result for the combined 0.14.0 build: PENDING
+
+**Individual container updates (experimental).** All 67 component unit tests passed
+with `python3 -m unittest discover -s tests -p 'test_component_*.py'`. The updater
+tests simulate Docker, backups and elapsed time. They check version rules, refusals,
+startup failures and the printed restore command. The Control Panel UI checks
+passed with `node tests/test_control_panel_ui.cjs`, including the recommendation
+and version hints. The whole-suite counts below are from earlier work and do
+not cover this feature.
+
+The feature author reported on the pull request that they updated Home Assistant
+from the Control Panel and restored a backup on a physical Raspberry Pi 4 at
+earlier commits. No logs were attached. This report does not verify the combined build.
+
+**Not verified on real Docker**
+
+- Updating any component other than Home Assistant.
+- Forcing failures after the new version was pinned.
+- Updating offline, requesting a version that does not exist or running out of disk space.
+- Installing a VesselStack release after updating a component.
 
 **Systemd compatibility.** The failure affects systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie. On Debian 13 with systemd 257.13 on arm64, all 13 release tags from 0.6.3 through 0.13.0, including stable 0.12.0, reproduced the split. The Control Panel returned HTTP 200 for its own links and HTTP 500 for Boat Chat links because explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps `CAP_SETUID` dropped. The original unit logged `PermissionError` (errno `1`) at error priority without a token or pairing code. Debian 12 (bookworm) and systemd 252 were unaffected. On older releases, `sudo vesselstackctl panel-link --for chat` worked throughout and remains the workaround. With the corrected unit, ordinary and admin Boat Chat pairing both returned HTTP 200. The Boat Chat account owned the store and lock, both with mode `0600`.
 

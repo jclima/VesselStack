@@ -412,6 +412,17 @@ settings.
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
+#### Update a single component (experimental)
+
+![Control Panel Home with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
+
+*The Update version… dialog for Home Assistant, shown with fictional Sea Glass sample data.*
+
+Wait for the next VesselStack release to get the version tested with the rest of the stack.
+If you need a newer version sooner, read the [limits, update steps and recovery instructions](UPDATING.md#update-one-component-experimental).
+Under **Home → Systems**, choose **Update version…** on the running component’s card.
+The dialog shows your configured version. If the update fails, check the operation details for the recovery command.
+
 ### Settings
 
 ![Control Panel Settings tab with a jump list, sections, and the save bar](images/control-panel-settings.png)

@@ -1,5 +1,13 @@
 # Network access and security
 
+**Home Assistant 2026.8 and later.** Set and verify who can reach Home Assistant in
+Home Assistant’s own **Settings**. Its web settings move there from `configuration.yaml`.
+After the update, VesselStack refuses `sudo vesselstackctl lan local` and any other
+preset that would need to change that address. In Control Panel **Settings**,
+`HOMEASSISTANT_BIND_ADDRESS` is read-only. `sudo vesselstackctl doctor` reports this
+as information. The address shown in VesselStack does not prove that access is
+restricted. Check access from another device on your network.
+
 Purpose: who can reach which VesselStack service from other devices, what the firewall and bind settings enforce, and the minimum network hardening to apply.
 
 [Back to README](../README.md) · [Documentation index](README.md)
