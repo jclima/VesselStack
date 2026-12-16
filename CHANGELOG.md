@@ -5,6 +5,9 @@ Semantic Versioning.
 
 ## Unreleased
 
+- The README now leads with why VesselStack is open source and modular, with a comparison against typical proprietary systems and a table of components.
+- `VALIDATION.md` records the lab result for 0.14.1.
+
 ## 0.14.1 - 2026-12-16
 
 0.14.1 is the current release (GitHub Latest). The clean-install and offline-update

@@ -7,10 +7,31 @@ command checks your backup folder during `--plan` and before the download with
 `--yes` or **Update version…** in the Control Panel. Applying the update still
 requires a verified backup.
 
-0.14.1 has not yet run on the lab Raspberry Pi. The clean install and offline
-update on physical media and checks with live instrument data are still pending.
+**Published release.** The published 0.14.1 files ran on the lab Raspberry Pi 4
+running Debian 13. The update from 0.14.0 to 0.14.1 passed with a verified
+backup and zero migration steps.
 
-OfficeLab result for 0.14.1: PENDING
+**Unmounted backup drive.** With the backup drive unmounted, `component update`
+refused in under 3 seconds with `--plan`, with `--yes` and from the Control
+Panel. Each refusal gave the corrected advice and downloaded no image.
+
+**Allowed override.** With `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true`, a Mosquitto
+update passed, and the pre-update backup restored the original version.
+
+**Pairing and stability.** Creating a Boat Chat pairing link from the Control
+Panel returned HTTP 200. All seven containers kept running with no restarts
+during the ten-minute stability check.
+
+**Known cosmetic issue.** In the allowed override case, the warning about the
+system disk prints twice. It does not change what the update does.
+
+**Not tested in the 0.14.1 lab run**
+
+- A mounted external backup drive.
+- A forced failure after a new version was pinned.
+- The built-in detached restore worker.
+- The clean install and offline update on physical media.
+- Checks with live instrument data.
 
 ## 0.14.0 changes
 
