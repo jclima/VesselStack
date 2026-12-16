@@ -48,10 +48,11 @@ function backup_stack() {
     cp "$ENV_FILE" "$FIXTURE/backup"
     LAST_BACKUP_ARCHIVE=$FIXTURE/backup
 }
+function ha_http_state() { echo "${FIXTURE_HA_HTTP_STATE:-none}"; }
 function ha_influx_stop_and_guard() { printf 'ha guard\n' >> "$FIXTURE/calls"; }
 function curl() {
     printf 'curl %s\n' "$*" >> "$FIXTURE/calls"
-    [[ "$*" == *'http://127.0.0.1:8123/manifest.json' ]] && printf 200
+    [[ "$*" == *'http://127.0.0.1:8123/manifest.json' ]] && printf "%s" "${FIXTURE_HA_HTTP_CODE:-200}"
 }
 '''
 
@@ -83,7 +84,7 @@ class ComponentUpdateTests(unittest.TestCase):
         result, calls = self.run_update("2026.6.5", "--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2026.6.4 -> homeassistant/home-assistant:2026.6.5", result.stdout)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertEqual(self.settings.read_text(), self.original)
 
     def test_update_pulls_before_backup_then_recreates_only_target_and_checks_health(self):
@@ -110,6 +111,28 @@ class ComponentUpdateTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
                 self.assertEqual(self.settings.read_text(), self.original)
+
+    def test_existing_local_health_must_pass_before_downloading_or_backing_up(self):
+        result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_HA_HTTP_CODE="301")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Nothing was changed", result.stderr)
+        self.assertFalse(any(call == "backup" or call.startswith("docker pull") for call in calls))
+        self.assertEqual(self.settings.read_text(), self.original)
+
+    def test_ui_http_migration_refuses_custom_configuration_before_downloading(self):
+        for env in ({"HOMEASSISTANT_BIND_ADDRESS": "127.0.0.1"},
+                    {"FIXTURE_HA_HTTP_STATE": "managed:127.0.0.1"},
+                    {"FIXTURE_HA_HTTP_STATE": "conflict"},
+                    {"FIXTURE_HA_HTTP_STATE": "unsafe"}):
+            with self.subTest(env=env):
+                result, calls = self.run_update("2026.8.0", "--yes", **env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("moves HTTP settings", result.stderr)
+                self.assertFalse(any(call == "backup" or call.startswith("docker pull") for call in calls))
+                self.assertEqual(self.settings.read_text(), self.original)
+        result, calls = self.run_update("2026.12.2", "--plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call == "backup" or call.startswith("docker pull") for call in calls))
 
     def test_bad_pull_never_starts_the_backup(self):
         result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_PULL_FAIL="true")

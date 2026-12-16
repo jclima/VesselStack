@@ -526,6 +526,12 @@ sudo vesselstackctl component update homeassistant VERSION --yes
   connected. VesselStack downloads the image first, then pauses the stack for a verified
   backup. If the backup fails, it does not activate the update. After the backup, only the
   selected container is recreated for the version change. A backup cannot be skipped.
+- Home Assistant must answer on its local plain HTTP port 8123 before anything changes.
+  Direct HTTPS or custom-port installs that do not answer there need a separate
+  maintenance workflow. The updater also refuses 2026.8 and newer if the installation
+  has a nondefault VesselStack bind address or a custom/unreadable HTTP YAML configuration.
+  [Home Assistant 2026.8 moves web settings into its own UI](https://www.home-assistant.io/blog/2026/08/05/release-20268/#what-this-means-for-yaml).
+  Do not loosen an existing listener restriction to get past the check.
 - The command verifies the running image and waits for Home Assistant’s local web
   endpoint; this does not verify your automations or integrations. Check those before
   relying on them. The version is pinned across future VesselStack releases.

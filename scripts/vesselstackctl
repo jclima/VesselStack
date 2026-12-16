@@ -1675,6 +1675,20 @@ component_versions_command() {
     [ -r "$helper" ] || { echo "Missing $helper; run the installer again." >&2; return 1; }
     python3 -I "$helper" --report --format "$format" --env-file "$ENV_FILE"
 }
+homeassistant_uses_ui_http() {
+    local helper
+    helper=$(component_versions_helper)
+    [ -r "$helper" ] && python3 -I "$helper" --ha-ui-http "${1:-${HOMEASSISTANT_VERSION:-}}"
+}
+
+homeassistant_update_web_check() {
+    local host=$1 code
+    [[ "$host" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    code=$(curl -q --noproxy '*' --proto '=http' --silent --max-time 3 \
+        --output /dev/null --write-out '%{http_code}' "http://$host:8123/manifest.json") &&
+        [ "$code" = 200 ]
+}
+
 # A forward-only image update, using the existing lifecycle lock and consistent backup.
 # Keep the old image and never attempt an automatic image downgrade after a database migration.
 component_update() {
@@ -1721,6 +1735,20 @@ component_update() {
     [ "$observed" = "$old_image" ] || {
         echo "The running image differs from its configured image. Reconcile it before updating." >&2; return 1;
     }
+    local ha_probe_host=''
+    if [ "$component" = homeassistant ]; then
+        ha_probe_host=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}
+        if homeassistant_uses_ui_http "$version" && {
+            [ "$ha_probe_host" != 0.0.0.0 ] || [ "$(ha_http_state)" != none ]; }; then
+            echo "Home Assistant 2026.8+ moves HTTP settings out of YAML. The updater cannot verify that this setup’s custom or unreadable web configuration will be kept. Nothing was changed." >&2
+            return 1
+        fi
+        [ "$ha_probe_host" != 0.0.0.0 ] || ha_probe_host=127.0.0.1
+        if ! homeassistant_update_web_check "$ha_probe_host"; then
+            echo "The current Home Assistant did not answer on plain HTTP port 8123. This updater cannot verify a direct HTTPS or custom-port setup. Nothing was changed." >&2
+            return 1
+        fi
+    fi
     printf '%s: %s -> %s\n' "$component" "$old_image" "$image"
     echo "A verified backup pauses the stack. Only the selected component will be recreated for the version change."
     [ "$mode" = --yes ] || return 0
@@ -1750,19 +1778,14 @@ component_update() {
         return 1
     fi
     if [ "$component" = homeassistant ]; then
-        local bind=${HOMEASSISTANT_BIND_ADDRESS:-127.0.0.1} deadline=$((SECONDS + 120)) ready=false code
-        if [ "$bind" = 0.0.0.0 ]; then bind=127.0.0.1; fi
-        if [[ "$bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-            while [ "$SECONDS" -lt "$deadline" ]; do
-                if code=$(curl -q --noproxy '*' --proto '=http' --silent --max-time 3 \
-                    --output /dev/null --write-out '%{http_code}' "http://$bind:8123/manifest.json") &&
-                    [ "$code" = 200 ]; then
-                    ready=true
-                    break
-                fi
-                sleep 3
-            done
-        fi
+        local deadline=$((SECONDS + 120)) ready=false
+        while [ "$SECONDS" -lt "$deadline" ]; do
+            if homeassistant_update_web_check "$ha_probe_host"; then
+                ready=true
+                break
+            fi
+            sleep 3
+        done
         if [ "$ready" != true ] || [ "$(docker container inspect --format '{{.State.Running}} {{.Image}}' "$cid")" != "true $new_id" ]; then
             echo "Home Assistant did not pass its local startup check. Review the container logs; the backup shown above is available." >&2
             return 1
@@ -3065,6 +3088,10 @@ EOF
 ha_http_apply() {
     local want=${1:-${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}} plan cur new base name rc
     plan=$(ha_http_plan "$want")
+    if [ "$plan" != noop ] && homeassistant_uses_ui_http; then
+        echo "Home Assistant 2026.8+ manages web server settings in its own UI. VesselStack did not change Home Assistant's bind address." >&2
+        return 3
+    fi
     case "$plan" in
         noop) return 0 ;;
         conflict) ha_http_manual_help "$want"; return 3 ;;
@@ -4198,6 +4225,10 @@ EOF
         'BOAT_CHAT_HOST (boat-chat.env)' "$cur_chat" "$chat" \
         HOMEASSISTANT_BIND_ADDRESS "$cur_ha" "$ha"
     ha_plan=$(ha_http_plan "$ha")
+    if homeassistant_uses_ui_http && { [ "$ha" != "$cur_ha" ] || [ "$ha_plan" != noop ]; }; then
+        echo "Home Assistant 2026.8+ manages its bind address in its own UI. This LAN preset cannot safely change it. Nothing was changed." >&2
+        return 1
+    fi
     case "$ha_plan" in
         noop) printf '  Home Assistant configuration.yaml: no change\n' ;;
         add|create) printf '  Home Assistant configuration.yaml: add the managed http block (server_host: %s); Home Assistant restarts\n' "$ha" ;;
@@ -4612,6 +4643,10 @@ check_homeassistant_bluetooth_recovery() {
 # HOMEASSISTANT_BIND_ADDRESS only means something when configuration.yaml carries our block.
 check_homeassistant_bind() {
     local want=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0} state
+    if homeassistant_uses_ui_http; then
+        printf 'INFO Home Assistant manages its own web settings; verify its actual listener in the Home Assistant UI.\n'
+        return 0
+    fi
     state=$(ha_http_state)
     if [ "$want" = 0.0.0.0 ]; then
         case "$state" in

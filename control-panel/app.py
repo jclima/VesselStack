@@ -731,9 +731,13 @@ def public_configuration() -> dict[str, Any]:
             value = panel.get(spec["key"], value)
         result[spec["key"]] = {"configured": bool(value)} if spec["kind"] == "secret" else value
     overridden = chat_overrides(vessel)
+    ha_ui_http = _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))
     fields = []
     for spec in FIELDS:
         spec = dict(spec)
+        if ha_ui_http and spec["key"] == "HOMEASSISTANT_BIND_ADDRESS":
+            spec["read_only"] = True
+            spec["description"] = "Home Assistant 2026.8+ manages its actual web listener. Change and verify the address in Home Assistant, not here."
         if spec["source"] == "chat" and spec["key"] in overridden:
             spec["description"] = (spec["description"] + " " if spec["description"] else "") + (
                 "Overridden by the Boat Chat Settings page; the value shown here is not in effect. "
@@ -817,6 +821,7 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
 def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     saved_chat_keys: set[str] = set()
     vessel = parse_env(VESSEL_ENV)
+    previous_ha_bind = vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0")
     chat = parse_env(CHAT_ENV)
     access_before = effective_chat_token("BOAT_CHAT_ACCESS_TOKEN", vessel)
     panel = parse_env(PANEL_ENV)
@@ -845,6 +850,10 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             saved_chat_keys.add(key)
         if key in {"CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT"}:
             panel[key] = value
+    if ("HOMEASSISTANT_BIND_ADDRESS" in updates
+            and vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0") != previous_ha_bind
+            and _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))):
+        problems["HOMEASSISTANT_BIND_ADDRESS"] = "Change and verify the web listener in Home Assistant 2026.8 or later."
     if problems:
         raise FieldErrors(problems)
     if vessel.get("DISPLAYS_ENABLE", "false") == "true":

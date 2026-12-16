@@ -246,6 +246,13 @@ def compare(component_id: str, value: str = "") -> str:
 _UPDATE_TAG_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-alpine|-debian)?")
 
 
+def homeassistant_uses_ui_http(version: str = "") -> bool:
+    """Home Assistant 2026.8 imports HTTP YAML and manages these settings in its UI."""
+    tag = (version or BY_ID["homeassistant"].default).split("@", 1)[0]
+    numeric = _version_numbers(tag)
+    return bool(numeric and len(numeric) >= 2 and numeric[:2] >= (2026, 8))
+
+
 def configured_update_version(component_id: str, current: str) -> str | None:
     """Display a version only for a supported managed image, not arbitrary env values."""
     comp = _get(component_id)
@@ -585,6 +592,7 @@ def _main(argv: list[str] | None = None) -> int:
     group.add_argument("--effective", nargs=2, metavar=("ID", "VALUE"))
     group.add_argument("--update-target", nargs=3, metavar=("ID", "CURRENT", "VERSION"))
     group.add_argument("--save-update-pin", nargs=4, metavar=("FILE", "ID", "CURRENT", "VERSION"))
+    group.add_argument("--ha-ui-http", metavar="VERSION", help="exit 0 if Home Assistant manages HTTP in its UI")
     group.add_argument("--default", metavar="ID")
     group.add_argument("--compare", nargs=2, metavar=("ID", "VALUE"))
     group.add_argument("--report", action="store_true", help="configured against running; needs --env-file")
@@ -628,6 +636,8 @@ def _main(argv: list[str] | None = None) -> int:
         if args.effective:
             print(effective(*args.effective))
             return 0
+        if args.ha_ui_http is not None:
+            return 0 if homeassistant_uses_ui_http(args.ha_ui_http) else 1
         if args.update_target:
             print(update_target(*args.update_target)[1])
             return 0

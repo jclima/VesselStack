@@ -34,6 +34,12 @@ TABLE = {
 
 
 class UpdateTests(unittest.TestCase):
+    def test_homeassistant_http_migration_version_boundary(self):
+        for version in ("", "2026.6.4", "2026.7.9"):
+            self.assertFalse(cv.homeassistant_uses_ui_http(version))
+        for version in ("2026.8.0", "2026.12.2", "2027.1.0"):
+            self.assertTrue(cv.homeassistant_uses_ui_http(version))
+
     def test_only_forward_fixed_tags_from_the_managed_repository(self):
         self.assertEqual(cv.update_target("homeassistant", "", "2026.6.5"),
                          ("2026.6.5", "homeassistant/home-assistant:2026.6.5"))
