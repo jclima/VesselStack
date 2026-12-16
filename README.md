@@ -8,7 +8,7 @@ VesselStack brings instrument readings, dashboards, and automation together on a
 
 [Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Browse the docs](docs/README.md)
 
-Use the [v0.13.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.13.0) only on a test Pi. This guide includes [unreleased changes](CHANGELOG.md#unreleased), so labels in downloaded releases may differ.
+Use the [v0.14.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.14.0) only on a test Pi. Stable remains v0.12.0. This guide includes [the 0.14.0 changes](CHANGELOG.md#0140---2026-12-16), so labels in downloaded releases may differ. VesselStack 0.14.0 fixes Control Panel Boat Chat pairing on systemd 256 or later; on older releases, use `sudo vesselstackctl panel-link --for chat`.
 
 ![Control Panel Home](docs/images/control-panel-home.png)
 

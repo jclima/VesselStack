@@ -40,6 +40,9 @@ pre-releases and marked Latest only after physical Pi acceptance. `v0.7.0`, `v0.
 tags are never recreated, moved or promoted by retagging. The acceptance check for the atomic
 `vesselstackctl` install applied to updates from 0.6.4 or earlier and was retired with 0.9.0,
 because the rehearsal now starts from `v0.8.0`, which already has it.
+`v0.12.0` remains Latest. `v0.13.0` remains a pre-release. `v0.14.0` is planned
+as a pre-release. Physical Raspberry Pi acceptance of a clean install and an
+offline update is pending, and live-data qualification is pending.
 
 ## Simple path: one command
 

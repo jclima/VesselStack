@@ -5,11 +5,15 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
+# System services default to root. On systemd 256+, explicit User=root with
+# any seccomp-backed directive drops CAP_SETUID, which Boat Chat needs.
+# NoNewPrivileges=true keeps dropped privilege from being regained.
 Group=root
 WorkingDirectory=@VESSELSTACK_ROOT@
 EnvironmentFile=@VESSELSTACK_ROOT@/config/vesselstack.env
 EnvironmentFile=@VESSELSTACK_ROOT@/config/control-panel.env
+# Keep the login environment for panel commands on Debian 12 and 13.
+Environment=HOME=%h LOGNAME=%u SHELL=%s USER=%u
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 @VESSELSTACK_ROOT@/control-panel/app.py
 Restart=on-failure
