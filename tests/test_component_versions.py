@@ -552,6 +552,14 @@ class ControlCommandTests(unittest.TestCase):
         self.assertRegex(text, r"InfluxDB \*\s+2\.9\.1\s+latest\s+.*invalid: nothing will start until fixed")
         self.assertIn("Nothing will start until it is fixed", text)
 
+    def test_newer_stateful_component_pin_does_not_suggest_reinstalling_an_older_default(self):
+        env = self.BASE + 'HOMEASSISTANT_VERSION="2026.12.2"\n'
+        image = "vesselstack-homeassistant|homeassistant/home-assistant:2026.12.2|sha256:b|true"
+        text = self.run_report(env, [image]).stdout
+        self.assertIn("keep its version pinned until the release default is at least as new", text)
+        self.assertIn("restore a verified backup made before the upgrade", text)
+        self.assertNotIn("empty its setting", text)
+
     def test_older_override_of_a_one_way_component_gets_the_stronger_line(self):
         env = self.BASE + 'INFLUXDB_VERSION="2.8.0"\nPROMETHEUS_VERSION="v2.50.0"\n'
         doctor = self.run_report(env, ["vesselstack-influxdb|influxdb:2.8.0|sha256:b|true"], "doctor").stdout

@@ -520,7 +520,9 @@ def format_table(rows: list[dict]) -> str:
             out.append(f"{r['label']} {_short(r['chosen'])} is older than the release default {_short(r['release_default'])}. Its data may already have been upgraded by a newer version; an older version may not start or may damage it. Restore a backup made with that version if you need to go back.")
         out.extend(r.get("notes") or [])
     if any(r["state"] != "release default" for r in rows):
-        out.append("A version other than the release default is not tested with this release. To go back, empty its setting in the settings file and run the installer again.")
+        out.append("A version other than the release default is not tested with this release.")
+    if any(r["one_way"] and r["chosen"] and r["relation"] != "default" and not r["invalid"] for r in rows):
+        out.append("For a component marked *, keep its version pinned until the release default is at least as new as the installed version. To roll back, restore a verified backup made before the upgrade. Do not reinstall an older image over the current data.")
     return "\n".join(out)
 
 

@@ -566,9 +566,12 @@ sudo vesselstackctl component update homeassistant VERSION --yes
 A stack update moves every component that follows the release default to the new release's
 version. A component whose version you set yourself (`GRAFANA_VERSION`, `SIGNALK_VERSION` and the
 other component settings in `config/vesselstack.env`) stays at that version, which is not tested
-with the new release. Check with `sudo vesselstackctl component versions`. To follow the release
-again, empty the setting and run the installer (a backup first, because a component that holds data
-may have upgraded it one way). The first update to a release that has these settings clears a
+with the new release. Check with `sudo vesselstackctl component versions`. For any component marked
+`*`, keep the pin until you confirm that the release default is at least as new as the installed
+version. To go back to an older version, restore a verified backup made before the upgrade rather
+than running an older image over the current data. When the default is safe to use, make a verified
+backup, empty the setting and run the installer. The first update to a release that has these
+settings clears a
 Signal K or AIS-catcher version that an older installer wrote down, so they follow the release from
 then on; a value you chose yourself is kept. The old forms still work: a `SIGNALK_VERSION` such as
 `2.27.0` or `v2.28.0-beta.1`, and any plain `AIS_IMAGE` reference (a moving tag or no tag too, which
