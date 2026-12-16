@@ -8,6 +8,7 @@ Semantic Versioning.
 Nothing in this change set widens default network access.
 The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup.
 
+- Add an explicit per-container version update in the Control Panel and CLI, with a verified backup and a Home Assistant local startup check.
 - The setup wizard separates the three installation commands and indents wrapped lines. Copying the block keeps one command per line.
 - The Control Panel and Boat Chat check host names without DNS. Both the Control Panel and `sudo vesselstackctl panel-link` now create pairing links for either app without DNS.
 - By default, both apps now reject addresses found only by the name resolver. These addresses no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. These settings allow requests under that name without adding it to pairing links.

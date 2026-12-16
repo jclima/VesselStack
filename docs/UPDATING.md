@@ -502,6 +502,38 @@ command to continue and, when a backup was recorded, the command to go back; `su
 status` shows an `Installation INCOMPLETE` line (and exits non-zero) and `vesselstackctl version`
 adds a note.
 
+## Update one component
+
+**Unreleased.** Under **Control Panel → Home → Systems**, find the running system and choose
+**Update version…**. Read the component’s official release notes, enter the exact newer
+stable version, and choose **Back up & update**. This is a manual update, not an upstream
+version finder or an automatic security-update service. For Home Assistant, choose a
+[Home Assistant Core release](https://github.com/home-assistant/core/releases) and review
+the breaking changes between your current version and the target.
+
+Over SSH, use `sudo vesselstackctl component versions` first. Then preview and apply the
+same exact version. These commands use `VERSION` as a placeholder, not a recommendation:
+
+```bash
+sudo vesselstackctl component update homeassistant VERSION --plan
+sudo vesselstackctl component update homeassistant VERSION --yes
+```
+
+- This supports running VesselStack-managed containers, not native or external Signal K,
+  systemd services, or plugins. Update Signal K plugins in the Signal K Appstore. It
+  rejects moving tags, pre-releases, alternate image repositories, and downgrades.
+- Do it dockside with reliable power, registry access, and your configured backup drive
+  connected. VesselStack downloads the image first, then pauses the stack for a verified
+  backup. If the backup fails, it does not activate the update. After the backup, only the
+  selected container is recreated for the version change. A backup cannot be skipped.
+- The command verifies the running image and waits for Home Assistant’s local web
+  endpoint; this does not verify your automations or integrations. Check those before
+  relying on them. The version is pinned across future VesselStack releases.
+- If startup fails or you must roll back, use the pre-update recovery command in the
+  operation details. Do not revert the image alone over a database the new image may
+  have migrated. To return to following VesselStack defaults later, use the normal
+  settings workflow only once the bundled version is at least as new as the installed one.
+
 ## Component versions and updates
 
 A stack update moves every component that follows the release default to the new release's
