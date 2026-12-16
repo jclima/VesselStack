@@ -39,6 +39,14 @@ function docker() {
             touch "$FIXTURE/recreated" ;;
         "container inspect --format {{.Image}} $NEW_ID") echo "$NEW_IMAGE" ;;
         "container inspect --format {{.State.Running}} {{.Image}} $NEW_ID") echo "true $NEW_IMAGE" ;;
+        "container inspect --format {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.Image}} $NEW_ID")
+            local samples
+            samples=$(grep -Fc '{{.State.Restarting}}' "$FIXTURE/calls")
+            if [ "$samples" -ge 3 ] && [ "${FIXTURE_RESTART:-false}" = true ]; then
+                echo "true false 1 $NEW_IMAGE"
+            else
+                echo "true false 0 $NEW_IMAGE"
+            fi ;;
         *) echo "Unexpected Docker call: $*" >&2; return 99 ;;
     esac
 }
@@ -48,6 +56,7 @@ function backup_stack() {
     cp "$ENV_FILE" "$FIXTURE/backup"
     LAST_BACKUP_ARCHIVE=$FIXTURE/backup
 }
+function sleep() { printf 'sleep %s\n' "$*" >> "$FIXTURE/calls"; }
 function ha_http_state() { echo "${FIXTURE_HA_HTTP_STATE:-none}"; }
 function ha_influx_stop_and_guard() { printf 'ha guard\n' >> "$FIXTURE/calls"; }
 function curl() {
@@ -71,9 +80,17 @@ class ComponentUpdateTests(unittest.TestCase):
             + '\n[ "$1" = component ] && { shift; component_update "$@"; exit $?; }\n'
         )
 
-    def run_update(self, *args, **env):
+    def run_update(self, *args, component="homeassistant", **env):
+        if component == "mosquitto":
+            harness = (HARNESS.replace("homeassistant/home-assistant:2026.6.4", "eclipse-mosquitto:2.1.2-alpine")
+                       .replace("homeassistant/home-assistant:2026.6.5", "eclipse-mosquitto:2.1.3-alpine")
+                       .replace("HOMEASSISTANT_VERSION=2026.6.5", "MOSQUITTO_VERSION=2.1.3-alpine")
+                       .replace("HOMEASSISTANT_VERSION=", "MOSQUITTO_VERSION=")
+                       .replace("--quiet homeassistant", "--quiet mosquitto")
+                       .replace("--pull never homeassistant", "--pull never mosquitto"))
+            self.script.write_text(self.script.read_text().replace(HARNESS, harness, 1))
         result = subprocess.run(
-            ["/bin/bash", str(self.script), "component", "homeassistant", *args],
+            ["/bin/bash", str(self.script), "component", component, *args],
             env={**os.environ, **env, "REPO": str(ROOT), "FIXTURE": str(self.fixture)},
             text=True, capture_output=True, timeout=15,
         )
@@ -162,3 +179,20 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertEqual((self.fixture / "backup").read_text(), self.original)
         self.assertEqual([c for c in calls if c.startswith("docker compose up ")],
                          ["docker compose up -d --no-deps --pull never homeassistant"])
+
+
+    def test_other_component_must_stay_running_through_the_observation_window(self):
+        result, calls = self.run_update("2.1.3-alpine", "--yes", component="mosquitto")
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual(sum("{{.State.Restarting}}" in call for call in calls), 6)
+        self.assertEqual(calls.count("sleep 4"), 5)
+        self.assertIn("not an application health check", result.stdout)
+
+    def test_other_component_restart_after_first_inspection_is_a_failed_update(self):
+        result, calls = self.run_update("2.1.3-alpine", "--yes", component="mosquitto", FIXTURE_RESTART="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("The requested image is running", result.stdout)
+        self.assertIn("Recovery: sudo vesselstackctl restore", result.stderr)
+        self.assertEqual(sum("{{.State.Restarting}}" in call for call in calls), 3)
+        self.assertIn("MOSQUITTO_VERSION=2.1.3-alpine", self.settings.read_text())
+        self.assertEqual((self.fixture / "backup").read_text(), self.original)

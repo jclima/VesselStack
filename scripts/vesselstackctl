@@ -1791,6 +1791,20 @@ component_update() {
             return 1
         fi
         echo "Home Assistant answered its local web check."
+    else
+        # A detached Compose start alone can report success before a process exits.
+        # Sample the exact newly created container; any restart is a failed update.
+        local sample
+        for sample in 0 1 2 3 4 5; do
+            if [ "$sample" -ne 0 ]; then sleep 4; fi
+            if ! observed=$(docker container inspect --format '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.Image}}' "$cid") ||
+                [ "$observed" != "true false 0 $new_id" ]; then
+                echo "The updated container stopped, restarted, or could not be verified. Check its logs; do not downgrade over current data." >&2
+                printf 'Recovery: sudo vesselstackctl restore %q --yes\n' "$LAST_BACKUP_ARCHIVE" >&2
+                return 1
+            fi
+        done
+        echo "The requested container stayed running without a restart for 20 seconds. This is not an application health check."
     fi
     echo "The requested image is running. Check the component in its own UI before relying on it."
 }

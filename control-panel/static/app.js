@@ -1156,8 +1156,8 @@ async function runComponent(component, action) {
     const intro = "Enter the exact version from the component’s official release notes.";
     const version = await ask({ title: `Update ${name}?`, version: true, haReleases: component === "homeassistant",
       intro: known.configured_version ? `Configured version: ${known.configured_version}. ${intro}` : intro,
-      items: ["The stack stops and restarts for a verified backup.", "Only this container is recreated for the version change.", "This version stays selected across VesselStack updates."],
-      note: "Do this dockside. Some updates change stored data; use the pre-update backup to go back.",
+      items: ["This version is not tested with this VesselStack release. It downloads over the internet.", "The stack stops and restarts for a verified backup. Only this container is recreated for the version change.", "This version stays selected across VesselStack updates."],
+      note: "Do this dockside. Restoring the backup reverts the whole VesselStack installation and discards readings and changes made after the backup.",
       ok: "Back up & update", returnFocus: `[data-fk="${component}-update"]` });
     if (version && session === state.session && signedIn()) startOperation({ component, action, version, confirmed: true });
     return;

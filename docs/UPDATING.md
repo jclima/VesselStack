@@ -553,13 +553,15 @@ sudo vesselstackctl component update homeassistant VERSION --yes
   has a nondefault VesselStack bind address or a custom/unreadable HTTP YAML configuration.
   [Home Assistant 2026.8 moves web settings into its own UI](https://www.home-assistant.io/blog/2026/08/05/release-20268/#what-this-means-for-yaml).
   Do not loosen an existing listener restriction to get past the check.
-- The command verifies the running image and waits for Home Assistant’s local web
-  endpoint; this does not verify your automations or integrations. Check those before
-  relying on them. The version is pinned across future VesselStack releases.
-- If startup fails or you must roll back, use the pre-update recovery command in the
-  operation details. Do not revert the image alone over a database the new image may
-  have migrated. To return to following VesselStack defaults later, use the normal
-  settings workflow only once the bundled version is at least as new as the installed one.
+- **Verify.** The command checks the running image and Home Assistant’s local web endpoint.
+  For other components it watches for a stop or restart for 20 seconds, not application
+  health. Check the component’s own interface and your integrations before relying on it.
+  The version stays pinned across VesselStack releases.
+- **Rollback.** Use the pre-update recovery command in the operation details or select
+  the verified archive made immediately before the update. Restore reverts the whole
+  VesselStack installation, discarding readings and changes after that backup. Do not
+  revert the image alone over data the new image may have migrated. Follow the release
+  default again only when it is at least as new as the installed version.
 
 ## Component versions and updates
 
