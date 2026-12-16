@@ -5,6 +5,20 @@ Semantic Versioning.
 
 ## Unreleased
 
+## 0.14.1 - 2026-12-16
+
+0.14.1 is the current release (GitHub Latest). The clean-install and offline-update
+checks on physical Raspberry Pi media have not been run. Live-data qualification is pending.
+
+### Update one component (experimental)
+
+Wait for the next VesselStack release when you can. If you need to [update one component](docs/UPDATING.md#update-one-component-experimental) sooner, VesselStack now checks your backup folder before downloading the image. By default, an unmounted drive stops the update. Mount it at the path shown and try again, or change the backup folder in **Settings**.
+
+- **Operational impact.** Both `--yes` and **Update version…** check the drive again after the download. By default, if it disappeared, the running stack and settings stay unchanged. A verified backup still pauses the whole stack. You cannot skip it.
+- `vesselstackctl component update` honors `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true`, but it never offers the one-time system-disk choice or accepts `--allow-unmounted`.
+- **Verify.** Run `sudo vesselstackctl component update ID VERSION --plan`. You should see a preview or a reason and a fix for an unmounted drive. Neither downloads an image.
+- **Rollback.** [Restore the verified pre-update backup](docs/UPDATING.md#rollback). You lose readings and changes made since that backup.
+
 ## 0.14.0 - 2026-12-16
 
 0.14.0 is the current release (GitHub Latest). The clean-install and offline-update

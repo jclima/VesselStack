@@ -23,9 +23,9 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**Current release.** GitHub Latest serves v0.14.0. See its
-[release notes](https://github.com/jclima/VesselStack/releases/tag/v0.14.0) and
-[upgrade guide](UPDATING.md#upgrading-to-0140) for verification and rollback.
+**Current release.** GitHub Latest serves v0.14.1. See its
+[release notes](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) and
+[upgrade guide](UPDATING.md#upgrading-to-0141) for verification and rollback.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
 
@@ -40,10 +40,10 @@ pre-releases and marked Latest only after physical Pi acceptance. `v0.7.0`, `v0.
 tags are never recreated, moved or promoted by retagging. The acceptance check for the atomic
 `vesselstackctl` install applied to updates from 0.6.4 or earlier and was retired with 0.9.0,
 because the rehearsal now starts from `v0.8.0`, which already has it.
-`v0.14.0` is the current release (GitHub Latest). `v0.12.0` is the previous
-stable release. `v0.13.0` remains a pre-release. The owner approved marking
-`v0.14.0` as Latest without the clean-install and offline-update checks on
-physical Raspberry Pi media. Live-data qualification is pending.
+`v0.14.1` is the current release (GitHub Latest). `v0.14.0` is the previous
+stable release. `v0.13.0` remains a pre-release. The owner approved both
+`v0.14.0` and `v0.14.1` as Latest without the clean-install and offline-update
+checks on physical Raspberry Pi media. Live-data qualification is pending.
 
 ## Simple path: one command
 
@@ -57,7 +57,7 @@ carrying bundles, rollback and the acceptance checklist.
 curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-vesselstack.sh | sudo bash
 ```
 
-The pinned URL above installs the v0.11.1 example. The `releases/latest/download/get-vesselstack.sh` URL follows GitHub Latest and now serves v0.14.0.
+The pinned URL above installs the v0.11.1 example. The `releases/latest/download/get-vesselstack.sh` URL follows GitHub Latest and now serves v0.14.1.
 Do it over plain SSH (`ssh -t YOUR_USER@LAB_PI`): no screen, browser or tunnel is needed.
 It installs prerequisites, asks before installing Docker, verifies the release
 sha256 (compare it with the value recorded in section 2), asks the configuration

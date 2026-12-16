@@ -1,38 +1,67 @@
 # Validation
 
+## 0.14.1 changes
+
+0.14.1 is the current release (GitHub Latest). The experimental `component update`
+command checks your backup folder during `--plan` and before the download with
+`--yes` or **Update version…** in the Control Panel. Applying the update still
+requires a verified backup.
+
+0.14.1 has not yet run on the lab Raspberry Pi. The clean install and offline
+update on physical media and checks with live instrument data are still pending.
+
+OfficeLab result for 0.14.1: PENDING
+
 ## 0.14.0 changes
 
-0.14.0 is the current release (GitHub Latest). The clean-install and offline-update
-checks on physical media have not been run for 0.14.0. Live-data qualification is pending.
+**Published release.** The update from 0.13.0 to 0.14.0 passed on the lab
+Raspberry Pi 4 running Debian 13. The published files matched the checksums.
+The update made a verified backup.
 
-**OfficeLab.** The Raspberry Pi 4 was healthy on `main` at `7958f2c` and after updating to `1b61445`. On both apps, `/api/auth/status` returned HTTP 200 for local names and addresses and HTTP 421 for five hostile `Host` values.
+**Pairing and host checks.** The Control Panel service held `CAP_SETUID` in its
+effective and permitted sets. Creating Boat Chat pairing links from the Control
+Panel returned HTTP 200 for both ordinary and admin access. Both
+`sudo vesselstackctl panel-link` and `sudo vesselstackctl panel-link --for chat`
+worked. The Control Panel and Boat Chat each returned HTTP 200 for the local
+name and address and HTTP 421 for an unknown host. These checks did not test
+name resolution on a phone.
 
-Both `sudo vesselstackctl panel-link` and `sudo vesselstackctl panel-link --for chat` worked. The Control Panel also created a link for itself. All three results listed `OfficeLab.local` first, then the LAN address.
+**Individual container updates (experimental).** Four refusals left the
+installation unchanged. The requests used a missing image tag, a version with
+a leading zero, `latest` and an unknown component.
 
-**Pair a phone to Boat Chat** returned HTTP 500 and created no link. The Control Panel service could not switch to the Boat Chat account. The live request logged only the HTTP status. An isolated launch reproduced `PermissionError` (errno `1`). This release includes the fix.
+- The command-line update of Mosquitto passed from `2.1.2-alpine` to `2.1.4-alpine`.
+- The Control Panel downloaded the Home Assistant image before it detected the
+  unmounted backup drive. It then suggested a flag that the command does not
+  accept. The update to `2026.7.4` passed only after the backup folder was
+  temporarily set to the system disk in **Settings**. The original folder was
+  restored afterwards. Version 0.14.1 fixes the order and the advice.
+- The command-line update to Home Assistant `2026.12.2` passed. Both
+  command-line updates used the one-time system disk choice available in 0.14.0.
 
-OfficeLab result for the pairing fix: PENDING
+**Recovery and stability.** Restoring the first component backup in the
+foreground passed. The original images were running again with no version pins.
+All seven containers kept their start times with zero restarts during the
+ten-minute stability check.
 
-OfficeLab result for the combined 0.14.0 build: PENDING
-
-**Individual container updates (experimental).** All 67 component unit tests passed
+All 67 component unit tests passed
 with `python3 -m unittest discover -s tests -p 'test_component_*.py'`. The updater
 tests simulate Docker, backups and elapsed time. They check version rules, refusals,
 startup failures and the printed restore command. The Control Panel UI checks
 passed with `node tests/test_control_panel_ui.cjs`, including the recommendation
 and version hints. The whole-suite counts below are from earlier work and do
-not cover this feature.
+not cover this feature. These automated tests do not replace the lab result
+above.
 
-The feature author reported on the pull request that they updated Home Assistant
-from the Control Panel and restored a backup on a physical Raspberry Pi 4 at
-earlier commits. No logs were attached. This report does not verify the combined build.
+**Not tested in the 0.14.0 lab run**
 
-**Not verified on real Docker**
-
-- Updating any component other than Home Assistant.
-- Forcing failures after the new version was pinned.
-- Updating offline, requesting a version that does not exist or running out of disk space.
-- Installing a VesselStack release after updating a component.
+- Updating components beyond Home Assistant and Mosquitto.
+- A forced failure after a new version was pinned.
+- The built-in detached restore worker and following its progress while it runs.
+- An offline component update or a full-disk failure.
+- Installing a VesselStack release after a component update.
+- A clean install or an offline update on physical media.
+- Live instrument data and vessel-specific correctness.
 
 **Systemd compatibility.** The failure affects systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie. On Debian 13 with systemd 257.13 on arm64, all 13 release tags from 0.6.3 through 0.13.0, including stable 0.12.0, reproduced the split. The Control Panel returned HTTP 200 for its own links and HTTP 500 for Boat Chat links because explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps `CAP_SETUID` dropped. The original unit logged `PermissionError` (errno `1`) at error priority without a token or pairing code. Debian 12 (bookworm) and systemd 252 were unaffected. On older releases, `sudo vesselstackctl panel-link --for chat` worked throughout and remains the workaround. With the corrected unit, ordinary and admin Boat Chat pairing both returned HTTP 200. The Boat Chat account owned the store and lock, both with mode `0600`.
 
@@ -121,7 +150,7 @@ you type yourself or replies that give your boat's name.
 - With no network route, open the panel over loopback on the boat computer's own
   screen. For a named computer and a service listening on all interfaces, confirm
   that the only pairing link uses `HOSTNAME.local`. This case has only been simulated.
-- The About dialog branding defect was found on the OfficeLab Raspberry Pi 4 running main at `4d8628f`. The fix has not yet been reinstalled there.
+- The About dialog branding defect was found on the lab Raspberry Pi 4. The fix has not been checked there.
 - Installation on a physical Raspberry Pi and the shell tests that need root or Docker.
 - Live Grafana charts after unit substitution, a Home Assistant update with an existing low-battery automation and a physical instrument display.
 - Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.
