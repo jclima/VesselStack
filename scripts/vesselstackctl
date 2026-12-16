@@ -1700,7 +1700,7 @@ component_update() {
         echo "Usage: vesselstackctl component update ID VERSION {--plan|--yes}" >&2
         return 2
     fi
-    local component=$1 version=$2 mode=$3 helper row id setting default current old_image image cid observed new_id
+    local component=$1 version=$2 mode=$3 helper row id setting default current old_image image cid observed new_id backup_destination BACKUP_REDIRECT=
     helper=$(component_versions_helper)
     [ -r "$helper" ] || { echo "The component version helper is missing. Run the installer again. Nothing was changed." >&2; return 1; }
     [ ! -e "$ROOT/config/install-in-progress" ] && [ ! -L "$ROOT/config/install-in-progress" ] &&
@@ -1753,6 +1753,13 @@ component_update() {
             return 1
         fi
     fi
+    backup_destination=$(canonical_backup_destination) || {
+        echo "Could not resolve the backup folder. Nothing was changed." >&2
+        return 1
+    }
+    check_backup_tree_overlap "$backup_destination" || return 1
+    VS_BACKUP_CONTEXT=component-update-preflight VS_BACKUP_PREFLIGHT_MODE=$mode \
+        check_backup_destination "$backup_destination" 0 || return 1
     printf '%s: %s -> %s\n' "$component" "$old_image" "$image"
     echo "A verified backup pauses the stack. Only the selected component will be recreated for the version change."
     [ "$mode" = --yes ] || return 0
@@ -1766,7 +1773,7 @@ component_update() {
         echo "Could not identify the downloaded image. Nothing was changed." >&2; return 1;
     }
     # Call directly under errexit: putting backup_stack in an if/|| would suppress its guards.
-    backup_stack
+    VS_BACKUP_CONTEXT=component-update-backup backup_stack
     [ -n "$LAST_BACKUP_ARCHIVE" ] || { echo "A verified backup is required." >&2; return 1; }
     printf 'Recovery if needed: sudo vesselstackctl restore %q --yes\n' "$LAST_BACKUP_ARCHIVE"
 
@@ -5772,6 +5779,16 @@ load_remediation_lib() {
 # 1 when the run cannot ask. Cancelling exits. Nothing has been stopped yet.
 fix_unmounted_backup() {
     local destination=$1 mount_dir=$2 strict=${3:-} context=${VS_BACKUP_CONTEXT:-backup} update_dir=${VS_BACKUP_UPDATE_DIR:-<DIR>}
+    if [ "$context" = component-update-preflight ] || [ "$context" = component-update-backup ]; then
+        local printable_mount=${mount_dir//[![:print:]]/?}
+        if [ "$context" = component-update-preflight ]; then
+            echo "Refusing to back up: $printable_mount is not mounted, so the archive would land on the system disk (SD card). Nothing was changed." >&2
+        else
+            echo "Refusing to back up: $printable_mount is not mounted, so the archive would land on the system disk (SD card). The running stack and settings were not changed." >&2
+        fi
+        echo "To fix: mount the backup drive at $printable_mount and run again, or change the backup folder in Settings." >&2
+        return 1
+    fi
     if load_remediation_lib; then
         local locked=0
         if backup_system_disk_locked; then locked=1; fi
@@ -5827,12 +5844,15 @@ verify_mounted_destination() {
 # Sets BACKUP_REDIRECT to the system-disk folder when the owner chose "this once" at the menu.
 BACKUP_REDIRECT=
 check_backup_destination() {
-    local destination=$1 allow_unmounted=$2 mount_dir ancestor
+    local destination=$1 allow_unmounted=$2 mount_dir ancestor context=${VS_BACKUP_CONTEXT:-backup} component_context=0
+    case "$context" in
+        component-update-preflight|component-update-backup) component_context=1 ;;
+    esac
     BACKUP_REDIRECT=
     case "$destination" in
         /media/*|/mnt/*)
             mount_dir=$(printf '%s' "$destination" | cut -d/ -f1-3)
-            if ! mountpoint -q "$mount_dir"; then
+            if [ "$component_context" -eq 0 ] && ! mountpoint -q "$mount_dir"; then
                 if [ "$allow_unmounted" -eq 1 ] || [ "${VESSELSTACK_BACKUP_ALLOW_UNMOUNTED:-false}" = true ]; then
                     echo "WARNING: $mount_dir is not a mounted filesystem; the backup will be written to the system disk" >&2
                 else
@@ -5854,14 +5874,31 @@ check_backup_destination() {
             # was already mounted may carry a folder owned by another user or a symbolic link.
             if [ -z "$BACKUP_REDIRECT" ] && mountpoint -q "$mount_dir"; then
                 verify_mounted_destination "$destination" "$mount_dir" || return 1
+            elif [ "$component_context" -eq 1 ]; then
+                if [ "${VESSELSTACK_BACKUP_ALLOW_UNMOUNTED:-false}" = true ]; then
+                    echo "WARNING: $mount_dir is not a mounted filesystem; the backup will be written to the system disk" >&2
+                else
+                    fix_unmounted_backup "$destination" "$mount_dir" || return 1
+                fi
             fi
             ;;
         *) ;;
     esac
+    if [ "$context" = component-update-preflight ] && [ "${VS_BACKUP_PREFLIGHT_MODE:-}" = --yes ]; then
+        return 0
+    fi
     ancestor=$(existing_ancestor "$destination")
     if [ "$(stat -c %d "$ancestor")" = "$(stat -c %d "$VESSELSTACK_DATA")" ]; then
         echo "WARNING: the backup destination is on the same filesystem as the VesselStack data; it will not survive loss of that disk" >&2
     fi
+}
+
+canonical_backup_destination() {
+    local configured=${1:-${VESSELSTACK_BACKUP:-/var/backups/vesselstack}}
+    python3 -I - "$configured" <<'PY'
+import os, sys
+print(os.path.realpath(sys.argv[1]))
+PY
 }
 
 # True (0) when vesselstack.env, or the environment, pins VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false.
@@ -6036,12 +6073,7 @@ backup_stack() {
             exit 2
         fi
     fi
-    destination=${destination:-${VESSELSTACK_BACKUP:-/var/backups/vesselstack}}
-    destination=$(python3 -I - "$destination" <<'PY'
-import os, sys
-print(os.path.realpath(sys.argv[1]))
-PY
-)
+    destination=$(canonical_backup_destination "$destination")
     if [ "$scheduled" -eq 1 ]; then
         check_scheduled_destination "$destination" || exit 1
         rm -f -- "$BACKUP_LAST_ARCHIVE_FILE"

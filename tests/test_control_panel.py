@@ -1227,6 +1227,22 @@ class StatusFieldTests(unittest.TestCase):
         # A To fix line printed before the refusal belongs to something else.
         self.assertNotIn("fix", failed("To fix: earlier", "ERROR: boom"))
 
+    def test_component_update_backup_refusal_summary_preserves_each_reason_ending(self) -> None:
+        fix = "mount the backup drive at /media/backup-drive and run again, or change the backup folder in Settings."
+        for ending in ("Nothing was changed.", "The running stack and settings were not changed."):
+            with self.subTest(ending=ending):
+                reason = f"/media/backup-drive is not mounted, so the archive would land on the system disk (SD card). {ending}"
+                summary = panel.summarize_operation({
+                    "label": "update homeassistant",
+                    "state": "failed",
+                    "output": [
+                        f"Refusing to back up: /media/backup-drive is not mounted, so the archive would land on the system disk (SD card). {ending}",
+                        f"To fix: {fix}",
+                    ],
+                })
+                self.assertEqual(summary["reason"], reason)
+                self.assertEqual(summary["fix"], fix)
+
     def test_restart_note_only_when_a_newer_panel_is_installed(self) -> None:
         with mock.patch.object(panel, "installed_version", return_value="0.6.1"), mock.patch.object(panel, "RUNNING_IDENTITY", {"running_version": "0.6.0"}):
             self.assertTrue(panel.restart_needed())

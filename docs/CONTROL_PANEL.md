@@ -421,7 +421,7 @@ Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 Wait for the next VesselStack release to get the version tested with the rest of the stack.
 If you need a newer version sooner, read the [limits, update steps and recovery instructions](UPDATING.md#update-one-component-experimental).
 Under **Home → Systems**, choose **Update version…** on the running component’s card.
-The dialog shows your configured version. If the update fails, check the operation details for the recovery command.
+The dialog shows your configured version. After you confirm, VesselStack checks the backup folder before downloading the image and again before making the mandatory verified backup. By default, an unmounted drive stops the update. Mount it at the shown path and run again, or change the backup folder in Settings. By default, if the drive disappears during the download, the running stack and settings remain unchanged. If the update fails, check the operation details for the recovery command.
 
 ### Settings
 

@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.14.0 checks still to run](#upgrading-to-0140).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.14.1 checks still to run](#upgrading-to-0141).
 
 ## From the pinned installer
 
-The example below pins the stable release. To pin another version, replace `v0.14.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the stable release. To pin another version, replace `v0.14.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.1/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.14.0
+sudo vesselstackctl update /opt/vesselstack-release/0.14.1
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -105,6 +105,18 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.14.1
+
+0.14.1 is the current release (GitHub Latest). There is no migration step. Back up before updating. In the
+Control Panel, choose **Updates → Check for updates** or use the
+[pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.14.1).
+The clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.1.
+Live-data qualification is pending. See the [validation notes](../VALIDATION.md#0141-changes).
+
+- **Operational impact.** The experimental single-component updater recommends waiting for the next VesselStack release. The `--plan` command checks your backup folder without changing anything. `--yes` and **Update version…** check the folder before downloading the image and again before making the verified backup. By default, an unmounted drive stops the update. Mount it at the path shown and run again, or change the backup folder in Settings. There is no skip or one-time system-disk option. By default, if the drive disappears during the download, the running stack and settings remain unchanged.
+- **Verify.** Run `sudo vesselstackctl doctor`. If you plan a component update, run `sudo vesselstackctl component update ID VERSION --plan`. By default, expect a preview or, if the drive is unmounted, the mount path and a fix. Neither result downloads an image.
+- **Rollback.** See [Rollback](#rollback). Restore the verified pre-update backup named by the operation with `sudo vesselstackctl verify-backup FILE` followed by `sudo vesselstackctl restore FILE --yes`. Downgrades are refused.
 
 ### Upgrading to 0.14.0
 
@@ -549,9 +561,15 @@ sudo vesselstackctl component update homeassistant VERSION --yes
 **Operational impact**
 
 Do this dockside with reliable power and your backup drive connected. You need
-internet access to download the image. The whole stack pauses for a verified
-backup, including live readings. You cannot skip the backup. If it fails, the new
-version does not start. After the backup, only the selected container is recreated.
+internet access to download the image. The `--plan` command checks your backup
+folder without changing anything. `--yes` and **Update version…**
+check the folder before downloading the image and again immediately before the
+mandatory verified backup. By default, an unmounted drive stops the update. Mount it at the path shown and run
+again, or change the backup folder in Settings. You cannot skip the backup. By default, if the drive disappears during the download, the running stack
+and settings remain unchanged. The whole stack pauses for a verified backup,
+including live readings. If the backup fails, the new version does not start.
+After the backup, only the selected container is recreated.
+`vesselstackctl component update` honors `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true`, but it never offers the one-time system-disk choice or accepts `--allow-unmounted`.
 For Home Assistant, VesselStack waits up to 300 s for a local response.
 The version you chose stays pinned across VesselStack releases.
 
@@ -570,9 +588,8 @@ After this change, VesselStack refuses `sudo vesselstackctl lan local`. The
 
 **Known limits**
 
-- The download starts before VesselStack checks the backup destination. It does
-  not check free space for the image first. Check space on the Docker disk and
-  the backup drive before you start.
+- VesselStack does not check free space for the image first. Check space on the
+  Docker disk and the backup drive before you start.
 - **Update version…** sits beside **Restart** and **Stop** on the running
   component’s card. Check which action you chose before confirming.
 - Native or external Signal K, system services and plugins are outside this

@@ -8,10 +8,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLLER = (ROOT / "scripts/vesselstackctl").read_text()
 FUNCTIONS = CONTROLLER.split("\ncomponent_versions_helper() {", 1)[1].split("\n# component_versions_lines", 1)[0]
+BACKUP_FUNCTIONS = CONTROLLER[CONTROLLER.index("\nexisting_ancestor() {"):CONTROLLER.index("\n# flush_backup_files")]
 HARNESS = r'''
 set -euo pipefail
 ROOT=$REPO
+VESSELSTACK_ROOT=$REPO
 ENV_FILE=$FIXTURE/vesselstack.env
+VESSELSTACK_DATA=$FIXTURE/data
+mkdir -p "$VESSELSTACK_DATA"
 RESUME_FILE=$FIXTURE/resume-pending
 HOMEASSISTANT_VERSION=
 COMPOSE=(docker compose)
@@ -32,7 +36,8 @@ function docker() {
         "container inspect --format {{.Config.Image}} $OLD_ID")
             echo "${FIXTURE_OLD_IMAGE:-homeassistant/home-assistant:2026.6.4}" ;;
         'pull homeassistant/home-assistant:2026.6.5')
-            if [ "${FIXTURE_PULL_FAIL:-false}" = true ]; then echo 'fixture pull failed' >&2; return 1; fi ;;
+            if [ "${FIXTURE_PULL_FAIL:-false}" = true ]; then echo 'fixture pull failed' >&2; return 1; fi
+            [ "${FIXTURE_UNMOUNT_AFTER_PULL:-false}" != true ] || touch "$FIXTURE/unmounted-after-pull" ;;
         'image inspect --format {{.Id}} homeassistant/home-assistant:2026.6.5')
             if [ "${FIXTURE_DRIFT:-false}" = true ] && [ -f "$FIXTURE/backup" ]; then
                 printf 'sha256:%064d\n' 1
@@ -57,7 +62,16 @@ function docker() {
         *) echo "Unexpected Docker call: $*" >&2; return 99 ;;
     esac
 }
+function mountpoint() {
+    printf 'mountpoint %s\n' "$*" >> "$FIXTURE/calls"
+    [ "${FIXTURE_MOUNTED:-true}" = true ] && [ ! -f "$FIXTURE/unmounted-after-pull" ]
+}
+function stat() { echo 1; }
 function backup_stack() {
+    local destination
+    destination=$(canonical_backup_destination)
+    check_backup_tree_overlap "$destination"
+    check_backup_destination "$destination" 0
     printf 'backup\n' >> "$FIXTURE/calls"
     [ "${FIXTURE_BACKUP_FAIL:-false}" != true ]
     cp "$ENV_FILE" "$FIXTURE/backup"
@@ -85,7 +99,7 @@ class ComponentUpdateTests(unittest.TestCase):
         self.settings.write_text(self.original)
         self.script = self.fixture / "run"
         self.script.write_text(
-            HARNESS + "\ncomponent_versions_helper() {" + FUNCTIONS
+            HARNESS + "\n" + BACKUP_FUNCTIONS + "\ncomponent_versions_helper() {" + FUNCTIONS
             + '\n[ "$1" = component ] && { shift; component_update "$@"; exit $?; }\n'
         )
 
@@ -98,9 +112,13 @@ class ComponentUpdateTests(unittest.TestCase):
                        .replace("--quiet homeassistant", "--quiet mosquitto")
                        .replace("--pull never homeassistant", "--pull never mosquitto"))
             self.script.write_text(self.script.read_text().replace(HARNESS, harness, 1))
+        env.setdefault("VESSELSTACK_BACKUP", str(self.fixture / "backups"))
+        process_env = {**os.environ, **env, "REPO": str(ROOT), "FIXTURE": str(self.fixture)}
+        if env.get("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED") is None:
+            process_env.pop("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED", None)
         result = subprocess.run(
             ["/bin/bash", str(self.script), "component", component, *args],
-            env={**os.environ, **env, "REPO": str(ROOT), "FIXTURE": str(self.fixture)},
+            env=process_env,
             text=True, capture_output=True, timeout=15,
         )
         calls = self.fixture / "calls"
@@ -121,10 +139,16 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(self.settings.read_text(), self.original)
 
-    def test_update_pulls_before_backup_then_recreates_only_target_and_checks_health(self):
-        result, calls = self.run_update("2026.6.5", "--yes")
+    def test_update_preflights_destination_then_pulls_backs_up_and_recreates_only_target(self):
+        result, calls = self.run_update("2026.6.5", "--yes",
+                                        VESSELSTACK_BACKUP="/media/backup-drive/vesselstack")
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         self.assertLess(calls.index("docker pull homeassistant/home-assistant:2026.6.5"), calls.index("backup"))
+        probes = [index for index, call in enumerate(calls) if call.startswith("mountpoint")]
+        self.assertGreaterEqual(len(probes), 2)
+        self.assertLess(probes[0], calls.index("docker pull homeassistant/home-assistant:2026.6.5"))
+        self.assertLess(calls.index("docker pull homeassistant/home-assistant:2026.6.5"), probes[-1])
+        self.assertLess(probes[-1], calls.index("backup"))
         self.assertLess(calls.index("backup"), calls.index("ha guard"))
         self.assertEqual([c for c in calls if c.startswith("docker compose up ")],
                          ["docker compose up -d --no-deps --pull never homeassistant"])
@@ -132,6 +156,49 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertIn("Home Assistant answered", result.stdout)
         self.assertEqual((self.fixture / "backup").read_text(), self.original)
         self.assertEqual(self.settings.read_text(), self.original + "HOMEASSISTANT_VERSION=2026.6.5\n")
+
+    def test_unmounted_component_update_refuses_before_pull_when_setting_absent_or_false(self):
+        for setting in (None, "false"):
+            for mode in ("--plan", "--yes"):
+                with self.subTest(setting=setting, mode=mode):
+                    result, calls = self.run_update("2026.6.5", mode,
+                                                    VESSELSTACK_BACKUP="/media/backup-drive/vesselstack",
+                                                    FIXTURE_MOUNTED="false",
+                                                    VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=setting)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stderr.splitlines()[-2:], [
+                        "Refusing to back up: /media/backup-drive is not mounted, so the archive would land on the system disk (SD card). Nothing was changed.",
+                        "To fix: mount the backup drive at /media/backup-drive and run again, or change the backup folder in Settings.",
+                    ])
+                    self.assertNotIn("--allow-unmounted", result.stderr)
+                    self.assertNotIn("backup", calls)
+                    self.assertFalse(any(call.startswith("docker pull") for call in calls))
+                    self.assertEqual(self.settings.read_text(), self.original)
+
+    def test_unmounted_component_update_warns_with_true_setting_then_pulls_and_backs_up(self):
+        result, calls = self.run_update("2026.6.5", "--yes",
+                                        VESSELSTACK_BACKUP="/media/backup-drive/vesselstack",
+                                        FIXTURE_MOUNTED="false",
+                                        VESSELSTACK_BACKUP_ALLOW_UNMOUNTED="true")
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertIn("WARNING: /media/backup-drive is not a mounted filesystem; the backup will be written to the system disk", result.stderr)
+        self.assertLess(calls.index("docker pull homeassistant/home-assistant:2026.6.5"), calls.index("backup"))
+        self.assertEqual((self.fixture / "backup").read_text(), self.original)
+        self.assertEqual(self.settings.read_text(), self.original + "HOMEASSISTANT_VERSION=2026.6.5\n")
+
+    def test_destination_disappearance_after_pull_refuses_before_backup(self):
+        result, calls = self.run_update("2026.6.5", "--yes",
+                                        VESSELSTACK_BACKUP="/media/backup-drive/vesselstack",
+                                        FIXTURE_UNMOUNT_AFTER_PULL="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The running stack and settings were not changed.", result.stderr)
+        self.assertIn("change the backup folder in Settings.", result.stderr)
+        self.assertTrue(result.stderr.rstrip().endswith("To fix: mount the backup drive at /media/backup-drive and run again, or change the backup folder in Settings."))
+        self.assertNotIn("Nothing was changed.", result.stderr)
+        self.assertNotIn("--allow-unmounted", result.stderr)
+        self.assertIn("docker pull homeassistant/home-assistant:2026.6.5", calls)
+        self.assertNotIn("backup", calls)
+        self.assertEqual(self.settings.read_text(), self.original)
 
     def test_invalid_disabled_or_unconfirmed_updates_do_not_invoke_docker(self):
         for args, env in [

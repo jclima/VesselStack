@@ -171,9 +171,10 @@ sudo vesselstackctl component update ID VERSION --plan
 sudo vesselstackctl component update ID VERSION --yes
 ```
 
-`ID` and `VERSION` are placeholders. The `--plan` command previews the selected update and does
-not change the installation. The `--yes` command applies it after making and verifying the
-required backup. See [Update one component (experimental)](UPDATING.md#update-one-component-experimental)
+`ID` and `VERSION` are placeholders. The `--plan` command checks the backup folder as it previews
+the selected update and does not change the installation or download an image. The `--yes` command checks the backup folder
+before downloading the image and again before making and verifying the required backup. See
+[Update one component (experimental)](UPDATING.md#update-one-component-experimental)
 for supported components, limits, verification and rollback.
 
 For each component, `sudo vesselstackctl component versions` shows the release default, your chosen version (or "release default"), the
@@ -289,7 +290,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. The current release is 0.14.0.
+> follows GitHub Latest. The current release is 0.14.1.
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -2781,7 +2782,9 @@ USB drive cannot silently fill the SD card; pass
 `vesselstackctl update`) to override. A warning is printed when the destination
 is on the same filesystem as the data.
 
-When the drive is not mounted and you run the command from a terminal, the update or backup
+`vesselstackctl component update` honors `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true`, but it never offers the one-time system-disk choice or accepts `--allow-unmounted`.
+
+When the drive is not mounted and you run `update` or `backup` from a terminal, the command
 shows a menu instead of stopping. Nothing has been changed or stopped at that point:
 
 ```text
