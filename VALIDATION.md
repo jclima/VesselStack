@@ -1,6 +1,20 @@
 # Validation
 
-## Unreleased changes
+## 0.14.0 changes
+
+**OfficeLab.** The Raspberry Pi 4 was healthy on `main` at `7958f2c` and after updating to `1b61445`. On both apps, `/api/auth/status` returned HTTP 200 for local names and addresses and HTTP 421 for five hostile `Host` values.
+
+Both `sudo vesselstackctl panel-link` and `sudo vesselstackctl panel-link --for chat` worked. The Control Panel also created a link for itself. All three results listed `OfficeLab.local` first, then the LAN address.
+
+**Pair a phone to Boat Chat** returned HTTP 500 and created no link. The Control Panel service could not switch to the Boat Chat account. The live request logged only the HTTP status. An isolated launch reproduced `PermissionError` (errno `1`). This release includes the fix.
+
+OfficeLab result for the pairing fix: PENDING
+
+**Systemd compatibility.** The failure affects systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie. On Debian 13 with systemd 257.13 on arm64, all 13 release tags from 0.6.3 through 0.13.0, including stable 0.12.0, reproduced the split. The Control Panel returned HTTP 200 for its own links and HTTP 500 for Boat Chat links because explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps `CAP_SETUID` dropped. The original unit logged `PermissionError` (errno `1`) at error priority without a token or pairing code. Debian 12 (bookworm) and systemd 252 were unaffected. On older releases, `sudo vesselstackctl panel-link --for chat` worked throughout and remains the workaround. With the corrected unit, ordinary and admin Boat Chat pairing both returned HTTP 200. The Boat Chat account owned the store and lock, both with mode `0600`.
+
+The systemd 257 Debian 13 runtime was independently verified. The systemd 252 Debian 12 runtime was also verified. The systemd 256 code path was verified by reading the source. Capability sets were identical to the Debian 12 baseline; the only change on systemd 257 was `CAP_SETUID` returning to the effective and permitted sets. The helper privilege drop completed and was irreversible.
+
+The real-systemd pairing probe is opt-in and detects this regression only on systemd 256 or later. Older CI runners pass even if explicit `User=root` is restored. The expected GitHub runner systemd 255 version is unconfirmed. The static `tests/test_status_units.py` check guards older runners.
 
 **Displays bridge test rerun.** `tests/test-displays-bridge.sh` failed once in GitHub CI on 15 December 2026: the notification never reached `ok` within 25 s while the bridge logged name-resolution failures. A rerun passed. The failure was not reproduced locally, so the root cause is unconfirmed; reading the test suggests the most likely cause is that its 32 s Signal K lifetime expired on a slow runner before the check finished. The hardened test passed six consecutive Linux-container runs on a development Mac, each taking 236 to 240 s. The new failure diagnostics were not exercised by a real failure.
 

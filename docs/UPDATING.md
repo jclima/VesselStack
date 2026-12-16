@@ -106,6 +106,27 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Upgrading to 0.14.0
+
+0.14.0 is planned as a pre-release for test Raspberry Pis only. Back up before updating.
+Once published, select **Include early test releases** in the Control Panel or use the
+[pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.14.0).
+
+- **Operational impact.** The setup wizard has four screens, **Your boat**, **Where your data comes from**, **Who can open it** and **Review**. Control Panel access defaults to **This computer only**. To open it to the boat network through the wizard, confirm a passphrase of at least 12 characters. Plain HTTP sends it unencrypted. Use only a network you trust.
+
+  Control Panel Home shows **Latest boat reading**. **Check your systems** opens when something needs attention. In Settings, choose **Save and apply** now or **Save only** followed by **Apply saved settings** later. Applying changes can restart affected services.
+
+  In Boat Chat, open **Sources and reading times** under an answer to see the readings it used and when they were taken. Telegram is off by default (`TELEGRAM_ENABLE=true` turns it on). Its answers are less detailed. Ask about location and trips in Boat Chat on the boat.
+
+  Both apps now reject addresses known only to the name resolver by default. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` in `config/control-panel.env` or `BOAT_CHAT_ALLOWED_HOSTS` in `config/boat-chat.env`. This allows requests under that name without adding it to pairing links.
+
+  A normal update fixes Boat Chat pairing without manual edits. On systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie, every release from 0.6.3 through 0.13.0, including stable 0.12.0, failed to create a Boat Chat link from the Control Panel because explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps it dropped. Debian 12 (bookworm) and systemd 252 were unaffected. On an older release, `sudo vesselstackctl panel-link --for chat` is the workaround.
+
+  The Home Assistant low-battery blueprint keeps its 12.0 V default. Grafana’s Boat Overview follows `BOAT_UNITS`. With one supported board, run `sudo vesselstackctl display add ID` without specifying a board. With several boards, add `--board BOARD`.
+
+- **Verify.** Run `sudo vesselstackctl doctor`. Use **Pair a phone to Boat Chat** as described in the [Control Panel guide](CONTROL_PANEL.md#pair-a-phone-link-or-qr-code), then check that the phone opens Boat Chat. Compare a reading and its time on Home and in Boat Chat with your instrument. Check the units in Boat Overview against `BOAT_UNITS`. Check your low-battery threshold against the battery manufacturer's guidance for your system voltage and chemistry.
+- **Rollback.** [Restore the verified pre-update backup](#rollback). The installer refuses downgrades.
+
 ### Upgrading to 0.13.0
 
 0.13.0 is a pre-release. In the Control Panel, select **Include early test releases**,

@@ -120,5 +120,31 @@ class TelemetrySampleUnitTest(unittest.TestCase):
         self.assertNotIn("RemainAfterExit", service)  # a lingering active unit would stop the timer
 
 
+class ControlPanelUnitTest(unittest.TestCase):
+    def test_panel_keeps_systemd_root_defaults_and_hardening(self):
+        text = (ROOT / "systemd/vesselstack-control-panel.service.in").read_text().replace(
+            "@VESSELSTACK_ROOT@", "/opt/vesselstack"
+        )
+        service = unit_directives(text, "Service")
+        self.assertIn("Environment=HOME=%h LOGNAME=%u SHELL=%s USER=%u\n", text)
+        self.assertNotIn("User", service)  # implicit root preserves CAP_SETUID for the Boat Chat helper
+        self.assertEqual(service["Group"], "root")
+        self.assertNotIn("CapabilityBoundingSet", service)
+        self.assertNotIn("AmbientCapabilities", service)
+        for key, value in {
+            "NoNewPrivileges": "true",
+            "PrivateTmp": "true",
+            "ProtectHome": "read-only",
+            "ProtectKernelModules": "true",
+            "ProtectKernelTunables": "true",
+            "ProtectControlGroups": "true",
+            "RestrictSUIDSGID": "true",
+            "LockPersonality": "true",
+            "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
+            "UMask": "0077",
+        }.items():
+            self.assertEqual(service[key], value)
+
+
 if __name__ == "__main__":
     unittest.main()

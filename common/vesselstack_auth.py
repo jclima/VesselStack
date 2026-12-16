@@ -20,6 +20,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -73,6 +74,10 @@ class PassphraseChanged(AuthError):
 
 class StoreError(Exception):
     """The store could not be read or written safely."""
+
+
+class HelperLaunchError(StoreError):
+    """The privilege-dropping sign-in helper could not be started."""
 
 
 def _b64(data: bytes) -> str:
@@ -505,7 +510,12 @@ class AuthStore:
             done = runner(command, user=uid, group=gid, extra_groups=[], input=json.dumps(payload).encode("utf-8"),
                           capture_output=True, timeout=30, env=env, cwd="/")
         except (OSError, subprocess.SubprocessError) as exc:
-            raise StoreError("the sign-in store helper could not run") from exc
+            # Prefix stderr with journald priority 3 (error). Never log the exception text or payload.
+            logging.getLogger(__name__).error(
+                "<3>sign-in helper launch failed helper=vesselstack_authctl.py exception=%s errno=%s",
+                type(exc).__name__, getattr(exc, "errno", None),
+            )
+            raise HelperLaunchError("the sign-in store helper could not run") from exc
         try:
             reply = json.loads((done.stdout or b"").decode("utf-8"))
             if not isinstance(reply, dict):
