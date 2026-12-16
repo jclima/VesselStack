@@ -45,6 +45,8 @@ jobs:
         run: sudo env VESSELSTACK_SYSTEMD_UPDATE_TEST=true tests/test-browser-update-systemd.sh
       - name: Real systemd background restore launch
         run: sudo env VESSELSTACK_SYSTEMD_RESTORE_TEST=true tests/test-restore-detach-systemd.sh
+      - name: Real systemd control panel pairing ownership
+        run: sudo env VESSELSTACK_SYSTEMD_PAIRING_TEST=true tests/test-panel-pairing-systemd.sh
       - name: Public-source privacy check
         run: python3 scripts/check-public-tree.py
       - name: Shell script lint (errors only)

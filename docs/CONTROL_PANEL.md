@@ -124,6 +124,8 @@ The Control Panel shows the first link and its QR code. The command prints every
 phone cannot open the name, open the app at the boat computer’s IP address and enter the pairing
 code. A service bound to one boat-network address keeps that address in its link.
 
+On systemd 256 or later systems, including Debian 13 and Raspberry Pi OS trixie, every release from 0.6.3 through 0.13.0, including stable 0.12.0, failed to create a Boat Chat link from the Control Panel. Explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps it dropped. VesselStack 0.14.0 fixes this by keeping the service's implicit root identity. Debian 12 (bookworm) and systemd 252 are unaffected. On an older release, run `sudo vesselstackctl panel-link --for chat` on the boat computer.
+
 A pairing is single use, expires after 10 minutes, and at most three can be waiting at once. Opening the link
 signs that browser in as a remembered device (30 days) and removes the code from the address bar. Wrong codes
 count against the same throttle as passphrases. **Treat the QR code as a password for 10 minutes**: whoever

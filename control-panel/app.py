@@ -2013,11 +2013,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             store = chat_auth_store()
             endpoint = load_effective_chat_endpoint(ROOT, data=parse_env(VESSEL_ENV).get("VESSELSTACK_DATA"), env=os.environ)
             bind, port = endpoint["host"], endpoint["port"]
-        admin_code = effective_chat_token("BOAT_CHAT_SETTINGS_TOKEN") if admin else ""
-        if admin and not admin_code:
-            raise ValueError("Admin pairing needs an admin code: set BOAT_CHAT_SETTINGS_TOKEN in the Boat Chat settings first.")
-        binding = store.admin_binding(admin_code, create=True) if admin else ""
-        code, expires = store.create_pairing("admin" if admin else "access", label or "", binding)
+        try:
+            admin_code = effective_chat_token("BOAT_CHAT_SETTINGS_TOKEN") if admin else ""
+            if admin and not admin_code:
+                raise ValueError("Admin pairing needs an admin code: set BOAT_CHAT_SETTINGS_TOKEN in the Boat Chat settings first.")
+            binding = store.admin_binding(admin_code, create=True) if admin else ""
+            code, expires = store.create_pairing("admin" if admin else "access", label or "", binding)
+        except vsauth.HelperLaunchError:
+            if target != "chat":
+                raise
+            command = "sudo vesselstackctl panel-link --for chat" + (" --admin" if admin else "")
+            self.send_json(500, {"error": f"The Control Panel could not create a Boat Chat link. On the boat computer, run {command}"})
+            return
         host = str(bind).strip().lower()
         addresses = _pairing_addresses(self.connection, host) if vsauth.is_wildcard(host) else []
         links = vsauth.pairing_urls(code, str(bind), port, addresses=addresses)

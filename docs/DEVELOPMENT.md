@@ -85,6 +85,7 @@ Do not build and upload files by hand.
    and the DEPLOYMENT.md section 7 checks were not done before it was marked Latest. `v0.10.1`, `v0.11.0` and `v0.11.1`
    were published as pre-releases on top of it; `v0.11.1` is marked Latest only after the 48 h soak and the DEPLOYMENT.md
    section 7 checks pass (physical-Pi acceptance of the 0.11.0 and 0.11.1 updates is pending).
+   `v0.12.0` remains Latest. `v0.13.0` remains a pre-release. `v0.14.0` is planned as a pre-release. Physical Raspberry Pi acceptance of a clean install and an offline update is pending, and live-data qualification is pending.
 4. `.github/workflows/release.yml` then (a) reruns the whole CI workflow on the
    tagged commit, (b) builds with `VESSELSTACK_BUILD_REQUIRE_CLEAN=true` in a
    read-only job and uploads the files as workflow artifacts, and (c) in a separate
@@ -104,7 +105,7 @@ Do not build and upload files by hand.
    says `arm64`), an upgrade from the previous release, and an offline
    upgrade. The test suites use stubs and cannot cover this. For a pre-release,
    publication may precede physical-Pi acceptance; record that acceptance is pending
-   (as for `0.5.7`, and now for `0.7.0`, `0.7.1`, `0.8.0`, `0.9.0`, `0.9.1`, `0.10.0`, `0.10.1`, `0.11.0` and `0.11.1`; see the status note in step 3). Complete the pinned installer
+   (as for `0.5.7`, and now for `0.7.0`, `0.7.1`, `0.8.0`, `0.9.0`, `0.9.1`, `0.10.0`, `0.10.1`, `0.11.0` and `0.11.1`. For `0.14.0`, see the status note in step 3.) Complete the pinned installer
    and component lifecycle recipe in [CONTROL_PANEL_TESTING.md](CONTROL_PANEL_TESTING.md)
    before any stable promotion.
 7. Publish the draft as a **pre-release** (or otherwise not latest) first, so

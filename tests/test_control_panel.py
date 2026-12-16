@@ -120,6 +120,43 @@ class OwnerExperienceTests(unittest.TestCase):
         self.assertIn("traceback=", str(logged.output))
         self.assertIn("do_POST", str(logged.output))
 
+    def test_chat_pairing_helper_launch_failure_has_owner_fallback(self) -> None:
+        handler = mock.Mock(
+            path="/api/auth/pairing",
+            headers={"Origin": "http://127.0.0.1:8780", "Host": "127.0.0.1:8780"},
+            command="POST",
+            request_version="HTTP/1.1",
+        )
+        handler.require_auth.return_value = True
+        handler.auth_context.return_value = {"kind": "token"}
+        handler.post_auth = panel.ControlPanelHandler.post_auth.__get__(handler, panel.ControlPanelHandler)
+        handler.post_auth_pairing = panel.ControlPanelHandler.post_auth_pairing.__get__(handler, panel.ControlPanelHandler)
+        for admin, command in ((False, "sudo vesselstackctl panel-link --for chat"),
+                               (True, "sudo vesselstackctl panel-link --for chat --admin")):
+            with self.subTest(admin=admin), tempfile.TemporaryDirectory() as directory:
+                def blocked_runner(*args: object, **kwargs: object) -> object:
+                    raise PermissionError(1, "secret helper detail code=ABCDE-FGHJK")
+
+                store = panel.vsauth.AuthStore(Path(directory) / "auth.json", inherit_owner=True, runner=blocked_runner)
+                handler.read_payload.return_value = {"for": "chat", "admin": admin}
+                with mock.patch.object(store, "_euid", return_value=0), \
+                     mock.patch.object(store, "_parent_owner", return_value=(1001, 1001)), \
+                     mock.patch.object(panel, "chat_auth_store", return_value=store), \
+                     mock.patch.object(panel, "effective_chat_token", return_value="admin-secret"), \
+                     mock.patch.object(panel, "load_effective_chat_endpoint", return_value={"host": "127.0.0.1", "port": 8765}), \
+                     self.assertLogs(panel.vsauth.__name__, level="ERROR") as logged:
+                    panel.ControlPanelHandler.do_POST(handler)
+                self.assertEqual(handler.send_json.call_args.args[0], 500)
+                response = handler.send_json.call_args.args[1]["error"]
+                self.assertTrue(response.endswith(command), response)
+                captured = "\n".join(logged.output) + response
+                self.assertNotIn("ABCDE-FGHJK", captured)
+                self.assertNotIn("admin-secret", captured)
+                self.assertTrue(logged.records[0].getMessage().startswith("<3>"))
+                self.assertIn("vesselstack_authctl.py", logged.records[0].getMessage())
+                self.assertIn("PermissionError", logged.records[0].getMessage())
+                self.assertIn("errno=1", logged.records[0].getMessage())
+
     def test_500_access_log_uses_query_free_path(self) -> None:
         handler = mock.Mock(path="/api/config?secret=query-value", command="POST", request_version="HTTP/1.1")
         panel.ControlPanelHandler.log_request(handler, 500, 123)

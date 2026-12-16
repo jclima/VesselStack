@@ -5,13 +5,24 @@ Semantic Versioning.
 
 ## Unreleased
 
+- Add an explicit per-container version update in the Control Panel and CLI, with a verified backup and a Home Assistant local startup check.
+
+## 0.14.0 - 2026-12-16
+
+Planned for publication as a pre-release. Physical Raspberry Pi acceptance of a clean install and an offline update is pending. Live-data qualification is pending.
+
+The setup wizard now has four screens. Control Panel Home shows your latest
+boat reading. In Settings, you can save changes and apply them later.
+Boat Chat shows the readings behind an answer and when they were taken.
+Telegram answers are less detailed. Ask about location and trips in Boat Chat on the boat.
+
 Nothing in this change set widens default network access.
 The Control Panel, Boat Chat and the setup wizard start without waiting for a reverse DNS lookup.
 
-- Add an explicit per-container version update in the Control Panel and CLI, with a verified backup and a Home Assistant local startup check.
-- The setup wizard separates the three installation commands and indents wrapped lines. Copying the block keeps one command per line.
+- The setup wizard uses four screens and separates the three installation commands. Wrapped lines are indented, and each command remains on its own line when copied.
 - The Control Panel and Boat Chat check host names without DNS. Both the Control Panel and `sudo vesselstackctl panel-link` now create pairing links for either app without DNS.
 - By default, both apps now reject addresses found only by the name resolver. These addresses no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. These settings allow requests under that name without adding it to pairing links.
+- Fixed a problem that prevented Control Panel Boat Chat pairing links on systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie, in every release from 0.6.3 through 0.13.0, including stable 0.12.0. Explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID`; `NoNewPrivileges=true` keeps it dropped. Debian 12 (bookworm) and systemd 252 were unaffected. On older releases, `sudo vesselstackctl panel-link --for chat` remained a workaround.
 - Refreshed documentation screenshots now identify fictional sample data.
 - `tests/test-displays-bridge.sh` waits for the test Signal K container name to resolve before timing checks, keeps it alive for 60 s instead of 32 s, derives reconnect waits from the bridge's maximum backoff, and prints the bridge log, container state, and name-resolution probe on failure.
 
@@ -48,8 +59,7 @@ Choose a source in **Boat data** for instructions. In **Equipment**, choose
 
 ### Setup wizard
 
-Answer three questions about your boat, data and access, then check **Review**.
-Open **Advanced** for optional settings.
+Complete four screens, **Your boat**, **Where your data comes from**, **Who can open it** and **Review**. Open **Advanced** for optional settings.
 
 - **Operational impact.** **This computer only** remains the Control Panel default. To share it during interactive setup, confirm a passphrase of at least 12 characters. Plain HTTP sends it unencrypted. Use only a network you trust.
 - **Verify.** Check dashboard and Control Panel access separately on **Review**.
@@ -91,8 +101,12 @@ reading. The banner and guides explain how VesselStack and VesselTwin work
 independently.
 
 - **Operational impact.** You need no VesselTwin account to use VesselStack.
-- **Verify.** Follow [Getting started](docs/GETTING_STARTED.md) and check the [validation limits](VALIDATION.md#unreleased-changes).
+- **Verify.** Follow [Getting started](docs/GETTING_STARTED.md) and check the [validation limits](VALIDATION.md#0140-changes).
 - **Rollback.** If you use an older release, follow the guides that came with it. You do not need to change any settings.
+
+### Upgrade notes
+
+See the [0.14.0 upgrade notes](docs/UPDATING.md#upgrading-to-0140) before updating.
 
 ## 0.13.0 - 2026-12-10
 
