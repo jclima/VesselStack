@@ -6,9 +6,9 @@
 
 VesselStack brings instrument readings, dashboards, and automation together on a Raspberry Pi you control. Check your boat from a phone on the local network, even when internet access drops. VesselStack is not a chartplotter.
 
-[Get started](docs/GETTING_STARTED.md) · [Download stable v0.12.0](https://github.com/jclima/VesselStack/releases/tag/v0.12.0) · [Browse the docs](docs/README.md)
+[Get started](docs/GETTING_STARTED.md) · [Download v0.14.0](https://github.com/jclima/VesselStack/releases/tag/v0.14.0) · [Browse the docs](docs/README.md)
 
-Use the [v0.14.0 pre-release](https://github.com/jclima/VesselStack/releases/tag/v0.14.0) only on a test Pi. Stable remains v0.12.0. This guide includes [the 0.14.0 changes](CHANGELOG.md#0140---2026-12-16), so labels in downloaded releases may differ. VesselStack 0.14.0 fixes Control Panel Boat Chat pairing on systemd 256 or later; on older releases, use `sudo vesselstackctl panel-link --for chat`.
+VesselStack 0.14.0 is the current release (GitHub Latest). Read the [release notes](CHANGELOG.md#0140---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0140) before updating. Labels in older releases may differ. Version 0.14.0 fixes Control Panel Boat Chat pairing on systemd 256 or later. On older releases, use `sudo vesselstackctl panel-link --for chat`.
 
 ![Control Panel Home](docs/images/control-panel-home.png)
 
@@ -18,7 +18,7 @@ Use the [v0.14.0 pre-release](https://github.com/jclima/VesselStack/releases/tag
 - **Ask about your readings.** On the boat, Boat Chat shows the readings it used and their times. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed.
 - **Read the safety limit.** Boat Chat's About dialog keeps the VesselStack safety statement word for word when the page title uses your boat name.
 - **Manage your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
-- **Update one component (unreleased).** On a running container’s card, choose **Update version…** to install an exact upstream version without waiting for a new VesselStack release. A verified backup pauses the stack first, and non-Home Assistant containers are watched for a stop or restart. Home Assistant setups with custom web networking may be refused before changes. For rollback, restore the pre-update backup instead of clearing a newer version pin. [Component update steps and recovery](docs/UPDATING.md#update-one-component).
+- **Update one component (experimental).** Wait for the next VesselStack release to get the version tested with the rest of the stack. If you need a newer version sooner, read the [limits, update steps and recovery instructions](docs/UPDATING.md#update-one-component-experimental) before choosing **Update version…**. On Home, the buttons on a system card wrap onto a second row when they do not fit.
 
 VesselStack shows what is happening on your boat now. VesselTwin keeps your boat's long-term record. VesselTwin for Signal K sends the readings you choose from one to the other. Each works alone, and VesselStack never needs a VesselTwin account.
 

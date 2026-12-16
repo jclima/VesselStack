@@ -1,10 +1,12 @@
 # Network access and security
 
-Home Assistant 2026.8 and later manages its web listener in Home Assistant’s own Settings.
-VesselStack refuses LAN preset changes that would depend on rewriting that listener in YAML.
-Do not assume an address entered in VesselStack restricts Home Assistant on these versions;
-verify its actual listener in Home Assistant.
-
+**Home Assistant 2026.8 and later.** Set and verify who can reach Home Assistant in
+Home Assistant’s own **Settings**. Its web settings move there from `configuration.yaml`.
+After the update, VesselStack refuses `sudo vesselstackctl lan local` and any other
+preset that would need to change that address. In Control Panel **Settings**,
+`HOMEASSISTANT_BIND_ADDRESS` is read-only. `sudo vesselstackctl doctor` reports this
+as information. The address shown in VesselStack does not prove that access is
+restricted. Check access from another device on your network.
 
 Purpose: who can reach which VesselStack service from other devices, what the firewall and bind settings enforce, and the minimum network hardening to apply.
 

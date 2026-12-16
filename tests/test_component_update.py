@@ -18,15 +18,21 @@ COMPOSE=(docker compose)
 OLD_ID=111111111111
 NEW_ID=222222222222
 NEW_IMAGE=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+unset SECONDS
+SECONDS=0
 function docker() {
     printf 'docker %s\n' "$*" >> "$FIXTURE/calls"
     case "$*" in
         'compose ps --status running --quiet homeassistant')
-            if [ -f "$FIXTURE/recreated" ]; then echo "$NEW_ID"; else echo "$OLD_ID"; fi ;;
+            if [ -f "$FIXTURE/recreated" ]; then
+                [ "${FIXTURE_PS_FAIL:-false}" != true ] || return 1
+                [ "${FIXTURE_PS_EMPTY:-false}" != true ] || return 0
+                echo "$NEW_ID"
+            else echo "$OLD_ID"; fi ;;
         "container inspect --format {{.Config.Image}} $OLD_ID")
             echo "${FIXTURE_OLD_IMAGE:-homeassistant/home-assistant:2026.6.4}" ;;
         'pull homeassistant/home-assistant:2026.6.5')
-            [ "${FIXTURE_PULL_FAIL:-false}" != true ] ;;
+            if [ "${FIXTURE_PULL_FAIL:-false}" = true ]; then echo 'fixture pull failed' >&2; return 1; fi ;;
         'image inspect --format {{.Id}} homeassistant/home-assistant:2026.6.5')
             if [ "${FIXTURE_DRIFT:-false}" = true ] && [ -f "$FIXTURE/backup" ]; then
                 printf 'sha256:%064d\n' 1
@@ -38,7 +44,8 @@ function docker() {
             [ "${FIXTURE_UP_FAIL:-false}" != true ] || return 1
             touch "$FIXTURE/recreated" ;;
         "container inspect --format {{.Image}} $NEW_ID") echo "$NEW_IMAGE" ;;
-        "container inspect --format {{.State.Running}} {{.Image}} $NEW_ID") echo "true $NEW_IMAGE" ;;
+        "container inspect --format {{.State.Running}} {{.Image}} $NEW_ID")
+            if [ "${FIXTURE_HA_NOT_RUNNING:-false}" = true ]; then echo "false $NEW_IMAGE"; else echo "true $NEW_IMAGE"; fi ;;
         "container inspect --format {{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.Image}} $NEW_ID")
             local samples
             samples=$(grep -Fc '{{.State.Restarting}}' "$FIXTURE/calls")
@@ -56,12 +63,14 @@ function backup_stack() {
     cp "$ENV_FILE" "$FIXTURE/backup"
     LAST_BACKUP_ARCHIVE=$FIXTURE/backup
 }
-function sleep() { printf 'sleep %s\n' "$*" >> "$FIXTURE/calls"; }
+function sleep() { printf 'sleep %s\n' "$*" >> "$FIXTURE/calls"; SECONDS=$((SECONDS + $1)); }
 function ha_http_state() { echo "${FIXTURE_HA_HTTP_STATE:-none}"; }
 function ha_influx_stop_and_guard() { printf 'ha guard\n' >> "$FIXTURE/calls"; }
 function curl() {
     printf 'curl %s\n' "$*" >> "$FIXTURE/calls"
-    [[ "$*" == *'http://127.0.0.1:8123/manifest.json' ]] && printf "%s" "${FIXTURE_HA_HTTP_CODE:-200}"
+    if [[ "$*" == *'http://127.0.0.1:8123/manifest.json' ]]; then
+        if [ -f "$FIXTURE/recreated" ] && [ "${FIXTURE_HA_STARTUP_TIMEOUT:-false}" = true ]; then printf '503'; else printf "%s" "${FIXTURE_HA_HTTP_CODE:-200}"; fi
+    fi
 }
 '''
 
@@ -97,6 +106,14 @@ class ComponentUpdateTests(unittest.TestCase):
         calls = self.fixture / "calls"
         return result, calls.read_text().splitlines() if calls.exists() else []
 
+    def test_post_pin_recovery_trap_is_cleared_only_at_branch_success(self):
+        pin = CONTROLLER.index('trap component_update_recovery EXIT')
+        ha_success = CONTROLLER.index('trap - EXIT\n        echo "Home Assistant answered', pin)
+        other_success = CONTROLLER.index('trap - EXIT\n        echo "The requested container stayed', pin)
+        self.assertLess(pin, ha_success)
+        self.assertLess(pin, other_success)
+        self.assertNotIn('trap \'if [ "$?" -ne 0 ]', CONTROLLER[pin:])
+
     def test_preview_never_downloads_backs_up_or_changes_settings(self):
         result, calls = self.run_update("2026.6.5", "--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -126,6 +143,8 @@ class ComponentUpdateTests(unittest.TestCase):
             with self.subTest(args=args, env=env):
                 result, calls = self.run_update(*args, **env)
                 self.assertNotEqual(result.returncode, 0)
+                if len(args) == 2:
+                    self.assertTrue(result.stderr.rstrip().endswith("Nothing was changed."))
                 self.assertEqual(calls, [])
                 self.assertEqual(self.settings.read_text(), self.original)
 
@@ -133,6 +152,7 @@ class ComponentUpdateTests(unittest.TestCase):
         result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_HA_HTTP_CODE="301")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Nothing was changed", result.stderr)
+        self.assertTrue(result.stderr.rstrip().endswith("Nothing was changed."))
         self.assertFalse(any(call == "backup" or call.startswith("docker pull") for call in calls))
         self.assertEqual(self.settings.read_text(), self.original)
 
@@ -154,6 +174,8 @@ class ComponentUpdateTests(unittest.TestCase):
     def test_bad_pull_never_starts_the_backup(self):
         result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_PULL_FAIL="true")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fixture pull failed", result.stderr)
+        self.assertTrue(result.stderr.rstrip().endswith("Could not download the requested image. Nothing was changed."))
         self.assertNotIn("backup", calls)
         self.assertEqual(self.settings.read_text(), self.original)
 
@@ -176,9 +198,53 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Recovery if needed", result.stdout)
         self.assertIn("Do not downgrade", result.stderr)
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
         self.assertEqual((self.fixture / "backup").read_text(), self.original)
         self.assertEqual([c for c in calls if c.startswith("docker compose up ")],
                          ["docker compose up -d --no-deps --pull never homeassistant"])
+
+    def test_post_pin_ps_failure_prints_recovery(self):
+        result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_PS_EMPTY="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not verify that the requested image is running", result.stderr)
+        self.assertIn("HOMEASSISTANT_VERSION=2026.6.5", self.settings.read_text())
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
+
+    def test_post_pin_ps_command_error_prints_recovery(self):
+        result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_PS_FAIL="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not find the updated container", result.stderr)
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
+
+    def test_homeassistant_timeout_running_new_image_explains_wait(self):
+        result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_HA_STARTUP_TIMEOUT="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("running the requested image", result.stderr)
+        self.assertIn("wait a few minutes", result.stderr)
+        self.assertIn("open Home Assistant before restoring", result.stderr)
+        self.assertEqual(calls.count("sleep 3"), 100)
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
+
+    def test_running_image_mismatch_prints_reconcile_command_and_plain_ending(self):
+        result, calls = self.run_update("2026.6.5", "--yes",
+                                       FIXTURE_OLD_IMAGE="homeassistant/home-assistant:2026.6.3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sudo /opt/vesselstack/installer/install.sh --config /opt/vesselstack/config/vesselstack.env --start", result.stderr)
+        self.assertTrue(result.stderr.rstrip().endswith("Nothing was changed."))
+        self.assertFalse(any(call == "backup" or call.startswith("docker pull") for call in calls))
+
+    def test_homeassistant_timeout_not_running_says_so(self):
+        result, calls = self.run_update("2026.6.5", "--yes", FIXTURE_HA_STARTUP_TIMEOUT="true",
+                                       FIXTURE_HA_NOT_RUNNING="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The Home Assistant container is not running", result.stderr)
+        self.assertEqual(calls.count("sleep 3"), 100)
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
 
 
     def test_other_component_must_stay_running_through_the_observation_window(self):
@@ -192,7 +258,9 @@ class ComponentUpdateTests(unittest.TestCase):
         result, calls = self.run_update("2.1.3-alpine", "--yes", component="mosquitto", FIXTURE_RESTART="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("The requested image is running", result.stdout)
-        self.assertIn("Recovery: sudo vesselstackctl restore", result.stderr)
+        self.assertIn("To fix: sudo vesselstackctl restore", result.stderr)
+        self.assertEqual(result.stderr.rstrip().splitlines()[-1],
+                         f"To fix: sudo vesselstackctl restore {self.fixture / 'backup'} --yes")
         self.assertEqual(sum("{{.State.Restarting}}" in call for call in calls), 3)
         self.assertIn("MOSQUITTO_VERSION=2.1.3-alpine", self.settings.read_text())
         self.assertEqual((self.fixture / "backup").read_text(), self.original)

@@ -85,7 +85,7 @@ Do not build and upload files by hand.
    and the DEPLOYMENT.md section 7 checks were not done before it was marked Latest. `v0.10.1`, `v0.11.0` and `v0.11.1`
    were published as pre-releases on top of it; `v0.11.1` is marked Latest only after the 48 h soak and the DEPLOYMENT.md
    section 7 checks pass (physical-Pi acceptance of the 0.11.0 and 0.11.1 updates is pending).
-   `v0.12.0` remains Latest. `v0.13.0` remains a pre-release. `v0.14.0` is planned as a pre-release. Physical Raspberry Pi acceptance of a clean install and an offline update is pending, and live-data qualification is pending.
+   `v0.14.0` is the current release (GitHub Latest). `v0.12.0` is the previous stable release. `v0.13.0` remains a pre-release. The clean-install and offline-update physical checks were not run for `v0.14.0`, and live-data qualification is pending.
 4. `.github/workflows/release.yml` then (a) reruns the whole CI workflow on the
    tagged commit, (b) builds with `VESSELSTACK_BUILD_REQUIRE_CLEAN=true` in a
    read-only job and uploads the files as workflow artifacts, and (c) in a separate

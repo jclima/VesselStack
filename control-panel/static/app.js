@@ -187,11 +187,21 @@ const componentConfirm = (verb, name) => ({
 }[verb]);
 const LOCK_CONFIRM = { title: "Sign out and forget this device?", intro: "You will lose your unsaved changes in Settings.", ok: "Sign out and discard changes", danger: true };
 const discardConfirm = (count) => ({ title: "Discard your edits?", intro: `${count} unsaved ${count === 1 ? "change" : "changes"} on this page will be reset to the saved settings.`, ok: "Discard", danger: true });
+const versionHint = (example) => {
+  const text = String(example || "").trim();
+  if (!text) return "";
+  const body = text.split("@", 1)[0];
+  const slash = body.lastIndexOf("/");
+  const colon = body.lastIndexOf(":");
+  return colon > slash ? body.slice(colon + 1) : body;
+};
 
 function ask(spec) {
   const dialog = $("#confirm-dialog");
   if (dialog.open) return Promise.resolve(false);
   $("#confirm-title").textContent = spec.title;
+  $("#confirm-experimental").hidden = !spec.experimental;
+  $("#confirm-recommendation").hidden = !spec.experimental;
   $("#confirm-intro").textContent = spec.intro || "";
   $("#confirm-intro").hidden = !spec.intro;
   $("#confirm-items").innerHTML = (spec.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
@@ -202,6 +212,8 @@ function ask(spec) {
   $("#confirm-ok").className = spec.danger ? "danger solid" : "primary";
   const versionInput = $("#confirm-version");
   $("#confirm-version-wrap").hidden = !spec.version;
+  const example = spec.version ? versionHint(spec.example) : "";
+  $("#confirm-version-hint").textContent = example ? ` (for example ${example})` : "";
   $("#confirm-ha-releases").hidden = !spec.haReleases;
   versionInput.value = "";
   const opener = document.activeElement;
@@ -213,8 +225,8 @@ function ask(spec) {
       resolve(dialog.returnValue === "ok" ? (spec.version ? versionInput.value.trim() : true) : false);
     };
     $("#confirm-ok").onclick = () => {
-      if (spec.version && !/^v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-alpine|-debian)?$/.test(versionInput.value.trim())) {
-        versionInput.setCustomValidity("Enter an exact numbered version, for example 2026.6.5.");
+      if (spec.version && !/^v?(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){1,2}(?:-alpine|-debian)?$/.test(versionInput.value.trim())) {
+        versionInput.setCustomValidity(example ? `Enter an exact numbered version, for example ${example}.` : "Enter an exact numbered version.");
         versionInput.reportValidity();
         return;
       }
@@ -1154,7 +1166,7 @@ async function runComponent(component, action) {
     if (!known?.version_update || known.status !== "running") return;
     const session = state.session;
     const intro = "Enter the exact version from the component’s official release notes.";
-    const version = await ask({ title: `Update ${name}?`, version: true, haReleases: component === "homeassistant",
+    const version = await ask({ title: `Update ${name}?`, version: true, example: known.example, experimental: true, haReleases: component === "homeassistant",
       intro: known.configured_version ? `Configured version: ${known.configured_version}. ${intro}` : intro,
       items: ["This version is not tested with this VesselStack release. It downloads over the internet.", "The stack stops and restarts for a verified backup. Only this container is recreated for the version change.", "This version stays selected across VesselStack updates."],
       note: "Do this dockside. Restoring the backup reverts the whole VesselStack installation and discards readings and changes made after the backup.",

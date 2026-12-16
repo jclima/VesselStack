@@ -1433,6 +1433,7 @@ def component_status() -> list[dict[str, Any]]:
         item = describe_component(name, "container", enabled, state)
         comp = _component_versions.BY_ID.get(name)
         if comp is not None:
+            item["example"] = comp.example
             version = _component_versions.configured_update_version(name, vessel.get(comp.setting, ""))
             item["version_update"] = version is not None
             if version is not None:
@@ -1703,7 +1704,7 @@ def summarize_operation(operation: dict[str, Any]) -> dict[str, Any]:
                 summary["saved_path"] = line
                 break
     if operation.get("state") == "failed" and lines:
-        reason = lines[-1]
+        reason = next((line for line in reversed(lines) if not line.startswith(FIX_PREFIX)), "")
         matched = None
         for index in range(len(lines) - 1, -1, -1):
             found = ERROR_LINE.match(lines[index])

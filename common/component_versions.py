@@ -243,7 +243,8 @@ def compare(component_id: str, value: str = "") -> str:
     return "newer" if a > b else "older"
 
 
-_UPDATE_TAG_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-alpine|-debian)?")
+_UPDATE_NUMBER = r"(?:0|[1-9][0-9]{0,3})"
+_UPDATE_TAG_RE = re.compile(rf"v?{_UPDATE_NUMBER}(?:\.{_UPDATE_NUMBER}){{1,2}}(?:-alpine|-debian)?")
 
 
 def homeassistant_uses_ui_http(version: str = "") -> bool:
@@ -518,6 +519,8 @@ def format_table(rows: list[dict]) -> str:
             out.append(f"{r['label']} {_short(r['chosen'])} is set but that image is not on this computer; it must be downloaded before it can start.")
         if r["relation"] == "older" and r["one_way"] and r["chosen"] and not r["invalid"]:
             out.append(f"{r['label']} {_short(r['chosen'])} is older than the release default {_short(r['release_default'])}. Its data may already have been upgraded by a newer version; an older version may not start or may damage it. Restore a backup made with that version if you need to go back.")
+        if r["chosen"] and r["relation"] != "default" and not r["one_way"] and not r["invalid"]:
+            out.append(f"To go back to the release default for {r['label']}, make a backup, clear {r['setting']} in the settings file, then run sudo {INSTALLER_COMMAND}")
         out.extend(r.get("notes") or [])
     if any(r["state"] != "release default" for r in rows):
         out.append("A version other than the release default is not tested with this release.")

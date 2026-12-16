@@ -1689,6 +1689,10 @@ homeassistant_update_web_check() {
         [ "$code" = 200 ]
 }
 
+component_update_recovery() {
+    printf 'To fix: sudo vesselstackctl restore %q --yes\n' "$LAST_BACKUP_ARCHIVE" >&2
+}
+
 # A forward-only image update, using the existing lifecycle lock and consistent backup.
 # Keep the old image and never attempt an automatic image downgrade after a database migration.
 component_update() {
@@ -1698,42 +1702,42 @@ component_update() {
     fi
     local component=$1 version=$2 mode=$3 helper row id setting default current old_image image cid observed new_id
     helper=$(component_versions_helper)
-    [ -r "$helper" ] || { echo "Missing component version helper; rerun the installer." >&2; return 1; }
+    [ -r "$helper" ] || { echo "The component version helper is missing. Run the installer again. Nothing was changed." >&2; return 1; }
     [ ! -e "$ROOT/config/install-in-progress" ] && [ ! -L "$ROOT/config/install-in-progress" ] &&
         [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ] || {
-        echo "Finish the pending installation or restart before updating a component." >&2; return 1;
+        echo "Finish the pending installation or restart before updating a component. Nothing was changed." >&2; return 1;
     }
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
         *,"$component",*) echo "This component is disabled. Nothing was changed." >&2; return 1 ;;
     esac
     case "$component" in
         signalk) [ "${SIGNALK_MODE:-existing}" = docker ] || {
-            echo "Only VesselStack-managed Docker Signal K is supported here." >&2; return 1; } ;;
-        ais-catcher) [ "${AIS_ENABLE:-false}" = true ] || return 1 ;;
-        node-exporter) [ "${NODE_EXPORTER_ENABLE:-false}" = true ] || return 1 ;;
-        nodered) nodered_ready || return 1 ;;
+            echo "Only VesselStack-managed Docker Signal K is supported here. Nothing was changed." >&2; return 1; } ;;
+        ais-catcher) [ "${AIS_ENABLE:-false}" = true ] || { echo "AIS-catcher is disabled. Nothing was changed." >&2; return 1; } ;;
+        node-exporter) [ "${NODE_EXPORTER_ENABLE:-false}" = true ] || { echo "Node exporter is disabled. Nothing was changed." >&2; return 1; } ;;
+        nodered) nodered_ready || { echo "Node-RED is not ready. Nothing was changed." >&2; return 1; } ;;
     esac
     [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || {
-        echo "Refusing to update a settings file that is not a regular file." >&2; return 1;
+        echo "Your settings file must be a regular file. Nothing was changed." >&2; return 1;
     }
-    require_valid_component_versions || return 1
-    row=$(python3 -I "$helper" --list | awk -F '\t' -v id="$component" '$1 == id') || return 1
-    [ -n "$row" ] || { echo "Unknown VesselStack component." >&2; return 2; }
+    require_valid_component_versions || { echo "The component settings are not valid. Nothing was changed." >&2; return 1; }
+    row=$(python3 -I "$helper" --list | awk -F '\t' -v id="$component" '$1 == id') || { echo "Could not read the component version list. Nothing was changed." >&2; return 1; }
+    [ -n "$row" ] || { echo "Unknown VesselStack component. Nothing was changed." >&2; return 2; }
     IFS=$'\t' read -r id setting default <<< "$row"
-    [ "$id" = "$component" ] && [ -n "$default" ] || return 1
+    [ "$id" = "$component" ] && [ -n "$default" ] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
     current=${!setting:-}
-    old_image=$(python3 -I "$helper" --effective "$component" "$current") || return 1
+    old_image=$(python3 -I "$helper" --effective "$component" "$current") || { echo "Could not identify the image in your settings. Nothing was changed." >&2; return 1; }
     if ! image=$(python3 -I "$helper" --update-target "$component" "$current" "$version"); then
-        printf '%s\n' "$image" >&2
+        printf '%s Nothing was changed.\n' "$image" >&2
         return 1
     fi
-    cid=$("${COMPOSE[@]}" ps --status running --quiet "$component") || return 1
+    cid=$("${COMPOSE[@]}" ps --status running --quiet "$component") || { echo "Could not inspect the running component. Nothing was changed." >&2; return 1; }
     [ -n "$cid" ] && [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || {
         echo "The component must be running as a single managed container. Nothing was changed." >&2; return 1;
     }
-    observed=$(docker container inspect --format '{{.Config.Image}}' "$cid") || return 1
+    observed=$(docker container inspect --format '{{.Config.Image}}' "$cid") || { echo "Could not inspect the running component image. Nothing was changed." >&2; return 1; }
     [ "$observed" = "$old_image" ] || {
-        echo "The running image differs from its configured image. Reconcile it before updating." >&2; return 1;
+        echo "The running image differs from its configured image. Run sudo /opt/vesselstack/installer/install.sh --config /opt/vesselstack/config/vesselstack.env --start before updating. Nothing was changed." >&2; return 1;
     }
     local ha_probe_host=''
     if [ "$component" = homeassistant ]; then
@@ -1753,8 +1757,11 @@ component_update() {
     echo "A verified backup pauses the stack. Only the selected component will be recreated for the version change."
     [ "$mode" = --yes ] || return 0
 
-    docker pull "$image" || return 1
-    new_id=$(docker image inspect --format '{{.Id}}' "$image") || return 1
+    if ! docker pull "$image"; then
+        echo "Could not download the requested image. Nothing was changed." >&2
+        return 1
+    fi
+    new_id=$(docker image inspect --format '{{.Id}}' "$image") || { echo "Could not inspect the downloaded image. Nothing was changed." >&2; return 1; }
     [[ "$new_id" =~ ^sha256:[a-f0-9]{64}$ ]] || {
         echo "Could not identify the downloaded image. Nothing was changed." >&2; return 1;
     }
@@ -1766,19 +1773,25 @@ component_update() {
     [ "$(docker image inspect --format '{{.Id}}' "$image")" = "$new_id" ] || {
         echo "The downloaded image changed while backing up. No new version was activated." >&2; return 1;
     }
+    # The dispatcher exits after this command. Recover on every post-pin failure,
+    # including errexit and the Home Assistant guard, and clear the trap on success.
     python3 -I "$helper" --save-update-pin "$ENV_FILE" "$component" "$current" "$version"
+    trap component_update_recovery EXIT
     if [ "$component" = homeassistant ]; then ha_influx_stop_and_guard; fi
     if ! "${COMPOSE[@]}" up -d --no-deps --pull never "$component"; then
-        echo "The requested image remains configured. Do not downgrade it over migrated data; use the backup shown above if you need to go back." >&2
+        echo "The requested image remains configured. Do not downgrade it over migrated data. Use the backup to go back." >&2
         return 1
     fi
-    cid=$("${COMPOSE[@]}" ps --status running --quiet "$component") || return 1
+    if ! cid=$("${COMPOSE[@]}" ps --status running --quiet "$component"); then
+        echo "Could not find the updated container because Docker could not list running containers." >&2
+        return 1
+    fi
     if ! [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || ! observed=$(docker container inspect --format '{{.Image}}' "$cid") || [ "$observed" != "$new_id" ]; then
-        echo "Could not verify that the requested image is running. Check logs and use the backup shown above if needed." >&2
+        echo "Could not verify that the requested image is running. Check the container logs." >&2
         return 1
     fi
     if [ "$component" = homeassistant ]; then
-        local deadline=$((SECONDS + 120)) ready=false
+        local deadline=$((SECONDS + 300)) ready=false
         while [ "$SECONDS" -lt "$deadline" ]; do
             if homeassistant_update_web_check "$ha_probe_host"; then
                 ready=true
@@ -1786,10 +1799,18 @@ component_update() {
             fi
             sleep 3
         done
-        if [ "$ready" != true ] || [ "$(docker container inspect --format '{{.State.Running}} {{.Image}}' "$cid")" != "true $new_id" ]; then
-            echo "Home Assistant did not pass its local startup check. Review the container logs; the backup shown above is available." >&2
+        observed=$(docker container inspect --format '{{.State.Running}} {{.Image}}' "$cid") || observed=''
+        if [ "$ready" != true ] || [ "$observed" != "true $new_id" ]; then
+            if [ "$observed" = "true $new_id" ]; then
+                echo "Home Assistant is running the requested image but has not answered yet. Check its logs, wait a few minutes, then open Home Assistant before restoring." >&2
+            elif [ "$observed" = "false $new_id" ]; then
+                echo "The Home Assistant container is not running. Check its logs before restoring." >&2
+            else
+                echo "Could not verify that Home Assistant is running the requested image. Check its logs before restoring." >&2
+            fi
             return 1
         fi
+        trap - EXIT
         echo "Home Assistant answered its local web check."
     else
         # A detached Compose start alone can report success before a process exits.
@@ -1799,11 +1820,11 @@ component_update() {
             if [ "$sample" -ne 0 ]; then sleep 4; fi
             if ! observed=$(docker container inspect --format '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}} {{.Image}}' "$cid") ||
                 [ "$observed" != "true false 0 $new_id" ]; then
-                echo "The updated container stopped, restarted, or could not be verified. Check its logs; do not downgrade over current data." >&2
-                printf 'Recovery: sudo vesselstackctl restore %q --yes\n' "$LAST_BACKUP_ARCHIVE" >&2
+                echo "The updated container stopped, restarted, or could not be verified. Check its logs. Do not downgrade over current data." >&2
                 return 1
             fi
         done
+        trap - EXIT
         echo "The requested container stayed running without a restart for 20 seconds. This is not an application health check."
     fi
     echo "The requested image is running. Check the component in its own UI before relying on it."

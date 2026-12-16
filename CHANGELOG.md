@@ -5,11 +5,10 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Add an explicit per-container version update in the Control Panel and CLI, with a verified backup and a Home Assistant local startup check.
-
 ## 0.14.0 - 2026-12-16
 
-Planned for publication as a pre-release. Physical Raspberry Pi acceptance of a clean install and an offline update is pending. Live-data qualification is pending.
+0.14.0 is the current release (GitHub Latest). The clean-install and offline-update
+checks on physical Raspberry Pi media have not been run. Live-data qualification is pending.
 
 The setup wizard now has four screens. Control Panel Home shows your latest
 boat reading. In Settings, you can save changes and apply them later.
@@ -24,7 +23,21 @@ The Control Panel, Boat Chat and the setup wizard start without waiting for a re
 - By default, both apps now reject addresses found only by the name resolver. These addresses no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. These settings allow requests under that name without adding it to pairing links.
 - Fixed a problem that prevented Control Panel Boat Chat pairing links on systemd 256 or later systems, such as Debian 13 and Raspberry Pi OS trixie, in every release from 0.6.3 through 0.13.0, including stable 0.12.0. Explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID`; `NoNewPrivileges=true` keeps it dropped. Debian 12 (bookworm) and systemd 252 were unaffected. On older releases, `sudo vesselstackctl panel-link --for chat` remained a workaround.
 - Refreshed documentation screenshots now identify fictional sample data.
+- On Control Panel Home, system cards that show Restart, Stop and **Update version…** now wrap the buttons onto a second row instead of running past the card edge or widening the page.
 - `tests/test-displays-bridge.sh` waits for the test Signal K container name to resolve before timing checks, keeps it alive for 60 s instead of 32 s, derives reconnect waits from the bridge's maximum backoff, and prints the bridge log, container state, and name-resolution probe on failure.
+
+### Update one component (experimental)
+
+Wait for the next VesselStack release to get the version tested with the rest of the stack.
+If you need a newer version sooner, you can [update one running container](docs/UPDATING.md#update-one-component-experimental)
+from the Control Panel or with `sudo vesselstackctl component update ID VERSION --plan`
+followed by `sudo vesselstackctl component update ID VERSION --yes`.
+
+- **Operational impact.** A verified backup pauses the whole stack. The new version stays pinned across VesselStack releases. The dialog labels this option **Experimental**, recommends waiting and shows an example for the selected component.
+- Home Assistant 2026.8 moves web settings into its own interface. After that, VesselStack refuses `sudo vesselstackctl lan local`, the Control Panel **Settings** field is read-only and `sudo vesselstackctl doctor` reports the change as information.
+- The updater rejects version numbers with leading zeros. If a check or download fails before the update, you see what went wrong and that nothing changed. If the running image differs from your settings, you see the command to run.
+- **Verify.** The startup check waits up to 300 s for Home Assistant. It tells you whether the new image is still running or the container stopped. If it is still starting, wait a few minutes and open Home Assistant before restoring.
+- **Rollback.** You see why an update failed, including settings file problems. After the version is pinned, you also get the restore command if the update fails or is interrupted. `sudo vesselstackctl component versions` explains how to return to the release default for components without one-way data changes. For components marked `*`, restore a verified backup to go back to an older version.
 
 ### Boat Chat
 

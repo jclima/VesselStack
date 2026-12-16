@@ -1069,6 +1069,16 @@ class StatusFieldTests(unittest.TestCase):
             self.assertTrue(info["label"] and info["label"] == info["label"].strip(), name)
             self.assertNotIn(info["label"], {"Signalk", "Ais Catcher", "Socketcan", "Node Exporter ", "Boat Chat ", "Displays Bridge"}, name)
 
+    def test_component_status_includes_component_examples_for_update_dialog(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "vessel.env"
+            panel.write_env(env, {}, [])
+            with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", return_value=(0, "[]")):
+                statuses = {item["id"]: item for item in panel.component_status()}
+        self.assertEqual(statuses["homeassistant"]["example"], "2026.7.0")
+        self.assertEqual(statuses["ais-catcher"]["example"], "ghcr.io/jvde-github/ais-catcher:v0.71")
+        self.assertNotIn("example", statuses["socketcan"])
+
     def test_systemd_errors_are_allowlisted_and_raw_diagnostics_are_logged(self) -> None:
         self.assertEqual(panel._systemd_result(4, "unknown"), ("unknown", "This system is not installed."))
         self.assertEqual(panel._systemd_result(3, "Unit vesselstack.service could not be found."), ("unknown", "This system is not installed."))
@@ -1194,6 +1204,18 @@ class StatusFieldTests(unittest.TestCase):
         )
         self.assertEqual(units["reason"], "BOAT_UNITS=imperial in /etc/vesselstack/vesselstack.env is not supported.")
         self.assertTrue(units["fix"].startswith("set it to us_customary or metric, for example: sudo sed -i "))
+        home_assistant = failed(
+            "Home Assistant is running the requested image but has not answered yet. Check its logs, wait a few minutes, then open Home Assistant before restoring.",
+            "To fix: sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes",
+        )
+        self.assertEqual(home_assistant["reason"], "Home Assistant is running the requested image but has not answered yet. Check its logs, wait a few minutes, then open Home Assistant before restoring.")
+        self.assertEqual(home_assistant["fix"], "sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes")
+        restarted = failed(
+            "The updated container stopped, restarted, or could not be verified. Check its logs. Do not downgrade over current data.",
+            "To fix: sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes",
+        )
+        self.assertEqual(restarted["reason"], "The updated container stopped, restarted, or could not be verified. Check its logs. Do not downgrade over current data.")
+        self.assertEqual(restarted["fix"], "sudo vesselstackctl restore /var/backups/vesselstack-pre-update.tar.gz --yes")
         unsafe = failed(
             "  MQTT_PASSWORD: a multi-line value",
             "Refusing to continue: the settings above cannot be written safely to the environment files.",

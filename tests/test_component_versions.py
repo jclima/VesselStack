@@ -59,6 +59,18 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cv.update_target("influxdb", "", "3.0.0")
 
+    def test_update_grammar_rejects_zero_padded_numeric_parts_only(self):
+        for version in ("2026.06.5", "2026.6.05"):
+            with self.subTest(version=version):
+                self.assertIsNone(cv.validate("homeassistant", version))
+                with self.assertRaises(ValueError):
+                    cv.update_target("homeassistant", "2026.6.4", version)
+        self.assertEqual(cv.update_target("homeassistant", "2026.6.4", "2026.7.0")[0], "2026.7.0")
+        self.assertEqual(cv.update_target("ais-catcher", "ghcr.io/jvde-github/ais-catcher:v0.70", "v0.71")[0],
+                         "ghcr.io/jvde-github/ais-catcher:v0.71")
+        self.assertEqual(cv.update_target("nodered", "5.0.9-debian", "5.1.2-debian")[0], "5.1.2-debian")
+        self.assertEqual(cv.update_target("mosquitto", "2.1.2-alpine", "2.1.3-alpine")[0], "2.1.3-alpine")
+
     def test_atomic_pin_removes_all_assignments_without_rewriting_unrelated_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory) / "settings.env"
@@ -559,6 +571,16 @@ class ControlCommandTests(unittest.TestCase):
         self.assertIn("keep its version pinned until the release default is at least as new", text)
         self.assertIn("restore a verified backup made before the upgrade", text)
         self.assertNotIn("empty its setting", text)
+
+    def test_unstarred_override_has_a_go_back_pointer(self):
+        env = self.BASE + 'AIS_ENABLE="true"\nAIS_IMAGE="ghcr.io/jvde-github/ais-catcher:v0.71"\nPROMETHEUS_VERSION="v2.56.0"\nNODE_EXPORTER_VERSION="v1.11.0"\nHOMEPAGE_VERSION="v2.8.0"\n'
+        text = self.run_report(env, [], "table").stdout
+        for label, setting in (("AIS-catcher", "AIS_IMAGE"), ("Prometheus", "PROMETHEUS_VERSION"), ("Node exporter", "NODE_EXPORTER_VERSION"), ("Homepage", "HOMEPAGE_VERSION")):
+            with self.subTest(label=label):
+                self.assertIn(f"To go back to the release default for {label}, make a backup, clear {setting} in the settings file, then run sudo {cv.INSTALLER_COMMAND}", text)
+        self.assertNotIn("then rerun the installer:", text)
+        self.assertNotIn("--start.", text)
+        self.assertNotIn("To go back to the release default for InfluxDB", text)
 
     def test_older_override_of_a_one_way_component_gets_the_stronger_line(self):
         env = self.BASE + 'INFLUXDB_VERSION="2.8.0"\nPROMETHEUS_VERSION="v2.50.0"\n'

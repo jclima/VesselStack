@@ -412,14 +412,16 @@ settings.
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
-#### Update a single component (unreleased)
+#### Update a single component (experimental)
 
-Under **Home → Systems**, find a running managed container and choose **Update version…**. The
-dialog shows the configured version and asks for a newer exact upstream version.
-Home Assistant links to its official release notes. **Back up & update** downloads the
-image, stops and restarts the stack for a verified backup, then applies only the
-selected version. The update stops if it cannot back up, and any recovery command
-appears in the operation details. [See the full update and recovery steps](UPDATING.md#update-one-component).
+![Control Panel Home with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
+
+*The Update version… dialog for Home Assistant, shown with fictional Sea Glass sample data.*
+
+Wait for the next VesselStack release to get the version tested with the rest of the stack.
+If you need a newer version sooner, read the [limits, update steps and recovery instructions](UPDATING.md#update-one-component-experimental).
+Under **Home → Systems**, choose **Update version…** on the running component’s card.
+The dialog shows your configured version. If the update fails, check the operation details for the recovery command.
 
 ### Settings
 

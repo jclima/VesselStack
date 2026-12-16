@@ -42,7 +42,9 @@ let dialogAnswer = 'ok';
 let typedVersion = '';
 const dialog = node('#confirm-dialog');
 dialog.showModal = function showModal() {
-  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent });
+  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent,
+    experimentalHidden: node('#confirm-experimental').hidden, recommendationHidden: node('#confirm-recommendation').hidden,
+    versionHint: node('#confirm-version-hint').textContent });
   this.open = true;
   node('#confirm-version').value = typedVersion;
   this.returnValue = dialogAnswer;
@@ -85,6 +87,13 @@ const control = (name, value, extra = {}) => { const item = { name, value, type:
 // ---- static structure -------------------------------------------------------
 assert.doesNotMatch(appSource, /\bconfirm\s*\(/, 'no window.confirm (or any confirm call) is left in app.js');
 assert.doesNotMatch(appSource, /\balert\s*\(|\bprompt\s*\(/, 'no blocking native dialogs');
+const versionRuleSource = appSource.match(/!\/(\^v\?.+?\$)\/\.test/)[1];
+const versionRule = new RegExp(versionRuleSource);
+assert.equal(versionRule.test('2026.6.5'), true, 'component versions accept a valid version');
+assert.equal(versionRule.test('v0.10.0-alpine'), true, 'a single zero is valid');
+assert.equal(versionRule.test('01.6.5'), false, 'component versions reject leading zeros');
+assert.equal(versionRule.test('2026.06.5'), false, 'component versions reject leading zeros in a segment');
+assert.equal(versionRule.test('2026.6.05'), false, 'component versions reject leading zeros in the patch number');
 assert.equal((html.match(/id="sb-apply"/g) || []).length, 1, 'exactly one Apply control');
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
@@ -131,6 +140,7 @@ assert.match(appSource, /component\.last_error \?\? component\.lastError/);
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
 assert.match(html, /<dialog id="confirm-dialog"/);
+assert.match(html, /<p id="confirm-experimental"[^>]*><strong>Experimental<\/strong><\/p>[\s\S]*<p id="confirm-recommendation"[^>]*>The recommended path is to wait for the VesselStack release\.<\/p>[\s\S]*<p id="confirm-intro"[\s\S]*<ul id="confirm-items"/);
 assert.match(html, /<dialog id="backup-choice-dialog"/); assert.match(html, /id="backup-choice-ack"/);
 assert.match(html, /I understand there is no backup|backup-choice-ack-text/);
 assert.match(appSource, /I understand there is no backup to restore if this update fails/);
@@ -307,17 +317,29 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(asked.length, 1, `component ${verb} asks first`); assert.match(asked[0].title, pattern);
   }
   assert.match((await askedFor(() => ui.runComponent('signalk', 'remove')))[0].intro, /stay off, including after a restart or Start all/);
-  ui.state.components.push({ id: 'homeassistant', label: 'Home Assistant', status: 'running', version_update: true });
+  ui.state.components.push({ id: 'homeassistant', label: 'Home Assistant', status: 'running', version_update: true, example: '2026.7.0' });
   ui.renderComponents(ui.state.components, true);
   assert.match(node('#component-grid').innerHTML, /data-fk="homeassistant-update"/);
   assert.doesNotMatch(node('#component-grid').innerHTML, /data-fk="signalk-update"/);
   const plannedUpdate = await askedFor(() => ui.runComponent('homeassistant', 'update'));
   assert.equal(plannedUpdate[0].title, 'Update Home Assistant?');
   assert.match(plannedUpdate[0].items, /stops and restarts for a verified backup/);
+  assert.equal(plannedUpdate[0].experimentalHidden, false);
+  assert.equal(plannedUpdate[0].recommendationHidden, false);
+  assert.equal(plannedUpdate[0].versionHint, ' (for example 2026.7.0)');
   assert.equal(posts.length, 0, 'cancelling a component update starts nothing');
   dialogAnswer = 'ok'; typedVersion = '2026.6.5';
   await ui.runComponent('homeassistant', 'update'); await tick();
   assert.deepEqual(posts.at(-1), { path: '/api/component', body: { component: 'homeassistant', action: 'update', version: '2026.6.5', confirmed: true } });
+  ui.state.components.push({ id: 'ais-catcher', label: 'AIS-catcher', status: 'running', version_update: true, example: 'ghcr.io/jvde-github/ais-catcher:v0.71' });
+  ui.renderComponents(ui.state.components, true);
+  typedVersion = '';
+  const aisDialog = await askedFor(() => ui.runComponent('ais-catcher', 'update'));
+  assert.equal(aisDialog[0].versionHint, ' (for example v0.71)', 'AIS-catcher shows its version tag, not the full image reference');
+  ui.state.components.push({ id: 'influxdb', label: 'InfluxDB', status: 'running', version_update: true });
+  ui.renderComponents(ui.state.components, true);
+  const noExampleDialog = await askedFor(() => ui.runComponent('influxdb', 'update'));
+  assert.equal(noExampleDialog[0].versionHint, '', 'components without examples omit the version hint');
   typedVersion = ''; posts.length = 0; ui.state.busy = false; ui.state.pendingOperation = null;
   ui.state.releases = [{ id: 9, tag: 'v0.6.1', version: '0.6.1', name: 'Fixes', html_url: 'https://github.com/jclima/VesselStack/releases/tag/v0.6.1' }];
   const install = await askedFor(() => ui.installRelease(9));
