@@ -60,7 +60,7 @@ class BridgeTests(unittest.TestCase):
         self.assertNotRegex(json.dumps(bridge), r"Example Marina|slip 14|12\.345|34\.567|sensor\.")
         self.assertIn(NOTICE, telegram_bot.format_boat_response(bridge))
         evidence = str(web["experience"]["evidence"])
-        for text in ("Example Marina water temperature: 17.2 °C",
+        for text in ("Example Marina water temperature: 62.96 F",
                      "Shore power pedestal: Example Marina slip 14",
                      "Shore power at Example Marina: on", "12.3456789123", "-34.5678912345", "12.35 V"):
             self.assertIn(text, evidence)

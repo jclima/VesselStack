@@ -869,6 +869,32 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.showFieldErrors({ BOAT_TIMEZONE: 'Timezone not recognised. Use a name like Europe/Lisbon' });
   assert.equal(invalidField.classList.added, true); assert.equal(errorNode.textContent, 'Timezone not recognised. Use a name like Europe/Lisbon');
 
+  // Dimension errors use the selected display units and distinguish registry range failures from syntax failures.
+  const dimensionError = (key) => {
+    const error = { textContent: '' };
+    const field = { classList: { add() {}, contains: () => false, remove() {} }, querySelector: () => error };
+    const controlNode = node('#setting-' + key);
+    controlNode.setAttribute = () => {};
+    controlNode.scrollIntoView = () => {};
+    controlNode.focus = () => {};
+    controlNode.closest = () => field;
+    return { field, error };
+  };
+  const metricRange = dimensionError('BOAT_BEAM_M');
+  node('#setting-BOAT_UNITS').value = 'metric';
+  ui.showFieldErrors({ BOAT_BEAM_M: 'Invalid range for BOAT_BEAM_M' });
+  assert.match(metricRange.error.textContent, /From 0\.01 m to 100 m/);
+  const metricSyntax = dimensionError('BOAT_LOA_M');
+  ui.showFieldErrors({ BOAT_LOA_M: 'Invalid number for BOAT_LOA_M' });
+  assert.match(metricSyntax.error.textContent, /plain decimal number such as 3\.2/);
+  const usRange = dimensionError('BOAT_LOA_M');
+  node('#setting-BOAT_UNITS').value = 'us_customary';
+  ui.showFieldErrors({ BOAT_LOA_M: 'Invalid range for BOAT_LOA_M' });
+  assert.match(usRange.error.textContent, /From 0\.033 ft to 1640\.419 ft/);
+  const usSyntax = dimensionError('BOAT_BEAM_M');
+  ui.showFieldErrors({ BOAT_BEAM_M: 'Invalid number for BOAT_BEAM_M' });
+  assert.match(usSyntax.error.textContent, /plain decimal number such as 10\.5/);
+
   ui.state.token = 'async-token'; ui.state.config = null; formControls.length = 0;
   ui.lock(true);
   assert.equal(ui.state.token, '', 'lock clears token before late async work can restore state');

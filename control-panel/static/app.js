@@ -119,8 +119,8 @@ const OPTION_LABELS = {
 const DIMENSION_KEYS = { BOAT_LOA_M: "loa", BOAT_BEAM_M: "beam" };
 const METRES_PER_FOOT = 0.3048;
 const dimensionPresentation = {
-  loa: { metric: { label: "Length overall (m)", description: "Shown to Boat Chat as part of your boat's details. A number above 0, up to 500 m." }, us_customary: { label: "Length overall (ft)", description: "Shown to Boat Chat as part of your boat's details. A number above 0, up to 1,640.419 ft." } },
-  beam: { metric: { label: "Beam (m)", description: "Width at the widest point of the hull. A number above 0, up to 100 m." }, us_customary: { label: "Beam (ft)", description: "Width at the widest point of the hull. A number above 0, up to 328.08 ft." } },
+  loa: { metric: { label: "Length overall (m)", description: "Shown to Boat Chat as part of your boat's details. From 0.01 m to 500 m." }, us_customary: { label: "Length overall (ft)", description: "Shown to Boat Chat as part of your boat's details. From 0.033 ft to 1640.419 ft." } },
+  beam: { metric: { label: "Beam (m)", description: "Width at the widest point of the hull. From 0.01 m to 100 m." }, us_customary: { label: "Beam (ft)", description: "Width at the widest point of the hull. From 0.033 ft to 328.08 ft." } },
 };
 const numericDimension = (value) => {
   const text = String(value ?? "").trim();
@@ -1821,10 +1821,14 @@ function showFieldErrors(fields) {
     if (!field) return;
     field.classList.add("invalid");
     control.setAttribute("aria-invalid", "true");
-    const displayMessage = DIMENSION_KEYS[key] && selectedUnits() === "us_customary"
-      ? (String(message).includes("more than 0")
-        ? `${dimensionPresentation[DIMENSION_KEYS[key]].us_customary.label} must be more than 0 and at most ${DIMENSION_KEYS[key] === "loa" ? "1,640.419" : "328.08"} ft`
-        : `${dimensionPresentation[DIMENSION_KEYS[key]].us_customary.label} must be a plain decimal number such as 12.5 (no units, signs or exponents)`)
+    const dimension = DIMENSION_KEYS[key];
+    const units = selectedUnits();
+    const displayMessage = dimension
+      ? (String(message).startsWith("Invalid range")
+        ? dimensionPresentation[dimension][units].description
+        : String(message).startsWith("Invalid number")
+          ? `${dimensionPresentation[dimension][units].label} must be a plain decimal number such as ${units === "metric" ? "3.2" : "10.5"} (no units, signs or exponents)`
+          : message)
       : message;
     field.querySelector(".err").textContent = displayMessage;
     const details = control.closest("details");
