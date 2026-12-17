@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -80,7 +80,7 @@ const stepNames=['Your boat','Where your data comes from','Who can open it','Rev
 const navNames=['Boat','Data','Access','Review'];
 const unitChoices=[['us_customary','US customary (feet, °F, psi, US gallons)'],['metric','Metric (metres, °C, kPa, litres)']];
 const modeChoices = [
-  ['docker','VesselStack runs Signal K (recommended)'],
+  ['docker','VesselStack runs Signal K'],
   ['existing','Use your existing Signal K server'],
   ['native','Install Signal K on your computer'],
 ];
@@ -119,7 +119,10 @@ function systemCheck() {
   if (state.sysStatus === 'loading') return '<p>Checking your boat computer…</p>';
   if (state.sysStatus === 'failed') return '<p class="warn">Needs attention. The check could not run. You can still continue.</p>';
   if (state.sysStatus !== 'ok') return `<p role="alert">${esc(state.invalidToken ? rejectedLink : noTokenMessage)}</p>`;
-  return `<p class="${s.docker && s.compose ? 'ok' : 'warn'}">${s.docker && s.compose
+  const signalk = s.signalk?.verified && s.signalk.url
+    ? `<p class="ok">Signal K found at <code>${esc(s.signalk.url)}</code>.${state.signalkAutoSelected ? ' Existing mode is preselected below.' : ''} You can edit the address or choose another mode.</p>`
+    : '<p class="hint">No local Signal K server was verified. You can choose an existing server below, or let VesselStack provide one.</p>';
+  return signalk + `<p class="${s.docker && s.compose ? 'ok' : 'warn'}">${s.docker && s.compose
     ? 'Pass. The software that starts your apps is ready.'
     : 'Needs attention. Check the required software before installation.'}</p>
     <p class="${s.can0 ? 'ok' : 'warn'}">${s.can0
@@ -150,7 +153,7 @@ function dataPage() {
     ${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
     <p class="hint" id="signalk-mode-help">Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.</p>
     <div id="signalk-url-row"${v.SIGNALK_MODE==='existing'?'':' hidden'}>
-      ${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'VesselStack leaves your existing server and plugins unchanged.')}
+      ${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'Use the base address, such as <code>http://127.0.0.1:3000</code>. Do not paste <code>/signalk/v1/api</code>. For another boat computer, enter its reachable address manually. VesselStack leaves that server and its plugins unchanged.')}
     </div>
     <p class="hint" id="plugin-note"${v.SIGNALK_MODE==='existing'?' hidden':''}>You can choose Signal K plugins under Advanced on the next step.</p>
     ${checkChoice('SOCKETCAN_ENABLE','Read your NMEA 2000 instruments','Off by default. Use an isolated adapter if possible. Turn this on only after you set up and test the adapter and check that the network has power and correct termination. See <code>docs/BOM.md</code>.')}
@@ -291,6 +294,16 @@ async function loadSystem() {
     if (response.status === 403) { clearRejectedToken(); return; }
     if (!response.ok) throw new Error("Status " + response.status);
     state.system = await response.json();
+    // Discovery is only a suggestion on a fresh page. A draft or any prior
+    // choice always wins, including a deliberate choice to run a managed server.
+    if ((!saved || saved.token !== token) && state.system.signalk?.verified && state.system.signalk.url
+      && !state.signalkChoiceTouched && state.values.SIGNALK_MODE === defaults.SIGNALK_MODE
+      && state.values.SIGNALK_URL === defaults.SIGNALK_URL) {
+      state.values.SIGNALK_MODE = 'existing';
+      state.values.SIGNALK_URL = state.system.signalk.url;
+      state.signalkAutoSelected = true;
+      persist();
+    }
     state.sysStatus = "ok";
   } catch { state.sysStatus = "failed"; }
   const check = document.getElementById("system-check");
@@ -414,6 +427,7 @@ function skipPassphrases() {
 }
 
 function draw() {
+  if (state.step === 1) state.signalkChoiceTouched = true;
   document.querySelector("#steps").innerHTML = "<ol>" + navNames.map((name, index) =>
     `<li class="${index < state.step ? "done" : ""}${index === state.step ? " active" : ""}"${index === state.step ? ' aria-current="step"' : ""}><span class="num" aria-hidden="true">${index + 1}</span><span class="name"><span class="vh">Step ${index + 1}: </span>${name}</span></li>`).join("") + "</ol>";
   panel.innerHTML = pages[state.step]();
@@ -455,6 +469,8 @@ function draw() {
   }
   const mode = document.querySelector("#SIGNALK_MODE");
   mode?.addEventListener("change", () => {
+    state.signalkChoiceTouched = true;
+    state.signalkAutoSelected = false;
     document.querySelector("#plugin-note").hidden = mode.value === "existing";
     document.querySelector("#signalk-url-row").hidden = mode.value !== "existing";
   });
