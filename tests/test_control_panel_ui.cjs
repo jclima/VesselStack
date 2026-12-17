@@ -596,6 +596,21 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.renderComponents(ui.state.components);
   assert.equal(node('#systems').open, true, 'polling respects a manual expansion');
 
+  // Existing Signal K is an external, read-only component. Its status is
+  // intentionally distinct from managed service actions and labels.
+  ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'running', description: 'Connected to the existing Signal K server.', section: 'Configure', manageable: true, version_update: true }], true);
+  let external = node('#component-grid').innerHTML;
+  assert.match(external, /status running">Connected/);
+  assert.match(external, /Connected to the existing Signal K server/);
+  assert.match(external, /data-configure-section="Configure"/);
+  assert.doesNotMatch(external, /data-verb="(?:start|stop|restart|add|remove|update)"|data-more=/);
+  assert.equal(node('#systems-summary').textContent, 'All systems running');
+  ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'unknown', description: 'Signal K could not be verified.', section: 'Configure' }], true);
+  external = node('#component-grid').innerHTML;
+  assert.match(external, /status unknown">Not verified/);
+  assert.match(external, /data-configure-section="Configure"/);
+  assert.equal(node('#systems-summary').textContent, 'Check your systems');
+
   // Rendered diagnostics never expose raw systemctl text, regardless of which
   // server field supplied it; deliberate safe messages remain unchanged.
   for (const field of ['detail', 'last_error', 'lastError']) {

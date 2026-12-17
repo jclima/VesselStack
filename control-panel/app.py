@@ -46,7 +46,7 @@ from common.component_versions import scrub_environment  # noqa: F401  (kept imp
 from common import equipment as equipment_registry
 
 try:
-    from equipment import discover as equipment_discover, setup_observations, display_reading
+    from equipment import discover as equipment_discover, setup_observations, display_reading, discover_signalk
 except ImportError:
     import importlib.util as _importlib_util
     _equipment_spec = _importlib_util.spec_from_file_location("vesselstack_equipment", Path(__file__).with_name("equipment.py"))
@@ -56,6 +56,7 @@ except ImportError:
     equipment_discover = _equipment.discover
     setup_observations = _equipment.setup_observations
     display_reading = _equipment.display_reading
+    discover_signalk = _equipment.discover_signalk
 try:
     from owner_setup import read as owner_setup_read, save_draft as owner_setup_save_draft, clear_draft as owner_setup_clear_draft
 except ImportError:
@@ -426,6 +427,7 @@ COMPONENT_INFO = {
     "telemetry-sample": ("Telemetry sampler", "Records regular samples of your boat data for Boat Chat.", SEC_CHAT),
     "displays-bridge": ("Displays bridge", "Feeds data to the boat's instrument displays.", SEC_DISPLAYS),
     "signalk-native": ("Signal K (on this Pi)", "Signal K installed directly on this Pi instead of in a container.", SEC_SIGNALK),
+    "signalk-existing": ("Signal K", "An existing Signal K server discovered at the address you configured. VesselStack only reads its discovery document.", SEC_SIGNALK),
     "socketcan": ("SocketCAN", "Connects to the NMEA 2000 network through a CAN adapter.", SEC_SIGNALK),
     "firewall": ("Network firewall", "Blocks unwanted connections on the marina-facing network.", SEC_NETWORK),
     "control-panel": ("Control Panel", "This page. Restart it from the Maintenance tab.", ""),
@@ -1419,10 +1421,11 @@ def component_status() -> list[dict[str, Any]]:
                 continue
             compose_state[service] = str(row.get("State") or row.get("state") or "unknown")
     components = []
+    signalk_mode = vessel.get("SIGNALK_MODE", "existing")
     for name, service in COMPOSE_COMPONENTS.items():
         enabled = name not in disabled
         if name == "signalk":
-            enabled = vessel.get("SIGNALK_MODE", "existing") == "docker"
+            enabled = signalk_mode == "docker"
         elif name == "ais-catcher":
             enabled = vessel.get("AIS_ENABLE", "false") == "true"
         elif name == "node-exporter":
@@ -1430,7 +1433,14 @@ def component_status() -> list[dict[str, Any]]:
         elif name == "nodered":
             enabled = vessel.get("NODERED_ENABLE", "false") == "true"
         state = compose_state.get(service, "unknown" if compose_parse_failed else "stopped")
+        # In Existing and Native modes the Docker alternative is not a useful
+        # card. Keep it only when it is actually still running so the owner can
+        # see and clean up a leftover managed service.
+        if name == "signalk" and signalk_mode != "docker" and str(state).split(" ", 1)[0] not in RUNNING_STATES:
+            continue
         item = describe_component(name, "container", enabled, state)
+        if name == "signalk" and not enabled:
+            item["label"] = "Signal K (Docker)"
         comp = _component_versions.BY_ID.get(name)
         if comp is not None:
             item["example"] = comp.example
@@ -1439,6 +1449,18 @@ def component_status() -> list[dict[str, Any]]:
             if version is not None:
                 item["configured_version"] = version
         components.append(item)
+    if signalk_mode == "existing":
+        try:
+            existing = discover_signalk(vessel)
+        except Exception:
+            # Discovery is informational and must never make the status endpoint
+            # fail or expose an implementation/network error to the owner.
+            existing = {"verified": False, "state": "unknown", "message": "The existing Signal K server is unavailable or returned invalid discovery data."}
+        external = describe_component("signalk-existing", "external", True, existing.get("state", "unknown"))
+        external["description"] = existing.get("message", "The existing Signal K server is unavailable or returned invalid discovery data.")
+        external["manageable"] = False
+        external["version_update"] = False
+        components.append(external)
     for name, unit in SYSTEMD_COMPONENTS.items():
         code, output = command_output(["systemctl", "is-active", unit], timeout=3)
         enabled = True
@@ -1457,7 +1479,11 @@ def component_status() -> list[dict[str, Any]]:
         elif name == "displays-bridge":
             enabled = vessel.get("DISPLAYS_ENABLE", "false") == "true"
         state, detail = _systemd_result(code, output)
+        if name == "signalk-native" and signalk_mode != "native" and state not in RUNNING_STATES:
+            continue
         item = describe_component(name, "systemd", enabled, state)
+        if name == "signalk-native" and not enabled:
+            item["label"] = "Signal K (native service)"
         if detail in _SAFE_COMPONENT_DETAILS:
             item["detail"] = detail
         components.append(item)

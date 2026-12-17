@@ -962,10 +962,34 @@ if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
     }
 fi
 if [ "$SIGNALK_MODE" = existing ]; then
-    curl --fail --silent --show-error --max-time 5 "$SIGNALK_URL/signalk" >/dev/null || {
-        echo "Existing SignalK did not respond at $SIGNALK_URL" >&2
+    # Treat an existing Signal K URL as its server root. Only simple HTTP(S)
+    # authorities without userinfo, queries, or fragments are normalized; a
+    # reverse-proxy prefix such as /marine/signalk remains intact.
+    if [[ "$SIGNALK_URL" =~ ^(https?://[^/?#@]+)(/[^?#]*)?$ ]]; then
+        signalk_authority=${BASH_REMATCH[1]}
+        signalk_path=${BASH_REMATCH[2]:-}
+        while [[ "$signalk_path" == */ ]]; do signalk_path=${signalk_path%/}; done
+        [[ "$signalk_path" == /signalk ]] && signalk_path=
+        SIGNALK_URL=$signalk_authority$signalk_path
+    fi
+    signalk_probe_status=''
+    signalk_probe_rc=0
+    signalk_probe_status=$(curl --fail --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+        "${SIGNALK_URL%/}/signalk" 2>/dev/null) || signalk_probe_rc=$?
+    if [ "$signalk_probe_rc" -ne 0 ]; then
+        case "$signalk_probe_status" in
+            401|403)
+                echo "Existing Signal K preflight failed because discovery returned HTTP $signalk_probe_status. Check authentication or access policy." >&2
+                exit 1
+                ;;
+            [4-9][0-9][0-9])
+                echo "Existing Signal K preflight failed because discovery returned HTTP $signalk_probe_status. Check the base address and Signal K path." >&2
+                exit 1
+                ;;
+        esac
+        echo "Existing Signal K preflight failed because discovery could not be reached. Check SIGNALK_URL and network access." >&2
         exit 1
-    }
+    fi
 fi
 
 # Check the pinned plugin before any installed file is touched. Existing mode is
