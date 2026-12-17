@@ -120,6 +120,60 @@ Sending is off by default. A managed Signal K installation can preload the plugi
 
 Read the [changelog](CHANGELOG.md) and [validation notes](VALIDATION.md).
 
+## Maintainer delivery helper
+
+The release helper keeps build, verification and deployment gates in one place.
+Install its two discoverable skills in your Codex skills directory when needed:
+
+```bash
+mkdir -p ~/.codex/skills
+cp -R skills/vesselstack-build skills/vesselstack-deploy ~/.codex/skills/
+```
+
+Run it from a full Git checkout with `git`, Python 3 and the GitHub CLI
+available; run `gh auth status` first. If an older checkout lacks
+`scripts/deliver.py`, use `git worktree list` to locate the intended trusted
+checkout. Preserve its work in progress and do not silently copy files or
+change its branch. From a clean checkout, build the tracked `HEAD` package and pinned
+installer with:
+
+```bash
+./scripts/deliver.py build
+```
+
+Verify a tag and its GitHub assets, including a CI draft, against the local
+signed tag and `origin/main` with:
+
+```bash
+./scripts/deliver.py verify vX.Y.Z
+```
+
+Verification checks both SHA-256 files and compares the archive contents and
+pinned installer with the signed tag. CI creates a draft release only; do not
+promote it until the release checks in [Development](docs/DEVELOPMENT.md) pass.
+
+Preview delivery to an existing older Pi without connecting to it:
+
+```bash
+./scripts/deliver.py deploy vX.Y.Z HOST
+```
+
+Only an explicit `--apply` uses strict, non-interactive SSH and `sudo -n` on an
+existing older Pi. Use a pre-trusted SSH key and host alias, and remember that
+`sudo -n` grants the helper root privileges on that host. The helper makes a
+verified backup, pauses VesselStack services while files and containers are
+updated, then checks the installed version and `vesselstackctl doctor --wait 180`.
+
+```bash
+./scripts/deliver.py deploy vX.Y.Z PI_ALIAS --apply
+```
+
+The helper performs the update and doctor check; do not repeat them manually.
+Drafts and pre-releases are refused for deployment. If an update fails, stop and follow the named-backup recovery in
+[Updates and rollback](docs/UPDATING.md); use [Getting started](docs/GETTING_STARTED.md)
+for a fresh install. These commands do not imply permission to publish or take
+live action.
+
 ## License and security
 
 [Apache License 2.0](LICENSE) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
