@@ -93,7 +93,18 @@ Do not build and upload files by hand.
    the four files and both sha256 values in the notes. It skips creation if a release
    for the tag already exists. The build job verifies the tag signature (step 3) before building,
    so a bad tag fails there and no draft is created.
-5. Take the sha256 values from the draft's notes (or the workflow log). Download the
+5. From a trusted, clean checkout, fetch the signed tag and update `origin/main`, then
+   verify the exact release assets, including a draft release:
+
+   ```bash
+   git fetch origin "main:refs/remotes/origin/main" "refs/tags/vX.Y.Z:refs/tags/vX.Y.Z"
+   test -z "$(git status --porcelain)"
+   ./scripts/deliver.py verify vX.Y.Z
+   ```
+
+   The command uses `gh` to inspect the matching release, including drafts, and checks
+   the tag, commit ancestry, signature, asset names and checksums. Take the sha256
+   values from the draft's notes (or the workflow log). Download the
    draft's assets and test **those exact files** on the home-lab Pi (see
    [DEPLOYMENT.md](DEPLOYMENT.md)): `sha256sum -c`, then the install and update
    rehearsals. The build is reproducible on Linux (same commit, same bytes).
@@ -380,15 +391,14 @@ node tests/test_control_panel_ui.cjs   # Control Panel interface (tabs, dialogs,
 Build a sanitized release:
 
 ```bash
-./build-package.sh
-(cd generated && sha256sum -c "vesselstack-$(cat ../VERSION).tar.gz.sha256")
+./scripts/deliver.py build
 ```
 
 The package is produced by `git archive` of the committed `HEAD`, so untracked
 or ignored files (`.venv`, `boat-chat/boat_facts.json`, env files, memory/data,
-logs) can never enter it, and uncommitted edits to tracked files are excluded
-(with a warning; `VESSELSTACK_BUILD_REQUIRE_CLEAN=true` makes that an error). The
-tarball contains `COMMIT` and `BUILD_INFO` naming the exact source commit, and
+logs) can never enter it. The delivery CLI refuses to build from a dirty tracked
+worktree. The tarball contains `COMMIT` and `BUILD_INFO` naming the exact source
+commit, and
 the build prints the sha256 and that commit. `tests/test-build-package.sh`
 proves private and untracked files are not packaged. Building outside a git
 checkout is refused.
@@ -396,7 +406,7 @@ checkout is refused.
 The checksum records only the archive basename, so the archive and `.sha256`
 file can be downloaded and verified together from any directory.
 
-`./build-package.sh` also writes `generated/get-vesselstack.sh` (the committed
+`./scripts/deliver.py build` also writes `generated/get-vesselstack.sh` (the committed
 `scripts/get-vesselstack.sh` with this release's version baked in as the default)
 and `generated/get-vesselstack.sh.sha256`. A GitHub release must carry exactly
 four files: `vesselstack-<version>.tar.gz`, its `.sha256`, `get-vesselstack.sh`

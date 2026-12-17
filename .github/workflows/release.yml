@@ -60,12 +60,7 @@ jobs:
           # exactly it, and the tag object's own name must equal $TAG.
           scripts/verify-release-tag.sh "$TAG" .github/allowed_signers "$GITHUB_SHA"
       - name: Build and verify release files
-        run: |
-          VESSELSTACK_BUILD_REQUIRE_CLEAN=true ./build-package.sh
-          cd generated
-          sha256sum -c "vesselstack-$(cat ../VERSION).tar.gz.sha256"
-          sha256sum -c get-vesselstack.sh.sha256
-          grep -qx "DEFAULT_VERSION=\"$(cat ../VERSION)\"" get-vesselstack.sh
+        run: VESSELSTACK_BUILD_REQUIRE_CLEAN=true ./scripts/deliver.py build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-files
