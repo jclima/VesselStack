@@ -2381,6 +2381,44 @@ def pearson_correlation(left: list[float], right: list[float]) -> float | None:
     return numerator / denominator
 
 
+_HISTORY_UNIT_ALIASES = {
+    "f": "°F", "°f": "°F", "fahrenheit": "°F", "degree f": "°F", "degree fahrenheit": "°F", "degrees f": "°F", "degrees fahrenheit": "°F",
+    "c": "°C", "°c": "°C", "celsius": "°C", "degree c": "°C", "degree celsius": "°C", "degrees c": "°C", "degrees celsius": "°C",
+    "psi": "psi", "kpa": "kPa", "pa": "Pa", "hpa": "hPa", "inhg": "inHg", "bar": "bar",
+    "ft": "ft", "foot": "ft", "feet": "ft", "m": "m", "meter": "m", "meters": "m", "metre": "m", "metres": "m",
+    "deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg",
+    "l/h": "L/h", "lph": "L/h", "liter/hour": "L/h", "liters/hour": "L/h", "litre/hour": "L/h", "litres/hour": "L/h",
+    "liter per hour": "L/h", "liters per hour": "L/h", "litre per hour": "L/h", "litres per hour": "L/h",
+    "gph": "gal/h", "gal/h": "gal/h", "gallon/hour": "gal/h", "gallons/hour": "gal/h",
+    "gallon per hour": "gal/h", "gallons per hour": "gal/h",
+    "v": "V", "volt": "V", "volts": "V", "percent": "%", "%": "%",
+    "kn": "kn", "kt": "kn", "knot": "kn", "knots": "kn",
+}
+_HISTORY_FOLLOWUP_WORDS = {"for", "yesterday", "today", "last", "this", "since", "when", "while", "over", "and", "or", "on", "during", "in", "the", "an", "a", "hour", "hours", "day", "days", "week", "weeks", "month", "months"}
+
+
+def _history_explicit_unit(message: str, end: int) -> tuple[str | None, bool]:
+    attached = end < len(message) and (message[end].isalpha() or message[end] in "°%")
+    suffix = message[end:].lstrip().lower()
+    if not suffix or suffix[0] in ",.;:!?)]}":
+        return None, False
+    multi = re.match(r"(degrees?\s+(?:fahrenheit|celsius|f|c)|°\s*[cf]|gallons?\s+per\s+hour|lit(?:er|re)s?\s+per\s+hour)", suffix)
+    single = re.match(r"(°?[a-z]+(?:/[a-z]+)?|%)", suffix)
+    token = multi.group(1) if multi else (single.group(1) if single else None)
+    if not token:
+        return None, False
+    token = " ".join(token.strip().split())
+    token_key = token.replace("° ", "°").lower()
+    if token_key == "in" and not attached:
+        remainder = suffix[len(token):].lstrip()
+        if not re.match(r"(?:the\s+)?(?:last|previous|past)\b|(?:an?|one)\s+(?:hour|day|week|month)\b", remainder):
+            return "__unsupported__", True
+        return None, False
+    if token_key in _HISTORY_FOLLOWUP_WORDS and not attached:
+        return None, False
+    return _HISTORY_UNIT_ALIASES.get(token_key, token_key), True
+
+
 def _threshold_unit_for_measurement(
     measurement: str,
     explicit: str | None,
@@ -2392,12 +2430,12 @@ def _threshold_unit_for_measurement(
     # numeric value has no safe unit, so threshold analysis must be skipped.
     if source_unit == "":
         return None
-    aliases = {"f": "°F", "c": "°C", "psi": "psi", "kpa": "kPa", "pa": "Pa", "hpa": "hPa", "inhg": "inHg", "ft": "ft", "feet": "ft", "m": "m", "l/h": "L/h", "gph": "gal/h", "gal/h": "gal/h", "v": "V", "volts": "V", "percent": "%", "%": "%", "kn": "kn", "kt": "kn", "knot": "kn", "knots": "kn"}
+    aliases = _HISTORY_UNIT_ALIASES
     row_unit = aliases.get(source_unit.lower(), source_unit) if source_unit is not None else (canonical_unit_for_measurement(measurement) or display_units.unit_for_measurement(measurement, "us_customary"))
     if not row_unit:
         return None
     dimensions = {
-        "temperature": {"f", "c"}, "pressure": {"psi", "kpa", "hpa", "inhg", "pa"},
+        "temperature": {"f", "c"}, "pressure": {"psi", "kpa", "hpa", "inhg", "pa", "bar"},
         "distance": {"ft", "m"}, "fuel": {"gal/h", "l/h"}, "voltage": {"v"}, "percent": {"%"}, "speed": {"kn"},
         "current": {"a"}, "rotation": {"rpm"}, "power": {"w", "kw"}, "angle": {"deg", "deg/min"}, "time": {"h", "min", "s"},
     }
@@ -2500,14 +2538,13 @@ def analyze_history_rows(
             break
 
     threshold_results: list[dict[str, Any]] = []
-    threshold_match = re.search(
-        r"\b(below|under|above|over)\s+(-?\d+(?:\.\d+)?)\s*(v|volts?|psi|kpa|hpa|pa|inhg|knots?|kt|ft|feet|m|l/h|gph|gal/h|°?c|°?f|percent|%)?(?![\w%])",
-        message.lower(),
-    )
+    threshold_match = re.search(r"\b(below|under|above|over)\s+(-?(?:\d+(?:\.\d*)?|\.\d+))(?![\d.])", message.lower())
     if threshold_match:
         direction = threshold_match.group(1)
         threshold = float(threshold_match.group(2))
-        explicit_unit = threshold_match.group(3)
+        explicit_unit, has_explicit_unit = _history_explicit_unit(message, threshold_match.end())
+        if has_explicit_unit and explicit_unit not in _HISTORY_UNIT_ALIASES.values():
+            explicit_unit = "__unsupported__"
         if not explicit_unit and len(selected) > 1 and not re.search(r"temperature|temp|coolant|pressure|psi|kpa|barometer|barometric|depth|feet|meter|fuel|gph|gal/h|l/h|voltage|volt|percent|%", message.lower()):
             selected = []
         for measurement in selected[:8]:
@@ -2545,12 +2582,28 @@ def analyze_history_rows(
         starboard_name = port_name.replace(".port.", ".starboard.").replace("engine_port_", "engine_starboard_")
         if starboard_name not in selected:
             continue
+        comparison_unit = canonical_unit_for_measurement(port_name)
+        port_source_unit = (units or {}).get(port_name) if units is not None else None
+        starboard_source_unit = (units or {}).get(starboard_name) if units is not None else None
+        if units is not None:
+            if not port_source_unit or not starboard_source_unit:
+                continue
+            comparison_unit = _HISTORY_UNIT_ALIASES.get(str(port_source_unit).lower(), str(port_source_unit))
+            starboard_unit = _HISTORY_UNIT_ALIASES.get(str(starboard_source_unit).lower(), str(starboard_source_unit))
+            if not display_units.conversion_supported(starboard_unit, comparison_unit):
+                continue
         all_pairs: list[tuple[float, float]] = []
         rpm_matched_pairs: list[tuple[float, float]] = []
         for values in by_time.values():
             if port_name not in values or starboard_name not in values:
                 continue
-            pair = (values[port_name], values[starboard_name])
+            starboard_value = values[starboard_name]
+            if units is not None:
+                try:
+                    starboard_value = display_units.convert(starboard_value, starboard_unit, comparison_unit)
+                except ValueError:
+                    continue
+            pair = (values[port_name], starboard_value)
             all_pairs.append(pair)
             port_rpm = values.get("propulsion.port.revolutions")
             starboard_rpm = values.get("propulsion.starboard.revolutions")
@@ -2563,17 +2616,23 @@ def analyze_history_rows(
             port_avg = sum(item[0] for item in pairs) / len(pairs)
             starboard_avg = sum(item[1] for item in pairs) / len(pairs)
             difference = starboard_avg - port_avg
+            is_temperature = comparison_unit.lower().replace("°", "") in {"c", "f"}
             return {
                 "samples": len(pairs),
                 "port_avg": round(port_avg, 4),
                 "starboard_avg": round(starboard_avg, 4),
                 "starboard_minus_port": round(difference, 4),
-                "starboard_percent_vs_port": round(difference / port_avg * 100.0, 2) if abs(port_avg) > 1e-9 else None,
+                "starboard_percent_vs_port": (
+                    round(difference / port_avg * 100.0, 2)
+                    if abs(port_avg) > 1e-9 and not (is_temperature and abs(difference) > 1e-9)
+                    else None
+                ),
             }
 
         side_comparisons.append(
             {
                 "port_measurement": port_name,
+                "comparison_unit": comparison_unit,
                 "starboard_measurement": starboard_name,
                 "all_aligned_samples": comparison_payload(all_pairs),
                 "rpm_matched_within_50": comparison_payload(rpm_matched_pairs),
@@ -4893,7 +4952,7 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
         partial = shown.get("observed_partial_consumption", {})
         partial_key = "total_liters" if metric else "total_gallons"
         partial_value = partial.get(partial_key)
-        partial_text = f"{partial_value} {volume_unit}" if partial_value is not None else "unavailable (no valid fuel-rate samples)"
+        partial_text = f"{format_stat_value(partial_value)} {volume_unit}" if partial_value is not None else "unavailable (no valid fuel-rate samples)"
         return (
             f"Fuel usage for {summary.get('label', 'the requested period')} is incomplete: "
             "one or more running-channel RPM or fuel-rate samples were missing or invalid within the returned observation minutes. "
@@ -4905,16 +4964,16 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
     for engine in profile_runtime.engines(runtime_profile):
         key = f"{engine['id']}_{'liters' if metric else 'gallons'}"
         if key in totals:
-            per_engine.append(f"{engine.get('label', engine['id'])}: {totals.get(key)} {volume_unit}")
+            per_engine.append(f"{engine.get('label', engine['id'])}: {format_stat_value(totals.get(key))} {volume_unit}")
     breakdown = "; ".join(per_engine)
     return (
         f"Observed fuel consumption for {summary.get('label', 'the requested period')} "
         f"({summary.get('start_local')} to {summary.get('stop_local')}): "
-        f"{totals.get(total_key)} {volume_unit} across {running_minutes} sampled running minutes. "
+        f"{format_stat_value(totals.get(total_key))} {volume_unit} across {running_minutes} sampled running minutes. "
         f"{breakdown}. "
         f"Running time: {running_minutes} minutes, from {summary.get('first_running_sample_local')} "
         f"to {summary.get('last_running_sample_local')}. "
-        f"Average burn while running: {averages.get(rate_key)} {rate_unit} total. "
+        f"Average burn while running: {format_stat_value(averages.get(rate_key))} {rate_unit} total. "
         "This is a computed telemetry answer from retained 1-minute InfluxDB history."
         + gap_note
     )
@@ -4956,10 +5015,10 @@ def answer_from_fuel_economy(context: dict[str, Any]) -> str | None:
         )
     return (
         f"Average fuel economy over {summary.get('label', 'the retained period')}: "
-        f"{economy.get(economy_key)} {'NM/L' if metric else 'NM/gal'} "
-        f"({economy.get(reverse_key)} {'L/NM' if metric else 'gal/NM'}){filter_text}. "
+        f"{format_stat_value(economy.get(economy_key))} {'NM/L' if metric else 'NM/gal'} "
+        f"({format_stat_value(economy.get(reverse_key))} {'L/NM' if metric else 'gal/NM'}){filter_text}. "
         f"That is based on {round(matched_minutes / 60.0, 1)} matched engine-running hours, "
-        f"{totals.get('distance_nm')} NM, and {totals.get('fuel_liters' if metric else 'fuel_gallons')} {'L' if metric else 'gal'} from "
+        f"{format_stat_value(totals.get('distance_nm'))} NM, and {format_stat_value(totals.get('fuel_liters' if metric else 'fuel_gallons'))} {'L' if metric else 'gal'} from "
         f"{summary.get('first_running_sample_local')} to {summary.get('last_running_sample_local')}."
         f"{coverage_text}"
     )
@@ -5115,10 +5174,12 @@ def answer_from_fuel_balance(context: dict[str, Any]) -> str | None:
         total_value = total_diff * factor if isinstance(total_diff, (int, float)) else None
         diff_text = f"{diff_value:.3f}" if isinstance(diff_value, (int, float)) else "unknown"
         total_text = signed(total_value, 2)
+        port_text = format_stat_value(port_value)
+        stbd_text = format_stat_value(stbd_value)
         lines.append(
             f"- {label}: {running_minutes} running minutes, confidence {summary.get('confidence')}. "
-            f"Port avg {port_value} {fuel_unit} at {averages.get('port_rpm')} RPM; "
-            f"starboard avg {stbd_value} {fuel_unit} at {averages.get('starboard_rpm')} RPM. "
+            f"Port avg {port_text} {fuel_unit} at {averages.get('port_rpm')} RPM; "
+            f"starboard avg {stbd_text} {fuel_unit} at {averages.get('starboard_rpm')} RPM. "
             f"Starboard used {diff_text} {fuel_unit} {direction} than port"
             f"{f' ({pct:+.1f}%)' if isinstance(pct, (int, float)) else ''}; "
             f"RPM delta {signed(rpm_diff)}; total delta over running minutes {total_text} {volume_unit}."
@@ -5238,8 +5299,15 @@ def answer_from_generic_history(context: dict[str, Any]) -> str | None:
                     if not isinstance(item, dict):
                         continue
                     name = item.get("friendly_name") or item.get("entity_id")
-                    unit = f" {item.get('unit')}" if item.get("unit") else ""
-                    current_lines.append(f"{name}: {item.get('state')}{unit}")
+                    entity = str(item.get("entity_id") or "")
+                    source_unit = item.get("unit")
+                    pref = display_units.preference(setting_value)
+                    raw_state, shown_unit = display_units.display_state(entity, item.get("state"), source_unit, pref)
+                    if isinstance(raw_state, (int, float)):
+                        state_text = f"{format_stat_value(raw_state)} {shown_unit or ''}".strip()
+                    else:
+                        state_text = f"{item.get('state')} {source_unit or ''}".strip()
+                    current_lines.append(f"{name}: {state_text}")
             if current_lines:
                 return (
                     "I found matching retained measurements, but no numeric samples to summarize for that window. "
@@ -6142,8 +6210,16 @@ def _answer_reading_evidence(
             continue
         if item.get("entity_id"):
             seen.add(item["entity_id"])
-        add("Home Assistant reading", item.get("friendly_name") or item.get("entity_id") or "Reading",
-            item.get("state"), item.get("unit"), item.get("last_updated") or item.get("last_updated_local"), "Home Assistant", item.get("entity_id") or "")
+        entity = str(item.get("entity_id") or "")
+        source_unit = item.get("unit")
+        shown_state, shown_unit = display_units.display_state(entity, item.get("state"), source_unit, pref)
+        raw_state = safe_float(item.get("state"))
+        bridge_value = item.get("state") if bridge_row is not None else shown_state
+        if bridge_row is None and shown_unit != source_unit and isinstance(shown_state, (float, int)):
+            bridge_value = format_stat_value(shown_state)
+        bridge_unit = source_unit if bridge_row is not None else shown_unit
+        add("Home Assistant reading", item.get("friendly_name") or entity or "Reading",
+            bridge_value, bridge_unit, item.get("last_updated") or item.get("last_updated_local"), "Home Assistant", entity, raw=raw_state)
     snapshot = context.get("current_telemetry") or {}
     for target in (snapshot.get("ais") or {}).get("targets") or []:
         if isinstance(target, dict):

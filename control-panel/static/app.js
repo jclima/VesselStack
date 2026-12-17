@@ -117,6 +117,27 @@ const OPTION_LABELS = {
   SIGNALK_MODE: { docker: "Docker (recommended)", existing: "Existing server", native: "Native (on this Pi)" },
   PROVIDER: { "": "None", local: "Local (built-in)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "OpenAI", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama", openai_compatible: "OpenAI-compatible API" },
 };
+const DIMENSION_KEYS = { BOAT_LOA_M: "loa", BOAT_BEAM_M: "beam" };
+const METRES_PER_FOOT = 0.3048;
+const dimensionPresentation = {
+  loa: { metric: { label: "Length overall (m)", description: "Shown to Boat Chat as part of your boat's details. From 0.01 m to 500 m." }, us_customary: { label: "Length overall (ft)", description: "Shown to Boat Chat as part of your boat's details. From 0.033 ft to 1640.419 ft." } },
+  beam: { metric: { label: "Beam (m)", description: "Width at the widest point of the hull. From 0.01 m to 100 m." }, us_customary: { label: "Beam (ft)", description: "Width at the widest point of the hull. From 0.033 ft to 328.08 ft." } },
+};
+const numericDimension = (value) => {
+  const text = String(value ?? "").trim();
+  if (!text || !/^(?:\d+\.?\d*|\.\d+)$/.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+};
+const dimensionToMetres = (value, units) => {
+  const number = numericDimension(value);
+  return number === null ? value : String(units === "us_customary" ? Number((number * METRES_PER_FOOT).toFixed(6)) : number);
+};
+const dimensionFromMetres = (value, units) => {
+  const number = numericDimension(value);
+  if (number === null || units !== "us_customary") return value;
+  return String(Number((number / METRES_PER_FOOT).toFixed(2)));
+};
 const optionLabel = (key, choice) => {
   const table = OPTION_LABELS[key] || (key.startsWith("BOAT_CHAT_") && key.endsWith("PROVIDER") ? OPTION_LABELS.PROVIDER : null);
   return (table && table[choice]) || choice || "None";
@@ -1993,6 +2014,35 @@ function fieldMarkup(spec, value) {
   return `<div class="field ${spec.kind}"><label for="${id}">${escapeHtml(spec.label)}${tag}</label>${input}${error}${help}${saved}${clear}</div>`;
 }
 
+function selectedUnits() { return $("#setting-BOAT_UNITS")?.value || state.config?.values?.BOAT_UNITS || "us_customary"; }
+function updateDimensionFields(previousUnits = state.dimensionUnits || selectedUnits()) {
+  const units = selectedUnits();
+  for (const key of Object.keys(DIMENSION_KEYS)) {
+    const control = $(`#setting-${key}`), field = control?.closest?.(".field");
+    if (!control || !field) continue;
+    if (control.dataset.dimensionMetres === undefined) control.dataset.dimensionMetres = state.config?.values?.[key] ?? "";
+    if (control.dataset.dimensionShown === undefined) {
+      control.value = dimensionFromMetres(control.dataset.dimensionMetres, units);
+      control.dataset.dimensionShown = control.value;
+    }
+    if (previousUnits !== units) {
+      const unchanged = control.value === control.dataset.dimensionShown;
+      if (!unchanged) control.dataset.dimensionMetres = dimensionToMetres(control.value, previousUnits);
+      control.value = dimensionFromMetres(control.dataset.dimensionMetres, units);
+      control.dataset.dimensionShown = control.value;
+    }
+    const presentation = dimensionPresentation[DIMENSION_KEYS[key]][units] || dimensionPresentation[DIMENSION_KEYS[key]].metric;
+    const label = field.querySelector("label"), help = field.querySelector(".help");
+    if (label) label.firstChild.textContent = presentation.label;
+    if (help) hydrateHelpSpan(help, presentation.description, state.config?.fields?.map((item) => item.key) || []);
+    field.classList.remove("invalid");
+    control.removeAttribute("aria-invalid");
+    const error = field.querySelector(".err");
+    if (error) error.textContent = "";
+  }
+  state.dimensionUnits = units;
+}
+
 const PROVIDER_FIELDS = {
   OLLAMA_HOST: "ollama", BOAT_CHAT_BASE_URL: "openai_compatible", BOAT_CHAT_API_KEY: "openai_compatible",
   OPENAI_API_KEY: "openai", AI_GATEWAY_API_KEY: "vercel", AWS_REGION: "bedrock",
@@ -2096,11 +2146,14 @@ function renderConfiguration(config) {
   const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a section only if you know you need it.</p>${advanced.map((name) => `<details class="sect" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body"><p class="small">${escapeHtml(info[name]?.lead || "")}</p>${body(name)}</div></details>`).join("")}</div>` : "";
   $("#config-form").innerHTML = `${jump}<div class="settings-body">${commonHtml}${advancedHtml}</div>`;
   hydrateHelp($("#config-form"), config.fields);
+  state.dimensionUnits = config.values.BOAT_UNITS || "us_customary";
+  updateDimensionFields();
   updateProviderFields();
   syncWebVisibility();
   renderVesselTwin(config.values);
   $("#config-form").oninput = $("#config-form").onchange = (event) => {
     const control = event.target;
+    if (control.name === "BOAT_UNITS") updateDimensionFields(state.dimensionUnits);
     clearFieldError(control);
     if (["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) updateProviderFields();
     if (["web-visibility", "VESSELSTACK_WEB_BIND_ADDRESS"].includes(control.name)) syncWebVisibility(control);
@@ -2127,7 +2180,16 @@ function showFieldErrors(fields) {
     if (!field) return;
     field.classList.add("invalid");
     control.setAttribute("aria-invalid", "true");
-    field.querySelector(".err").textContent = message;
+    const dimension = DIMENSION_KEYS[key];
+    const units = selectedUnits();
+    const displayMessage = dimension
+      ? (String(message).startsWith("Invalid range")
+        ? dimensionPresentation[dimension][units].description
+        : String(message).startsWith("Invalid number")
+          ? `${dimensionPresentation[dimension][units].label} must be a plain decimal number such as ${units === "metric" ? "3.2" : "10.5"} (no units, signs or exponents)`
+          : message)
+      : message;
+    field.querySelector(".err").textContent = displayMessage;
     const details = control.closest("details");
     if (details) details.open = true;
     first ||= control;
@@ -2157,7 +2219,9 @@ function currentSettings() {
   // switches are absent from FormData, so neither can be left to the browser.
   $$("#config-form input[name], #config-form select[name]").forEach((control) => {
     if (control.dataset.readOnly === "true" || control.name === "web-visibility" || control.closest?.(".field")?.hidden) return;
-    settings[control.name] = control.dataset.bool === "true" ? String(Boolean(control.checked)) : control.value;
+    if (control.dataset.bool === "true") settings[control.name] = String(Boolean(control.checked));
+    else if (DIMENSION_KEYS[control.name]) settings[control.name] = control.value === control.dataset.dimensionShown ? control.dataset.dimensionMetres : dimensionToMetres(control.value, selectedUnits());
+    else settings[control.name] = control.value;
   });
   $$('[data-clear-secret]').forEach((checkbox) => { if (checkbox.checked && !checkbox.closest?.(".field")?.hidden) settings[checkbox.dataset.clearSecret] = null; });
   return settings;

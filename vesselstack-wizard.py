@@ -2,6 +2,7 @@
 """Loopback-only first-run configuration wizard for VesselStack."""
 
 import argparse, contextlib, hmac, http.client, importlib.util, ipaddress, json, os, platform, re, secrets, shlex, shutil, socketserver, subprocess, sys, threading
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -329,6 +330,53 @@ def _backup_path(value):
 def _account(value):
     if value=="root" or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",value): return "Use a plain lower-case account name (not root), for example boat."
 
+DIMENSION_KEYS = {"BOAT_LOA_M", "BOAT_BEAM_M"}
+_DIMENSION_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_METRES_PER_FOOT = Decimal("0.3048")
+
+def _dimension_check(key, value):
+    """Validate a canonical metres value using the registry's range and number rules."""
+    if not _DIMENSION_NUMBER.fullmatch(value):
+        return "Enter a positive decimal number."
+    try:
+        registry_validate_value(key, value)
+    except ValueError as exc:
+        return str(exc)
+
+def _dimension_to_metres(value, units):
+    """Convert an interactive value to a stable canonical metres string."""
+    if not _DIMENSION_NUMBER.fullmatch(value):
+        raise ValueError("Enter a positive decimal number.")
+    try:
+        amount = Decimal(value)
+        metres = amount if units == "metric" else amount * _METRES_PER_FOOT
+    except (InvalidOperation, ValueError):
+        raise ValueError("Enter a positive decimal number.") from None
+    return format(metres.normalize(), "f")
+
+def _dimension_from_metres(value, units):
+    """Format a stored canonical metres value for an interactive prompt/review."""
+    if not value:
+        return value
+    amount = Decimal(value)
+    shown = amount if units == "metric" else (amount / _METRES_PER_FOOT).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return format(shown.normalize(), "f")
+
+def _dimension_field(field, units):
+    """Return a prompt copy whose labels and help describe the selected display units."""
+    if field["key"] not in DIMENSION_KEYS:
+        return field
+    result = dict(field)
+    unit = "metres" if units == "metric" else "decimal feet"
+    noun = "Length overall" if field["key"] == "BOAT_LOA_M" else "Beam"
+    result["label"] = f"{noun} ({unit})"
+    if field["key"] == "BOAT_LOA_M":
+        example = "12.5" if units == "metric" else "41"
+    else:
+        example = "3.2" if units == "metric" else "10.5"
+    result["help"] = f"Optional, entered in {unit}. For example {example}. Type - to clear. Settings are stored in metres."
+    return result
+
 PORT=_number(1,65535,"Port")
 NAME=_re(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}","Letters, digits, dot, underscore and hyphen only (no spaces).")
 URL=_re(r"https?://[A-Za-z0-9_.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_./-]*)?","Enter an address such as http://127.0.0.1:3000.")
@@ -411,8 +459,8 @@ SECTIONS=[
     default=lambda s:any(s.values[k] for k in ("BOAT_MMSI","BOAT_CALLSIGN","BOAT_LOA_M","BOAT_BEAM_M"))),
   F("BOAT_MMSI","MMSI (9 digits)","Your Maritime Mobile Service Identity. Optional and private. Type - to clear.",optional=True,private=True,check=_re(r"[0-9]{9}","An MMSI has exactly 9 digits."),when=lambda s:s.flags.get("@details")),
   F("BOAT_CALLSIGN","Call sign","Your radio call sign. Optional and private. Type - to clear.",optional=True,private=True,check=_re(r"[A-Za-z0-9]{3,10}","Letters and digits only, 3 to 10 characters."),when=lambda s:s.flags.get("@details")),
-  F("BOAT_LOA_M","Length overall (metres)","Optional, for example 12.5. Type - to clear.",optional=True,check=_re(r"[0-9]{1,3}(\.[0-9]{1,2})?","A number such as 12 or 12.5."),when=lambda s:s.flags.get("@details")),
-  F("BOAT_BEAM_M","Beam (metres)","Optional, for example 4.2. Type - to clear.",optional=True,check=_re(r"[0-9]{1,2}(\.[0-9]{1,2})?","A number such as 4 or 4.2."),when=lambda s:s.flags.get("@details")),
+  F("BOAT_LOA_M","Length overall (metres)","Optional, entered in metres. For example 12.5. Type - to clear. Settings are stored in metres.",optional=True,check=lambda v:_dimension_check("BOAT_LOA_M",v),when=lambda s:s.flags.get("@details")),
+  F("BOAT_BEAM_M","Beam (metres)","Optional, entered in metres. For example 3.2. Type - to clear. Settings are stored in metres.",optional=True,check=lambda v:_dimension_check("BOAT_BEAM_M",v),when=lambda s:s.flags.get("@details")),
   F("VESSELSTACK_USER","Service account","The Linux account the services run as. It is created if missing (no login shell).",advanced=True,required=True,check=_account),
   F("VESSELSTACK_UID","Service account user id","Ignored: the installer always uses the user id of VESSELSTACK_USER.",advanced=True,required=True,check=_number(1,65534,"User id")),
   F("VESSELSTACK_GID","Service account group id","Ignored: the installer always uses the group id of VESSELSTACK_USER.",advanced=True,required=True,check=_number(1,65534,"Group id")),
@@ -645,7 +693,7 @@ def initial_values(facts):
         values["SIGNALK_URL"]=detected["url"]
     return values
 
-def normalize(field,raw,values):
+def normalize(field,raw,values, *, interactive_units=None):
     """Turn typed text into a value for this field. Returns (value, None) or (None, message). Never echoes the input."""
     key=field["key"]; kind=field["kind"]; raw=raw.strip()
     if kind=="bool":
@@ -670,6 +718,11 @@ def normalize(field,raw,values):
         elif key=="INFLUXDB_RAW_RETENTION" and raw.lower()=="default": value=""
     # CONTROL_PANEL_HOST is a friendly two-choice prompt, but retain existing
     # valid custom IPs when upgrading older configurations or using --set.
+    if interactive_units and key in DIMENSION_KEYS and value != "GENERATE":
+        try:
+            value = _dimension_to_metres(value, interactive_units)
+        except ValueError as exc:
+            return None, str(exc)
     custom_choice = kind == "choice" and key == "CONTROL_PANEL_HOST"
     if kind in ("bool","choice") and not custom_choice or value=="GENERATE" and field.get("generate"): pass
     elif value=="":
@@ -705,20 +758,22 @@ def apply_settings(values,pairs):
         if field.get("after"): field["after"](Session(None,values,{}))
     return values
 
-def describe(field,value):
+def describe(field,value, units=None):
     """How a value is shown on screen: secrets never are."""
     if field["kind"]=="secret":
         if value=="GENERATE": return "generated during installation"
         return "set (hidden)" if value else "not set"
     if field.get("private"): return "set (hidden)" if value else "none"
+    if field["key"] in DIMENSION_KEYS and units and value:
+        return _dimension_from_metres(value, units) + (" m" if units == "metric" else " ft")
     if field["key"]=="CONTROL_PANEL_HOST": return dict(field["choices"]).get(value,value)
     if field["kind"]=="choice": return value
     if field["kind"]=="bool": return "yes" if value=="true" else "no"
     if field["key"]=="INFLUXDB_RAW_RETENTION" and not value: return "installer default (30d on a new install)"
     return value if value else "none"
 
-def prompt_text(field,value):
-    shown=describe(field,value)
+def prompt_text(field,value, units=None):
+    shown=describe(field,value,units)
     if field["kind"]=="bool": return "  "+field["label"]+(" [Y/n]: " if value=="true" else " [y/N]: ")
     if field["kind"]=="choice": return f"  {field['label']} - choose 1-{len(field['choices'])} [{shown}]: "
     return f"  {field['label']} [{shown}]: "
@@ -748,13 +803,15 @@ def ask_field(session,field):
     """Prompt until the answer is valid. Returns None when the value was set, BACK to go back."""
     console=session.console
     if field["kind"]=="gate": return ask_gate(session,field)
-    hint=field.get("hint")
+    units = session.values.get("BOAT_UNITS", DEFAULTS["BOAT_UNITS"])
+    prompt_field = _dimension_field(field, units)
+    hint=prompt_field.get("hint")
     if hint:
         text=hint(session)
         if text: console.say("    "+text)
     if field["kind"]=="choice":
         for number,(name,text) in enumerate(field["choices"],1):
-            console.say(f"    {number}) {text}" if field["key"]=="CONTROL_PANEL_HOST" else f"    {number}) {name:<18} {text}")
+            console.say(f"    {number}) {text}" if prompt_field["key"]=="CONTROL_PANEL_HOST" else f"    {number}) {name:<18} {text}")
     current=lan_preset_of(session.values) if field["key"]=="LAN_ACCESS" else session.values[field["key"]]
 
     def network_panel_followup():
@@ -773,8 +830,8 @@ def ask_field(session,field):
         return ask_field(session,required)
 
     while True:
-        raw=console.ask(prompt_text(field,current),secret=field["kind"]=="secret")
-        if raw=="?": show_help(console,field); continue
+        raw=console.ask(prompt_text(prompt_field,current,units),secret=field["kind"]=="secret")
+        if raw=="?": show_help(console,prompt_field); continue
         if raw.lower()=="b": return BACK
         if raw=="":
             if field.get("passphrase") and field["required"] and not current:
@@ -788,7 +845,7 @@ def ask_field(session,field):
                 continue
             if field["optional"]: session.values[field["key"]]=""; return None
             console.say("    This setting cannot be cleared. Press Enter to keep it, or type ? for help."); continue
-        value,message=normalize(field,raw,session.values)
+        value,message=normalize(field,raw,session.values,interactive_units=units)
         if message: console.say("    "+message+" (type ? for help)"); continue
         if field.get("confirm") and console.ask("  Repeat it: ",secret=True)!=raw:
             console.say("    The two entries differ; nothing was changed. Try again."); continue
@@ -838,7 +895,8 @@ def review(session):
             default=LAN_DEFAULT if lan else DEFAULTS[f["key"]]
             if when and not when(session) and value==default: continue
             if f["advanced"] and value==default: continue
-            lines.append(f"      {f['label']:<52} {describe(f,value)}")
+            shown_field = _dimension_field(f, session.values.get("BOAT_UNITS", DEFAULTS["BOAT_UNITS"]))
+            lines.append(f"      {shown_field['label']:<52} {describe(f,value,session.values.get('BOAT_UNITS', DEFAULTS['BOAT_UNITS']))}")
         c.say(f"  {number+1}. {section['title']}")
         for line in lines or ["      (all defaults)"]: c.say(line)
     c.say("  (Advanced settings you did not change are not listed; they keep their defaults.)")

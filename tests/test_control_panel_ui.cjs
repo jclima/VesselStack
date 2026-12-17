@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields };';
 const nodes = new Map();
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
@@ -692,6 +692,41 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
   // ---- field markup ----------------------------------------------------------
   assert.equal(ui.optionLabel('BOAT_UNITS', 'us_customary'), 'US customary');
+  assert.equal(ui.dimensionFromMetres('12', 'us_customary'), '39.37');
+  assert.equal(ui.dimensionFromMetres('12.345', 'metric'), '12.345');
+  assert.equal(ui.dimensionToMetres('39.37', 'us_customary'), '11.999976');
+  assert.equal(ui.dimensionToMetres('', 'us_customary'), '');
+  assert.equal(ui.dimensionToMetres('not-a-number', 'us_customary'), 'not-a-number');
+  // Dimension controls keep a canonical metre value beside the displayed value.
+  formControls.length = 0;
+  const dimensionField = (key, value) => {
+    const label = { firstChild: { textContent: '' } };
+    const help = { replaceChildren() {}, appendChild() {} };
+    const field = { querySelector: (selector) => selector === 'label' ? label : selector === '.help' ? help : null, classList: { remove() {} } };
+    const item = control(key, value, { dataset: { readOnly: 'false' }, closest: () => field, removeAttribute() {} });
+    nodes.set(`#setting-${key}`, item);
+    return item;
+  };
+  const units = control('BOAT_UNITS', 'metric'); nodes.set('#setting-BOAT_UNITS', units);
+  const loa = dimensionField('BOAT_LOA_M', '3');
+  const beam = dimensionField('BOAT_BEAM_M', '1');
+  ui.state.config = { fields: [{ key: 'BOAT_UNITS', kind: 'select', read_only: false }, { key: 'BOAT_LOA_M', kind: 'number', read_only: false }, { key: 'BOAT_BEAM_M', kind: 'number', read_only: false }], values: { BOAT_UNITS: 'metric', BOAT_LOA_M: '3', BOAT_BEAM_M: '1' } };
+  ui.state.dimensionUnits = 'metric'; ui.updateDimensionFields('metric');
+  loa.value = '3.20041'; beam.value = '';
+  units.value = 'us_customary'; ui.updateDimensionFields('metric');
+  assert.equal(loa.value, '10.5'); assert.equal(beam.value, '');
+  units.value = 'metric'; ui.updateDimensionFields('us_customary');
+  assert.equal(loa.value, '3.20041', 'edited metric precision survives a feet round trip');
+  assert.equal(ui.currentSettings().BOAT_LOA_M, '3.20041');
+  assert.equal(ui.currentSettings().BOAT_BEAM_M, '', 'cleared dimensions remain empty across toggles');
+  units.value = 'us_customary'; ui.updateDimensionFields('metric');
+  loa.value = '40';
+  let dimensionPost = null;
+  ui.state.token = 'dimension-token';
+  fetchImpl = async (path, options) => { if (path === '/api/config') { dimensionPost = JSON.parse(options.body); return ok({ configuration: ui.state.config }); } return ok({}); };
+  await ui.saveConfiguration();
+  assert.deepEqual(dimensionPost.settings, { BOAT_UNITS: 'us_customary', BOAT_LOA_M: '12.192', BOAT_BEAM_M: '' }, 'edited US dimensions are posted as metres');
+  formControls.length = 0; ui.state.config = null; ui.state.token = '';
   assert.equal(ui.optionLabel('BOAT_CHAT_FALLBACK_PROVIDER', ''), 'None');
   const selectMarkup = ui.fieldMarkup({ key: 'SIGNALK_MODE', label: 'Signal K mode', kind: 'select', choices: ['docker', 'existing'], description: 'Help <b>text</b>', read_only: false }, 'existing');
   assert.match(selectMarkup, /<option value="docker" >Docker \(recommended\)<\/option>/, 'select options show human labels but keep stored values');
@@ -871,6 +906,32 @@ ui.state.configApply = null; ui.updateConfigStatus();
   node('#setting-BOAT_TIMEZONE').closest = () => invalidField; node('#setting-BOAT_TIMEZONE').closest = () => invalidField;
   ui.showFieldErrors({ BOAT_TIMEZONE: 'Timezone not recognised. Use a name like Europe/Lisbon' });
   assert.equal(invalidField.classList.added, true); assert.equal(errorNode.textContent, 'Timezone not recognised. Use a name like Europe/Lisbon');
+
+  // Dimension errors use the selected display units and distinguish registry range failures from syntax failures.
+  const dimensionError = (key) => {
+    const error = { textContent: '' };
+    const field = { classList: { add() {}, contains: () => false, remove() {} }, querySelector: () => error };
+    const controlNode = node('#setting-' + key);
+    controlNode.setAttribute = () => {};
+    controlNode.scrollIntoView = () => {};
+    controlNode.focus = () => {};
+    controlNode.closest = () => field;
+    return { field, error };
+  };
+  const metricRange = dimensionError('BOAT_BEAM_M');
+  node('#setting-BOAT_UNITS').value = 'metric';
+  ui.showFieldErrors({ BOAT_BEAM_M: 'Invalid range for BOAT_BEAM_M' });
+  assert.match(metricRange.error.textContent, /From 0\.01 m to 100 m/);
+  const metricSyntax = dimensionError('BOAT_LOA_M');
+  ui.showFieldErrors({ BOAT_LOA_M: 'Invalid number for BOAT_LOA_M' });
+  assert.match(metricSyntax.error.textContent, /plain decimal number such as 3\.2/);
+  const usRange = dimensionError('BOAT_LOA_M');
+  node('#setting-BOAT_UNITS').value = 'us_customary';
+  ui.showFieldErrors({ BOAT_LOA_M: 'Invalid range for BOAT_LOA_M' });
+  assert.match(usRange.error.textContent, /From 0\.033 ft to 1640\.419 ft/);
+  const usSyntax = dimensionError('BOAT_BEAM_M');
+  ui.showFieldErrors({ BOAT_BEAM_M: 'Invalid number for BOAT_BEAM_M' });
+  assert.match(usSyntax.error.textContent, /plain decimal number such as 10\.5/);
 
   ui.state.token = 'async-token'; ui.state.config = null; formControls.length = 0;
   ui.lock(true);

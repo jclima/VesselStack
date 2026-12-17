@@ -214,12 +214,13 @@ Telemetry remains in canonical API/cache units; Boat Chat converts the
 model-facing context, computed answers, metric cards, and chart labels at the
 presentation boundary. Set `BOAT_UNITS=metric` for L/L/h, °C, kPa, hPa, and m;
 knots and nautical miles remain unchanged. Switching the preference does not
-rewrite stored telemetry or cached summaries.
+rewrite stored telemetry or cached summaries. Metric fuel answers prefer stored
+litres when available. The cache retains both source and converted values.
 Fuel-balance comparisons follow the same preference, including signed rate and
 volume differences. Home Assistant history uses the selected entity's reported
 source unit for chart values, metric cards, computed answers, and model context;
-already-metric readings are preserved. Missing or unsupported source units are
-left unchanged rather than assumed to be Fahrenheit or feet. This metadata comes
+known source units convert in both directions as needed. Missing or unsupported
+source units are left unchanged rather than assumed to be Fahrenheit or feet. This metadata comes
 from the current entity state, so historical ranges spanning a change in the
 entity's reporting unit need separate review.
 History threshold analysis uses the same source-unit metadata as the charts:
@@ -232,7 +233,9 @@ Percentage thresholds keep `%` as an explicit unit, including `50%`, `50 %`,
 and `50 percent`, so a mixed SOC/voltage question compares only percentage
 signals. Implicit barometer thresholds use inHg in US customary mode and hPa
 in metric mode; engine-pressure defaults remain psi and kPa. An explicit unit
-in the question always overrides these defaults.
+in the question always overrides these defaults. Mixed-side comparisons use the
+port measurement's source unit first, then convert the starboard reading before
+they are evaluated.
 The interface rate-limits each client and runs at most two chat requests at a
 time so slow model calls cannot exhaust the Raspberry Pi.
 
