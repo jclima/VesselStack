@@ -55,6 +55,10 @@ With VesselStack, you set up and look after your own boat computer. If you want 
 
 These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
 
+### Existing Signal K in the Control Panel
+
+If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
+
 ## Current release
 
 [VesselStack 0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) is the current release. Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating.
