@@ -284,7 +284,7 @@ it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 On wide screens the header shows **VesselStack Control Panel** and the installed
 version. On narrow screens it says **Control Panel** and hides the version.
 The connection state is **Connected**, **Disconnected** or **Locked**.
-The tabs are **Home**, **Equipment**, **Boat data**, **Settings**, **Displays**,
+The tabs are **Home**, **Apps**, **Equipment**, **Boat data**, **Settings**, **Displays**,
 **Updates** and **Maintenance**. **Updates** shows a number when an update is
 available. On a phone the cards stack in one column. The page follows your
 device's light or dark setting.
@@ -333,6 +333,12 @@ core component holds **Disable**, which stops it, removes its container and
 keeps it off, including after a restart or **Start all**. **Enable** brings it
 back. Optional workers that are not core show **Turn on in Settings** instead.
 Stopping, restarting and disabling a component ask in a dialog first.
+
+### Apps
+
+Open **Installed** to check an app, or **App Store** to see what you can add.
+[Manage apps](APPS.md) explains what changes, which services pause and how
+to undo a change. On a phone, find **Settings** under **More**.
 
 ### Equipment
 

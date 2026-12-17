@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction };';
 const nodes = new Map();
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
@@ -115,6 +115,12 @@ assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
 assert.match(html, /<span class="nowrap"><button[^>]*>Settings<\/button>\.<\/span>/, 'Settings and its punctuation stay together');
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
 assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
+assert.match(html, /data-tab="apps"[^>]*>Apps/);
+assert.match(html, /data-app-view="installed"[^>]*>Installed/);
+assert.match(html, /data-app-view="store"[^>]*>App Store/);
+assert.match(appSource, /\/api\/apps\/plan/); assert.match(appSource, /\/api\/apps\/\$\{encodeURIComponent\(id\)\}\/details/);
+assert.doesNotMatch(appSource, /item\.url/);
+assert.match(appSource, /launch_port/); assert.match(appSource, /uptime-kuma/);
 assert.match(appSource, /\/api\/equipment\/unpin/); assert.match(appSource, /data-equipment-unpin/); assert.match(appSource, /use_ip_address/);
 assert.match(appSource, /function safeComponentDetail\(value\)/);
 assert.match(appSource, /COMPONENT_MANAGER_ERROR/);
@@ -553,6 +559,23 @@ ui.state.configApply = null; ui.updateConfigStatus();
   }
 
   // ---- components: names, statuses, menu, configure -----------------------
+  ui.state.apps = { ...ui.state.apps, items: [
+    { id: 'grafana', label: 'Grafana', description: 'View trends', category: 'See trends', installed: true, status: 'running', actions: ['stop'], launch_port: 3000 },
+    { id: 'uptime-kuma', label: 'Uptime Kuma', description: 'Check services', category: 'Monitor', installed: false, retained: true, status: 'disabled', actions: ['add', 'start'] },
+  ], view: 'installed', selected: null, details: null };
+  ui.renderApps();
+  assert.match(node('#apps-grid').innerHTML, /Grafana/);
+  assert.doesNotMatch(node('#apps-grid').innerHTML, /Uptime Kuma/);
+  ui.state.apps.view = 'store'; ui.renderApps();
+  assert.match(node('#apps-grid').innerHTML, /Uptime Kuma/);
+  assert.match(node('#apps-grid').innerHTML, />Enable</);
+  context.location.protocol = 'http:';
+  assert.equal(ui.appLaunchUrl({ launch_port: 3000 }), '', 'loopback launch URLs stay hidden');
+  context.location.hostname = 'boat.example';
+  assert.equal(ui.appLaunchUrl({ launch_port: 3000 }), 'http://boat.example:3000/');
+  assert.equal(ui.appLaunchUrl({ launch_port: 70000 }), '');
+  context.location.hostname = '127.0.0.1';
+
   const comps = [
     { id: 'grafana', label: 'Grafana', description: 'Charts', section: 'Services & ports', manageable: true, enabled: true, state: 'running', status: 'running' },
     { id: 'homepage', label: 'Home page', description: 'Start page', section: 'Services & ports', manageable: true, enabled: true, state: 'exited', status: 'stopped' },

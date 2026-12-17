@@ -42,6 +42,7 @@ command_needs_lifecycle_lock() {
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
         profile) case "${2:-}" in show|validate) return 1 ;; esac ;;
+        apps) case "${2:-}" in status|list|plan) return 1 ;; esac ;;
         component) [ "${2:-}" = versions ] && return 1 ;;
         ha-http) [ "${2:-}" = status ] && return 1 ;;
         ha-setup) case "${2:-status}" in status|plan) return 1 ;; esac ;;
@@ -473,6 +474,10 @@ Start, stop and maintain services:
                                Inspect or back up and update one running container
   component versions [--json] Show each component's release default, the version you chose, and
                                what is running (read-only; works while a restore is pending)
+  apps list --json             Show the app catalog with current status
+  apps plan ID ACTION --json   Review add/remove or Uptime Kuma start/stop/restart
+  apps apply ID ACTION --plan-id HASH
+  apps dockge enable --accept-host-access | disable   Administrator only, grants host control
   component add ID             Enable one core component and start it
   component remove ID          Disable one core component and remove its container (data preserved)
   reindex                      Rebuild Boat Chat's memory index as the service user
@@ -1047,6 +1052,9 @@ start_stack() {
         systemctl reset-failed "$refresh_unit" >/dev/null 2>&1 || true
         systemctl start --no-block "$refresh_unit" || true
     fi
+    if [ -d "$VESSELSTACK_DATA/apps" ] && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then
+        vs_addon_group start || return 1
+    fi
     restore_boot_record_resolve
 }
 
@@ -1069,6 +1077,13 @@ stop_telemetry() {
 }
 
 stop_stack() {
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then
+        if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then
+            vs_addon_group remove || return 1
+        else
+            vs_addon_group stop || return 1
+        fi
+    fi
     stop_unit_if_present vesselstack-displays-bridge.service || return 1
     stop_unit_if_present vesselstack-chat-telegram.service || return 1
     stop_telemetry || return 1
@@ -1425,6 +1440,7 @@ resume_command() {
         *) usage; exit 2 ;;
     esac
     [ $# -eq 0 ] || { usage; exit 2; }
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_resume || return 1; fi
     rc=0; resume_record_read || rc=$?
     case "$rc" in
         1) [ "$boot" -eq 1 ] || echo "Nothing to resume."; return 0 ;;
@@ -1703,8 +1719,8 @@ component_update() {
     local component=$1 version=$2 mode=$3 helper row id setting default current old_image image cid observed new_id backup_destination BACKUP_REDIRECT=
     helper=$(component_versions_helper)
     [ -r "$helper" ] || { echo "The component version helper is missing. Run the installer again. Nothing was changed." >&2; return 1; }
-    [ ! -e "$ROOT/config/install-in-progress" ] && [ ! -L "$ROOT/config/install-in-progress" ] &&
-        [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ] || {
+    [[ ! -e "$ROOT/config/install-in-progress" && ! -L "$ROOT/config/install-in-progress" &&
+       ! -e "$RESUME_FILE" && ! -L "$RESUME_FILE" ]] || {
         echo "Finish the pending installation or restart before updating a component. Nothing was changed." >&2; return 1;
     }
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
@@ -1717,14 +1733,14 @@ component_update() {
         node-exporter) [ "${NODE_EXPORTER_ENABLE:-false}" = true ] || { echo "Node exporter is disabled. Nothing was changed." >&2; return 1; } ;;
         nodered) nodered_ready || { echo "Node-RED is not ready. Nothing was changed." >&2; return 1; } ;;
     esac
-    [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || {
+    [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] || {
         echo "Your settings file must be a regular file. Nothing was changed." >&2; return 1;
     }
     require_valid_component_versions || { echo "The component settings are not valid. Nothing was changed." >&2; return 1; }
     row=$(python3 -I "$helper" --list | awk -F '\t' -v id="$component" '$1 == id') || { echo "Could not read the component version list. Nothing was changed." >&2; return 1; }
     [ -n "$row" ] || { echo "Unknown VesselStack component. Nothing was changed." >&2; return 2; }
     IFS=$'\t' read -r id setting default <<< "$row"
-    [ "$id" = "$component" ] && [ -n "$default" ] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
+    [[ "$id" = "$component" && -n "$default" ]] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
     current=${!setting:-}
     old_image=$(python3 -I "$helper" --effective "$component" "$current") || { echo "Could not identify the image in your settings. Nothing was changed." >&2; return 1; }
     if ! image=$(python3 -I "$helper" --update-target "$component" "$current" "$version"); then
@@ -1732,7 +1748,7 @@ component_update() {
         return 1
     fi
     cid=$("${COMPOSE[@]}" ps --status running --quiet "$component") || { echo "Could not inspect the running component. Nothing was changed." >&2; return 1; }
-    [ -n "$cid" ] && [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || {
+    [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || {
         echo "The component must be running as a single managed container. Nothing was changed." >&2; return 1;
     }
     observed=$(docker container inspect --format '{{.Config.Image}}' "$cid") || { echo "Could not inspect the running component image. Nothing was changed." >&2; return 1; }
@@ -6148,6 +6164,7 @@ backup_stack() {
         local rc=$? recovery_failed=0
         # A failed restart leaves the record in place, so `resume`, the next boot or the next backup finishes it.
         backup_restart_stack || recovery_failed=1
+        if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_resume || recovery_failed=1; fi
         [ "$recovery_failed" -eq 1 ] && echo "Backup recovery failed; inspect service state" >&2
         # A failed run must not leave a partial archive behind (a drive sized for KEEP archives would
         # otherwise fill up). Only files this invocation created and has not yet verified are removed.
@@ -6158,10 +6175,17 @@ backup_stack() {
         return "$rc"
     }
     trap cleanup_backup EXIT
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_pause; fi
     # The whole stack is stopped on purpose: InfluxDB (WAL/TSM), Home Assistant,
     # Grafana and Boat Chat all keep SQLite/WAL state in the data tree, and a
     # file-level copy of a running database is not crash-consistent.
     stop_stack
+    if [ -d "$VESSELSTACK_DATA/apps" ] || [ -d /var/lib/vesselstack-custom-stacks ]; then
+        if ! restore_find_containers "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$LIBEXEC_DIR/restore_journal.py"; then
+            echo "Error: Could not rule out an app writing to the backup folders. Stop custom projects using those folders and retry." >&2
+            exit 1
+        fi
+    fi
     if [ -e "$archive" ] || [ -L "$archive" ] || [ -e "$manifest" ] || [ -L "$manifest" ]; then
         echo "Refusing to overwrite an existing backup: $archive" >&2
         exit 1
@@ -7622,6 +7646,11 @@ restore_start_containers() {
     while read -r id name project; do
         [ -n "$id" ] || continue
         [ "$project" != vesselstack ] || continue
+        case "$project:$name" in
+            vesselstack-addon-dockge:vesselstack-addon-dockge|vesselstack-addon-uptime-kuma:vesselstack-addon-uptime-kuma)
+                echo "After restoring, review $name before enabling it again." >&2
+                continue ;;
+        esac
         if docker start "$id" >/dev/null 2>&1; then started="$started $name"; else failed="$failed $name"; fi
     done < "$file"
     if [ -n "$started" ]; then echo "Containers started again:$started"; fi
@@ -8571,6 +8600,9 @@ restore_commit_transaction() {
     # The restored release may not ship the firewall unit (restore_sync_system_files stops what it removes): say so.
     if restore_state_load "$journal" 2>/dev/null; then restore_firewall_notice commit >&2; fi
     restore_enter "$journal" committed || return 1
+    if [ -d "$data/apps" ]; then
+        echo "Review the restored app data. Enable Uptime Kuma in Apps and Dockge separately if you still need them."
+    fi
     # Only now, with no restore pending: a paused unit that runs vesselstackctl (homepage-refresh) does not carry
     # the restore id and would be refused while the phase was still "starting". Resuming only warns, so it never
     # decided the commit. (Should the commit not be recorded, restore_abort's rollback starts these units.)
@@ -9631,6 +9663,9 @@ uninstall_stack() {
         if [ -e "$REMOTE_MARKER" ]; then remote_disable --purge --no-restart || true; else remote_disable --no-restart || true; fi
     fi
     resume_record_clear_before_stop || exit 1
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then
+        vs_addon_group remove || { echo 'Cannot safely remove managed add-ons. Check Docker and retry.' >&2; exit 1; }
+    fi
     # Uninstall must also work when Docker is already gone or broken.
     stop_stack || echo "WARNING: the stack could not be stopped completely (is Docker installed and running?); removing the services anyway" >&2
     uninstall_disable vesselstack-chat.service
@@ -9796,7 +9831,15 @@ if [ "$command" = panel-access ]; then
     panel_access_preflight 0
 fi
 load_config
+if [ "$command" = apps ] || [ -d "$VESSELSTACK_DATA/apps" ]; then
+    # shellcheck disable=SC1091
+    source "$VESSELSTACK_ROOT/installer/scripts/lib/apps-addons.sh"
+fi
 case "$command" in
+    apps)
+        # shellcheck disable=SC1091
+        source "$VESSELSTACK_ROOT/installer/scripts/lib/apps.sh"
+        apps_command "$@" ;;
     status) [ $# -eq 0 ] || { usage; exit 2; }; status_stack ;;
     doctor) doctor_command "$@" ;;
     claim) claim_command "$@" ;;

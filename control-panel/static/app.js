@@ -48,6 +48,7 @@ const state = {
   releaseCheckedAt: "",
   rollbackPath: "",
   openSections: new Set(),
+  apps: { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
 };
 
 const IDLE_POLL_MS = 15000;
@@ -420,6 +421,7 @@ function lock(force = false) {
   state.saving = false;
   state.config = null;
   state.components = [];
+  state.apps = { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: state.apps.request + 1, detailsRequest: state.apps.detailsRequest + 1, returnFocus: null, eventQuery: "" };
   state.status = null;
   state.releases = [];
   state.releaseChecked = false;
@@ -445,6 +447,9 @@ function lock(force = false) {
   state.bannerHtml = "";
   $("#notice").innerHTML = "";
   $("#release-result").innerHTML = "";
+  $("#apps-search").value = ""; $("#app-detail").innerHTML = ""; appNotice("");
+  $("#apps-grid").innerHTML = "<p class=\"muted\">Checking apps…</p>";
+  $("#app-detail").hidden = true;
   resetDisplays();
   clearTimeout(pairing.timer);
   $("#pair-result").replaceChildren();
@@ -498,7 +503,7 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps"].includes(requestedTab)) selectTab(requestedTab);
     else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
     loadSignIn();
     await refreshStatus();
@@ -794,7 +799,260 @@ function selectTab(name, options = {}) {
   if (name === "settings") updateScrollSpy();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
+  if (name === "apps") {
+    loadApps();
+    if (state.apps.selected) loadAppDetails(state.apps.selected);
+  }
   if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
+}
+
+// ---------------------------------------------------------------- Apps
+
+const APP_STATUS_WORDS = { running: "Running", stopped: "Stopped", disabled: "Disabled", starting: "Starting", unhealthy: "Needs attention", unknown: "Status unknown" };
+const appStatus = (item) => item.status || (item.installed ? "unknown" : "disabled");
+const appName = (item) => item.label || item.name || item.id;
+const appActionLabel = (action) => ({ add: "Install", remove: "Disable", start: "Start", stop: "Stop", restart: "Restart", update: "Update" }[action] || action);
+const appById = (id) => state.apps.items.find((item) => item.id === id);
+
+function appNotice(text, kind = "info") {
+  const node = $("#apps-notice");
+  if (!node) return;
+  node.className = `banner ${kind}`; node.textContent = text; node.hidden = !text;
+  if (text) node.scrollIntoView?.({ block: "center" });
+}
+
+function appMatches(item) {
+  const query = state.apps.query.trim().toLowerCase();
+  if (!query) return true;
+  return [item.id, item.label, item.name, item.description, item.category].some((value) => String(value || "").toLowerCase().includes(query));
+}
+
+function appActionText(item, action) {
+  if (action === "add") return item.id === "uptime-kuma" && !item.retained ? "Install" : "Enable";
+  if (action === "remove") return "Disable";
+  return appActionLabel(action);
+}
+
+function appLaunchUrl(item) {
+  const port = Number(item.launch_port);
+  const host = String(location.hostname || "");
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || location.protocol !== "http:" || !host || /^(?:localhost|127(?:\.\d+){3}|\[?::1\]?)$/i.test(host) || /.ts\.net$/i.test(host)) return "";
+  return `${location.protocol}//${host}:${port}/`;
+}
+
+function formatAppUptime(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return "Uptime unavailable";
+  const days = Math.floor(value / 86400); const hours = Math.floor(value / 3600) % 24; const minutes = Math.floor(value / 60) % 60;
+  if (days) return `${days}d ${hours}h uptime`;
+  if (hours) return `${hours}h ${minutes}m uptime`;
+  return minutes ? `${minutes}m uptime` : "Under a minute";
+}
+
+// Task icons are decorative. The app name and status always appear in text.
+const APP_PATHS = {
+  "boat-chat": "M5 18H3V4h18v14h-9l-5 3v-3H5M7 9h10M7 13h6",
+  grafana: "M3 4v16h18M6 15l5-6 4 3 6-8",
+  homeassistant: "M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6",
+  signalk: "M12 14V3L5 14h7Zm3-9 4 9h-4M3 17h18l-3 4H6z",
+  homepage: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  nodered: "M2 9h6v6H2zM16 3h6v6h-6zM16 15h6v6h-6zM8 12h4V6h4M12 12v6h4",
+  "uptime-kuma": "M2 12h5l3-8 4 16 3-8h5",
+  "ais-catcher": "M12 12l7-7M14 3a9 9 0 1 0 7 7M12 7a5 5 0 1 0 5 5",
+  influxdb: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
+  prometheus: "M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M6 12h1M12 6v1",
+  mosquitto: "M8 6h8M13 3l3 3-3 3M16 18H8l3-3M8 18l3 3M4 9v6M20 9v6",
+  dockge: "M3 4h18v16H3zM7 9l3 3-3 3M13 15h4",
+};
+function appIcon(id) {
+  const path = APP_PATHS[id] || APP_PATHS[id === "signalk-native" ? "signalk" : "homepage"];
+  return `<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+    stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="${path}"/></svg>`;
+}
+
+function appStatusMarkup(item) {
+  const status = appStatus(item);
+  if (status === "disabled" && !item.retained) return "";
+  const word = status === "external" ? "External" : APP_STATUS_WORDS[status] || "Unknown";
+  return `<span class="status ${escapeHtml(status)}">${word}</span>`;
+}
+
+function appButton(item, action) {
+  const style = action === "remove" ? "danger" : ["add", "start"].includes(action) ? "primary" : "";
+  const label = action === "update" ? "Update version…" : appActionText(item, action);
+  return `<button type="button" class="${style}" data-app-action="${action}" data-app-id="${escapeHtml(item.id)}"
+    aria-label="${label} ${escapeHtml(item.label)}" ${state.busy ? "disabled" : ""}>${label}</button>`;
+}
+
+function appOpen(item) {
+  const launch = item.status === "running" && appLaunchUrl(item);
+  return launch ? `<a class="app-open" href="${launch}" aria-label="Open ${escapeHtml(item.label)} in a new tab"
+    target="_blank" rel="noopener noreferrer">Open <span aria-hidden="true">↗</span></a>` : "";
+}
+
+function appCard(item) {
+  const primary = (item.actions || []).find(action => ["add", "start"].includes(action));
+  const id = escapeHtml(item.id);
+  const name = escapeHtml(appName(item));
+  return `<article class="app-card">
+    <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}</p><h3>${name}</h3></div></div>
+    <p>${escapeHtml(item.description)}</p>
+    <div class="app-card-foot">
+      ${appStatusMarkup(item)}
+      <button type="button" class="quiet" data-app-detail="${id}" aria-label="${name} details">Details</button>
+      ${primary ? appButton(item, primary) : appOpen(item)}
+    </div>
+  </article>`;
+}
+
+function renderApps() {
+  const grid = $("#apps-grid");
+  const { items, view, selected, loading } = state.apps;
+  const store = view === "store";
+  const installed = items.filter(item => item.installed);
+  const available = items.filter(item => !item.installed && !["dockge", "node-exporter"].includes(item.id));
+  const running = installed.filter(item => item.status === "running").length;
+  const attention = installed.filter(item => ["stopped", "unknown", "unhealthy"].includes(item.status) || item.still_running);
+  grid.hidden = Boolean(selected);
+  $("#apps-toolbar").hidden = Boolean(selected);
+  $("#apps-view-note").textContent = !items.length && loading ? "Checking apps…" : store
+    ? "Review what each app needs before adding it."
+    : [`${running} running`, attention.length ? `${attention.length} to check` : "", installed.some(item => item.status === "external") ? "Signal K managed separately" : ""].filter(Boolean).join(" · ");
+  $$("[data-app-view]").forEach(button => {
+    const active = button.dataset.appView === view;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  const group = (title, rows) => {
+    const matches = rows.filter(appMatches);
+    return matches.length ? (title ? `<h2 class="apps-group-heading">${title}</h2>` : "") + matches.map(appCard).join("") : "";
+  };
+  const cards = store
+    ? group("Available", available) + group("Advanced", items.filter(item => ["dockge", "node-exporter"].includes(item.id) && !item.installed))
+      + group("Already installed", installed)
+    : group("Check these apps", attention) + group(attention.length ? "Other apps" : "", installed.filter(item => !attention.includes(item)));
+  grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
+  renderAppDetail();
+}
+
+function renderAppDetail() {
+  const root = $("#app-detail");
+  const item = appById(state.apps.selected);
+  root.hidden = !item;
+  if (!item) { root.innerHTML = ""; return; }
+  const detail = state.apps.details;
+  const actions = item.actions || [];
+  const version = item.version ? ` · ${escapeHtml(item.version)}` : "";
+  const metrics = [
+    ["Uptime", detail?.uptime_seconds == null ? null : formatAppUptime(detail.uptime_seconds).replace(" uptime", "")],
+    ["CPU", detail?.cpu_percent == null ? null : `${detail.cpu_percent}%`],
+    ["Memory", detail?.memory_mb == null ? null : `${detail.memory_mb} MB`],
+    ["Restarts", detail?.restarts],
+  ].filter(([,value]) => value != null);
+  const events = detail?.events || [];
+  const facts = [["Access",item.access], ["Getting started", item.setup], ["Backups",item.backup]];
+  const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
+  const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
+  root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>
+    <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}${version}</p>
+    <h2 id="app-detail-title" tabindex="-1">${escapeHtml(appName(item))}</h2></div>${appStatusMarkup(item)}</div>
+    <p>${escapeHtml(item.description)}</p>
+    ${problem ? `<p class="app-alert">${escapeHtml(problem)}</p>` : ""}
+    <div class="app-actions">${appOpen(item)}${actions.filter(a => ["add", "start"].includes(a)).map(a => appButton(item, a)).join("")}${settings}</div>
+    ${metrics.length ? `<dl class="app-metrics">${metrics.map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`).join("")}</dl>` : ""}
+    <dl class="app-facts">${facts.filter(([,v]) => v).map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
+    ${events.length ? `<details class="app-events" open><summary>Recent events</summary>
+      <label for="app-event-search">Search events</label><input id="app-event-search" type="search">
+      <ul>${events.map(e => `<li>${escapeHtml(e)}</li>`).join("")}</ul><p id="app-no-events" hidden>No matching events.</p></details>` : ""}
+    ${actions.includes("restart") || actions.includes("remove") ? `<details class="app-events app-manage"><summary>Manage app</summary>
+      <p>Stopping pauses the app.${actions.includes("remove") ? " Disabling keeps it off and preserves its data." : ""}</p>
+      <div class="app-actions">${actions.filter(a => ["stop","restart","remove","update"].includes(a)).map(a => appButton(item,a)).join("")}</div></details>` : ""}`;
+}
+async function loadApps() {
+  if (!signedIn()) return;
+  const request = ++state.apps.request;
+  const grid = $("#apps-grid");
+  state.apps.loading = true;
+  grid.setAttribute("aria-busy", "true");
+  try {
+    const payload = await api("/api/apps");
+    if (request !== state.apps.request || !signedIn()) return;
+    state.apps.items = payload.apps;
+    state.apps.loaded = true;
+    appNotice("");
+    renderApps();
+  } catch (error) {
+    if (request !== state.apps.request || !signedIn()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    state.apps.items = [];
+    state.apps.selected = null;
+    state.apps.details = null;
+    renderApps();
+    appNotice("Could not check your apps. Open Apps again when the boat computer is connected.", "fail");
+    grid.innerHTML = "";
+  } finally {
+    if (request === state.apps.request) {
+      state.apps.loading = false;
+      grid.setAttribute("aria-busy", "false");
+    }
+  }
+}
+
+async function loadAppDetails(id) {
+  const request = ++state.apps.detailsRequest;
+  const current = () => request === state.apps.detailsRequest && state.apps.selected === id && signedIn();
+  try {
+    const details = await api(`/api/apps/${encodeURIComponent(id)}/details`);
+    if (!current()) return;
+    state.apps.details = details;
+    // Keep a disclosure or keyboard focus the owner reached while Docker was responding.
+    const root = $("#app-detail");
+    const open = root.querySelector(".app-manage")?.open;
+    const focused = document.activeElement;
+    const index = [...root.querySelectorAll("button, summary, a, h2")].indexOf(focused);
+    renderAppDetail();
+    const menu = root.querySelector(".app-manage");
+    if (open && menu) menu.open = true;
+    if (index >= 0) {
+      const target = root.querySelectorAll("button, summary, a, h2")[index];
+      if (target?.tagName === focused.tagName && target.textContent === focused.textContent) {
+        target.focus({ preventScroll: true });
+      }
+    }
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    state.apps.details = null;
+    appNotice("Usage and recent events are unavailable. Reopen Details to try again.");
+  }
+}
+
+async function runAppAction(id, action) {
+  const item = appById(id);
+  if (!item || state.busy || !item.actions.includes(action)) return;
+  const session = state.session;
+  if (isConfigDirty() || state.saving || (state.configApply && state.configApply.status !== "applied")) {
+    appNotice("Apply or discard your changes in Settings before changing apps.", "fail");
+    return;
+  }
+  const usePlan = ["add", "remove"].includes(action) || (id === "uptime-kuma" && ["start", "stop", "restart"].includes(action));
+  if (usePlan) {
+    try {
+      const plan = await api("/api/apps/plan", { method: "POST", body: JSON.stringify({ id, action }) });
+      if (session !== state.session || !signedIn() || $("#apps").hidden || state.busy) return;
+      if ((plan.blockers || []).length) { appNotice(`Can't ${appActionText(item, action).toLowerCase()} ${appName(item)}: ${(plan.blockers || []).join(" ")}`, "fail"); return; }
+      const ok = await ask({ title: `${appActionText(item, action)} ${appName(item)}?`, intro: "Review the affected services before continuing.", items: plan.items || [], ok: appActionText(item, action), danger: action === "remove" });
+      if (!ok || session !== state.session || !signedIn()) return;
+      await startOperation({ id, action, plan_id: plan.plan_id, confirmed: true }, { path: "/api/apps/apply", label: `${action} ${id}` });
+      return;
+    } catch (error) {
+      if (session !== state.session) return;
+      if (error.status === 401) { requireReauth("Your session ended."); return; }
+      appNotice(error.message, "fail");
+      return;
+    }
+  }
+  if (["start", "stop", "restart", "update"].includes(action)) { await runComponent(id, action); }
 }
 
 const equipmentFeedStates = {
@@ -1207,7 +1465,7 @@ function describeOperation(operation) {
   const label = String(operation.label || "");
   const component = /^(start|stop|restart|add|remove|update) (.+)$/.exec(label);
   if (component) {
-    const known = state.components.find((item) => item.id === component[2]);
+    const known = appById(component[2]) || state.components.find((item) => item.id === component[2]);
     const [running, done, failed] = COMPONENT_VERBS[component[1]](known?.label || component[2]);
     return { running, done, failed, next: component[1] === "update" ? "Check the operation details and recovery instructions." : "Check the details, then try again." };
   }
@@ -1286,7 +1544,24 @@ function operationSucceeded(operation) {
   return operation.phase === "complete" && Boolean(operation.target_version && operation.running_version === operation.target_version);
 }
 
+async function refreshAppSettings() {
+  const session = state.session;
+  const config = state.config;
+  if (!config || state.saving || isConfigDirty()) return;
+  try {
+    const next = await api("/api/config");
+    if (session !== state.session || config !== state.config || state.saving || isConfigDirty()) return;
+    if (JSON.stringify(next.values) !== JSON.stringify(config.values)) {
+      state.config = next;
+      renderConfiguration(next);
+    }
+  } catch (error) {
+    if (session === state.session) setNotice("appsettings", "Reload to see the latest app settings.");
+  }
+}
+
 function renderOperation(operation) {
+  const wasRunning = state.operationRunning;
   const pending = state.pendingOperation;
   const applyPending = pending?.label === "apply" && state.configApply?.revision === state.configRevision;
   if (!operation && state.operationRunning) {
@@ -1317,6 +1592,13 @@ function renderOperation(operation) {
   state.operation = current;
   if (current.id != null && (active || terminalForPending)) state.watching.add(operationKey(current));
   renderBanner(current, { active, uncertain, verificationRequired: label === "verification-required" });
+  if (terminalForPending || (wasRunning && !active)) {
+    if (/^(?:add|remove) nodered$/.test(current.label || "")) refreshAppSettings();
+    if (!$("#apps").hidden) {
+      loadApps();
+      if (state.apps.selected) loadAppDetails(state.apps.selected);
+    }
+  }
   refreshDeployPanels();
   if (active) {
     clearTimeout(state.poller);
@@ -1414,6 +1696,7 @@ async function refreshStatus() {
     renderRemote(data.remote);
     renderUpdates();
     renderComponents(data.components);
+    if (state.connection === "disconnected" && !$("#apps").hidden) loadApps();
     setConnection("connected");
     renderOperation(data.operation);
     if (!state.operationRunning) schedulePoll(IDLE_POLL_MS);
@@ -1937,7 +2220,7 @@ async function discardEdits() {
 function setBusy(busy) {
   state.busy = busy;
   state.operationRunning = busy;
-  $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
+  $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-app-action], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
   $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true"; });
   updateReleaseControls();
   updateConfigStatus();
@@ -3377,6 +3660,37 @@ document.addEventListener("click", (event) => {
     $("#banner").innerHTML = "";
     state.bannerHtml = "";
   }
+});
+
+$("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
+$("#apps")?.addEventListener("click", (event) => {
+  const view = event.target.closest?.("[data-app-view]");
+  if (view) { appNotice(""); state.apps.query = ""; $("#apps-search").value = ""; state.apps.view = view.dataset.appView; state.apps.selected = null; state.apps.details = null; renderApps(); return; }
+  const close = event.target.closest?.("[data-app-close]");
+  if (close) {
+    const focusTarget = state.apps.returnFocus;
+    state.apps.selected = null; state.apps.details = null; state.apps.eventQuery = ""; state.apps.returnFocus = null; renderApps();
+    $(`[data-app-detail="${focusTarget}"]`)?.focus?.(); return;
+  }
+  const eventSearch = event.target.closest?.("#app-event-search");
+  if (eventSearch) return;
+  const detail = event.target.closest?.("[data-app-detail]");
+  if (detail) { state.apps.returnFocus = detail.dataset.appDetail; state.apps.selected = detail.dataset.appDetail; state.apps.details = null; state.apps.eventQuery = ""; renderApps(); $("#app-detail-title")?.focus?.(); loadAppDetails(state.apps.selected); return; }
+  const action = event.target.closest?.("[data-app-action]");
+  if (action) { runAppAction(action.dataset.appId, action.dataset.appAction); return; }
+  const settings = event.target.closest?.("[data-app-settings]");
+  if (settings) {
+    const session = state.session;
+    refreshAppSettings().then(() => {
+      if (state.session === session && !$("#apps").hidden) jumpToConfiguration(settings.dataset.appSettings);
+    });
+  }
+});
+$("#apps")?.addEventListener("input", (event) => {
+  if (event.target.id === "app-event-search") { const query = event.target.value.toLowerCase().trim();
+    const rows = $$(".app-events li");
+    rows.forEach(row => { row.hidden = !row.textContent.toLowerCase().includes(query); });
+    $("#app-no-events").hidden = rows.some(row => !row.hidden); }
 });
 
 $("#component-grid").addEventListener("click", (event) => {

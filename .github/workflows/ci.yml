@@ -61,6 +61,11 @@ jobs:
           trusted_test_tmp=$(mktemp -d "$HOME/vesselstack-python-tests.XXXXXX")
           trap 'rm -rf -- "$trusted_test_tmp"' EXIT
           TMPDIR="$trusted_test_tmp" tests/test-distribution.sh
+      - name: Apps catalog, access and lifecycle
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_apps*.py'
+          bash tests/test_apps_addons.sh
+          sudo tests/test-apps-controller.sh
       - name: Lifecycle backup and restore checks
         run: sudo tests/test-lifecycle.sh
       - name: Remote access checks

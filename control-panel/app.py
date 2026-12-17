@@ -44,6 +44,7 @@ from common.lifecycle_lock import LifecycleLock, LifecycleLockError
 from common import component_versions as _component_versions
 from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
 from common import equipment as equipment_registry
+from common import apps_catalog as apps_catalog_module
 
 try:
     from equipment import discover as equipment_discover, setup_observations, display_reading
@@ -1464,6 +1465,134 @@ def component_status() -> list[dict[str, Any]]:
     return components
 
 
+def addon_status() -> dict[str, dict[str, Any]]:
+    """Read optional app state through the CLI, with a safe empty fallback."""
+    code, output = command_output([str(CTL), "apps", "status", "--json"], timeout=5)
+    if code != 0 or not output:
+        return {}
+    try:
+        data = json.loads(output)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def apps_catalog() -> dict[str, Any]:
+    components = component_status()
+    return {"apps": apps_catalog_module.catalog(components, addon_status(), parse_env(VESSEL_ENV))}
+
+
+def app_plan(app_id: str, action: str) -> dict[str, Any]:
+    apps_catalog_module.validate_action(app_id, action)
+    code, output = command_output([str(CTL), "apps", "plan", app_id, action, "--json"], timeout=15)
+    if code != 0:
+        if "require Docker Engine 28" in output:
+            raise ValueError("Update Docker Engine to version 28 or later to keep this app private.")
+        raise ValueError("Could not review the app. Check Docker and the saved settings on the boat computer.")
+    try:
+        result = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise ValueError("The app plan was not valid JSON.") from exc
+    if not isinstance(result, dict) or not isinstance(result.get("plan_id"), str):
+        raise ValueError("The app plan was incomplete.")
+    blockers = result.get("blockers", [])
+    if install_in_progress(ROOT):
+        blockers.append("Finish the interrupted installation in Updates first.")
+    if app_id == "nodered" and backup_status().get("mount") == "not_mounted":
+        blockers.append("Connect your backup drive before changing Node-RED.")
+    return {"plan_id": result["plan_id"], "items": result.get("items", []), "blockers": blockers}
+
+
+def app_apply_command(app_id: str, action: str, plan_id: str, confirmed: Any) -> list[str]:
+    apps_catalog_module.validate_action(app_id, action)
+    if confirmed is not True or not re.fullmatch(r"[0-9a-f]{64}", plan_id):
+        raise ValueError("Confirm the app plan before applying it.")
+    return [str(CTL), "apps", "apply", app_id, action, "--plan-id", plan_id]
+
+
+def recent_app_log(container: str) -> str:
+    """Cap the pipe before buffering. An individual Docker log entry may be very large."""
+    import selectors
+    try:
+        with subprocess.Popen(["docker", "logs", "--tail", "80", "--since", "10m", container],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=child_environment()) as proc:
+            output = bytearray()
+            deadline = time.monotonic() + 3
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdout, selectors.EVENT_READ)
+                    while len(output) < 65536 and time.monotonic() < deadline:
+                        if not selector.select(max(0, deadline - time.monotonic())):
+                            break
+                        chunk = os.read(proc.stdout.fileno(), 65536 - len(output))
+                        if not chunk:
+                            break
+                        output.extend(chunk)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            return output.decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def app_details(app_id: str) -> dict[str, Any]:
+    """Return bounded resource samples and allowlisted diagnostic events.
+
+    Raw container logs are intentionally not exposed by this endpoint.
+    """
+    if app_id not in apps_catalog_module.allowed_ids():
+        raise ValueError("Unknown app")
+    result: dict[str, Any] = {"cpu_percent": None, "memory_mb": None, "uptime_seconds": None, "restarts": None, "events": [], "health": "Unavailable"}
+    status = next((item for item in apps_catalog_module.catalog(component_status(), addon_status(), parse_env(VESSEL_ENV)) if item["id"] == app_id), None)
+    if status:
+        result["health"] = str(status.get("detail") or status.get("status") or "Unknown").replace("\n", " ")[:240]
+        if status.get("status") == "running":
+            result["health"] = "Running"
+        elif status.get("status") == "healthy":
+            result["health"] = "Healthy"
+        if status.get("detail"):
+            result["events"].append(str(status["detail"]).replace("\n", " ")[:240])
+    # Only inspect containers for managed, enabled apps.
+    if not status or status["status"] in ("disabled", "external") or app_id in ("signalk-native", "boat-chat"):
+        return result
+    if app_id in {"uptime-kuma", "dockge"}:
+        name = f"vesselstack-addon-{app_id}"
+        query = ["docker", "ps", "-aq", "--filter", f"name=^/{name}$",
+                 "--filter", f"label=com.docker.compose.project={name}",
+                 "--filter", f"label=com.vesselstack.addon={app_id}"]
+    else:
+        query = compose_base() + ["ps", "-aq", app_id]
+    code, ids = command_output(query, timeout=5)
+    container = ids if not code and re.fullmatch(r"[a-f0-9]{12,64}", ids.strip()) else ""
+    container = container.strip()
+    if container:
+        _, stats = command_output(["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}} {{.MemUsage}}", container], timeout=3)
+        cpu = re.search(r"([0-9]+(?:\.[0-9]+)?)%", stats)
+        memory = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(B|KiB|MiB|GiB)", stats, re.I)
+        if cpu: result["cpu_percent"] = float(cpu.group(1))
+        if memory:
+            result["memory_mb"] = round(float(memory.group(1)) * {"b": 1/1048576, "kib": 1/1024, "mib": 1, "gib": 1024}[memory.group(2).lower()], 2)
+        _, inspect = command_output(["docker", "inspect", "--format", "{{.RestartCount}}\t{{.State.StartedAt}}\t{{.State.Status}}\t{{if .State.Health}}{{.State.Health.Status}}{{end}}", container], timeout=3)
+        bits = inspect.split("\t")
+        if bits and bits[0].isdigit(): result["restarts"] = int(bits[0])
+        running = len(bits) > 2 and bits[2] == "running"
+        if running and len(bits) > 3 and bits[3] in {"healthy", "unhealthy", "starting"}:
+            result["health"] = {"healthy": "Healthy", "unhealthy": "Unhealthy", "starting": "Starting"}[bits[3]]
+        if running and len(bits) > 1:
+            try:
+                from datetime import datetime, timezone
+                started = datetime.fromisoformat(bits[1].replace("Z", "+00:00"))
+                result["uptime_seconds"] = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
+            except (ValueError, TypeError):
+                pass
+        log_text = recent_app_log(container)
+        classifiers = ((r"address already in use|port is already allocated", "Port conflict"), (r"no space left|disk quota", "Storage is full"), (r"permission denied|read-only file system", "Storage permission problem"), (r"health check failed", "Health check failed"), (r"restart loop|back-off restarting", "Restart loop detected"))
+        for pattern, label in classifiers:
+            if re.search(pattern, log_text, re.I): result["events"].append(label)
+    return result
+
+
 DEFAULT_BACKUP_DIR = "/var/backups/vesselstack"
 # Written by libexec/record-backup-result after every scheduled backup.
 BACKUP_LAST_FILE = Path(os.environ.get("VESSELSTACK_SYSTEM_ROOT", "")) / "var/lib/vesselstack/backup-last.json"
@@ -2302,6 +2431,14 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 operation = memory if memory.get("state") == "running" else max((persisted, memory), key=lambda item: int(item.get("finished_at") or item.get("started_at") or 0))
                 vessel = parse_env(VESSEL_ENV)
                 self.send_json(200, {"components": component_status(), "operation": with_summary(operation), "installed_version": installed_version(ROOT), "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": install_in_progress(ROOT), **RUNNING_IDENTITY})
+            elif path == "/api/apps":
+                self.send_json(200, apps_catalog())
+            elif path.startswith("/api/apps/") and path.endswith("/details"):
+                app_id = urllib.parse.unquote(path[len("/api/apps/"):-len("/details")].strip("/"))
+                if app_id not in apps_catalog_module.allowed_ids():
+                    self.send_json(404, {"error": "Unknown app"})
+                    return
+                self.send_json(200, app_details(app_id))
             elif path == "/api/backup-preflight":
                 self.send_json(200, backup_preflight())
             elif path == "/api/operation":
@@ -2424,6 +2561,16 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 finally:
                     release_lifecycle_slot(slot)
                 self.send_json(202, result)
+                return
+            if path == "/api/apps/plan":
+                app_id, action = str(payload.get("id", "")), str(payload.get("action", ""))
+                self.send_json(200, app_plan(app_id, action))
+                return
+            if path == "/api/apps/apply":
+                app_id, action = str(payload.get("id", "")), str(payload.get("action", ""))
+                plan_id = str(payload.get("plan_id", ""))
+                command = app_apply_command(app_id, action, plan_id, payload.get("confirmed"))
+                self.send_json(202, OPERATIONS.start(f"{action} {app_id}", command))
                 return
             if path == "/api/component":
                 component = str(payload.get("component", ""))

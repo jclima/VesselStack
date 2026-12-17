@@ -2,7 +2,7 @@
 # Prepare (on a connected machine) or load (on the vessel) an offline install bundle.
 #
 #   prepare-offline-bundle.sh [--output DIR [--force]] [--platform TAG]... [--python-version X.Y]
-#                             [--native] [--image-platform linux/arm64] [--list]
+#                             [--native] [--image-platform linux/arm64] [--with-apps] [--list]
 #   prepare-offline-bundle.sh --verify DIR     check MANIFEST.sha256 and the release version
 #   prepare-offline-bundle.sh --load DIR       verify, then `docker load` every image
 #
@@ -27,6 +27,7 @@ OUTPUT="$ROOT/generated/vesselstack-offline-$VERSION"
 PLATFORMS=()
 PYTHON_VERSION=${VESSELSTACK_PIP_PYTHON_VERSION:-3.11}
 NATIVE=0
+WITH_APPS=0
 LIST_ONLY=0
 IMAGE_PLATFORM=${VESSELSTACK_IMAGE_PLATFORM:-linux/arm64}
 MODE=build
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
         --native) NATIVE=1; shift ;;
         --force) FORCE=1; shift ;;
         --image-platform) IMAGE_PLATFORM=$2; shift 2 ;;
+        --with-apps) WITH_APPS=1; shift ;;
         --list) LIST_ONLY=1; shift ;;
         --verify) MODE=verify; BUNDLE=$2; shift 2 ;;
         --load) MODE=load; BUNDLE=$2; shift 2 ;;
@@ -80,8 +82,8 @@ image_list() {
         root_env=("VESSELSTACK_ROOT=$stub")
     fi
     err=$(mktemp "${TMPDIR:-/tmp}/vesselstack-compose-config.XXXXXX")
-    out=$(env "${root_env[@]}" docker compose --profile signalk --profile ais --profile metrics --profile nodered \
-        --env-file "$ROOT/vesselstack.example.env" -f "$ROOT/templates/compose.yml" config "${flags[@]}" --images 2>"$err") || status=$?
+    out=$(env ${root_env[@]+"${root_env[@]}"} docker compose --profile signalk --profile ais --profile metrics --profile nodered \
+        --env-file "$ROOT/vesselstack.example.env" -f "$ROOT/templates/compose.yml" config ${flags[@]+"${flags[@]}"} --images 2>"$err") || status=$?
     if [ "$status" -ne 0 ]; then
         {
             echo "Could not list the container images (docker compose config --images exited $status):"
@@ -200,6 +202,11 @@ esac
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 IMAGES=$(image_list)
+if [ "$WITH_APPS" -eq 1 ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT/scripts/lib/apps-addons.sh"
+    IMAGES=$(printf '%s\n' "$IMAGES" "$(vs_addon_image uptime-kuma)" "$(vs_addon_image dockge)")
+fi
 if [ "$LIST_ONLY" -eq 1 ]; then printf '%s\n' "$IMAGES"; exit 0; fi
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 
