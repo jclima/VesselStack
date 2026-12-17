@@ -14,6 +14,7 @@ import subprocess
 import types
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,50 @@ wizard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(wizard)
 
 class WizardTests(unittest.TestCase):
+    def test_signalk_probe_requires_discovery_endpoints_and_keeps_local_base(self):
+        class Response:
+            status = 200
+            def read(self, limit):
+                return json.dumps({"endpoints": {"v1": {"signalk-http": "http://198.51.100.25:3000/signalk/v1/api/"}}}).encode()
+        class Connection:
+            def __init__(self, *args, **kwargs): self.requested = None
+            def request(self, method, path, headers=None): self.requested = (method, path, headers)
+            def getresponse(self): return Response()
+            def close(self): pass
+        with mock.patch.object(wizard.http.client, "HTTPConnection", Connection):
+            self.assertEqual(wizard.probe_signalk(), "http://127.0.0.1:3000")
+
+    def test_signalk_probe_rejects_failure_malformed_and_oversized_documents(self):
+        class Response:
+            def __init__(self, body, status=200): self.body, self.status = body, status
+            def read(self, limit): return self.body
+        class Connection:
+            body = b"{}"
+            status = 200
+            def __init__(self, *args, **kwargs): pass
+            def request(self, *args, **kwargs): pass
+            def getresponse(self): return Response(self.body, self.status)
+            def close(self): pass
+        with mock.patch.object(wizard.http.client, "HTTPConnection", Connection):
+            for body in (b"null", b"[]", b"{\"endpoints\":null}", b"{\"endpoints\":{\"v1\":[]}}"):
+                Connection.body = body
+                self.assertIsNone(wizard.probe_signalk())
+            Connection.body = b"{"; self.assertIsNone(wizard.probe_signalk())
+            Connection.body = b"x" * 101; self.assertIsNone(wizard.probe_signalk(max_body=100))
+            Connection.status = 302; Connection.body = b"{}"; self.assertIsNone(wizard.probe_signalk())
+
+            class TimeoutConnection(Connection):
+                def getresponse(self): raise TimeoutError("timed out")
+            with mock.patch.object(wizard.http.client, "HTTPConnection", TimeoutConnection):
+                self.assertIsNone(wizard.probe_signalk())
+
+    def test_initial_values_preselects_only_verified_signalk(self):
+        facts = {"timezone": "UTC", "signalk": {"verified": True, "url": "http://127.0.0.1:3000"}}
+        values = wizard.initial_values(facts)
+        self.assertEqual((values["SIGNALK_MODE"], values["SIGNALK_URL"]), ("existing", "http://127.0.0.1:3000"))
+        values = wizard.initial_values({"timezone": "UTC", "signalk": {"verified": False, "url": ""}})
+        self.assertEqual(values["SIGNALK_MODE"], "docker")
+
     def test_validate_refuses_root_account_and_shared_data_folders(self):
         with self.assertRaisesRegex(ValueError, "VESSELSTACK_USER"):
             wizard.validate({"VESSELSTACK_USER": "root"})

@@ -1095,16 +1095,18 @@ function renderBand() {
 
 function componentCard(component) {
   const status = component.status || "unknown";
+  const external = component.kind === "external";
   const id = escapeHtml(component.id);
   const name = escapeHtml(component.label || component.id);
   const verb = (action, text, extra = "") => `<button type="button" ${extra} data-component="${id}" data-verb="${action}" data-fk="${id}-${action}">${text}</button>`;
   let acts;
-  if (status === "running") acts = `${verb("restart", "Restart")}${verb("stop", "Stop")}`;
+  if (external) acts = "";
+  else if (status === "running") acts = `${verb("restart", "Restart")}${verb("stop", "Stop")}`;
   else if (status === "disabled") {
     if (component.manageable) acts = component.still_running ? verb("remove", "Retry disabling", 'class="danger"') : verb("add", "Enable");
     else acts = `<button type="button" data-configure-section="${escapeHtml(component.section || "")}" data-fk="${id}-turn-on">Turn on in Settings</button>`;
   } else acts = verb("start", "Start", 'class="primary"');
-  const canMenu = component.manageable && status !== "disabled";
+  const canMenu = !external && component.manageable && status !== "disabled";
   const more = canMenu ? `<button type="button" class="more" aria-haspopup="true" aria-expanded="${state.menuOpen === component.id}" aria-label="More actions for ${name}" data-more="${id}" data-fk="${id}-more">&#8943;</button>` : "";
   const menu = canMenu && state.menuOpen === component.id
     ? `<div class="menu" role="group" aria-label="More actions for ${name}"><p class="stat">Disable turns ${name} off and keeps it off, including after a restart or Start all. It stops ${name}, removes its container and marks it disabled. You can enable it again any time; your saved data is kept.</p><button type="button" data-disable="${id}" data-fk="${id}-disable">Disable…</button></div>` : "";
@@ -1112,7 +1114,8 @@ function componentCard(component) {
   const detailText = safeComponentDetail(component.detail ?? component.last_error ?? component.lastError);
   const detail = detailText ? `<span class="detail">${escapeHtml(detailText)}</span>` : "";
   const leftover = component.still_running ? `<p class="note">Still running although it is turned off.</p>` : "";
-  return `<article class="comp ${status === "disabled" ? "is-disabled" : ""}"><div class="top"><h3>${name}</h3><span class="status ${status}">${STATUS_WORDS[status] || "Unknown"}</span></div><p>${escapeHtml(component.description || "")}</p>${detail}${leftover}${configure}<div class="acts">${acts}${status === "running" && component.version_update ? verb("update", "Update version…") : ""}${more}</div>${menu}</article>`;
+  const statusWord = external ? ({ running: "Connected", unknown: "Not verified" }[status] || STATUS_WORDS[status] || "Unknown") : (STATUS_WORDS[status] || "Unknown");
+  return `<article class="comp ${status === "disabled" ? "is-disabled" : ""}"><div class="top"><h3>${name}</h3><span class="status ${status}">${statusWord}</span></div><p>${escapeHtml(component.description || "")}</p>${detail}${leftover}${configure}<div class="acts">${acts}${!external && status === "running" && component.version_update ? verb("update", "Update version…") : ""}${more}</div>${menu}</article>`;
 }
 
 const COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.";
