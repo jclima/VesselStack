@@ -83,6 +83,8 @@ The browser setup wizard takes you through three questions and a review. You can
 
 When the wizard runs on a boat computer, it checks `http://127.0.0.1:3000/signalk` for a genuine Signal K `endpoints.v1` discovery document. On a fresh setup, a verified server is offered and preselected as **Use your existing Signal K server**, but you can edit the choice. Saved answers and explicit choices always win. The check is bounded and sends no credentials. For an existing server, enter its base address, such as `http://127.0.0.1:3000`, without a trailing `/signalk/v1/api` path. The installer also normalizes a trailing slash or the root `/signalk` discovery suffix to the base URL it stores. To use a server on another computer, select the existing-server option and enter its reachable address manually. Discovery never changes a saved configuration or an explicit choice, and unattended installs skip discovery.
 
+Installer errors for this check omit the configured URL.
+
 In Boat Chat, open **Sources and reading times** to check an answer against your instruments.
 
 <p>

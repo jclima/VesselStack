@@ -49,10 +49,11 @@ class ExistingSignalkPreflightTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "URL=https://host/marine")
 
     def test_network_and_auth_failures_are_actionable_without_url(self):
-        result, _ = self.run_block("http://user:secret@host/signalk", "fail")
+        result, _ = self.run_block("http://example.invalid/private-fixture/signalk", "fail")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not be reached", result.stderr)
-        self.assertNotIn("secret", result.stderr)
+        self.assertNotIn("private-fixture", result.stderr)
+        self.assertNotIn("example.invalid", result.stderr)
 
         result, _ = self.run_block("http://host/signalk", "auth")
         self.assertNotEqual(result.returncode, 0)
