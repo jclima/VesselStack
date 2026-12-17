@@ -7,7 +7,8 @@
 set -euo pipefail
 
 root=${1:?VesselStack root is required}
-action=${2:?expected on, off, or refresh}
+mode=${2:?expected Signal K mode}
+action=${3:?expected on, off, or refresh}
 system_root=${VESSELSTACK_SYSTEM_ROOT:-}
 state_dir="$system_root/var/lib/vesselstack/secure-signalk"
 bridge_file="$state_dir/bridge-name"
@@ -31,11 +32,15 @@ write_rules() {
         echo "delete table inet $table"
         echo "add table inet $table"
         echo "add chain inet $table input { type filter hook input priority -300; policy accept; }"
-        echo "add rule inet $table input iifname \"lo\" tcp dport 3000 accept"
-        if [[ -n $bridge ]]; then
-            printf 'add rule inet %s input iifname "%s" tcp dport 3000 accept\n' "$table" "$bridge"
+        echo "add rule inet $table input iifname \"lo\" tcp dport 8123 accept"
+        echo "add rule inet $table input tcp dport 8123 drop"
+        if [[ $mode != existing ]]; then
+            echo "add rule inet $table input iifname \"lo\" tcp dport 3000 accept"
+            if [[ -n $bridge ]]; then
+                printf 'add rule inet %s input iifname "%s" tcp dport 3000 accept\n' "$table" "$bridge"
+            fi
+            echo "add rule inet $table input tcp dport 3000 drop"
         fi
-        echo "add rule inet $table input tcp dport 3000 drop"
     } >"$tmp"
     # nft consumes the complete transaction; replacing the table is atomic.
     "$nft_bin" -f "$tmp"
@@ -44,6 +49,7 @@ write_rules() {
 
 refresh_bridge() {
     local inspected bridge id
+    [[ $mode != existing ]] || { write_rules ''; return; }
     inspected=$("$docker_bin" network inspect vesselstack_default \
         --format '{{.Id}} {{index .Options "com.docker.network.bridge.name"}}' 2>/dev/null || true)
     id=${inspected%% *}
@@ -84,5 +90,5 @@ case $action in
         rmdir "$state_dir" 2>/dev/null || true
         "$systemctl_bin" daemon-reload || true
         ;;
-    *) die "usage: $0 ROOT on|off|refresh" ;;
+    *) die "usage: $0 ROOT MODE on|off|refresh" ;;
 esac

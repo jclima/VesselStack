@@ -1696,8 +1696,8 @@ if [ "$SECURE_APP_ACCESS" = true ]; then
     # shellcheck disable=SC1091
     source "$SOURCE_ROOT/scripts/lib/apps-addons.sh"
     vs_addon_check_engine
-    if [ "$SIGNALK_MODE" != existing ] && ! command -v nft >/dev/null; then
-        echo "Install nftables for private Signal K access before continuing." >&2
+    if ! command -v nft >/dev/null; then
+        echo "Install nftables for secure app access before continuing." >&2
         exit 1
     fi
     python3 -I -B - "$SOURCE_ROOT" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${CONTROL_PANEL_PASSPHRASE_HASH:+provided}" "$SECURE_APP_BIND" "$SECURE_APP_PREFIX" <<'PY_PREFLIGHT'
@@ -2245,9 +2245,9 @@ if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
 fi
 # Start isolation before managed services can accept connections.
 secure_signalk() {
-    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$VESSELSTACK_ROOT/installer/scripts/secure-signalk.sh" "$VESSELSTACK_ROOT" "$1"
+    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$VESSELSTACK_ROOT/installer/scripts/secure-signalk.sh" "$VESSELSTACK_ROOT" "$SIGNALK_MODE" "$1"
 }
-if [ "$SECURE_APP_ACCESS" = true ] && [ "$SIGNALK_MODE" != existing ]; then
+if [ "$SECURE_APP_ACCESS" = true ]; then
     secure_signalk on
 elif [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
     secure_signalk off
@@ -3463,7 +3463,7 @@ if not auth.AuthStore(root / "config" / auth.STORE_NAME).passphrase_set():
 if config_registry.load_effective_chat_endpoint(root)["host"] != "127.0.0.1":
     raise SystemExit("Boat Chat has its own network setting. Set its address to 127.0.0.1 in Boat Chat and retry.")
 PY_GATEWAY
-    if [ "$SIGNALK_MODE" != existing ] && [ "$START" = 1 ]; then secure_signalk refresh; fi
+    if [ "$START" = 1 ]; then secure_signalk refresh; fi
     install -d -m 0755 "$VESSELSTACK_ROOT/gateway"
     docker run --pull never --rm --network none -v "$SOURCE_ROOT/gateway:/src:ro" \
         -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \

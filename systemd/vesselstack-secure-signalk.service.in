@@ -1,5 +1,5 @@
 [Unit]
-Description=VesselStack Signal K port guard
+Description=VesselStack private app port guard
 DefaultDependencies=no
 After=local-fs.target nftables.service
 Wants=network-pre.target
@@ -10,7 +10,7 @@ RequiresMountsFor=@ROOT@
 Type=oneshot
 RemainAfterExit=yes
 # This unit reads the persisted rules only. Docker is intentionally not
-# consulted until the installer invokes secure-signalk.sh ROOT refresh.
+# consulted until the installer invokes secure-signalk.sh ROOT MODE refresh.
 ExecStart=/usr/sbin/nft -f /var/lib/vesselstack/secure-signalk/rules.nft
 
 [Install]
