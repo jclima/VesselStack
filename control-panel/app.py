@@ -44,7 +44,9 @@ from common.lifecycle_lock import LifecycleLock, LifecycleLockError
 from common import component_versions as _component_versions
 from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
 from common import equipment as equipment_registry
-from common import apps_catalog as apps_catalog_module
+from common import apps_catalog as apps_catalog_module, gateway
+
+APP_GRANTS = gateway.Grants()
 
 try:
     from equipment import discover as equipment_discover, setup_observations, display_reading, discover_signalk
@@ -847,6 +849,11 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             except ValueError as exc:
                 problems[key] = str(exc)
                 continue
+        if vessel.get("SECURE_APP_ACCESS") == "true" and key in {
+                "CONTROL_PANEL_HOST", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS",
+                "BOAT_CHAT_HOST", "NODERED_BIND_ADDRESS", "VESSELSTACK_DATA_BIND_ADDRESS"} and value != "127.0.0.1":
+            problems[key] = "Secure app access keeps this address on the boat computer. Use 127.0.0.1."
+            continue
         target = chat if spec["source"] == "chat" else vessel
         target[key] = value
         if spec["source"] == "chat":
@@ -2092,6 +2099,55 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         return False
 
+    def gateway_subject(self) -> str:
+        return self.current_device_id() or self.gateway_token_id()
+
+    @staticmethod
+    def gateway_token_id() -> str:
+        token = panel_settings().get("CONTROL_PANEL_TOKEN", "").strip()
+        return "token-" + vsauth.token_digest(token) if token else ""
+
+    def gateway_valid(self, subject: str) -> bool:
+        if subject.startswith("token-"):
+            return subject == self.gateway_token_id()
+        return any(d["id"] == subject for d in auth_store().list_devices())
+
+    def gateway_check(self) -> None:
+        cfg = gateway.configuration()
+        result = None
+        if gateway.trusted(cfg, self, check=True) and not self.headers.get("Origin"):
+            try:
+                result = APP_GRANTS.check(cfg, self.read_payload(), self.gateway_valid)
+            except ValueError:
+                pass
+        self.send_json(200 if result else 403, result or {"error": "Open this app from the Control Panel."})
+
+    def gateway_open(self, payload: dict[str, Any]) -> None:
+        cfg = gateway.configuration()
+        app = payload.get("app")
+        if not gateway.trusted(cfg, self) or not self.headers.get("Origin"):
+            self.send_json(403, {"error": "Open the secure Control Panel on the boat’s Wi-Fi first."})
+            return
+        if not isinstance(app, str) or app not in cfg["apps"] or not any(
+                row["id"] == app and row["status"] == "running" for row in apps_catalog()["apps"]):
+            raise ValueError("This app isn’t running. Refresh Apps and check its status.")
+        subject = self.gateway_subject()
+        if not subject:
+            raise ValueError("Sign in again.")
+        if app == "dockge":
+            store = auth_store()
+            if not store.passphrase_set():
+                raise ValueError("Set a Control Panel passphrase in Settings before opening Dockge.")
+            allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
+            if not allowed:
+                self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
+                return
+            if not store.check_passphrase(payload.get("passphrase")):
+                self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
+                return
+            LOGIN_THROTTLE.success(attempt)
+        self.send_json(200, APP_GRANTS.issue(cfg, app, subject))
+
     def client_ip(self) -> str:
         return str(self.client_address[0])
 
@@ -2184,6 +2240,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         host = str(bind).strip().lower()
         addresses = _pairing_addresses(self.connection, host) if vsauth.is_wildcard(host) else []
         links = vsauth.pairing_urls(code, str(bind), port, addresses=addresses)
+        cfg = gateway.configuration()
+        if target == "panel" and gateway.trusted(cfg, self):
+            links = {"urls": [f"https://{cfg['prefix']}.local:9443/#pair={code}"], "tunnel": False}
         self.send_json(200, {"url": links["urls"][0], "urls": links["urls"], "tunnel": links["tunnel"], "code": vsauth.format_pairing_code(code),
                              "expires_at": expires, "modules": vsauth.qr_matrix(links["urls"][0]), "for": target, "admin": admin})
 
@@ -2193,6 +2252,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         current = self.current_device_id()
         try:
             if path == "/api/auth/logout":
+                APP_GRANTS.revoke(self.gateway_subject())
                 if current:
                     store.revoke(current)
                 self.send_json(200, {"ok": True, "revoked": bool(current)})
@@ -2234,6 +2294,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 except vsauth.PassphraseChanged:
                     self.send_json(409, {"error": "passphrase changed, try again"})
                     return
+                APP_GRANTS.revoke()
                 self.send_json(200, {"ok": True, "revoked_others": revoked})
             else:
                 self.send_json(404, {"error": "Not found"})
@@ -2284,7 +2345,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "strict-origin" if gateway.trusted(gateway.configuration(), self) else "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -2458,7 +2519,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 vessel = parse_env(VESSEL_ENV)
                 self.send_json(200, {"components": component_status(), "operation": with_summary(operation), "installed_version": installed_version(ROOT), "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": install_in_progress(ROOT), **RUNNING_IDENTITY})
             elif path == "/api/apps":
-                self.send_json(200, apps_catalog())
+                catalog = apps_catalog()
+                cfg = gateway.configuration()
+                catalog["gateway"] = gateway.describe(cfg, gateway.trusted(cfg, self), catalog["apps"])
+                self.send_json(200, catalog)
             elif path.startswith("/api/apps/") and path.endswith("/details"):
                 app_id = urllib.parse.unquote(path[len("/api/apps/"):-len("/details")].strip("/"))
                 if app_id not in apps_catalog_module.allowed_ids():
@@ -2510,6 +2574,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError):
                 self.send_json(403, {"error": "request origin is not allowed"})
                 return
+        if path == "/api/gateway/check":
+            self.gateway_check()
+            return
         if path == "/api/auth/login":
             self.post_auth_login()
             return
@@ -2524,6 +2591,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = self.read_payload()
+            if path == "/api/apps/open":
+                self.gateway_open(payload)
+                return
             if path.startswith("/api/auth/"):
                 self.post_auth(path, payload)
                 return
@@ -2630,6 +2700,8 @@ class ControlPanelServer(ThreadingHTTPServer):
 def main() -> None:
     settings = panel_settings()
     host = settings.get("CONTROL_PANEL_HOST", DEFAULT_HOST)
+    if os.environ.get("SECURE_APP_ACCESS") == "true" and host != "127.0.0.1":
+        raise SystemExit("Secure app access requires a loopback Control Panel.")
     port = int(settings.get("CONTROL_PANEL_PORT", str(DEFAULT_PORT)))
     if not settings.get("CONTROL_PANEL_TOKEN"):
         raise SystemExit("CONTROL_PANEL_TOKEN is required")

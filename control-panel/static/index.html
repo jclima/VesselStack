@@ -120,6 +120,7 @@
           <input id="apps-search" type="search" placeholder="Search apps or tasks" autocomplete="off">
         </div>
         <div id="apps-notice" class="banner info" hidden role="status"></div>
+        <div id="apps-gateway" class="banner info" hidden role="status"></div>
         <div id="apps-grid" class="apps-grid" aria-live="polite"><p class="muted">Checking apps…</p></div>
         <section id="app-detail" class="card app-detail" hidden aria-labelledby="app-detail-title"></section>
       </section>
@@ -329,6 +330,7 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
     <ul id="confirm-items"></ul>
     <p id="confirm-ha-releases" hidden><a href="https://github.com/home-assistant/core/releases" target="_blank" rel="noopener noreferrer">Home Assistant release notes</a></p>
     <label id="confirm-version-wrap" hidden>Exact upstream version <span id="confirm-version-hint"></span><input id="confirm-version" type="text" maxlength="64" spellcheck="false" autocomplete="off"></label>
+    <label id="confirm-passphrase-wrap" hidden>Panel passphrase<input id="app-passphrase" type="password" autocomplete="current-password" spellcheck="false"></label>
     <p id="confirm-note" class="keep" hidden></p>
     <div class="foot"><button type="button" id="confirm-cancel" autofocus>Cancel</button><button type="button" id="confirm-ok" class="primary"></button></div>
   </form></dialog>

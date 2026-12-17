@@ -79,6 +79,11 @@ SETTINGS: dict[str, Setting] = {
     "ALERTS_ENABLE": _s("false", kind="boolean", component="alerts"), "ALERT_TELEGRAM_CHAT_IDS": _s(component="alerts"), "ALERT_BATTERY_LOW_V": _s(component="alerts"), "ALERT_BILGE_ENTITY": _s(component="alerts"), "ALERT_SHORE_POWER_ENTITY": _s(component="alerts"),
     # Optional Tailscale remote access (README "Remote access with Tailscale"). Off by default; enabled only by `vesselstackctl remote enable`.
     "REMOTE_ACCESS": _s("off", enum=("off", "tailscale"), component="remote"), "REMOTE_PANEL_SERVE": _s("true", kind="boolean", component="remote"),
+    # Secure LAN app gateway is deliberately opt-in. The installer creates its
+    # credentials and certificates only when this is true.
+    "SECURE_APP_ACCESS": _s("false", kind="boolean", component="gateway"),
+    "SECURE_APP_PREFIX": _s("", component="gateway"),
+    "SECURE_APP_BIND": _s("", component="gateway"),
     "ALERT_HEARTBEAT_URL": _s(component="alerts"), "ALERT_REPEAT_MINUTES": _s("60", kind="number", minimum=5, maximum=10080, required=True, component="alerts"), "ALERT_STALE_DATA_MINUTES": _s("15", kind="number", minimum=2, maximum=10080, required=True, component="alerts"),
     # Component versions (README "Component versions"). Empty follows the release default; a value keeps that version across updates.
     # Rules live in common/component_versions.py. SIGNALK_VERSION and AIS_IMAGE above follow the same rule.
@@ -130,11 +135,14 @@ def validate_value(key: str, value: Any, *, allow_blank: bool = True) -> str:
     if spec.kind == "url" and text:
         parsed = urllib.parse.urlparse(text)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc: raise ValueError(f"Invalid URL for {key}")
-    if key in {"CONTROL_PANEL_HOST", "BOAT_CHAT_HOST", "VESSELSTACK_DATA_BIND_ADDRESS", "MQTT_BIND_ADDRESS", "MQTT_TLS_BIND_ADDRESS", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "NODERED_BIND_ADDRESS"} and text:
+    if key in {"CONTROL_PANEL_HOST", "BOAT_CHAT_HOST", "VESSELSTACK_DATA_BIND_ADDRESS", "MQTT_BIND_ADDRESS", "MQTT_TLS_BIND_ADDRESS", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "NODERED_BIND_ADDRESS", "SECURE_APP_BIND"} and text:
         try:
             if ipaddress.ip_address(text).version != 4: raise ValueError
         except ValueError: raise ValueError(f"Invalid IPv4 address for {key}") from None
+        if key == "SECURE_APP_BIND" and not any(ipaddress.ip_address(text) in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            raise ValueError("SECURE_APP_BIND must be a private LAN IPv4 address")
     if key == "MQTT_TLS_EXTRA_NAMES" and text and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}(?:,[A-Za-z0-9][A-Za-z0-9.:-]{0,252})*", text): raise ValueError("Invalid MQTT_TLS_EXTRA_NAMES: use comma-separated host names or IP addresses, such as boat.lan,192.0.2.20")
+    if key == "SECURE_APP_PREFIX" and text and not re.fullmatch(r"[a-z][a-z0-9-]{1,28}[a-z0-9]", text): raise ValueError("SECURE_APP_PREFIX must use 3-30 lowercase letters, numbers and hyphens")
     if key in {"MQTT_USERNAME", "DISPLAYS_BRIDGE_MQTT_USERNAME"} and text and not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", text): raise ValueError(f"Invalid MQTT name for {key}")
     if key == "VESSELSTACK_JOURNAL_MAX_USE" and text and text != "off" and not re.fullmatch(r"[1-9][0-9]*[KMG]", text): raise ValueError("Invalid VESSELSTACK_JOURNAL_MAX_USE: use a size such as 200M or 1G, or off")
     if key == "VESSELSTACK_BACKUP_KEEP" and text and not (re.fullmatch(r"[1-9][0-9]*", text) and int(text) <= 365): raise ValueError("Invalid VESSELSTACK_BACKUP_KEEP: use a whole number from 1 to 365")

@@ -17,6 +17,8 @@ unavailable.
 
 ## Open the panel
 
+If you chose **Secure app access**, join the boat’s Wi-Fi and use the installer’s QR code on each new device. Follow [the one-time certificate check](APPS.md#secure-app-access), then bookmark the HTTPS address. Use **Apps → Installed** to open local web apps. No tunnel is needed. The instructions below cover the default setup and recovery.
+
 By default the panel answers only on the boat computer itself. From your laptop,
 open a secure tunnel (SSH), leave that window open, and browse to the local
 address:

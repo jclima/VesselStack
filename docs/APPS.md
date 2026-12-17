@@ -12,6 +12,25 @@ Open **Apps** in the [Control Panel](CONTROL_PANEL.md). On a phone, find Setting
 
 *Fictional example on a phone. The available apps depend on what you already use.*
 
+## Secure app access
+
+Choose **Secure app access** in the setup wizard and set a Control Panel passphrase. Use a private boat network. Anyone who can sign in to the panel can administer this computer. Keep the passphrase and pairing codes with the owner.
+
+1. Join the boat’s Wi-Fi. Scan the QR code printed by the installer, or enter its setup address ending in `:9442/`. This page only offers instructions and a public certificate. Never enter a password there.
+2. Download the certificate. Before trusting it, view its SHA-256 fingerprint in your device’s certificate details and compare every pair with the installer on the boat computer. If the code differs or you cannot check it, stop. Ask the installer to transfer the certificate directly instead.
+3. Follow the steps for your device. On iPhone or iPad, [enable trust in Settings](https://support.apple.com/en-us/102390) after installing the verified profile. Open the secure panel link ending in `.local:9443/`. If your browser warns about the certificate, stop and recheck the address, trust settings and time on both devices.
+4. Bookmark the panel. Sign in and choose **Apps → Installed → Open**. An app may ask you to create its own first account. Give it a different password. Dockge also asks for your current panel passphrase. When access expires, reopen the app from Apps.
+5. Check access with the boat’s internet disconnected. Sign out from the panel and reload the app to confirm access ends. Sign out of each app too on shared devices. Apps may keep their own saved credentials or cached pages.
+
+### Installation and network details
+
+- The default is off. For a manual install set `SECURE_APP_ACCESS=true` and `CONTROL_PANEL_HOST=127.0.0.1`, set a panel passphrase and use the normal installer with `--start`. Keep a stable Wi-Fi address using a router reservation. If there are several private addresses set `SECURE_APP_BIND` to the boat-side IPv4 address. Leave `SECURE_APP_PREFIX` empty for a permanent generated name. Rerun setup after an address change.
+- Allow local name discovery (mDNS) between devices on that Wi-Fi. Guest isolation or an untrusted firewall interface can block access. Do not forward ports through a router. Existing Tailscale and other separately configured routes are independent. App launch is available on the secure local panel.
+- Online installation uses the pinned Go builder image and Avahi. For offline installation, prepare and load the [offline bundle](UPDATING.md) with `--with-gateway` and optionally `--with-apps`. Preinstall `avahi-daemon` and `avahi-utils`. Check the pinned builder digest is available on the boat computer before leaving coverage. Running the gateway needs no cloud service. Third-party apps may have online features.
+- The panel and managed web ports use loopback. Old direct dashboard URLs, Homepage shortcuts and affected LAN integrations may stop working. Check data feeds and MQTT clients after changing network presets. Signal K retains its own listener for instruments. Secure that separately and claim its owner account immediately. External Signal K servers stay outside the gateway. MQTT and Node Exporter have no interactive launch. A conflicting Home Assistant web configuration or a version with UI-managed HTTP settings can prevent secure setup. The installer preserves owner settings.
+- Each local web app has its own HTTPS name. A single-use ticket expires after 30 seconds. Access lasts up to one hour or ten minutes for Dockge. Device revocation is checked on requests and every 20 seconds on live connections. Restarting the panel clears grants. The gateway runs under a temporary service identity with no Docker socket. The signing key remains root-only under `/etc/vesselstack-gateway`. The daily timer renews the server certificate. Keep the boat computer’s clock correct.
+- Verify with `systemctl status vesselstack-gateway.service vesselstack-gateway-renew.timer` and check actual listeners with `sudo ss -lnt`. Verify direct app ports are private from another device. To roll back, turn off Secure app access, run installation again and remove the trust profile from each device. Check the two gateway ports close. The local signing identity is retained for re-enabling and stays outside stack backups. After replacing the computer, remove old trust and verify the new certificate. Restore any desired network access explicitly.
+
 ## Add an app
 
 1. Select **App Store**. Choose **Details** to check the requirements.
@@ -40,7 +59,7 @@ Disable a newly added app or re-enable a disabled one. For a failed Node-RED cha
 
 Uptime Kuma and Dockge are off by default. You can use VesselStack without them. Both require Docker Engine 28 or later because [older releases could expose a local port to nearby computers](https://docs.docker.com/engine/network/port-publishing/). Both use separate accounts. A Control Panel sign-in does not sign you in to either app. Use only on a computer whose local users you trust. Arrange the private connection before setup and claim the first account immediately.
 
-**Uptime Kuma** checks services you choose. It is an optional monitor, not a marine alarm. Choose **App Store → Uptime Kuma → Install**. On your own computer, replace `USER` and `HOST` with the login and address of your boat computer. Keep this terminal open.
+**Uptime Kuma** checks services you choose. It is an optional monitor, not a marine alarm. Choose **App Store → Uptime Kuma → Install**. With secure access, choose **Open** and follow database and account setup. For the optional SSH fallback, replace `USER` and `HOST` with the login and address of your boat computer. Keep this terminal open.
 
 ```sh
 ssh -N -L 3001:127.0.0.1:3001 USER@HOST
@@ -58,13 +77,13 @@ On the boat computer, explicitly accept this access to enable Dockge. There is n
 sudo vesselstackctl apps dockge enable --accept-host-access
 ```
 
-On your own computer, run the following command.
+With secure access, select **Open** on Dockge, confirm your panel passphrase and create the first administrator account. For the optional SSH fallback, run the following command on your computer.
 
 ```sh
 ssh -N -L 5001:127.0.0.1:5001 USER@HOST
 ```
 
-Open [Dockge on this device](http://127.0.0.1:5001), claim the first administrator account and use a unique password. Keep Dockge off the boat network. Do not publish it through a proxy or remote access. Keep custom projects under `/var/lib/vesselstack-custom-stacks`. Keep custom storage outside both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA`.
+Open [Dockge on this device](http://127.0.0.1:5001), claim the first administrator account and use a unique password. Keep the direct Dockge port private. Do not publish it through an additional proxy or remote access. Keep custom projects under `/var/lib/vesselstack-custom-stacks`. Keep custom storage outside both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA`.
 
 **Operational impact**
 

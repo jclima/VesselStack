@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -7,7 +7,7 @@ const explicitToken = providedTokens.length > 0;
 const defaults = { ...state.values };
 
 const syncFields=['BOAT_NAME','BOAT_TYPE','BOAT_TIMEZONE','BOAT_UNITS','VESSELSTACK_USER','VESSELSTACK_ROOT','VESSELSTACK_DATA','VESSELSTACK_BACKUP','SIGNALK_MODE','SIGNALK_URL','SOCKETCAN_INTERFACE','VESSELSTACK_UNTRUSTED_INTERFACE','LAN_ACCESS','CONTROL_PANEL_HOST'];
-const syncChecks=['SIGNALK_VESSELTWIN_PRELOAD','SIGNALK_DATAPATH_AUTOCONFIG','SIGNALK_MARINE_BUNDLE','SOCKETCAN_ENABLE','AIS_ENABLE','VESSELSTACK_FIREWALL_ENABLE'];
+const syncChecks=['SIGNALK_VESSELTWIN_PRELOAD','SIGNALK_DATAPATH_AUTOCONFIG','SIGNALK_MARINE_BUNDLE','SOCKETCAN_ENABLE','AIS_ENABLE','VESSELSTACK_FIREWALL_ENABLE','SECURE_APP_ACCESS'];
 
 function clearDraft() {
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* Storage is unavailable. */ }
@@ -67,7 +67,7 @@ function restore() {
   }
   state.step = saved.step;
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
-  if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel())) state.step = 2;
+  if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
 }
 
 function needsPassphrase() {
@@ -85,6 +85,7 @@ const modeChoices = [
   ['native','Install Signal K on your computer'],
 ];
 const panelChoices = [['127.0.0.1','This computer only'],['0.0.0.0','Devices on your boat network']];
+const secureAccess = () => state.values.SECURE_APP_ACCESS === 'true';
 const networkPanel = () => state.values.CONTROL_PANEL_HOST !== '127.0.0.1';
 const lanChoices = [
   ['local','This computer only','Only your boat computer can open the dashboards. Signal K is still reachable on every network.'],
@@ -110,7 +111,7 @@ function lanText() {
   return choice[2];
 }
 function lanWarning() {
-  if (state.values.VESSELSTACK_FIREWALL_ENABLE !== 'true' || (state.values.LAN_ACCESS === 'local' && !networkPanel())) return '';
+  if (state.values.VESSELSTACK_FIREWALL_ENABLE !== 'true' || (state.values.LAN_ACCESS === 'local' && !networkPanel() && !secureAccess())) return '';
   const iface = esc(state.values.VESSELSTACK_UNTRUSTED_INTERFACE || 'wlan0');
   return `Devices that reach your boat computer over <code>${iface}</code> (usually Wi-Fi) are blocked from Grafana, InfluxDB, Prometheus, MQTT, Node-RED, NMEA 0183 (10110), Signal K, Home Assistant, Boat Chat and the Control Panel. Check which connection the firewall blocks under Advanced. Keep another way to connect.`;
 }
@@ -172,7 +173,7 @@ function advancedSettings() {
   const managed = v.SIGNALK_MODE !== 'existing';
   return `<details id="advanced"${state.advancedOpen ? ' open' : ''}><summary>Advanced</summary>
     <div><h3>Optional passphrases</h3>
-    ${networkPanel() ? '' : panelPassphrases(false)}
+    ${networkPanel() || secureAccess() ? '' : panelPassphrases(false)}
     <p>Choose a different passphrase for Boat Chat with at least 8 characters.</p>
     <div class="grid"><div>${pwField('CHAT_PASSPHRASE','Boat Chat crew passphrase')}</div>
     <div>${pwField('CHAT_PASSPHRASE2','Repeat Boat Chat passphrase')}</div></div>
@@ -200,15 +201,17 @@ function advancedSettings() {
 
 function accessPage() {
   const v = state.values;
-  const required = networkPanel();
+  const required = networkPanel() || secureAccess();
   return `<h2 tabindex="-1">Who can open it</h2>
-    ${selectField('CONTROL_PANEL_HOST','Who can open the Control Panel?',panelChoices,v.CONTROL_PANEL_HOST)}
-    ${required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
+    ${checkChoice('SECURE_APP_ACCESS','Secure app access','Open apps from your phone or laptop on the boat’s Wi-Fi, even without internet. Each device needs a one-time certificate check.')}
+    ${secureAccess() ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Existing direct dashboard links will stop working. Signal K keeps its own network settings.</p>' : ''}
+    <div${secureAccess()?' hidden':''}>${selectField('CONTROL_PANEL_HOST','Who can open the Control Panel?',panelChoices,v.CONTROL_PANEL_HOST)}</div>
+    ${secureAccess() ? panelPassphrases(true) : required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
       : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}
     ${needsPassphrase() ? `<div class="callout"><p>Enter your passphrases again after refreshing. Your other answers are saved.</p>
       ${!required || state.passphraseTyped.chat ? '<button type="button" id="skip-passphrases">Skip optional passphrases</button>' : ''}</div>` : ''}
-    ${selectField('LAN_ACCESS','Who should be able to reach the dashboards?',lanChoices,v.LAN_ACCESS)}
-    <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p>
+    <div${secureAccess()?' hidden':''}>${selectField('LAN_ACCESS','Who should be able to reach the dashboards?',lanChoices,v.LAN_ACCESS)}
+    <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p></div>
     <p id="lan-warning" class="callout"${lanWarning()?'':' hidden'}>${lanWarning()}</p>
     ${advancedSettings()}`;
 }
@@ -221,12 +224,12 @@ function reviewPage() {
   const signalSummary = v.SIGNALK_MODE === 'existing'
     ? `Signal K runs on your existing server at ${esc(v.SIGNALK_URL)}.`
     : `${v.SIGNALK_MODE === 'docker' ? 'VesselStack will run Signal K.' : 'Signal K will be installed directly on your boat computer.'} ${v.SIGNALK_VESSELTWIN_PRELOAD === 'true' ? 'If available, VesselTwin for Signal K will be included but switched off. Nothing is sent.' : 'VesselTwin for Signal K will not be included.'}`;
-  const dashboardSummary = v.LAN_ACCESS === 'local'
+  const dashboardSummary = secureAccess() ? 'Open dashboards from Apps in your secure Control Panel.' : v.LAN_ACCESS === 'local'
     ? 'You can open the dashboards only on this computer.'
     : v.LAN_ACCESS === 'all'
       ? 'You can open the dashboards and data services on your boat network.'
       : 'You can open the dashboards on your boat network.';
-  const panelSummary = v.CONTROL_PANEL_HOST === '127.0.0.1'
+  const panelSummary = secureAccess() ? 'your boat’s Wi-Fi using the secure address' : v.CONTROL_PANEL_HOST === '127.0.0.1'
     ? 'this computer only'
     : 'devices on your boat network';
   const done = d?.installer ? `<div class="callout saved" role="status"><strong>Configuration saved.</strong> Return to the terminal where you started the installer. It will check your settings and show what happens next.</div>`
@@ -236,6 +239,7 @@ function reviewPage() {
   return `<h2 tabindex="-1">Review</h2>
     <p>The setup wizard saves your settings in a private file. The installer creates access tokens, including the one for Boat Chat.</p>
     ${!d ? '<p>' + (state.system?.installer ? 'After saving, return to the installer in your terminal.' : 'After saving, you will see the installation commands.') + '</p>' : ''}
+    ${v.SECURE_APP_ACCESS === 'true' ? '<p class="callout"><strong>Secure app access is on.</strong> Scan the setup code after installation. Before trusting the certificate, compare its fingerprint with the one on the boat computer.</p>' : ''}
     <div class="grid">
     <div class="card"><strong>Your boat</strong><p>Boat name: ${esc(v.BOAT_NAME)}.<br>Boat type: ${esc(v.BOAT_TYPE)}.<br>Time zone: ${esc(v.BOAT_TIMEZONE)}.<br>Display units: ${esc(labelOf(unitChoices,v.BOAT_UNITS).split(' (')[0])}.</p></div>
     <div class="card"><strong>Signal K</strong><p>${signalSummary} ${v.SIGNALK_MODE !== 'existing' && v.SIGNALK_MARINE_BUNDLE === 'true' ? 'Marine apps and an anchor alarm are selected. ' : ''}NMEA 2000 is ${v.SOCKETCAN_ENABLE === 'true' ? 'on' : 'off'}, and USB AIS is ${v.AIS_ENABLE === 'true' ? 'on' : 'off'}.</p></div>
@@ -379,7 +383,7 @@ function problem() {
   if (issue || state.step < 2) return issue;
   const c = state.secrets;
   for (const [key, name, min, required, reenter] of [
-    ["PANEL_PASSPHRASE", "Control Panel", 12, networkPanel(), state.passphraseTyped.panel],
+    ["PANEL_PASSPHRASE", "Control Panel", 12, networkPanel() || secureAccess(), state.passphraseTyped.panel],
     ["CHAT_PASSPHRASE", "Boat Chat", 8, false, state.passphraseTyped.chat],
   ]) {
     const value = c[key], repeat = c[key+"2"];
@@ -418,12 +422,12 @@ function showProgress() {
 
 function skipPassphrases() {
   for (const key of Object.keys(state.secrets)) {
-    if (!networkPanel() || key.startsWith("CHAT_")) state.secrets[key] = "";
+    if ((!networkPanel() && !secureAccess()) || key.startsWith("CHAT_")) state.secrets[key] = "";
   }
-  state.passphraseTyped = { panel: networkPanel() && state.passphraseTyped.panel, chat: false };
+  state.passphraseTyped = { panel: (networkPanel() || secureAccess()) && state.passphraseTyped.panel, chat: false };
   persist();
   draw();
-  document.querySelector(networkPanel() ? "#PANEL_PASSPHRASE" : "#CONTROL_PANEL_HOST").focus();
+  document.querySelector(networkPanel() || secureAccess() ? "#PANEL_PASSPHRASE" : "#CONTROL_PANEL_HOST").focus();
 }
 
 function draw() {
@@ -434,10 +438,16 @@ function draw() {
   renderInstallCommands();
   if (state.step === 2) {
     const advanced = document.querySelector("#advanced");
-    if (needsPassphrase() && (!networkPanel() || state.passphraseTyped.chat)) advanced.open = true;
+    if (needsPassphrase() && ((!networkPanel() && !secureAccess()) || state.passphraseTyped.chat)) advanced.open = true;
     const skip = document.querySelector("#skip-passphrases");
     if (skip) skip.onclick = skipPassphrases;
     document.querySelector("#CONTROL_PANEL_HOST").addEventListener("change", () => {
+      if (secureAccess()) {
+        state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+        state.values.LAN_ACCESS = "local";
+        draw();
+        return;
+      }
       state.advancedOpen = advanced.open;
       storeCurrentStep();
       draw();
@@ -454,6 +464,10 @@ function draw() {
   const iface = document.querySelector("#VESSELSTACK_UNTRUSTED_INTERFACE");
   function refreshNetwork() {
     sync();
+    if (secureAccess()) {
+      state.values.LAN_ACCESS = "local";
+      state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+    }
     const note = document.querySelector("#lan-note");
     const warning = document.querySelector("#lan-warning");
     note.textContent = lanText();
@@ -467,6 +481,17 @@ function draw() {
     firewall.addEventListener("change", refreshNetwork);
     iface.addEventListener("input", refreshNetwork);
   }
+  const secure = document.querySelector("#SECURE_APP_ACCESS");
+  secure?.addEventListener("change", () => {
+    state.values.SECURE_APP_ACCESS = secure.checked ? "true" : "false";
+    if (secure.checked) {
+      state.values.LAN_ACCESS = "local";
+      state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+    }
+    persist();
+    draw();
+    document.querySelector("#SECURE_APP_ACCESS")?.focus();
+  });
   const mode = document.querySelector("#SIGNALK_MODE");
   mode?.addEventListener("change", () => {
     state.signalkChoiceTouched = true;

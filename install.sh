@@ -411,6 +411,9 @@ fi
 : "${ALERTS_ENABLE:=false}"
 : "${REMOTE_ACCESS:=off}"
 : "${REMOTE_PANEL_SERVE:=true}"
+: "${SECURE_APP_ACCESS:=false}"
+: "${SECURE_APP_PREFIX:=}"
+: "${SECURE_APP_BIND:=}"
 : "${ALERT_TELEGRAM_CHAT_IDS:=}"
 : "${ALERT_BATTERY_LOW_V:=}"
 : "${ALERT_BILGE_ENTITY:=}"
@@ -687,7 +690,7 @@ if ! [[ "$VESSELSTACK_BACKUP_KEEP" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$VESSELSTACK_BA
     exit 1
 fi
 for key in SOCKETCAN_ENABLE VESSELSTACK_CAN_CREATE_VCAN AIS_ENABLE VESSELSTACK_FIREWALL_ENABLE VESSELSTACK_FIREWALL_STRICT \
-    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE; do
+    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE SECURE_APP_ACCESS; do
     case "${!key}" in
         true|false) ;;
         *) echo "$key must be true or false" >&2; exit 1 ;;
@@ -838,6 +841,18 @@ fi
 component_disabled homepage || register_port Homepage "$HOMEPAGE_PORT"
 register_port BoatChat "$BOAT_CHAT_PORT"
 register_port ControlPanel "$CONTROL_PANEL_PORT"
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    register_port SecureSetup 9442
+    register_port SecurePanel 9443
+    [ "$CONTROL_PANEL_HOST" = 127.0.0.1 ] || { echo "Secure app access needs the Control Panel address set to 127.0.0.1." >&2; exit 1; }
+    VESSELSTACK_WEB_BIND_ADDRESS=127.0.0.1
+    VESSELSTACK_DATA_BIND_ADDRESS=127.0.0.1
+    HOMEASSISTANT_BIND_ADDRESS=127.0.0.1
+    NODERED_BIND_ADDRESS=127.0.0.1
+    BOAT_CHAT_HOST=127.0.0.1
+    BOAT_CHAT_HOST_FROM_CONFIG=x
+    echo "Secure app access keeps managed web ports local. Signal K keeps its own network settings."
+fi
 if [ "$AIS_ENABLE" = true ]; then
     register_port AISWeb "$AIS_WEB_PORT"
     register_port AISTCP "$AIS_TCP_PORT"
@@ -1172,6 +1187,9 @@ TELEGRAM_ENABLE
 ALERTS_ENABLE
 REMOTE_ACCESS
 REMOTE_PANEL_SERVE
+SECURE_APP_ACCESS
+SECURE_APP_PREFIX
+SECURE_APP_BIND
 ALERT_TELEGRAM_CHAT_IDS
 ALERT_BATTERY_LOW_V
 ALERT_BILGE_ENTITY
@@ -1736,6 +1754,22 @@ bluetooth_unavailable() {
     echo "WARN: $setting=auto is unavailable. $reason" >&2
 }
 
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    if [ ! -x /usr/bin/avahi-publish ] || [ ! -x /usr/sbin/avahi-daemon ]; then
+        install_bluetooth_packages avahi-daemon avahi-utils || {
+            echo "Install avahi-daemon and avahi-utils before offline setup for Secure app access." >&2
+            exit 1
+        }
+    fi
+    gateway_builder=golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
+    if ! docker image inspect "$gateway_builder" >/dev/null 2>&1; then
+        if [ "$OFFLINE" = true ]; then
+            echo "Load the offline bundle prepared with --with-gateway before enabling Secure app access." >&2
+            exit 1
+        fi
+        docker pull "$gateway_builder"
+    fi
+fi
 ha_bluetooth_ready=false
 signalk_bluetooth_ready=false
 if ha_bluetooth_wanted || signalk_bluetooth_wanted; then
@@ -2160,7 +2194,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 # not writable by anyone else: the panel and vesselstackctl load them as root.
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
-    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/apps_plan.py" "$SOURCE_ROOT/common/apps_catalog.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
+    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/apps_plan.py" "$SOURCE_ROOT/common/apps_catalog.py" "$SOURCE_ROOT/common/gateway.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
     "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/influx_tokens.py" "$SOURCE_ROOT/common/equipment.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
@@ -2179,7 +2213,7 @@ chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup \
+        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup gateway \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -3170,8 +3204,13 @@ fi
 # printed with manual instructions and never aborts the installation. With START=0 the
 # container is not touched; it picks the file up at its next start.
 env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
-    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-http sync || \
+    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-http sync || {
+    if [ "$SECURE_APP_ACCESS" = true ] && ! component_disabled homeassistant; then
+        echo "Secure app access stopped. VesselStack could not make Home Assistant private. Review its web settings or disable Home Assistant before trying again." >&2
+        exit 1
+    fi
     echo "WARN: could not apply HOMEASSISTANT_BIND_ADDRESS to Home Assistant; run: sudo vesselstackctl ha-http sync" >&2
+}
 
 # Home page (Homepage): render its configuration from the installed settings and refresh
 # HOMEPAGE_ALLOWED_HOSTS before any container starts. Your own tiles in
@@ -3379,6 +3418,28 @@ if [ "$START" -eq 0 ]; then
     fi
 fi
 
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    python3 -I -B - "$VESSELSTACK_ROOT" <<'PY_GATEWAY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from common import vesselstack_auth as auth, config_registry
+if not auth.AuthStore(root / "config" / auth.STORE_NAME).passphrase_set():
+    raise SystemExit("Set a Control Panel passphrase before enabling secure app access.")
+if config_registry.load_effective_chat_endpoint(root)["host"] != "127.0.0.1":
+    raise SystemExit("Boat Chat has its own network setting. Set its address to 127.0.0.1 in Boat Chat and retry.")
+PY_GATEWAY
+    install -d -m 0755 "$VESSELSTACK_ROOT/gateway"
+    docker run --pull never --rm --network none -v "$SOURCE_ROOT/gateway:/src:ro" \
+        -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \
+        "$gateway_builder" go build -trimpath -o /out/vesselstack-gateway main.go
+else
+    echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
+fi
+VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/installer/scripts/secure-app-gateway.sh" \
+    "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config/vesselstack.env"
+
 install_marker_finish
 
 echo "VesselStack rendered successfully at $VESSELSTACK_ROOT"
@@ -3386,8 +3447,6 @@ echo "Secrets are stored in mode-600 config files and were not printed."
 if [ "$NODERED_ENABLE" = true ]; then
     echo "Node-RED editor: http://$NODERED_BIND_ADDRESS:$NODERED_PORT (user admin), dashboards under /dashboard (user crew). Passphrases: sudo grep '^NODERED_.*_PASSWORD=' $VESSELSTACK_ROOT/config/vesselstack.env"
 fi
-echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
-
 # BEGIN firstrun-check
 # Signal K and Home Assistant let the first visitor create the admin/owner account.
 # Read-only probe: report unclaimed services, never create accounts, never fail the

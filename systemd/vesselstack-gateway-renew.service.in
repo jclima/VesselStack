@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the local VesselStack HTTPS certificate
+ConditionPathExists=/etc/vesselstack-gateway/config.json
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash @ROOT@/installer/scripts/secure-app-gateway.sh @ROOT@ @ROOT@/config/vesselstack.env renew
+UMask=0077

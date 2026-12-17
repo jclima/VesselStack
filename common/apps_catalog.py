@@ -126,7 +126,7 @@ def catalog(component_items, addon_status=None, settings=None):
             item.update(backup="Back up your custom projects separately. VesselStack only backs up Dockge’s own settings.",
                         setup="Dockge can control the entire boat computer. Ask your administrator to review the Apps guide before turning it on.")
         if app == "uptime-kuma":
-            item["setup"] = ("Use an SSH tunnel to port 3001. Open http://127.0.0.1:3001 on the connected device "
+            item["setup"] = ("Choose Secure app access in setup to open Uptime Kuma here. Alternatively use an SSH tunnel to port 3001 "
                              "and create the first account. Ask the person who set up your boat computer for help.")
         if app == "nodered":
             item["setup"] = "The editor can run code. Keep access private. Sign in as admin with the editor password from your boat computer."

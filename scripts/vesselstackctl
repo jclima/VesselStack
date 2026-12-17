@@ -1044,6 +1044,9 @@ start_stack() {
         systemctl start vesselstack-displays-bridge.service
     fi
     systemctl start vesselstack-control-panel.service
+    if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+        systemctl start vesselstack-gateway.service vesselstack-gateway-renew.timer
+    fi
     # A home page refresh that failed at boot (for example while a restore was being rolled back) runs again;
     # queued, because it waits for the lock this start holds. The page itself was rendered above.
     local refresh_unit=vesselstack-homepage-refresh.service  # (one unit, not a unit list)
@@ -3208,7 +3211,17 @@ ha_http_apply() {
 
 ha_http_command() {
     case "${1:-}" in
-        sync) ha_http_apply || { [ "$?" -eq 3 ] && return 0; return 1; } ;;
+        sync)
+            if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+                if homeassistant_uses_ui_http; then
+                    echo "This Home Assistant version manages HTTP in its own settings. VesselStack cannot enforce a private bind." >&2
+                    return 1
+                fi
+                ha_http_apply 127.0.0.1 || return 1
+                [ "$(ha_http_state)" = "managed:127.0.0.1" ] || return 1
+            else
+                ha_http_apply || { [ "$?" -eq 3 ] && return 0; return 1; }
+            fi ;;
         status)
             printf 'HOMEASSISTANT_BIND_ADDRESS=%s\nconfiguration.yaml: %s\n' \
                 "${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}" "$(ha_http_state)" ;;
@@ -4274,6 +4287,10 @@ see docs/NETWORK.md. 'vesselstackctl urls' shows how everything really listens.
 EOF
         return 0
     fi
+    if [ "${SECURE_APP_ACCESS:-false}" = true ] && [ "$preset" != local ]; then
+        echo "Disable Secure app access in setup before sharing web ports." >&2
+        return 1
+    fi
     read -r web data chat ha < <(lan_values "$preset") || {
         echo "Unknown LAN preset: $preset (use local, dashboards or all)" >&2; usage >&2; exit 2; }
     printf 'LAN access: %s -> %s\n' "$(lan_current_preset)" "$preset"
@@ -4415,6 +4432,10 @@ panel_access() {
         printf 'Browser URL: %s\n' "$panel_url"
         printf 'Token: sudo grep '\''^CONTROL_PANEL_TOKEN='\'' %s\n' "$panel_file"
         return 0
+    fi
+    if [ "$mode" = lan ] && [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+        echo "Secure app access keeps the Control Panel on loopback. Use the secure panel address instead." >&2
+        return 1
     fi
     case "$mode" in local) new_host=127.0.0.1 ;; lan) new_host=0.0.0.0 ;; esac
     printf 'Control panel access: %s -> %s (host=%s port=%s)\n' "$old_panel" "$mode" "$new_host" "$panel_port"
@@ -9678,6 +9699,14 @@ uninstall_stack() {
     uninstall_disable --now vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
     rm -f -- "$SYSTEMD_DIR/vesselstack-bluetooth@0.service" "$SYSTEMD_DIR/vesselstack-bluetooth@1000.service"
     uninstall_disable --now vesselstack-socketcan.service
+    if [ -f "$SYSTEMD_DIR/vesselstack-gateway.service" ]; then
+        uninstall_disable --now vesselstack-gateway-renew.timer vesselstack-gateway.service
+        rm -f -- "$SYSTEMD_DIR/vesselstack-gateway.service" "$SYSTEMD_DIR/vesselstack-gateway-renew."{service,timer} \
+            "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway" "$SYSTEM_ROOT/etc/vesselstack-gateway/"{config.json,server.key,server.crt}
+    fi
+    if [ "${purge:-0}" = 1 ]; then
+        rm -f -- "$SYSTEM_ROOT/etc/vesselstack-gateway/"{ca.key,ca.crt,name,lock}
+    fi
     uninstall_disable --now vesselstack-control-panel.service
     uninstall_disable --now vesselstack-displays-bridge.service
     if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then

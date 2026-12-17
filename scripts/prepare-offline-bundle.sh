@@ -2,7 +2,7 @@
 # Prepare (on a connected machine) or load (on the vessel) an offline install bundle.
 #
 #   prepare-offline-bundle.sh [--output DIR [--force]] [--platform TAG]... [--python-version X.Y]
-#                             [--native] [--image-platform linux/arm64] [--with-apps] [--list]
+#                             [--native] [--image-platform linux/arm64] [--with-apps] [--with-gateway] [--list]
 #   prepare-offline-bundle.sh --verify DIR     check MANIFEST.sha256 and the release version
 #   prepare-offline-bundle.sh --load DIR       verify, then `docker load` every image
 #
@@ -28,6 +28,7 @@ PLATFORMS=()
 PYTHON_VERSION=${VESSELSTACK_PIP_PYTHON_VERSION:-3.11}
 NATIVE=0
 WITH_APPS=0
+WITH_GATEWAY=0
 LIST_ONLY=0
 IMAGE_PLATFORM=${VESSELSTACK_IMAGE_PLATFORM:-linux/arm64}
 MODE=build
@@ -45,6 +46,7 @@ while [ $# -gt 0 ]; do
         --native) NATIVE=1; shift ;;
         --force) FORCE=1; shift ;;
         --image-platform) IMAGE_PLATFORM=$2; shift 2 ;;
+        --with-gateway) WITH_GATEWAY=1; shift ;;
         --with-apps) WITH_APPS=1; shift ;;
         --list) LIST_ONLY=1; shift ;;
         --verify) MODE=verify; BUNDLE=$2; shift 2 ;;
@@ -202,6 +204,9 @@ esac
 
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 IMAGES=$(image_list)
+if [ "$WITH_GATEWAY" -eq 1 ]; then
+    IMAGES=$(printf '%s\n' "$IMAGES" 'golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59')
+fi
 if [ "$WITH_APPS" -eq 1 ]; then
     # shellcheck disable=SC1091
     source "$ROOT/scripts/lib/apps-addons.sh"

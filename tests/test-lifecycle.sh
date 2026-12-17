@@ -2078,6 +2078,9 @@ grep -q 'made NO change\|VesselStack made NO change' "$TEST_ROOT/lan.stderr"
 grep -q '    server_host: 127.0.0.1' "$TEST_ROOT/lan.stderr"
 test "$(lan_value "$LAN_ROOT/config/vesselstack.env" VESSELSTACK_WEB_BIND_ADDRESS)" = 127.0.0.1
 grep -qx 'configuration.yaml: conflict' <<<"$(run_ctl_ha status)"
+echo SECURE_APP_ACCESS=true >> "$LAN_ROOT/config/vesselstack.env"
+if run_ctl_ha sync >/dev/null 2>&1; then echo "Secure mode accepted an unverified Home Assistant bind" >&2; exit 1; fi
+sed -i '/^SECURE_APP_ACCESS=/d' "$LAN_ROOT/config/vesselstack.env"
 run_lan dashboards >/dev/null 2>&1
 test "$(sha256sum "$HA_CFG")" = "$ha_before"
 sed -i '/^http:/,/^  server_port/d' "$HA_CFG"

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Disposable Linux tree and fake systemctl. Never configure host services.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+export VESSELSTACK_SYSTEM_ROOT="$sandbox"
+export PATH="$sandbox/bin:$PATH"
+root="$sandbox/root"
+cfg="$sandbox/etc/vesselstack-gateway"
+mkdir -p "$sandbox/bin" "$sandbox/etc/systemd/system" "$root"/{installer,config,gateway}
+ln -s "$repo/common" "$root/common"
+ln -s "$repo/systemd" "$root/installer/systemd"
+cp /bin/true "$root/gateway/vesselstack-gateway"
+cp /bin/true "$sandbox/bin/systemctl"
+settings="$root/config/vesselstack.env"
+cat > "$settings" <<'ENV'
+SECURE_APP_ACCESS=true
+SECURE_APP_BIND=192.168.10.5
+CONTROL_PANEL_PORT=9000
+SIGNALK_MODE=native
+ENV
+configure() {
+    bash "$repo/scripts/secure-app-gateway.sh" "$root" "$settings" "$@" > "$sandbox/output"
+}
+configure
+prefix=$(cat "$cfg/name")
+grep -F "https://$prefix.local:9443/" "$sandbox/output"
+grep -F '"panel": 9000' "$cfg/config.json" >/dev/null
+test "$(stat -c %a "$cfg/ca.key")" = 600
+test "$(stat -c %a "$cfg")" = 700
+for app in -dockge -uptime-kuma -signalk-native -boat-chat ''; do
+    openssl verify -CAfile "$cfg/ca.crt" -verify_hostname "$prefix$app.local" "$cfg/server.crt"
+done
+cp "$cfg/ca.crt" "$sandbox/initial.crt"
+configure
+cmp "$cfg/ca.crt" "$sandbox/initial.crt"
+configure renew
+echo SECURE_APP_ACCESS=false >> "$settings"
+configure
+test ! -e "$cfg/config.json"
+test ! -e "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+cmp "$cfg/ca.crt" "$sandbox/initial.crt"
+echo "Secure gateway certificate, settings, reapply and disable passed"

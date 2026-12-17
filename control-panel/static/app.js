@@ -48,7 +48,7 @@ const state = {
   releaseCheckedAt: "",
   rollbackPath: "",
   openSections: new Set(),
-  apps: { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
+  apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
 };
 
 const IDLE_POLL_MS = 15000;
@@ -217,15 +217,25 @@ function ask(spec) {
   $("#confirm-version-hint").textContent = example ? ` (for example ${example})` : "";
   $("#confirm-ha-releases").hidden = !spec.haReleases;
   versionInput.value = "";
+  const passphraseInput = $("#app-passphrase");
+  $("#confirm-passphrase-wrap").hidden = !spec.passphrase;
+  passphraseInput.value = "";
   const opener = document.activeElement;
   return new Promise((resolve) => {
     dialog.onclose = () => {
       dialog.onclose = null;
       const target = spec.returnFocus ? $(spec.returnFocus) : opener;
       if (target && target.isConnected !== false && typeof target.focus === "function") target.focus();
-      resolve(dialog.returnValue === "ok" ? (spec.version ? versionInput.value.trim() : true) : false);
+      const value = dialog.returnValue === "ok" ? (spec.passphrase ? passphraseInput.value : spec.version ? versionInput.value.trim() : true) : false;
+      passphraseInput.value = "";
+      resolve(value);
     };
     $("#confirm-ok").onclick = () => {
+      if (spec.passphrase && !passphraseInput.value) {
+        passphraseInput.setCustomValidity("Enter your panel passphrase.");
+        passphraseInput.reportValidity();
+        return;
+      }
       if (spec.version && !/^v?(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){1,2}(?:-alpine|-debian)?$/.test(versionInput.value.trim())) {
         versionInput.setCustomValidity(example ? `Enter an exact numbered version, for example ${example}.` : "Enter an exact numbered version.");
         versionInput.reportValidity();
@@ -235,10 +245,13 @@ function ask(spec) {
     };
     versionInput.setCustomValidity?.("");
     versionInput.oninput = () => versionInput.setCustomValidity("");
+    passphraseInput.setCustomValidity?.("");
+    passphraseInput.oninput = () => passphraseInput.setCustomValidity("");
     $("#confirm-cancel").onclick = () => dialog.close("cancel");
     // Escape closes the dialog without a return value: that is Cancel.
     dialog.returnValue = "";
     dialog.showModal();
+    if (spec.passphrase) passphraseInput.focus();
   });
 }
 
@@ -413,7 +426,7 @@ function lock(force = false) {
   clearTimeout(state.reconnectTimer);
   state.poller = null;
   // Sign this device out on the boat too; ignore failures, the local copy is dropped regardless.
-  if (state.device) api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
+  if (state.device || state.token) api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
   state.token = "";
   state.device = "";
   forgetDevice();
@@ -747,7 +760,7 @@ function renderPairing(result) {
     h("p", {}, "Or type this code on the sign-in screen: ", h("strong", { class: "mono", text: result.code })),
     h("p", { id: "pair-countdown", class: "small muted" }),
     result.tunnel ? h("p", { class: "small", text: "This service only listens on this computer. A phone cannot reach it directly: open an SSH tunnel, or run sudo vesselstackctl panel-access lan on the boat computer (Boat Chat: set BOAT_CHAT_HOST)." }) : null,
-    h("p", { class: "small muted", text: "Anyone who scans this before it expires gets a signed-in device. The link is plain HTTP on your boat network." }));
+    h("p", { class: "small muted", text: result.url.startsWith("https:") ? "Set up trust on the new device first. Anyone who scans this code before it expires can sign in." : "Anyone who scans this before it expires gets a signed-in device. The link is plain HTTP on your boat network." }));
   tick();
 }
 
@@ -840,6 +853,32 @@ function appLaunchUrl(item) {
   return `${location.protocol}//${host}:${port}/`;
 }
 
+function appGateway() { return state.apps.gateway || null; }
+function secureAppLaunch(item) {
+  const gateway = appGateway();
+  return Boolean(item?.secure_launch && gateway?.enabled && gateway?.secure && gateway?.url);
+}
+
+function renderAppGateway() {
+  const node = $("#apps-gateway");
+  const gateway = appGateway();
+  if (!node) return;
+  if (!gateway?.enabled) {
+    node.innerHTML = "<div class=msg><strong>Want to open private apps here?</strong> Choose Secure app access during VesselStack setup to use them on your boat’s Wi-Fi.</div>";
+    node.hidden = false;
+  } else if (gateway.unavailable) {
+    node.textContent = "Secure app access needs attention. Check the last installation in Updates before opening apps.";
+    node.hidden = false;
+  } else if (!gateway.secure) {
+    node.innerHTML = `<div class="msg"><strong>Open apps on your boat’s Wi-Fi</strong>
+      <p>First time here? <a href="${escapeHtml(gateway.setup_url)}" target="_blank" rel="noopener noreferrer">Set up secure access</a>.
+      Check the certificate against the code on your installation screen before trusting it.</p>
+      <details><summary>Show certificate fingerprint</summary><code>${escapeHtml(gateway.fingerprint?.match(/.{1,4}/g)?.join(" ") || "Unavailable")}</code></details>
+      <a class="button primary" href="${escapeHtml(gateway.url)}" target="_blank" rel="noopener noreferrer">Open secure panel ↗</a></div>`;
+    node.hidden = false;
+  } else node.hidden = true;
+}
+
 function formatAppUptime(seconds) {
   const value = Number(seconds);
   if (!Number.isFinite(value) || value < 0) return "Uptime unavailable";
@@ -885,6 +924,7 @@ function appButton(item, action) {
 }
 
 function appOpen(item) {
+  if (secureAppLaunch(item)) return `<button type="button" class="app-open" data-app-open="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(item.label)} in a new tab">Open <span aria-hidden="true">↗</span></button>`;
   const launch = item.status === "running" && appLaunchUrl(item);
   return launch ? `<a class="app-open" href="${launch}" aria-label="Open ${escapeHtml(item.label)} in a new tab"
     target="_blank" rel="noopener noreferrer">Open <span aria-hidden="true">↗</span></a>` : "";
@@ -978,8 +1018,10 @@ async function loadApps() {
     const payload = await api("/api/apps");
     if (request !== state.apps.request || !signedIn()) return;
     state.apps.items = payload.apps;
+    state.apps.gateway = payload.gateway || null;
     state.apps.loaded = true;
     appNotice("");
+    renderAppGateway();
     renderApps();
   } catch (error) {
     if (request !== state.apps.request || !signedIn()) return;
@@ -995,6 +1037,37 @@ async function loadApps() {
       state.apps.loading = false;
       grid.setAttribute("aria-busy", "false");
     }
+  }
+}
+
+async function openSecureApp(id) {
+  const item = appById(id);
+  const gateway = appGateway();
+  if (!item || !secureAppLaunch(item) || state.busy) return;
+  let passphrase = "";
+  if (id === "dockge") {
+    passphrase = await ask({ title: `Open ${appName(item)} securely`, intro: "Enter your panel passphrase for this one-time launch. It is sent only to the boat computer and is not saved.", ok: "Open securely", passphrase: true });
+    if (!passphrase) return;
+  }
+  const popup = window.open("", "_blank");
+  if (!popup) { appNotice("Your browser blocked the new tab. Allow pop-ups for this Control Panel, then try again.", "fail"); return; }
+  try {
+    popup.opener = null;
+    popup.document.title = "Opening " + appName(item);
+    popup.document.body.textContent = "Opening " + appName(item) + " securely…";
+    const result = await api("/api/apps/open", { method: "POST", body: JSON.stringify({ app: id, passphrase }) });
+    if (!result.ticket || !result.url) throw new Error("The secure app gateway did not return a complete launch reply. Try again.");
+    const target = new URL(result.url);
+    const expected = new URL("/__vs/open", gateway.url);
+    expected.hostname = expected.hostname.replace(/\.local$/, `-${id}.local`);
+    if (expected.protocol !== "https:" || expected.port !== "9443" || !expected.hostname.endsWith(".local") || target.href !== expected.href) throw new Error("The secure app gateway returned an unexpected launch address. Try again.");
+    const form = popup.document.createElement("form"); form.method = "POST"; form.action = target.toString(); form.target = "_self"; form.hidden = true;
+    const ticket = popup.document.createElement("input"); ticket.type = "hidden"; ticket.name = "ticket"; ticket.value = String(result.ticket); form.appendChild(ticket);
+    popup.document.body.appendChild(form); form.submit();
+  } catch (error) {
+    popup.close?.();
+    if (error.status === 401) requireReauth("Your session ended.");
+    else appNotice(error.message || "Could not open this app securely. Try again.", "fail");
   }
 }
 
@@ -3681,6 +3754,8 @@ $("#apps")?.addEventListener("click", (event) => {
   if (detail) { state.apps.returnFocus = detail.dataset.appDetail; state.apps.selected = detail.dataset.appDetail; state.apps.details = null; state.apps.eventQuery = ""; renderApps(); $("#app-detail-title")?.focus?.(); loadAppDetails(state.apps.selected); return; }
   const action = event.target.closest?.("[data-app-action]");
   if (action) { runAppAction(action.dataset.appId, action.dataset.appAction); return; }
+  const open = event.target.closest?.("[data-app-open]");
+  if (open) { openSecureApp(open.dataset.appOpen); return; }
   const settings = event.target.closest?.("[data-app-settings]");
   if (settings) {
     const session = state.session;

@@ -68,7 +68,9 @@ def review(path, app, action, addons, monitor_image):
         if app == "nodered" and not local:
             blockers.append("Keep the editor on this computer only. Check Node-RED in Settings.")
         if monitor:
-            items.append("Use an SSH tunnel to port 3001 and set up the first account there. No boat network access is added.")
+            items.append("Open Uptime Kuma from the secure Control Panel and create your first account."
+                         if settings.get("SECURE_APP_ACCESS") == "true" else
+                         "Enable Secure app access in setup or use an SSH tunnel to port 3001 for the first account.")
         if action == "add":
             image = monitor_image if monitor else versions.effective(app, settings.get(versions.BY_ID[app].setting, ""))
             present = versions.docker_image_present(image)

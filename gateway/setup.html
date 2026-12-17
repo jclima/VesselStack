@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0a2341">
+  <title>Set up secure VesselStack access</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f8fa;
+      --panel: #fff;
+      --panel-2: #eaf2f6;
+      --ink: #0a2341;
+      --muted: #526778;
+      --line: #d4e0e8;
+      --sea: #005c78;
+      --action: #005c78;
+      --sea-soft: #dceef3;
+      --focus: #006d89;
+      --shadow: 0 14px 34px rgba(10,35,65,.09);
+      font-family: "Public Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      line-height: 1.5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0a1826; --panel: #10253a; --panel-2: #173247;
+        --ink: #eaf2f6; --muted: #b3c5d0; --line: #36536a;
+        --sea: #72c6ce; --action: #005c78; --sea-soft: #173d50; --focus: #72c6ce;
+        --shadow: 0 14px 34px rgba(0,0,0,.35);
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    main { width: min(100% - 2rem, 60rem); margin: 0 auto; padding: 2rem 0 3rem; }
+    .top { display: flex; align-items: center; gap: .8rem; margin-bottom: 2rem; }
+    .mark { width: 2.7rem; height: 2.7rem; border-radius: .8rem; box-shadow: 0 5px 14px rgba(10,35,65,.18); }
+    .mark svg { display: block; width: 100%; height: 100%; }
+    .eyebrow { margin: 0 0 .35rem; color: var(--sea); font-size: .74rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+    .brand { font-weight: 800; font-size: 1.05rem; }
+    .card { padding: clamp(1.2rem, 4vw, 2.1rem); background: var(--panel); border: 1px solid var(--line); border-radius: 1rem; box-shadow: var(--shadow); }
+    h1, h2 { font-family: Archivo, ui-sans-serif, system-ui, sans-serif; line-height: 1.12; letter-spacing: -.025em; }
+    h1 { margin: .1rem 0 .8rem; font-size: clamp(1.8rem, 5vw, 2.7rem); }
+    h2 { margin: 0 0 .65rem; font-size: 1.35rem; }
+    p { margin: .3rem 0 1rem; color: var(--muted); }
+    .lead { max-width: 45rem; font-size: 1.08rem; }
+    .notice { margin: 1.4rem 0; padding: 1rem 1.1rem; background: var(--sea-soft); border: 1px solid var(--focus); border-radius: .75rem; }
+    .notice p { margin: 0; color: var(--ink); }
+    .cert { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1.5rem 0; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: .75rem; }
+    .cert p { margin: 0; font-size: .9rem; }
+    .download, .signin { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: .65rem 1rem; border-radius: .5rem; font-weight: 750; text-decoration: none; }
+    .download { background: var(--action); color: #fff; white-space: nowrap; }
+    .signin { border: 1px solid var(--sea); color: var(--sea); }
+    .download:focus-visible, .signin:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+    details { margin-top: .65rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: .75rem; }
+    summary { min-height: 48px; padding: .75rem 1rem; cursor: pointer; font-weight: 750; }
+    details p { margin: 0; padding: 0 1rem 1rem; font-size: .92rem; }
+    .footer { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: .82rem; }
+    .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
+    @media (max-width: 600px) {
+      main { width: min(100% - 1rem, 60rem); padding-top: 1rem; }
+      .cert { align-items: stretch; flex-direction: column; }
+      .download, .signin { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div class="mark" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="VesselStack"><rect width="256" height="256" rx="48" fill="#0A2341"/><path d="M72 68H184l-9 26H81Z" fill="#49C6E7"/><path d="M90 32H166l-8 24H98Z" fill="#018DB3"/><path d="M40 110Q84 98 128 114V198Q76 188 56 136Z" fill="#fff"/><path d="M216 110Q172 98 128 114V198Q180 188 200 136Z" fill="#DDEEF9"/><path d="M0 184Q64 160 128 184T256 184V256H0Z" fill="#018DB3"/><path d="M0 218Q64 194 128 218T256 218V256H0Z" fill="#49C6E7"/></svg>
+      </div>
+      <div><p class="eyebrow">Secure boat access</p><div class="brand">VesselStack</div></div>
+    </header>
+    <section class="card" aria-labelledby="title">
+      <p class="eyebrow">One-time setup</p>
+      <h1 id="title">Set up a trusted connection</h1>
+      <p class="lead">Your device needs a certificate to recognize this boat computer when you’re offline. Set it up once on each phone or laptop.</p>
+      <div class="notice"><p><strong>Check before you trust</strong><br>Open the downloaded certificate’s details. Compare its SHA-256 fingerprint with the code on the boat computer’s installation screen. If you can’t check every pair, stop and ask the installer for help.</p></div>
+      <div class="cert"><p><strong>Download the boat certificate</strong><br><span class="mono">ca.crt</span> verifies this boat computer offline.</p><a class="download" href="/ca.crt" download>Download certificate</a></div>
+      <h2>Install it on your device</h2>
+      <details><summary>iPhone or iPad</summary><p>Download <span class="mono">ca.crt</span>. Open it from Files and install the profile in Settings. Enable full trust under Certificate Trust Settings.</p></details>
+      <details><summary>Mac</summary><p>Open the file with Keychain Access. Add it to the System keychain and set it to Always Trust after checking the installer fingerprint.</p></details>
+      <details><summary>Android</summary><p>Download the file and open it from Settings. Choose CA certificate and follow your device’s screen-lock confirmation.</p></details>
+      <details><summary>Windows</summary><p>Open the file and choose Install Certificate. Select Current User and place it in Trusted Root Certification Authorities.</p></details>
+      <p style="margin-top:1.5rem">After installation, use this address to sign in.</p>
+      <a class="signin mono" href="https://{{.Prefix}}.local:9443/">https://{{.Prefix}}.local:9443/</a>
+      <p class="footer">Bookmark the secure panel. If you see a certificate warning, stop and check the address, date and certificate.</p>
+    </section>
+  </main>
+</body>
+</html>
