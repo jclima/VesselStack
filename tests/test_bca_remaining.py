@@ -143,11 +143,12 @@ class DockRadiusTests(unittest.TestCase):
 class UnitTests(unittest.TestCase):
     def test_convert_rejects_unknown_pairs(self):
         with self.assertRaises(ValueError):
-            display_units.convert(1.0, "bar", "psi")
+            display_units.convert(1.0, "furlong", "psi")
+        self.assertAlmostEqual(display_units.convert(1.0, "bar", "psi"), 14.5038, places=3)
         self.assertEqual(5.0, display_units.convert(5.0, "psi", "psi"))
 
     def test_unknown_source_unit_pair_is_left_unconverted(self):
-        self.assertEqual(3.0, display_units.display_value("environment.outside.pressure", 3.0, "metric", "bar"))
+        self.assertAlmostEqual(display_units.display_value("environment.outside.pressure", 1.0, "metric", "bar"), 1000.0)
 
     def test_fallback_labels_do_not_misreport(self):
         self.assertEqual("psi", display_units.unit_for_measurement("propulsion.port.coolantPressure", "us_customary"))

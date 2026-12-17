@@ -141,13 +141,24 @@ class PromptPreferenceTests(unittest.TestCase):
                         prompt = app.system_prompt()
                 self.assertEqual(" ".join(prompt.split()).count(key), 1, name)
 
-    def test_stale_canonical_key_keeps_authoritative_source_label(self) -> None:
+    def test_stale_canonical_key_preserves_source_while_rendering_selected_units(self) -> None:
         context = {"ha_telemetry": {"matched": [{"entity_id": "sensor.temp", "unit": "°C", "state": "20"}]},
                    "influx_history": {"units": {"sensor.temp": "F"}}, "question_type": {}}
-        with mock.patch.object(app, "setting_value", side_effect=lambda key, default=None: "us_customary" if key == "BOAT_UNITS" else default):
-            prompt = app.build_prompt("temperature", context)
-        encoded = json.loads(prompt.split("Boat context JSON:\n", 1)[1].split("\n\nResponse mode:", 1)[0])
-        self.assertEqual(encoded["ha_telemetry"]["matched"][0]["unit"], "°C")
+        source = context["ha_telemetry"]["matched"][0]
+
+        def encoded_prompt(units: str) -> dict:
+            with mock.patch.object(app, "setting_value", side_effect=lambda key, default=None: units if key == "BOAT_UNITS" else default):
+                prompt = app.build_prompt("temperature", context)
+            return json.loads(prompt.split("Boat context JSON:\n", 1)[1].split("\n\nResponse mode:", 1)[0])
+
+        customary = encoded_prompt("us_customary")
+        self.assertEqual(customary["ha_telemetry"]["matched"][0]["state"], "68.0")
+        self.assertEqual(customary["ha_telemetry"]["matched"][0]["unit"], "F")
+        metric = encoded_prompt("metric")
+        self.assertEqual(metric["ha_telemetry"]["matched"][0]["state"], "20")
+        self.assertEqual(metric["ha_telemetry"]["matched"][0]["unit"], "°C")
+        self.assertEqual(source["unit"], "°C")
+        self.assertEqual(source["state"], "20")
 
     def test_nautical_units_remain_unchanged_in_normalized_context(self) -> None:
         context = {"current_telemetry": {"navigation.speedOverGround": {"value": 12, "unit": "kn"}}, "question_type": {}}

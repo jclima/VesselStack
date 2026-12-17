@@ -589,6 +589,39 @@ def drive(answers, values=None, facts=None, strict=False):
 
 # One Enter for each question of an all-default walk (see SECTIONS), the advanced gate, then the review choice.
 class CliWizardTests(unittest.TestCase):
+    def test_dimensions_follow_display_units_but_store_canonical_metres(self):
+        values = wizard.DEFAULTS.copy()
+        values.update({"BOAT_UNITS": "us_customary", "BOAT_LOA_M": "12.192", "BOAT_BEAM_M": "3.2004"})
+        script = Scripted([""], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        wizard.ask_field(session, wizard.FIELD_INDEX["BOAT_LOA_M"])
+        self.assertIn("Length overall (decimal feet) [40 ft]", script.text)
+        self.assertEqual(values["BOAT_LOA_M"], "12.192", "Enter preserves the exact canonical value")
+
+        script = Scripted(["40"], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        wizard.ask_field(session, wizard.FIELD_INDEX["BOAT_LOA_M"])
+        self.assertEqual(values["BOAT_LOA_M"], "12.192")
+
+        values["BOAT_UNITS"] = "metric"
+        script = Scripted(["3.2004"], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        wizard.ask_field(session, wizard.FIELD_INDEX["BOAT_BEAM_M"])
+        self.assertEqual(values["BOAT_BEAM_M"], "3.2004")
+        script = Scripted(["-"], strict=True)
+        session = wizard.Session(script.console(), values, {})
+        wizard.ask_field(session, wizard.FIELD_INDEX["BOAT_BEAM_M"])
+        self.assertEqual(values["BOAT_BEAM_M"], "")
+
+    def test_dimension_set_and_validation_remain_metres(self):
+        values = wizard.DEFAULTS.copy()
+        wizard.apply_settings(values, ["BOAT_LOA_M=12.192", "BOAT_BEAM_M=3.2004"])
+        self.assertEqual((values["BOAT_LOA_M"], values["BOAT_BEAM_M"]), ("12.192", "3.2004"))
+        wizard.apply_settings(values, ["BOAT_BEAM_M=100"])
+        self.assertEqual(values["BOAT_BEAM_M"], "100")
+        with self.assertRaisesRegex(ValueError, "BOAT_BEAM_M"):
+            wizard.apply_settings(values, ["BOAT_BEAM_M=100.001"])
+
     def test_existing_network_enabled_base_skips_blank_panel_passphrase_even_after_edit(self):
         values = dict(wizard.DEFAULTS, CONTROL_PANEL_HOST="0.0.0.0", CONTROL_PANEL_PASSPHRASE_HASH="")
         script = Scripted([""] * 100 + ["s"], strict=True)

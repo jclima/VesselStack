@@ -100,6 +100,10 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 2. Follow the [getting started guide](docs/GETTING_STARTED.md) at the dock. Install VesselStack and [create your owner accounts](docs/GETTING_STARTED.md#finish-setup) before joining a shared network.
 3. Open the Control Panel and [check your first reading](docs/GETTING_STARTED.md#see-your-first-reading). Compare the value, units and time with your instrument.
 
+The Control Panel and terminal wizard accept length and beam in decimal feet by default, or metres when you choose Metric. The `BOAT_LOA_M` and `BOAT_BEAM_M` settings in env files and `--set` always use metres. To verify, switch units and back in Settings. Your saved dimensions stay the same.
+
+Boat Chat converts known Home Assistant readings to your preferred units, honours explicit units in history questions and compares port and starboard readings in the same unit. Conversion is presentation-only: source values and labels remain unchanged in stored readings.
+
 **Pair a phone.** Use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 
 **Use a custom network name.** By default, both apps reject addresses found only through a name lookup. Add the custom name to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. This does not add the name to pairing links. The [0.14.0 notes](CHANGELOG.md#0140---2026-12-16) cover startup, `/etc/hosts` and how buttons fit on small screens.

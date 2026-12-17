@@ -75,6 +75,26 @@ class DisplayUnitsTests(unittest.TestCase):
         self.assertEqual(u.unit_for_measurement("propulsion.port.fuel.rate", "metric", "gal/h"), "L/h")
         self.assertAlmostEqual(u.display_value("sensor.pressure", 1000, "metric", "hPa"), 100.0)
 
+    def test_display_state_converts_numeric_strings_and_preserves_invalid_states(self):
+        u = self.units
+        value, unit = u.display_state("sensor.temperature", "20", "°C", "us_customary")
+        self.assertEqual((value, unit), (68.0, "F"))
+        value, unit = u.display_state("sensor.temperature", "20", "°C", "metric")
+        self.assertEqual((value, unit), ("20", "°C"))
+        value, unit = u.display_state("sensor.fuel_rate", "10", "gph", "metric")
+        self.assertAlmostEqual(value, 37.8541, places=4)
+        self.assertEqual(unit, "L/h")
+        for raw in ("unavailable", "not-a-number", "NaN"):
+            self.assertEqual(u.display_state("sensor.temperature", raw, "°C", "us_customary"), (raw, "°C"))
+        self.assertEqual(u.display_state("sensor.temperature", "20", "mystery", "metric"), ("20", "mystery"))
+
+    def test_normalize_context_converts_string_home_assistant_states(self):
+        source = {"entity_id": "sensor.temperature", "state": "20", "unit": "°C"}
+        normalized = self.units.normalize_context(source, "us_customary")
+        self.assertEqual((normalized["state"], normalized["unit"]), ("68.0", "F"))
+        unchanged = self.units.normalize_context({"entity_id": "sensor.temperature", "state": "unavailable", "unit": "°C"}, "us_customary")
+        self.assertEqual(unchanged["state"], "unavailable")
+
     def test_unknown_and_missing_source_units_are_preserved(self):
         u = self.units
         self.assertEqual(u.display_value("sensor.coolant_temp", 68, "metric", "mystery"), 68)
@@ -103,6 +123,23 @@ class DisplayUnitsTests(unittest.TestCase):
         self.assertEqual(normalized["propulsion_24h"]["units"]["fuel.rate"], "L/h")
         self.assertAlmostEqual(normalized["propulsion_24h"]["summary"]["propulsion.port.fuel.rate"]["avg"], 3.785411, places=5)
         self.assertEqual(source["propulsion_24h"]["summary"]["propulsion.port.fuel.rate"]["avg"], 1.0)
+
+    def test_known_bar_conversion_and_fuel_liters_win_collision(self):
+        self.assertAlmostEqual(self.units.convert(1.0, "bar", "kPa"), 100.0)
+        source = {"totals": {"fuel_liters": 4.0, "fuel_gallons": 1.0}}
+        normalized = self.units.normalize_context(source, "metric")
+        self.assertEqual(normalized["totals"]["fuel_liters"], 4.0)
+
+    def test_side_comparisons_follow_declared_source_unit_in_both_preferences(self):
+        source = {"port_measurement": "sensor.port_temperature", "comparison_unit": "°C",
+                  "all_aligned_samples": {"port_avg": 20.0, "starboard_avg": 30.0, "starboard_minus_port": 10.0}}
+        customary = self.units.normalize_context(source, "us_customary")
+        self.assertEqual(customary["comparison_unit"], "F")
+        self.assertAlmostEqual(customary["all_aligned_samples"]["port_avg"], 68.0)
+        self.assertAlmostEqual(customary["all_aligned_samples"]["starboard_minus_port"], 18.0)
+        metric = self.units.normalize_context(customary, "metric")
+        self.assertEqual(metric["comparison_unit"], "°C")
+        self.assertAlmostEqual(metric["all_aligned_samples"]["starboard_avg"], 30.0)
 
 
 if __name__ == "__main__":

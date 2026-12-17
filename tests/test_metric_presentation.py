@@ -326,13 +326,37 @@ class MetricPresentationTests(unittest.TestCase):
             focus = APP.complex_answer_focus("what was the maximum temperature", history)
             self.assertEqual(focus["extrema"][0]["value"], "21")
 
-    def test_actual_history_direct_answer_preserves_ha_celsius_in_us_preference(self):
+    def test_actual_history_direct_answer_converts_ha_celsius_to_us_preference(self):
         ha = {"matched": [{"entity_id": "sensor.air_temperature", "unit": "°C"}]}
         rows = {APP.INFLUX_HISTORY_BUCKET: [], APP.INFLUX_HOME_ASSISTANT_BUCKET: [{"_time": "2026-01-01T00:00:00Z", "_measurement": "sensor.air_temperature", "_value": "20"}]}
         with mock.patch.dict(os.environ, {"BOAT_UNITS": "us_customary"}, clear=False):
             history = self._history(rows, ha)
             answer = APP.answer_from_generic_history({"question_type": {"generic_history": True}, "influx_history": history, "match_tokens": ["temperature"]})
-        self.assertIn("20 °C", answer)
+        self.assertIn("68 F", answer)
+        bucket = history["buckets"][APP.INFLUX_HOME_ASSISTANT_BUCKET]
+        self.assertEqual(bucket["numeric_summary"]["sensor.air_temperature"]["avg"], 20.0)
+        self.assertEqual(bucket["units"]["sensor.air_temperature"], "°C")
+        self.assertEqual(bucket["chart_series"][0]["unit"], "F")
+        self.assertEqual(bucket["chart_series"][0]["points"][0]["value"], 68.0)
+
+    def test_metric_fuel_economy_prefers_litres_and_formats_computed_values(self):
+        context = {
+            "question_type": {"fuel_economy": True},
+            "fuel_economy": {
+                "running_minutes": 60,
+                "label": "the retained period",
+                "sample_counts": {"matched_minutes": 60},
+                "totals": {"fuel_liters": 10.0, "fuel_gallons": 2.64, "distance_nm": 20.0},
+                "economy": {"nm_per_gallon": 7.571, "gallons_per_nm": 0.132},
+                "first_running_sample_local": "2026-01-01 00:00",
+                "last_running_sample_local": "2026-01-01 01:00",
+            },
+        }
+        with mock.patch.dict(os.environ, {"BOAT_UNITS": "metric"}, clear=False):
+            answer = APP.answer_from_fuel_economy(context)
+        self.assertIn("10 L", answer)
+        self.assertNotIn("10.000000", answer)
+        self.assertNotIn("2.639999", answer)
 
     def test_ha_fahrenheit_and_unknown_units_are_not_guessed(self):
         ha = {"matched": [
