@@ -64,6 +64,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 [VesselStack 0.14.2](https://github.com/jclima/VesselStack/releases/tag/v0.14.2) adds existing Signal K detection, selected-unit presentation and delivery tooling. Read the [release notes](CHANGELOG.md#0142---2026-12-17) and [upgrade checks](docs/UPDATING.md#upgrading-to-0142) before updating. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) for the stable release channel.
 
 Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
+The owner approved stable publication with these checks pending for 0.14.2.
 
 ## What you can do
 

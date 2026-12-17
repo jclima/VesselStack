@@ -122,7 +122,7 @@ live instrument and live Signal K delivery checks are pending; see the
   services when applied; its preview does not connect to the Pi.
 - **Verify.** Run `sudo vesselstackctl doctor`, check the existing Signal K status,
   compare a dimension and reading in the selected units with the instrument, and
-  complete the physical/live checks before any stable promotion.
+  The owner approved stable publication with the physical/live checks pending for 0.14.2.
 - **Rollback.** Restore the verified pre-update backup using [Rollback](#rollback).
   Downgrades are refused. Unit presentation can be changed back without changing
   stored source values.
