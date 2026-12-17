@@ -10,9 +10,10 @@ HARNESS = r"""
 const assert = require("node:assert/strict");
 const script = new (require("node:vm").Script)(
   require("node:fs").readFileSync("wizard/app.js", "utf8") +
-  "\nthis.wizard = {pages, state, stepNames, navNames, persist, problem, renderInstallCommands};"
+  "\nthis.wizard = {pages, state, stepNames, navNames, persist, problem, renderInstallCommands, loadSystem};"
 );
 let draft;
+let fetchResponse;
 function load(elements = {}) {
   const node = {addEventListener() {}};
   const context = {
@@ -24,7 +25,7 @@ function load(elements = {}) {
       createElement: tagName => ({tagName, className: "", textContent: "", nodeType: 1}),
       createTextNode: textContent => ({textContent, nodeType: 3}),
     },
-    fetch: () => new Promise(() => {}), // Leave the system check pending.
+    fetch: () => fetchResponse ? Promise.resolve({ok: true, status: 200, json: () => Promise.resolve(fetchResponse)}) : new Promise(() => {}),
   };
   script.runInNewContext(context);
   return context.wizard;
@@ -148,4 +149,24 @@ for (const [step, target] of [0, 0, 0, 2, 1, 2, 3].entries()) {
 }
 draft = JSON.stringify({version:1, token:"test-token", step:6, values:{CONTROL_PANEL_HOST:"0.0.0.0"}});
 assert.equal(load().state.step, 2);
+""")
+
+    def test_verified_signalk_preselects_only_on_a_fresh_token(self):
+        self.run_node(r"""
+(async () => {
+  draft = null;
+  fetchResponse = {signalk: {verified: true, url: "http://127.0.0.1:3000"}, docker: true, compose: true, interfaces: [], can0: false};
+  let wizard = load();
+  await wizard.loadSystem();
+  assert.equal(wizard.state.values.SIGNALK_MODE, "existing");
+  assert.equal(wizard.state.signalkAutoSelected, true);
+  assert.match(wizard.pages[0](), /Existing mode is preselected/);
+
+  draft = JSON.stringify({version: 2, token: "test-token", values: {SIGNALK_MODE: "docker", SIGNALK_URL: "http://127.0.0.1:3000"}, step: 0});
+  wizard = load();
+  await wizard.loadSystem();
+  assert.equal(wizard.state.values.SIGNALK_MODE, "docker");
+  assert.equal(wizard.state.signalkAutoSelected, false);
+  assert.doesNotMatch(wizard.pages[0](), /Existing mode is preselected/);
+})();
 """)

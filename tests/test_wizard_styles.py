@@ -9,7 +9,8 @@ APP = (Path(__file__).resolve().parents[1] / "wizard" / "app.js").read_text()
 
 class WizardStylesTests(unittest.TestCase):
     def test_signal_k_mode_choices_and_help_copy(self):
-        self.assertIn("['docker','VesselStack runs Signal K (recommended)']", APP)
+        self.assertIn("['docker','VesselStack runs Signal K']", APP)
+        self.assertNotIn("VesselStack runs Signal K (recommended)", APP)
         self.assertIn("['existing','Use your existing Signal K server']", APP)
         self.assertIn("['native','Install Signal K on your computer']", APP)
         self.assertIn("Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.", APP)

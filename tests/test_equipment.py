@@ -322,6 +322,58 @@ class FeedReadTests(unittest.TestCase):
             base + "/electrical/batteries", base + "/propulsion", base + "/environment/wind/speedApparent",
             base + "/environment/depth/belowTransducer", base + "/navigation/speedThroughWater"})
 
+    def test_existing_signalk_discovery_verifies_local_server_without_following_advertised_addresses(self):
+        document = {"endpoints": {"v1": {
+            "version": "2.38.0",
+            "signalk-http": "http://198.51.100.25:3000/signalk/v1/api/",
+            "signalk-ws": "ws://198.51.100.25:3000/signalk/v1/stream",
+            "signalk-tcp": "tcp://198.51.100.25:8375",
+        }}, "server": {"id": "signalk-server-node", "version": "2.38.0"}}
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                body = json.dumps(document).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        endpoint = self.serve(Handler)
+        url = f"http://127.0.0.1:{endpoint[2]}"
+        result = panel_equipment.discover_signalk({"SIGNALK_URL": url})
+        self.assertEqual((result["verified"], result["state"]), (True, "running"))
+        self.assertEqual(seen, ["/signalk"])
+
+    def test_existing_signalk_discovery_reports_auth_offline_and_invalid_safely(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            status = 401
+            body = b"{}"
+            def do_GET(self):
+                self.send_response(self.status)
+                self.send_header("Content-Length", str(len(self.body)))
+                self.end_headers()
+                self.wfile.write(self.body)
+
+            def log_message(self, *args):
+                pass
+
+        endpoint = self.serve(Handler)
+        base = f"http://127.0.0.1:{endpoint[2]}"
+        auth = panel_equipment.discover_signalk({"SIGNALK_URL": base})
+        self.assertIn("401/403", auth["message"])
+        Handler.status, Handler.body = 200, b'{"endpoints":{"v1":{}}}'
+        invalid = panel_equipment.discover_signalk({"SIGNALK_URL": base})
+        self.assertIn("invalid", invalid["message"])
+        offline = panel_equipment.discover_signalk({"SIGNALK_URL": "http://127.0.0.1:1"})
+        self.assertIn("unavailable", offline["message"])
+        unsupported = panel_equipment.discover_signalk({"SIGNALK_URL": "http://boat.local:3000"})
+        self.assertIn("local IP address", unsupported["message"])
+
 
 class TextTests(unittest.TestCase):
     BAD = ("a\u009bb", "a\u007fb", "a‮b", "a b", "a b", "a​b", "a\ud800b", "ab", "a͸b", "a\nb")

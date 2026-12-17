@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Loopback-only first-run configuration wizard for VesselStack."""
 
-import argparse, contextlib, hmac, importlib.util, ipaddress, json, os, platform, re, secrets, shlex, shutil, socketserver, subprocess, sys, threading
+import argparse, contextlib, hmac, http.client, importlib.util, ipaddress, json, os, platform, re, secrets, shlex, shutil, socketserver, subprocess, sys, threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parent
@@ -71,12 +72,57 @@ def compose_available():
         return subprocess.run(["docker","compose","version"], timeout=4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired): return False
 
-def system_report():
+def probe_signalk(host="127.0.0.1", port=3000, timeout=0.8, max_body=65536):
+    """Return a verified local Signal K base URL, or None.
+
+    This deliberately uses a direct HTTPConnection. It does not follow redirects,
+    consult proxy settings, or send credentials. Only the discovery document's
+    endpoints.v1 signalk-http/signalk-ws entries count as Signal K evidence.
+    """
+    connection = None
+    try:
+        connection = http.client.HTTPConnection(host, port, timeout=timeout)
+        connection.request("GET", "/signalk", headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return None
+        body = response.read(max_body + 1)
+        if len(body) > max_body:
+            return None
+        document = json.loads(body.decode("utf-8"))
+        if not isinstance(document, dict):
+            return None
+        endpoint_root = document.get("endpoints", {})
+        if not isinstance(endpoint_root, dict):
+            return None
+        endpoints = endpoint_root.get("v1", {})
+        if not isinstance(endpoints, dict):
+            return None
+        candidates = (endpoints.get("signalk-http"), endpoints.get("signalk-ws"))
+        for candidate in candidates:
+            if not isinstance(candidate, str) or len(candidate) > 2048:
+                continue
+            parsed = urlsplit(candidate)
+            if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.netloc or parsed.username or parsed.password:
+                continue
+            # Never trust an advertised host. Discovery was made against this
+            # local server, so keep the verified local base address.
+            return f"http://{host}:{port}"
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError, http.client.HTTPException, RecursionError):
+        return None
+    finally:
+        if connection is not None:
+            try: connection.close()
+            except OSError: pass
+    return None
+
+def system_report(*, probe=True):
     # Exclude container/VPN/bridge names: they add noise and can expose local
     # topology in support screenshots. Only installation-relevant links belong
     # in the browser inventory.
     interfaces=sorted(p.name for p in Path("/sys/class/net").glob("*") if p.name.startswith(("eth","en","wlan","wl","can")))
-    return {"architecture":platform.machine(),"os":platform.platform(),"docker":bool(shutil.which("docker")),"compose":compose_available(),"interfaces":interfaces,"can0":"can0" in interfaces,"memory_gib":round(os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_PHYS_PAGES")/2**30,1),"output":str(OUTPUT)}
+    signalk_url = probe_signalk() if probe else None
+    return {"architecture":platform.machine(),"os":platform.platform(),"docker":bool(shutil.which("docker")),"compose":compose_available(),"interfaces":interfaces,"can0":"can0" in interfaces,"memory_gib":round(os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_PHYS_PAGES")/2**30,1),"output":str(OUTPUT),"signalk":{"verified":bool(signalk_url),"url":signalk_url or ""}}
 
 def normalize_units(value):
     """Older wizards offered "nautical"; it is read as metric (knots and nautical miles are kept anyway)."""
@@ -364,8 +410,8 @@ SECTIONS=[
   F("VESSELSTACK_BACKUP","Backup folder","Where backups are written; removable media is best.",advanced=True,required=True,check=_backup_path),
   F("VESSELSTACK_DISABLED_COMPONENTS","Disabled core components","Managed by the Control Panel or vesselstackctl; this membership is preserved by the wizard.",advanced=True,when=lambda s:False)]},
  {"title":"Signal K (the boat data hub)","intro":"Signal K collects data from your instruments and serves it to everything else.","fields":[
-  F("SIGNALK_MODE","How should Signal K run?","docker: VesselStack installs and manages Signal K in a container (recommended) and can include the VesselTwin plugin. existing: you already run Signal K elsewhere and VesselStack does not modify its plugins. native: installed directly on your boat computer.","choice",
-    choices=[("docker","VesselStack runs Signal K for you (recommended)"),("existing","use a Signal K server you already have"),("native","install Signal K directly on your boat computer")]),
+  F("SIGNALK_MODE","How should Signal K run?","docker: VesselStack installs and manages Signal K in a container and can include the VesselTwin plugin. existing: you already run Signal K on this computer or another one and VesselStack does not modify its plugins. native: installed directly on your boat computer.","choice",hint=lambda s:"Signal K was verified at "+str(s.facts.get("signalk",{}).get("url"))+". Existing mode is preselected; change it if this is not the server you want." if s.facts.get("signalk",{}).get("verified") else "No local Signal K server was verified. Choose how to provide one.",
+    choices=[("docker","VesselStack runs Signal K for you"),("existing","use a Signal K server you already have"),("native","install Signal K directly on your boat computer")]),
   F("SIGNALK_VESSELTWIN_PRELOAD","Include the VesselTwin for Signal K plugin, switched off.","VesselStack can install this plugin when it sets up Signal K for you. It leaves existing servers unchanged.","bool",advanced=True,hint=lambda s:"Nothing is sent until you pair it and turn sending on. VesselTwin keeps your boat's long-term record. You do not need a VesselTwin account to use VesselStack.",when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_DATAPATH_AUTOCONFIG","Configure the Signal K data path","Managed Docker/native modes install the pinned signalk-to-influxdb2 plugin, add the CAN provider when SocketCAN is on, and give the plugin its own InfluxDB token (read and write on the raw bucket only). Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
   F("SIGNALK_MARINE_BUNDLE","Marine essentials bundle","Managed Docker/native modes only: NMEA 0183 on TCP port 10110 for chartplotter apps, an anchor alarm, an automatic logbook, and the KIP and Freeboard-SK web apps. Off by default; needs internet during install. Existing mode is never modified.","bool",advanced=True,when=lambda s:s.values["SIGNALK_MODE"]!="existing"),
@@ -570,15 +616,19 @@ def detect_timezone():
         if name and pattern.fullmatch(name): return name
     return "UTC"
 
-def detect_facts():
+def detect_facts(*, probe=True):
     """System facts that inform defaults and hints (never a reason to enable hardware)."""
-    facts=system_report(); facts["timezone"]=detect_timezone()
+    facts=system_report(probe=probe); facts["timezone"]=detect_timezone()
     facts["wifi"]=next((n for n in facts["interfaces"] if n.startswith(("wl",))),"")
     return facts
 
 def initial_values(facts):
     values=DEFAULTS.copy(); values["BOAT_TIMEZONE"]=facts.get("timezone") or "UTC"
     if facts.get("wifi") and "wlan0" not in facts.get("interfaces",[]): values["VESSELSTACK_UNTRUSTED_INTERFACE"]=facts["wifi"]
+    detected=facts.get("signalk")
+    if isinstance(detected,dict) and detected.get("verified") and detected.get("url"):
+        values["SIGNALK_MODE"]="existing"
+        values["SIGNALK_URL"]=detected["url"]
     return values
 
 def normalize(field,raw,values):
@@ -811,7 +861,9 @@ def run_cli(console,values,facts):
         console.say("  Please answer s, e or q.")
 
 def cli_main(args):
-    facts=detect_facts(); values=initial_values(facts)
+    # A base file or unattended settings are explicit choices. Do not make a
+    # network request or let discovery alter them.
+    facts=detect_facts(probe=not (args.base or args.non_interactive or args.set)); values=initial_values(facts)
     try:
         if args.base: values=validate({**values,**blank_old_defaults(load_env(args.base))})
         apply_settings(values,args.set or [])

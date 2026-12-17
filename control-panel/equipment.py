@@ -20,6 +20,7 @@ MAX_CANDIDATES = 128
 # Signal K is asked only for the battery and propulsion subtrees and a few instrument leaves, so a reply is a few KiB; 512 KiB is
 # generous. Home Assistant's /api/states lists every entity (about 1 KiB each), so it gets 2 MiB, roughly 2000 entities.
 SIGNALK_BODY = 512 * 1024
+SIGNALK_DISCOVERY_BODY = 64 * 1024
 HOME_ASSISTANT_BODY = 2 * 1024 * 1024
 FEED_DEADLINE = 5.0  # total seconds for one request (connect, send, headers and body), on top of the 2 s socket timeout
 SIGNALK_SELF = "/signalk/v1/api/vessels/self"
@@ -77,6 +78,57 @@ def configured_url(value):
     if path == "/signalk":
         path = ""
     return scheme, host, port, path
+
+
+def _valid_signalk_endpoint(value, schemes):
+    """Validate an endpoint advertised by Signal K without ever connecting to it."""
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        if parsed.scheme not in schemes or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+            return False
+        if parsed.query or parsed.fragment:
+            return False
+        # Force validation of malformed ports while retaining the advertised address.
+        _ = parsed.port
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def discover_signalk(settings):
+    """Read and verify the existing local Signal K discovery document.
+
+    Only the configured local address is contacted. Advertised HTTP/WebSocket
+    endpoints are treated as metadata and are never followed.
+    """
+    configured = settings.get("SIGNALK_URL", "") if isinstance(settings, dict) else ""
+    if not configured:
+        return {"verified": False, "state": "unknown", "message": "No existing Signal K server address is configured."}
+    try:
+        endpoint = configured_url(configured)
+        document = read_feed(endpoint, "/signalk", "", dict, SIGNALK_DISCOVERY_BODY)
+    except HostNameError:
+        return {"verified": False, "state": "unknown", "message": "To check your existing Signal K server here, use a local IP address or localhost."}
+    except FeedAuthorizationError:
+        return {"verified": False, "state": "unknown", "message": "Signal K refused the discovery request (401/403)."}
+    except (OSError, http.client.HTTPException):
+        return {"verified": False, "state": "unknown", "message": "The existing Signal K server is unavailable."}
+    except (ValueError, RecursionError):
+        return {"verified": False, "state": "unknown", "message": "The existing Signal K server returned invalid discovery data."}
+    try:
+        v1 = document.get("endpoints", {}).get("v1", {})
+        if not isinstance(v1, dict):
+            raise ValueError
+        http_endpoint = v1.get("signalk-http")
+        ws_endpoint = v1.get("signalk-ws")
+        if not (_valid_signalk_endpoint(http_endpoint, {"http", "https"}) or
+                _valid_signalk_endpoint(ws_endpoint, {"ws", "wss"})):
+            raise ValueError
+    except (AttributeError, TypeError, ValueError):
+        return {"verified": False, "state": "unknown", "message": "The existing Signal K server returned invalid discovery data."}
+    return {"verified": True, "state": "running", "message": "Existing Signal K server discovered."}
 
 
 def local_connection(host, port, timeout):

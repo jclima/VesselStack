@@ -729,6 +729,37 @@ class ComponentVersionEnvironmentTests(unittest.TestCase):
 
 
 class LifecycleStateTests(unittest.TestCase):
+    def test_status_has_verified_external_signal_k_only_in_existing_mode_and_hides_alternatives(self) -> None:
+        for mode in ("existing", "docker", "native"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                env = Path(directory) / "vessel.env"
+                panel.write_env(env, {"SIGNALK_MODE": mode, "SIGNALK_URL": "http://127.0.0.1:3000"}, [])
+
+                def output(command: list[str], timeout: int = 8) -> tuple[int, str]:
+                    if command[:2] == ["docker", "compose"]:
+                        rows = [{"Service": "signalk", "State": "running"}] if mode == "docker" else []
+                        return 0, json.dumps(rows)
+                    if command[:3] == ["systemctl", "is-active", "vesselstack-signalk.service"]:
+                        return (0, "active") if mode == "native" else (3, "inactive")
+                    return 3, "inactive"
+
+                with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", side_effect=output), \
+                        mock.patch.object(panel, "discover_signalk", return_value={"verified": True, "state": "running", "message": "Existing Signal K server discovered."}):
+                    statuses = panel.component_status()
+                by_id = {item["id"]: item for item in statuses}
+                if mode == "existing":
+                    self.assertEqual(by_id["signalk-existing"]["status"], "running")
+                    self.assertNotIn("signalk", by_id)
+                    self.assertNotIn("signalk-native", by_id)
+                elif mode == "docker":
+                    self.assertNotIn("signalk-existing", by_id)
+                    self.assertEqual(by_id["signalk"]["status"], "running")
+                    self.assertNotIn("signalk-native", by_id)
+                else:
+                    self.assertNotIn("signalk-existing", by_id)
+                    self.assertNotIn("signalk", by_id)
+                    self.assertEqual(by_id["signalk-native"]["status"], "running")
+
     def test_systemd_manager_failure_is_safe_for_every_systemd_component(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             env = Path(directory) / "vessel.env"
