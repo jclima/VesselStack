@@ -1013,7 +1013,9 @@ class CliCommandTests(unittest.TestCase):
     def test_answers_from_a_descriptor_and_early_end(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "vesselstack.env"
-            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 21 + "s\n")
+            # On a Pi with Signal K discovery, the existing-server choice asks
+            # for its address too; keep enough blank defaults for both paths.
+            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 22 + "s\n")
             with open(answers, "rb") as handle:
                 result = subprocess.run([sys.executable, "-I", str(ROOT / "vesselstack-wizard.py"), "--cli", "--input-fd", str(handle.fileno()), "--output", str(out)],
                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, pass_fds=(handle.fileno(),))
