@@ -5454,6 +5454,61 @@ check_nodered() {
     return 0
 }
 
+# Secure app access is an opt-in safety boundary.  A configured gateway that is
+# stopped must never look healthy merely because the local app ports answer.
+# The probe uses the private CA and the configured SNI name, so it verifies the
+# same trust path an owner uses from a phone.
+check_secure_app_access() {
+    [ "${SECURE_APP_ACCESS:-false}" = true ] || return 0
+    local gateway_dir="$SYSTEM_ROOT/etc/vesselstack-gateway" ca="$SYSTEM_ROOT/etc/vesselstack-gateway/ca.crt"
+    local bind=${SECURE_APP_BIND:-} prefix=${SECURE_APP_PREFIX:-}
+    local cfg_bind cfg_prefix code endpoint
+    if ! systemctl is-active --quiet vesselstack-gateway.service 2>/dev/null; then
+        printf 'FAIL Secure app access is enabled but vesselstack-gateway.service is not active. Fix: sudo systemctl restart vesselstack-gateway.service\n' >&2
+        return 1
+    fi
+    if [ -z "$bind" ] || [ -z "$prefix" ]; then
+        read -r cfg_bind cfg_prefix < <(python3 -I - "$gateway_dir/config.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+    print(data.get("bind", ""), data.get("prefix", ""))
+except (OSError, ValueError, TypeError, KeyError):
+    print(" ")
+PY
+        )
+        [ -n "$bind" ] || bind=$cfg_bind
+        [ -n "$prefix" ] || prefix=$cfg_prefix
+    fi
+    if [ -z "$bind" ] || [ -z "$prefix" ] || [ ! -s "$ca" ]; then
+        printf 'FAIL Secure app access is enabled but its gateway certificate or bind/name configuration is missing. Fix: rerun the installer\n' >&2
+        return 1
+    fi
+    for endpoint in "https://${prefix}.local:9443/" "https://${prefix}.local:9443/favicon.svg"; do
+        code=$(curl --noproxy '*' --cacert "$ca" --resolve "${prefix}.local:9443:${bind}" --connect-timeout 3 --max-time 10 --proto '=https' --fail --silent --show-error -o /dev/null -w '%{http_code}' "$endpoint" 2>/dev/null) || code=000
+        case "$code" in
+            2??) ;;
+            *) printf 'FAIL Secure app access gateway did not verify its HTTPS panel or icon (HTTP %s). Fix: check the gateway certificate and service\n' "$code" >&2; return 1 ;;
+        esac
+    done
+    local guard
+    guard=$(nft list table inet vesselstack_signalk 2>/dev/null || true)
+    if ! grep -q 'tcp dport 8123 drop' <<<"$guard"; then
+        printf 'FAIL Secure app access does not have the owned Home Assistant port guard active. Fix: rerun the installer\n' >&2
+        return 1
+    fi
+    case "${SIGNALK_MODE:-existing}" in
+        docker|native)
+            if ! grep -q 'tcp dport 3000 drop' <<<"$guard"; then
+                printf 'FAIL Secure app access does not have the owned Signal K port guard active. Fix: rerun the installer\n' >&2
+                return 1
+            fi
+            ;;
+    esac
+    printf 'OK   Secure app access gateway is active and its panel certificate is verified\n'
+    return 0
+}
+
 # First-run owner accounts. Signal K and Home Assistant let the first visitor create the
 # owner/admin account. Read-only: these functions never create accounts or change settings.
 # claim_classify KIND < BODY prints unclaimed, claimed, nosecurity, indeterminate (valid JSON
@@ -5753,6 +5808,7 @@ doctor_stack() {
     check_backup_schedule || failed=1
     check_alerts
     check_nodered
+    check_secure_app_access || failed=1
     check_remote
     check_signalk_data doctor
     check_power
@@ -9705,7 +9761,7 @@ uninstall_stack() {
     if [ -f "$SYSTEMD_DIR/vesselstack-gateway.service" ]; then
         uninstall_disable --now vesselstack-gateway-renew.timer vesselstack-gateway.service
         rm -f -- "$SYSTEMD_DIR/vesselstack-gateway.service" "$SYSTEMD_DIR/vesselstack-gateway-renew."{service,timer} \
-            "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway" "$SYSTEM_ROOT/etc/vesselstack-gateway/"{config.json,server.key,server.crt}
+        "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway" "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway-ready" "$SYSTEM_ROOT/etc/vesselstack-gateway/"{config.json,server.key,server.crt}
     fi
     if [ "${purge:-0}" = 1 ]; then
         rm -f -- "$SYSTEM_ROOT/etc/vesselstack-gateway/"{ca.key,ca.crt,name,lock}

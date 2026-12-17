@@ -5,10 +5,30 @@
 0.15.0 is a pre-release candidate in the source tree. It is not published and
 0.14.1 remains GitHub Latest.
 
-**Pending physical checks.** Clean installation, offline update, secure HTTPS
-access on a phone, app launch with the boat's internet disconnected, existing
-Signal K verification, live instrument readings, physical display behavior,
-and recovery on a Raspberry Pi have not been run for this candidate.
+**Lab results, December 17.** An ARM64 Raspberry Pi 4 running Debian 13
+upgraded from 0.14.1 to candidate `f59f9da`. The pre-upgrade backup passed
+checksum and archive validation. This was a same-disk backup, which cannot
+protect against disk failure. The same Pi ran the secure configuration from
+`ff17c9e`. Avahi rejected the temporary service identity on this system.
+After provisioning a dedicated service account, a second computer verified
+the setup certificate, local name resolution, trusted HTTPS and denial of
+direct app connections. Only ports 9442 and 9443 responded among the tested
+web ports. MQTT is separate.
+
+The Pi verified signed-in launches for Boat Chat, Grafana, Home Assistant,
+Signal K, Homepage, InfluxDB and Prometheus. Requests without a session,
+cross-origin requests, ticket reuse and access after device revocation were
+rejected. This checked initial pages and redirects, not sign-in to each
+app's own account. Pinned Dockge and Uptime Kuma images served their initial
+pages in isolated containers without Docker socket access. The Pi passed
+101 wizard and 10 guided installer tests on `d447109`. Network-isolated
+tests with simulated services covered the offline installer and app controller.
+
+**Publication remains on hold.** Repeat installation on separate clean boot
+media, test an offline update and reboot, and verify first-time certificate
+trust and app setup on a physical phone with the internet disconnected.
+Verify external Signal K, fresh readings, physical displays and recovery.
+Preserve the working card until the separate installation is available.
 
 **Automated coverage.** The Apps catalog, app plans, gateway, secure gateway,
 existing Signal K recognition, unit conversion and related Control Panel and

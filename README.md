@@ -65,11 +65,13 @@ Choose **Apps → Installed** to check an app or **App Store** to see what you c
 
 **Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
 
-When secure access is enabled, the guided installer repeats the owner setup receipt at the end: the private Wi‑Fi CA/setup URL, HTTPS Control Panel URL, QR code, and SHA-256 fingerprint. It hides direct HTTP app URLs and root-only token/credential instructions so owners use the verified gateway.
+When setup finishes, keep the QR code and certificate fingerprint handy. Use them to connect another phone on the boat’s Wi-Fi. The installer also shows the secure Control Panel address to bookmark.
 
-This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. It blocks direct network access to Home Assistant TCP port 8123. For managed Signal K, it also blocks direct network access to TCP port 3000; existing external Signal K servers are unaffected. Docker Engine 28 or later is required. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
+This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. The gateway runs as the dedicated unprivileged `vesselstack-gateway` service user with no home directory or login shell, and checks that the secure panel responds after startup. It blocks direct network access to Home Assistant TCP port 8123. For managed Signal K, it also blocks direct network access to TCP port 3000; existing external Signal K servers are unaffected. Docker Engine 28 or later is required. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
 
 **Rollback**. Disable a new app to retain its data. For Dockge, run `sudo vesselstackctl apps dockge disable`. Review and re-enable add-ons after restoring a backup.
+
+**Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
 
 ### Existing Signal K in the Control Panel
 
@@ -79,7 +81,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 [VesselStack 0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) remains the current release (GitHub Latest). Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating.
 
-VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). Clean-install, offline-update, physical-device, and live-reading checks for 0.15.0 are pending; see [validation](VALIDATION.md#0150-changes).
+VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. Clean boot media, offline updates, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
 
 ## What you can do
 

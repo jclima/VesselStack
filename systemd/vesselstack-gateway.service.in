@@ -5,12 +5,15 @@ Wants=network-online.target avahi-daemon.service
 StartLimitIntervalSec=0
 
 [Service]
-DynamicUser=yes
+User=vesselstack-gateway
+Group=vesselstack-gateway
+SupplementaryGroups=
 LoadCredential=config.json:/etc/vesselstack-gateway/config.json
 LoadCredential=server.key:/etc/vesselstack-gateway/server.key
 LoadCredential=server.crt:/etc/vesselstack-gateway/server.crt
 LoadCredential=ca.crt:/etc/vesselstack-gateway/ca.crt
 ExecStart=/usr/local/libexec/vesselstack-gateway
+ExecStartPost=/usr/local/libexec/vesselstack-gateway-ready
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes

@@ -11,8 +11,23 @@ cfg="$sandbox/etc/vesselstack-gateway"
 mkdir -p "$sandbox/bin" "$sandbox/etc/systemd/system" "$root"/{installer,config,gateway}
 ln -s "$repo/common" "$root/common"
 ln -s "$repo/systemd" "$root/installer/systemd"
-cp /bin/true "$root/gateway/vesselstack-gateway"
-cp /bin/true "$sandbox/bin/systemctl"
+mkdir -p "$root/installer/scripts"
+cp "$repo/scripts/gateway-ready.py" "$root/installer/scripts/gateway-ready.py"
+cp "$(which true)" "$root/gateway/vesselstack-gateway"
+cp "$(which true)" "$sandbox/bin/systemctl"
+cp "$(which true)" "$sandbox/bin/flock"
+cat > "$sandbox/bin/getent" <<'GETENT'
+#!/bin/sh
+exit 2
+GETENT
+chmod 755 "$sandbox/bin/getent"
+cat > "$sandbox/bin/systemd-sysusers" <<'SYSUSERS'
+#!/bin/sh
+printf '%s\n' "$*" >> "${SYSUSERS_LOG:?}"
+exit 0
+SYSUSERS
+chmod 755 "$sandbox/bin/systemd-sysusers"
+export SYSUSERS_LOG="$sandbox/sysusers.log"
 settings="$root/config/vesselstack.env"
 cat > "$settings" <<'ENV'
 SECURE_APP_ACCESS=true
@@ -23,12 +38,17 @@ python3 -c 'import ipaddress; print("SECURE_APP_BIND=" + str(ipaddress.IPv4Addre
 configure() {
     bash "$repo/scripts/secure-app-gateway.sh" "$root" "$settings" "$@" > "$sandbox/output"
 }
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 configure
 prefix=$(cat "$cfg/name")
 grep -F "https://$prefix.local:9443/" "$sandbox/output"
 grep -F '"panel": 9000' "$cfg/config.json" >/dev/null
-test "$(stat -c %a "$cfg/ca.key")" = 600
-test "$(stat -c %a "$cfg")" = 700
+test "$(file_mode "$cfg/ca.key")" = 600
+test "$(file_mode "$cfg")" = 700
+grep -Fx -- '-' "$sandbox/sysusers.log"
+grep -F 'User=vesselstack-gateway' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+grep -F 'ExecStartPost=/usr/local/libexec/vesselstack-gateway-ready' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+test -x "$sandbox/usr/local/libexec/vesselstack-gateway-ready"
 for app in -dockge -uptime-kuma -signalk-native -boat-chat ''; do
     openssl verify -CAfile "$cfg/ca.crt" -verify_hostname "$prefix$app.local" "$cfg/server.crt"
 done

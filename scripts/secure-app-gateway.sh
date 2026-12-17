@@ -13,7 +13,7 @@ enabled=$(python3 -I "$root/common/env_file.py" get "$envfile" SECURE_APP_ACCESS
 if [[ "$enabled" != true ]]; then
     [[ -f "$units/vesselstack-gateway.service" ]] || exit 0
     systemctl disable --now vesselstack-gateway-renew.timer vesselstack-gateway.service
-    rm -f "$cfg/config.json" "$cfg/server.key" "$cfg/server.crt" "$bin" \
+    rm -f "$cfg/config.json" "$cfg/server.key" "$cfg/server.crt" "$bin" "$system_root/usr/local/libexec/vesselstack-gateway-ready" \
         "$units/vesselstack-gateway.service" "$units/vesselstack-gateway-renew."{service,timer}
     systemctl daemon-reload
     exit 0
@@ -24,6 +24,19 @@ flock 9
 if [[ ${3:-} == renew ]]; then
     openssl x509 -checkend 2592000 -noout -in "$cfg/server.crt" >/dev/null && exit 0
     [[ -s "$cfg/config.json" ]] || exit 0
+fi
+
+# DynamicUser cannot access Avahi's D-Bus policy reliably. Keep one dedicated,
+# unprivileged identity with no home and no login shell instead.
+if getent passwd vesselstack-gateway >/dev/null; then
+    IFS=: read -r _ _ uid _ _ home shell < <(getent passwd vesselstack-gateway)
+    groups=$(id -Gn vesselstack-gateway)
+    if (( uid == 0 || uid >= 1000 )) || [[ "$home" != "/nonexistent" ]] || [[ "$shell" != "/usr/sbin/nologin" && "$shell" != "/bin/false" ]] || [[ "$groups" != "vesselstack-gateway" ]]; then
+        echo "Refusing unexpected existing vesselstack-gateway account (uid/home/shell); inspect it before continuing." >&2
+        exit 1
+    fi
+else
+    printf 'u vesselstack-gateway - "VesselStack secure gateway" /nonexistent /usr/sbin/nologin\n' | systemd-sysusers -
 fi
 python3 -I -B - "$root" "$envfile" "$cfg" "${3:-install}" <<'PY'
 import ipaddress, json, os, re, secrets, subprocess, sys, tempfile
@@ -101,7 +114,11 @@ if [[ ${3:-} == renew ]]; then
     systemctl try-restart vesselstack-gateway.service
     exit 0
 fi
-install -D -m 0755 "$root/gateway/vesselstack-gateway" "$bin"
+install -d -m 0755 "${bin%/*}"
+install -m 0755 "$root/gateway/vesselstack-gateway" "$bin"
+ready="$system_root/usr/local/libexec/vesselstack-gateway-ready"
+install -d -m 0755 "${ready%/*}"
+install -m 0755 "$root/installer/scripts/gateway-ready.py" "$ready"
 install -m 0644 "$templates/vesselstack-gateway.service.in" "$units/vesselstack-gateway.service"
 sed "s|@ROOT@|$root|g" "$templates/vesselstack-gateway-renew.service.in" > "$units/vesselstack-gateway-renew.service"
 chmod 0644 "$units/vesselstack-gateway-renew.service"
