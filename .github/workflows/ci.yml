@@ -119,12 +119,7 @@ jobs:
             exit 1
           fi
       - name: Build and verify release archive
-        run: |
-          ./build-package.sh
-          (cd generated && sha256sum -c vesselstack-$(cat ../VERSION).tar.gz.sha256)
-          test "$(awk '{print $2}' generated/vesselstack-$(cat VERSION).tar.gz.sha256)" = "vesselstack-$(cat VERSION).tar.gz"
-          (cd generated && sha256sum -c get-vesselstack.sh.sha256)
-          grep -qx "DEFAULT_VERSION=\"$(cat VERSION)\"" generated/get-vesselstack.sh
+        run: ./scripts/deliver.py build
 
   service-integration:
     runs-on: ubuntu-latest
