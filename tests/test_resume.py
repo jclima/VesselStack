@@ -101,9 +101,9 @@ class ResumeTests(unittest.TestCase):
         marker = "\n[ $# -gt 0 ] || { usage; exit 2; }\n"
         self.assertEqual(text.count(marker), 1)
         self.ctl = base / "test-controller"
-        case = '\nload_config\ncase "$command" in\n'
+        case = '\ncase "$command" in\n    apps)'
         self.assertEqual(text.count(case), 1)
-        text = text.replace(case, case + "    __backup_sim) backup_sim ;;\n")
+        text = text.replace(case, '\ncase "$command" in\n    __backup_sim) backup_sim ;;\n    apps)', 1)
         self.ctl.write_text(text.replace(marker, HOOK + SIM + marker))
         self.ctl.chmod(0o700)
 

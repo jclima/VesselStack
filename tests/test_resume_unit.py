@@ -24,6 +24,8 @@ NOT_AFTER_BOOT_RECOVERY = {
     "vesselstack-socketcan.service.in",
     # The filtered BlueZ proxy must be ready before Docker creates containers that mount its socket.
     "vesselstack-bluetooth.service.in",
+    # Reads only persisted nftables rules before Docker starts; it must not race a boot restore swap.
+    "vesselstack-secure-signalk.service.in",
 }
 EXCEPTIONS = ("# Run at boot (vesselstack-homepage-refresh.service)", "# (homepage-refresh also has", "# (one unit, not a unit list)")
 

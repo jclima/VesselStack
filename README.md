@@ -71,7 +71,7 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 **Rollback**. Disable a new app to retain its data. For Dockge, run `sudo vesselstackctl apps dockge disable`. Review and re-enable add-ons after restoring a backup.
 
-**Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
+**Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. The gateway and certificate-renewal units wait until boot restore ordering is complete, so they cannot race a restore swap. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
 
 ### Existing Signal K in the Control Panel
 

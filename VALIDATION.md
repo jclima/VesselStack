@@ -19,8 +19,12 @@ The Pi verified signed-in launches for Boat Chat, Grafana, Home Assistant,
 Signal K, Homepage, InfluxDB and Prometheus. Requests without a session,
 cross-origin requests, ticket reuse and access after device revocation were
 rejected. This checked initial pages and redirects, not sign-in to each
-app's own account. Pinned Dockge and Uptime Kuma images served their initial
-pages in isolated containers without Docker socket access. The Pi passed
+app's own account. Pinned Dockge and Uptime Kuma images ran behind the real
+gateway in a network-isolated test with simulated panel grants and no Docker
+socket. Both passed HTTPS launch, Socket.IO polling and session invalidation.
+A temporary Firefox profile on the Pi trusted the local CA and reached the
+panel sign-in page. The startup probe ran under the dedicated service account
+and the staged doctor verified the live gateway on `dd95e99`. The Pi passed
 101 wizard and 10 guided installer tests on `d447109`. Network-isolated
 tests with simulated services covered the offline installer and app controller.
 

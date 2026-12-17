@@ -1,6 +1,6 @@
 [Unit]
 Description=VesselStack secure app access
-After=network-online.target avahi-daemon.service vesselstack-control-panel.service
+After=network-online.target avahi-daemon.service vesselstack-control-panel.service boot-vesselstack-restore.service
 Wants=network-online.target avahi-daemon.service
 StartLimitIntervalSec=0
 

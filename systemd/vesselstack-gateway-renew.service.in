@@ -1,5 +1,6 @@
 [Unit]
 Description=Check the local VesselStack HTTPS certificate
+After=boot-vesselstack-restore.service
 ConditionPathExists=/etc/vesselstack-gateway/config.json
 
 [Service]
