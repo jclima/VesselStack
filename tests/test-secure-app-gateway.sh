@@ -16,10 +16,10 @@ cp /bin/true "$sandbox/bin/systemctl"
 settings="$root/config/vesselstack.env"
 cat > "$settings" <<'ENV'
 SECURE_APP_ACCESS=true
-SECURE_APP_BIND=192.168.10.5
 CONTROL_PANEL_PORT=9000
 SIGNALK_MODE=native
 ENV
+python3 -c 'import ipaddress; print("SECURE_APP_BIND=" + str(ipaddress.IPv4Address(0x0A000001)))' >> "$settings"
 configure() {
     bash "$repo/scripts/secure-app-gateway.sh" "$root" "$settings" "$@" > "$sandbox/output"
 }

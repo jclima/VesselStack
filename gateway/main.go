@@ -172,6 +172,13 @@ func (g *gateway) proxy(id string) *httputil.ReverseProxy {
 	return x
 }
 
+func (g *gateway) sessionError(w http.ResponseWriter, status int, message string) {
+	panel := "https://" + g.c.Prefix + ".local:9443/"
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in again</title><style>body{font:16px system-ui,sans-serif;max-width:38rem;margin:3rem auto;padding:0 1rem;color:#0a2341}a{display:inline-block;padding:.7rem 1rem;background:#005c78;color:#fff;border-radius:.5rem;text-decoration:none}p{line-height:1.5;color:#526778}</style><h1>Sign in again</h1><p>%s</p><p><a href="%s">Open the Control Panel</a></p>`, template.HTMLEscapeString(message), template.HTMLEscapeString(panel))
+}
+
 // Only connect to the selected loopback listener, even when the host uses an HTTP proxy.
 var upstream = &http.Transport{
 	DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -250,11 +257,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	c, e := r.Cookie("__Host-vs-access")
 	if e != nil || c.Value == "" {
-		http.Error(w, "Open the Control Panel and choose Apps to sign in again.", 401)
+		g.sessionError(w, http.StatusUnauthorized, "This app session is missing. Open the Control Panel, sign in, and choose Apps to open it again.")
 		return
 	}
 	if _, _, e = g.check(id, "", c.Value); e != nil {
-		http.Error(w, "Your session ended. Reopen this app from the Control Panel.", 403)
+		g.sessionError(w, http.StatusForbidden, "Your app session ended. Open the Control Panel and choose Apps to sign in again.")
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -283,7 +290,7 @@ var setupPage string
 func bootstrap(dir string, c Config) http.Handler {
 	page := template.Must(template.New("setup").Parse(setupPage))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https://"+c.Prefix+".local:9443; frame-ancestors 'none'")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "GET" && r.Method != "HEAD" {
 			http.Error(w, "Method not allowed", 405)

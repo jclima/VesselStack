@@ -61,9 +61,13 @@ func TestAppProxyStripsSensitiveHeadersAndCookies(t *testing.T) {
 	r.Host = "vs-abcdef-dockge.local:9443"
 	r.Header.Set("X-VesselStack-Gateway", "attacker")
 	r.Header.Set("X-Forwarded-For", "attacker")
+	r.Header.Set("Origin", "https://vs-abcdef-dockge.local:9443")
 	p.Rewrite(&httputil.ProxyRequest{In: r.Clone(r.Context()), Out: r})
 	if r.Header.Get("X-VesselStack-Gateway") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Host != "127.0.0.1:5001" {
 		t.Fatal("sensitive request data was forwarded")
+	}
+	if r.Header.Get("Origin") != "http://127.0.0.1:5001" || r.Header.Get("X-Forwarded-Proto") != "" || r.Header.Get("X-Forwarded-Host") != "" {
+		t.Fatalf("upstream origin does not match its loopback host: origin=%q proto=%q host=%q", r.Header.Get("Origin"), r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Host"))
 	}
 	resp := &http.Response{Header: http.Header{"Set-Cookie": {"a=b; Path=/", "__Host-vs-access=x; Path=/", "c=d; Domain=.example"}}}
 	if e := p.ModifyResponse(resp); e != nil {
@@ -71,6 +75,15 @@ func TestAppProxyStripsSensitiveHeadersAndCookies(t *testing.T) {
 	}
 	if got := resp.Header.Values("Set-Cookie"); len(got) != 1 || got[0] != "a=b; Path=/; Secure" {
 		t.Fatalf("cookies %v", got)
+	}
+}
+
+func TestExpiredSessionIsHelpfulAndLinksToPanel(t *testing.T) {
+	g := testGateway()
+	w := httptest.NewRecorder()
+	g.sessionError(w, http.StatusForbidden, "Your app session ended.")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Sign in again") || !strings.Contains(w.Body.String(), "https://vs-abcdef.local:9443/") {
+		t.Fatalf("unhelpful expired-session page: status=%d body=%q", w.Code, w.Body.String())
 	}
 }
 

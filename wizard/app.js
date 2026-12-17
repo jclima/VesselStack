@@ -204,7 +204,7 @@ function accessPage() {
   const required = networkPanel() || secureAccess();
   return `<h2 tabindex="-1">Who can open it</h2>
     ${checkChoice('SECURE_APP_ACCESS','Secure app access','Open apps from your phone or laptop on the boat’s Wi-Fi, even without internet. Each device needs a one-time certificate check.')}
-    ${secureAccess() ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Existing direct dashboard links will stop working. Signal K keeps its own network settings.</p>' : ''}
+    ${secureAccess() ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Existing direct dashboard links will stop working. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.</p>' : ''}
     <div${secureAccess()?' hidden':''}>${selectField('CONTROL_PANEL_HOST','Who can open the Control Panel?',panelChoices,v.CONTROL_PANEL_HOST)}</div>
     ${secureAccess() ? panelPassphrases(true) : required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
       : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}

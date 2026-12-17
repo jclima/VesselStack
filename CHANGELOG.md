@@ -5,8 +5,51 @@ Semantic Versioning.
 
 ## Unreleased
 
-- The README now leads with why VesselStack is open source and modular, with a comparison against typical proprietary systems and a table of components.
-- `VALIDATION.md` records the lab result for 0.14.1.
+- Further changes are not assigned to a release.
+
+## 0.15.0
+
+Pre-release candidate. It is not published, and 0.14.1 remains GitHub Latest.
+Physical Raspberry Pi acceptance, clean-install and offline-update checks, and
+live-reading qualification are pending.
+
+### Apps and private access
+
+- **Apps.** The Control Panel now has a phone-first **Apps → Installed** and
+  **App Store** view for managed web apps. Uptime Kuma is optional. Dockge is
+  a private add-on that requires explicit administrator consent because it can
+  control the boat computer.
+- **Secure app access.** Opt in during setup or set `SECURE_APP_ACCESS=true`
+  with a Control Panel passphrase. The installer creates a local HTTPS panel
+  on `9443`, with setup and QR flow on `9442`. Verify the certificate
+  fingerprint and test with the boat's internet disconnected. For managed
+  Signal K, direct network access to TCP port `3000` is blocked; external
+  Signal K servers are unaffected. Docker Engine 28 or later is required.
+- **Operational impact.** Managed dashboard ports move behind loopback and
+  the private HTTPS panel. Existing direct dashboard URLs, Homepage shortcuts
+  and affected LAN integrations may need updating. App changes make a
+  verified backup and can pause managed services. Each app keeps its own
+  sign-in and credentials.
+- **Verify.** Run `sudo vesselstackctl apps list --json`, open an app from
+  **Apps → Installed**, check a fresh dashboard reading, then run
+  `sudo vesselstackctl doctor`.
+- **Rollback.** Disable an app to keep its data. To remove secure access, set
+  `SECURE_APP_ACCESS=false`, rerun the installer and remove the trusted
+  certificate from client devices. Restore the verified pre-update backup for
+  a failed release update. Dockge and custom projects need their own backups.
+
+### Existing Signal K and units
+
+- The Control Panel recognises an existing local Signal K server as an
+  external, read-only component. It sends no credentials and does not claim
+  that instrument readings are available.
+- Boat length and beam can be entered in feet or metres in the wizard and
+  Control Panel. Stored `BOAT_LOA_M` and `BOAT_BEAM_M` values remain metres.
+  Boat Chat, dashboards and supported displays use `BOAT_UNITS` for
+  presentation while stored source readings remain unchanged.
+- **Verify.** Check **Home → Systems** for Signal K status, switch units in
+  Settings and compare a reading and its unit with the instrument. See the
+  [Apps guide](docs/APPS.md) and [candidate validation](VALIDATION.md#0150-changes).
 
 ## 0.14.1 - 2026-12-16
 

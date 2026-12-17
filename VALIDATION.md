@@ -1,5 +1,29 @@
 # Validation
 
+## 0.15.0 changes
+
+0.15.0 is a pre-release candidate in the source tree. It is not published and
+0.14.1 remains GitHub Latest.
+
+**Pending physical checks.** Clean installation, offline update, secure HTTPS
+access on a phone, app launch with the boat's internet disconnected, existing
+Signal K verification, live instrument readings, physical display behavior,
+and recovery on a Raspberry Pi have not been run for this candidate.
+
+**Automated coverage.** The Apps catalog, app plans, gateway, secure gateway,
+existing Signal K recognition, unit conversion and related Control Panel and
+wizard paths have focused tests in this branch. Run the repository's normal CI
+checks before treating this candidate as ready for publication. Automated tests
+do not replace the pending physical checks.
+
+**Known upgrade caveats.** Secure app access is opt-in and changes managed web
+ports to loopback behind the private HTTPS panel. Managed Signal K also blocks
+direct TCP port `3000`; external Signal K servers are unaffected. Existing
+direct URLs and LAN integrations may need changes. Docker Engine 28 or later is
+required. Dockge can control the whole boat computer and requires explicit
+consent. Keep independent marine instruments and alarms.
+See [Apps](docs/APPS.md) and [updating](docs/UPDATING.md#upgrading-to-0150).
+
 ## 0.14.1 changes
 
 0.14.1 is the current release (GitHub Latest). The experimental `component update`

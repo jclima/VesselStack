@@ -909,6 +909,16 @@ function formatAppUptime(seconds) {
   return minutes ? `${minutes}m uptime` : "Under a minute";
 }
 
+function appSetupSteps(item) {
+  if (item.id !== "uptime-kuma") return "";
+  return `<section class="app-setup-steps" aria-labelledby="app-setup-title">
+    <h3 id="app-setup-title">First-time setup</h3>
+    <ol><li>Choose <strong>SQLite</strong> when Uptime Kuma asks where to store its checks. It keeps the data on this boat computer.</li>
+    <li>Create a unique administrator password. This is separate from your VesselStack Control Panel sign-in.</li>
+    <li>Add one monitor and confirm it reports <strong>Up</strong>. Uptime Kuma is a service monitor, not a marine alarm.</li></ol>
+  </section>`;
+}
+
 // Task icons are decorative. The app name and status always appear in text.
 const APP_PATHS = {
   "boat-chat": "M5 18H3V4h18v14h-9l-5 3v-3H5M7 9h10M7 13h6",
@@ -1020,6 +1030,7 @@ function renderAppDetail() {
     <p>${escapeHtml(item.description)}</p>
     ${problem ? `<p class="app-alert">${escapeHtml(problem)}</p>` : ""}
     <div class="app-actions">${appOpen(item)}${actions.filter(a => ["add", "start"].includes(a)).map(a => appButton(item, a)).join("")}${settings}</div>
+    ${appSetupSteps(item)}
     ${metrics.length ? `<dl class="app-metrics">${metrics.map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`).join("")}</dl>` : ""}
     <dl class="app-facts">${facts.filter(([,v]) => v).map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
     ${events.length ? `<details class="app-events" open><summary>Recent events</summary>

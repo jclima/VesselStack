@@ -65,6 +65,9 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests -p 'test_apps*.py'
           bash tests/test_apps_addons.sh
+          bash tests/test-secure-app-gateway.sh
+          bash tests/test-secure-signalk.sh
+          docker run --rm --network none -e GO111MODULE=off -v "$PWD/gateway:/src:ro" -w /src golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 go test ./...
           sudo tests/test-apps-controller.sh
       - name: Lifecycle backup and restore checks
         run: sudo tests/test-lifecycle.sh

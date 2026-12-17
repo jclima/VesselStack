@@ -63,9 +63,9 @@ Choose **Apps → Installed** to check an app or **App Store** to see what you c
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.
 
-**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, verify the certificate fingerprint and bookmark the secure panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase.
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
 
-This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. Signal K keeps its own network access. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
+This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. For managed Signal K, it also blocks direct network access to TCP port 3000; existing external Signal K servers are unaffected. Docker Engine 28 or later is required. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
 
 **Rollback**. Disable a new app to retain its data. For Dockge, run `sudo vesselstackctl apps dockge disable`. Review and re-enable add-ons after restoring a backup.
 
@@ -75,9 +75,9 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 ## Current release
 
-[VesselStack 0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) is the current release. Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating.
+[VesselStack 0.14.1](https://github.com/jclima/VesselStack/releases/tag/v0.14.1) remains the current release (GitHub Latest). Read the [release notes](CHANGELOG.md#0141---2026-12-16) and [upgrade checks](docs/UPDATING.md#upgrading-to-0141) before updating.
 
-Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.1. [Checks with live readings](VALIDATION.md#0141-changes) are also pending.
+VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). Clean-install, offline-update, physical-device, and live-reading checks for 0.15.0 are pending; see [validation](VALIDATION.md#0150-changes).
 
 ## What you can do
 

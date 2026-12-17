@@ -110,6 +110,11 @@ CORE_COMPONENTS = ("homeassistant", "influxdb", "grafana", "prometheus", "mosqui
 COMPOSE_COMPONENTS = {name: name for name in (*CORE_COMPONENTS, "signalk", "ais-catcher", "node-exporter", "nodered")}
 SYSTEMD_COMPONENTS = {"boat-chat": "vesselstack-chat.service", "telegram": "vesselstack-chat-telegram.service", "telemetry-indexer": "vesselstack-telemetry-indexer.timer", "telemetry-sample": "vesselstack-telemetry-sample.timer", "displays-bridge": "vesselstack-displays-bridge.service", "signalk-native": "vesselstack-signalk.service", "socketcan": "vesselstack-socketcan.service", "firewall": "vesselstack-firewall.service", "control-panel": "vesselstack-control-panel.service", "alerts": "vesselstack-alerts.timer"}
 
+# RFC 1918 networks, excluding shared, documentation and link-local ranges.
+PRIVATE_LAN = tuple(ipaddress.ip_network(net) for net in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16)))
+
+
 def validate_value(key: str, value: Any, *, allow_blank: bool = True) -> str:
     if key not in SETTINGS:
         raise ValueError(f"Unknown setting: {key}")
@@ -139,7 +144,7 @@ def validate_value(key: str, value: Any, *, allow_blank: bool = True) -> str:
         try:
             if ipaddress.ip_address(text).version != 4: raise ValueError
         except ValueError: raise ValueError(f"Invalid IPv4 address for {key}") from None
-        if key == "SECURE_APP_BIND" and not any(ipaddress.ip_address(text) in ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        if key == "SECURE_APP_BIND" and not any(ipaddress.ip_address(text) in net for net in PRIVATE_LAN):
             raise ValueError("SECURE_APP_BIND must be a private LAN IPv4 address")
     if key == "MQTT_TLS_EXTRA_NAMES" and text and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}(?:,[A-Za-z0-9][A-Za-z0-9.:-]{0,252})*", text): raise ValueError("Invalid MQTT_TLS_EXTRA_NAMES: use comma-separated host names or IP addresses, such as boat.lan,192.0.2.20")
     if key == "SECURE_APP_PREFIX" and text and not re.fullmatch(r"[a-z][a-z0-9-]{1,28}[a-z0-9]", text): raise ValueError("SECURE_APP_PREFIX must use 3-30 lowercase letters, numbers and hyphens")

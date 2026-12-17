@@ -30,7 +30,7 @@ import ipaddress, json, os, re, secrets, subprocess, sys, tempfile
 from pathlib import Path
 root, env, cfg = map(Path, sys.argv[1:4])
 sys.path.insert(0, str(root))
-from common import env_file, gateway
+from common import config_registry, env_file, gateway
 from common.vesselstack_auth import qr_terminal
 settings = {r.key:r.value for r in env_file.load(env)}
 def run(*args):
@@ -38,7 +38,7 @@ def run(*args):
 
 def private(value):
     ip = ipaddress.IPv4Address(value)
-    return any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    return any(ip in network for network in config_registry.PRIVATE_LAN)
 
 path = cfg / "config.json"
 if sys.argv[4] == "renew":

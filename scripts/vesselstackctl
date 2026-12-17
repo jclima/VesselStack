@@ -9699,6 +9699,9 @@ uninstall_stack() {
     uninstall_disable --now vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
     rm -f -- "$SYSTEMD_DIR/vesselstack-bluetooth@0.service" "$SYSTEMD_DIR/vesselstack-bluetooth@1000.service"
     uninstall_disable --now vesselstack-socketcan.service
+    if [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$ROOT/installer/scripts/secure-signalk.sh" "$ROOT" off || return 1
+    fi
     if [ -f "$SYSTEMD_DIR/vesselstack-gateway.service" ]; then
         uninstall_disable --now vesselstack-gateway-renew.timer vesselstack-gateway.service
         rm -f -- "$SYSTEMD_DIR/vesselstack-gateway.service" "$SYSTEMD_DIR/vesselstack-gateway-renew."{service,timer} \

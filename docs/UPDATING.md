@@ -38,7 +38,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.14.1 checks still to run](#upgrading-to-0141).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.15.0 candidate checks](#upgrading-to-0150) or the [0.14.1 checks](#upgrading-to-0141).
 
 ## From the pinned installer
 
@@ -105,6 +105,40 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.15.0
+
+0.15.0 is a pre-release candidate and is not GitHub Latest. Use it only on a
+test Raspberry Pi. 0.14.1 remains the current stable release. Before testing,
+make a verified backup and keep independent marine instruments and alarms
+available.
+
+- **Apps and secure access.** Open **Apps → Installed** to inspect managed apps
+  and **App Store** to enable optional apps. Secure app access is off by
+  default. If you enable `SECURE_APP_ACCESS=true`, verify the certificate
+  fingerprint, trust it only on intended devices, and test with the boat's
+  internet disconnected. Managed web ports move behind loopback and the local
+  HTTPS panel; direct dashboard URLs, Homepage shortcuts and affected LAN
+  integrations may stop working. For managed Signal K, direct network access
+  to TCP port `3000` is blocked; external Signal K servers are unaffected.
+  Docker Engine 28 or later is required. Dockge requires explicit consent and
+  a separate backup because it can control the boat computer.
+- **Existing Signal K and units.** The Control Panel can show an existing local
+  Signal K server as external and read-only. It sends no credentials and does
+  not prove that instruments are producing readings. Length and beam can be
+  entered in feet or metres; environment values `BOAT_LOA_M` and
+  `BOAT_BEAM_M` remain metres. Presentation conversions follow `BOAT_UNITS`
+  and do not rewrite stored source readings.
+- **Verify.** Run `sudo vesselstackctl doctor` and
+  `sudo vesselstackctl apps list --json`. Open an installed app, compare a
+  fresh reading and unit with the instrument, then repeat with internet
+  disconnected. Check **Home → Systems** for existing Signal K status.
+  Physical and live-reading checks remain pending; see [validation](../VALIDATION.md#0150-changes).
+- **Rollback.** Disable an app to retain its data. To remove the gateway, set
+  `SECURE_APP_ACCESS=false`, rerun the installer and remove the trusted
+  certificate from devices. For a failed release update, verify and restore
+  the pre-update backup using the [rollback procedure](#rollback). Custom
+  projects and Dockge data require their own backups.
 
 ### Upgrading to 0.14.1
 

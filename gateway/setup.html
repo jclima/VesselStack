@@ -46,11 +46,18 @@
     .lead { max-width: 45rem; font-size: 1.08rem; }
     .notice { margin: 1.4rem 0; padding: 1rem 1.1rem; background: var(--sea-soft); border: 1px solid var(--focus); border-radius: .75rem; }
     .notice p { margin: 0; color: var(--ink); }
+    .steps { margin: 1.4rem 0; padding: 1rem 1.1rem 1rem 2.5rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: .75rem; }
+    .steps li { margin: .65rem 0; padding-left: .25rem; }
     .cert { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1.5rem 0; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: .75rem; }
     .cert p { margin: 0; font-size: .9rem; }
     .download, .signin { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: .65rem 1rem; border-radius: .5rem; font-weight: 750; text-decoration: none; }
     .download { background: var(--action); color: #fff; white-space: nowrap; }
+    .download:disabled { opacity: .65; cursor: wait; }
     .signin { border: 1px solid var(--sea); color: var(--sea); }
+    .check { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin: 1rem 0; }
+    #check-result { color: var(--muted); font-size: .9rem; }
+    #check-result.ok { color: var(--success); font-weight: 700; }
+    #check-result.error { color: #b3382e; font-weight: 700; }
     .download:focus-visible, .signin:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
     details { margin-top: .65rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: .75rem; }
     summary { min-height: 48px; padding: .75rem 1rem; cursor: pointer; font-weight: 750; }
@@ -76,17 +83,36 @@
       <p class="eyebrow">One-time setup</p>
       <h1 id="title">Set up a trusted connection</h1>
       <p class="lead">Your device needs a certificate to recognize this boat computer when you’re offline. Set it up once on each phone or laptop.</p>
-      <div class="notice"><p><strong>Check before you trust</strong><br>Open the downloaded certificate’s details. Compare its SHA-256 fingerprint with the code on the boat computer’s installation screen. If you can’t check every pair, stop and ask the installer for help.</p></div>
-      <div class="cert"><p><strong>Download the boat certificate</strong><br><span class="mono">ca.crt</span> verifies this boat computer offline.</p><a class="download" href="/ca.crt" download>Download certificate</a></div>
-      <h2>Install it on your device</h2>
+      <h2>1. Download your boat’s certificate</h2>
+      <div class="cert"><p>Keep the installation screen on your boat computer open.</p><a class="download" href="/ca.crt" download>Download certificate</a></div>
+      <div class="notice"><p><strong>Check before you trust</strong><br>In the certificate details, compare the SHA-256 fingerprint with the code on the boat computer. If you can’t match every pair, stop and ask the installer for help.</p></div>
+      <h2>2. Install it on your device</h2>
       <details><summary>iPhone or iPad</summary><p>Download <span class="mono">ca.crt</span>. Open it from Files and install the profile in Settings. Enable full trust under Certificate Trust Settings.</p></details>
       <details><summary>Mac</summary><p>Open the file with Keychain Access. Add it to the System keychain and set it to Always Trust after checking the installer fingerprint.</p></details>
       <details><summary>Android</summary><p>Download the file and open it from Settings. Choose CA certificate and follow your device’s screen-lock confirmation.</p></details>
       <details><summary>Windows</summary><p>Open the file and choose Install Certificate. Select Current User and place it in Trusted Root Certification Authorities.</p></details>
-      <p style="margin-top:1.5rem">After installation, use this address to sign in.</p>
-      <a class="signin mono" href="https://{{.Prefix}}.local:9443/">https://{{.Prefix}}.local:9443/</a>
-      <p class="footer">Bookmark the secure panel. If you see a certificate warning, stop and check the address, date and certificate.</p>
+      <h2 style="margin-top:1.5rem">3. Check your connection</h2>
+      <div class="check"><button id="check-connection" class="download" type="button">Check connection</button><span id="check-result" role="status" aria-live="polite"></span></div>
+      <a class="signin mono" href="https://{{.Prefix}}.local:9443/">Open Control Panel ↗</a>
+      <p class="footer">Bookmark the secure panel. If the check says the certificate cannot be trusted, do not continue. Check the address, date, fingerprint and that you installed the certificate for this boat computer. A warning can also mean you are on the wrong network or the certificate has expired.</p>
     </section>
   </main>
+  <script>
+    (() => {
+      const button = document.getElementById("check-connection");
+      const result = document.getElementById("check-result");
+      const panel = "https://{{.Prefix}}.local:9443/favicon.svg";
+      button.addEventListener("click", () => {
+        button.disabled = true;
+        result.textContent = "Checking…";
+        const image = new Image();
+        const timeout = setTimeout(() => image.onerror(), 10000);
+        image.referrerPolicy = "no-referrer";
+        image.onload = () => { clearTimeout(timeout); result.textContent = "Connection trusted. Open the secure panel below."; result.className = "ok"; button.disabled = false; };
+        image.onerror = () => { clearTimeout(timeout); result.textContent = "Could not verify this HTTPS panel. Check certificate trust, address, date and boat Wi-Fi."; result.className = "error"; button.disabled = false; };
+        image.src = panel + "?check=" + Date.now();
+      });
+    })();
+  </script>
 </body>
 </html>

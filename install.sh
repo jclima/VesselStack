@@ -851,7 +851,7 @@ if [ "$SECURE_APP_ACCESS" = true ]; then
     NODERED_BIND_ADDRESS=127.0.0.1
     BOAT_CHAT_HOST=127.0.0.1
     BOAT_CHAT_HOST_FROM_CONFIG=x
-    echo "Secure app access keeps managed web ports local. Signal K keeps its own network settings."
+    echo "Secure app access makes managed web ports private, including managed Signal K. Check instrument clients before continuing."
 fi
 if [ "$AIS_ENABLE" = true ]; then
     register_port AISWeb "$AIS_WEB_PORT"
@@ -1691,6 +1691,30 @@ sys.exit(0 if module.valid_hash(sys.stdin.readline().rstrip("\n")) else 1)
         exit 1
     fi
 done
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    # Check before any network or storage changes, including on dry runs.
+    # shellcheck disable=SC1091
+    source "$SOURCE_ROOT/scripts/lib/apps-addons.sh"
+    vs_addon_check_engine
+    if [ "$SIGNALK_MODE" != existing ] && ! command -v nft >/dev/null; then
+        echo "Install nftables for private Signal K access before continuing." >&2
+        exit 1
+    fi
+    python3 -I -B - "$SOURCE_ROOT" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${CONTROL_PANEL_PASSPHRASE_HASH:+provided}" "$SECURE_APP_BIND" "$SECURE_APP_PREFIX" <<'PY_PREFLIGHT'
+from pathlib import Path
+import sys
+sys.path.insert(0,sys.argv[1])
+from common import vesselstack_auth as auth, config_registry, env_file
+root = Path(sys.argv[2])
+if not sys.argv[4] and not auth.AuthStore(root/"config"/auth.STORE_NAME).passphrase_set():
+    raise SystemExit("Set a Control Panel passphrase in setup before enabling secure access.")
+for key, value in zip(("SECURE_APP_BIND","SECURE_APP_PREFIX"),sys.argv[5:]):
+    config_registry.validate_value(key,value)
+override = Path(sys.argv[3])/"boat-chat"/"boat-chat.env"
+if override.is_file() and {r.key:r.value for r in env_file.load(override)}.get("BOAT_CHAT_HOST","127.0.0.1")!="127.0.0.1":
+    raise SystemExit("Set the Boat Chat address to 127.0.0.1 in Boat Chat before enabling secure access.")
+PY_PREFLIGHT
+fi
 vs_prompt_close
 
 PLUGIN_STAGE=
@@ -2218,6 +2242,15 @@ if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
     install -m 0644 "$SOURCE_ROOT/brand/icon.png" "$VESSELSTACK_ROOT/installer/brand/icon.png"
+fi
+# Start isolation before managed services can accept connections.
+secure_signalk() {
+    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$VESSELSTACK_ROOT/installer/scripts/secure-signalk.sh" "$VESSELSTACK_ROOT" "$1"
+}
+if [ "$SECURE_APP_ACCESS" = true ] && [ "$SIGNALK_MODE" != existing ]; then
+    secure_signalk on
+elif [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
+    secure_signalk off
 fi
 # The source application keeps legacy defaults for compatibility. Installed
 # branding is vessel-specific; the generated facts file remains authoritative.
@@ -3430,6 +3463,7 @@ if not auth.AuthStore(root / "config" / auth.STORE_NAME).passphrase_set():
 if config_registry.load_effective_chat_endpoint(root)["host"] != "127.0.0.1":
     raise SystemExit("Boat Chat has its own network setting. Set its address to 127.0.0.1 in Boat Chat and retry.")
 PY_GATEWAY
+    if [ "$SIGNALK_MODE" != existing ] && [ "$START" = 1 ]; then secure_signalk refresh; fi
     install -d -m 0755 "$VESSELSTACK_ROOT/gateway"
     docker run --pull never --rm --network none -v "$SOURCE_ROOT/gateway:/src:ro" \
         -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \
