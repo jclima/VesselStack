@@ -290,7 +290,9 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. The current release is 0.14.1.
+> follows GitHub Latest. VesselStack 0.14.2 adds existing Signal K detection and
+> selected-unit presentation. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)
+> for the stable release channel; physical and live-data checks remain pending.
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
