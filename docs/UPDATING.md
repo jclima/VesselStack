@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.14.1 checks still to run](#upgrading-to-0141).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. For 0.14.2, see the [pending checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the stable release. To pin another version, replace `v0.14.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins version 0.14.2. To pin another version, replace `v0.14.2` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.2/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.14.1
+sudo vesselstackctl update /opt/vesselstack-release/0.14.2
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -106,9 +106,30 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Upgrading to 0.14.2
+
+VesselStack 0.14.2 adds existing Signal K detection and selected-unit presentation.
+See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) for the
+stable release channel. Back up before updating. There is no migration step.
+Physical Raspberry Pi,
+live instrument and live Signal K delivery checks are pending; see the
+[validation notes](../VALIDATION.md#0142-changes).
+
+- **Operational impact.** Existing local Signal K is recognized as external and
+  read-only. Length and beam use the selected display units while their settings
+  remain metres. Boat Chat converts supported readings for presentation only.
+  `scripts/deliver.py deploy` is opt-in, makes a verified backup and pauses
+  services when applied; its preview does not connect to the Pi.
+- **Verify.** Run `sudo vesselstackctl doctor`, check the existing Signal K status,
+  compare a dimension and reading in the selected units with the instrument, and
+  complete the physical/live checks before any stable promotion.
+- **Rollback.** Restore the verified pre-update backup using [Rollback](#rollback).
+  Downgrades are refused. Unit presentation can be changed back without changing
+  stored source values.
+
 ### Upgrading to 0.14.1
 
-0.14.1 is the current release (GitHub Latest). There is no migration step. Back up before updating. In the
+0.14.1 was the current release (GitHub Latest) at publication. There is no migration step. Back up before updating. In the
 Control Panel, choose **Updates → Check for updates** or use the
 [pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.14.1).
 The clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.1.
@@ -120,7 +141,7 @@ Live-data qualification is pending. See the [validation notes](../VALIDATION.md#
 
 ### Upgrading to 0.14.0
 
-0.14.0 is the current release (GitHub Latest). Back up before updating. In the
+0.14.0 was the current release (GitHub Latest) at publication. Back up before updating. In the
 Control Panel, choose **Updates → Check for updates** or use the
 [pinned release files](https://github.com/jclima/VesselStack/releases/tag/v0.14.0).
 The clean-install and offline-update checks on physical media have not been run
