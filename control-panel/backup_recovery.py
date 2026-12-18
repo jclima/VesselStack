@@ -12,7 +12,9 @@ import sys
 import tempfile
 
 STATE = Path("/var/lib/vesselstack")
-UNIT = "vesselstack-panel-restore.service"
+# Keep this outside the vesselstack-* lifecycle namespace: restore quiescing
+# stops matching units, and must not kill its own worker.
+UNIT = "run-vesselstack-panel-recovery.service"
 
 
 def receipt(name: str) -> str | None:

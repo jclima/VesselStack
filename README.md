@@ -97,6 +97,8 @@ In this source build, open **Control Panel → Backups** to check the drive, see
 
 **Rollback**. To stop future runs, select **Off**, save and apply. To recover data, verify the desired copy and follow **Restore**. This replaces newer settings, credentials and readings. Only copies recorded by this installation support browser recovery. For older copies or a replacement computer, follow the [manual recovery guide](docs/UPDATING.md#rollback).
 
+Recovery continues while the Control Panel restarts. Reconnect and open **Backups** to see the result. The recovery service (`run-vesselstack-panel-recovery.service`) stays active while the restore stops other VesselStack services.
+
 ## Current release
 
 [VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.

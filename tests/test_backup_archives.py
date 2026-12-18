@@ -147,6 +147,43 @@ class LinuxRecoveryTests(unittest.TestCase):
             subprocess.run(command + [str(base / "export" / path.name)], env=variables, check=True)
 
 class RecoveryWorkerTests(unittest.TestCase):
+    def test_launch_uses_a_private_unit_outside_lifecycle_quiesce(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        self.assertEqual(recovery.UNIT, "run-vesselstack-panel-recovery.service")
+        self.assertFalse(recovery.UNIT.startswith("vesselstack-"))
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "panel-recovery-example" / "copy.tar.gz"
+            target.parent.mkdir()
+            target.write_bytes(b"fixture")
+            with mock.patch.object(recovery.subprocess, "run") as run:
+                recovery.launch(target, Path("/fixture/ctl"), Path("/fixture"), Path("/fixture/settings"))
+            self.assertEqual(run.call_args.args[0], [
+                "systemd-run", "--quiet", "--collect", "--service-type=exec",
+                "--unit=run-vesselstack-panel-recovery.service", "--property=UMask=0077",
+                "/usr/bin/python3", "-I", str(ROOT / "control-panel/backup_recovery.py"),
+                str(target), "/fixture/ctl", "/fixture", "/fixture/settings",
+            ])
+
+    def test_running_state_requires_recovery_unit_to_stay_active(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        with tempfile.TemporaryDirectory() as tmp:
+            recovery.STATE = Path(tmp).resolve()
+            (recovery.STATE / "panel-restore-result").write_text("running")
+            with mock.patch.object(recovery.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(recovery.state(), "running")
+                run.return_value.returncode = 1
+                self.assertEqual(recovery.state(), "failed")
+            self.assertEqual(run.call_args.args[0], [
+                "systemctl", "is-active", "--quiet", "run-vesselstack-panel-recovery.service"
+            ])
+
     def test_worker_hands_off_checked_copy_and_cleans_up_on_success_and_failure(self):
         from unittest import mock
         spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
