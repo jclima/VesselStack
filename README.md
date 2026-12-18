@@ -94,9 +94,21 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
 The owner approved stable publication with these checks pending for 0.14.2.
 
-VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. An offline update and reboot passed with cached images. With an empty Docker cache and no internet, the Pi also passed image loading, verification and startup preflight. Fresh boot media, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
+VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not
+published and does not change the `releases/latest` installer; 0.14.2 remains
+the stable release. Use it only on a test Raspberry Pi after reading the
+[candidate notes](docs/UPDATING.md#upgrading-to-0150).
 
-**Unreleased.** In **Home → Systems**, Alerts shows **Disabled** when
+Earlier lab builds covered a Pi upgrade, seven app launches, and an offline
+update and reboot with cached images. A separate empty-cache rehearsal passed
+image loading, verification and startup preflight, but it did not install or
+reboot the final candidate. The current candidate adds the Alerts status
+distinction and active-watchdog diagnostic described in the [validation
+notes](VALIDATION.md#0150-changes). Fresh boot media, phone setup, live
+readings, external Signal K delivery and restore recovery remain open.
+Publication is on hold.
+
+**Candidate change.** In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the

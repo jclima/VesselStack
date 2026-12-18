@@ -3,7 +3,7 @@
 ## 0.15.0 changes
 
 0.15.0 is a pre-release candidate in the source tree. It is not published and
-0.14.2 remains GitHub Latest.
+0.14.2 remains GitHub Latest. Publication is explicitly on hold.
 
 **Lab results, December 17.** An ARM64 Raspberry Pi 4 running Debian 13
 upgraded from 0.14.1 to candidate `f59f9da`. The pre-upgrade backup passed
@@ -41,11 +41,25 @@ pulls disabled. The rendered Homepage configuration, offline gateway build and
 `--offline --dry-run --start` with secure settings passed. The test did not
 start the full stack or give the test containers access to the Docker socket.
 
-**Publication remains on hold.** Repeat installation on separate clean boot
-media, verify the offline update after a reboot, and check first-time certificate
-trust and app setup on a physical phone with the internet disconnected.
-Verify external Signal K, fresh readings, physical displays and recovery.
-Preserve the working card until the separate installation is available.
+**Current candidate diagnostics.** The candidate includes the Alerts status changes
+from #95: Home → Systems distinguishes **Disabled** alerts from **Stopped**
+alerting, while the Control Panel warns about a timer running with alerts
+disabled. Its watchdog diagnostic recognizes an active kernel watchdog and
+reports the current timeout when available even when the kernel reports a
+maximum of zero. In that case the installer leaves the VesselStack timeout
+unset. The restore regression fixture isolates host
+service discovery so extra host units do not create a false fixed-unit failure.
+The isolated Signal K simulation delivered changing values, but did not prove
+live instrument readings. No live restore was performed.
+
+**Publication remains on hold.** Install the final candidate on separate clean
+boot media and keep the working card intact. Upgrade from stable 0.14.2 to the
+final candidate, then verify the offline update after a reboot with the exact
+release bundle and no network. Check first-time certificate trust, sign-in and
+offline sign-out on a physical phone. Verify external Signal K, advancing live
+timestamps, real instruments, physical displays and a real restore from an
+independently stored verified backup. A same-card or same-disk archive is not
+enough to establish recovery after media loss.
 
 **Automated coverage.** The Apps catalog, app plans, gateway, secure gateway,
 existing Signal K recognition, unit conversion and related Control Panel and

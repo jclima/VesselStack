@@ -5,13 +5,35 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Further changes are not assigned to a release.
+- Further changes beyond the 0.15.0 candidate are not assigned to a release.
 
 ## 0.15.0
 
 Pre-release candidate. It is not published, and 0.14.2 remains GitHub Latest.
 Physical Raspberry Pi acceptance, clean-install and offline-update checks, and
 live-reading qualification are pending.
+
+### Alerts, watchdog and recovery qualification
+
+- **Alerts status.** Home → Systems now shows **Disabled** when `ALERTS_ENABLE` is
+  off, and **Stopped** when alerts are enabled but their timer is inactive. The
+  Control Panel still warns when the timer runs while alerts are disabled. Boat
+  alerts in **Settings → Boat Chat** remain separate from the Telegram chat bot.
+- **Watchdog diagnostic.** `vesselstackctl doctor` recognizes an active kernel
+  watchdog and reports its current timeout when available, even when the kernel
+  reports a maximum of zero. When the maximum is zero, the installer leaves the
+  VesselStack timeout unset; when the field is unreadable, it follows its
+  documented fallback. Do not change a working operating-system watchdog without
+  checking the [watchdog guidance](docs/REFERENCE.md#unattended-operation-and-power).
+- **Restore fixture.** The regression fixture isolates host service discovery so
+  additional host units do not create a false fixed-unit failure. This is test
+  evidence only; no live restore has been performed for this candidate.
+
+**Qualification outcome.** Earlier lab builds passed the cached-image update and
+reboot rehearsal, and a separate empty-cache rehearsal passed image import and
+startup preflight. Those results do not prove the final candidate on fresh media.
+Publication remains explicitly on hold pending the physical and live gates in
+[VALIDATION.md](VALIDATION.md#0150-changes).
 
 ### Apps and private access
 
