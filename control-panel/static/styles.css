@@ -588,10 +588,11 @@ dialog .keep{margin:.2rem 0 .5rem}
 #backup-space{width:100%;height:.65rem;accent-color:var(--sea)}
 .backup-page{max-width:58rem;overflow-wrap:anywhere}
 .backup-protection{display:grid;gap:.6rem}
-.backup-status{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;font-size:1.05rem}
+.backup-status{display:flex;gap:.5rem;align-items:flex-start;flex-wrap:wrap;font-size:1.05rem}
+.backup-status strong{flex:1 1 0;min-width:0}
 .backup-status .small{flex-basis:100%}
 .backup-status .small:empty{display:none}
-.backup-status .status-dot{width:.65rem;height:.65rem;border-radius:50%;background:var(--muted)}
+.backup-status .status-dot{width:.65rem;height:.65rem;border-radius:50%;background:var(--muted);margin-top:.35rem;flex:none}
 .backup-status .good{background:var(--success)}
 .backup-status .warn{background:var(--amber)}
 .backup-status .danger{background:var(--red)}
@@ -599,6 +600,7 @@ dialog .keep{margin:.2rem 0 .5rem}
 .backup-page .section-head button{flex:none}
 .backup-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem;margin:.8rem 0}
 .backup-fields label,.backup-folder{display:grid;gap:.3rem;font-weight:600;min-width:0}
+.backup-fields label{align-content:end}
 .backup-fields input,.backup-fields select,.backup-folder input{width:100%;min-width:0;min-height:44px;font-size:1rem}
 .backup-folder{margin:.85rem 0 .35rem}
 .backup-check{display:flex;gap:.65rem;align-items:flex-start;margin:1rem 0}
@@ -623,11 +625,11 @@ dialog .keep{margin:.2rem 0 .5rem}
   .backup-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
   .backup-fields label:first-child{grid-column:1/-1}
   .backup-row{grid-template-columns:minmax(0,1fr)}
-  .backup-row-actions:has([data-backup-action="restore"]){display:grid;grid-template-columns:1fr 1fr}
   .backup-save-row button{width:100%}
   .backup-now{width:100%;min-height:48px}
   .backup-row-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
-  .backup-row-actions button{width:100%;min-height:46px}
+  .backup-row-actions button{width:100%;min-height:46px;border-color:var(--line);color:var(--sea)}
+  .backup-row-actions [data-backup-action="delete"]:nth-child(odd){grid-column:1/-1}
   .backup-page .section-head{align-items:center}
 }
 @media(max-width:360px){

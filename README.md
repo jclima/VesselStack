@@ -107,7 +107,7 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ### 0.16.0 candidate
 
-The 0.16.0 candidate introduces a phone-first **Control Panel → Backups** tab.
+In **Control Panel → Backups**, choose when to back up and how many automatic copies to keep. On a phone, **Back up now** fills the available width. Each copy shows where it is saved. Expand **Storage options** to change the destination. Upgrades preserve your schedule. New installations leave it off.
 Actions stack in a clear order, the schedule and retained-copy count stay
 together, and each copy shows whether it is on the external drive or this
 computer. Automatic backups remain off unless you turn them on and apply the
