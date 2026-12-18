@@ -188,6 +188,10 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 .app-icon{background:var(--sea-soft);color:var(--sea);width:46px;height:46px;flex:none;padding:10px;border-radius:.85rem}
 .app-card-top p{font-size:.79rem;font-weight:600}
 .app-card-top h3{font-size:1.16rem;line-height:1.3}
+.app-install-line{margin-top:.2rem!important}
+.app-install-state{display:inline-block;color:var(--sea);font-size:.82rem;font-weight:750;letter-spacing:.01em}
+.app-install-state.disabled,.app-install-state.unknown{color:var(--amber)}
+.app-install-state.external{color:var(--secondary)}
 .app-card>p{font-size:.94rem;color:var(--secondary)}
 .app-card-foot{margin-top:auto;gap:.45rem;border-top:1px solid var(--line);padding-top:.65rem;justify-content:flex-end}
 .app-card-foot .status,.app-card-top .status{margin-right:auto;font-size:.8rem;border:0;padding:0}
@@ -213,6 +217,16 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 .app-setup-steps h3{margin:0 0 .35rem;font-size:1rem}
 .app-setup-steps ol{margin:.35rem 0 0;padding-left:1.35rem;color:var(--secondary)}
 .app-setup-steps li{margin:.4rem 0}
+.app-state-guidance p{margin:.45rem 0}.app-warning{color:var(--amber)}
+.app-state-guidance code{white-space:pre-wrap;overflow-wrap:anywhere}
+.secure-access-card{scroll-margin-top:6rem;margin-bottom:1.25rem}
+.secure-access-card details{margin:.8rem 0}
+.secure-access-card p{max-width:64ch}
+.secure-access-card select{max-width:24rem;margin:.35rem 0 .6rem}
+.secure-access-status{padding:.6rem .75rem;border-radius:.6rem;background:var(--panel-2);color:var(--sea)}
+.secure-access-steps{padding-left:1.35rem;color:var(--secondary)}
+.secure-access-steps li{margin:.45rem 0}
+.secure-access-card code{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:640px){
   .apps-head{margin-bottom:.9rem}
   .apps-switcher button{padding:.5rem .65rem;font-size:.87rem}

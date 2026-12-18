@@ -2,13 +2,20 @@
 # Sourced after load_config by vesselstackctl. Mutations inherit its lock and restore guards.
 
 apps_review() {
-    local status
-    if [ "$1" = uptime-kuma ] && [ "$2" != remove ] && [ "$2" != stop ]; then
+    local status image_ref
+    if { [ "$1" = uptime-kuma ] || [ "$1" = dockge ]; } && [ "$2" != remove ] && [ "$2" != stop ]; then
         vs_addon_check_engine || return 1
     fi
     status=$(vs_addon_status) || return 1
+    if [ "$1" = uptime-kuma ] || [ "$1" = dockge ]; then
+        image_ref=$(vs_addon_image "$1") || return 1
+    else
+        # Core components ignore this argument; retain a valid pinned value so
+        # the planner's positional interface stays backward-compatible.
+        image_ref=$(vs_addon_image uptime-kuma) || return 1
+    fi
     python3 -I "$VESSELSTACK_ROOT/common/apps_plan.py" "$ENV_FILE" "$1" "$2" \
-        "$(vs_addon_image uptime-kuma)" "${@:3}" <<<"$status"
+        "$image_ref" "${@:3}" <<<"$status"
 }
 
 apps_node_red() {
@@ -57,20 +64,29 @@ apps_verify_component() {
 }
 
 apps_apply() {
-    local id=$1 action=$2 image resolver
+    local id=$1 action=$2 image resolver accept_host_access=${4:-}
+    if [ "$id" = dockge ]; then
+        [ "$accept_host_access" = --accept-host-access ] || { echo 'Dockge requires explicit --accept-host-access.' >&2; return 2; }
+    elif [ -n "$accept_host_access" ]; then
+        echo '--accept-host-access is only valid for Dockge.' >&2
+        return 2
+    fi
     [[ $3 =~ ^[a-f0-9]{64}$ ]] || { echo 'Review the app again.' >&2; return 2; }
     if [ -e "$VESSELSTACK_ROOT/config/install-in-progress" ] || [ -e "$RESUME_FILE" ]; then
         echo "Error: Finish the interrupted installation or restart before changing apps." >&2
         return 1
     fi
     image=$(apps_review "$id" "$action" "$3")
-    if [ "$id" = uptime-kuma ]; then
+    if [ "$id" = uptime-kuma ] || [ "$id" = dockge ]; then
+        if [ "$id" = dockge ]; then
+            echo 'WARNING: Dockge can control the whole boat computer, including custom Compose projects. Keep backups separate and create the first administrator account immediately.' >&2
+        fi
         case "$action" in
             add) vs_addon_enable "$id" ;;
             remove) vs_addon_disable "$id" ;;
             start) vs_addon_start "$id" ;;
-            stop) vs_addon_stop "$id" ;;
-            restart) vs_addon_stop "$id"; vs_addon_start "$id" ;;
+            stop) [ "$id" = uptime-kuma ] || return 2; vs_addon_stop "$id" ;;
+            restart) [ "$id" = uptime-kuma ] || return 2; vs_addon_stop "$id"; vs_addon_start "$id" ;;
             *) return 2 ;;
         esac
         return
@@ -99,7 +115,14 @@ apps_command() {
         list) [ "$#" -eq 2 ] && [ "$2" = --json ] || return 2
             vs_addon_status | python3 -I "$VESSELSTACK_ROOT/common/apps_plan.py" "$ENV_FILE" list ;;
         plan) [ "$#" -eq 4 ] && [ "$4" = --json ] || return 2; apps_review "$2" "$3" ;;
-        apply) [ "$#" -eq 5 ] && [ "$4" = --plan-id ] || return 2; apps_apply "$2" "$3" "$5" ;;
+        apply)
+            if [ "$2" = dockge ]; then
+                [ "$#" -eq 6 ] && [ "$4" = --plan-id ] && [ "$6" = --accept-host-access ] || return 2
+                apps_apply "$2" "$3" "$5" "$6"
+            else
+                [ "$#" -eq 5 ] && [ "$4" = --plan-id ] || return 2
+                apps_apply "$2" "$3" "$5"
+            fi ;;
         dockge)
             if [ "$#" -eq 3 ] && [ "$2" = enable ] && [ "$3" = --accept-host-access ]; then
                 echo 'Dockge administrators can control the whole boat computer. Use an SSH tunnel and set up the first account now.'

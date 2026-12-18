@@ -17,7 +17,7 @@ class FirewallRenderTests(unittest.TestCase):
     def test_private_gateway_respects_untrusted_interface(self):
         rules = render(SECURE_APP_ACCESS="true").stdout
         self.assertEqual(rules.count("--dports 9442,9443 "), 2)
-        self.assertNotIn("--dports 9442,9443 ", render().stdout)
+        self.assertEqual(render().stdout.count("--dports 9442,9443 "), 2)
 
     def test_default_policy_drops_admin_ports_only(self):
         result = render()

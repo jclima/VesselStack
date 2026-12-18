@@ -23,11 +23,12 @@ import (
 )
 
 type Config struct {
-	Prefix string         `json:"prefix"`
-	Bind   string         `json:"bind"`
-	Panel  int            `json:"panel"`
-	Apps   map[string]int `json:"apps"`
-	Secret string         `json:"secret"`
+	PrivateOnly bool           `json:"private_only"`
+	Prefix      string         `json:"prefix"`
+	Bind        string         `json:"bind"`
+	Panel       int            `json:"panel"`
+	Apps        map[string]int `json:"apps"`
+	Secret      string         `json:"secret"`
 }
 type gateway struct {
 	c      Config
@@ -46,6 +47,10 @@ func loadConfig(dir string) (Config, error) {
 	}
 	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$`).MatchString(c.Prefix) || net.ParseIP(c.Bind).To4() == nil || c.Panel < 1 || c.Panel > 65535 || len(c.Secret) < 32 {
 		return c, errors.New("invalid gateway config")
+	}
+	if c.PrivateOnly && (len(c.Apps) != 2 || c.Apps["dockge"] != 5001 || c.Apps["uptime-kuma"] != 3001 ||
+		!net.ParseIP(c.Bind).IsPrivate() || c.Panel == 9442 || c.Panel == 9443) {
+		return c, errors.New("invalid private app targets")
 	}
 	for id, p := range c.Apps {
 		if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(id) || p == c.Panel || p < 1 || p > 65535 {

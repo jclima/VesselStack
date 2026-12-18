@@ -25,12 +25,24 @@ cat >"$temp/bin/docker" <<'EOF'
 set -eu
 dir=$APP_TEST_DIR
 case "$1" in
-  ps) exit 0 ;;
+  version) echo 29.0.0 ;;
+  ps)
+    if [[ "$*" == *"name=^/vesselstack-addon-dockge"* && -e "$dir/dockge" ]]; then
+        echo 'vesselstack-addon-dockge|vesselstack-addon-dockge|dockge|running'
+    fi
+    exit 0 ;;
+  stop) exit 0 ;;
   image) echo sha256:example ;;
   inspect) echo "image|id|true" ;;
   container) echo 'true running' ;;
   compose)
     case " $* " in
+      *" up -d --pull never dockge "*)
+        cat > "$dir/dockge-compose"
+        grep -q '127.0.0.1:5001:5001' "$dir/dockge-compose"
+        grep -q 'louislam/dockge:.*@sha256:' "$dir/dockge-compose"
+        touch "$dir/dockge" ;;
+      *" rm -f dockge "*) cat >/dev/null; rm -f "$dir/dockge" ;;
       *" up -d grafana "*) touch "$dir/running" ;;
       *" rm --stop --force grafana "*) rm -f "$dir/running" ;;
     esac ;;
@@ -41,7 +53,7 @@ chmod +x "$temp/bin/docker"
 plan() {
     "$ctl" apps plan grafana "$1" --json | python3 -c 'import json,sys; p=json.load(sys.stdin); assert not p["blockers"], p; print(p["plan_id"])'
 }
-"$ctl" apps list --json | python3 -c 'import json,sys; apps={a["id"]:a for a in json.load(sys.stdin)["apps"]}; assert apps["grafana"]["actions"]==["add"]; assert apps["dockge"]["actions"]==[]'
+"$ctl" apps list --json | python3 -c 'import json,sys; apps={a["id"]:a for a in json.load(sys.stdin)["apps"]}; assert apps["grafana"]["actions"]==["add"]; assert apps["dockge"]["actions"]==["add"]'
 review=$(plan add)
 test ! -e "$temp/running"
 echo "# saved settings changed" >> "$env_file"
@@ -54,8 +66,22 @@ if "$ctl" apps apply grafana add --plan-id "$review"; then exit 1; fi
 "$ctl" apps apply grafana remove --plan-id "$(plan remove)"
 test ! -e "$temp/running"
 grep -q '^VESSELSTACK_DISABLED_COMPONENTS=grafana' "$env_file"
-if "$ctl" apps plan dockge add --json; then exit 1; fi
+dockge_plan=$("$ctl" apps plan dockge add --json | python3 -c 'import json,sys; p=json.load(sys.stdin); assert not p["blockers"], p; print(p["plan_id"])')
+if "$ctl" apps apply dockge add --plan-id "$dockge_plan"; then exit 1; fi
+if "$ctl" apps apply dockge add --plan-id "$(printf '%064d' 0)"; then exit 1; fi
+if "$ctl" apps apply grafana add --plan-id "$(printf '%064d' 0)" --accept-host-access; then exit 1; fi
 if "$ctl" apps dockge enable; then exit 1; fi
+# Keep the custom project directory entirely inside the throwaway fixture.
+sed -i "s|^VS_ADDONS_CUSTOM_ROOT=.*|VS_ADDONS_CUSTOM_ROOT=$temp/projects|" "$VESSELSTACK_ROOT/installer/scripts/lib/apps-addons.sh"
+printf '#!/bin/bash\nexit 0\n' > "$temp/bin/curl"
+chmod +x "$temp/bin/curl"
+test ! -e "$temp/dockge"
+"$ctl" apps apply dockge add --plan-id "$dockge_plan" --accept-host-access
+test -f "$temp/dockge"
+review=$("$ctl" apps plan dockge remove --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["plan_id"])')
+"$ctl" apps apply dockge remove --plan-id "$review" --accept-host-access
+test ! -e "$temp/dockge"
+test -d "$temp/data/apps/dockge/data"
 # Exercise the real backup/lock/installer handoff with a stand-in installer.
 # Everything that talks to Docker, systemd, or the app stays in this fixture.
 cat >"$temp/bin/systemctl" <<'EOF'

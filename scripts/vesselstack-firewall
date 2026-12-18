@@ -223,10 +223,10 @@ chain_rules() {
     if [ "$strict" != true ]; then
         if [ "$kind" = input ]; then
             allow_rules input VESSELSTACK-INPUT
-            if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
-                echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports 9442,9443 -m conntrack --ctstate NEW -j DROP"
-            fi
             echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports $host_ports -m conntrack --ctstate NEW -j DROP"
+            # Reserve both gateway ports even before a Settings trial. Enabling
+            # HTTPS must not need a firewall reload on the current connection.
+            echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports 9442,9443 -m conntrack --ctstate NEW -j DROP"
         else
             allow_rules docker VESSELSTACK-DOCKER
             echo "-A VESSELSTACK-DOCKER -i $interface -p tcp -m multiport --dports $docker_ports -m conntrack --ctstate NEW -j DROP"

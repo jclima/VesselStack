@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderSecureAccess, renderAppGateway, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields };';
 const nodes = new Map();
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
@@ -575,6 +575,76 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(ui.appLaunchUrl({ launch_port: 3000 }), 'http://boat.example:3000/');
   assert.equal(ui.appLaunchUrl({ launch_port: 70000 }), '');
   context.location.hostname = '127.0.0.1';
+
+  // Use the same status combinations as the catalog, including unknown rows
+  // whose installed flag alone cannot establish that a container exists.
+  const dockge = { id: 'dockge', label: 'Dockge', category: 'Advanced', description: 'Run Docker projects',
+    installed: false, status: 'disabled', version: '1.5.0', actions: ['add'] };
+  const apps = ui.state.apps;
+  const detailMarkup = () => node('#app-detail').innerHTML;
+  const gridMarkup = () => node('#apps-grid').innerHTML;
+  apps.gateway = { enabled: false };
+  apps.items = [dockge];
+  ui.renderAppGateway(); ui.renderApps();
+  assert.equal(node('#apps-gateway').hidden, true);
+  assert.match(gridMarkup(), /Not installed/);
+  apps.selected = 'dockge'; ui.renderApps();
+  assert.match(detailMarkup(), /Not installed/);
+  assert.match(detailMarkup(), /Catalog 1[.]5[.]0/);
+  assert.match(detailMarkup(), /data-secure-access-link/);
+  assert.match(detailMarkup(), /control the whole boat computer/);
+  assert.doesNotMatch(detailMarkup(), /data-app-action=|data-app-open=|sudo|installer/);
+  const secure = {enabled:true, secure:true, url:'https://boat.local:9443/'};
+  apps.gateway = {...secure, pending:true}; ui.renderApps();
+  assert.doesNotMatch(detailMarkup(), /data-app-action=/);
+  context.location.protocol = "https:"; apps.gateway = secure; ui.renderApps();
+  assert.match(detailMarkup(), /aria-label="Install Dockge"/);
+  apps.gateway = {enabled:false};
+  const settings = data => {ui.renderSecureAccess(data); return node('#secure-access-root').innerHTML;};
+  assert.match(settings({state:'off', passphrase_set:false}), /Go to Sign-in/);
+  assert.match(settings({state:'off', passphrase_set:true, addresses:['192.0.2.1']}), /data-secure-access="prepare"/);
+  assert.match(settings({state:'pending',secure:false}), /Cancel setup/);
+  assert.doesNotMatch(settings({state:'pending',secure:false}), /data-secure-access="confirm"/);
+  context.location.protocol = 'https:';
+  assert.match(settings({state:'pending',secure:true}), /data-secure-access="confirm"/);
+  assert.doesNotMatch(settings({state:'enabled',secure:true}), /data-secure-access="disable"/);
+  assert.match(settings({state:'enabled',secure:false}), /data-secure-access="disable"/);
+  context.location.protocol = 'http:';
+  dockge.retained = true; ui.renderApps();
+  assert.match(detailMarkup(), /Disabled · data saved/);
+  Object.assign(dockge, { installed: true, status: 'stopped', actions:['start','remove'] }); ui.renderApps();
+  assert.match(detailMarkup(), />Installed</); assert.match(detailMarkup(), />Stopped</);
+  assert.doesNotMatch(detailMarkup(), /data-app-open=|ssh -N/);
+  dockge.status = 'running'; dockge.actions = ['remove']; ui.renderApps();
+  assert.match(detailMarkup(), /ssh -N -L 5001:127[.]0[.]0[.]1:5001 USER@HOST/);
+  assert.doesNotMatch(detailMarkup(), /data-app-open=|href="[^"]*:5001/);
+  apps.gateway = { enabled: true, secure: true, url: 'https://boat.local:9443/' };
+  context.location.protocol = 'https:'; dockge.secure_launch = true; ui.renderApps();
+  assert.match(detailMarkup(), /data-app-open="dockge"/);
+  assert.match(detailMarkup(), /Control Panel passphrase/);
+  assert.doesNotMatch(detailMarkup(), /ssh -N/);
+
+  apps.gateway = { enabled: false };
+  Object.assign(dockge, { status: 'unknown', secure_launch: false, actions: [] });
+  ui.renderApps();
+  assert.match(detailMarkup(), /Status unknown/);
+  assert.doesNotMatch(detailMarkup(), />Installed<|Not installed|--accept-host-access|ssh -N/);
+  apps.selected = null; apps.view = 'installed';
+  apps.items.push(
+    { id: 'signalk', label: 'Signal K', installed: true, status: 'external' },
+    { id: 'homepage', label: 'Homepage', installed: true, status: 'stopped', actions: ['start'] },
+    { id: 'uptime-kuma', label: 'Uptime Kuma', installed: true, status: 'running' },
+    { id: 'nodered', label: 'Node-RED', installed: false, status: 'disabled' });
+  ui.renderApps();
+  assert.doesNotMatch(gridMarkup(), /Node-RED/);
+  assert.equal(gridMarkup().match(/data-app-detail="signalk"/g).length, 1);
+  assert.match(node('#apps-view-note').textContent, /2 installed · 1 running · 2 to check/);
+  apps.view = 'store'; apps.query = 'dockge'; ui.renderApps();
+  assert.doesNotMatch(gridMarkup(), /Already installed|Not installed/);
+  assert.match(gridMarkup(), /Status unknown/);
+  apps.query = ''; apps.selected = 'uptime-kuma'; ui.renderApps();
+  assert.match(detailMarkup(), /ssh -N -L 3001:127[.]0[.]0[.]1:3001 USER@HOST/);
+  assert.match(detailMarkup(), /SQLite/);
 
   const comps = [
     { id: 'grafana', label: 'Grafana', description: 'Charts', section: 'Services & ports', manageable: true, enabled: true, state: 'running', status: 'running' },

@@ -84,16 +84,16 @@
       <h1 id="title">Set up a trusted connection</h1>
       <p class="lead">Your device needs a certificate to recognize this boat computer when you’re offline. Set it up once on each phone or laptop.</p>
       <h2>1. Download your boat’s certificate</h2>
-      <div class="cert"><p>Keep the installation screen on your boat computer open.</p><a class="download" href="/ca.crt" download>Download certificate</a></div>
-      <div class="notice"><p><strong>Check before you trust</strong><br>In the certificate details, compare the SHA-256 fingerprint with the code on the boat computer. If you can’t match every pair, stop and ask the installer for help.</p></div>
+      <div class="cert"><p>{{if .PrivateOnly}}Keep Settings open in your original Control Panel. This setup page never needs a password.{{else}}Keep the installation screen on your boat computer open.{{end}}</p><a class="download" href="/ca.crt" download>Download certificate</a></div>
+      <div class="notice"><p><strong>Check before you trust</strong><br>In the certificate details, compare the SHA-256 fingerprint with the code {{if .PrivateOnly}}in Settings on a trusted connection to the boat computer. An unencrypted page alone cannot prove the certificate is genuine.{{else}}on the boat computer.{{end}} If you can’t match every pair, stop and ask the installer for help.</p></div>
       <h2>2. Install it on your device</h2>
       <details><summary>iPhone or iPad</summary><p>Download <span class="mono">ca.crt</span>. Open it from Files and install the profile in Settings. Enable full trust under Certificate Trust Settings.</p></details>
-      <details><summary>Mac</summary><p>Open the file with Keychain Access. Add it to the System keychain and set it to Always Trust after checking the installer fingerprint.</p></details>
+      <details><summary>Mac</summary><p>Open the file with Keychain Access. Add it to the System keychain and set it to Always Trust after verifying the fingerprint.</p></details>
       <details><summary>Android</summary><p>Download the file and open it from Settings. Choose CA certificate and follow your device’s screen-lock confirmation.</p></details>
       <details><summary>Windows</summary><p>Open the file and choose Install Certificate. Select Current User and place it in Trusted Root Certification Authorities.</p></details>
       <h2 style="margin-top:1.5rem">3. Check your connection</h2>
       <div class="check"><button id="check-connection" class="download" type="button">Check connection</button><span id="check-result" role="status" aria-live="polite"></span></div>
-      <a class="signin mono" href="https://{{.Prefix}}.local:9443/">Open Control Panel ↗</a>
+      <a class="signin mono" href="https://{{.Prefix}}.local:9443/{{if .PrivateOnly}}#secure-access{{end}}">Open Control Panel ↗</a>
       <p class="footer">Bookmark the secure panel. If the check says the certificate cannot be trusted, do not continue. Check the address, date, fingerprint and that you installed the certificate for this boat computer. A warning can also mean you are on the wrong network or the certificate has expired.</p>
     </section>
   </main>

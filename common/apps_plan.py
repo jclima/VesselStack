@@ -26,11 +26,12 @@ IMPACT = {
     "mosquitto": "Devices, displays and automations that use MQTT will lose their connection.",
     "nodered": "Your Node-RED automations and dashboards will stop.",
     "uptime-kuma": "Your service checks and notifications will stop.",
+    "dockge": "Dockge will stop. Your custom Compose projects and Dockge data stay on this computer.",
 }
 
 
 def review(path, app, action, addons, monitor_image):
-    monitor = app == "uptime-kuma"
+    monitor = app in apps_catalog.ADDONS
     apps_catalog.validate_action(app, action)
     raw = path.read_bytes()
     settings = {r.key: r.value for r in env_file.parse(raw)}
@@ -42,8 +43,10 @@ def review(path, app, action, addons, monitor_image):
         state = observed.get("status", "unknown")
         if state not in {"running", "stopped", "disabled"}:
             blockers.append("Check Docker on the boat computer. We couldn’t check this app.")
-        elif action not in {"running": ("stop", "restart", "remove"), "stopped": ("start", "remove"),
-                            "disabled": ("add",)}[state]:
+        elif action not in ({"running": ("stop", "restart", "remove"), "stopped": ("start", "remove"),
+                            "disabled": ("add",)}[state] if app == "uptime-kuma" else
+                           {"running": ("remove",), "stopped": ("start", "remove"),
+                            "disabled": ("add",)}[state]):
             blockers.append("The app changed. Refresh Apps and try again.")
     elif versions.is_enabled(app, settings) == (action == "add"):
         blockers.append("The app setting changed. Refresh Apps and try again.")
@@ -67,10 +70,14 @@ def review(path, app, action, addons, monitor_image):
                          f"This app will listen on all networks on port {port}. Use a trusted network.")
         if app == "nodered" and not local:
             blockers.append("Keep the editor on this computer only. Check Node-RED in Settings.")
-        if monitor:
+        if app == "uptime-kuma":
             items.append("Open Uptime Kuma from the secure Control Panel and create your first account."
                          if settings.get("SECURE_APP_ACCESS") == "true" else
-                         "Enable Secure app access in setup or use an SSH tunnel to port 3001 for the first account.")
+                         "Use Secure app access in Settings or an SSH tunnel to port 3001 for the first account.")
+        elif app == "dockge":
+            items.extend(("Dockge can control the whole boat computer through Docker.",
+                          "Review your custom Compose projects and backups separately.",
+                          "Open Dockge through the secure Control Panel and create the first administrator account immediately."))
         if action == "add":
             image = monitor_image if monitor else versions.effective(app, settings.get(versions.BY_ID[app].setting, ""))
             present = versions.docker_image_present(image)

@@ -44,7 +44,7 @@ from common.lifecycle_lock import LifecycleLock, LifecycleLockError
 from common import component_versions as _component_versions
 from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
 from common import equipment as equipment_registry
-from common import apps_catalog as apps_catalog_module, gateway
+from common import apps_catalog as apps_catalog_module, gateway, private_access
 
 APP_GRANTS = gateway.Grants()
 
@@ -850,6 +850,10 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             except ValueError as exc:
                 problems[key] = str(exc)
                 continue
+        if (key in {"CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT"} and value != panel.get(key)
+                and private_access.state()[0] in ("preparing", "pending", "enabled")):
+            problems[key] = "Keep the original panel address and port while private app access is set up."
+            continue
         if vessel.get("SECURE_APP_ACCESS") == "true" and key in {
                 "CONTROL_PANEL_HOST", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS",
                 "BOAT_CHAT_HOST", "NODERED_BIND_ADDRESS", "VESSELSTACK_DATA_BIND_ADDRESS"} and value != "127.0.0.1":
@@ -1547,6 +1551,82 @@ def app_apply_command(app_id: str, action: str, plan_id: str, confirmed: Any) ->
     return [str(CTL), "apps", "apply", app_id, action, "--plan-id", plan_id]
 
 
+ACCESS_ERROR = ""
+
+
+def access_runner(slot):
+    """Keep the lifecycle reservation with the worker and all its children."""
+    def run(command, timeout=8):
+        options = {"env": child_environment()}
+        if isinstance(slot, LifecycleSlot):
+            options.update(env=slot.child_env(options["env"]), pass_fds=slot.pass_fds())
+        # A pipe can stay open in a grandchild after the direct child exits.
+        with tempfile.TemporaryFile() as log:
+            try:
+                with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
+                                      stderr=subprocess.STDOUT, start_new_session=True, **options) as proc:
+                    try:
+                        code = proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        proc.wait()
+                        return 1, "Timed out"
+            except OSError:
+                return 1, "Could not run setup"
+            log.seek(0)
+            return code, log.read(65536).decode(errors="replace")
+    return run
+
+
+def remove_private_access(slot):
+    APP_GRANTS.revoke()
+    private_access.remove(ROOT, access_runner(slot))
+
+
+def prepare_private_access(data, slot):
+    global ACCESS_ERROR
+    try:
+        private_access.prepare(ROOT, data, access_runner(slot))
+    except Exception as exc:
+        ACCESS_ERROR = str(exc) if isinstance(exc, ValueError) else "Could not prepare the gateway. Your original panel is unchanged."
+        try:
+            remove_private_access(slot)
+        except (ValueError, OSError):
+            ACCESS_ERROR = "Could not close the temporary gateway. Retrying automatically."
+    finally:
+        release_lifecycle_slot(slot)
+
+
+def expire_private_access():
+    """Also clean up an interrupted setup after a panel restart or reboot."""
+    global ACCESS_ERROR
+    mode, data = private_access.state()
+    if mode not in ("preparing", "pending"):
+        return
+    if mode == "pending" and not private_access.expired(data):
+        return
+    slot = take_lifecycle_slot()
+    try:
+        if private_access.state() == (mode, data):
+            remove_private_access(slot)
+            ACCESS_ERROR = "Setup expired or was interrupted. Your original panel is unchanged. You can try again."
+    finally:
+        release_lifecycle_slot(slot)
+
+
+def access_watchdog():
+    while True:
+        try:
+            expire_private_access()
+        except (ValueError, RuntimeError, OSError):
+            # Another lifecycle operation holds the lock, or systemd is still starting.
+            pass
+        time.sleep(10)
+
+
 def recent_app_log(container: str) -> str:
     """Cap the pipe before buffering. An individual Docker log entry may be very large."""
     import selectors
@@ -2116,10 +2196,66 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return subject == self.gateway_token_id()
         return any(d["id"] == subject for d in auth_store().list_devices())
 
+    def require_app_passphrase(self, payload):
+        subject = self.gateway_subject()
+        store = auth_store()
+        if not subject or not store.passphrase_set():
+            raise ValueError("Set a Control Panel passphrase in Settings first.")
+        allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
+        if not allowed:
+            self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
+            return False
+        if not store.check_passphrase(payload.get("passphrase")):
+            self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
+            return False
+        LOGIN_THROTTLE.success(attempt)
+        return True
+
+    def access_status(self):
+        return private_access.describe(self, command_output, auth_store().passphrase_set(), ACCESS_ERROR, parse_env(VESSEL_ENV))
+
+    def change_access(self, payload):
+        global ACCESS_ERROR
+        action = payload.get("action")
+        if not self.headers.get("Origin") or payload.get("confirmed") is not True:
+            raise ValueError("Confirm the change in Settings.")
+        cfg = gateway.configuration()
+        secure = gateway.trusted(cfg, self)
+        if action == "confirm":
+            if not secure or not cfg.get("pending"):
+                raise ValueError("Finish setup from the new secure Control Panel.")
+            if not self.require_app_passphrase(payload):
+                return
+        elif secure or self.headers.get("X-VesselStack-Gateway"):
+            raise ValueError("Use the original Control Panel for this change.")
+        slot = take_lifecycle_slot()
+        try:
+            mode, data = private_access.state()
+            generation = payload.get("generation")
+            if action == "prepare":
+                if not auth_store().passphrase_set() or install_in_progress(ROOT):
+                    raise ValueError("Finish setup and set a Control Panel passphrase first.")
+                data = private_access.begin(payload.get("bind"), command_output, panel_settings(), parse_env(VESSEL_ENV))
+                ACCESS_ERROR = ""
+                threading.Thread(target=prepare_private_access, args=(data, slot), daemon=True).start()
+                slot = None  # worker owns the reservation until the readiness check finishes
+            elif action == "confirm":
+                private_access.confirm(generation, cfg, access_runner(slot))
+            elif ((action == "cancel" and mode == "pending") or (action == "disable" and mode == "enabled")) and (
+                    generation and generation == data.get("generation")):
+                remove_private_access(slot)
+                ACCESS_ERROR = ""
+            else:
+                raise ValueError("Setup changed. Refresh Settings before trying again.")
+        finally:
+            if slot is not None:
+                release_lifecycle_slot(slot)
+        self.send_json(200, self.access_status())
+
     def gateway_check(self) -> None:
         cfg = gateway.configuration()
         result = None
-        if gateway.trusted(cfg, self, check=True) and not self.headers.get("Origin"):
+        if gateway.trusted(cfg, self, check=True) and not cfg.get("pending") and not self.headers.get("Origin"):
             try:
                 result = APP_GRANTS.check(cfg, self.read_payload(), self.gateway_valid)
             except ValueError:
@@ -2129,7 +2265,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def gateway_open(self, payload: dict[str, Any]) -> None:
         cfg = gateway.configuration()
         app = payload.get("app")
-        if not gateway.trusted(cfg, self) or not self.headers.get("Origin"):
+        if not gateway.trusted(cfg, self) or cfg.get("pending") or not self.headers.get("Origin"):
             self.send_json(403, {"error": "Open the secure Control Panel on the boat’s Wi-Fi first."})
             return
         if not isinstance(app, str) or app not in cfg["apps"] or not any(
@@ -2138,18 +2274,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         subject = self.gateway_subject()
         if not subject:
             raise ValueError("Sign in again.")
-        if app == "dockge":
-            store = auth_store()
-            if not store.passphrase_set():
-                raise ValueError("Set a Control Panel passphrase in Settings before opening Dockge.")
-            allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
-            if not allowed:
-                self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
-                return
-            if not store.check_passphrase(payload.get("passphrase")):
-                self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
-                return
-            LOGIN_THROTTLE.success(attempt)
+        if app == "dockge" and not self.require_app_passphrase(payload):
+            return
         self.send_json(200, APP_GRANTS.issue(cfg, app, subject))
 
     def client_ip(self) -> str:
@@ -2250,6 +2376,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"url": links["urls"][0], "urls": links["urls"], "tunnel": links["tunnel"], "code": vsauth.format_pairing_code(code),
                              "expires_at": expires, "modules": vsauth.qr_matrix(links["urls"][0]), "for": target, "admin": admin})
 
+    def local_token_recovery(self):
+        # A token observed on LAN HTTP must not be enough to replace an
+        # existing passphrase and then grant Docker administration via HTTPS.
+        return (not self.headers.get("X-VesselStack-Gateway")
+                and ipaddress.ip_address(self.client_ip()).is_loopback
+                and (self.auth_context() or {}).get("kind") == "token")
+
     def post_auth(self, path: str, payload: dict[str, Any]) -> None:
         store = auth_store()
         context = self.auth_context() or {}
@@ -2278,7 +2411,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             elif path == "/api/auth/passphrase":
                 new = payload.get("new")
                 before = store.current_hash()  # authorization and the write both hinge on this one read (compare-and-set)
-                if before is not None and context.get("kind") != "token":
+                if before is not None and not self.local_token_recovery():
                     # A signed-in device's wrong current passphrase backs off that device only (AUTH-M1); it never
                     # counts toward the global passphrase lockout that guards sign-in for everyone.
                     signed_in = context.get("device") if context.get("kind") == "device" else None
@@ -2484,9 +2617,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self.require_auth():
                 return
+            if self.headers.get("X-VesselStack-Gateway"):
+                cfg = gateway.configuration()
+                if not gateway.trusted(cfg, self) or (cfg.get("pending") and path not in {
+                        "/api/config", "/api/status", "/api/apps/access", "/api/auth/devices"}):
+                    self.send_json(403, {"error": "Finish secure setup in Settings first."})
+                    return
             if path == "/api/auth/devices":
                 store = auth_store()
-                self.send_json(200, {"devices": store.list_devices(self.current_device_id()), "max_devices": vsauth.MAX_DEVICES, "passphrase_set": store.passphrase_set(), "via": (self.auth_context() or {}).get("kind", "token")})
+                self.send_json(200, {"devices": store.list_devices(self.current_device_id()), "max_devices": vsauth.MAX_DEVICES, "passphrase_set": store.passphrase_set(), "local_recovery": self.local_token_recovery(), "via": (self.auth_context() or {}).get("kind", "token")})
             elif path == "/api/config":
                 self.send_json(200, public_configuration())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
@@ -2522,6 +2661,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 operation = memory if memory.get("state") == "running" else max((persisted, memory), key=lambda item: int(item.get("finished_at") or item.get("started_at") or 0))
                 vessel = parse_env(VESSEL_ENV)
                 self.send_json(200, {"components": component_status(), "operation": with_summary(operation), "installed_version": installed_version(ROOT), "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": install_in_progress(ROOT), **RUNNING_IDENTITY})
+            elif path == "/api/apps/access":
+                self.send_json(200, self.access_status())
             elif path == "/api/apps":
                 catalog = apps_catalog()
                 cfg = gateway.configuration()
@@ -2584,6 +2725,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if path == "/api/auth/login":
             self.post_auth_login()
             return
+        if self.headers.get("X-VesselStack-Gateway"):
+            cfg = gateway.configuration()
+            if not gateway.trusted(cfg, self) or (cfg.get("pending") and path not in {"/api/apps/access", "/api/auth/logout"}):
+                self.send_json(403, {"error": "Finish secure setup in Settings first."})
+                return
         if path == "/api/auth/pair":
             self.post_auth_pair()
             return
@@ -2595,6 +2741,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = self.read_payload()
+            if path == "/api/apps/access":
+                self.change_access(payload)
+                return
             if path == "/api/apps/open":
                 self.gateway_open(payload)
                 return
@@ -2662,6 +2811,12 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     release_lifecycle_slot(slot)
                 self.send_json(202, result)
                 return
+            if path in ("/api/apps/plan", "/api/apps/apply") and payload.get("id") == "dockge":
+                cfg = gateway.configuration()
+                if (not origin or not gateway.trusted(cfg, self) or cfg.get("pending")
+                        or cfg["apps"].get("dockge") != 5001):
+                    self.send_json(403, {"error": "Open the verified secure Control Panel first."})
+                    return
             if path == "/api/apps/plan":
                 app_id, action = str(payload.get("id", "")), str(payload.get("action", ""))
                 self.send_json(200, app_plan(app_id, action))
@@ -2670,7 +2825,21 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 app_id, action = str(payload.get("id", "")), str(payload.get("action", ""))
                 plan_id = str(payload.get("plan_id", ""))
                 command = app_apply_command(app_id, action, plan_id, payload.get("confirmed"))
-                self.send_json(202, OPERATIONS.start(f"{action} {app_id}", command))
+                if app_id == "dockge":
+                    if payload.get("accept_host_access") is not True:
+                        raise ValueError("Review and accept Dockge’s access to the whole boat computer.")
+                    if not self.require_app_passphrase(payload):
+                        return
+
+                    def checked_command():
+                        # Recheck under the lifecycle lock in case setup was cancelled while prompting.
+                        if cfg != gateway.configuration():
+                            raise ValueError("Secure access changed. Open Apps again.")
+                        return command + ["--accept-host-access"]
+                    operation = OPERATIONS.start(f"{action} {app_id}", checked_command)
+                else:
+                    operation = OPERATIONS.start(f"{action} {app_id}", command)
+                self.send_json(202, operation)
                 return
             if path == "/api/component":
                 component = str(payload.get("component", ""))
@@ -2711,6 +2880,7 @@ def main() -> None:
         raise SystemExit("CONTROL_PANEL_TOKEN is required")
     server = ControlPanelServer((host, port), ControlPanelHandler)
     print(f"VesselStack Control Panel listening on http://{host}:{port}", flush=True)
+    threading.Thread(target=access_watchdog, daemon=True).start()
     server.serve_forever()
 
 
