@@ -66,6 +66,12 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
 The owner approved stable publication with these checks pending for 0.14.2.
 
+**Unreleased.** In **Home → Systems**, Alerts shows **Disabled** when
+`ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
+timer is inactive. The Control Panel still warns if the timer runs while alerts
+are off. Configure boat alerts in **Settings → Boat Chat** independently of the
+Telegram chat bot (`TELEGRAM_ENABLE`).
+
 ## What you can do
 
 - **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading.

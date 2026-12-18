@@ -423,6 +423,7 @@ COMPONENT_INFO = {
     "nodered": ("Node-RED", "Optional flow editor wired to MQTT, InfluxDB and Home Assistant.", SEC_SERVICES),
     "boat-chat": ("Boat Chat", "Ask questions about your boat in plain language.", SEC_CHAT),
     "telegram": ("Telegram chat bot", "Lets allowed Telegram chats ask Boat Chat questions.", SEC_CHAT),
+    "alerts": ("Alerts", "Sends configured boat alerts through Telegram.", SEC_CHAT),
     "telemetry-indexer": ("Telemetry memory", "Keeps Boat Chat's memory of your boat data up to date.", SEC_CHAT),
     "telemetry-sample": ("Telemetry sampler", "Records regular samples of your boat data for Boat Chat.", SEC_CHAT),
     "displays-bridge": ("Displays bridge", "Feeds data to the boat's instrument displays.", SEC_DISPLAYS),
@@ -978,6 +979,7 @@ def component_command(component: str, verb: str, version: Any = None, confirmed:
         settings = parse_env(VESSEL_ENV)
         enabled = {
             "telegram": settings.get("TELEGRAM_ENABLE", "false") == "true",
+            "alerts": settings.get("ALERTS_ENABLE", "false") == "true",
             "telemetry-indexer": settings.get("TELEMETRY_INDEXER_ENABLE", "true") == "true",
             "telemetry-sample": settings.get("TELEMETRY_INDEXER_ENABLE", "true") == "true",
             "signalk-native": settings.get("SIGNALK_MODE") == "native",
@@ -985,7 +987,7 @@ def component_command(component: str, verb: str, version: Any = None, confirmed:
             "firewall": settings.get("VESSELSTACK_FIREWALL_ENABLE", "false") == "true",
             "displays-bridge": settings.get("DISPLAYS_ENABLE", "false") == "true",
         }
-        if component in enabled and not enabled[component]:
+        if component in enabled and not enabled[component] and not (component == "alerts" and verb == "stop"):
             raise ValueError(f"{component} is disabled by configuration")
         return ["systemctl", verb, SYSTEMD_COMPONENTS[component]]
     raise ValueError("Unknown component")
@@ -1468,6 +1470,8 @@ def component_status() -> list[dict[str, Any]]:
             enabled = vessel.get("SIGNALK_MODE") == "native"
         elif name == "telegram":
             enabled = vessel.get("TELEGRAM_ENABLE", "false") == "true"
+        elif name == "alerts":
+            enabled = vessel.get("ALERTS_ENABLE", "false") == "true"
         elif name == "telemetry-indexer":
             enabled = vessel.get("TELEMETRY_INDEXER_ENABLE", "true") == "true"
         elif name == "telemetry-sample":
