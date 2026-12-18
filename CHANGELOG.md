@@ -9,7 +9,7 @@ Semantic Versioning.
 
 ## 0.15.0
 
-Pre-release candidate. It is not published, and 0.14.1 remains GitHub Latest.
+Pre-release candidate. It is not published, and 0.14.2 remains GitHub Latest.
 Physical Raspberry Pi acceptance, clean-install and offline-update checks, and
 live-reading qualification are pending.
 
@@ -38,22 +38,51 @@ live-reading qualification are pending.
   certificate from client devices. Restore the verified pre-update backup for
   a failed release update. Dockge and custom projects need their own backups.
 
-### Existing Signal K and units
+## 0.14.2 - 2026-12-17
 
-- The Control Panel recognises an existing local Signal K server as an
-  external, read-only component. It sends no credentials and does not claim
-  that instrument readings are available.
-- Boat length and beam can be entered in feet or metres in the wizard and
-  Control Panel. Stored `BOAT_LOA_M` and `BOAT_BEAM_M` values remain metres.
-  Boat Chat, dashboards and supported displays use `BOAT_UNITS` for
-  presentation while stored source readings remain unchanged.
-- **Verify.** Check **Home → Systems** for Signal K status, switch units in
-  Settings and compare a reading and its unit with the instrument. See the
-  [Apps guide](docs/APPS.md) and [candidate validation](VALIDATION.md#0150-changes).
+VesselStack 0.14.2 contains merged changes from #89–#92. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)
+for the current stable release. Physical Raspberry Pi, live instrument and live
+Signal K delivery checks are pending.
+
+### Open and modular
+
+- The README leads with why VesselStack is open source and modular, and documents
+  the component model, owner responsibilities and recovery boundaries.
+
+### Delivery tooling
+
+- `scripts/deliver.py` builds the tracked release package and pinned installer from
+  one clean checkout, verifies signed tags and GitHub assets, and previews or
+  explicitly applies a guarded update to an existing Pi. Drafts and pre-releases
+  are refused for deployment. It does not publish a release or imply permission to
+  deploy.
+
+### Signal K and units
+
+- Setup and the Control Panel recognize a locally running existing Signal K server
+  as an external, read-only component. Discovery is bounded, sends no credentials,
+  and does not override a saved or explicit choice.
+- The Control Panel and terminal wizard display boat length and beam in the selected
+  units while storing `BOAT_LOA_M` and `BOAT_BEAM_M` in metres. Boat Chat presents
+  supported Home Assistant readings and history comparisons in the selected or
+  explicitly requested units without changing stored source values.
+
+**Operational impact.** Existing Signal K mode remains owner-managed. Unit conversion
+is presentation-only. Delivery application makes a verified backup and can pause
+services; review the named backup before proceeding.
+
+**Verify.** Run `sudo vesselstackctl doctor`, check **Home → Systems** for an existing
+Signal K status, switch units and compare dimensions and a Boat Chat reading with the
+instrument, then use `./scripts/deliver.py build` and `./scripts/deliver.py verify v0.14.2`
+from the trusted release checkout. Physical and live checks remain outstanding.
+
+**Rollback.** Restore the verified pre-update backup with `sudo vesselstackctl verify-backup FILE` followed by `sudo vesselstackctl restore FILE --yes`. For a
+presentation-only unit issue, restore the previous unit selection. Revert delivery
+tooling changes in source; do not manually overwrite a live installation.
 
 ## 0.14.1 - 2026-12-16
 
-0.14.1 is the current release (GitHub Latest). The clean-install and offline-update
+0.14.1 was the current release (GitHub Latest) at publication. The clean-install and offline-update
 checks on physical Raspberry Pi media have not been run. Live-data qualification is pending.
 
 ### Update one component (experimental)
@@ -67,7 +96,7 @@ Wait for the next VesselStack release when you can. If you need to [update one c
 
 ## 0.14.0 - 2026-12-16
 
-0.14.0 is the current release (GitHub Latest). The clean-install and offline-update
+0.14.0 was the current release (GitHub Latest) at publication. The clean-install and offline-update
 checks on physical Raspberry Pi media have not been run. Live-data qualification is pending.
 
 The setup wizard now has four screens. Control Panel Home shows your latest

@@ -3,7 +3,7 @@
 ## 0.15.0 changes
 
 0.15.0 is a pre-release candidate in the source tree. It is not published and
-0.14.1 remains GitHub Latest.
+0.14.2 remains GitHub Latest.
 
 **Lab results, December 17.** An ARM64 Raspberry Pi 4 running Debian 13
 upgraded from 0.14.1 to candidate `f59f9da`. The pre-upgrade backup passed
@@ -48,9 +48,29 @@ required. Dockge can control the whole boat computer and requires explicit
 consent. Keep independent marine instruments and alarms.
 See [Apps](docs/APPS.md) and [updating](docs/UPDATING.md#upgrading-to-0150).
 
+## 0.14.2 changes
+
+VesselStack 0.14.2 contains merged changes #89–#92. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)
+for the current stable release.
+
+**Pending physical and live checks.** A clean install and offline update on physical
+Raspberry Pi media, physical display behavior, live instrument readings, existing
+Signal K discovery against a real server, and live Signal K delivery have not been
+run. The owner approved stable publication with these checks pending for 0.14.2.
+
+**Source-level scope.** The release includes the open/modular README, the signed
+release build/verify and opt-in delivery helpers, existing Signal K recognition, and
+selected-unit presentation for dimensions, readings and comparisons. Automated
+checks for these changes belong to CI and focused local checks; they do not replace
+the pending physical and live checks above.
+
+**Rollback.** Use the verified pre-update backup and the commands in
+[Updates and rollback](docs/UPDATING.md#rollback). Unit conversion does not rewrite
+stored source values.
+
 ## 0.14.1 changes
 
-0.14.1 is the current release (GitHub Latest). The experimental `component update`
+0.14.1 was the current release (GitHub Latest) at publication. The experimental `component update`
 command checks your backup folder during `--plan` and before the download with
 `--yes` or **Update version…** in the Control Panel. Applying the update still
 requires a verified backup.
