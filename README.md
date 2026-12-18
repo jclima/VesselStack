@@ -99,6 +99,8 @@ In this source build, open **Control Panel → Backups** to check the drive, see
 
 Recovery continues while the Control Panel restarts. Reconnect and open **Backups** to see the result. The recovery service (`run-vesselstack-panel-recovery.service`) stays active while the restore stops other VesselStack services.
 
+The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automatically when that controller was included in the verified backup. The owner-installed `vesselstack-lab-cpu-limit.service` remains running throughout recovery, so its cooling limit does not depend on a manual repair.
+
 If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service in Maintenance. You don’t need to repeat the restore.
 
 ## Current release

@@ -7061,6 +7061,41 @@ restore_note_deadline() {
     if [ -n "$when" ]; then restore_state_set "$1" "deadline=$when" >/dev/null 2>&1 || true; fi
     return 0
 }
+# The restored installer may publish its own controller while starting the
+# stack. Reconcile the controller from the verified archive after that start so
+# the exact controller used for recovery is installed automatically. The
+# replacement is durable and atomic, and a failure remains recoverable through
+# the journal transaction.
+restore_install_controller() {
+    local journal=$1 source=$2 stage=$3 target=$SBIN_DIR/vesselstackctl tmp staged
+    staged="$stage/vesselstack-backup/${SBIN_DIR#/}/vesselstackctl"
+    [ -e "$staged" ] || [ -L "$staged" ] || return 0
+    [ -f "$staged" ] && [ ! -L "$staged" ] && [ -s "$staged" ] || {
+        echo "The archived controller is missing, empty, or unsafe: $staged" >&2
+        return 1
+    }
+    restore_journal_has_path "$journal" "$target" || {
+        echo "The restore journal does not contain the controller target: $target" >&2
+        return 1
+    }
+    restore_external_validate_path "$target" || return 1
+    if [ -L "$target" ] || [ -d "$target" ]; then
+        echo "The controller target is not a regular file: $target" >&2
+        return 1
+    fi
+    [ -f "$source" ] && [ ! -L "$source" ] && [ -s "$source" ] || {
+        echo "Missing or unsafe restored controller: $source" >&2
+        return 1
+    }
+    install -d -m 0755 "$SBIN_DIR" || return 1
+    tmp=$(mktemp "$SBIN_DIR/.restore-controller.XXXXXX") || return 1
+    if ! install -m 0755 "$source" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$target"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    [ -f "$target" ] && [ ! -L "$target" ] && [ "$(stat -c '%a' "$target" 2>/dev/null || stat -f '%Lp' "$target")" = 755 ] && cmp -s -- "$staged" "$target"
+}
+
 restore_run_controller() {
     local journal=$1 controller=$2 action=$3 rid
     [ "$action" = stop ] || [ "$action" = start ] || return 2
@@ -7520,8 +7555,10 @@ restore_probe_renames() {
 # (homepage-refresh also has RemainAfterExit but has no ExecStop and runs vesselstackctl from ROOT, so it
 # is a writer and stays in the list.)
 restore_not_a_writer() {
+    # The cooling limit is an owner-installed safety guard. Its ExecStop handler
+    # removes the limit, so keep this exact unit running during a restore.
     case "$1" in
-        vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service|vesselstack-bluetooth@0.service|vesselstack-bluetooth@1000.service) return 0 ;;
+        vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service|vesselstack-bluetooth@0.service|vesselstack-bluetooth@1000.service|vesselstack-lab-cpu-limit.service) return 0 ;;
     esac
     return 1
 }
@@ -8703,6 +8740,10 @@ restore_commit_transaction() {
         # recognises this id and does not refuse because the restore is pending.
         if ! restore_bounded env VESSELSTACK_RESTORE_ID="$rid" "$root/installer/install.sh" --config "$root/config/vesselstack.env" --start; then
             restore_abort "$journal" "restored installer start"
+            return 1
+        fi
+        if ! restore_install_controller "$journal" "$new_controller" "$stage"; then
+            restore_abort "$journal" "restored controller reconciliation"
             return 1
         fi
     else
