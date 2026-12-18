@@ -5,13 +5,12 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Further changes beyond the 0.15.0 candidate are not assigned to a release.
+- Further changes beyond 0.15.0 are not assigned to a release.
 
-## 0.15.0
+## 0.15.0 - 2026-12-17
 
-Pre-release candidate. It is not published, and 0.14.2 remains GitHub Latest.
-Physical Raspberry Pi acceptance, clean-install and offline-update checks, and
-live-reading qualification are pending.
+The Control Panel now includes Apps, an App Store and optional local HTTPS access.
+See [upgrade guidance](docs/UPDATING.md#upgrading-to-0150) before changing access settings.
 
 ### Alerts, watchdog and recovery qualification
 
@@ -27,13 +26,12 @@ live-reading qualification are pending.
   checking the [watchdog guidance](docs/REFERENCE.md#unattended-operation-and-power).
 - **Restore fixture.** The regression fixture isolates host service discovery so
   additional host units do not create a false fixed-unit failure. This is test
-  evidence only; no live restore has been performed for this candidate.
+  evidence only. A live restore is still pending.
 
-**Qualification outcome.** Earlier lab builds passed the cached-image update and
-reboot rehearsal, and a separate empty-cache rehearsal passed image import and
-startup preflight. Those results do not prove the final candidate on fresh media.
-Publication remains explicitly on hold pending the physical and live gates in
-[VALIDATION.md](VALIDATION.md#0150-changes).
+**Validation.** The lab Pi recovered its services after reboot. A separate
+empty-cache test verified image loading and offline startup preflight. The owner
+approved stable publication with the remaining physical and live checks listed
+in [VALIDATION.md](VALIDATION.md#0150-changes).
 
 ### Apps and private access
 

@@ -57,11 +57,11 @@ These are the [ten components you can run in containers](docs/REFERENCE.md#what-
 
 ### Check automatic recovery
 
-Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, the 0.15.0 candidate can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
+Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
 
 ### Manage apps in the Control Panel
 
-Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. This feature is in the source tree and requires a build that includes Apps.
+Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
 **Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Dockge requires an [administrator’s explicit consent](docs/APPS.md#private-add-ons) because it can control the entire boat computer. Custom projects need separate backups.
 
@@ -89,26 +89,11 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 ## Current release
 
-[VesselStack 0.14.2](https://github.com/jclima/VesselStack/releases/tag/v0.14.2) adds existing Signal K detection, selected-unit presentation and delivery tooling. Read the [release notes](CHANGELOG.md#0142---2026-12-17) and [upgrade checks](docs/UPDATING.md#upgrading-to-0142) before updating. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) for the stable release channel.
+[VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.
 
-Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
-The owner approved stable publication with these checks pending for 0.14.2.
+The lab Pi recovered all seven running containers and 14 active VesselStack units after reboot. This check used an earlier test build with the updated watchdog diagnostic. Installation on fresh media, a full upgrade to the release, phone setup without internet, live instrument and display checks, and physical recovery remain open. See [validation](VALIDATION.md#0150-changes).
 
-VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not
-published and does not change the `releases/latest` installer; 0.14.2 remains
-the stable release. Use it only on a test Raspberry Pi after reading the
-[candidate notes](docs/UPDATING.md#upgrading-to-0150).
-
-Earlier lab builds covered a Pi upgrade, seven app launches, and an offline
-update and reboot with cached images. A separate empty-cache rehearsal passed
-image loading, verification and startup preflight, but it did not install or
-reboot the final candidate. The current candidate adds the Alerts status
-distinction and active-watchdog diagnostic described in the [validation
-notes](VALIDATION.md#0150-changes). Fresh boot media, phone setup, live
-readings, external Signal K delivery and restore recovery remain open.
-Publication is on hold.
-
-**Candidate change.** In **Home → Systems**, Alerts shows **Disabled** when
+In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the

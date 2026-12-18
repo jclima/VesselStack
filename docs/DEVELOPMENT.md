@@ -85,7 +85,7 @@ Do not build and upload files by hand.
    and the DEPLOYMENT.md section 7 checks were not done before it was marked Latest. `v0.10.1`, `v0.11.0` and `v0.11.1`
    were published as pre-releases on top of it; `v0.11.1` is marked Latest only after the 48 h soak and the DEPLOYMENT.md
    section 7 checks pass (physical-Pi acceptance of the 0.11.0 and 0.11.1 updates is pending).
-   `v0.14.2` was prepared on 2026-12-17 from merged changes #89–#92. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) for the stable release channel. Physical Raspberry Pi, live instrument and live Signal K delivery checks are pending. The owner approved stable publication with these checks pending for 0.14.2. The owner approved both `v0.14.0` and `v0.14.1` as Latest without the clean-install and offline-update checks on physical Raspberry Pi media; that is historical status.
+   `v0.14.2` was prepared on 2026-12-17 from merged changes #89–#92. `v0.15.0` is the stable GitHub Latest release as of 2026-12-17. The owner approved stable publication with physical media, final upgrade, phone setup, live/external-data, recovery, and physical-displays checks pending; this is not end-to-end acceptance. The owner approved both `v0.14.0` and `v0.14.1` as Latest without the clean-install and offline-update checks on physical Raspberry Pi media; that is historical status.
 4. `.github/workflows/release.yml` then (a) reruns the whole CI workflow on the
    tagged commit, (b) builds with `VESSELSTACK_BUILD_REQUIRE_CLEAN=true` in a
    read-only job and uploads the files as workflow artifacts, and (c) in a separate

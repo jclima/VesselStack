@@ -2,8 +2,18 @@
 
 ## 0.15.0 changes
 
-0.15.0 is a pre-release candidate in the source tree. It is not published and
-0.14.2 remains GitHub Latest. Publication is explicitly on hold.
+The owner approved stable publication on December 17, 2026 with the physical
+and live checks below still pending.
+
+**Reboot verification.** After the requested reboot of the existing test system,
+the boot ID changed. All 14 previously active VesselStack units and all seven
+containers returned. The local 1.5 GHz CPU limit persisted, the kernel watchdog
+was active at 60 seconds, and scheduled backups stayed off. No systemd unit
+failed. The health check passed with warnings for disabled backups, missing
+Signal K read access and no recent data. Seven signed-in app launches and
+session revocation passed again. This tested an earlier installation with the
+updated watchdog check, not an installation of the final release. The CPU
+limit is specific to the lab Pi.
 
 **Lab results, December 17.** An ARM64 Raspberry Pi 4 running Debian 13
 upgraded from 0.14.1 to candidate `f59f9da`. The pre-upgrade backup passed
@@ -41,8 +51,7 @@ pulls disabled. The rendered Homepage configuration, offline gateway build and
 `--offline --dry-run --start` with secure settings passed. The test did not
 start the full stack or give the test containers access to the Docker socket.
 
-**Current candidate diagnostics.** The candidate includes the Alerts status changes
-from #95: Home → Systems distinguishes **Disabled** alerts from **Stopped**
+**Diagnostics.** With the Alerts changes from #95, Home → Systems distinguishes **Disabled** alerts from **Stopped**
 alerting, while the Control Panel warns about a timer running with alerts
 disabled. Its watchdog diagnostic recognizes an active kernel watchdog and
 reports the current timeout when available even when the kernel reports a
@@ -52,9 +61,9 @@ service discovery so extra host units do not create a false fixed-unit failure.
 The isolated Signal K simulation delivered changing values, but did not prove
 live instrument readings. No live restore was performed.
 
-**Publication remains on hold.** Install the final candidate on separate clean
+**Remaining checks.** Install the release on separate clean
 boot media and keep the working card intact. Upgrade from stable 0.14.2 to the
-final candidate, then verify the offline update after a reboot with the exact
+final release, then verify the offline update after a reboot with the exact
 release bundle and no network. Check first-time certificate trust, sign-in and
 offline sign-out on a physical phone. Verify external Signal K, advancing live
 timestamps, real instruments, physical displays and a real restore from an
@@ -63,8 +72,7 @@ enough to establish recovery after media loss.
 
 **Automated coverage.** The Apps catalog, app plans, gateway, secure gateway,
 existing Signal K recognition, unit conversion and related Control Panel and
-wizard paths have focused tests in this branch. Run the repository's normal CI
-checks before treating this candidate as ready for publication. Automated tests
+wizard paths have focused tests in this release. Automated tests
 do not replace the pending physical checks.
 
 **Known upgrade caveats.** Secure app access is opt-in and changes managed web

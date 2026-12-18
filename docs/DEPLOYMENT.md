@@ -23,12 +23,12 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.14.2.** See [GitHub
+**VesselStack 0.15.0.** See [GitHub
 Latest](https://github.com/jclima/VesselStack/releases/latest), the [release
-notes](https://github.com/jclima/VesselStack/releases/tag/v0.14.2) and
-[upgrade guide](UPDATING.md#upgrading-to-0142) for verification and rollback.
-Physical Raspberry Pi, live instrument and live Signal K delivery checks remain
-pending. The owner approved stable publication with these checks pending for 0.14.2.
+notes](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) and
+[upgrade guide](UPDATING.md#upgrading-to-0150) for verification and rollback.
+The owner approved stable publication on 2026-12-17 with the
+[remaining checks](../VALIDATION.md#0150-changes) pending.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
 
@@ -47,6 +47,7 @@ because the rehearsal now starts from `v0.8.0`, which already has it.
 stable release. `v0.13.0` remains a pre-release. The owner approved both
 `v0.14.0` and `v0.14.1` as Latest without the clean-install and offline-update
 checks on physical Raspberry Pi media. Live-data qualification is pending.
+The owner also approved 0.14.2 while physical and live checks were pending.
 
 ## Simple path: one command
 

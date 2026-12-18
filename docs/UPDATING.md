@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.15.0 candidate checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins version 0.14.2. To pin another version, replace `v0.14.2` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the stable 0.15.0 release. To pin another version, replace `v0.15.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.2/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.14.2
+sudo vesselstackctl update /opt/vesselstack-release/0.15.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -108,9 +108,8 @@ unmounted mount folder empty.
 
 ### Upgrading to 0.15.0
 
-0.15.0 is a pre-release candidate and is not GitHub Latest. Use it only on a
-test Raspberry Pi. 0.14.2 remains the current stable release. Before testing,
-make a verified backup and keep independent marine instruments and alarms
+Review the [lab results and remaining checks](../VALIDATION.md#0150-changes).
+Before updating, make a verified backup and keep independent marine instruments and alarms
 available.
 
 - **Apps and secure access.** Open **Apps → Installed** to inspect managed apps
