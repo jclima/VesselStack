@@ -118,6 +118,10 @@ assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('con
 assert.match(html, /data-tab="apps"[^>]*>Apps/);
 assert.match(html, /data-tab="backups"[^>]*>Backups/);
 assert.match(html, /id="backups"/);
+assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);

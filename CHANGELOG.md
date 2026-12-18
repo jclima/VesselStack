@@ -25,9 +25,10 @@ off until an owner turns them on.
   in one ZIP. Browser recovery also requires the installation's local receipt,
   so an exported copy is for safekeeping or manual recovery on another system.
 - **Owner controls.** The backup view shows the next run, the selected location,
-  retained-copy limit and whether scheduling is off. Existing scheduled backup
-  settings are preserved by an upgrade. Fresh installations leave scheduling
-  off until an owner enables it.
+  retained-copy limit and whether scheduling is off. The default is 2 automatic
+  copies. Existing scheduled backup settings are preserved by an upgrade. Fresh
+  installations leave scheduling off until an owner enables it. Manual and
+  update copies are kept separately.
 
 ### Release status
 

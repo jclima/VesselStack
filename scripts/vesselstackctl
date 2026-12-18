@@ -4899,7 +4899,7 @@ check_backup_schedule() {
         printf 'WARN VESSELSTACK_BACKUP_SCHEDULE=%s but vesselstack-backup.timer is not enabled. Fix: rerun the installer\n' "$schedule" >&2
     fi
     if [ ! -f "$BACKUP_LAST_FILE" ]; then
-        printf 'INFO scheduled backups (%s, keep %s) have not run yet\n' "$schedule" "${VESSELSTACK_BACKUP_KEEP:-8}"
+        printf 'INFO scheduled backups (%s, keep %s) have not run yet\n' "$schedule" "${VESSELSTACK_BACKUP_KEEP:-2}"
         return 0
     fi
     record=$(python3 -I - "$BACKUP_LAST_FILE" <<'PY' 2>/dev/null || true
@@ -6328,7 +6328,7 @@ backup_stack() {
     cleanup_backup
     if [ "$scheduled" -eq 1 ]; then
         # The stack is running again; retention is housekeeping and never fails a verified backup.
-        prune_scheduled_backups "$destination" "${VESSELSTACK_BACKUP_KEEP:-8}" "$archive" || \
+        prune_scheduled_backups "$destination" "${VESSELSTACK_BACKUP_KEEP:-2}" "$archive" || \
             echo "WARNING: could not prune old scheduled backups in $destination" >&2
         record_last_archive "$archive" || true
     fi

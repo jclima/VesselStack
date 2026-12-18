@@ -882,7 +882,7 @@ function renderBackupSettings() {
   const v = state.config.values || {};
   $("#backup-setting-schedule").value = String(v.VESSELSTACK_BACKUP_SCHEDULE || "off");
   $("#backup-setting-time").value = String(v.VESSELSTACK_BACKUP_TIME ?? "03:30");
-  $("#backup-setting-keep").value = String(v.VESSELSTACK_BACKUP_KEEP || "8");
+  $("#backup-setting-keep").value = String(v.VESSELSTACK_BACKUP_KEEP || "2");
   $("#backup-setting-system-disk").checked = String(v.VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ?? "false") === "true";
   const folder = $("#backup-setting-folder");
   if (folder) folder.value = String(v.VESSELSTACK_BACKUP || state.backups.data?.status?.path || "");

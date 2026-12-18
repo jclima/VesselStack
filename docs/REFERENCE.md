@@ -2479,7 +2479,7 @@ installer; run `sudo vesselstackctl doctor` afterwards to see each one.
 | `VESSELSTACK_JOURNAL_MAX_USE` | `200M` | Cap for the persistent system journal (`SystemMaxUse`), a size such as `200M` or `1G`; `off` writes no VesselStack journald drop-in and removes an existing one. |
 | `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly`. Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
 | `VESSELSTACK_BACKUP_TIME` | `03:30` | Local 24-hour time (`HH:MM`) for a daily backup or the weekly Sunday backup. The timer adds up to 15 minutes of random delay. |
-| `VESSELSTACK_BACKUP_KEEP` | `8` | Scheduled archives to keep (a whole number from 1 to 365, no leading zero). The backup drive needs room for `KEEP`+1 archives. |
+| `VESSELSTACK_BACKUP_KEEP` | `2` | Automatic scheduled archives to keep (a whole number from 1 to 365, no leading zero). Manual and update copies are kept separately. The backup drive needs room for `KEEP`+1 archives. |
 | `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK` | `false` | Allow scheduled backups to a folder on the system disk (not recommended). |
 
 Wi-Fi is not managed by VesselStack. If the Pi joins the boat's network over Wi-Fi, how it reconnects
@@ -3440,7 +3440,7 @@ What a scheduled run does (`vesselstackctl backup --scheduled`, run by `vesselst
   `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK="true"`. `--scheduled` cannot be combined with
   `--allow-unmounted`, `--system-disk-once` or a directory.
 - After the new archive has been written and verified it keeps the newest `VESSELSTACK_BACKUP_KEEP`
-  (default 8) and deletes older ones, each with its `.sha256`. Only files named
+  (default 2) and deletes older ones, each with its `.sha256`. Only files named
   `vesselstack-scheduled-<UTC stamp>-<pid>.tar.gz` (regular files, no symbolic links) that have a
   regular `.sha256` beside them, directly in the configured folder, are considered, and the archive
   just written is never removed. Scheduled archives carry that own name on purpose: manual backups

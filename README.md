@@ -91,7 +91,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 In this source build, open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
 
-**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 scheduled copies to keep (default 8). Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
+**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 automatic copies to keep (default 2). Manual and update copies are kept separately. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
 
 **Verify**. Check the next run and verify a saved copy. Download the ZIP to a trusted device and keep it private. It includes passwords and boat data. Unzip it before using the archive and checksum on another computer.
 
@@ -107,11 +107,12 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ### 0.16.0 candidate
 
-In **Control Panel → Backups**, choose when to back up and how many automatic copies to keep. On a phone, **Back up now** fills the available width. Each copy shows where it is saved. Expand **Storage options** to change the destination. Upgrades preserve your schedule. New installations leave it off.
-Actions stack in a clear order, the schedule and retained-copy count stay
-together, and each copy shows whether it is on the external drive or this
-computer. Automatic backups remain off unless you turn them on and apply the
-plan. A verified restore reinstates the archived controller automatically and
+In **Control Panel → Backups**, choose when to back up and how many automatic
+copies to keep. The default is 2, with 1–365 allowed. On a phone, **Back up
+now** fills the available width. Each copy shows where it is saved. Expand
+**Storage options** to change the destination. Manual and update copies are
+kept separately. Upgrades preserve your schedule. New installations leave it
+off. A verified restore reinstates the archived controller automatically and
 keeps the configured cooling limit in place during recovery.
 
 This candidate is still unpublished. Use the stable 0.15.0 installer below

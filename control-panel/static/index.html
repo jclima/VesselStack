@@ -302,8 +302,9 @@ sudo vesselstackctl display wifi</code>
             <div class="backup-fields">
               <label>Schedule<select id="backup-setting-schedule"><option value="off">Off</option><option value="daily">Every day</option><option value="weekly">Every Sunday</option></select></label>
               <label>Preferred time<input id="backup-setting-time" type="time" value="03:30" inputmode="numeric"></label>
-              <label>Automatic copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric"></label>
+              <label>Automatic copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric" aria-describedby="backup-keep-help"></label>
             </div>
+            <p id="backup-keep-help" class="small muted">Keep 1–365 automatic copies. The default is 2. Manual and update copies are kept separately.</p>
             <p id="backup-plan-note" class="small muted">Use the boat computer’s local time. Backups can start up to 15 minutes later.</p>
             <details class="backup-advanced"><summary>Storage options</summary>
             <label class="backup-folder">Backup folder
