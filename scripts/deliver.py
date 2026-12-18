@@ -24,6 +24,29 @@ REPO = "jclima/VesselStack"
 ROOT = Path(__file__).resolve().parent.parent
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:@[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
+REPLACEMENT_OLD = "ab4397468bfd8bd51aebaa1ba79ef816ce2e6e5b"
+REPLACEMENT_TARGET = "0461383b5c9dbf6fd7cf26dc6a0755505363a29b"
+REPLACEMENT_VERSION = "0.15.0"
+REPLACEMENT_PATHS = (
+    "scripts/",
+    "systemd/",
+    "templates/",
+    "boat-chat/",
+    "control-panel/",
+    "common/",
+    "displays/",
+    "ha-setup/",
+    "gateway/",
+)
+REPLACEMENT_FILES = (
+    "install.sh",
+    "VERSION",
+    "brand/icon.png",
+    "scripts/vesselstackctl",
+    "common/env_file.py",
+    "common/lifecycle_lock.py",
+    "control-panel/app.py",
+)
 
 
 class DeliveryError(RuntimeError):
@@ -140,6 +163,72 @@ def expected_archive(commit, version):
         "data": f"version={version}\ncommit={commit}\ncommit_time={commit_time}\n".encode(),
     }
     return entries
+
+
+def archive_tree(commit, version):
+    prefix = f"vesselstack-{version}/"
+    entries = expected_archive(commit, version)
+    result = {}
+    for name, entry in entries.items():
+        if name == prefix.rstrip("/"):
+            continue
+        if not name.startswith(prefix):
+            raise DeliveryError("candidate archive has an unexpected prefix")
+        result[name[len(prefix) :]] = entry
+    return result
+
+
+def replacement_digest_map(entries, *, target=False):
+    paths = list(REPLACEMENT_FILES)
+    if target:
+        paths.append("vesselstack.example.env")
+    selected = {}
+    for path, entry in entries.items():
+        if entry["kind"] != "file":
+            continue
+        if path in paths or any(
+            path.startswith(prefix) for prefix in REPLACEMENT_PATHS
+        ):
+            selected[path] = hashlib.sha256(entry["data"]).hexdigest().lower()
+    missing = [path for path in paths if path not in selected]
+    missing += [
+        prefix
+        for prefix in REPLACEMENT_PATHS
+        if not any(key.startswith(prefix) for key in selected)
+    ]
+    if missing:
+        raise DeliveryError(
+            "replacement candidate is missing critical bundled files: "
+            + ", ".join(missing)
+        )
+    return selected
+
+
+def verify_replacement_candidate(version, commit, target_entries):
+    if version != "v" + REPLACEMENT_VERSION or commit != REPLACEMENT_TARGET:
+        raise DeliveryError(
+            "replacement candidate is only permitted for v0.15.0 and the pinned target commit"
+        )
+    if out(["git", "show", f"{REPLACEMENT_TARGET}:VERSION"]) != REPLACEMENT_VERSION:
+        raise DeliveryError("replacement target VERSION does not match v0.15.0")
+    run(["git", "merge-base", "--is-ancestor", REPLACEMENT_OLD, REPLACEMENT_TARGET])
+    old_version = out(["git", "show", f"{REPLACEMENT_OLD}:VERSION"])
+    if old_version != REPLACEMENT_VERSION:
+        raise DeliveryError("replacement candidate VERSION does not match v0.15.0")
+    before = replacement_digest_map(
+        archive_tree(REPLACEMENT_OLD, old_version), target=False
+    )
+    after_entries = target_entries
+    target_root = f"vesselstack-{REPLACEMENT_VERSION}/"
+    after = replacement_digest_map(
+        {
+            name[len(target_root) :]: entry
+            for name, entry in after_entries.items()
+            if name.startswith(target_root)
+        },
+        target=True,
+    )
+    return before, after, after_entries
 
 
 def verify_package(path, version, commit):
@@ -298,15 +387,47 @@ def verify(version):
     print(f"verified {version} ({commit})")
 
 
-def deploy(version, host, apply=False):
+def deploy(version, host, apply=False, replace_candidate=None, check_host=False):
     require_version_tag(version)
     if not HOST_RE.fullmatch(host) or host.startswith("-"):
         raise DeliveryError("invalid host")
+    if replace_candidate is not None and not replace_candidate:
+        raise DeliveryError("replacement candidate SHA must not be empty")
+    if check_host and not replace_candidate:
+        raise DeliveryError("--check-host is only valid with --replace-candidate")
+    if check_host and apply:
+        raise DeliveryError("--check-host and --apply are mutually exclusive")
     require_published(version)
     commit = trusted_tag(version)
     with tempfile.TemporaryDirectory(prefix="vesselstack-deploy-") as d:
         fetch_release(version, Path(d))
         _, expected = verify_assets(Path(d), version.lstrip("v"), commit)
+        if replace_candidate:
+            if (
+                not SHA_RE.fullmatch(replace_candidate)
+                or replace_candidate != REPLACEMENT_OLD
+            ):
+                raise DeliveryError(
+                    "replacement candidate SHA is not the pinned candidate"
+                )
+            before, after, expected = verify_replacement_candidate(
+                version, commit, expected
+            )
+            if not check_host and not apply:
+                print(
+                    f"preview: verified replacement {version} ({commit}) for {host}; no SSH connection made"
+                )
+                return
+            from deliver_remote import replace_candidate as replace_remote
+
+            payload = None
+            if apply:
+                safe_pkg = io.BytesIO()
+                fresh_safe_archive(expected, safe_pkg)
+                payload = safe_pkg.getvalue()
+            replace_remote(host, before, after, payload)
+            print(f"replacement {'checked' if check_host else 'applied'} for {host}")
+            return
         if not apply:
             print(
                 f"preview: verified {version} ({commit}) for {host}; no SSH connection made"
@@ -333,13 +454,18 @@ def main(argv=None):
     )
     p.add_argument("version")
     p.add_argument("host")
-    p.add_argument("--apply", action="store_true")
+    p.add_argument("--replace-candidate", metavar="FULL_SHA")
+    actions = p.add_mutually_exclusive_group()
+    actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--check-host", action="store_true")
     args = parser.parse_args(argv)
     try:
         return {
             "build": build,
             "verify": lambda a: verify(a.version),
-            "deploy": lambda a: deploy(a.version, a.host, a.apply),
+            "deploy": lambda a: deploy(
+                a.version, a.host, a.apply, a.replace_candidate, a.check_host
+            ),
         }[args.command](args)
     except subprocess.CalledProcessError:
         print("deliver: remote update command failed", file=sys.stderr)
