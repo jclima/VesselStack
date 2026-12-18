@@ -181,6 +181,10 @@ Sending is off by default. A managed Signal K installation can preload the plugi
 
 ## Documentation
 
+For development checks, run `tests/test-distribution.sh` and the lifecycle
+tests in an isolated Linux environment. The lifecycle fixture covers failed
+scheduled backups and confirms that partial archives leave no backup files.
+
 [Get started](docs/GETTING_STARTED.md) · [Browse the docs](docs/README.md)
 
 | I want to… | Guide |

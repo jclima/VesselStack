@@ -1882,13 +1882,16 @@ if [ "$(id -u)" -eq 0 ]; then
     mkdir -p "$TEST_ROOT/failtar"
     cat > "$TEST_ROOT/failtar/tar" <<'TAREOF'
 #!/bin/bash
-printf 'partial\n' > "$3"
+: > ./invoked
+printf 'partial\n'
 exit 1
 TAREOF
     chmod +x "$TEST_ROOT/failtar/tar"
     listing_before=$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)
     rc=0
-    PATH="$TEST_ROOT/failtar:$PATH" sched_ctl backup --scheduled >/dev/null 2>"$TEST_ROOT/failtar.err" || rc=$?
+    (cd "$TEST_ROOT/failtar" && PATH="$TEST_ROOT/failtar:$PATH" sched_ctl backup --scheduled >/dev/null 2>"$TEST_ROOT/failtar.err") || rc=$?
+    test -f "$TEST_ROOT/failtar/invoked"
+    test ! -e "$TEST_ROOT/failtar/-"
     if [ "$rc" -eq 0 ] || [ "$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)" != "$listing_before" ]; then
         echo "A failed scheduled backup (rc=$rc) left files behind:" >&2
         diff <(printf '%s\n' "$listing_before") <(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort) >&2 || true
