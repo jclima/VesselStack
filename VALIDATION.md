@@ -30,11 +30,16 @@ tests with simulated services covered the offline installer and app controller.
 
 The Pi completed an offline update and reboot with a populated Docker cache.
 An empty classic Docker image store exposed a separate problem. After import,
-four images lost their registry names. The candidate now checks each imported
-image and can resolve those four by their release-pinned platform IDs. To test,
-use a separate empty Docker store with no network, load a bundle prepared with
-both `--with-apps` and `--with-gateway`, then check offline startup preflight,
-Compose image selection and the gateway build. Preserve the live image store.
+four images lost their registry names. Candidate `694ef9f` passed the repeat test
+on the Pi with Docker 29.10.2 and Compose 2.26.1, an empty isolated overlay2
+store and no network. The installer loaded and checked all 13 images from a
+bundle prepared with `--with-apps` and `--with-gateway`. For space, the lab
+compressed the archives and compared the decompressed bytes to their original
+checksums. Homepage, the gateway builder, Dockge and Uptime Kuma were available
+only by config ID. Compose ran test commands in those exact ARM64 images with
+pulls disabled. The rendered Homepage configuration, offline gateway build and
+`--offline --dry-run --start` with secure settings passed. The test did not
+start the full stack or give the test containers access to the Docker socket.
 
 **Publication remains on hold.** Repeat installation on separate clean boot
 media, verify the offline update after a reboot, and check first-time certificate

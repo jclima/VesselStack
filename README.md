@@ -77,7 +77,7 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
 
-If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check.
+If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
 
 ### Existing Signal K in the Control Panel
 
@@ -90,7 +90,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
 The owner approved stable publication with these checks pending for 0.14.2.
 
-VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. A cached offline update and reboot passed. Fresh boot media, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
+VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. An offline update and reboot passed with cached images. With an empty Docker cache and no internet, the Pi also passed image loading, verification and startup preflight. Fresh boot media, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
 
 ## What you can do
 

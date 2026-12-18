@@ -19,6 +19,7 @@ mkdir -p "$VESSELSTACK_DATA"
 RESUME_FILE=$FIXTURE/resume-pending
 HOMEASSISTANT_VERSION=
 COMPOSE=(docker compose)
+COMPOSE_FILES=(-f "$FIXTURE/compose.yml")
 OLD_ID=111111111111
 NEW_ID=222222222222
 NEW_IMAGE=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -97,6 +98,7 @@ class ComponentUpdateTests(unittest.TestCase):
         self.settings = self.fixture / "vesselstack.env"
         self.original = "MQTT_PASSWORD=fixture\n"
         self.settings.write_text(self.original)
+        (self.fixture / "compose.yml").write_text("services:\n  homepage:\n    image: ghcr.io/gethomepage/homepage:v2.7.0\n")
         self.script = self.fixture / "run"
         self.script.write_text(
             HARNESS + "\n" + BACKUP_FUNCTIONS + "\ncomponent_versions_helper() {" + FUNCTIONS
@@ -198,6 +200,17 @@ class ComponentUpdateTests(unittest.TestCase):
         self.assertNotIn("--allow-unmounted", result.stderr)
         self.assertIn("docker pull homeassistant/home-assistant:2026.6.5", calls)
         self.assertNotIn("backup", calls)
+        self.assertEqual(self.settings.read_text(), self.original)
+
+    def test_offline_homepage_config_id_fallback_refuses_before_docker(self):
+        (self.fixture / "compose.yml").write_text(
+            "services:\n  homepage:\n    image: sha256:" + "a" * 64 + "\n"
+        )
+        result, calls = self.run_update("v2.7.1", "--yes", component="homepage")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("offline config-ID fallback", result.stderr)
+        self.assertIn("Reapply the release while online", result.stderr)
+        self.assertEqual(calls, [])
         self.assertEqual(self.settings.read_text(), self.original)
 
     def test_invalid_disabled_or_unconfirmed_updates_do_not_invoke_docker(self):

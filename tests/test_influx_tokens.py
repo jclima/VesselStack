@@ -58,7 +58,8 @@ class FakeInflux:
             raise OSError("connection refused")
         for (m, fragment), code in self.probe_status.items():
             if token != "ADMIN" and m == method and fragment in url:
-                raise urllib.error.HTTPError(url, code, "forced", {}, None)
+                with urllib.error.HTTPError(url, code, "forced", {}, None) as error:
+                    raise error
         if token != "ADMIN":
             return self.probe(method, url, token)
         if method == "GET" and "/api/v2/buckets?" in url:
@@ -83,7 +84,8 @@ class FakeInflux:
     def probe(self, method, url, token):
         """A call made with a stack token (not the admin one): what InfluxDB 2.9.1 answers to each probe."""
         def deny(code):
-            raise urllib.error.HTTPError(url, code, "denied", {}, None)
+            with urllib.error.HTTPError(url, code, "denied", {}, None) as error:
+                raise error
         powers = self.powers.get(token)
         if powers is None:
             deny(401)
