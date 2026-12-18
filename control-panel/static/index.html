@@ -81,6 +81,7 @@
           <summary id="tabs-more-label" aria-label="More sections">More</summary>
           <div class="tabs-more-menu">
             <button id="tab-settings" data-tab="settings" type="button">Settings</button>
+            <button id="tab-backups" data-tab="backups" type="button">Backups</button>
             <button id="tab-displays" data-tab="displays" type="button">Displays</button>
             <button id="tab-updates" data-tab="updates" type="button">Updates<span id="update-badge" class="badge" hidden></span></button>
             <button id="tab-maintenance" data-tab="maintenance" type="button">Maintenance</button>
@@ -92,7 +93,7 @@
       <div id="banner" aria-live="polite"></div>
 
       <section id="home" class="tab-panel">
-        <div class="pagehead"><h1>Home</h1><p class="home-apps-shortcut"><button type="button" class="primary" data-tab-link="apps">View all apps</button></p></div>
+        <div class="pagehead"><h1>Home</h1><p class="home-apps-shortcut"><button type="button" class="primary" data-tab-link="apps">View all apps</button> <button type="button" data-tab-link="backups">Backup &amp; recovery</button></p></div>
         <p id="remote-note" class="small" hidden></p>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
           <h2 id="home-measurement-title">Latest boat reading</h2>
@@ -284,13 +285,54 @@ sudo vesselstackctl display wifi</code>
         </div>
       </section>
 
+      <section id="backups" class="tab-panel" hidden>
+        <div class="pagehead"><h1 tabindex="-1">Backup &amp; recovery</h1><p>Save your settings and history. Backups pause dashboards and logging for a few minutes.</p></div>
+        <div id="backup-recovery-notice" aria-live="polite"></div>
+        <div class="stack backup-page">
+          <section class="card backup-protection" aria-labelledby="backup-protection-title">
+            <p class="eyebrow" id="backup-protection-title">Protection status</p>
+            <div id="backup-protection-status" class="backup-status"><span class="spinner" aria-hidden="true"></span> Checking backup storage…</div>
+            <progress id="backup-space" aria-label="Storage used" max="1" hidden></progress>
+            <div id="backup-capacity" class="small muted"></div>
+            <button type="button" class="primary" data-backup-action="now">Back up now</button>
+            <p class="small muted">Use an external drive to keep your copies safe if the boot card fails.</p>
+          </section>
+          <section class="card" aria-labelledby="backup-plan-title">
+            <div class="section-head"><div><p class="eyebrow" id="backup-plan-title">Automatic backups</p><p class="small muted">Choose when to back up and how many copies to keep.</p></div><button type="button" class="quiet" data-tab-link="settings">All settings</button></div>
+            <div class="backup-fields">
+              <label>Schedule<select id="backup-setting-schedule"><option value="off">Off</option><option value="daily">Every day</option><option value="weekly">Every Sunday</option></select></label>
+              <label>Preferred time<input id="backup-setting-time" type="time" value="03:30" inputmode="numeric"></label>
+              <label>Copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric"></label>
+            </div>
+            <p id="backup-plan-note" class="small muted">Use the boat computer’s local time. Backups can start up to 15 minutes later.</p>
+            <label class="backup-folder">Backup folder
+              <input id="backup-setting-folder" list="backup-folders" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="/media/vesselstack-backup/backups">
+              <datalist id="backup-folders"></datalist>
+            </label>
+            <p class="small muted">Choose a mounted drive or enter a folder. Changing folders leaves existing copies where they are.</p>
+            <label class="backup-check"><input id="backup-setting-system-disk" type="checkbox"> <span>Allow automatic backups on this computer’s disk<br><small>Only for a folder on the boot disk. A missing drive still stops the backup.</small></span></label>
+            <div class="backup-save-row"><button type="button" class="primary" data-backup-action="save-settings">Save backup plan</button><button id="backup-discard" type="button" class="quiet" data-backup-action="discard" hidden>Discard changes</button><span id="backup-settings-note" class="small muted"></span></div>
+          </section>
+          <section class="card" aria-labelledby="backup-history-title">
+            <div class="section-head"><div><p class="eyebrow" id="backup-history-title">Saved copies</p><p class="small muted">Verify a copy before you rely on it. Manual and pre-update copies are never removed by the retention limit.</p></div><button type="button" class="quiet" data-backup-action="refresh">Refresh</button></div>
+            <div id="backup-history" class="backup-history"><p class="muted">Loading saved copies…</p></div>
+          </section>
+          <section class="card" aria-labelledby="backup-recovery-title">
+            <p class="eyebrow" id="backup-recovery-title">Recovery</p>
+            <p>Make a fresh backup before you roll back. Verify the copy you want, then choose Restore. You’ll lose settings and readings saved after that copy. Services restart and you may need your old sign-in.</p>
+            <p class="small muted">Recovery controls are available only over the protected Control Panel connection or on the boat computer itself.</p>
+            <div id="backup-recovery-help" class="small muted">For older copies, see Maintenance for recovery commands.</div>
+          </section>
+        </div>
+      </section>
+
       <section id="maintenance" class="tab-panel" hidden>
         <div class="pagehead"><h1>Maintenance</h1><p>Occasional jobs. Each one says what it will do before it does it.</p></div>
         <div class="stack wide">
           <section class="group" aria-labelledby="g-backup"><h2 id="g-backup">Backup</h2>
             <div class="actions">
               <div class="action"><div class="d"><strong>Back up now</strong><span>Saves your settings and data to the backup folder. Services pause while the copy is made, so this can take a few minutes.</span><span id="maint-backup-last" class="last-backup"></span></div><div class="b"><button type="button" class="primary" data-action="backup">Back up now</button></div></div>
-              <div class="card small flat"><strong>Restoring from a backup</strong><p>Restoring replaces current data, so it is done from the boat computer on purpose, not from this page. Check the file first, then restore:</p>
+              <div class="card small flat"><strong>Restoring from a backup</strong><p>Open <button type="button" class="quiet" data-tab-link="backups">Backup &amp; recovery</button> to verify a copy and see your recovery options. For older copies, use the boat computer and check the file first.</p>
 <code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
 sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
             </div>

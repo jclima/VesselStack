@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("backup_archives", ROOT / "control-panel/backup_archives.py")
+assert spec and spec.loader
+archives = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(archives)
+
+
+def make_archive(folder: Path, name: str, payload: bytes = b"hello") -> Path:
+    path = folder / name
+    with tarfile.open(path, "w:gz") as tar:
+        info = tarfile.TarInfo("settings.txt")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    path.with_name(path.name + ".sha256").write_text(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n", encoding="ascii"
+    )
+    return path
+
+
+class BackupArchiveTests(unittest.TestCase):
+    def test_inventory_is_bounded_and_separates_scheduled_and_manual(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            scheduled = make_archive(folder, "vesselstack-scheduled-20261218T120000Z-1.tar.gz")
+            manual = make_archive(folder, "vesselstack-20261218T130000Z-2.tar.gz")
+            os.utime(scheduled, (100, 100))
+            os.utime(manual, (200, 200))
+            result = archives.inventory(folder, folder, mounted=True)
+            self.assertEqual([row["kind"] for row in result["archives"]], ["manual", "scheduled"])
+            self.assertEqual(result["archives"][0]["filename"], manual.name)
+            self.assertEqual(result["archives"][1]["filename"], scheduled.name)
+            self.assertGreater(result["total_bytes"], 0)
+            self.assertIsNotNone(result["free_bytes"])
+
+    def test_open_archive_verifies_checksum_and_tar_members(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            path = make_archive(folder, "vesselstack-20261218T130000Z-2.tar.gz")
+            row = archives.inventory(folder, folder, True)["archives"][0]
+            with archives.open_archive(folder, folder, True, row["id"]) as archive:
+                self.assertTrue(archive.verify())
+                self.assertEqual(archive.file.tell(), 0)
+                self.assertEqual(archive.path, path.resolve())
+
+    def test_changed_checksum_fails_and_symlink_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            path = make_archive(folder, "vesselstack-20261218T130000Z-2.tar.gz")
+            path.with_name(path.name + ".sha256").write_text("0" * 64, encoding="ascii")
+            row = archives.inventory(folder, folder, True)["archives"][0]
+            with archives.open_archive(folder, folder, True, row["id"]) as archive:
+                self.assertFalse(archive.verify())
+            link = folder / "vesselstack-20261218T140000Z.tar.gz"
+            try:
+                link.symlink_to(path)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            self.assertEqual(len(archives.inventory(folder, folder, True)["archives"]), 1)
+
+    def test_unmounted_drive_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "external"
+            system = Path(tmp).resolve() / "system"
+            folder.mkdir()
+            system.mkdir()
+            make_archive(system, "vesselstack-20261218T130000Z.tar.gz")
+            result = archives.inventory(folder, system, mounted=False)
+            self.assertEqual(len(result["archives"]), 1)
+            self.assertEqual(result["archives"][0]["location"], "system")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ArchiveIdentityTests(unittest.TestCase):
+    def test_stale_selection_and_replacement_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            path = make_archive(folder, "vesselstack-20261218T130000Z-1.tar.gz")
+            row = archives.inventory(folder, folder, True)["archives"][0]
+            stamp = path.stat().st_mtime_ns
+            os.utime(path, ns=(stamp, stamp + 1_000_000_000))
+            with self.assertRaises(FileNotFoundError), archives.open_archive(folder, folder, True, row["id"]):
+                self.fail("stale selection accepted")
+            new = archives.inventory(folder, folder, True)["archives"][0]
+            with archives.open_archive(folder, folder, True, new["id"]) as archive:
+                path.rename(folder / "moved")
+                path.symlink_to(folder / "moved")
+                with self.assertRaises(OSError):
+                    archive.delete()
+                self.assertTrue(path.is_symlink())
+
+    def test_only_literal_extensions_and_no_hardlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            make_archive(folder, "vesselstack-20261218T130000Z-1XtarYgz")
+            path = make_archive(folder, "vesselstack-20261218T130000Z-1.tar.gz")
+            os.link(path, folder / "another")
+            self.assertEqual(archives.inventory(folder, folder, True)["archives"], [])
+
+
+class LinuxRecoveryTests(unittest.TestCase):
+    @unittest.skipUnless(Path("/proc/self/fd").exists() and os.geteuid() == 0, "Linux controller requires root")
+    def test_export_and_pinned_fd_use_real_controller_and_support_safe_links(self):
+        import subprocess
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            folder = base / "copies"
+            folder.mkdir(mode=0o700)
+            env = base / "settings.env"
+            env.write_text(f"VESSELSTACK_ROOT={base}/app\nVESSELSTACK_DATA={base}/data\n")
+            path = folder / "vesselstack-20261218T130000Z-2.tar.gz"
+            prefix = "vesselstack-backup" + str(base) + "/app/"
+            with tarfile.open(path, "w:gz") as tar:
+                tar.addfile(tarfile.TarInfo(prefix + "settings"))
+                link = tarfile.TarInfo(prefix + "link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "settings"
+                tar.addfile(link)
+            Path(str(path) + ".sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name)
+            row = archives.inventory(folder, folder, True)["archives"][0]
+            archive_bytes = io.BytesIO()
+            command = [str(ROOT / "scripts/vesselstackctl"), "verify-backup"]
+            variables = dict(os.environ, VESSELSTACK_ROOT=str(base / "app"), VESSELSTACK_ENV=str(env),
+                             VESSELSTACK_SYSTEM_ROOT=str(base / "system"))
+            with archives.open_archive(folder, folder, True, row["id"]) as archive:
+                self.assertTrue(archive.verify())
+                subprocess.run(command + [f"/proc/self/fd/{archive.fd}/{path.name}"], env=variables,
+                               pass_fds=(archive.fd,), check=True)
+                archive.export(archive_bytes)
+            with zipfile.ZipFile(archive_bytes) as bundle:
+                self.assertEqual(set(bundle.namelist()), {path.name, path.name + ".sha256"})
+                bundle.extractall(base / "export")
+            subprocess.run(command + [str(base / "export" / path.name)], env=variables, check=True)
+
+class RecoveryWorkerTests(unittest.TestCase):
+    def test_worker_hands_off_checked_copy_and_cleans_up_on_success_and_failure(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        with tempfile.TemporaryDirectory() as tmp:
+            recovery.STATE = Path(tmp).resolve()
+            for code, outcome in ((0, "succeeded"), (1, "failed")):
+                stage = recovery.STATE / "panel-recovery-example"
+                stage.mkdir()
+                target = stage / "copy.tar.gz"
+                target.write_bytes(b"fixture")
+                with mock.patch.object(recovery.subprocess, "run") as run:
+                    run.return_value.returncode = code
+                    self.assertEqual(recovery.run(target, "/fixture/ctl", "/fixture", "/fixture/settings"), code)
+                    self.assertEqual(run.call_args.args[0], ["/fixture/ctl", "restore", str(target), "--yes"])
+                    self.assertEqual(run.call_args.kwargs["env"]["VESSELSTACK_ENV"], "/fixture/settings")
+                    self.assertEqual(recovery.state(), outcome)
+                    self.assertFalse(stage.exists())
+            with self.assertRaises(ValueError):
+                recovery.run(recovery.STATE / "copy.tar.gz", "/fixture/ctl", "/fixture", "/fixture/settings")

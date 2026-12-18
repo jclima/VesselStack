@@ -1766,6 +1766,9 @@ write_sched_env "$SYSDISK_BACKUPS" VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK=true
 sysdisk_archive=$(sched_ctl backup --scheduled 2>/dev/null | tail -n 1)
 test -s "$sysdisk_archive"
 test -s "$sysdisk_archive.sha256"
+receipt_file="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts/$(basename "$sysdisk_archive")"
+test -s "$receipt_file"
+test "$(cat "$receipt_file")" = "$(sha256sum "$sysdisk_archive" | awk '{print $1}')"
 test "$(cat "$SYSTEM_ROOT/var/lib/vesselstack/backup-last-archive")" = "$(basename "$sysdisk_archive")"
 record_result success 0
 test "$(json_field result)" = success

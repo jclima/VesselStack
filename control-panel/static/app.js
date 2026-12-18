@@ -49,6 +49,7 @@ const state = {
   rollbackPath: "",
   openSections: new Set(),
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
+  backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
 };
 
 const IDLE_POLL_MS = 15000;
@@ -298,7 +299,7 @@ function backupOptions(pre) {
   options.push({ id: "recheck", label: "I plugged the drive in; check again", ok: "Check again", action: "recheck" });
   if (pre.system_disk_once?.offered) options.push({
     id: "system", label: "Back up to the system disk this once (not recommended)",
-    detail: `Saved in ${pre.system_disk_once.target || "the system backup folder"} on this computer's own disk. It will not survive a failed disk. Nothing is remembered; the next update asks again.`,
+    detail: `Saved in ${pre.system_disk_once.target || "the system backup folder"} on this computer's own disk. It will not survive a failed disk. This choice applies once.`,
     ok: "Back up to the system disk and continue", backup: { mode: "system_disk_once", confirm: "system-disk-once" },
   });
   options.push({ id: "folder", label: "Use a different backup folder", detail: "Saves the new folder as your backup folder setting, then checks again.", ok: "Save folder and check again", action: "folder" });
@@ -337,6 +338,7 @@ function askBackupChoice(spec, first) {
   };
   const render = (error = "") => {
     options = backupOptions(current);
+    if (spec.manualBackup) options = options.filter((item) => !["skip", "folder"].includes(item.id));
     if (!chosen()) selected = (options.find((option) => !option.danger) || options[0]).id;
     const dirty = isConfigDirty();
     $("#backup-choice-options").innerHTML = options.map((option) => {
@@ -359,6 +361,9 @@ function askBackupChoice(spec, first) {
   $("#backup-choice-intro").textContent = current.mount === "not_mounted"
     ? `The backup drive is not mounted (${folder}). ${spec.intro || ""} Choose how to handle the backup for this update only; nothing here is remembered.`.replace(/\s+/g, " ")
     : `The backup folder ${current.path || ""} is not on an external drive, so the normal backup cannot be required. ${spec.intro || ""} Choose how to handle the backup for this update only.`.replace(/\s+/g, " ");
+  if (spec.manualBackup) {
+    $("#backup-choice-intro").textContent = "The external drive is unavailable. Connect it and check again or choose a one-time option below. A backup pauses dashboards and logging for several minutes. Wait until you are safely docked.";
+  }
   $("#backup-choice-items").innerHTML = (spec.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
   $("#backup-choice-items").hidden = !(spec.items || []).length;
   $("#backup-choice-ack-text").textContent = SKIP_ACK_TEXT;
@@ -454,6 +459,9 @@ function lock(force = false) {
   state.session += 1;
   state.saving = false;
   state.config = null;
+  state.backups = { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null };
+  $("#backup-history").replaceChildren();
+  $("#backup-settings-note").textContent = "";
   state.components = [];
   state.apps = { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: state.apps.request + 1, detailsRequest: state.apps.detailsRequest + 1, returnFocus: null, eventQuery: "" };
   state.status = null;
@@ -537,7 +545,7 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps", "backups"].includes(requestedTab)) selectTab(requestedTab);
     else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
     loadSignIn();
     await refreshStatus();
@@ -837,7 +845,288 @@ function selectTab(name, options = {}) {
     loadApps();
     if (state.apps.selected) loadAppDetails(state.apps.selected);
   }
+  if (name === "backups") loadBackups();
   if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
+}
+
+// ---------------------------------------------------------------- Backup & recovery
+
+const backupBytes = (value) => {
+  let size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return "unknown size";
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let unit = 0;
+  while (size >= 1000 && unit < units.length - 1) {
+    size /= 1000;
+    unit += 1;
+  }
+  const shown = size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1);
+  return `${shown} ${units[unit]}`;
+};
+const backupDate = (seconds) => {
+  const value = Number(seconds);
+  return Number.isFinite(value)
+    ? new Date(value * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+    : "date unavailable";
+};
+const backupRunLabel = (value) => {
+  if (!value) return "";
+  if (typeof value === "number" || /^\d+(?:\.\d+)?$/.test(String(value))) return backupDate(value);
+  return String(value);
+};
+
+function renderBackupSettings() {
+  if (!state.config || !$("#backup-setting-schedule")) return;
+  if (state.backups.dirty) return;
+  $("#backup-discard").hidden = true;
+  const v = state.config.values || {};
+  $("#backup-setting-schedule").value = String(v.VESSELSTACK_BACKUP_SCHEDULE || "off");
+  $("#backup-setting-time").value = String(v.VESSELSTACK_BACKUP_TIME ?? "03:30");
+  $("#backup-setting-keep").value = String(v.VESSELSTACK_BACKUP_KEEP || "8");
+  $("#backup-setting-system-disk").checked = String(v.VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ?? "false") === "true";
+  const folder = $("#backup-setting-folder");
+  if (folder) folder.value = String(v.VESSELSTACK_BACKUP || state.backups.data?.status?.path || "");
+  const folders = $("#backup-folders");
+  if (folders) folders.innerHTML = (state.backups.data?.destinations || []).map((path) => `<option value="${escapeHtml(path)}"></option>`).join("");
+}
+
+function renderBackups() {
+  const data = state.backups.data;
+  const status = $("#backup-protection-status");
+  const capacity = $("#backup-capacity");
+  const history = $("#backup-history");
+  if (!status || !history) return;
+  if (state.backups.loading) {
+    status.textContent = "Checking backup storage…";
+    history.innerHTML = "<p class=\"muted\">Loading saved copies…</p>";
+    return;
+  }
+  if (state.backups.error) {
+    status.innerHTML = `<span class="status-dot danger"></span>${escapeHtml(state.backups.error)}`;
+    history.innerHTML = `<p class="small warn-text">${escapeHtml(state.backups.error)}</p>`;
+    return;
+  }
+  const s = data?.status || {};
+  const archives = Array.isArray(data?.archives) ? data.archives : [];
+  const recent = archives.find((row) => row.location === "drive");
+  const failed = s.last_scheduled?.result === "failed" && s.schedule !== "off";
+  const ready = s.state === "ok" && s.mount === "mounted" && recent && !failed;
+  const title = failed ? "Last automatic backup failed" : ready ? "External drive connected"
+    : s.mount === "system_disk" ? "Copies are on the boot disk" : s.message || "Check your backup drive";
+  const recovery = { running: "Recovery in progress. Reconnect after services restart.",
+    failed: "Recovery needs attention. Check the boat computer before trying again.",
+    succeeded: "Last recovery completed. Check your apps and readings." };
+  const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
+  status.innerHTML = `<span class="status-dot ${ready ? "good" : "warn"}"></span><strong>${escapeHtml(title)}</strong>
+    ${s.last_backup_at ? `<span class="small muted">Last copy ${escapeHtml(backupDate(s.last_backup_at))}</span>` : ""}
+    <span class="small muted">${escapeHtml(warning)}</span>
+    <span class="small muted">${escapeHtml(recovery[data?.restore_state] || "")}</span>`;
+  const hasSpace = data?.free_bytes != null && data.total_bytes > 0;
+  const size = (s.mount === "mounted" ? recent : archives[0])?.size_bytes;
+  capacity.textContent = hasSpace ? `${backupBytes(data.free_bytes)} free of ${backupBytes(data.total_bytes)}` +
+    (size ? ` · About ${Math.floor(data.free_bytes / size).toLocaleString()} more copies at the last size` : "")
+    : "Free space will appear when the backup folder is available.";
+  const meter = $("#backup-space");
+  if (meter) {
+    meter.hidden = !hasSpace;
+    if (hasSpace) meter.value = 1 - data.free_bytes / data.total_bytes;
+  }
+  const planNote = $("#backup-plan-note");
+  if (planNote) planNote.textContent = (s.next_run ? `Next run · ${backupRunLabel(s.next_run)}.`
+    : s.schedule && s.schedule !== "off" ? "No next run confirmed. Check that you applied your plan."
+    : "Automatic backups are off.") + " Times are local to the boat computer. Allow up to 15 minutes for the start.";
+  if (!archives.length) {
+    history.innerHTML = "<p class=\"muted\">No copies available here. Check your drive or make a new backup.</p>";
+    return;
+  }
+  history.innerHTML = archives.map((item) => {
+    const id = escapeHtml(item.id);
+    const verified = state.backups.verified.has(String(item.id));
+    const restorable = item.restorable === true && data.secure;
+    const label = item.kind === "scheduled" ? "Scheduled backup" : "Manual or pre-update backup";
+    const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
+      data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
+    return `<article class="backup-row"><div><strong>${label}</strong>
+      <span class="small muted">${escapeHtml(backupDate(item.created_at))} · ${escapeHtml(backupBytes(item.size_bytes))} · ${item.location === "drive" ? "External drive" : "This computer"}</span>
+      ${verified ? '<span class="backup-verified">✓ Verified</span>' : ""}</div>
+      ${data.secure ? `<div class="backup-row-actions">
+        ${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}
+        ${verified && restorable ? button("restore", "Restore") : ""}${button("delete", "Delete")}</div>` : ""}
+      ${!item.restorable ? '<span class="small muted">Restore this copy from the boat computer.</span>' : ""}</article>`;
+  }).join("");
+  if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
+}
+
+async function loadBackups() {
+  if (!$("#backup-history")) return;
+  const session = state.session;
+  state.backups.loading = true;
+  state.backups.error = "";
+  renderBackups();
+  renderBackupSettings();
+  try {
+    const data = await api("/api/backups");
+    if (session === state.session) state.backups.data = data;
+  } catch (error) {
+    if (error.status === 401) requireReauth("Your session ended.");
+    state.backups.error = error.message;
+  } finally {
+    if (session !== state.session) return;
+    state.backups.loading = false;
+    renderBackups();
+    renderBackupSettings();
+  }
+}
+
+async function typedBackupConfirmation(word, action) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "confirm-dialog";
+  dialog.setAttribute("aria-labelledby", "backup-confirm-title");
+  dialog.innerHTML = `<form method="dialog"><h2 id="backup-confirm-title">${word[0] + word.slice(1).toLowerCase()} backup?</h2>
+    <p>${escapeHtml(action)}</p><label>Type <strong>${word}</strong> to continue
+    <input autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    <div class="foot"><button value="cancel" type="button">Cancel</button>
+    <button value="ok" class="${word === "DOWNLOAD" ? "primary" : "danger solid"}" type="submit" disabled>Continue</button></div></form>`;
+  document.body.append(dialog);
+  const input = dialog.querySelector("input");
+  const submit = dialog.querySelector('[value="ok"]');
+  input.addEventListener("input", () => { submit.disabled = input.value !== word; });
+  dialog.querySelector('[value="cancel"]').onclick = () => dialog.close("cancel");
+  dialog.showModal();
+  input.focus();
+  return new Promise((resolve) => dialog.addEventListener("close", () => {
+    const ok = dialog.returnValue === "ok" && input.value === word;
+    dialog.remove();
+    resolve(ok ? word : null);
+  }, { once: true }));
+}
+async function backupDownload(id) {
+  const session = state.session;
+  const confirmation = await typedBackupConfirmation("DOWNLOAD", "This download may contain boat settings, credentials and telemetry. Download it only to a device you trust.");
+  if (!confirmation || session !== state.session) return;
+  const headers = {
+    ...(state.token ? { "X-VesselStack-Token": state.token } : {}),
+    ...(state.device ? { "X-VesselStack-Device": state.device } : {}),
+    "Content-Type": "application/json",
+  };
+  const response = await fetch("/api/backups/download", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ id, confirmation }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    if (response.status === 401) requireReauth("Your session ended.");
+    throw new Error(error?.error || "The backup could not be downloaded.");
+  }
+  const blob = await response.blob();
+  if (session !== state.session) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = response.headers.get("Content-Disposition")?.match(/filename="?([^";]+)"?/i)?.[1] || `vesselstack-backup-${id}.zip`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+async function backupAction(action, id = "") {
+  if (state.backups.working || state.busy || state.saving) return;
+  const session = state.session;
+  state.backups.working = true;
+  const note = $("#backup-recovery-notice");
+  const progress = { verify: "Checking your backup…", download: "Preparing a private copy…", restore: "Preparing recovery…", delete: "Checking the selected copy…" };
+  if (note) note.textContent = progress[action] || "";
+  try {
+    await performBackupAction(action, id);
+  } finally {
+    if (session === state.session) {
+      state.backups.working = false;
+      if (note) note.textContent = "";
+    }
+  }
+}
+
+async function performBackupAction(action, id) {
+  const session = state.session;
+  if (action === "refresh") return loadBackups();
+  if (action === "discard") {
+    state.backups.dirty = false;
+    renderBackupSettings();
+    $("#backup-settings-note").textContent = "";
+    $("#backup-discard").hidden = true;
+    return;
+  }
+  if (action === "now") {
+    if (state.backups.dirty && $("#backup-setting-folder").value.trim() !== state.backups.data?.status?.path) {
+      toast("Save the new folder before backing up, or restore the saved plan.", true);
+      return;
+    }
+    const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
+    if (!decision.proceed || session !== state.session || !signedIn()) return;
+    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) });
+  }
+  if (action === "save-settings") {
+    if (isConfigDirty()) {
+      toast("Save or discard your existing Settings edits before changing the backup plan.", true);
+      return;
+    }
+    const keep = Number($("#backup-setting-keep").value);
+    const time = $("#backup-setting-time").value;
+    const folder = $("#backup-setting-folder")?.value.trim();
+    if (!folder) return toast("Choose a backup folder first.", true);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 365 || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      toast("Choose a valid time and keep between 1 and 365 copies.", true);
+      return;
+    }
+    const settings = {
+      VESSELSTACK_BACKUP_SCHEDULE: $("#backup-setting-schedule").value,
+      VESSELSTACK_BACKUP_TIME: time,
+      VESSELSTACK_BACKUP_KEEP: String(keep),
+      VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK: $("#backup-setting-system-disk").checked ? "true" : "false",
+    };
+    if (folder) settings.VESSELSTACK_BACKUP = folder;
+    try {
+      const result = await api("/api/config", { method: "POST", body: JSON.stringify({ settings }) });
+      if (session !== state.session || !signedIn()) return;
+      acceptSavedConfiguration(result);
+      state.backups.dirty = false;
+      renderBackupSettings();
+      $("#backup-settings-note").textContent = "Saved. Apply from Settings if you choose to wait.";
+      toast("Backup plan saved. Apply it before relying on the new schedule.");
+      const apply = await ask({ title: "Apply the backup plan?", intro: "Services may restart. This also applies any other saved settings.", items: ["Automatic backups use the boat computer’s local time", "A backup can stop dashboards and logging for several minutes", "The selected folder may contain credentials and telemetry"], ok: "Apply backup plan" });
+      if (apply && session === state.session) {
+        $("#backup-settings-note").textContent = "";
+        await startOperation({ action: "apply" });
+      }
+      else if (session === state.session) await loadBackups();
+    } catch (error) {
+      toast(error.message, true);
+    }
+    return;
+  }
+  const item = state.backups.data?.archives?.find((entry) => entry.id === id);
+  if (!item || !state.backups.data.secure) return;
+  if (action === "restore" && (!item.restorable || !state.backups.verified.has(id))) return;
+  try {
+    if (action === "download") return await backupDownload(id);
+    const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
+      ? `Return to ${backupDate(item.created_at)}? This replaces newer settings, passwords and readings. Services restart. Make a fresh backup first.`
+      : action === "delete" ? `Delete the copy from ${backupDate(item.created_at)}? This cannot be undone.` : "Verify this backup before relying on it.");
+    if (session !== state.session || (action !== "verify" && !confirmation)) return;
+    if (action === "verify") state.backups.verified.delete(id);
+    const result = await api(`/api/backups/${action}`, { method: "POST", body: JSON.stringify({ id, ...(confirmation ? { confirmation } : {}) }) });
+    if (session !== state.session) return;
+    if (action === "verify") {
+      state.backups.verified.add(String(id));
+      toast(result.message || "Backup verified.");
+    } else if (action === "restore") {
+      toast(result.message || "Restore started. The Control Panel will reconnect when it is ready.");
+    } else {
+      toast(result.message || "Backup deleted.");
+    }
+    await loadBackups();
+  } catch (error) {
+    if (error.status === 401) requireReauth("Your session ended.");
+    else { renderBackups(); toast(error.message, true); }
+  }
 }
 
 // ---------------------------------------------------------------- Apps
@@ -1701,6 +1990,10 @@ function renderOperation(operation) {
   if (current.id != null && (active || terminalForPending)) state.watching.add(operationKey(current));
   renderBanner(current, { active, uncertain, verificationRequired: label === "verification-required" });
   if (terminalForPending || (wasRunning && !active)) {
+    if (["backup", "install", "apply"].includes(current.label) && !$("#backups").hidden && current.id !== state.backups.refreshedOperation) {
+      state.backups.refreshedOperation = current.id;
+      loadBackups();
+    }
     if (/^(?:add|remove) nodered$/.test(current.label || "")) refreshAppSettings();
     if (!$("#apps").hidden) {
       loadApps();
@@ -2309,6 +2602,17 @@ async function applyConfiguration() {
   if (await saveConfiguration(true) && session === state.session && signedIn()) await startOperation({ action: "apply" });
 }
 
+function acceptSavedConfiguration(result) {
+  if (!result.configuration?.fields || !result.configuration.values) throw new Error("Could not confirm your saved settings. Check Settings before applying changes.");
+  state.config = result.configuration;
+  state.configRevision += 1;
+  state.configApply = { revision: state.configRevision, status: "saved" };
+  try { sessionStorage.setItem(APPLY_PENDING_KEY, "1"); } catch (_error) { /* keep the in-memory reminder */ }
+  renderConfiguration(state.config);
+  if (result.backup) state.rollbackPath = result.backup;
+  updateConfigStatus();
+}
+
 async function saveConfiguration(apply = false) {
   if (!isConfigDirty()) return toast("No settings changes to save.");
   const current = currentSettings();
@@ -2334,14 +2638,7 @@ async function saveConfiguration(apply = false) {
   try {
     const result = await api("/api/config", { method: "POST", body: JSON.stringify({ settings }) });
     if (session !== state.session || !signedIn()) return;
-    if (!result.configuration?.fields || !result.configuration.values) throw new Error("Could not confirm your saved settings. Check Settings before applying changes.");
-    state.config = result.configuration;
-    state.configRevision += 1;
-    state.configApply = { revision: state.configRevision, status: "saved" };
-    try { sessionStorage.setItem(APPLY_PENDING_KEY, "1"); } catch (_error) { /* keep the in-memory reminder */ }
-    renderConfiguration(state.config);
-    if (result.backup) state.rollbackPath = result.backup;
-    updateConfigStatus();
+    acceptSavedConfiguration(result);
     const notes = Array.isArray(result.notes) && result.notes.length ? ` ${result.notes.join(" ")}` : "";
     if (!apply || notes) toast(`Settings saved.${apply ? "" : " Choose Apply to put them into effect."}${notes}`);
     return true;
@@ -3800,9 +4097,11 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
   if (!target) return;
-  if (target.dataset.action) runAction(target.dataset.action);
+  if (target.dataset.action === "backup") backupAction("now");
+  else if (target.dataset.action) runAction(target.dataset.action);
+  else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
   else if (target.dataset.tabLink) selectTab(target.dataset.tabLink, { focus: true });
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
@@ -3812,6 +4111,12 @@ document.addEventListener("click", (event) => {
     state.bannerHtml = "";
   }
 });
+
+$$("#backups input, #backups select").forEach((control) => control.addEventListener("input", () => {
+  state.backups.dirty = true;
+  $("#backup-settings-note").textContent = "Unsaved changes";
+  $("#backup-discard").hidden = false;
+}));
 
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
 $("#apps")?.addEventListener("click", (event) => {

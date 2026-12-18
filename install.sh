@@ -462,6 +462,7 @@ fi
 : "${VESSELSTACK_RESTORE_TIMEOUT:=2700}"
 : "${VESSELSTACK_JOURNAL_MAX_USE:=200M}"
 : "${VESSELSTACK_BACKUP_SCHEDULE:=off}"
+: "${VESSELSTACK_BACKUP_TIME:=03:30}"
 : "${VESSELSTACK_BACKUP_KEEP:=8}"
 : "${VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK:=false}"
 
@@ -676,6 +677,10 @@ if [ -n "$ALERT_HEARTBEAT_URL" ] && ! [[ "$ALERT_HEARTBEAT_URL" =~ ^https://[^[:
 fi
 case "$REMOTE_ACCESS" in off|tailscale) ;; *) echo "REMOTE_ACCESS must be off or tailscale" >&2; exit 1 ;; esac
 case "$VESSELSTACK_BACKUP_SCHEDULE" in off|daily|weekly) ;; *) echo "VESSELSTACK_BACKUP_SCHEDULE must be off, daily or weekly" >&2; exit 1 ;; esac
+if ! [[ "$VESSELSTACK_BACKUP_TIME" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+    echo "VESSELSTACK_BACKUP_TIME must be a local 24-hour time such as 03:30" >&2
+    exit 1
+fi
 if [ "$VESSELSTACK_JOURNAL_MAX_USE" != off ] && ! [[ "$VESSELSTACK_JOURNAL_MAX_USE" =~ ^[1-9][0-9]*[KMG]$ ]]; then
     echo "VESSELSTACK_JOURNAL_MAX_USE must be a size such as 200M or 1G, or off" >&2
     exit 1
@@ -1289,6 +1294,7 @@ VESSELSTACK_RESTORE_AT_BOOT
 VESSELSTACK_RESTORE_TIMEOUT
 VESSELSTACK_JOURNAL_MAX_USE
 VESSELSTACK_BACKUP_SCHEDULE
+VESSELSTACK_BACKUP_TIME
 VESSELSTACK_BACKUP_KEEP
 VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK
 EOF
@@ -2987,8 +2993,8 @@ sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-backup.service.in" > "$SYSTEMD_DIR/vesselstack-backup.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-backup.service"
 case "$VESSELSTACK_BACKUP_SCHEDULE" in
-    daily) backup_oncalendar='*-*-* 03:30' ;;
-    weekly) backup_oncalendar='Sun *-*-* 03:30' ;;
+    daily) backup_oncalendar="*-*-* $VESSELSTACK_BACKUP_TIME" ;;
+    weekly) backup_oncalendar="Sun *-*-* $VESSELSTACK_BACKUP_TIME" ;;
     *) backup_oncalendar='' ;;
 esac
 if [ -n "$backup_oncalendar" ]; then

@@ -87,6 +87,16 @@ If a check fails, stop and use a bundle for the same release and processor. Keep
 
 If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
 
+## Backup & recovery
+
+In this source build, open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
+
+**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 scheduled copies to keep (default 8). Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
+
+**Verify**. Check the next run and verify a saved copy. Download the ZIP to a trusted device and keep it private. It includes passwords and boat data. Unzip it before using the archive and checksum on another computer.
+
+**Rollback**. To stop future runs, select **Off**, save and apply. To recover data, verify the desired copy and follow **Restore**. This replaces newer settings, credentials and readings. Only copies recorded by this installation support browser recovery. For older copies or a replacement computer, follow the [manual recovery guide](docs/UPDATING.md#rollback).
+
 ## Current release
 
 [VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.

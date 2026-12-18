@@ -6293,7 +6293,10 @@ backup_stack() {
     # The S flag keeps symbolic link targets as they are: without it GNU tar also prefixes every link target
     # (0.9.1 and earlier did, so node_modules/.bin/x -> vesselstack-backup/../pkg/x). Member names and hard
     # link targets, which name members, get the prefix. Restore strips the prefix from old link targets.
-    tar --numeric-owner -czf "$archive" \
+    # Hash the tar stream before it reaches removable storage. Never trust a
+    # checksum read back from that drive to authorize a browser restore.
+    local stream_digest receipt_dir receipt
+    stream_digest=$(tar --numeric-owner -czf - \
         --exclude="${VESSELSTACK_ROOT#/}/boat-chat/.venv" \
         --exclude="${VESSELSTACK_ROOT#/}/boat-chat/__pycache__" \
         --exclude="${VESSELSTACK_ROOT#/}/displays/.venv" \
@@ -6301,8 +6304,10 @@ backup_stack() {
         --exclude="${VESSELSTACK_ROOT#/}/build" \
         --exclude="${VESSELSTACK_ROOT#/}/var/lib/vesselstack" \
         --transform 's,^,vesselstack-backup/,S' \
-        "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${extras[@]}"
-    sha256sum "$archive" > "$manifest"
+        "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${extras[@]}" | tee "$archive" | sha256sum)
+    stream_digest=${stream_digest%% *}
+    [[ $stream_digest =~ ^[0-9a-f]{64}$ ]] || exit 1
+    printf '%s  %s\n' "$stream_digest" "$archive" > "$manifest"
     # Flush before trusting: a verified archive must be on disk, not only in the page cache.
     if ! flush_backup_files "$archive" "$manifest" "$destination"; then
         echo "Backup failed: the archive could not be flushed to disk. The partial archive was removed." >&2
@@ -6311,6 +6316,14 @@ backup_stack() {
     verify_backup "$archive" >/dev/null
     archive_verified=1
     chmod 0600 "$archive" "$manifest"
+    # The local record is optional for CLI recovery and never travels with the archive.
+    receipt_dir="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts"
+    if ! (install -d -m 0700 -- "$receipt_dir" &&
+          receipt=$(mktemp "$receipt_dir/.record.XXXXXXXX") &&
+          printf '%s\n' "$stream_digest" > "$receipt" &&
+          mv -fT -- "$receipt" "$receipt_dir/${archive##*/}"); then
+        echo "WARNING: Backup verified. Restore it from the boat computer because its local record could not be saved." >&2
+    fi
     trap - EXIT
     cleanup_backup
     if [ "$scheduled" -eq 1 ]; then
@@ -6392,7 +6405,8 @@ prune_scheduled_backups() {
     for file in "${candidates[@]}"; do
         [ "$removed" -lt "$excess" ] || break
         [ "$file" != "$current" ] || continue
-        rm -f -- "$file" "$file.sha256"
+        rm -f -- "$file" "$file.sha256" &&
+            rm -f -- "$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts/${file##*/}"
         echo "Removed old scheduled backup ${file##*/}" >&2
         removed=$((removed + 1))
     done

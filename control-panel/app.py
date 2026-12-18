@@ -7,6 +7,7 @@ import concurrent.futures
 import hmac
 import http.client
 import ipaddress
+import importlib.util
 import json
 import logging
 import os
@@ -364,7 +365,8 @@ FIELDS = [
     field("INFLUXDB_RAW_RETENTION", "Keep raw data for", SEC_STORAGE, description="A duration such as 720h, 30d or 8w, or 0 to keep forever. Empty means 30d on new installs and no change on existing ones. A value is applied to the existing raw bucket on the next apply or start and permanently deletes raw data older than the window."),
     field("PROMETHEUS_RETENTION", "Keep health numbers for", SEC_STORAGE, description="How long Prometheus keeps Pi and service health history: a duration such as 720h, 30d or 8w. Empty means 30d. Older metrics are deleted."),
     field("VESSELSTACK_BACKUP", "Backup folder", SEC_STORAGE, kind="path", description="Where backups are saved. Use a mounted external drive under /media or /mnt so a failed SD card does not take the backups with it."),
-    field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="off, daily or weekly at about 03:30. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Applied when you reinstall (Maintenance)."),
+    field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Applied when you reinstall (Maintenance)."),
+    field("VESSELSTACK_BACKUP_TIME", "Preferred backup time", SEC_STORAGE, description="Use the boat computer’s local time (HH:MM). Defaults to 03:30. Backups can start up to 15 minutes later."),
     field("VESSELSTACK_BACKUP_KEEP", "Scheduled backups to keep", SEC_STORAGE, kind="number", description="A whole number from 1 to 365. After a verified scheduled backup, older scheduled archives (vesselstack-scheduled-*) beyond this many are deleted; manual and pre-update backups are never deleted."),
     field("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK", "Allow scheduled backups on the system disk", SEC_STORAGE, kind="boolean", description="Normally a scheduled backup is refused unless the backup folder is on a mounted external drive. Turn this on only if the folder is on this computer's own disk on purpose."),
     field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. auto turns it on only on a Raspberry Pi that has a watchdog device; true turns it on for any computer with one. Applied when you reinstall."),
@@ -729,6 +731,8 @@ def public_configuration() -> dict[str, Any]:
     for spec in FIELDS:
         source = chat if spec["source"] == "chat" else vessel
         value = source.get(spec["key"], "")
+        if spec["key"] == "VESSELSTACK_BACKUP_TIME" and not value:
+            value = "03:30"
         if spec["key"] == "BOAT_UNITS" and value.strip().lower() == "nautical":
             value = "metric"  # legacy value from older setup wizards: show Metric, not an unknown choice
         if spec["section"] == SEC_HOMEPAGE and value not in spec["choices"]:
@@ -1031,6 +1035,12 @@ def action_command(action: str, parameters: dict[str, Any], backup_choice: dict[
         elif action in {"apply", "install"}:
             command.append("--start")
         return command
+    if action == "backup" and backup_choice:
+        if backup_choice["mode"] == "system_disk_once":
+            return [str(CTL), "backup", "--system-disk-once"]
+        if backup_choice["mode"] in {"mount_fstab", "mount_drive"}:
+            return [str(CTL), "backup", "--require-mounted"]
+        raise ValueError("Choose a drive or cancel the backup.")
     if action in {"start", "stop", "restart", "backup"}:
         return [str(CTL), action]
     if action == "bootstrap-history":
@@ -1628,6 +1638,53 @@ def app_details(app_id: str) -> dict[str, Any]:
         for pattern, label in classifiers:
             if re.search(pattern, log_text, re.I): result["events"].append(label)
     return result
+
+
+def _backup_module(name: str):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+backup_archives = _backup_module("backup_archives")
+backup_recovery = _backup_module("backup_recovery")
+
+
+def verify_for_recovery(archive) -> bool:
+    # Use exactly the restore command's path and link containment checks.
+    try:
+        checked = subprocess.run(
+            [str(CTL), "verify-backup", f"/proc/self/fd/{archive.fd}/{archive.path.name}"],
+            pass_fds=(archive.fd,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=1800, env=child_environment(), check=False)
+    except subprocess.TimeoutExpired:
+        return False
+    archive.check_identity()
+    return checked.returncode == 0
+
+
+def backup_destinations() -> list[str]:
+    """Offer only mounted drives in the locations the backup controller checks."""
+    choices = []
+    for parent in (Path("/media"), Path("/mnt")):
+        try:
+            for drive in parent.iterdir():
+                if (re.fullmatch(r"[a-zA-Z0-9_.-]+", drive.name) and not drive.is_symlink()
+                        and drive.is_dir() and drive.is_mount() and os.access(drive, os.W_OK)):
+                    choices.append(str(drive / "backups"))
+        except OSError:
+            continue
+    return sorted(choices)
+
+
+def backup_locations(status: dict[str, Any]) -> tuple[Path, Path, bool]:
+    settings = parse_env(VESSEL_ENV)
+    folder = Path(settings.get("VESSELSTACK_BACKUP") or os.environ.get("VESSELSTACK_BACKUP") or DEFAULT_BACKUP_DIR)
+    available = status["mount"] in {"mounted", "system_disk"} and str(folder) == status["path"]
+    return folder, Path(DEFAULT_BACKUP_DIR), available
 
 
 DEFAULT_BACKUP_DIR = "/var/backups/vesselstack"
@@ -2533,6 +2590,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     self.send_json(404, {"error": "Unknown app"})
                     return
                 self.send_json(200, app_details(app_id))
+            elif path == "/api/backups":
+                self.get_backups()
             elif path == "/api/backup-preflight":
                 self.send_json(200, backup_preflight())
             elif path == "/api/operation":
@@ -2556,6 +2615,90 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "Not found"})
             return
         self.send_static(self.static_target(path))
+
+    def backup_secure(self) -> bool:
+        # Forwarded headers are not evidence of TLS. Trust only our authenticated
+        # gateway or a direct browser on loopback (including a local SSH tunnel).
+        host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
+        return (host in {"localhost", "127.0.0.1", "::1"} and
+                self.client_address[0] in {"::1", "127.0.0.1"}) or gateway.trusted(gateway.configuration(), self)
+
+    def get_backups(self) -> None:
+        status = backup_status()
+        # A saved change may still be awaiting Apply. Show the running timer
+        # even when the saved plan says off.
+        if status["schedule"] == "off":
+            code, next_run = command_output(["systemctl", "show", "vesselstack-backup.timer",
+                                             "-p", "NextElapseUSecRealtime", "--value"], timeout=3)
+            if code == 0 and next_run and next_run != "n/a":
+                status["next_run"] = next_run[:48]
+        listing = backup_archives.inventory(*backup_locations(status))
+        listing["destinations"] = backup_destinations()
+        for item in listing["archives"]:
+            item["restorable"] = bool(backup_recovery.receipt(item.pop("filename")))
+            if status["mount"] == "system_disk":
+                item["location"] = "system"
+        self.send_json(200, dict(listing, status=status, secure=self.backup_secure(),
+                                 restore_state=backup_recovery.state()))
+
+    def post_backup(self, action: str, payload: dict[str, Any]) -> None:
+        if action not in {"verify", "download", "delete", "restore"}:
+            self.send_json(404, {"error": "Unknown backup action."})
+            return
+        if not self.headers.get("Origin") or not self.backup_secure():
+            self.send_json(403, {"error": "Use the secure Control Panel on boat Wi-Fi or open it on the boat computer."})
+            return
+        if not isinstance(payload.get("id"), str) or set(payload) - {"id", "confirmation"}:
+            raise ValueError("Choose one backup from the list.")
+        if action != "verify" and payload.get("confirmation") != action.upper():
+            raise ValueError("Confirm this action before continuing.")
+        slot = take_lifecycle_slot()
+        streaming = False
+        try:
+            with backup_archives.open_archive(*backup_locations(backup_status()), payload["id"]) as archive:
+                if action == "delete":
+                    archive.delete()
+                    message = "Backup deleted."
+                elif not archive.verify() or not verify_for_recovery(archive):
+                    raise ValueError("This backup failed verification. Keep your other copies and make a new backup.")
+                elif action == "restore":
+                    if install_in_progress(ROOT):
+                        raise ValueError("Finish the interrupted installation or use recovery on the boat computer.")
+                    target = backup_recovery.stage(archive)
+                    # The detached restore takes the shared lifecycle lock itself.
+                    release_lifecycle_slot(slot)
+                    slot = None
+                    backup_recovery.launch(target, CTL, ROOT, VESSEL_ENV)
+                    self.send_json(202, {"ok": True, "message": "Recovery requested. Reconnect after services restart."})
+                    return
+                elif action == "download":
+                    # The open descriptor pins this copy even if retention runs.
+                    # A slow client must not prevent scheduled maintenance.
+                    release_lifecycle_slot(slot)
+                    slot = None
+                    archive.file.seek(0)
+                    streaming = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{archive.path.name[:-7]}.zip"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    archive.export(self.wfile)
+                    return
+                else:
+                    message = "Checksum and archive contents checked."
+        except OSError as exc:
+            if streaming:
+                self.close_connection = True
+                return
+            raise ValueError("This copy is unavailable or has changed. Check the drive and refresh the list.") from exc
+        finally:
+            if slot is not None:
+                release_lifecycle_slot(slot)
+        self.send_json(200, {"ok": True, "message": message})
 
     def do_POST(self) -> None:
         self._auth_cached = _UNSET
@@ -2595,6 +2738,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = self.read_payload()
+            if path.startswith("/api/backups/"):
+                self.post_backup(path[len("/api/backups/"):], payload)
+                return
             if path == "/api/apps/open":
                 self.gateway_open(payload)
                 return
@@ -2620,8 +2766,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/action":
                 action = str(payload.get("action", ""))
-                if payload.get("backup") is not None and action not in {"update", "update-release"}:
-                    raise ValueError("backup choices apply only to updates")
+                if payload.get("backup") is not None and action not in {"update", "update-release", "backup"}:
+                    raise ValueError("backup choices apply only to backups and updates")
                 if action == "restart-panel":
                     slot = take_lifecycle_slot()
                     try:
@@ -2644,7 +2790,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     finally:
                         release_lifecycle_slot(slot)
                     self.send_json(202, result); return
-                if action == "update" and payload.get("backup") is not None:
+                if action in {"backup", "update"} and payload.get("backup") is not None:
+                    if action == "backup" and isinstance(payload["backup"], dict) and payload["backup"].get("mode") == "skip":
+                        raise ValueError("A manual backup cannot be skipped.")
                     choice = request_backup_choice(payload, folder=True)
                     if choice is not None:
                         info: dict[str, Any] = {"backup_mode": choice["mode"]}
