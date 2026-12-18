@@ -4802,7 +4802,7 @@ human_age() {
 
 check_watchdog() {
     local want=${VESSELSTACK_WATCHDOG:-auto} dropin="$SYSTEM_ROOT/etc/systemd/system.conf.d/60-vesselstack-watchdog.conf" device="$SYSTEM_ROOT/dev/watchdog"
-    local state_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" model_file="$SYSTEM_ROOT/proc/device-tree/model" seconds active state=''
+    local state_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" timeout_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/timeout" model_file="$SYSTEM_ROOT/proc/device-tree/model" seconds active state='' kernel_timeout=''
     if [ -f "$dropin" ]; then
         seconds=$(sed -n 's/^RuntimeWatchdogSec=\([0-9]*\)s*$/\1/p' "$dropin" | head -n 1)
         # The kernel's own view is preferred; it does not depend on how systemd reports the setting.
@@ -4823,17 +4823,29 @@ check_watchdog() {
                 printf 'OK   hardware watchdog configured: systemd reboots the system if it stops responding for %ss\n' "${seconds:-?}"
             fi
         fi
-    elif [ "$want" = false ]; then
-        printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
     elif systemctl is-active --quiet watchdog.service 2>/dev/null || systemctl is-enabled --quiet watchdog.service 2>/dev/null; then
         printf 'INFO watchdog.service owns the hardware watchdog\n'
     elif [ -e "$device" ]; then
-        if [ "$want" = true ] || grep -qa 'Raspberry Pi' "$model_file" 2>/dev/null; then
+        if [ -r "$state_file" ]; then
+            state=$(head -c 32 "$state_file" 2>/dev/null | tr -d '[:space:]' || true)
+        fi
+        if [ "$state" = active ]; then
+            kernel_timeout=$(cat "$timeout_file" 2>/dev/null || true)
+            if [[ "$kernel_timeout" =~ ^[0-9]+$ ]] && [ "$kernel_timeout" -gt 0 ]; then
+                printf 'INFO kernel reports hardware watchdog active (kernel timeout %ss); ownership is not known\n' "$kernel_timeout"
+            else
+                printf 'INFO kernel reports hardware watchdog active; ownership is not known\n'
+            fi
+        elif [ "$want" = false ]; then
+            printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
+        elif [ "$want" = true ] || grep -qa 'Raspberry Pi' "$model_file" 2>/dev/null; then
             # Same rule as the installer: N = min(10, max_timeout - 1); below 5 s it leaves the watchdog off.
             local max_timeout
             max_timeout=$(cat "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout" 2>/dev/null || true)
-            if [[ $max_timeout =~ ^[0-9]+$ ]] && [ "$max_timeout" -lt 6 ]; then
+            if [[ $max_timeout =~ ^[1-5]$ ]]; then
                 printf 'WARN the hardware watchdog is not usable on this board/kernel: it reports a maximum timeout of %ss, too short to use safely, so the installer left it off and a hung system will not reboot itself. Rerunning the installer will not change this; check that the watchdog driver is loaded (on a Raspberry Pi: bcm2835_wdt; ls /dev/watchdog*) and that %s reports a maximum timeout of at least 6s\n' "$max_timeout" "/sys/class/watchdog/watchdog0/max_timeout" >&2
+            elif [ "$max_timeout" = 0 ]; then
+                printf 'WARN the hardware watchdog reported no positive maximum timeout; VesselStack left it off conservatively. Check that %s reports a positive maximum timeout before enabling it\n' "/sys/class/watchdog/watchdog0/max_timeout" >&2
             else
                 printf 'WARN a hardware watchdog device exists but VesselStack has not enabled it, so a hung system will not reboot itself. Fix: rerun the installer (VESSELSTACK_WATCHDOG=%s)\n' "$want" >&2
             fi
@@ -4841,7 +4853,11 @@ check_watchdog() {
             printf 'INFO a hardware watchdog device exists, but VESSELSTACK_WATCHDOG=auto only enables it on a Raspberry Pi (set it to true to enable it here)\n'
         fi
     else
-        printf 'INFO no hardware watchdog device found; a hung system will not reboot itself\n'
+        if [ "$want" = false ]; then
+            printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
+        else
+            printf 'INFO no hardware watchdog device found; a hung system will not reboot itself\n'
+        fi
     fi
 }
 

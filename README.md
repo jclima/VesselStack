@@ -55,6 +55,10 @@ With VesselStack, you set up and look after your own boat computer. If you want 
 
 These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
 
+### Check automatic recovery
+
+Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, the 0.15.0 candidate can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
+
 ### Manage apps in the Control Panel
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. This feature is in the source tree and requires a build that includes Apps.

@@ -3160,9 +3160,22 @@ if [ "$watchdog_arm" -eq 1 ]; then
         watchdog_seconds=10
         watchdog_max=$(cat "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout" 2>/dev/null || true)
         if [[ $watchdog_max =~ ^[0-9]+$ ]]; then
-            watchdog_seconds=$((watchdog_max - 1))
-            [ "$watchdog_seconds" -le 10 ] || watchdog_seconds=10
-            if [ "$watchdog_seconds" -lt 5 ]; then
+            if [ "$watchdog_max" -eq 0 ]; then
+                # Zero means the kernel does not advertise a positive limit;
+                # do not invent or overwrite a systemd watchdog timeout. If
+                # the kernel says it is already active, leave that external
+                # watchdog alone; otherwise explain the conservative skip.
+                if [ ! -e "$WATCHDOG_DROPIN" ] && grep -qx 'active' "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" 2>/dev/null; then
+                    echo "WARNING: the kernel watchdog is active and has no positive maximum timeout; leaving the existing watchdog alone and setting no VesselStack timeout." >&2
+                else
+                    echo "WARNING: the kernel did not report a positive maximum timeout; no VesselStack watchdog timeout was set." >&2
+                fi
+                watchdog_arm=0
+            else
+                watchdog_seconds=$((watchdog_max - 1))
+                [ "$watchdog_seconds" -le 10 ] || watchdog_seconds=10
+            fi
+            if [ "$watchdog_arm" -eq 1 ] && [ "$watchdog_seconds" -lt 5 ]; then
                 echo "WARNING: the hardware watchdog maximum timeout is ${watchdog_max}s, too short to use safely; VesselStack did not configure the hardware watchdog." >&2
                 watchdog_arm=0
             fi

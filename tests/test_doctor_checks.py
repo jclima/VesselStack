@@ -194,14 +194,51 @@ class DoctorCheckTests(unittest.TestCase):
         systemctl.chmod(0o755)
         return self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "auto"})
 
-    def test_watchdog_unusable_max_timeout_does_not_say_rerun_installer(self):
-        for value in (0, 5):
+    def test_watchdog_short_max_timeout_does_not_say_rerun_installer(self):
+        for value in (1, 5):
             r = self.watchdog_doctor(value)
             self.assertEqual(r.returncode, 0)
             self.assertIn(f"WARN the hardware watchdog is not usable on this board/kernel: it reports a maximum "
                           f"timeout of {value}s", r.stderr)
             self.assertIn("bcm2835_wdt; ls /dev/watchdog*", r.stderr)
             self.assertNotIn("rerun the installer (VESSELSTACK_WATCHDOG", r.stderr)
+
+    def test_watchdog_zero_max_timeout_is_unknown_not_unusable(self):
+        r = self.watchdog_doctor(0)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("reported no positive maximum timeout", r.stderr)
+        self.assertNotIn("not usable on this board/kernel", r.stderr)
+
+    def test_active_watchdog_without_vesselstack_dropin_is_reported(self):
+        sysroot = self.base / "active-system"
+        (sysroot / "dev").mkdir(parents=True)
+        (sysroot / "dev/watchdog").write_text("")
+        wd = sysroot / "sys/class/watchdog/watchdog0"
+        wd.mkdir(parents=True)
+        (wd / "state").write_text("active\n")
+        (wd / "max_timeout").write_text("0\n")
+        systemctl = self.fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n")
+        systemctl.chmod(0o755)
+        r = self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "false"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("kernel reports hardware watchdog active", r.stdout)
+        self.assertIn("ownership is not known", r.stdout)
+
+    def test_active_watchdog_reports_only_positive_kernel_timeout(self):
+        sysroot = self.base / "active-timeout-system"
+        (sysroot / "dev").mkdir(parents=True)
+        (sysroot / "dev/watchdog").write_text("")
+        wd = sysroot / "sys/class/watchdog/watchdog0"
+        wd.mkdir(parents=True)
+        (wd / "state").write_text("active\n")
+        (wd / "timeout").write_text("60\n")
+        systemctl = self.fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n")
+        systemctl.chmod(0o755)
+        r = self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "false"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("kernel timeout 60s", r.stdout)
 
     def test_watchdog_usable_but_not_enabled_says_rerun_installer(self):
         for value in (15, None):
