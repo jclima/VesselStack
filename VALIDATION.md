@@ -1,5 +1,88 @@
 # Validation
 
+## 0.15.0 changes
+
+The owner approved stable publication on December 17, 2026 with the physical
+and live checks below still pending.
+
+**Reboot verification.** After the requested reboot of the existing test system,
+the boot ID changed. All 14 previously active VesselStack units and all seven
+containers returned. The local 1.5 GHz CPU limit persisted, the kernel watchdog
+was active at 60 seconds, and scheduled backups stayed off. No systemd unit
+failed. The health check passed with warnings for disabled backups, missing
+Signal K read access and no recent data. Seven signed-in app launches and
+session revocation passed again. This tested an earlier installation with the
+updated watchdog check, not an installation of the final release. The CPU
+limit is specific to the lab Pi.
+
+**Lab results, December 17.** An ARM64 Raspberry Pi 4 running Debian 13
+upgraded from 0.14.1 to candidate `f59f9da`. The pre-upgrade backup passed
+checksum and archive validation. This was a same-disk backup, which cannot
+protect against disk failure. The same Pi ran the secure configuration from
+`ff17c9e`. Avahi rejected the temporary service identity on this system.
+After provisioning a dedicated service account, a second computer verified
+the setup certificate, local name resolution, trusted HTTPS and denial of
+direct app connections. Only ports 9442 and 9443 responded among the tested
+web ports. MQTT is separate.
+
+The Pi verified signed-in launches for Boat Chat, Grafana, Home Assistant,
+Signal K, Homepage, InfluxDB and Prometheus. Requests without a session,
+cross-origin requests, ticket reuse and access after device revocation were
+rejected. This checked initial pages and redirects, not sign-in to each
+app's own account. Pinned Dockge and Uptime Kuma images ran behind the real
+gateway in a network-isolated test with simulated panel grants and no Docker
+socket. Both passed HTTPS launch, Socket.IO polling and session invalidation.
+A temporary Firefox profile on the Pi trusted the local CA and reached the
+panel sign-in page. The startup probe ran under the dedicated service account
+and the staged doctor verified the live gateway on `dd95e99`. The Pi passed
+101 wizard and 10 guided installer tests on `d447109`. Network-isolated
+tests with simulated services covered the offline installer and app controller.
+
+The Pi completed an offline update and reboot with a populated Docker cache.
+An empty classic Docker image store exposed a separate problem. After import,
+four images lost their registry names. Candidate `694ef9f` passed the repeat test
+on the Pi with Docker 29.10.2 and Compose 2.26.1, an empty isolated overlay2
+store and no network. The installer loaded and checked all 13 images from a
+bundle prepared with `--with-apps` and `--with-gateway`. For space, the lab
+compressed the archives and compared the decompressed bytes to their original
+checksums. Homepage, the gateway builder, Dockge and Uptime Kuma were available
+only by config ID. Compose ran test commands in those exact ARM64 images with
+pulls disabled. The rendered Homepage configuration, offline gateway build and
+`--offline --dry-run --start` with secure settings passed. The test did not
+start the full stack or give the test containers access to the Docker socket.
+
+**Diagnostics.** With the Alerts changes from #95, Home → Systems distinguishes **Disabled** alerts from **Stopped**
+alerting, while the Control Panel warns about a timer running with alerts
+disabled. Its watchdog diagnostic recognizes an active kernel watchdog and
+reports the current timeout when available even when the kernel reports a
+maximum of zero. In that case the installer leaves the VesselStack timeout
+unset. The restore regression fixture isolates host
+service discovery so extra host units do not create a false fixed-unit failure.
+The isolated Signal K simulation delivered changing values, but did not prove
+live instrument readings. No live restore was performed.
+
+**Remaining checks.** Install the release on separate clean
+boot media and keep the working card intact. Upgrade from stable 0.14.2 to the
+final release, then verify the offline update after a reboot with the exact
+release bundle and no network. Check first-time certificate trust, sign-in and
+offline sign-out on a physical phone. Verify external Signal K, advancing live
+timestamps, real instruments, physical displays and a real restore from an
+independently stored verified backup. A same-card or same-disk archive is not
+enough to establish recovery after media loss.
+
+**Automated coverage.** The Apps catalog, app plans, gateway, secure gateway,
+existing Signal K recognition, unit conversion and related Control Panel and
+wizard paths have focused tests in this release. Automated tests
+do not replace the pending physical checks.
+
+**Known upgrade caveats.** Secure app access is opt-in and changes managed web
+ports to loopback behind the private HTTPS panel. Managed Signal K also blocks
+direct TCP port `3000`; external Signal K servers are unaffected. Existing
+direct URLs and LAN integrations may need changes. Docker Engine 28 or later is
+required. Dockge can control the whole boat computer and requires explicit
+consent. Keep independent marine instruments and alarms.
+See [Apps](docs/APPS.md) and [updating](docs/UPDATING.md#upgrading-to-0150).
+
 ## 0.14.2 changes
 
 VesselStack 0.14.2 contains merged changes #89–#92. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)

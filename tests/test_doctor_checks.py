@@ -66,6 +66,56 @@ class DoctorCheckTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             self.assertEqual((r.stdout, r.stderr), ("", ""), version)
 
+    def run_secure_access(self, *, gateway_active=True, guard_active=True, secure=True, mode="docker"):
+        sysroot = self.base / "secure-system"
+        cert = sysroot / "etc/vesselstack-gateway/ca.crt"
+        cert.parent.mkdir(parents=True, exist_ok=True)
+        cert.write_text("fictional private CA\n")
+        systemctl = self.fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nif [ \"$1\" = is-active ]; then\n  case \"$3\" in\n    vesselstack-gateway.service) "
+                             + ("exit 0" if gateway_active else "exit 1") + " ;;\n    vesselstack-secure-signalk.service) "
+                             + ("exit 0" if guard_active else "exit 1") + " ;;\n  esac\nfi\nexit 1\n")
+        systemctl.chmod(0o755)
+        nft = self.fakebin / "nft"
+        nft.write_text("#!/bin/sh\nprintf '%s\\n' 'table inet vesselstack_signalk { tcp dport 8123 drop; "
+                       + ("tcp dport 3000 drop; " if guard_active else "") + "}'\n")
+        nft.chmod(0o755)
+        curl = self.fakebin / "curl"
+        curl.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CURL_LOG\"\nprintf '200'\n")
+        curl.chmod(0o755)
+        log = self.base / "curl.log"
+        env = {"SYSTEM_ROOT": str(sysroot), "SECURE_APP_ACCESS": "true" if secure else "false",
+               "SECURE_APP_BIND": "192.0.2.20", "SECURE_APP_PREFIX": "helm", "SIGNALK_MODE": mode,
+               "CURL_LOG": str(log)}
+        script = extract("check_secure_app_access") + "\ncheck_secure_app_access\n"
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f"{self.fakebin}:{os.environ['PATH']}", **env), timeout=30), log
+
+    def test_secure_access_off_is_quiet(self):
+        result, log = self.run_secure_access(secure=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(log.exists())
+
+    def test_secure_access_gateway_failure_fails_doctor(self):
+        result, _ = self.run_secure_access(gateway_active=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gateway.service is not active", result.stderr)
+
+    def test_secure_access_verifies_panel_and_favicon_with_sni_and_guard(self):
+        result, log = self.run_secure_access()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK   Secure app access gateway is active", result.stdout)
+        requests = log.read_text()
+        self.assertIn("--cacert", requests)
+        self.assertIn("--resolve helm.local:9443:192.0.2.20", requests)
+        self.assertIn("https://helm.local:9443/favicon.svg", requests)
+
+    def test_secure_access_guard_failure_fails_for_managed_signal_k(self):
+        result, _ = self.run_secure_access(guard_active=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("owned Signal K port guard", result.stderr)
+
     # Alerts: partial delivery
     def write_state(self, last_send):
         (self.data / "alerts/state.json").write_text(json.dumps({"last_send": last_send}))
@@ -144,14 +194,51 @@ class DoctorCheckTests(unittest.TestCase):
         systemctl.chmod(0o755)
         return self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "auto"})
 
-    def test_watchdog_unusable_max_timeout_does_not_say_rerun_installer(self):
-        for value in (0, 5):
+    def test_watchdog_short_max_timeout_does_not_say_rerun_installer(self):
+        for value in (1, 5):
             r = self.watchdog_doctor(value)
             self.assertEqual(r.returncode, 0)
             self.assertIn(f"WARN the hardware watchdog is not usable on this board/kernel: it reports a maximum "
                           f"timeout of {value}s", r.stderr)
             self.assertIn("bcm2835_wdt; ls /dev/watchdog*", r.stderr)
             self.assertNotIn("rerun the installer (VESSELSTACK_WATCHDOG", r.stderr)
+
+    def test_watchdog_zero_max_timeout_is_unknown_not_unusable(self):
+        r = self.watchdog_doctor(0)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("reported no positive maximum timeout", r.stderr)
+        self.assertNotIn("not usable on this board/kernel", r.stderr)
+
+    def test_active_watchdog_without_vesselstack_dropin_is_reported(self):
+        sysroot = self.base / "active-system"
+        (sysroot / "dev").mkdir(parents=True)
+        (sysroot / "dev/watchdog").write_text("")
+        wd = sysroot / "sys/class/watchdog/watchdog0"
+        wd.mkdir(parents=True)
+        (wd / "state").write_text("active\n")
+        (wd / "max_timeout").write_text("0\n")
+        systemctl = self.fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n")
+        systemctl.chmod(0o755)
+        r = self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "false"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("kernel reports hardware watchdog active", r.stdout)
+        self.assertIn("ownership is not known", r.stdout)
+
+    def test_active_watchdog_reports_only_positive_kernel_timeout(self):
+        sysroot = self.base / "active-timeout-system"
+        (sysroot / "dev").mkdir(parents=True)
+        (sysroot / "dev/watchdog").write_text("")
+        wd = sysroot / "sys/class/watchdog/watchdog0"
+        wd.mkdir(parents=True)
+        (wd / "state").write_text("active\n")
+        (wd / "timeout").write_text("60\n")
+        systemctl = self.fakebin / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 1\n")
+        systemctl.chmod(0o755)
+        r = self.run_check("check_watchdog", env={"SYSTEM_ROOT": str(sysroot), "VESSELSTACK_WATCHDOG": "false"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("kernel timeout 60s", r.stdout)
 
     def test_watchdog_usable_but_not_enabled_says_rerun_installer(self):
         for value in (15, None):

@@ -5,6 +5,64 @@ Semantic Versioning.
 
 ## Unreleased
 
+- Further changes beyond 0.15.0 are not assigned to a release.
+
+## 0.15.0 - 2026-12-17
+
+The Control Panel now includes Apps, an App Store and optional local HTTPS access.
+See [upgrade guidance](docs/UPDATING.md#upgrading-to-0150) before changing access settings.
+
+### Alerts, watchdog and recovery qualification
+
+- **Alerts status.** Home → Systems now shows **Disabled** when `ALERTS_ENABLE` is
+  off, and **Stopped** when alerts are enabled but their timer is inactive. The
+  Control Panel still warns when the timer runs while alerts are disabled. Boat
+  alerts in **Settings → Boat Chat** remain separate from the Telegram chat bot.
+- **Watchdog diagnostic.** `vesselstackctl doctor` recognizes an active kernel
+  watchdog and reports its current timeout when available, even when the kernel
+  reports a maximum of zero. When the maximum is zero, the installer leaves the
+  VesselStack timeout unset; when the field is unreadable, it follows its
+  documented fallback. Do not change a working operating-system watchdog without
+  checking the [watchdog guidance](docs/REFERENCE.md#unattended-operation-and-power).
+- **Restore fixture.** The regression fixture isolates host service discovery so
+  additional host units do not create a false fixed-unit failure. This is test
+  evidence only. A live restore is still pending.
+
+**Validation.** The lab Pi recovered its services after reboot. A separate
+empty-cache test verified image loading and offline startup preflight. The owner
+approved stable publication with the remaining physical and live checks listed
+in [VALIDATION.md](VALIDATION.md#0150-changes).
+
+### Apps and private access
+
+- **Offline setup.** Check every imported image before reporting success.
+  Homepage, the secure gateway builder, Dockge and Uptime Kuma can use
+  release-verified platform image IDs when an import loses the registry name.
+  Existing version pins and explicit app consent still apply.
+
+- **Apps.** The Control Panel now has a phone-first **Apps → Installed** and
+  **App Store** view for managed web apps. Uptime Kuma is optional. Dockge is
+  a private add-on that requires explicit administrator consent because it can
+  control the boat computer.
+- **Secure app access.** Opt in during setup or set `SECURE_APP_ACCESS=true`
+  with a Control Panel passphrase. The installer creates a local HTTPS panel
+  on `9443`, with setup and QR flow on `9442`. Verify the certificate
+  fingerprint and test with the boat's internet disconnected. For managed
+  Signal K, direct network access to TCP port `3000` is blocked; external
+  Signal K servers are unaffected. Docker Engine 28 or later is required.
+- **Operational impact.** Managed dashboard ports move behind loopback and
+  the private HTTPS panel. Existing direct dashboard URLs, Homepage shortcuts
+  and affected LAN integrations may need updating. App changes make a
+  verified backup and can pause managed services. Each app keeps its own
+  sign-in and credentials.
+- **Verify.** Run `sudo vesselstackctl apps list --json`, open an app from
+  **Apps → Installed**, check a fresh dashboard reading, then run
+  `sudo vesselstackctl doctor`.
+- **Rollback.** Disable an app to keep its data. To remove secure access, set
+  `SECURE_APP_ACCESS=false`, rerun the installer and remove the trusted
+  certificate from client devices. Restore the verified pre-update backup for
+  a failed release update. Dockge and custom projects need their own backups.
+
 ## 0.14.2 - 2026-12-17
 
 VesselStack 0.14.2 contains merged changes from #89–#92. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)

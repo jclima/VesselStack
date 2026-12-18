@@ -112,6 +112,16 @@ final_report
             self.assertIn("1. Create your owner accounts: sudo vesselstackctl claim", result.stdout)
             self.assertNotIn("Approve VesselStack read access", result.stdout)
 
+    def test_secure_access_receipt_hides_legacy_urls_and_credentials(self):
+        report = function(GUIDED, "print_access_info")
+        self.assertIn("print_secure_access_info", report)
+        secure_branch = report.split('SECURE_APP_ACCESS', 1)[1]
+        self.assertIn("Direct HTTP app URLs and token/credential instructions are hidden", secure_branch)
+        self.assertIn("return 0", secure_branch)
+        self.assertIn("print_secure_access_info", function(GUIDED, "final_report"))
+        self.assertIn("openssl x509 -in \"$secure_dir/ca.crt\" -noout -sha256 -fingerprint", GUIDED)
+        self.assertIn("from common.vesselstack_auth import qr_terminal", GUIDED)
+
     def test_mixed_or_real_failures_still_exit_three(self):
         for case in ({"service": "down"}, {"sk": "nosecurity"}, {"sk": "unknown"},
                      {"sk": "claimed", "ha": "claimed", "service": "down"}):

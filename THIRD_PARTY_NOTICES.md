@@ -98,3 +98,11 @@ does VesselStack install the `tailscale` package from Tailscale's own apt reposi
 Tailscale client source repository (<https://github.com/tailscale/tailscale>) declares
 BSD-3-Clause; the package you install and the Tailscale service remain subject to
 Tailscale's own terms.
+
+## Optional Apps
+
+[Uptime Kuma](https://github.com/louislam/uptime-kuma) and
+[Dockge](https://github.com/louislam/dockge) are MIT-licensed applications.
+The installer archive contains no copies of their images. The optional
+offline bundle can include the upstream container images pinned in
+`scripts/lib/apps-addons.sh`. Preserve upstream notices when redistributing.

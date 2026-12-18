@@ -55,18 +55,45 @@ With VesselStack, you set up and look after your own boat computer. If you want 
 
 These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
 
+### Check automatic recovery
+
+Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
+
+### Manage apps in the Control Panel
+
+Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
+
+**Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Dockge requires an [administrator’s explicit consent](docs/APPS.md#private-add-ons) because it can control the entire boat computer. Custom projects need separate backups.
+
+**Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.
+
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+
+When setup finishes, keep the QR code and certificate fingerprint handy. Use them to connect another phone on the boat’s Wi-Fi. The installer also shows the secure Control Panel address to bookmark.
+
+This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. The gateway runs as the dedicated unprivileged `vesselstack-gateway` service user with no home directory or login shell, and checks that the secure panel responds after startup. It blocks direct network access to Home Assistant TCP port 8123. For managed Signal K, it also blocks direct network access to TCP port 3000; existing external Signal K servers are unaffected. Docker Engine 28 or later is required. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
+
+**Rollback**. Disable a new app to retain its data. For Dockge, run `sudo vesselstackctl apps dockge disable`. Review and re-enable add-ons after restoring a backup.
+
+**Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. The gateway and certificate-renewal units wait until boot restore ordering is complete, so they cannot race a restore swap. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
+
+### Installing away from the internet
+
+For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
+
+If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
+
 ### Existing Signal K in the Control Panel
 
 If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
 
 ## Current release
 
-[VesselStack 0.14.2](https://github.com/jclima/VesselStack/releases/tag/v0.14.2) adds existing Signal K detection, selected-unit presentation and delivery tooling. Read the [release notes](CHANGELOG.md#0142---2026-12-17) and [upgrade checks](docs/UPDATING.md#upgrading-to-0142) before updating. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) for the stable release channel.
+[VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.
 
-Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
-The owner approved stable publication with these checks pending for 0.14.2.
+The lab Pi recovered all seven running containers and 14 active VesselStack units after reboot. This check used an earlier test build with the updated watchdog diagnostic. Installation on fresh media, a full upgrade to the release, phone setup without internet, live instrument and display checks, and physical recovery remain open. See [validation](VALIDATION.md#0150-changes).
 
-**Unreleased.** In **Home → Systems**, Alerts shows **Disabled** when
+In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the

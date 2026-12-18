@@ -411,6 +411,9 @@ fi
 : "${ALERTS_ENABLE:=false}"
 : "${REMOTE_ACCESS:=off}"
 : "${REMOTE_PANEL_SERVE:=true}"
+: "${SECURE_APP_ACCESS:=false}"
+: "${SECURE_APP_PREFIX:=}"
+: "${SECURE_APP_BIND:=}"
 : "${ALERT_TELEGRAM_CHAT_IDS:=}"
 : "${ALERT_BATTERY_LOW_V:=}"
 : "${ALERT_BILGE_ENTITY:=}"
@@ -687,7 +690,7 @@ if ! [[ "$VESSELSTACK_BACKUP_KEEP" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$VESSELSTACK_BA
     exit 1
 fi
 for key in SOCKETCAN_ENABLE VESSELSTACK_CAN_CREATE_VCAN AIS_ENABLE VESSELSTACK_FIREWALL_ENABLE VESSELSTACK_FIREWALL_STRICT \
-    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE; do
+    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE SECURE_APP_ACCESS; do
     case "${!key}" in
         true|false) ;;
         *) echo "$key must be true or false" >&2; exit 1 ;;
@@ -838,6 +841,18 @@ fi
 component_disabled homepage || register_port Homepage "$HOMEPAGE_PORT"
 register_port BoatChat "$BOAT_CHAT_PORT"
 register_port ControlPanel "$CONTROL_PANEL_PORT"
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    register_port SecureSetup 9442
+    register_port SecurePanel 9443
+    [ "$CONTROL_PANEL_HOST" = 127.0.0.1 ] || { echo "Secure app access needs the Control Panel address set to 127.0.0.1." >&2; exit 1; }
+    VESSELSTACK_WEB_BIND_ADDRESS=127.0.0.1
+    VESSELSTACK_DATA_BIND_ADDRESS=127.0.0.1
+    HOMEASSISTANT_BIND_ADDRESS=127.0.0.1
+    NODERED_BIND_ADDRESS=127.0.0.1
+    BOAT_CHAT_HOST=127.0.0.1
+    BOAT_CHAT_HOST_FROM_CONFIG=x
+    echo "Secure app access makes managed web ports private, including managed Signal K. Check instrument clients before continuing."
+fi
 if [ "$AIS_ENABLE" = true ]; then
     register_port AISWeb "$AIS_WEB_PORT"
     register_port AISTCP "$AIS_TCP_PORT"
@@ -1072,6 +1087,7 @@ if [ "$OFFLINE" = true ] && [ "$DISPLAYS_ENABLE" = true ] \
     echo "Offline install: the displays bridge dependencies (displays/requirements.txt) are not part of the offline bundle yet. Install them once while online (run the installer without --offline), or set DISPLAYS_ENABLE=false. Nothing was changed." >&2
     exit 1
 fi
+gateway_builder='golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59'
 if [ "$OFFLINE" = true ]; then
     [ -n "$(find "$VESSELSTACK_WHEELHOUSE" -maxdepth 1 -name '*.whl' -print -quit 2>/dev/null)" ] || {
         echo "Offline install: no Python wheels found in VESSELSTACK_WHEELHOUSE=$VESSELSTACK_WHEELHOUSE" >&2
@@ -1101,8 +1117,23 @@ if [ "$OFFLINE" = true ]; then
         exit 1
     fi
     missing_images=()
+    offline_homepage_config_id=''
+    offline_homepage_default=$(python3 -I "$SCRIPT_DIR/common/component_versions.py" --default homepage) || {
+        echo "Offline install: could not determine the canonical Homepage release pin." >&2
+        exit 1
+    }
+    offline_homepage_image="ghcr.io/gethomepage/homepage:$offline_homepage_default"
     for image in "${required_images[@]}"; do
-        docker image inspect "$image" >/dev/null 2>&1 || missing_images+=("$image")
+        if docker image inspect "$image" >/dev/null 2>&1; then
+            continue
+        fi
+        if [ "$image" = "$offline_homepage_image" ]; then
+            offline_homepage_config_id=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/resolve-offline-image.py" "$image" 2>/dev/null) || offline_homepage_config_id=''
+            if [[ "$offline_homepage_config_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                continue
+            fi
+        fi
+        missing_images+=("$image")
     done
     if [ "${#missing_images[@]}" -gt 0 ]; then
         {
@@ -1115,6 +1146,20 @@ if [ "$OFFLINE" = true ]; then
         # Rendering configuration does not need images; starting services does.
         if [ "$START" -eq 1 ]; then exit 1; fi
         echo "WARNING: load the images before running with --start or starting services." >&2
+    fi
+    if [ "$SECURE_APP_ACCESS" = true ]; then
+        offline_gateway_builder_resolved=''
+        if ! docker image inspect "$gateway_builder" >/dev/null 2>&1; then
+            offline_gateway_builder_resolved=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/resolve-offline-image.py" "$gateway_builder" 2>/dev/null) || {
+                echo "Offline install: secure app access requires the verified gateway builder from the bundle (build it with --with-gateway)." >&2
+                exit 1
+            }
+            [[ "$offline_gateway_builder_resolved" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+                echo "Offline install: the verified gateway builder image ID is invalid." >&2
+                exit 1
+            }
+            gateway_builder=$offline_gateway_builder_resolved
+        fi
     fi
 fi
 # Environment-file values. One predicate decides what cannot be written safely so
@@ -1172,6 +1217,9 @@ TELEGRAM_ENABLE
 ALERTS_ENABLE
 REMOTE_ACCESS
 REMOTE_PANEL_SERVE
+SECURE_APP_ACCESS
+SECURE_APP_PREFIX
+SECURE_APP_BIND
 ALERT_TELEGRAM_CHAT_IDS
 ALERT_BATTERY_LOW_V
 ALERT_BILGE_ENTITY
@@ -1673,6 +1721,30 @@ sys.exit(0 if module.valid_hash(sys.stdin.readline().rstrip("\n")) else 1)
         exit 1
     fi
 done
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    # Check before any network or storage changes, including on dry runs.
+    # shellcheck disable=SC1091
+    source "$SOURCE_ROOT/scripts/lib/apps-addons.sh"
+    vs_addon_check_engine
+    if ! command -v nft >/dev/null; then
+        echo "Install nftables for secure app access before continuing." >&2
+        exit 1
+    fi
+    python3 -I -B - "$SOURCE_ROOT" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "${CONTROL_PANEL_PASSPHRASE_HASH:+provided}" "$SECURE_APP_BIND" "$SECURE_APP_PREFIX" <<'PY_PREFLIGHT'
+from pathlib import Path
+import sys
+sys.path.insert(0,sys.argv[1])
+from common import vesselstack_auth as auth, config_registry, env_file
+root = Path(sys.argv[2])
+if not sys.argv[4] and not auth.AuthStore(root/"config"/auth.STORE_NAME).passphrase_set():
+    raise SystemExit("Set a Control Panel passphrase in setup before enabling secure access.")
+for key, value in zip(("SECURE_APP_BIND","SECURE_APP_PREFIX"),sys.argv[5:]):
+    config_registry.validate_value(key,value)
+override = Path(sys.argv[3])/"boat-chat"/"boat-chat.env"
+if override.is_file() and {r.key:r.value for r in env_file.load(override)}.get("BOAT_CHAT_HOST","127.0.0.1")!="127.0.0.1":
+    raise SystemExit("Set the Boat Chat address to 127.0.0.1 in Boat Chat before enabling secure access.")
+PY_PREFLIGHT
+fi
 vs_prompt_close
 
 PLUGIN_STAGE=
@@ -1736,6 +1808,23 @@ bluetooth_unavailable() {
     echo "WARN: $setting=auto is unavailable. $reason" >&2
 }
 
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    if [ ! -x /usr/bin/avahi-publish ] || [ ! -x /usr/sbin/avahi-daemon ]; then
+        install_bluetooth_packages avahi-daemon avahi-utils || {
+            echo "Install avahi-daemon and avahi-utils before offline setup for Secure app access." >&2
+            exit 1
+        }
+    fi
+    if ! docker image inspect "$gateway_builder" >/dev/null 2>&1; then
+        if [ "$OFFLINE" = true ]; then
+            echo "Secure app access requires the verified gateway builder from the offline bundle; load the bundle prepared with --with-gateway before enabling it." >&2
+            exit 1
+        fi
+        if [ "$OFFLINE" = false ]; then
+            docker pull "$gateway_builder"
+        fi
+    fi
+fi
 ha_bluetooth_ready=false
 signalk_bluetooth_ready=false
 if ha_bluetooth_wanted || signalk_bluetooth_wanted; then
@@ -2160,7 +2249,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 # not writable by anyone else: the panel and vesselstackctl load them as root.
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
-    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
+    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/apps_plan.py" "$SOURCE_ROOT/common/apps_catalog.py" "$SOURCE_ROOT/common/gateway.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
     "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/influx_tokens.py" "$SOURCE_ROOT/common/equipment.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -
@@ -2179,11 +2268,20 @@ chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup \
+        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel common displays ha-setup gateway \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
     install -m 0644 "$SOURCE_ROOT/brand/icon.png" "$VESSELSTACK_ROOT/installer/brand/icon.png"
+fi
+# Start isolation before managed services can accept connections.
+secure_signalk() {
+    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$VESSELSTACK_ROOT/installer/scripts/secure-signalk.sh" "$VESSELSTACK_ROOT" "$SIGNALK_MODE" "$1"
+}
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    secure_signalk on
+elif [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
+    secure_signalk off
 fi
 # The source application keeps legacy defaults for compatibility. Installed
 # branding is vessel-specific; the generated facts file remains authoritative.
@@ -2395,6 +2493,28 @@ configure_bluetooth_proxy 0 HOMEASSISTANT_BLUETOOTH ha_bluetooth_ready || exit 1
 configure_bluetooth_proxy 1000 SIGNALK_BLUETOOTH signalk_bluetooth_ready || exit 1
 
 install -m 0644 "$SCRIPT_DIR/templates/compose.yml" "$VESSELSTACK_ROOT/compose.yml"
+if [[ "${offline_homepage_config_id:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    # A bundle may contain the verified config ID without preserving the
+    # registry's manifest-digest alias. Keep this installed compose immutable
+    # and local-only; component updates explicitly refuse this fallback mode.
+    python3 -I -B - "$VESSELSTACK_ROOT/compose.yml" "$offline_homepage_image" "$offline_homepage_config_id" <<'PY_OFFLINE_HOMEPAGE'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+expected = sys.argv[2]
+config_id = sys.argv[3]
+text = path.read_text(encoding="utf-8")
+repo, default = expected.split(":", 1)
+pattern = rf"(?m)^(\s*)image: {re.escape(repo)}:\$\{{HOMEPAGE_VERSION:-{re.escape(default)}\}}\s*$"
+replacement = r"\1image: " + config_id + r"\n\1pull_policy: never"
+text, count = re.subn(pattern, replacement, text, count=1)
+if count != 1:
+    raise SystemExit("offline Homepage fallback could not identify the canonical compose image")
+path.write_text(text, encoding="utf-8")
+PY_OFFLINE_HOMEPAGE
+fi
 if [ "$MQTT_TLS_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.mqtt-tls.yml" "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
 else
@@ -3040,9 +3160,22 @@ if [ "$watchdog_arm" -eq 1 ]; then
         watchdog_seconds=10
         watchdog_max=$(cat "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout" 2>/dev/null || true)
         if [[ $watchdog_max =~ ^[0-9]+$ ]]; then
-            watchdog_seconds=$((watchdog_max - 1))
-            [ "$watchdog_seconds" -le 10 ] || watchdog_seconds=10
-            if [ "$watchdog_seconds" -lt 5 ]; then
+            if [ "$watchdog_max" -eq 0 ]; then
+                # Zero means the kernel does not advertise a positive limit;
+                # do not invent or overwrite a systemd watchdog timeout. If
+                # the kernel says it is already active, leave that external
+                # watchdog alone; otherwise explain the conservative skip.
+                if [ ! -e "$WATCHDOG_DROPIN" ] && grep -qx 'active' "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" 2>/dev/null; then
+                    echo "WARNING: the kernel watchdog is active and has no positive maximum timeout; leaving the existing watchdog alone and setting no VesselStack timeout." >&2
+                else
+                    echo "WARNING: the kernel did not report a positive maximum timeout; no VesselStack watchdog timeout was set." >&2
+                fi
+                watchdog_arm=0
+            else
+                watchdog_seconds=$((watchdog_max - 1))
+                [ "$watchdog_seconds" -le 10 ] || watchdog_seconds=10
+            fi
+            if [ "$watchdog_arm" -eq 1 ] && [ "$watchdog_seconds" -lt 5 ]; then
                 echo "WARNING: the hardware watchdog maximum timeout is ${watchdog_max}s, too short to use safely; VesselStack did not configure the hardware watchdog." >&2
                 watchdog_arm=0
             fi
@@ -3170,8 +3303,13 @@ fi
 # printed with manual instructions and never aborts the installation. With START=0 the
 # container is not touched; it picks the file up at its next start.
 env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
-    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-http sync || \
+    VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" ha-http sync || {
+    if [ "$SECURE_APP_ACCESS" = true ] && ! component_disabled homeassistant; then
+        echo "Secure app access stopped. VesselStack could not make Home Assistant private. Review its web settings or disable Home Assistant before trying again." >&2
+        exit 1
+    fi
     echo "WARN: could not apply HOMEASSISTANT_BIND_ADDRESS to Home Assistant; run: sudo vesselstackctl ha-http sync" >&2
+}
 
 # Home page (Homepage): render its configuration from the installed settings and refresh
 # HOMEPAGE_ALLOWED_HOSTS before any container starts. Your own tiles in
@@ -3379,6 +3517,29 @@ if [ "$START" -eq 0 ]; then
     fi
 fi
 
+if [ "$SECURE_APP_ACCESS" = true ]; then
+    python3 -I -B - "$VESSELSTACK_ROOT" <<'PY_GATEWAY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from common import vesselstack_auth as auth, config_registry
+if not auth.AuthStore(root / "config" / auth.STORE_NAME).passphrase_set():
+    raise SystemExit("Set a Control Panel passphrase before enabling secure app access.")
+if config_registry.load_effective_chat_endpoint(root)["host"] != "127.0.0.1":
+    raise SystemExit("Boat Chat has its own network setting. Set its address to 127.0.0.1 in Boat Chat and retry.")
+PY_GATEWAY
+    if [ "$START" = 1 ]; then secure_signalk refresh; fi
+    install -d -m 0755 "$VESSELSTACK_ROOT/gateway"
+    docker run --pull never --rm --network none -v "$SOURCE_ROOT/gateway:/src:ro" \
+        -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \
+        "$gateway_builder" go build -trimpath -o /out/vesselstack-gateway main.go
+else
+    echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
+fi
+VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/installer/scripts/secure-app-gateway.sh" \
+    "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config/vesselstack.env"
+
 install_marker_finish
 
 echo "VesselStack rendered successfully at $VESSELSTACK_ROOT"
@@ -3386,8 +3547,6 @@ echo "Secrets are stored in mode-600 config files and were not printed."
 if [ "$NODERED_ENABLE" = true ]; then
     echo "Node-RED editor: http://$NODERED_BIND_ADDRESS:$NODERED_PORT (user admin), dashboards under /dashboard (user crew). Passphrases: sudo grep '^NODERED_.*_PASSWORD=' $VESSELSTACK_ROOT/config/vesselstack.env"
 fi
-echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
-
 # BEGIN firstrun-check
 # Signal K and Home Assistant let the first visitor create the admin/owner account.
 # Read-only probe: report unclaimed services, never create accounts, never fail the

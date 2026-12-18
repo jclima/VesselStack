@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. For 0.14.2, see the [pending checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins version 0.14.2. To pin another version, replace `v0.14.2` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the stable 0.15.0 release. To pin another version, replace `v0.15.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.2/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.14.2
+sudo vesselstackctl update /opt/vesselstack-release/0.15.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -105,6 +105,39 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.15.0
+
+Review the [lab results and remaining checks](../VALIDATION.md#0150-changes).
+Before updating, make a verified backup and keep independent marine instruments and alarms
+available.
+
+- **Apps and secure access.** Open **Apps → Installed** to inspect managed apps
+  and **App Store** to enable optional apps. Secure app access is off by
+  default. If you enable `SECURE_APP_ACCESS=true`, verify the certificate
+  fingerprint, trust it only on intended devices, and test with the boat's
+  internet disconnected. Managed web ports move behind loopback and the local
+  HTTPS panel; direct dashboard URLs, Homepage shortcuts and affected LAN
+  integrations may stop working. For managed Signal K, direct network access
+  to TCP port `3000` is blocked; external Signal K servers are unaffected.
+  Docker Engine 28 or later is required. Dockge requires explicit consent and
+  a separate backup because it can control the boat computer.
+- **Existing Signal K and units.** The Control Panel can show an existing local
+  Signal K server as external and read-only. It sends no credentials and does
+  not prove that instruments are producing readings. Length and beam can be
+  entered in feet or metres; environment values `BOAT_LOA_M` and
+  `BOAT_BEAM_M` remain metres. Presentation conversions follow `BOAT_UNITS`
+  and do not rewrite stored source readings.
+- **Verify.** Run `sudo vesselstackctl doctor` and
+  `sudo vesselstackctl apps list --json`. Open an installed app, compare a
+  fresh reading and unit with the instrument, then repeat with internet
+  disconnected. Check **Home → Systems** for existing Signal K status.
+  Physical and live-reading checks remain pending; see [validation](../VALIDATION.md#0150-changes).
+- **Rollback.** Disable an app to retain its data. To remove the gateway, set
+  `SECURE_APP_ACCESS=false`, rerun the installer and remove the trusted
+  certificate from devices. For a failed release update, verify and restore
+  the pre-update backup using the [rollback procedure](#rollback). Custom
+  projects and Dockge data require their own backups.
 
 ### Upgrading to 0.14.2
 
@@ -749,7 +782,8 @@ packages and Docker must already be installed). The manual steps follow:
 ```bash
 # Connected machine (needs docker and python3 with pip). Defaults target
 # Raspberry Pi OS 64-bit with Python 3.11 and linux/arm64 images.
-scripts/prepare-offline-bundle.sh --output ./offline-bundle
+scripts/prepare-offline-bundle.sh --output ./offline-bundle --with-gateway --with-apps
+# Omit --with-gateway or --with-apps if you do not need those features.
 #   other targets: --python-version 3.13  --platform manylinux_2_39_aarch64
 #   same architecture as this machine:     --native
 #   see the image list without downloading: --list
@@ -791,9 +825,29 @@ pin. Containers start with `docker compose up -d --pull never`. If an image is
 missing the installer lists it with the `docker load` hint: `--start` fails
 before changing anything, while a plain render only warns. Offline mode never
 contacts a registry or PyPI; Signal K/InfluxDB version bumps still need a new
-bundle. Image tarballs are covered by the manifest and the root-controlled path
-check but, unlike wheels, are not pinned by digest in the release (Compose images
-are tag-pinned).
+bundle.
+
+**After import.** The loader checks the local Docker store before announcing
+success. For the default Homepage, the Go gateway builder, Dockge and Uptime
+Kuma, some Docker versions import the correct image without its registry name.
+The release includes exact Linux ARM64 and AMD64 image configuration hashes in
+`scripts/lib/offline-pins.json`. The installer can use the full immutable ID
+only for a matching release reference and platform. Custom versions still need
+their configured references. Other images retain their existing tag checks.
+Use a trusted bundle source. The manifest alone cannot authenticate a bundle.
+
+If loading stops, existing imported images can remain in Docker. Correct the
+bundle or target platform, then repeat `--load`. Do not relax the pin or
+retag an unknown image. To return to the normal registry reference for
+Homepage, rerun the same release installer online with the saved settings.
+For system recovery, use the verified pre-update backup.
+
+**Maintainers.** When a release pin changes, run
+`python3 scripts/refresh-offline-pins.py` on a connected machine with Docker
+Buildx. Review the lock diff and run `python3 scripts/refresh-offline-pins.py --check`.
+The generator verifies the raw registry index against the release digest and
+the selected platform manifest against its index entry before recording the
+configuration digest. No registry lookup is needed during offline resolution.
 
 Online installs use the same lock (`--only-binary=:all: --require-hashes`), so
 the Python environment is the same hash-verified set either way. The lock lists

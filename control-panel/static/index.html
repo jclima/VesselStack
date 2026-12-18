@@ -74,12 +74,13 @@
     <div id="app" hidden>
       <nav class="tabs" aria-label="Control Panel sections">
         <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button">Home</button>
+        <button id="tab-apps" data-tab="apps" type="button">Apps</button>
         <button id="tab-equipment" data-tab="equipment" type="button">Equipment</button>
         <button id="tab-setup" data-tab="setup" type="button">Boat data</button>
-        <button id="tab-settings" data-tab="settings" type="button">Settings</button>
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections">More</summary>
           <div class="tabs-more-menu">
+            <button id="tab-settings" data-tab="settings" type="button">Settings</button>
             <button id="tab-displays" data-tab="displays" type="button">Displays</button>
             <button id="tab-updates" data-tab="updates" type="button">Updates<span id="update-badge" class="badge" hidden></span></button>
             <button id="tab-maintenance" data-tab="maintenance" type="button">Maintenance</button>
@@ -91,7 +92,7 @@
       <div id="banner" aria-live="polite"></div>
 
       <section id="home" class="tab-panel">
-        <div class="pagehead"><h1>Home</h1></div>
+        <div class="pagehead"><h1>Home</h1><p class="home-apps-shortcut"><button type="button" class="primary" data-tab-link="apps">View all apps</button></p></div>
         <p id="remote-note" class="small" hidden></p>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
           <h2 id="home-measurement-title">Latest boat reading</h2>
@@ -103,6 +104,25 @@
           <summary id="systems-summary">Systems</summary>
           <div id="component-grid" class="grid"></div>
         </details>
+      </section>
+
+      <section id="apps" class="tab-panel" hidden>
+        <div class="pagehead apps-head">
+          <h1 tabindex="-1">Apps</h1>
+          <div class="apps-switcher" role="group" aria-label="Apps view">
+            <button type="button" class="active" data-app-view="installed" aria-pressed="true">Installed</button>
+            <button type="button" data-app-view="store" aria-pressed="false">App Store</button>
+          </div>
+        </div>
+        <div id="apps-toolbar" class="apps-toolbar">
+          <p id="apps-view-note" role="status">Checking apps…</p>
+          <label class="sr" for="apps-search">Search apps</label>
+          <input id="apps-search" type="search" placeholder="Search apps or tasks" autocomplete="off">
+        </div>
+        <div id="apps-notice" class="banner info" hidden role="status"></div>
+        <div id="apps-gateway" class="banner info" hidden role="status"></div>
+        <div id="apps-grid" class="apps-grid" aria-live="polite"><p class="muted">Checking apps…</p></div>
+        <section id="app-detail" class="card app-detail" hidden aria-labelledby="app-detail-title"></section>
       </section>
 
       <section id="equipment" class="tab-panel" hidden>
@@ -310,6 +330,7 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
     <ul id="confirm-items"></ul>
     <p id="confirm-ha-releases" hidden><a href="https://github.com/home-assistant/core/releases" target="_blank" rel="noopener noreferrer">Home Assistant release notes</a></p>
     <label id="confirm-version-wrap" hidden>Exact upstream version <span id="confirm-version-hint"></span><input id="confirm-version" type="text" maxlength="64" spellcheck="false" autocomplete="off"></label>
+    <label id="confirm-passphrase-wrap" hidden>Panel passphrase<input id="app-passphrase" type="password" autocomplete="current-password" spellcheck="false"></label>
     <p id="confirm-note" class="keep" hidden></p>
     <div class="foot"><button type="button" id="confirm-cancel" autofocus>Cancel</button><button type="button" id="confirm-ok" class="primary"></button></div>
   </form></dialog>

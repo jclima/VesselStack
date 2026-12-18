@@ -51,6 +51,7 @@ def expand_signin(values):
 
 def panel_passphrase_required(values):
     """Whether a non-loopback Control Panel bind needs a typed panel passphrase."""
+    if str(values.get("SECURE_APP_ACCESS", "false")).strip() == "true": return True
     try: return not ipaddress.ip_address(str(values.get("CONTROL_PANEL_HOST", DEFAULTS["CONTROL_PANEL_HOST"])).strip()).is_loopback
     except ValueError: return False
 
@@ -151,10 +152,17 @@ def validate(values):
     if result["SIGNALK_MODE"] not in {"existing","docker","native"}: raise ValueError("Invalid Signal K mode")
     result["BOAT_UNITS"]=normalize_units(result["BOAT_UNITS"])
     if result["BOAT_UNITS"] not in {"us_customary","metric"}: raise ValueError("Invalid BOAT_UNITS: use us_customary or metric")
+    if result["SECURE_APP_ACCESS"] == "true":
+        result.update(LAN_PRESETS["local"])
+        result["CONTROL_PANEL_HOST"] = "127.0.0.1"
     if _any_ip(result["CONTROL_PANEL_HOST"]): raise ValueError("Invalid CONTROL_PANEL_HOST: enter an IP address")
-    for key in ("SIGNALK_VESSELTWIN_PRELOAD","SIGNALK_DATAPATH_AUTOCONFIG","SIGNALK_MARINE_BUNDLE","SOCKETCAN_ENABLE","VESSELSTACK_CAN_CREATE_VCAN","AIS_ENABLE","TELEGRAM_ENABLE","ALERTS_ENABLE","TELEMETRY_INDEXER_ENABLE","NODE_EXPORTER_ENABLE","NODERED_ENABLE","DISPLAYS_ENABLE","VESSELSTACK_FIREWALL_ENABLE","VESSELSTACK_FIREWALL_STRICT","VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","REMOTE_PANEL_SERVE"):
+    for key in ("SIGNALK_VESSELTWIN_PRELOAD","SIGNALK_DATAPATH_AUTOCONFIG","SIGNALK_MARINE_BUNDLE","SOCKETCAN_ENABLE","VESSELSTACK_CAN_CREATE_VCAN","AIS_ENABLE","TELEGRAM_ENABLE","ALERTS_ENABLE","TELEMETRY_INDEXER_ENABLE","NODE_EXPORTER_ENABLE","NODERED_ENABLE","DISPLAYS_ENABLE","VESSELSTACK_FIREWALL_ENABLE","VESSELSTACK_FIREWALL_STRICT","VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","REMOTE_PANEL_SERVE","SECURE_APP_ACCESS"):
         if result[key] not in {"true","false"}: raise ValueError(f"Invalid boolean for {key}")
     if result["REMOTE_ACCESS"] not in {"off","tailscale"}: raise ValueError("Invalid REMOTE_ACCESS: use off or tailscale")
+    if result["SECURE_APP_ACCESS"] == "true" and result.get("SECURE_APP_BIND"):
+        import ipaddress
+        ip = ipaddress.ip_address(result["SECURE_APP_BIND"])
+        if not ip.is_private or ip.is_loopback or ip.is_link_local: raise ValueError("SECURE_APP_BIND must be a private LAN IPv4 address")
     for key in ("VESSELSTACK_FIREWALL_ALLOW_TCP","VESSELSTACK_FIREWALL_ALLOW_UDP"):
         if result[key] and not re.fullmatch(r"[0-9]{1,5}(:[0-9]{1,5})?(,[0-9]{1,5}(:[0-9]{1,5})?)*",result[key]): raise ValueError(f"Invalid port list for {key}")
     if result["INFLUXDB_RAW_RETENTION"] and not re.fullmatch(r"0|[1-9][0-9]{0,4}[hdw]",result["INFLUXDB_RAW_RETENTION"]): raise ValueError("Invalid raw retention: use 0, or a duration such as 720h, 30d or 8w")
@@ -193,6 +201,9 @@ def expand_lan_access(values):
     values=dict(values); name=values.pop("LAN_ACCESS")
     if not isinstance(name,str) or name not in LAN_PRESETS: raise ValueError("Invalid LAN_ACCESS: use one of "+", ".join(LAN_PRESETS))
     values.update(LAN_PRESETS[name])
+    if values.get("SECURE_APP_ACCESS") == "true":
+        values.update(LAN_PRESETS["local"])
+        values["CONTROL_PANEL_HOST"] = "127.0.0.1"
     return values
 
 def render(values):
@@ -546,6 +557,9 @@ SECTIONS=[
   F("VESSELSTACK_BACKUP_KEEP","Scheduled backups to keep","How many scheduled archives (vesselstack-scheduled-*) are kept in the backup folder; older scheduled ones are deleted after a verified new one. Manual and pre-update backups are never deleted.",advanced=True,required=True,check=lambda v: None if re.fullmatch(r"[1-9][0-9]{0,2}",v) and int(v)<=365 else "Backups to keep: enter a whole number from 1 to 365 (no leading zero).",when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off"),
   F("REMOTE_ACCESS","Remote access over Tailscale (optional)","off (default) or tailscale. This only records your choice: the installer never installs Tailscale and opens no inbound ports. After installation run 'sudo vesselstackctl remote enable' (needs internet, and a free Tailscale account) to join your tailnet.","choice",advanced=True,choices=[("off","no remote access (default)"),("tailscale","use Tailscale; finish with: sudo vesselstackctl remote enable")]),
   F("REMOTE_PANEL_SERVE","Publish the Control Panel on your tailnet?","With Tailscale remote access, publish the Control Panel (which stays bound to this device) to your tailnet only, at https://<boat-name>.<tailnet>.ts.net:8780.","bool",advanced=True,when=lambda s:s.values.get("REMOTE_ACCESS")=="tailscale"),
+  F("SECURE_APP_ACCESS","Secure app access","Open apps from your phone on the boat’s Wi-Fi. Set a Control Panel passphrase and scan the setup code after installation. This makes direct dashboard links private. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.","bool",advanced=True),
+  F("SECURE_APP_PREFIX","Secure gateway name (optional)","Stable short name used for .local addresses. Leave blank to derive one from this installation.",advanced=True,optional=True,check=_re(r"[a-z][a-z0-9-]{2,29}","Use 3-30 lowercase letters, numbers and hyphens."),when=lambda s:s.values.get("SECURE_APP_ACCESS")=="true"),
+  F("SECURE_APP_BIND","Secure gateway LAN IPv4 (optional)","Leave blank if the computer has only one private network address. Otherwise enter the boat network address.",advanced=True,optional=True,check=_ipv4,when=lambda s:s.values.get("SECURE_APP_ACCESS")=="true"),
   F("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK","Allow scheduled backups onto the system disk?","Normally scheduled backups need a mounted external drive. Say yes only if the backup folder is on the system disk on purpose (it will not survive a card or SSD failure).","bool",advanced=True,when=lambda s:s.values["VESSELSTACK_BACKUP_SCHEDULE"]!="off"),
   F("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED","Backups when the backup drive is not mounted","Empty (default): an update asks what to do. true allows backing up to the system disk without asking; false turns off the system-disk and no-backup choices.",advanced=True,check=lambda v: None if v in ("","true","false") else "Enter true, false or leave it empty."),
   F("VESSELSTACK_DISK_WARN_PERCENT","Disk use warning (percent)","vesselstackctl doctor warns when the data disk is fuller than this. 1 to 100; default 80.",advanced=True,check=lambda v: None if not v else _number(1,100,"Percent")(v))]},
@@ -801,8 +815,12 @@ def ask_field(session,field):
     current=lan_preset_of(session.values) if field["key"]=="LAN_ACCESS" else session.values[field["key"]]
 
     def network_panel_followup():
-        if field["key"]!="CONTROL_PANEL_HOST" or not panel_passphrase_required(session.values): return None
-        console.say("    Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. Keep your access token private. Your firewall may still block access.")
+        if field["key"] not in ("CONTROL_PANEL_HOST","SECURE_APP_ACCESS") or not panel_passphrase_required(session.values): return None
+        if session.values.get("SECURE_APP_ACCESS")=="true":
+            session.values["CONTROL_PANEL_HOST"]="127.0.0.1"
+            apply_lan_preset(session.values,"local")
+            console.say("    After installation, scan the setup code on your private boat Wi-Fi.")
+        else: console.say("    Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. Keep your access token private. Your firewall may still block access.")
         if session.initial_network_enabled: return None
         if session.values.get("CONTROL_PANEL_PASSPHRASE_HASH"): return None
         required=dict(FIELD_INDEX["CONTROL_PANEL_PASSPHRASE_HASH"])

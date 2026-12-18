@@ -23,6 +23,19 @@ wizard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(wizard)
 
 class WizardTests(unittest.TestCase):
+    def test_secure_app_access_private_defaults(self):
+        values = wizard.validate({"SECURE_APP_ACCESS":"true", "CONTROL_PANEL_HOST":"0.0.0.0"})
+        self.assertEqual(values["CONTROL_PANEL_HOST"], "127.0.0.1")
+        self.assertTrue(wizard.panel_passphrase_required(values))
+        with self.assertRaises(ValueError):
+            wizard.require_panel_passphrase(values)
+        for key in wizard.LAN_PRESETS["local"]:
+            self.assertEqual(values[key], "127.0.0.1")
+        for address in ("0.0.0.0", "127.0.0.1", "203.0.113.1", "8.8.8.8"):
+            with self.assertRaises(ValueError):
+                wizard.validate({"SECURE_APP_ACCESS":"true", "SECURE_APP_BIND":address})
+
+
     def test_signalk_probe_requires_discovery_endpoints_and_keeps_local_base(self):
         class Response:
             status = 200
@@ -1000,7 +1013,9 @@ class CliCommandTests(unittest.TestCase):
     def test_answers_from_a_descriptor_and_early_end(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "vesselstack.env"
-            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 21 + "s\n")
+            # On a Pi with Signal K discovery, the existing-server choice asks
+            # for its address too; keep enough blank defaults for both paths.
+            answers = Path(directory) / "answers"; answers.write_text("Piped Boat\n" + "\n" * 22 + "s\n")
             with open(answers, "rb") as handle:
                 result = subprocess.run([sys.executable, "-I", str(ROOT / "vesselstack-wizard.py"), "--cli", "--input-fd", str(handle.fileno()), "--output", str(out)],
                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, pass_fds=(handle.fileno(),))

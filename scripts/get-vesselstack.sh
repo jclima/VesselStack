@@ -2,7 +2,7 @@
 # VesselStack guided installer (bootstrap).
 #
 #   curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
-#   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.14.2/get-vesselstack.sh | sudo bash
+#   curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh | sudo bash
 #
 # Cautious alternative: download it, read it, then run it.
 #   curl -fsSLO https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh
@@ -25,7 +25,7 @@ set -euo pipefail
 umask 022
 
 # Baked from VERSION by build-package.sh (and checked by tests/test-distribution.sh).
-DEFAULT_VERSION="0.14.2"
+DEFAULT_VERSION="0.15.0"
 GITHUB_RELEASES="https://github.com/jclima/VesselStack/releases/download"
 APT_PACKAGES=(ca-certificates curl jq openssl python3 python3-venv rsync tar gzip)
 
@@ -1474,7 +1474,8 @@ settle_backup_destination() {
 
 step_install() {
     step 6 "Install and check"
-    local install_args=(--config "$ENV_FILE") bundle_wheels='' offline_env=''
+    local install_args=(--config "$ENV_FILE") bundle_wheels='' offline_env='' report_cfg=$ENV_FILE
+    [ "$UPGRADE" -eq 1 ] && report_cfg=$INSTALL_ROOT/config/vesselstack.env
     if [ "$OFFLINE" -eq 1 ]; then
         [ -d "$BUNDLE" ] || die "Offline bundle not found: $BUNDLE"
         BUNDLE=$(readlink -f -- "$BUNDLE")
@@ -1628,7 +1629,11 @@ step_install() {
     offer_signin "$ctl"
     say ""
     say "  Where to find things:"
-    "$ctl" urls </dev/null || true
+    if [ "$(env_get "$report_cfg" SECURE_APP_ACCESS 2>/dev/null || true)" != true ]; then
+        "$ctl" urls </dev/null || true
+    else
+        info "Secure app access is enabled; managed app URLs are available through the verified HTTPS Control Panel."
+    fi
     print_access_info
     if [ "$OWNER_SETUP_PENDING" -eq 1 ]; then
         return 0
@@ -1739,6 +1744,48 @@ print_signin_lines() {
     info "sudo grep '^BOAT_CHAT_ACCESS_TOKEN=' $app_root/config/boat-chat.env"
 }
 
+# Secure mode owns the browser entry point. Keep the owner-facing setup receipt
+# here so it is still visible after a quiet install or when normal URLs are
+# intentionally hidden. This reads only the public CA/config metadata; secrets
+# and app credentials never enter the report.
+print_secure_access_info() {
+    local cfg_file=$1 app_root=$2 secure_dir prefix bind setup_url panel_url fingerprint
+    [ "$(env_get "$cfg_file" SECURE_APP_ACCESS 2>/dev/null || true)" = true ] || return 1
+    secure_dir="${VESSELSTACK_SYSTEM_ROOT:-}/etc/vesselstack-gateway"
+    [ -f "$secure_dir/config.json" ] && [ ! -L "$secure_dir/config.json" ] || return 1
+    [ -f "$secure_dir/ca.crt" ] && [ ! -L "$secure_dir/ca.crt" ] || return 1
+    prefix=$(python3 -I - "$secure_dir/config.json" <<'PY'
+import json,sys
+try:
+    value=json.load(open(sys.argv[1])); print(value["prefix"]); print(value["bind"])
+except (OSError,ValueError,KeyError,TypeError): raise SystemExit(1)
+PY
+    ) || return 1
+    bind=${prefix#*$'\n'}; prefix=${prefix%%$'\n'*}
+    setup_url="http://$bind:9442/"
+    panel_url="https://$prefix.local:9443/"
+    fingerprint=$(openssl x509 -in "$secure_dir/ca.crt" -noout -sha256 -fingerprint 2>/dev/null | cut -d= -f2) || return 1
+    [ -n "$fingerprint" ] || return 1
+    SECURE_RECEIPT_PRINTED=1
+    say ""
+    say "  Secure app access (private boat Wi-Fi only):"
+    info "Setup and CA download: $setup_url"
+    info "Control Panel: $panel_url"
+    info "Trusted CA SHA-256 (DER): $fingerprint"
+    info "Before trusting the CA, match this fingerprint on the owner device. The setup page has the one-time certificate instructions."
+    if [ -f "$app_root/common/vesselstack_auth.py" ]; then
+        python3 -I - "$app_root" "$setup_url" <<'PY'
+import sys
+from pathlib import Path
+root,url=Path(sys.argv[1]),sys.argv[2]
+sys.path.insert(0,str(root))
+from common.vesselstack_auth import qr_terminal
+print(qr_terminal(url,color=False))
+PY
+    fi
+    return 0
+}
+
 final_report() {
     local approval_pending=0 steps=0 next_step=1 cfg=$ENV_FILE token='' token_dir
     # After an upgrade the installed settings are authoritative, just as they
@@ -1757,6 +1804,10 @@ final_report() {
         say "${C_BOLD}Installed. Two steps left.$C_OFF"
     else
         say "$C_BOLD== Done ==$C_OFF"
+    fi
+    if [ "${SECURE_RECEIPT_PRINTED:-0}" -ne 1 ] && [ "$(env_get "$cfg" SECURE_APP_ACCESS 2>/dev/null || true)" = true ]; then
+        print_secure_access_info "$cfg" "$(env_get "$cfg" VESSELSTACK_ROOT 2>/dev/null || printf '%s' "$INSTALL_ROOT")" \
+            || warn "Secure app access is enabled, but its owner setup receipt is unavailable; check /etc/vesselstack-gateway and rerun the installer."
     fi
     if [ "${#CHANGES[@]}" -gt 0 ]; then
         say "This run changed:"
@@ -1822,6 +1873,13 @@ print_access_info() {
         [ -n "$installed_panel_port" ] && panel_port=$installed_panel_port
     fi
     panel_host=${panel_host:-127.0.0.1}; panel_port=${panel_port:-8780}
+    if [ "$(env_get "$cfg" SECURE_APP_ACCESS 2>/dev/null || true)" = true ]; then
+        print_secure_access_info "$cfg" "$app_root" || warn "Secure app access is enabled, but its owner setup receipt is unavailable; check /etc/vesselstack-gateway and rerun the installer."
+        say ""
+        say "  Direct HTTP app URLs and token/credential instructions are hidden in secure mode."
+        say "  Open managed apps from the secure Control Panel after trusting the CA."
+        return 0
+    fi
     say ""
     say "  Addresses (for information; use them from any computer on the boat network when you like):"
     if [ "$web_bind" = 127.0.0.1 ]; then

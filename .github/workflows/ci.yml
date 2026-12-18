@@ -55,12 +55,21 @@ jobs:
             \( -path '*/node_modules' -o -path '*/vendor' -o -path '*/__pycache__' \) -prune -o \
             -type f \( -name '*.sh' -o -path 'scripts/vesselstackctl' -o -path 'scripts/vesselstack-firewall' \
               -o -path 'scripts/vesselstack-update' -o -path 'scripts/lib/*' \) \
-            ! -name '*.py' -print0 | sort -z | xargs -0 shellcheck -S error
+            ! -name '*.py' ! -path 'scripts/lib/offline-pins.json' -print0 | sort -z | xargs -0 shellcheck -S error
       - name: Static distribution checks
         run: |
           trusted_test_tmp=$(mktemp -d "$HOME/vesselstack-python-tests.XXXXXX")
           trap 'rm -rf -- "$trusted_test_tmp"' EXIT
           TMPDIR="$trusted_test_tmp" tests/test-distribution.sh
+      - name: Apps catalog, access and lifecycle
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_apps*.py'
+          bash tests/test_apps_addons.sh
+          bash tests/test-offline-addons.sh
+          bash tests/test-secure-app-gateway.sh
+          bash tests/test-secure-signalk.sh
+          docker run --rm --network none -e GO111MODULE=off -v "$PWD/gateway:/src:ro" -w /src golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 go test ./...
+          sudo tests/test-apps-controller.sh
       - name: Lifecycle backup and restore checks
         run: sudo tests/test-lifecycle.sh
       - name: Remote access checks
@@ -87,6 +96,8 @@ jobs:
         run: docker compose --profile signalk --profile ais --profile metrics --profile nodered --env-file vesselstack.example.env -f templates/compose.yml config --quiet --no-env-resolution
       - name: Validate the Compose template with Docker Compose 2.10.2 and 2.26.1 (official CLI images, pinned)
         run: tests/test-old-compose.sh
+      - name: Verify pinned offline image identities
+        run: python3 scripts/refresh-offline-pins.py --check
       - name: Validate Linux ARM64 image manifests
         run: tests/test-image-manifests.sh
       - name: Install the displays bridge and test dependencies (so the Paho, PyYAML and Jinja tests run instead of skipping)

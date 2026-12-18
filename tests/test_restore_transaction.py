@@ -1524,6 +1524,7 @@ check_restore_leftovers
         known = re.findall(r"vesselstack-[a-z-]+\.(?:service|timer)", body)
         expected = "\n".join(u for u in known if u not in ("vesselstack-firewall.service", "vesselstack-firewall-early.service", "vesselstack-socketcan.service"))
         script = """
+systemctl() { [ "$1" = list-units ]; }
 for _ in 1 2 3 4; do ( while :; do :; done ) & done
 load=$(jobs -p)
 trap 'kill $load 2>/dev/null' EXIT
@@ -1544,6 +1545,7 @@ echo "bad=$bad"
 
     def test_the_unit_list_check_accepts_the_real_list_and_refuses_every_broken_one(self):
         script = """
+systemctl() { [ "$1" = list-units ]; }
 restore_load_writer_units && echo "real:${#restore_writer_list[@]}"
 @BREAK@
 if restore_load_writer_units; then echo accepted; else echo "refused:${#restore_writer_list[@]}"; fi
@@ -1553,6 +1555,43 @@ if restore_load_writer_units; then echo accepted; else echo "refused:${#restore_
         for name, override in self.BROKEN_UNIT_LISTS.items():
             result = self.run_harness(transaction_source() + script.replace("@BREAK@", override), Path(tempfile.gettempdir()))
             self.assertEqual(result.stdout.splitlines()[-1], "refused:0", f"{name}: {result.stdout}{result.stderr}")
+
+    def test_the_writer_list_includes_new_loaded_writers_once_and_refuses_an_omission(self):
+        script = r'''
+systemctl() {
+    if [ "$1" = list-units ]; then
+        printf '%s\n' vesselstack-signalk-token.service vesselstack-gateway.service vesselstack-gateway.service vesselstack-firewall.service unrelated.service
+    fi
+}
+if restore_load_writer_units; then printf 'accepted:%s\n' "${restore_writer_list[*]}"; else echo refused; fi
+'''
+        expected = [
+            "vesselstack-homepage-refresh.service", "vesselstack-resume.service",
+            "vesselstack-chat.service", "vesselstack-chat-telegram.service",
+            "vesselstack-telemetry-indexer.service", "vesselstack-telemetry-indexer.timer",
+            "vesselstack-telemetry-sample.service", "vesselstack-telemetry-sample.timer",
+            "vesselstack-signalk.service", "vesselstack-displays-bridge.service",
+            "vesselstack-control-panel.service", "vesselstack-backup.service",
+            "vesselstack-backup.timer", "vesselstack-alerts.service", "vesselstack-alerts.timer",
+            "vesselstack-signalk-token.service", "vesselstack-gateway.service",
+        ]
+        result = self.run_harness(transaction_source() + script, Path(tempfile.gettempdir()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "accepted:" + " ".join(expected))
+
+        omitted_source = transaction_source().replace("restore_writer_units() {", "all_restore_writer_units() {", 1)
+        omitted = r'''
+systemctl() {
+    if [ "$1" = list-units ]; then
+        printf '%s\n' vesselstack-signalk-token.service vesselstack-gateway.service vesselstack-gateway.service vesselstack-firewall.service unrelated.service
+    fi
+}
+restore_writer_units() { all_restore_writer_units | grep -v '^vesselstack-gateway\.service$'; }
+restore_load_writer_units && echo accepted || echo refused
+'''
+        result = self.run_harness(omitted_source + omitted, Path(tempfile.gettempdir()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "refused")
 
     def test_the_forward_restore_aborts_before_any_move_when_the_unit_list_cannot_be_built(self):
         for name, override in self.BROKEN_UNIT_LISTS.items():

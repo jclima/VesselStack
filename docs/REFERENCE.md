@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-For an exact, checksum-verified stable installer, download the pinned 0.12.0
+For an exact, checksum-verified stable installer, download the pinned 0.15.0
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.12.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,9 +290,8 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. VesselStack 0.14.2 adds existing Signal K detection and
-> selected-unit presentation. See [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest)
-> for the stable release channel; physical and live-data checks remain pending.
+> follows GitHub Latest. VesselStack 0.15.0 is the stable release as of 2026-12-17.
+> See the [lab results and remaining checks](../VALIDATION.md#0150-changes).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -2490,21 +2489,24 @@ with `nmcli connection show`. Keep network names and passwords out of shared not
 **Hardware watchdog.** The installer writes
 `/etc/systemd/system.conf.d/60-vesselstack-watchdog.conf` with `RuntimeWatchdogSec=<N>s` and
 `RebootWatchdogSec=2min`, then runs `systemctl daemon-reexec`. `N` is `min(10, max_timeout - 1)`,
-where `max_timeout` is read from `/sys/class/watchdog/watchdog0/max_timeout` (a Raspberry Pi reports
-15, so `N` is 10). When that leaves fewer than 5 seconds the installer prints a warning, does not
-configure the watchdog and removes an existing VesselStack drop-in. When `max_timeout` cannot be read
-it assumes 10 seconds and prints a warning. If the installer left the watchdog off because `max_timeout`
-is below 6 (some kernels report 0), `doctor` WARNs that the hardware watchdog is not usable on this
-board/kernel instead of suggesting a rerun of the installer, which would not change it: check that the
-watchdog driver is loaded (Raspberry Pi: `bcm2835_wdt`; `ls /dev/watchdog*`) and what
-`/sys/class/watchdog/watchdog0/max_timeout` reports. systemd feeds the watchdog; if the whole system stops
-responding the hardware resets the board. This recovers a hung boat computer on its own. It does not
-detect a stopped container (Docker restarts those) or a misbehaving single service.
+where `max_timeout` comes from `/sys/class/watchdog/watchdog0/max_timeout`. For example,
+a maximum of 15 seconds gives a 10-second timeout. If the maximum is 1–5 seconds, the
+installer leaves too little safety margin to arm the watchdog and removes any VesselStack
+drop-in. A zero maximum means the driver did not advertise a positive limit. The installer
+also skips setting a timeout in that case and removes any previous VesselStack drop-in.
+If the maximum cannot be read, the installer assumes 10 seconds and prints a warning.
 
-**Upgrading on a Raspberry Pi arms the watchdog.** `auto` is the default, so rerunning the installer
-on a Raspberry Pi that has `/dev/watchdog` turns the hardware watchdog on without further questions.
+With no VesselStack drop-in, `doctor` checks the kernel state before interpreting that
+limit. When the kernel reports an active watchdog, `doctor` reports its current timeout
+if available. An operating system can run a watchdog independently of VesselStack.
+Check `/sys/class/watchdog/watchdog0/state` and `/sys/class/watchdog/watchdog0/timeout`
+without opening the watchdog device. An active state cannot prove recovery from a hang.
+The watchdog protects against a system hang. Docker handles container restarts separately.
+
+**Upgrading on a Raspberry Pi.** The default `auto` setting requests watchdog protection
+on a Raspberry Pi with `/dev/watchdog`, subject to the limits above.
 To opt out, set `VESSELSTACK_WATCHDOG="false"` in `vesselstack.env` before (or after) the upgrade and
-rerun the installer; this removes the drop-in and re-executes systemd. Other computers are left
+rerun the installer. This removes the VesselStack drop-in and re-executes systemd if the file changed. Operating system settings still apply. Other computers are left
 alone under `auto`; `true` arms them when `/dev/watchdog` exists. If `watchdog.service` is active or
 enabled (it owns the device), the installer warns, removes its own drop-in if one exists and
 does not configure systemd's watchdog; `doctor` then prints `INFO watchdog.service owns the hardware watchdog`.

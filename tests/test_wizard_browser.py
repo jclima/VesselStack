@@ -113,6 +113,20 @@ for (const value of ["all", "local", "dashboards"]) {
 }
 """)
 
+    def test_secure_app_access_requires_just_one_passphrase_form(self):
+        self.run_node(r"""
+const {state, pages, problem} = load();
+state.step = 2;
+Object.assign(state.values, {VESSELSTACK_ROOT:"/opt/vesselstack", VESSELSTACK_DATA:"/opt/vesselstack-data",
+  VESSELSTACK_BACKUP:"/media/vesselstack-backup/backups", SOCKETCAN_INTERFACE:"can0",
+  SECURE_APP_ACCESS:"true", LAN_ACCESS:"local"});
+assert.equal((pages[2]().match(/id="PANEL_PASSPHRASE"/g)||[]).length, 1);
+assert.doesNotMatch(pages[2](), /passphrase travels unencrypted/);
+assert.match(problem(), /passphrase/);
+assert.match(pages[3](), /Secure app access is on/);
+assert.doesNotMatch(pages[3](), /only on this computer/);
+""")
+
     def test_network_passphrase_and_refresh(self):
         self.run_node(r"""
 const {state, pages, problem, persist} = load();

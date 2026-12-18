@@ -514,6 +514,30 @@ grep -qx 'RuntimeWatchdogSec=7s' "$WATCHDOG_DROPIN"
 printf '11\n' > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout"
 run_unattended >/dev/null
 grep -qx 'RuntimeWatchdogSec=10s' "$WATCHDOG_DROPIN"
+# A zero maximum means no positive kernel limit is advertised: remove any
+# VesselStack drop-in without setting a new timeout. Without active sysfs state,
+# the installer reports the conservative skip.
+printf '0\n' > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout"
+: > "$FAKE_BIN/systemctl.log"
+zero_output=$(run_unattended 2>&1 >/dev/null)
+grep -q 'kernel did not report a positive maximum timeout' <<<"$zero_output"
+if grep -q 'too short\|assuming 10 seconds' <<<"$zero_output"; then
+    echo "A zero watchdog maximum produced an incorrect timeout warning" >&2
+    exit 1
+fi
+test ! -e "$WATCHDOG_DROPIN"
+grep -qx 'daemon-reexec' "$FAKE_BIN/systemctl.log"
+# An active watchdog outside VesselStack with no VesselStack drop-in is left alone.
+: > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state"
+printf 'active\n' > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state"
+: > "$FAKE_BIN/systemctl.log"
+outside_output=$(run_unattended 2>&1 >/dev/null)
+grep -q 'kernel watchdog is active and has no positive maximum timeout' <<<"$outside_output"
+test ! -e "$WATCHDOG_DROPIN"
+rm -f -- "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state"
+printf '11\n' > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout"
+run_unattended >/dev/null
+grep -qx 'RuntimeWatchdogSec=10s' "$WATCHDOG_DROPIN"
 # A maximum that leaves fewer than 5 seconds skips the watchdog with a warning and removes the drop-in.
 printf '5\n' > "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout"
 : > "$FAKE_BIN/systemctl.log"

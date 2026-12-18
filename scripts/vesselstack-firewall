@@ -223,6 +223,9 @@ chain_rules() {
     if [ "$strict" != true ]; then
         if [ "$kind" = input ]; then
             allow_rules input VESSELSTACK-INPUT
+            if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+                echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports 9442,9443 -m conntrack --ctstate NEW -j DROP"
+            fi
             echo "-A VESSELSTACK-INPUT -i $interface -p tcp -m multiport --dports $host_ports -m conntrack --ctstate NEW -j DROP"
         else
             allow_rules docker VESSELSTACK-DOCKER

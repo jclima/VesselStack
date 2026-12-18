@@ -42,6 +42,7 @@ command_needs_lifecycle_lock() {
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
         profile) case "${2:-}" in show|validate) return 1 ;; esac ;;
+        apps) case "${2:-}" in status|list|plan) return 1 ;; esac ;;
         component) [ "${2:-}" = versions ] && return 1 ;;
         ha-http) [ "${2:-}" = status ] && return 1 ;;
         ha-setup) case "${2:-status}" in status|plan) return 1 ;; esac ;;
@@ -473,6 +474,10 @@ Start, stop and maintain services:
                                Inspect or back up and update one running container
   component versions [--json] Show each component's release default, the version you chose, and
                                what is running (read-only; works while a restore is pending)
+  apps list --json             Show the app catalog with current status
+  apps plan ID ACTION --json   Review add/remove or Uptime Kuma start/stop/restart
+  apps apply ID ACTION --plan-id HASH
+  apps dockge enable --accept-host-access | disable   Administrator only, grants host control
   component add ID             Enable one core component and start it
   component remove ID          Disable one core component and remove its container (data preserved)
   reindex                      Rebuild Boat Chat's memory index as the service user
@@ -1039,6 +1044,9 @@ start_stack() {
         systemctl start vesselstack-displays-bridge.service
     fi
     systemctl start vesselstack-control-panel.service
+    if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+        systemctl start vesselstack-gateway.service vesselstack-gateway-renew.timer
+    fi
     # A home page refresh that failed at boot (for example while a restore was being rolled back) runs again;
     # queued, because it waits for the lock this start holds. The page itself was rendered above.
     local refresh_unit=vesselstack-homepage-refresh.service  # (one unit, not a unit list)
@@ -1046,6 +1054,9 @@ start_stack() {
        systemctl is-failed --quiet "$refresh_unit" 2>/dev/null; then
         systemctl reset-failed "$refresh_unit" >/dev/null 2>&1 || true
         systemctl start --no-block "$refresh_unit" || true
+    fi
+    if [ -d "$VESSELSTACK_DATA/apps" ] && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then
+        vs_addon_group start || return 1
     fi
     restore_boot_record_resolve
 }
@@ -1069,6 +1080,13 @@ stop_telemetry() {
 }
 
 stop_stack() {
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then
+        if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then
+            vs_addon_group remove || return 1
+        else
+            vs_addon_group stop || return 1
+        fi
+    fi
     stop_unit_if_present vesselstack-displays-bridge.service || return 1
     stop_unit_if_present vesselstack-chat-telegram.service || return 1
     stop_telemetry || return 1
@@ -1425,6 +1443,7 @@ resume_command() {
         *) usage; exit 2 ;;
     esac
     [ $# -eq 0 ] || { usage; exit 2; }
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_resume || return 1; fi
     rc=0; resume_record_read || rc=$?
     case "$rc" in
         1) [ "$boot" -eq 1 ] || echo "Nothing to resume."; return 0 ;;
@@ -1703,8 +1722,8 @@ component_update() {
     local component=$1 version=$2 mode=$3 helper row id setting default current old_image image cid observed new_id backup_destination BACKUP_REDIRECT=
     helper=$(component_versions_helper)
     [ -r "$helper" ] || { echo "The component version helper is missing. Run the installer again. Nothing was changed." >&2; return 1; }
-    [ ! -e "$ROOT/config/install-in-progress" ] && [ ! -L "$ROOT/config/install-in-progress" ] &&
-        [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ] || {
+    [[ ! -e "$ROOT/config/install-in-progress" && ! -L "$ROOT/config/install-in-progress" &&
+       ! -e "$RESUME_FILE" && ! -L "$RESUME_FILE" ]] || {
         echo "Finish the pending installation or restart before updating a component. Nothing was changed." >&2; return 1;
     }
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in
@@ -1717,22 +1736,28 @@ component_update() {
         node-exporter) [ "${NODE_EXPORTER_ENABLE:-false}" = true ] || { echo "Node exporter is disabled. Nothing was changed." >&2; return 1; } ;;
         nodered) nodered_ready || { echo "Node-RED is not ready. Nothing was changed." >&2; return 1; } ;;
     esac
-    [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || {
+    [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] || {
         echo "Your settings file must be a regular file. Nothing was changed." >&2; return 1;
     }
     require_valid_component_versions || { echo "The component settings are not valid. Nothing was changed." >&2; return 1; }
     row=$(python3 -I "$helper" --list | awk -F '\t' -v id="$component" '$1 == id') || { echo "Could not read the component version list. Nothing was changed." >&2; return 1; }
     [ -n "$row" ] || { echo "Unknown VesselStack component. Nothing was changed." >&2; return 2; }
     IFS=$'\t' read -r id setting default <<< "$row"
-    [ "$id" = "$component" ] && [ -n "$default" ] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
+    [[ "$id" = "$component" && -n "$default" ]] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
     current=${!setting:-}
     old_image=$(python3 -I "$helper" --effective "$component" "$current") || { echo "Could not identify the image in your settings. Nothing was changed." >&2; return 1; }
+    # COMPOSE_FILES is shared with every controller compose call; index 1 is its base compose path.
+    if [ "$component" = homepage ] && grep -Eq '^[[:space:]]*image:[[:space:]]*sha256:[0-9a-f]{64}[[:space:]]*$' "${COMPOSE_FILES[1]}"; then
+        echo "Homepage is using an offline config-ID fallback and cannot be updated safely from this compose file." >&2
+        echo "Reapply the release while online to restore the canonical Homepage image, then retry the component update. Nothing was changed." >&2
+        return 1
+    fi
     if ! image=$(python3 -I "$helper" --update-target "$component" "$current" "$version"); then
         printf '%s Nothing was changed.\n' "$image" >&2
         return 1
     fi
     cid=$("${COMPOSE[@]}" ps --status running --quiet "$component") || { echo "Could not inspect the running component. Nothing was changed." >&2; return 1; }
-    [ -n "$cid" ] && [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || {
+    [[ "$cid" =~ ^[a-f0-9]{12,64}$ ]] || {
         echo "The component must be running as a single managed container. Nothing was changed." >&2; return 1;
     }
     observed=$(docker container inspect --format '{{.Config.Image}}' "$cid") || { echo "Could not inspect the running component image. Nothing was changed." >&2; return 1; }
@@ -3192,7 +3217,17 @@ ha_http_apply() {
 
 ha_http_command() {
     case "${1:-}" in
-        sync) ha_http_apply || { [ "$?" -eq 3 ] && return 0; return 1; } ;;
+        sync)
+            if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+                if homeassistant_uses_ui_http; then
+                    echo "This Home Assistant version manages HTTP in its own settings. VesselStack cannot enforce a private bind." >&2
+                    return 1
+                fi
+                ha_http_apply 127.0.0.1 || return 1
+                [ "$(ha_http_state)" = "managed:127.0.0.1" ] || return 1
+            else
+                ha_http_apply || { [ "$?" -eq 3 ] && return 0; return 1; }
+            fi ;;
         status)
             printf 'HOMEASSISTANT_BIND_ADDRESS=%s\nconfiguration.yaml: %s\n' \
                 "${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}" "$(ha_http_state)" ;;
@@ -4258,6 +4293,10 @@ see docs/NETWORK.md. 'vesselstackctl urls' shows how everything really listens.
 EOF
         return 0
     fi
+    if [ "${SECURE_APP_ACCESS:-false}" = true ] && [ "$preset" != local ]; then
+        echo "Disable Secure app access in setup before sharing web ports." >&2
+        return 1
+    fi
     read -r web data chat ha < <(lan_values "$preset") || {
         echo "Unknown LAN preset: $preset (use local, dashboards or all)" >&2; usage >&2; exit 2; }
     printf 'LAN access: %s -> %s\n' "$(lan_current_preset)" "$preset"
@@ -4399,6 +4438,10 @@ panel_access() {
         printf 'Browser URL: %s\n' "$panel_url"
         printf 'Token: sudo grep '\''^CONTROL_PANEL_TOKEN='\'' %s\n' "$panel_file"
         return 0
+    fi
+    if [ "$mode" = lan ] && [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+        echo "Secure app access keeps the Control Panel on loopback. Use the secure panel address instead." >&2
+        return 1
     fi
     case "$mode" in local) new_host=127.0.0.1 ;; lan) new_host=0.0.0.0 ;; esac
     printf 'Control panel access: %s -> %s (host=%s port=%s)\n' "$old_panel" "$mode" "$new_host" "$panel_port"
@@ -4759,7 +4802,7 @@ human_age() {
 
 check_watchdog() {
     local want=${VESSELSTACK_WATCHDOG:-auto} dropin="$SYSTEM_ROOT/etc/systemd/system.conf.d/60-vesselstack-watchdog.conf" device="$SYSTEM_ROOT/dev/watchdog"
-    local state_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" model_file="$SYSTEM_ROOT/proc/device-tree/model" seconds active state=''
+    local state_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/state" timeout_file="$SYSTEM_ROOT/sys/class/watchdog/watchdog0/timeout" model_file="$SYSTEM_ROOT/proc/device-tree/model" seconds active state='' kernel_timeout=''
     if [ -f "$dropin" ]; then
         seconds=$(sed -n 's/^RuntimeWatchdogSec=\([0-9]*\)s*$/\1/p' "$dropin" | head -n 1)
         # The kernel's own view is preferred; it does not depend on how systemd reports the setting.
@@ -4780,17 +4823,29 @@ check_watchdog() {
                 printf 'OK   hardware watchdog configured: systemd reboots the system if it stops responding for %ss\n' "${seconds:-?}"
             fi
         fi
-    elif [ "$want" = false ]; then
-        printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
     elif systemctl is-active --quiet watchdog.service 2>/dev/null || systemctl is-enabled --quiet watchdog.service 2>/dev/null; then
         printf 'INFO watchdog.service owns the hardware watchdog\n'
     elif [ -e "$device" ]; then
-        if [ "$want" = true ] || grep -qa 'Raspberry Pi' "$model_file" 2>/dev/null; then
+        if [ -r "$state_file" ]; then
+            state=$(head -c 32 "$state_file" 2>/dev/null | tr -d '[:space:]' || true)
+        fi
+        if [ "$state" = active ]; then
+            kernel_timeout=$(cat "$timeout_file" 2>/dev/null || true)
+            if [[ "$kernel_timeout" =~ ^[0-9]+$ ]] && [ "$kernel_timeout" -gt 0 ]; then
+                printf 'INFO kernel reports hardware watchdog active (kernel timeout %ss); ownership is not known\n' "$kernel_timeout"
+            else
+                printf 'INFO kernel reports hardware watchdog active; ownership is not known\n'
+            fi
+        elif [ "$want" = false ]; then
+            printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
+        elif [ "$want" = true ] || grep -qa 'Raspberry Pi' "$model_file" 2>/dev/null; then
             # Same rule as the installer: N = min(10, max_timeout - 1); below 5 s it leaves the watchdog off.
             local max_timeout
             max_timeout=$(cat "$SYSTEM_ROOT/sys/class/watchdog/watchdog0/max_timeout" 2>/dev/null || true)
-            if [[ $max_timeout =~ ^[0-9]+$ ]] && [ "$max_timeout" -lt 6 ]; then
+            if [[ $max_timeout =~ ^[1-5]$ ]]; then
                 printf 'WARN the hardware watchdog is not usable on this board/kernel: it reports a maximum timeout of %ss, too short to use safely, so the installer left it off and a hung system will not reboot itself. Rerunning the installer will not change this; check that the watchdog driver is loaded (on a Raspberry Pi: bcm2835_wdt; ls /dev/watchdog*) and that %s reports a maximum timeout of at least 6s\n' "$max_timeout" "/sys/class/watchdog/watchdog0/max_timeout" >&2
+            elif [ "$max_timeout" = 0 ]; then
+                printf 'WARN the hardware watchdog reported no positive maximum timeout; VesselStack left it off conservatively. Check that %s reports a positive maximum timeout before enabling it\n' "/sys/class/watchdog/watchdog0/max_timeout" >&2
             else
                 printf 'WARN a hardware watchdog device exists but VesselStack has not enabled it, so a hung system will not reboot itself. Fix: rerun the installer (VESSELSTACK_WATCHDOG=%s)\n' "$want" >&2
             fi
@@ -4798,7 +4853,11 @@ check_watchdog() {
             printf 'INFO a hardware watchdog device exists, but VESSELSTACK_WATCHDOG=auto only enables it on a Raspberry Pi (set it to true to enable it here)\n'
         fi
     else
-        printf 'INFO no hardware watchdog device found; a hung system will not reboot itself\n'
+        if [ "$want" = false ]; then
+            printf 'INFO hardware watchdog is turned off (VESSELSTACK_WATCHDOG=false)\n'
+        else
+            printf 'INFO no hardware watchdog device found; a hung system will not reboot itself\n'
+        fi
     fi
 }
 
@@ -5417,6 +5476,61 @@ check_nodered() {
     return 0
 }
 
+# Secure app access is an opt-in safety boundary.  A configured gateway that is
+# stopped must never look healthy merely because the local app ports answer.
+# The probe uses the private CA and the configured SNI name, so it verifies the
+# same trust path an owner uses from a phone.
+check_secure_app_access() {
+    [ "${SECURE_APP_ACCESS:-false}" = true ] || return 0
+    local gateway_dir="$SYSTEM_ROOT/etc/vesselstack-gateway" ca="$SYSTEM_ROOT/etc/vesselstack-gateway/ca.crt"
+    local bind=${SECURE_APP_BIND:-} prefix=${SECURE_APP_PREFIX:-}
+    local cfg_bind cfg_prefix code endpoint
+    if ! systemctl is-active --quiet vesselstack-gateway.service 2>/dev/null; then
+        printf 'FAIL Secure app access is enabled but vesselstack-gateway.service is not active. Fix: sudo systemctl restart vesselstack-gateway.service\n' >&2
+        return 1
+    fi
+    if [ -z "$bind" ] || [ -z "$prefix" ]; then
+        read -r cfg_bind cfg_prefix < <(python3 -I - "$gateway_dir/config.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+    print(data.get("bind", ""), data.get("prefix", ""))
+except (OSError, ValueError, TypeError, KeyError):
+    print(" ")
+PY
+        )
+        [ -n "$bind" ] || bind=$cfg_bind
+        [ -n "$prefix" ] || prefix=$cfg_prefix
+    fi
+    if [ -z "$bind" ] || [ -z "$prefix" ] || [ ! -s "$ca" ]; then
+        printf 'FAIL Secure app access is enabled but its gateway certificate or bind/name configuration is missing. Fix: rerun the installer\n' >&2
+        return 1
+    fi
+    for endpoint in "https://${prefix}.local:9443/" "https://${prefix}.local:9443/favicon.svg"; do
+        code=$(curl --noproxy '*' --cacert "$ca" --resolve "${prefix}.local:9443:${bind}" --connect-timeout 3 --max-time 10 --proto '=https' --fail --silent --show-error -o /dev/null -w '%{http_code}' "$endpoint" 2>/dev/null) || code=000
+        case "$code" in
+            2??) ;;
+            *) printf 'FAIL Secure app access gateway did not verify its HTTPS panel or icon (HTTP %s). Fix: check the gateway certificate and service\n' "$code" >&2; return 1 ;;
+        esac
+    done
+    local guard
+    guard=$(nft list table inet vesselstack_signalk 2>/dev/null || true)
+    if ! grep -q 'tcp dport 8123 drop' <<<"$guard"; then
+        printf 'FAIL Secure app access does not have the owned Home Assistant port guard active. Fix: rerun the installer\n' >&2
+        return 1
+    fi
+    case "${SIGNALK_MODE:-existing}" in
+        docker|native)
+            if ! grep -q 'tcp dport 3000 drop' <<<"$guard"; then
+                printf 'FAIL Secure app access does not have the owned Signal K port guard active. Fix: rerun the installer\n' >&2
+                return 1
+            fi
+            ;;
+    esac
+    printf 'OK   Secure app access gateway is active and its panel certificate is verified\n'
+    return 0
+}
+
 # First-run owner accounts. Signal K and Home Assistant let the first visitor create the
 # owner/admin account. Read-only: these functions never create accounts or change settings.
 # claim_classify KIND < BODY prints unclaimed, claimed, nosecurity, indeterminate (valid JSON
@@ -5716,6 +5830,7 @@ doctor_stack() {
     check_backup_schedule || failed=1
     check_alerts
     check_nodered
+    check_secure_app_access || failed=1
     check_remote
     check_signalk_data doctor
     check_power
@@ -6148,6 +6263,7 @@ backup_stack() {
         local rc=$? recovery_failed=0
         # A failed restart leaves the record in place, so `resume`, the next boot or the next backup finishes it.
         backup_restart_stack || recovery_failed=1
+        if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_resume || recovery_failed=1; fi
         [ "$recovery_failed" -eq 1 ] && echo "Backup recovery failed; inspect service state" >&2
         # A failed run must not leave a partial archive behind (a drive sized for KEEP archives would
         # otherwise fill up). Only files this invocation created and has not yet verified are removed.
@@ -6158,10 +6274,17 @@ backup_stack() {
         return "$rc"
     }
     trap cleanup_backup EXIT
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_pause; fi
     # The whole stack is stopped on purpose: InfluxDB (WAL/TSM), Home Assistant,
     # Grafana and Boat Chat all keep SQLite/WAL state in the data tree, and a
     # file-level copy of a running database is not crash-consistent.
     stop_stack
+    if [ -d "$VESSELSTACK_DATA/apps" ] || [ -d /var/lib/vesselstack-custom-stacks ]; then
+        if ! restore_find_containers "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$LIBEXEC_DIR/restore_journal.py"; then
+            echo "Error: Could not rule out an app writing to the backup folders. Stop custom projects using those folders and retry." >&2
+            exit 1
+        fi
+    fi
     if [ -e "$archive" ] || [ -L "$archive" ] || [ -e "$manifest" ] || [ -L "$manifest" ]; then
         echo "Refusing to overwrite an existing backup: $archive" >&2
         exit 1
@@ -7622,6 +7745,11 @@ restore_start_containers() {
     while read -r id name project; do
         [ -n "$id" ] || continue
         [ "$project" != vesselstack ] || continue
+        case "$project:$name" in
+            vesselstack-addon-dockge:vesselstack-addon-dockge|vesselstack-addon-uptime-kuma:vesselstack-addon-uptime-kuma)
+                echo "After restoring, review $name before enabling it again." >&2
+                continue ;;
+        esac
         if docker start "$id" >/dev/null 2>&1; then started="$started $name"; else failed="$failed $name"; fi
     done < "$file"
     if [ -n "$started" ]; then echo "Containers started again:$started"; fi
@@ -8571,6 +8699,9 @@ restore_commit_transaction() {
     # The restored release may not ship the firewall unit (restore_sync_system_files stops what it removes): say so.
     if restore_state_load "$journal" 2>/dev/null; then restore_firewall_notice commit >&2; fi
     restore_enter "$journal" committed || return 1
+    if [ -d "$data/apps" ]; then
+        echo "Review the restored app data. Enable Uptime Kuma in Apps and Dockge separately if you still need them."
+    fi
     # Only now, with no restore pending: a paused unit that runs vesselstackctl (homepage-refresh) does not carry
     # the restore id and would be refused while the phase was still "starting". Resuming only warns, so it never
     # decided the commit. (Should the commit not be recorded, restore_abort's rollback starts these units.)
@@ -9631,6 +9762,9 @@ uninstall_stack() {
         if [ -e "$REMOTE_MARKER" ]; then remote_disable --purge --no-restart || true; else remote_disable --no-restart || true; fi
     fi
     resume_record_clear_before_stop || exit 1
+    if [ -d "$VESSELSTACK_DATA/apps" ]; then
+        vs_addon_group remove || { echo 'Cannot safely remove managed add-ons. Check Docker and retry.' >&2; exit 1; }
+    fi
     # Uninstall must also work when Docker is already gone or broken.
     stop_stack || echo "WARNING: the stack could not be stopped completely (is Docker installed and running?); removing the services anyway" >&2
     uninstall_disable vesselstack-chat.service
@@ -9643,6 +9777,17 @@ uninstall_stack() {
     uninstall_disable --now vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service
     rm -f -- "$SYSTEMD_DIR/vesselstack-bluetooth@0.service" "$SYSTEMD_DIR/vesselstack-bluetooth@1000.service"
     uninstall_disable --now vesselstack-socketcan.service
+    if [ -f "$SYSTEMD_DIR/vesselstack-secure-signalk.service" ]; then
+        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" bash "$ROOT/installer/scripts/secure-signalk.sh" "$ROOT" "${SIGNALK_MODE:-existing}" off || return 1
+    fi
+    if [ -f "$SYSTEMD_DIR/vesselstack-gateway.service" ]; then
+        uninstall_disable --now vesselstack-gateway-renew.timer vesselstack-gateway.service
+        rm -f -- "$SYSTEMD_DIR/vesselstack-gateway.service" "$SYSTEMD_DIR/vesselstack-gateway-renew."{service,timer} \
+        "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway" "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway-ready" "$SYSTEM_ROOT/etc/vesselstack-gateway/"{config.json,server.key,server.crt}
+    fi
+    if [ "${purge:-0}" = 1 ]; then
+        rm -f -- "$SYSTEM_ROOT/etc/vesselstack-gateway/"{ca.key,ca.crt,name,lock}
+    fi
     uninstall_disable --now vesselstack-control-panel.service
     uninstall_disable --now vesselstack-displays-bridge.service
     if [ -x "$SBIN_DIR/vesselstack-firewall" ]; then
@@ -9796,7 +9941,15 @@ if [ "$command" = panel-access ]; then
     panel_access_preflight 0
 fi
 load_config
+if [ "$command" = apps ] || [ -d "$VESSELSTACK_DATA/apps" ]; then
+    # shellcheck disable=SC1091
+    source "$VESSELSTACK_ROOT/installer/scripts/lib/apps-addons.sh"
+fi
 case "$command" in
+    apps)
+        # shellcheck disable=SC1091
+        source "$VESSELSTACK_ROOT/installer/scripts/lib/apps.sh"
+        apps_command "$@" ;;
     status) [ $# -eq 0 ] || { usage; exit 2; }; status_stack ;;
     doctor) doctor_command "$@" ;;
     claim) claim_command "$@" ;;
