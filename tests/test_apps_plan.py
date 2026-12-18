@@ -53,6 +53,28 @@ class AppsPlanTests(unittest.TestCase):
         self.assertEqual(native["signalk-native"]["id"], "signalk-native")
         self.assertNotIn("signalk", native)
 
+    def test_catalog_dockge_actions_follow_exact_addon_state(self):
+        for status, expected in (("disabled", ["add"]), ("stopped", ["start", "remove"]),
+                                 ("running", ["remove"]), ("unknown", [])):
+            rows = apps_catalog.catalog([{"id": "dockge", "status": status}], settings={})
+            self.assertEqual(next(row for row in rows if row["id"] == "dockge")["actions"], expected)
+
+    def test_review_dockge_warns_about_host_access_and_rejects_invalid_state_action(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = self.settings_file(Path(temp))
+            image = "louislam/dockge:1.5.0@sha256:" + "c" * 64
+            with mock.patch.object(apps_plan.socket, "socket", return_value=mock.MagicMock()), \
+                 mock.patch.object(apps_plan.versions, "docker_image_present", return_value=True):
+                result, selected = apps_plan.review(settings, "dockge", "add",
+                                                    {"dockge": {"status": "disabled"}}, image)
+            self.assertEqual(selected, image)
+            self.assertTrue(any("whole boat computer" in item for item in result["items"]))
+            self.assertTrue(any("custom Compose" in item for item in result["items"]))
+            with mock.patch.object(apps_plan.socket, "socket", return_value=mock.MagicMock()):
+                blocked, _ = apps_plan.review(settings, "dockge", "start",
+                                              {"dockge": {"status": "disabled"}}, image)
+            self.assertTrue(any("changed" in item for item in blocked["blockers"]))
+
     def test_review_add_monitor_is_read_only_and_describes_loopback_and_first_account(self):
         with tempfile.TemporaryDirectory() as temp:
             settings = self.settings_file(Path(temp), SIGNALK_MODE="existing")
@@ -91,7 +113,7 @@ class AppsPlanTests(unittest.TestCase):
     def test_malformed_and_forbidden_actions_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             settings = self.settings_file(Path(temp))
-            for app, action in (("dockge", "add"), ("grafana", "start"), ("uptime-kuma", "delete")):
+            for app, action in (("dockge", "stop"), ("grafana", "start"), ("uptime-kuma", "delete")):
                 with self.assertRaises(ValueError):
                     apps_plan.review(settings, app, action, {}, "")
 

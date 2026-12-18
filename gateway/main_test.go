@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -118,4 +122,32 @@ func TestSetupServesOnlyPublicFiles(t *testing.T) {
 			t.Fatal("unexpected setup route", path)
 		}
 	}
+}
+
+func TestPrivateGatewayTargets(t *testing.T) {
+	dir := t.TempDir()
+	c := Config{PrivateOnly: true, Bind: net.IPv4(192, 168, 1, 2).String(), Panel: 8780, Prefix: "vs-demo",
+		Secret: strings.Repeat("x", 32), Apps: map[string]int{"dockge": 5001, "uptime-kuma": 3001}}
+	check := func(ok bool) {
+		t.Helper()
+		b, _ := json.Marshal(c)
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(dir); (err == nil) != ok {
+			t.Fatalf("want valid=%t, error=%v", ok, err)
+		}
+	}
+	check(true)
+	c.Apps["extra"] = 9090
+	check(false)
+	delete(c.Apps, "extra")
+	c.Apps["dockge"] = 9000
+	check(false)
+	c.Apps["dockge"] = 5001
+	c.Panel = 5001
+	check(false)
+	c.Panel = 8780
+	c.Bind = "203.0.113.12"
+	check(false)
 }

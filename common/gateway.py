@@ -38,11 +38,23 @@ def targets(path):
 
 
 def configuration():
-    if os.environ.get("SECURE_APP_ACCESS") != "true":
+    full = os.environ.get("SECURE_APP_ACCESS") == "true"
+    pending = (DIRECTORY / "private.pending").is_file()
+    if not full and not pending and not (DIRECTORY / "private.enabled").is_file():
         return None
     try:
         cfg = json.loads((DIRECTORY / "config.json").read_text())
+        if not isinstance(cfg, dict):
+            return None
         address = ipaddress.IPv4Address(cfg["bind"])
+        if not full:
+            if (cfg.get("private_only") is not True or cfg.get("apps") != {"dockge": 5001, "uptime-kuma": 3001}
+                    or not any(address in net for net in config_registry.PRIVATE_LAN)
+                    or cfg.get("panel") in (5001, 3001, 9442, 9443)):
+                return None
+            cfg["pending"] = pending
+        elif cfg.get("private_only"):
+            return None
         if (not address.is_private or address.is_loopback or
                 not re.fullmatch("[a-z0-9][a-z0-9-]{2,40}", cfg["prefix"]) or
                 not isinstance(cfg["secret"], str) or len(cfg["secret"]) < 32 or
@@ -67,8 +79,11 @@ def describe(cfg, secure, items):
             return {"enabled": True, "secure": False, "unavailable": True}
         return {"enabled": False, "secure": False}
     for item in items:
-        item.pop("launch_port", None)
         app = item["id"]
+        if not cfg.get("private_only") or app in cfg["apps"] or secure:
+            item.pop("launch_port", None)
+        if cfg.get("pending"):
+            continue
         if app not in cfg["apps"] or item["status"] == "external":
             continue
         if item["status"] == "running":
@@ -82,7 +97,8 @@ def describe(cfg, secure, items):
         cert = ssl.PEM_cert_to_DER_cert((DIRECTORY / "ca.crt").read_text())
     except (OSError, ValueError):
         return {"enabled": True, "secure": False, "unavailable": True}
-    return {"enabled": True, "secure": secure, "url": f"https://{cfg['prefix']}.local:9443/",
+    return {"enabled": True, "secure": secure, "private_only": bool(cfg.get("private_only")),
+            "pending": bool(cfg.get("pending")), "url": f"https://{cfg['prefix']}.local:9443/",
             "setup_url": f"http://{cfg['bind']}:9442/", "fingerprint": hashlib.sha256(cert).hexdigest().upper()}
 
 

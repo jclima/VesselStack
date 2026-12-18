@@ -49,6 +49,7 @@ const state = {
   rollbackPath: "",
   openSections: new Set(),
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
+  secureAccess: { data: null, timer: null, request: 0 },
 };
 
 const IDLE_POLL_MS = 15000;
@@ -455,6 +456,10 @@ function lock(force = false) {
   state.saving = false;
   state.config = null;
   state.components = [];
+  secureAccessStopPolling();
+  state.secureAccess = { data: null, timer: null, request: 0 };
+  $("#secure-access-root").innerHTML = "";
+  $("#secure-access-card").hidden = true;
   state.apps = { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: state.apps.request + 1, detailsRequest: state.apps.detailsRequest + 1, returnFocus: null, eventQuery: "" };
   state.status = null;
   state.releases = [];
@@ -539,6 +544,10 @@ async function unlock() {
     const requestedTab = new URLSearchParams(location.search).get("tab");
     if (["displays", "equipment", "setup", "apps"].includes(requestedTab)) selectTab(requestedTab);
     else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+    if (location.hash === "#secure-access") {
+      selectTab("settings", { focus: true });
+      $("#secure-access-card").hidden = false;
+    }
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -652,7 +661,7 @@ async function loadSignIn() {
   try {
     const info = await api("/api/auth/devices");
     if (session !== state.session) return;
-    state.signin = { devices: info.devices, max: info.max_devices, passphraseSet: info.passphrase_set, via: info.via, error: "" };
+    state.signin = { devices: info.devices, max: info.max_devices, passphraseSet: info.passphrase_set, localRecovery: info.local_recovery, via: info.via, error: "" };
   } catch (error) {
     if (session !== state.session) return;
     if (error.status === 401) { requireReauth("Your session ended."); return; }
@@ -675,7 +684,7 @@ function renderSignIn() {
     info.devices && !rows.length ? h("p", { class: "small muted", text: "No devices are signed in with a passphrase." }) : null,
     rows.length ? h("ul", { class: "device-list" }, rows) : null,
     rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null);
-  $("#signin-current-row").hidden = !info.passphraseSet || info.via === "token";
+  $("#signin-current-row").hidden = !info.passphraseSet || (info.via === "token" && info.localRecovery !== false);
   $("#passphrase-save").textContent = info.passphraseSet ? "Change passphrase" : "Set passphrase";
   $("#signin-state").textContent = info.passphraseSet
     ? "Passphrase sign-in is on. Changing it signs every other device out."
@@ -696,6 +705,10 @@ async function savePassphrase(event) {
     ["#current-passphrase", "#new-passphrase", "#confirm-passphrase"].forEach((id) => { $(id).value = ""; });
     toast(result.revoked_others ? `Passphrase saved. ${result.revoked_others} other device(s) were signed out.` : "Passphrase saved.");
     loadSignIn();
+    if (state.secureAccess.data?.passphrase_set === false) {
+      await loadSecureAccess();
+      $("#secure-access-card")?.scrollIntoView?.({block: "start"});
+    }
   } catch (failure) {
     if (failure.status === 401 && /current passphrase/i.test(failure.message)) error.textContent = failure.message;
     else if (failure.status === 401) requireReauth("Your session ended.");
@@ -799,6 +812,135 @@ async function createPairing(target) {
 
 // ---------------------------------------------------------------- tabs
 
+function secureAccessReady() {
+  const gateway = appGateway();
+  return Boolean(location.protocol === "https:" && gateway?.enabled && gateway?.secure && !gateway?.pending && !gateway?.unavailable);
+}
+
+function secureAccessTrustedPanel() {
+  return location.protocol === "https:" && !isLoopback(location.hostname) && state.secureAccess.data?.secure === true;
+}
+
+function secureAccessStopPolling() {
+  clearTimeout(state.secureAccess.timer);
+  state.secureAccess.timer = null;
+}
+
+function secureAccessSchedule(session) {
+  secureAccessStopPolling();
+  state.secureAccess.timer = setTimeout(() => {
+    if (session === state.session && signedIn() && !$("#settings").hidden) loadSecureAccess();
+  }, 2000);
+}
+
+function renderSecureAccess(data) {
+  const root = $("#secure-access-root");
+  $("#secure-access-card").hidden = false;
+  secureAccessStopPolling();
+  const status = {off: "Off", preparing: "Preparing…", pending: "Waiting for confirmation",
+    enabled: "On", full: "On for all managed apps", error: "Needs attention"}[data.state];
+  const secure = data.secure && location.protocol === "https:";
+  const button = (action, label, style = "primary") =>
+    `<button type="button" class="${style}" data-secure-access="${action}">${label}</button>`;
+  const panel = data.url ? `<a class="button primary" href="${escapeHtml(data.url)}#secure-access"
+    target="_blank" rel="noopener noreferrer">Open secure panel ↗</a>` : "";
+  const trust = data.setup_url && data.fingerprint ? `
+    <p><a href="${escapeHtml(data.setup_url)}" target="_blank" rel="noopener noreferrer">Set up this device ↗</a>
+    to download the certificate. Never enter a password on the download page.</p>
+    <p>Before trusting it, match every pair of the SHA-256 fingerprint with a trusted copy from the boat computer.
+    An unencrypted page alone can’t verify its identity.</p>
+    <code>${escapeHtml(data.fingerprint.match(/.{1,4}/g).join(" "))}</code>` : "";
+  let body = `<p class="secure-access-status"><strong>${status}</strong></p>`;
+  if (data.error) body += `<p role="alert">${escapeHtml(data.error)}</p>`;
+  if (data.state === "off" || data.state === "error") {
+    const addresses = data.addresses || [];
+    body += `<p>Open Dockge and Uptime Kuma over HTTPS on your boat’s Wi-Fi.
+      Your current panel stays available. Existing HTTP connections remain unencrypted.</p>`;
+    if (data.passphrase_set === false) {
+      body += '<p>Set your Control Panel passphrase first. Use a trusted connection.</p><button type="button" data-secure-access="signin">Go to Sign-in</button>';
+    } else if (!addresses.length) {
+      body += '<p>Connect the boat computer to a private network, then check again.</p>' + button("refresh", "Check again");
+    } else {
+      body += `<label for="secure-access-bind">Boat computer address</label>
+        <select id="secure-access-bind">${addresses.map(ip => `<option>${escapeHtml(ip)}</option>`).join("")}</select>
+        <p>Choose a trusted private network. Setup may download software and opens ports 9442 and 9443 on this address.</p>
+        ${button("prepare", "Set up secure access")}`;
+    }
+  } else if (data.state === "preparing") {
+    body += "<p>Preparing the secure panel. This can take a few minutes. You can keep using this panel.</p>";
+  } else if (data.state === "pending") {
+    body += `<p>Confirm by ${escapeHtml(formatEpoch(data.expires_at))} or setup will cancel automatically.
+      Your original panel stays available.</p>`;
+    body += secure
+      ? `<p>You reached the new HTTPS address. Confirm with your current Control Panel passphrase to keep it.</p>
+         ${button("confirm", "Keep secure access")}`
+      : `${trust}<p>After checking the certificate, sign in to the secure panel and choose <strong>Keep secure access</strong>.</p>
+         <div class="app-actions">${panel}${button("cancel", "Cancel setup", "quiet")}</div>`;
+  } else if (data.state === "enabled") {
+    body += secure
+      ? '<p>You can now install or open Dockge and Uptime Kuma.</p><button type="button" class="primary" data-secure-access="store">Go to App Store</button><p class="small">To turn off secure access, use Settings in your original panel.</p>'
+      : `<p>Use the secure panel for Dockge and Uptime Kuma. Your original panel still works.</p>${panel}
+         <details><summary>Connect another device</summary>${trust}</details>${button("disable", "Turn off secure access", "quiet")}`;
+  } else if (data.state === "full") {
+    body += `<p>Secure access is part of this boat computer’s network configuration.</p>${secure ? "" : panel}`;
+  }
+  if (state.secureAccess.markup !== body) {
+    root.innerHTML = body;
+    state.secureAccess.markup = body;
+  }
+  if (["pending", "preparing"].includes(data.state)) secureAccessSchedule(state.session);
+}
+
+async function loadSecureAccess(action = null) {
+  if (!signedIn() || $("#settings").hidden) return;
+  const session = state.session;
+  const request = ++state.secureAccess.request;
+  const current = () => request === state.secureAccess.request && session === state.session && signedIn() && !$("#settings").hidden;
+  try {
+    const data = await api("/api/apps/access", action ? { method: "POST", body: JSON.stringify(action) } : {});
+    if (!current()) return;
+    state.secureAccess.data = data;
+    renderSecureAccess(data);
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    renderSecureAccess({state: "error", ...state.secureAccess.data, error: error.message});
+  }
+}
+
+async function secureAccessAction(action) {
+  const data = state.secureAccess.data || {};
+  const session = state.session;
+  if (action === "refresh") return loadSecureAccess();
+  if (action === "signin") { $("#new-passphrase").focus(); return; }
+  if (action === "store") {
+    Object.assign(state.apps, {view: "store", selected: null, query: ""});
+    $("#apps-search").value = "";
+    selectTab("apps", {focus: true});
+    return;
+  }
+  const body = {action, confirmed: true, generation: data.generation};
+  if (action === "prepare") {
+    if (isConfigDirty() || state.saving || state.busy || (state.configApply && state.configApply.status !== "applied")) {
+      toast("Finish or discard pending changes before setting up secure access.", true);
+      return;
+    }
+    body.bind = $("#secure-access-bind").value;
+  } else if (action === "confirm") {
+    if (!secureAccessTrustedPanel()) return;
+    body.passphrase = await ask({title: "Keep secure access?", intro: "Enter your current Control Panel passphrase.",
+      ok: "Keep secure access", passphrase: true});
+    if (!body.passphrase) return;
+  } else if (action === "disable") {
+    if (data.secure || !await ask({title: "Turn off secure access?", danger: true,
+      intro: "The HTTPS panel and private app links will close. Your original panel and app data will stay available.",
+      ok: "Turn off"})) return;
+  } else if (action !== "cancel" || data.secure) return;
+  if (session !== state.session || !signedIn()) return;
+  secureAccessStopPolling();
+  await loadSecureAccess(body);
+}
+
 const compactTabs = window.matchMedia?.("(max-width: 760px)");
 
 function setTabSelection(name) {
@@ -830,7 +972,12 @@ function selectTab(name, options = {}) {
       window.scrollTo(0, 0);
     }
   }
-  if (name === "settings") updateScrollSpy();
+  if (name === "settings") {
+    updateScrollSpy();
+    $("#secure-access-card").hidden = false;
+    loadSecureAccess();
+  }
+  else secureAccessStopPolling();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -862,7 +1009,7 @@ function appMatches(item) {
 }
 
 function appActionText(item, action) {
-  if (action === "add") return item.id === "uptime-kuma" && !item.retained ? "Install" : "Enable";
+  if (action === "add") return ["dockge", "uptime-kuma"].includes(item.id) && !item.retained ? "Install" : "Enable";
   if (action === "remove") return "Disable";
   return appActionLabel(action);
 }
@@ -877,23 +1024,22 @@ function appLaunchUrl(item) {
 function appGateway() { return state.apps.gateway || null; }
 function secureAppLaunch(item) {
   const gateway = appGateway();
-  return Boolean(item?.secure_launch && gateway?.enabled && gateway?.secure && gateway?.url);
+  return Boolean(item?.status === "running" && item.secure_launch && secureAccessReady() && gateway?.url);
 }
 
 function renderAppGateway() {
   const node = $("#apps-gateway");
   const gateway = appGateway();
   if (!node) return;
-  if (!gateway?.enabled) {
-    node.innerHTML = "<div class=msg><strong>Want to open private apps here?</strong> Choose Secure app access during VesselStack setup to use them on your boat’s Wi-Fi.</div>";
-    node.hidden = false;
+  if (!gateway?.enabled || gateway.private_only) {
+    node.hidden = true;
   } else if (gateway.unavailable) {
     node.textContent = "Secure app access needs attention. Check the last installation in Updates before opening apps.";
     node.hidden = false;
   } else if (!gateway.secure) {
     node.innerHTML = `<div class="msg"><strong>Open apps on your boat’s Wi-Fi</strong>
       <p>First time here? <a href="${escapeHtml(gateway.setup_url)}" target="_blank" rel="noopener noreferrer">Set up secure access</a>.
-      Check the certificate against the code on your installation screen before trusting it.</p>
+      Verify the certificate fingerprint before trusting it.</p>
       <details><summary>Show certificate fingerprint</summary><code>${escapeHtml(gateway.fingerprint?.match(/.{1,4}/g)?.join(" ") || "Unavailable")}</code></details>
       <a class="button primary" href="${escapeHtml(gateway.url)}" target="_blank" rel="noopener noreferrer">Open secure panel ↗</a></div>`;
     node.hidden = false;
@@ -910,13 +1056,51 @@ function formatAppUptime(seconds) {
 }
 
 function appSetupSteps(item) {
-  if (item.id !== "uptime-kuma") return "";
-  return `<section class="app-setup-steps" aria-labelledby="app-setup-title">
-    <h3 id="app-setup-title">First-time setup</h3>
-    <ol><li>Choose <strong>SQLite</strong> when Uptime Kuma asks where to store its checks. It keeps the data on this boat computer.</li>
-    <li>Create a unique administrator password. This is separate from your VesselStack Control Panel sign-in.</li>
-    <li>Add one monitor and confirm it reports <strong>Up</strong>. Uptime Kuma is a service monitor, not a marine alarm.</li></ol>
-  </section>`;
+  if (!["dockge", "uptime-kuma"].includes(item.id)) return "";
+  const dockge = item.id === "dockge";
+  const status = appStatus(item);
+  const section = (heading, body) => `<section class="app-setup-steps app-state-guidance">
+    <h3>${heading}</h3>${body}</section>`;
+  if (status === "unknown" || item.still_running) {
+    return section("Check app status", "<p>Reopen Apps to check again. If the problem continues, check Home → Systems.</p>");
+  }
+  if (status === "starting") return section("Starting up", "<p>Reopen Apps in a moment to check whether the app is ready.</p>");
+  if (status === "disabled" || status === "stopped") {
+    if (!dockge) return section("Next step", `<p>Choose <strong>${status === "stopped" ? "Start" : item.retained ? "Enable" : "Install"}</strong>, then check Details for how to open Uptime Kuma.</p>`);
+    return section("Administrator access", `
+      <p>Dockge can control the whole boat computer.
+      ${secureAccessReady() ? "Review the permissions and confirm with your Control Panel passphrase."
+        : "Use the secure panel to install or start Dockge."}</p>
+      <p>After installation, open Dockge and create its own administrator account right away.</p>`);
+  }
+  if (status !== "running") return "";
+  const access = secureAppLaunch(item)
+    ? `<p>Choose <strong>Open</strong>${dockge ? " and confirm your Control Panel passphrase" : ""}.</p>`
+    : appSshFallback(dockge ? 5001 : 3001);
+  if (dockge) return section("Open Dockge", `${access}
+    <p>Sign in with your separate Dockge administrator account. On first use, create it immediately with a unique password.</p>
+    <p class="app-warning">Dockge administrators can control the whole boat computer.</p>`);
+  return section("Open Uptime Kuma", access) + section("First-time setup", `
+    <ol><li>Choose <strong>SQLite</strong> to store checks on this boat computer.</li>
+    <li>Create a unique administrator password separate from your Control Panel sign-in.</li>
+    <li>Add a monitor and confirm it reports <strong>Up</strong>. Uptime Kuma is a service monitor, not a marine alarm.</li></ol>`);
+}
+
+function appSshFallback(port) {
+  const tunnel = `<p>On your computer, replace USER and HOST with the boat computer’s login name and address.</p>
+    <code>ssh -N -L ${port}:127.0.0.1:${port} USER@HOST</code>
+    <p>Keep that terminal open and visit this address in the same computer’s browser.</p>
+    <code>http://127.0.0.1:${port}</code>`;
+  return `<p>Use the secure Control Panel to open this app on your boat’s Wi-Fi.</p>
+    ${secureAccessLink()}<details><summary>Other option for administrators</summary>${tunnel}</details>`;
+}
+
+function secureAccessLink() {
+  const gateway = appGateway();
+  if (gateway?.enabled && !gateway.unavailable && !gateway.pending && gateway.url && !gateway.secure) {
+    return `<a class="button primary" href="${escapeHtml(gateway.url)}?tab=apps" target="_blank" rel="noopener noreferrer">Open secure panel ↗</a>`;
+  }
+  return `<button type="button" class="primary" data-secure-access-link>${gateway?.pending ? "Finish secure setup" : "Set up secure access"}</button>`;
 }
 
 // Task icons are decorative. The app name and status always appear in text.
@@ -942,12 +1126,28 @@ function appIcon(id) {
 
 function appStatusMarkup(item) {
   const status = appStatus(item);
-  if (status === "disabled" && !item.retained) return "";
-  const word = status === "external" ? "External" : APP_STATUS_WORDS[status] || "Unknown";
+  if (["disabled", "external", "unknown"].includes(status)) return "";
+  const word = APP_STATUS_WORDS[status] || "Unknown";
   return `<span class="status ${escapeHtml(status)}">${word}</span>`;
 }
 
+function appInstallState(item) {
+  const status = appStatus(item);
+  if (item.still_running) return "Disabled · still running";
+  if (status === "external") return "External · managed elsewhere";
+  if (status === "unknown") return "Status unknown";
+  if (status === "disabled" && item.retained) return "Disabled · data saved";
+  return item.installed ? "Installed" : "Not installed";
+}
+
+function appInstallMarkup(item) {
+  return `<span class="app-install-state ${escapeHtml(appStatus(item))}">${appInstallState(item)}</span>`;
+}
+
 function appButton(item, action) {
+  if (item.id === "dockge" && ["add", "start", "remove"].includes(action) && !secureAccessReady()) {
+    return secureAccessLink();
+  }
   const style = action === "remove" ? "danger" : ["add", "start"].includes(action) ? "primary" : "";
   const label = action === "update" ? "Update version…" : appActionText(item, action);
   return `<button type="button" class="${style}" data-app-action="${action}" data-app-id="${escapeHtml(item.id)}"
@@ -956,6 +1156,7 @@ function appButton(item, action) {
 
 function appOpen(item) {
   if (secureAppLaunch(item)) return `<button type="button" class="app-open" data-app-open="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(item.label)} in a new tab">Open <span aria-hidden="true">↗</span></button>`;
+  if (["dockge", "uptime-kuma"].includes(item.id)) return "";
   const launch = item.status === "running" && appLaunchUrl(item);
   return launch ? `<a class="app-open" href="${launch}" aria-label="Open ${escapeHtml(item.label)} in a new tab"
     target="_blank" rel="noopener noreferrer">Open <span aria-hidden="true">↗</span></a>` : "";
@@ -966,7 +1167,7 @@ function appCard(item) {
   const id = escapeHtml(item.id);
   const name = escapeHtml(appName(item));
   return `<article class="app-card">
-    <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}</p><h3>${name}</h3></div></div>
+    <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}</p><h3>${name}</h3><p class="app-install-line">${appInstallMarkup(item)}</p></div></div>
     <p>${escapeHtml(item.description)}</p>
     <div class="app-card-foot">
       ${appStatusMarkup(item)}
@@ -980,15 +1181,20 @@ function renderApps() {
   const grid = $("#apps-grid");
   const { items, view, selected, loading } = state.apps;
   const store = view === "store";
-  const installed = items.filter(item => item.installed);
-  const available = items.filter(item => !item.installed && !["dockge", "node-exporter"].includes(item.id));
+  const external = items.filter(item => appStatus(item) === "external");
+  const uncertain = items.filter(item => appStatus(item) === "unknown" || item.still_running);
+  const managed = items.filter(item => !external.includes(item) && !uncertain.includes(item));
+  const installed = managed.filter(item => item.installed);
+  const available = managed.filter(item => !item.installed);
+  const advanced = item => ["dockge", "node-exporter"].includes(item.id);
   const running = installed.filter(item => item.status === "running").length;
-  const attention = installed.filter(item => ["stopped", "unknown", "unhealthy"].includes(item.status) || item.still_running);
+  const attention = installed.filter(item => ["stopped", "unhealthy"].includes(item.status));
+  const checkCount = attention.length + uncertain.length;
   grid.hidden = Boolean(selected);
   $("#apps-toolbar").hidden = Boolean(selected);
   $("#apps-view-note").textContent = !items.length && loading ? "Checking apps…" : store
-    ? "Review what each app needs before adding it."
-    : [`${running} running`, attention.length ? `${attention.length} to check` : "", installed.some(item => item.status === "external") ? "Signal K managed separately" : ""].filter(Boolean).join(" · ");
+    ? `${installed.length} installed · ${available.length} available to add`
+    : [`${installed.length} installed`, `${running} running`, checkCount ? `${checkCount} to check` : ""].filter(Boolean).join(" · ");
   $$("[data-app-view]").forEach(button => {
     const active = button.dataset.appView === view;
     button.classList.toggle("active", active);
@@ -998,10 +1204,12 @@ function renderApps() {
     const matches = rows.filter(appMatches);
     return matches.length ? (title ? `<h2 class="apps-group-heading">${title}</h2>` : "") + matches.map(appCard).join("") : "";
   };
-  const cards = store
-    ? group("Available", available) + group("Advanced", items.filter(item => ["dockge", "node-exporter"].includes(item.id) && !item.installed))
-      + group("Already installed", installed)
-    : group("Check these apps", attention) + group(attention.length ? "Other apps" : "", installed.filter(item => !attention.includes(item)));
+  const cards = (store
+    ? group("Available", available.filter(item => !advanced(item))) + group("Advanced", available.filter(advanced))
+      + group("Already installed", installed) + group("Check these apps", uncertain)
+    : group("Check these apps", [...uncertain, ...attention])
+      + group(checkCount ? "Other apps" : "", installed.filter(item => !attention.includes(item))))
+    + group("Managed separately", external);
   grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
   renderAppDetail();
 }
@@ -1013,7 +1221,7 @@ function renderAppDetail() {
   if (!item) { root.innerHTML = ""; return; }
   const detail = state.apps.details;
   const actions = item.actions || [];
-  const version = item.version ? ` · ${escapeHtml(item.version)}` : "";
+  const version = item.version ? ` · ${["dockge", "uptime-kuma"].includes(item.id) ? "Catalog " : ""}${escapeHtml(item.version)}` : "";
   const metrics = [
     ["Uptime", detail?.uptime_seconds == null ? null : formatAppUptime(detail.uptime_seconds).replace(" uptime", "")],
     ["CPU", detail?.cpu_percent == null ? null : `${detail.cpu_percent}%`],
@@ -1021,12 +1229,13 @@ function renderAppDetail() {
     ["Restarts", detail?.restarts],
   ].filter(([,value]) => value != null);
   const events = detail?.events || [];
-  const facts = [["Access",item.access], ["Getting started", item.setup], ["Backups",item.backup]];
+  const special = ["dockge", "uptime-kuma"].includes(item.id);
+  const facts = special ? [["Backups",item.backup]] : [["Access",item.access], ["Getting started", item.setup], ["Backups",item.backup]];
   const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
   const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
   root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>
     <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}${version}</p>
-    <h2 id="app-detail-title" tabindex="-1">${escapeHtml(appName(item))}</h2></div>${appStatusMarkup(item)}</div>
+    <h2 id="app-detail-title" tabindex="-1">${escapeHtml(appName(item))}</h2><p class="app-install-line">${appInstallMarkup(item)}</p></div>${appStatusMarkup(item)}</div>
     <p>${escapeHtml(item.description)}</p>
     ${problem ? `<p class="app-alert">${escapeHtml(problem)}</p>` : ""}
     <div class="app-actions">${appOpen(item)}${actions.filter(a => ["add", "start"].includes(a)).map(a => appButton(item, a)).join("")}${settings}</div>
@@ -1036,8 +1245,8 @@ function renderAppDetail() {
     ${events.length ? `<details class="app-events" open><summary>Recent events</summary>
       <label for="app-event-search">Search events</label><input id="app-event-search" type="search">
       <ul>${events.map(e => `<li>${escapeHtml(e)}</li>`).join("")}</ul><p id="app-no-events" hidden>No matching events.</p></details>` : ""}
-    ${actions.includes("restart") || actions.includes("remove") ? `<details class="app-events app-manage"><summary>Manage app</summary>
-      <p>Stopping pauses the app.${actions.includes("remove") ? " Disabling keeps it off and preserves its data." : ""}</p>
+    ${(item.id !== "dockge" || secureAccessReady()) && (actions.includes("restart") || actions.includes("remove")) ? `<details class="app-events app-manage"><summary>Manage app</summary>
+      <p>${item.id === "dockge" ? "Your custom projects will keep running." : "Stopping pauses the app."}${actions.includes("remove") ? " Disabling keeps it off and preserves its data." : ""}</p>
       <div class="app-actions">${actions.filter(a => ["stop","restart","remove","update"].includes(a)).map(a => appButton(item,a)).join("")}</div></details>` : ""}`;
 }
 async function loadApps() {
@@ -1112,12 +1321,13 @@ async function loadAppDetails(id) {
     state.apps.details = details;
     // Keep a disclosure or keyboard focus the owner reached while Docker was responding.
     const root = $("#app-detail");
-    const open = root.querySelector(".app-manage")?.open;
+    const disclosures = [...root.querySelectorAll(".app-manage, .app-state-guidance details")].map(node => node.open);
     const focused = document.activeElement;
     const index = [...root.querySelectorAll("button, summary, a, h2")].indexOf(focused);
     renderAppDetail();
-    const menu = root.querySelector(".app-manage");
-    if (open && menu) menu.open = true;
+    root.querySelectorAll(".app-manage, .app-state-guidance details").forEach((node, i) => {
+      if (disclosures[i]) node.open = true;
+    });
     if (index >= 0) {
       const target = root.querySelectorAll("button, summary, a, h2")[index];
       if (target?.tagName === focused.tagName && target.textContent === focused.textContent) {
@@ -1135,20 +1345,31 @@ async function loadAppDetails(id) {
 async function runAppAction(id, action) {
   const item = appById(id);
   if (!item || state.busy || !item.actions.includes(action)) return;
+  if (item.id === "dockge" && ["add", "start", "remove"].includes(action) && !secureAccessReady()) {
+    appNotice("Set up secure app access in Settings before changing Dockge. This keeps the whole-computer service on a trusted HTTPS panel.");
+    selectTab("settings", { focus: true });
+    return;
+  }
   const session = state.session;
   if (isConfigDirty() || state.saving || (state.configApply && state.configApply.status !== "applied")) {
     appNotice("Apply or discard your changes in Settings before changing apps.", "fail");
     return;
   }
-  const usePlan = ["add", "remove"].includes(action) || (id === "uptime-kuma" && ["start", "stop", "restart"].includes(action));
+  const usePlan = ["add", "remove"].includes(action) || (id === "dockge" && action === "start") || (id === "uptime-kuma" && ["start", "stop", "restart"].includes(action));
   if (usePlan) {
     try {
       const plan = await api("/api/apps/plan", { method: "POST", body: JSON.stringify({ id, action }) });
       if (session !== state.session || !signedIn() || $("#apps").hidden || state.busy) return;
       if ((plan.blockers || []).length) { appNotice(`Can't ${appActionText(item, action).toLowerCase()} ${appName(item)}: ${(plan.blockers || []).join(" ")}`, "fail"); return; }
-      const ok = await ask({ title: `${appActionText(item, action)} ${appName(item)}?`, intro: "Review the affected services before continuing.", items: plan.items || [], ok: appActionText(item, action), danger: action === "remove" });
+      const dockgeConfirm = id === "dockge" && ["add", "start", "remove"].includes(action);
+      const ok = await ask({
+        title: `${appActionText(item, action)} ${appName(item)}?`,
+        intro: dockgeConfirm ? "Enter your current Control Panel passphrase to confirm this change." : "Review the affected services before continuing.",
+        items: plan.items || [], danger: action === "remove" || dockgeConfirm, passphrase: dockgeConfirm,
+        ok: dockgeConfirm && action !== "remove" ? `${appActionText(item, action)} and allow full control` : appActionText(item, action)
+      });
       if (!ok || session !== state.session || !signedIn()) return;
-      await startOperation({ id, action, plan_id: plan.plan_id, confirmed: true }, { path: "/api/apps/apply", label: `${action} ${id}` });
+      await startOperation({ id, action, plan_id: plan.plan_id, confirmed: true, ...(dockgeConfirm ? { accept_host_access: true, passphrase: ok } : {}) }, { path: "/api/apps/apply", label: `${action} ${id}` });
       return;
     } catch (error) {
       if (session !== state.session) return;
@@ -3800,17 +4021,23 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install], [data-secure-access-link]");
   if (!target) return;
   if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.tabLink) selectTab(target.dataset.tabLink, { focus: true });
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
+  else if (target.hasAttribute("data-secure-access-link")) selectTab("settings", { focus: true });
   else if (target.id === "banner-x") {
     if (state.operation?.id != null) state.dismissed.add(operationKey(state.operation));
     $("#banner").innerHTML = "";
     state.bannerHtml = "";
   }
+});
+
+$("#secure-access-root")?.addEventListener("click", (event) => {
+  const action = event.target.closest?.("[data-secure-access]")?.dataset.secureAccess;
+  if (action) secureAccessAction(action);
 });
 
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });

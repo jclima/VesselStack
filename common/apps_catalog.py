@@ -40,7 +40,8 @@ PORTS = {
     "dockge": (None, 5001, None, "127.0.0.1"),
     "ais-catcher": ("AIS_WEB_PORT", 8100, "VESSELSTACK_WEB_BIND_ADDRESS", "0.0.0.0"),
 }
-MANAGED = (*registry.CORE_COMPONENTS, "nodered", "uptime-kuma")
+MANAGED = (*registry.CORE_COMPONENTS, "nodered", "uptime-kuma", "dockge")
+ADDONS = ("uptime-kuma", "dockge")
 
 
 def allowed_ids():
@@ -49,8 +50,9 @@ def allowed_ids():
 
 def validate_action(app_id, action):
     # Only these actions go through apps plan/apply. Existing runtime actions
-    # use the controller's component checks. Dockge is always CLI-only.
-    verbs = ("add", "remove", "start", "stop", "restart") if app_id == "uptime-kuma" else ("add", "remove")
+    # use the controller's component checks. Dockge remains administrator-only.
+    verbs = (("add", "remove", "start", "stop", "restart") if app_id == "uptime-kuma" else
+             ("add", "start", "remove") if app_id == "dockge" else ("add", "remove"))
     if app_id not in MANAGED or action not in verbs:
         raise ValueError("Unsupported app action")
 
@@ -90,6 +92,13 @@ def catalog(component_items, addon_status=None, settings=None):
                 actions.append("start")
             if app in MANAGED and status in ("running", "stopped", "disabled"):
                 actions.append("remove" if installed else "add")
+        elif app == "dockge":
+            if status == "running":
+                actions.append("remove")
+            elif status == "stopped":
+                actions.extend(("start", "remove"))
+            elif status == "disabled":
+                actions.append("add")
         item = dict(id=app, label=label, category=category, description=purpose, installed=installed,
                     status=status, actions=actions, access="Works in the background.", retained=bool(row.get("retained")),
                     backup="VesselStack backs up its managed settings and data.", version=row.get("version", ""))
@@ -124,9 +133,9 @@ def catalog(component_items, addon_status=None, settings=None):
             item["setup"] = "In Settings, turn on Node Exporter and choose Save and apply. Use Prometheus to see the readings."
         if app == "dockge":
             item.update(backup="Back up your custom projects separately. VesselStack only backs up Dockge’s own settings.",
-                        setup="Dockge can control the entire boat computer. Ask your administrator to review the Apps guide before turning it on.")
+                        setup="Dockge can control the entire boat computer. An administrator must confirm access in the secure Control Panel.")
         if app == "uptime-kuma":
-            item["setup"] = ("Choose Secure app access in setup to open Uptime Kuma here. Alternatively use an SSH tunnel to port 3001 "
+            item["setup"] = ("Choose Secure app access in Settings to open Uptime Kuma here. Alternatively use an SSH tunnel to port 3001 "
                              "and create the first account. Ask the person who set up your boat computer for help.")
         if app == "nodered":
             item["setup"] = "The editor can run code. Keep access private. Sign in as admin with the editor password from your boat computer."

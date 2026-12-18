@@ -62,3 +62,32 @@ test ! -e "$cfg/config.json"
 test ! -e "$sandbox/etc/systemd/system/vesselstack-gateway.service"
 cmp "$cfg/ca.crt" "$sandbox/initial.crt"
 echo "Secure gateway certificate, settings, reapply and disable passed"
+
+# An existing LAN panel stays in place throughout a private-app trial.
+cat > "$sandbox/bin/systemctl" <<'SH'
+#!/bin/sh
+echo "$*" >> "$SYSTEMCTL_LOG"
+SH
+export SYSTEMCTL_LOG="$sandbox/calls"
+echo CONTROL_PANEL_HOST=0.0.0.0 >> "$settings"
+cp "$settings" "$sandbox/original"
+touch "$cfg/private.pending"
+START=1 configure private "$(python3 -c 'import ipaddress;print(ipaddress.IPv4Address(0x0A000001))')"
+grep -q 'restart vesselstack-gateway.service' "$SYSTEMCTL_LOG"
+if grep -E 'enable|renew.timer' "$SYSTEMCTL_LOG"; then exit 1; fi
+python3 - "$cfg/config.json" <<'CHECK'
+import json,sys
+cfg=json.load(open(sys.argv[1]))
+assert cfg['private_only'] and cfg['apps']=={'dockge':5001,'uptime-kuma':3001}
+CHECK
+openssl verify -CAfile "$cfg/ca.crt" -verify_hostname "$prefix-dockge.local" "$cfg/server.crt"
+cp "$cfg/config.json" "$sandbox/pending"
+configure
+cmp "$cfg/config.json" "$sandbox/pending"
+mv "$cfg/private.pending" "$cfg/private.enabled"
+START=1 configure
+grep -q 'enable vesselstack-gateway.service' "$SYSTEMCTL_LOG"
+grep -q '"private_only": true' "$cfg/config.json"
+cmp "$settings" "$sandbox/original"
+cmp "$cfg/ca.crt" "$sandbox/initial.crt"
+echo "Private HTTPS trial and confirmed reapply passed"

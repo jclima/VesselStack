@@ -17,7 +17,9 @@ unavailable.
 
 ## Open the panel
 
-If you chose **Secure app access**, join the boat’s Wi-Fi and use the installer’s QR code on each new device. Follow [the one-time certificate check](APPS.md#secure-app-access), then bookmark the HTTPS address. Use **Apps → Installed** to open local web apps. No tunnel is needed. The instructions below cover the default setup and recovery.
+To add private app access, open **Settings → Secure app access → Set up secure access** and choose a trusted boat-side address. Follow [the one-time certificate check](APPS.md#secure-app-access) through a separate trusted connection, then open the new HTTPS address within 15 minutes and choose **Keep secure access** with the current Control Panel passphrase. The original HTTP panel remains available and unencrypted. Keep it until the new panel works, or use it to cancel or turn off secure access. Use **Apps → App Store** to install private apps and **Apps → Installed** to open them. No tunnel is needed after setup. The instructions below cover the default setup and recovery.
+
+A panel token still unlocks the panel. Changing an existing passphrase from another device or via the HTTPS gateway requires the current passphrase. Token-only passphrase recovery is available directly on the boat computer through its loopback address or an SSH tunnel.
 
 By default the panel answers only on the boat computer itself. From your laptop,
 open a secure tunnel (SSH), leave that window open, and browse to the local
@@ -30,6 +32,9 @@ ssh -L 8780:127.0.0.1:8780 YOUR_USER@YOUR_PI.local
 Then open `http://127.0.0.1:8780`. If you changed the panel port in Settings,
 use that number instead of 8780. The tunnel keeps the token off the boat
 network and is the recommended way in.
+
+An SSH tunnel is the optional fallback for the default loopback panel and for
+private app ports. It does not require secure app access or a reinstall.
 
 To open the panel directly from a laptop or phone on a trusted boat network,
 preview and then apply only the panel listener:

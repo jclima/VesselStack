@@ -475,8 +475,8 @@ Start, stop and maintain services:
   component versions [--json] Show each component's release default, the version you chose, and
                                what is running (read-only; works while a restore is pending)
   apps list --json             Show the app catalog with current status
-  apps plan ID ACTION --json   Review add/remove or Uptime Kuma start/stop/restart
-  apps apply ID ACTION --plan-id HASH
+  apps plan ID ACTION --json   Review add/remove, add-on start, or Uptime Kuma stop/restart
+  apps apply ID ACTION --plan-id HASH [--accept-host-access]   Flag required only for Dockge
   apps dockge enable --accept-host-access | disable   Administrator only, grants host control
   component add ID             Enable one core component and start it
   component remove ID          Disable one core component and remove its container (data preserved)
@@ -9785,6 +9785,7 @@ uninstall_stack() {
         rm -f -- "$SYSTEMD_DIR/vesselstack-gateway.service" "$SYSTEMD_DIR/vesselstack-gateway-renew."{service,timer} \
         "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway" "$SYSTEM_ROOT/usr/local/libexec/vesselstack-gateway-ready" "$SYSTEM_ROOT/etc/vesselstack-gateway/"{config.json,server.key,server.crt}
     fi
+    rm -f -- "$SYSTEM_ROOT/etc/vesselstack-gateway/"{private.pending,private.enabled}
     if [ "${purge:-0}" = 1 ]; then
         rm -f -- "$SYSTEM_ROOT/etc/vesselstack-gateway/"{ca.key,ca.crt,name,lock}
     fi
