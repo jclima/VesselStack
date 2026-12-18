@@ -35,6 +35,7 @@ MODE=build
 FORCE=0
 BUNDLE=
 LOCK="$ROOT/boat-chat/requirements.lock"
+GATEWAY_IMAGE='golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59'
 
 usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -141,6 +142,91 @@ check_wheels_against_lock() {
     done
 }
 
+image_archive_name() {
+    printf '%s.tar\n' "$(printf '%s' "$1" | tr '/:@' '___')"
+}
+
+# BUNDLE_INFO is a manifest-covered description of the image set, not an
+# input file. Keep its grammar deliberately small and compare it with the
+# release-owned Compose/add-on references before loading anything.
+check_bundle_images() {
+    local dir=$1 info="$1/BUNDLE_INFO" line key value image archive expected actual standard allowed apps_uptime apps_dockge
+    [ -f "$info" ] || { echo "Refusing bundle: missing BUNDLE_INFO" >&2; return 1; }
+    local images=''
+    local -a seen=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || { echo "Refusing bundle: blank BUNDLE_INFO line" >&2; return 1; }
+        case "$line" in
+            image=*)
+                image=${line#image=}
+                if [ -z "$image" ] || [[ "$image" == *[[:space:]]* ]]; then
+                    echo "Refusing bundle: invalid image line" >&2
+                    return 1
+                fi
+                for value in "${seen[@]}"; do [ "$value" != "$image" ] || { echo "Refusing bundle: duplicate image '$image'" >&2; return 1; }; done
+                seen+=("$image"); images+="$image"$'\n' ;;
+            release=*|created=*|python_version=*|pip_platforms=*|image_platform=*|requirements_sha256=*|lock_sha256=*)
+                key=${line%%=*}; value=${line#*=}
+                [ -n "$value" ] || { echo "Refusing bundle: empty BUNDLE_INFO value for $key" >&2; return 1; }
+                case "$key" in
+                    release|created|python_version|pip_platforms|image_platform|requirements_sha256|lock_sha256) ;;
+                    *) echo "Refusing bundle: untrusted BUNDLE_INFO option '$line'" >&2; return 1 ;;
+                esac ;;
+            *) echo "Refusing bundle: untrusted BUNDLE_INFO option '$line'" >&2; return 1 ;;
+        esac
+    done < "$info"
+    [ -n "$images" ] || { echo "Refusing bundle: BUNDLE_INFO has no images" >&2; return 1; }
+    standard=$(image_list) || return
+    allowed=$(printf '%s\n' "$standard" "$GATEWAY_IMAGE")
+    # shellcheck disable=SC1091
+    source "$ROOT/scripts/lib/apps-addons.sh"
+    apps_uptime=$(vs_addon_image uptime-kuma)
+    apps_dockge=$(vs_addon_image dockge)
+    allowed=$(printf '%s\n%s\n%s\n' "$allowed" "$apps_uptime" "$apps_dockge")
+    # Every bundle carries the complete release Compose set. Add-on and
+    # gateway images are allowed extras when their build flags requested them.
+    while IFS= read -r image; do
+        [ -z "$image" ] && continue
+        expected=0
+        for value in "${seen[@]}"; do [ "$value" != "$image" ] || expected=1; done
+        [ "$expected" -eq 1 ] || { echo "Refusing bundle: required release image '$image' is missing" >&2; return 1; }
+    done <<<"$standard"
+    for image in "${seen[@]}"; do
+        expected=0
+        while IFS= read -r value; do [ "$value" != "$image" ] || expected=1; done <<<"$allowed"
+        [ "$expected" -eq 1 ] || { echo "Refusing bundle: image '$image' is not a release-sourced reference" >&2; return 1; }
+        archive=$(image_archive_name "$image")
+        [ -f "$dir/images/$archive" ] || { echo "Refusing bundle: missing image archive $archive for '$image'" >&2; return 1; }
+    done
+    local has_uptime=0 has_dockge=0
+    for image in "${seen[@]}"; do
+        [ "$image" = "$apps_uptime" ] && has_uptime=1
+        [ "$image" = "$apps_dockge" ] && has_dockge=1
+    done
+    [ "$has_uptime" -eq "$has_dockge" ] || { echo "Refusing bundle: optional app images must be included as a complete pair" >&2; return 1; }
+    actual=$(find "$dir/images" -maxdepth 1 -type f -name '*.tar' | wc -l | tr -d ' ')
+    [ "$actual" -eq "${#seen[@]}" ] || { echo "Refusing bundle: image archive count ($actual) does not match BUNDLE_INFO (${#seen[@]})" >&2; return 1; }
+}
+
+check_loaded_images() {
+    local dir=$1 image resolver_output
+    while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        if [[ "$image" == *@sha256:* ]]; then
+            resolver_output=$(python3 -I -B "$ROOT/scripts/lib/resolve-offline-image.py" "$image") || {
+                echo "Offline bundle image failed immutable identity verification: $image" >&2; return 1;
+            }
+            [[ "$resolver_output" == "$image" || "$resolver_output" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+                echo "Offline image resolver returned an invalid identity for $image: $resolver_output" >&2; return 1;
+            }
+        else
+            docker image inspect "$image" >/dev/null 2>&1 || {
+                echo "Offline bundle image is not usable under its exact reference after load: $image" >&2; return 1;
+            }
+        fi
+    done < <(sed -n 's/^image=//p' "$dir/BUNDLE_INFO")
+}
+
 verify_bundle() {
     BUNDLE=$(readlink -f -- "$BUNDLE") || { echo "Cannot resolve bundle path" >&2; exit 1; }
     [ -f "$BUNDLE/MANIFEST.sha256" ] || { echo "Not an offline bundle (no MANIFEST.sha256): $BUNDLE" >&2; exit 1; }
@@ -195,9 +281,11 @@ case "$MODE" in
     load)
         command -v docker >/dev/null || { echo "docker is required to load images" >&2; exit 1; }
         verify_bundle
+        check_bundle_images "$BUNDLE"
         for archive in "$BUNDLE"/images/*.tar; do
             docker load -i "$archive"
         done
+        check_loaded_images "$BUNDLE"
         echo "Images loaded. Install with: sudo VESSELSTACK_WHEELHOUSE=$BUNDLE/wheelhouse ./install.sh --offline --start"
         exit 0 ;;
 esac
@@ -205,7 +293,7 @@ esac
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 IMAGES=$(image_list)
 if [ "$WITH_GATEWAY" -eq 1 ]; then
-    IMAGES=$(printf '%s\n' "$IMAGES" 'golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59')
+    IMAGES=$(printf '%s\n' "$IMAGES" "$GATEWAY_IMAGE")
 fi
 if [ "$WITH_APPS" -eq 1 ]; then
     # shellcheck disable=SC1091

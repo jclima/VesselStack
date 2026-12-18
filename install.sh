@@ -1087,6 +1087,7 @@ if [ "$OFFLINE" = true ] && [ "$DISPLAYS_ENABLE" = true ] \
     echo "Offline install: the displays bridge dependencies (displays/requirements.txt) are not part of the offline bundle yet. Install them once while online (run the installer without --offline), or set DISPLAYS_ENABLE=false. Nothing was changed." >&2
     exit 1
 fi
+gateway_builder='golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59'
 if [ "$OFFLINE" = true ]; then
     [ -n "$(find "$VESSELSTACK_WHEELHOUSE" -maxdepth 1 -name '*.whl' -print -quit 2>/dev/null)" ] || {
         echo "Offline install: no Python wheels found in VESSELSTACK_WHEELHOUSE=$VESSELSTACK_WHEELHOUSE" >&2
@@ -1116,8 +1117,23 @@ if [ "$OFFLINE" = true ]; then
         exit 1
     fi
     missing_images=()
+    offline_homepage_config_id=''
+    offline_homepage_default=$(python3 -I "$SCRIPT_DIR/common/component_versions.py" --default homepage) || {
+        echo "Offline install: could not determine the canonical Homepage release pin." >&2
+        exit 1
+    }
+    offline_homepage_image="ghcr.io/gethomepage/homepage:$offline_homepage_default"
     for image in "${required_images[@]}"; do
-        docker image inspect "$image" >/dev/null 2>&1 || missing_images+=("$image")
+        if docker image inspect "$image" >/dev/null 2>&1; then
+            continue
+        fi
+        if [ "$image" = "$offline_homepage_image" ]; then
+            offline_homepage_config_id=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/resolve-offline-image.py" "$image" 2>/dev/null) || offline_homepage_config_id=''
+            if [[ "$offline_homepage_config_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                continue
+            fi
+        fi
+        missing_images+=("$image")
     done
     if [ "${#missing_images[@]}" -gt 0 ]; then
         {
@@ -1130,6 +1146,20 @@ if [ "$OFFLINE" = true ]; then
         # Rendering configuration does not need images; starting services does.
         if [ "$START" -eq 1 ]; then exit 1; fi
         echo "WARNING: load the images before running with --start or starting services." >&2
+    fi
+    if [ "$SECURE_APP_ACCESS" = true ]; then
+        offline_gateway_builder_resolved=''
+        if ! docker image inspect "$gateway_builder" >/dev/null 2>&1; then
+            offline_gateway_builder_resolved=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/resolve-offline-image.py" "$gateway_builder" 2>/dev/null) || {
+                echo "Offline install: secure app access requires the verified gateway builder from the bundle (build it with --with-gateway)." >&2
+                exit 1
+            }
+            [[ "$offline_gateway_builder_resolved" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+                echo "Offline install: the verified gateway builder image ID is invalid." >&2
+                exit 1
+            }
+            gateway_builder=$offline_gateway_builder_resolved
+        fi
     fi
 fi
 # Environment-file values. One predicate decides what cannot be written safely so
@@ -1785,13 +1815,14 @@ if [ "$SECURE_APP_ACCESS" = true ]; then
             exit 1
         }
     fi
-    gateway_builder=golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59
     if ! docker image inspect "$gateway_builder" >/dev/null 2>&1; then
         if [ "$OFFLINE" = true ]; then
-            echo "Load the offline bundle prepared with --with-gateway before enabling Secure app access." >&2
+            echo "Secure app access requires the verified gateway builder from the offline bundle; load the bundle prepared with --with-gateway before enabling it." >&2
             exit 1
         fi
-        docker pull "$gateway_builder"
+        if [ "$OFFLINE" = false ]; then
+            docker pull "$gateway_builder"
+        fi
     fi
 fi
 ha_bluetooth_ready=false
@@ -2237,7 +2268,7 @@ chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION scripts systemd templates boat-chat control-panel common displays ha-setup gateway \
+        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel common displays ha-setup gateway \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -2462,6 +2493,28 @@ configure_bluetooth_proxy 0 HOMEASSISTANT_BLUETOOTH ha_bluetooth_ready || exit 1
 configure_bluetooth_proxy 1000 SIGNALK_BLUETOOTH signalk_bluetooth_ready || exit 1
 
 install -m 0644 "$SCRIPT_DIR/templates/compose.yml" "$VESSELSTACK_ROOT/compose.yml"
+if [[ "${offline_homepage_config_id:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    # A bundle may contain the verified config ID without preserving the
+    # registry's manifest-digest alias. Keep this installed compose immutable
+    # and local-only; component updates explicitly refuse this fallback mode.
+    python3 -I -B - "$VESSELSTACK_ROOT/compose.yml" "$offline_homepage_image" "$offline_homepage_config_id" <<'PY_OFFLINE_HOMEPAGE'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+expected = sys.argv[2]
+config_id = sys.argv[3]
+text = path.read_text(encoding="utf-8")
+repo, default = expected.split(":", 1)
+pattern = rf"(?m)^(\s*)image: {re.escape(repo)}:\$\{{HOMEPAGE_VERSION:-{re.escape(default)}\}}\s*$"
+replacement = r"\1image: " + config_id + r"\n\1pull_policy: never"
+text, count = re.subn(pattern, replacement, text, count=1)
+if count != 1:
+    raise SystemExit("offline Homepage fallback could not identify the canonical compose image")
+path.write_text(text, encoding="utf-8")
+PY_OFFLINE_HOMEPAGE
+fi
 if [ "$MQTT_TLS_ENABLE" = true ]; then
     install -m 0644 "$SCRIPT_DIR/templates/compose.mqtt-tls.yml" "$VESSELSTACK_ROOT/compose.mqtt-tls.yml"
 else

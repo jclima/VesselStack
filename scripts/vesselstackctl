@@ -1746,6 +1746,11 @@ component_update() {
     [[ "$id" = "$component" && -n "$default" ]] || { echo "Could not read this component’s version details. Nothing was changed." >&2; return 1; }
     current=${!setting:-}
     old_image=$(python3 -I "$helper" --effective "$component" "$current") || { echo "Could not identify the image in your settings. Nothing was changed." >&2; return 1; }
+    if [ "$component" = homepage ] && grep -Eq '^[[:space:]]*image:[[:space:]]*sha256:[0-9a-f]{64}[[:space:]]*$' "$VESSELSTACK_ROOT/compose.yml"; then
+        echo "Homepage is using an offline config-ID fallback and cannot be updated safely from this compose file." >&2
+        echo "Reapply the release while online to restore the canonical Homepage image, then retry the component update. Nothing was changed." >&2
+        return 1
+    fi
     if ! image=$(python3 -I "$helper" --update-target "$component" "$current" "$version"); then
         printf '%s Nothing was changed.\n' "$image" >&2
         return 1

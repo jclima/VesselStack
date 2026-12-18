@@ -28,8 +28,16 @@ and the staged doctor verified the live gateway on `dd95e99`. The Pi passed
 101 wizard and 10 guided installer tests on `d447109`. Network-isolated
 tests with simulated services covered the offline installer and app controller.
 
+The Pi completed an offline update and reboot with a populated Docker cache.
+An empty classic Docker image store exposed a separate problem. After import,
+four images lost their registry names. The candidate now checks each imported
+image and can resolve those four by their release-pinned platform IDs. To test,
+use a separate empty Docker store with no network, load a bundle prepared with
+both `--with-apps` and `--with-gateway`, then check offline startup preflight,
+Compose image selection and the gateway build. Preserve the live image store.
+
 **Publication remains on hold.** Repeat installation on separate clean boot
-media, test an offline update and reboot, and verify first-time certificate
+media, verify the offline update after a reboot, and check first-time certificate
 trust and app setup on a physical phone with the internet disconnected.
 Verify external Signal K, fresh readings, physical displays and recovery.
 Preserve the working card until the separate installation is available.

@@ -15,6 +15,11 @@ live-reading qualification are pending.
 
 ### Apps and private access
 
+- **Offline setup.** Check every imported image before reporting success.
+  Homepage, the secure gateway builder, Dockge and Uptime Kuma can use
+  release-verified platform image IDs when an import loses the registry name.
+  Existing version pins and explicit app consent still apply.
+
 - **Apps.** The Control Panel now has a phone-first **Apps → Installed** and
   **App Store** view for managed web apps. Uptime Kuma is optional. Dockge is
   a private add-on that requires explicit administrator consent because it can

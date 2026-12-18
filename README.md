@@ -73,6 +73,12 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 **Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. The gateway and certificate-renewal units wait until boot restore ordering is complete, so they cannot race a restore swap. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
 
+### Installing away from the internet
+
+For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
+
+If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check.
+
 ### Existing Signal K in the Control Panel
 
 If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
@@ -84,7 +90,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 Clean-install and offline-update checks on physical Raspberry Pi media have not been run for 0.14.2. Checks with live readings, physical display behavior and live Signal K delivery are also pending. See the [validation notes](VALIDATION.md#0142-changes).
 The owner approved stable publication with these checks pending for 0.14.2.
 
-VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. Clean boot media, offline updates, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
+VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. A cached offline update and reboot passed. Fresh boot media, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
 
 ## What you can do
 

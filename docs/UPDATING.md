@@ -783,7 +783,8 @@ packages and Docker must already be installed). The manual steps follow:
 ```bash
 # Connected machine (needs docker and python3 with pip). Defaults target
 # Raspberry Pi OS 64-bit with Python 3.11 and linux/arm64 images.
-scripts/prepare-offline-bundle.sh --output ./offline-bundle
+scripts/prepare-offline-bundle.sh --output ./offline-bundle --with-gateway --with-apps
+# Omit --with-gateway or --with-apps if you do not need those features.
 #   other targets: --python-version 3.13  --platform manylinux_2_39_aarch64
 #   same architecture as this machine:     --native
 #   see the image list without downloading: --list
@@ -825,9 +826,29 @@ pin. Containers start with `docker compose up -d --pull never`. If an image is
 missing the installer lists it with the `docker load` hint: `--start` fails
 before changing anything, while a plain render only warns. Offline mode never
 contacts a registry or PyPI; Signal K/InfluxDB version bumps still need a new
-bundle. Image tarballs are covered by the manifest and the root-controlled path
-check but, unlike wheels, are not pinned by digest in the release (Compose images
-are tag-pinned).
+bundle.
+
+**After import.** The loader checks the local Docker store before announcing
+success. For the default Homepage, the Go gateway builder, Dockge and Uptime
+Kuma, some Docker versions import the correct image without its registry name.
+The release includes exact Linux ARM64 and AMD64 image configuration hashes in
+`scripts/lib/offline-pins.json`. The installer can use the full immutable ID
+only for a matching release reference and platform. Custom versions still need
+their configured references. Other images retain their existing tag checks.
+Use a trusted bundle source. The manifest alone cannot authenticate a bundle.
+
+If loading stops, existing imported images can remain in Docker. Correct the
+bundle or target platform, then repeat `--load`. Do not relax the pin or
+retag an unknown image. To return to the normal registry reference for
+Homepage, rerun the same release installer online with the saved settings.
+For system recovery, use the verified pre-update backup.
+
+**Maintainers.** When a release pin changes, run
+`python3 scripts/refresh-offline-pins.py` on a connected machine with Docker
+Buildx. Review the lock diff and run `python3 scripts/refresh-offline-pins.py --check`.
+The generator verifies the raw registry index against the release digest and
+the selected platform manifest against its index entry before recording the
+configuration digest. No registry lookup is needed during offline resolution.
 
 Online installs use the same lock (`--only-binary=:all: --require-hashes`), so
 the Python environment is the same hash-verified set either way. The lock lists

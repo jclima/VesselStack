@@ -34,10 +34,25 @@ vs_addon_paths() {
     fi
 }
 
-vs_addon_compose() {
-    local id=$1 image port
-    vs_addon_paths "$id" || return 1
+vs_addon_local_image() {
+    local id=$1 image helper
     image=$(vs_addon_image "$id") || return 2
+    # Preserve the canonical pinned reference whenever Docker already knows it.
+    if docker image inspect "$image" >/dev/null 2>&1; then
+        printf '%s\n' "$image"
+    else
+        helper="$(dirname -- "${BASH_SOURCE[0]}")/resolve-offline-image.py"
+        [ -f "$helper" ] || helper="$VESSELSTACK_ROOT/installer/scripts/lib/resolve-offline-image.py"
+        # Resolve through the trusted pin table when only the local config or
+        # containerd index identity is available; this never pulls.
+        python3 -I -B "$helper" "$image"
+    fi
+}
+
+vs_addon_compose() {
+    local id=$1 image=${2:-} port
+    vs_addon_paths "$id" || return 1
+    [ -n "$image" ] || image=$(vs_addon_image "$id") || return 2
     port=$(vs_addon_port "$id") || return 2
     cat <<EOF
 services:
@@ -121,7 +136,7 @@ vs_addon_check_engine() {
 
 vs_addon_enable() {
     vs_addon_check_engine || return 1
-    local id=$1 state image dir="$VS_ADDONS_ROOT/$1"
+    local id=$1 state image canonical dir="$VS_ADDONS_ROOT/$1"
     state=$(vs_addon_state "$id") || return 1
     case "$state" in
         running) vs_addon_ready "$id"; return ;;
@@ -129,11 +144,20 @@ vs_addon_enable() {
         disabled|missing) ;;
         *) return 1 ;;
     esac
-    image=$(vs_addon_image "$id") || return 2
-    docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" || return 1
+    canonical=$(vs_addon_image "$id") || return 2
+    if ! image=$(vs_addon_local_image "$id" 2>/dev/null); then
+        # A present but divergent canonical image is a hard failure; only a
+        # genuinely absent local image may use the existing online pull path.
+        if docker image inspect "$canonical" >/dev/null 2>&1; then
+            echo "Error: local $canonical does not match the trusted release pin." >&2
+            return 1
+        fi
+        docker pull "$canonical" || return 1
+        image=$canonical
+    fi
     mkdir -p -- "$dir/data" || return 1
     if [ "$id" = dockge ]; then mkdir -p -- "$VS_ADDONS_CUSTOM_ROOT" || return 1; fi
-    vs_addon_compose "$id" | docker compose --env-file /dev/null -p "vesselstack-addon-$id" -f - up -d --pull never "$id" || return 1
+    vs_addon_compose "$id" "$image" | docker compose --env-file /dev/null -p "vesselstack-addon-$id" -f - up -d --pull never "$id" || return 1
     [ ! -L "$dir/enabled" ] && : > "$dir/enabled" || return 1
     vs_addon_ready "$id"
 }

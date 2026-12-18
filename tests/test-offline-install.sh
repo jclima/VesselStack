@@ -169,6 +169,10 @@ EOF2
 for command in systemctl curl; do printf '#!/bin/bash\nexit 0\n' > "$FAKE_BIN/$command"; done
 cat > "$FAKE_BIN/python3" <<'EOF2'
 #!/bin/bash
+if [ "${1:-}" = -I ] && [ "${2:-}" = -B ] && [[ "${3:-}" == */resolve-offline-image.py ]]; then
+    printf 'sha256:%064d\n' 1
+    exit 0
+fi
 if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
     echo "venv $3" >> "$TEST_ROOT/pip.log"
     install -d "$3/bin"
@@ -568,9 +572,15 @@ sed -i 's/^release=.*/release=0.0.1/' "$TEST_ROOT/bundle3/BUNDLE_INFO"
 if env PATH="$FAKE_BIN:$PATH" "$RELEASE/scripts/prepare-offline-bundle.sh" --verify "$TEST_ROOT/bundle3" >/dev/null 2>&1; then fail "mismatched bundle verified"; fi
 # --load restores the images that offline preflight asks for.
 : > "$IMAGES_PRESENT"
+: > "$TEST_ROOT/docker.log"
 env PATH="$FAKE_BIN:$PATH" "$RELEASE/scripts/prepare-offline-bundle.sh" --output "$TEST_ROOT/bundle4" >/dev/null
 env PATH="$FAKE_BIN:$PATH" "$RELEASE/scripts/prepare-offline-bundle.sh" --load "$TEST_ROOT/bundle4" >/dev/null
+test -r "$APP_ROOT/installer/vesselstack.example.env" || fail "installed installer is missing vesselstack.example.env"
+env PATH="$FAKE_BIN:$PATH" "$APP_ROOT/installer/scripts/prepare-offline-bundle.sh" --load "$TEST_ROOT/bundle4" >/dev/null
 grep -qxF 'influxdb:2.9.1' "$IMAGES_PRESENT"
+if grep -q '^image inspect ghcr.io/gethomepage/homepage:v2.7.0@sha256:' "$TEST_ROOT/docker.log"; then
+    fail "digest-pinned image was required to retain its tag during cold-cache load"
+fi
 installer --offline --dry-run >/dev/null 2>"$TEST_ROOT/err"
 if grep -q 'not present locally' "$TEST_ROOT/err"; then fail "images still missing after load"; fi
 

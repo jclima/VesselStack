@@ -57,7 +57,7 @@ apps_verify_component() {
 }
 
 apps_apply() {
-    local id=$1 action=$2 image
+    local id=$1 action=$2 image resolver
     [[ $3 =~ ^[a-f0-9]{64}$ ]] || { echo 'Review the app again.' >&2; return 2; }
     if [ -e "$VESSELSTACK_ROOT/config/install-in-progress" ] || [ -e "$RESUME_FILE" ]; then
         echo "Error: Finish the interrupted installation or restart before changing apps." >&2
@@ -76,7 +76,14 @@ apps_apply() {
         return
     fi
     if [ "$action" = add ] && ! docker image inspect "$image" >/dev/null 2>&1; then
-        docker pull "$image"
+        # A digest-qualified app image may already be available by its local
+        # config/index identity even when the canonical reference is absent.
+        # Resolve it locally before taking the existing online pull fallback.
+        resolver="$(dirname -- "${BASH_SOURCE[0]}")/resolve-offline-image.py"
+        [ -f "$resolver" ] || resolver="$VESSELSTACK_ROOT/installer/scripts/lib/resolve-offline-image.py"
+        if ! python3 -I -B "$resolver" "$image" >/dev/null 2>&1; then
+            docker pull "$image"
+        fi
     fi
     if [ "$id" = nodered ]; then
         apps_node_red "$action"
