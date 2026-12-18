@@ -15,6 +15,39 @@ STATE = Path("/var/lib/vesselstack")
 # Keep this outside the vesselstack-* lifecycle namespace: restore quiescing
 # stops matching units, and must not kill its own worker.
 UNIT = "run-vesselstack-panel-recovery.service"
+HOMEPAGE_UNIT = "vesselstack-homepage-refresh.service"
+
+
+def _unit_active(unit: str) -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=3, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _restart_homepage_if_needed(was_active: bool) -> bool:
+    """Restore a pre-existing homepage oneshot after its journal is retired."""
+    if not was_active:
+        return True
+    if (STATE / "restore" / "current").exists():
+        return False
+    try:
+        loaded = subprocess.run(["systemctl", "show", "-p", "LoadState", "--value", HOMEPAGE_UNIT],
+                                timeout=3, check=False, capture_output=True, text=True)
+        if loaded.returncode != 0 or loaded.stdout.strip() != "loaded":
+            return False
+        for attempt in range(2):
+            # A normal start waits for readiness. --wait would wait for this persistent unit to stop.
+            started = subprocess.run(["systemctl", "start", HOMEPAGE_UNIT], timeout=310, check=False)
+            if started.returncode == 0 and _unit_active(HOMEPAGE_UNIT):
+                return True
+            if attempt == 0:
+                failed = subprocess.run(["systemctl", "is-failed", "--quiet", HOMEPAGE_UNIT], timeout=3, check=False)
+                if failed.returncode != 0:
+                    break
+        return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def receipt(name: str) -> str | None:
@@ -39,7 +72,7 @@ def state() -> str | None:
         if result == "running":
             active = subprocess.run(["systemctl", "is-active", "--quiet", UNIT], timeout=3, check=False)
             return "running" if active.returncode == 0 else "failed"
-        return result if result in {"failed", "succeeded"} else None
+        return result if result in {"attention", "failed", "succeeded"} else None
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -93,14 +126,18 @@ def run(target: Path, controller: str, root: str, env_file: str) -> int:
     result = STATE / "panel-restore-result"
     result.write_text("running")
     code = 1
+    homepage_was_active = _unit_active(HOMEPAGE_UNIT)
+    outcome = "failed"
     try:
         code = subprocess.run([controller, "restore", str(target), "--yes"],
                               env=dict(os.environ, VESSELSTACK_ROOT=root, VESSELSTACK_ENV=env_file),
                               stdin=subprocess.DEVNULL, check=False).returncode
+        if code == 0:
+            outcome = "succeeded" if _restart_homepage_if_needed(homepage_was_active) else "attention"
         return code
     finally:
         shutil.rmtree(target.parent, ignore_errors=True)
-        result.write_text("succeeded" if code == 0 else "failed")
+        result.write_text(outcome)
 
 
 if __name__ == "__main__":

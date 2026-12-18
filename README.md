@@ -99,6 +99,8 @@ In this source build, open **Control Panel → Backups** to check the drive, see
 
 Recovery continues while the Control Panel restarts. Reconnect and open **Backups** to see the result. The recovery service (`run-vesselstack-panel-recovery.service`) stays active while the restore stops other VesselStack services.
 
+If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service in Maintenance. You don’t need to repeat the restore.
+
 ## Current release
 
 [VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.

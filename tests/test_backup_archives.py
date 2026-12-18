@@ -184,6 +184,51 @@ class RecoveryWorkerTests(unittest.TestCase):
                 "systemctl", "is-active", "--quiet", "run-vesselstack-panel-recovery.service"
             ])
 
+    def test_success_restarts_preexisting_homepage_and_reports_attention_if_it_stays_failed(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        with tempfile.TemporaryDirectory() as tmp:
+            recovery.STATE = Path(tmp).resolve()
+            stage = recovery.STATE / "panel-recovery-example"
+            stage.mkdir()
+            target = stage / "copy.tar.gz"
+            target.write_bytes(b"fixture")
+
+            def command(args, **kwargs):
+                result = mock.Mock(returncode=0)
+                if args[:3] == ["systemctl", "show", "-p"]:
+                    result.stdout = "loaded\n"
+                return result
+
+            with mock.patch.object(recovery.subprocess, "run", side_effect=command) as run:
+                self.assertEqual(recovery.run(target, "/fixture/ctl", "/fixture", "/fixture/settings"), 0)
+            self.assertEqual(recovery.state(), "succeeded")
+            self.assertIn(["systemctl", "start", recovery.HOMEPAGE_UNIT],
+                          [call.args[0] for call in run.call_args_list])
+
+            stage.mkdir()
+            target = stage / "copy.tar.gz"
+            target.write_bytes(b"fixture")
+
+            failed_active_checks = 0
+            def failed_commands(args, **kwargs):
+                nonlocal failed_active_checks
+                result = mock.Mock(returncode=0)
+                if args[:3] == ["systemctl", "show", "-p"]:
+                    result.stdout = "loaded\n"
+                elif args[:2] == ["systemctl", "is-active"]:
+                    failed_active_checks += 1
+                    result.returncode = 0 if failed_active_checks == 1 else 1
+                elif args[:2] == ["systemctl", "start"]:
+                    result.returncode = 1
+                return result
+
+            with mock.patch.object(recovery.subprocess, "run", side_effect=failed_commands):
+                self.assertEqual(recovery.run(target, "/fixture/ctl", "/fixture", "/fixture/settings"), 0)
+            self.assertEqual(recovery.state(), "attention")
+
     def test_worker_hands_off_checked_copy_and_cleans_up_on_success_and_failure(self):
         from unittest import mock
         spec = importlib.util.spec_from_file_location("backup_recovery", ROOT / "control-panel/backup_recovery.py")
@@ -198,9 +243,11 @@ class RecoveryWorkerTests(unittest.TestCase):
                 target.write_bytes(b"fixture")
                 with mock.patch.object(recovery.subprocess, "run") as run:
                     run.return_value.returncode = code
+                    run.return_value.stdout = "loaded"
                     self.assertEqual(recovery.run(target, "/fixture/ctl", "/fixture", "/fixture/settings"), code)
-                    self.assertEqual(run.call_args.args[0], ["/fixture/ctl", "restore", str(target), "--yes"])
-                    self.assertEqual(run.call_args.kwargs["env"]["VESSELSTACK_ENV"], "/fixture/settings")
+                    restore_calls = [call for call in run.call_args_list if call.args[0][0] == "/fixture/ctl"]
+                    self.assertEqual(restore_calls[-1].args[0], ["/fixture/ctl", "restore", str(target), "--yes"])
+                    self.assertEqual(restore_calls[-1].kwargs["env"]["VESSELSTACK_ENV"], "/fixture/settings")
                     self.assertEqual(recovery.state(), outcome)
                     self.assertFalse(stage.exists())
             with self.assertRaises(ValueError):

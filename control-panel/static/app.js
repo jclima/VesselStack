@@ -914,6 +914,7 @@ function renderBackups() {
   const title = failed ? "Last automatic backup failed" : ready ? "External drive connected"
     : s.mount === "system_disk" ? "Copies are on the boot disk" : s.message || "Check your backup drive";
   const recovery = { running: "Recovery in progress. Reconnect after services restart.",
+    attention: "Data restored. Homepage needs attention. Check services in Maintenance before using your dashboards.",
     failed: "Recovery needs attention. Check the boat computer before trying again.",
     succeeded: "Last recovery completed. Check your apps and readings." };
   const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
