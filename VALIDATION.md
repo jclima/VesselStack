@@ -1,5 +1,25 @@
 # Validation
 
+## 0.16.0 candidate
+
+This candidate is unpublished. Scheduled backups remain off during validation.
+
+**Backup & Recovery.** The lab Pi completed a full backup and
+restore using the Control Panel path. The archived controller was restored
+automatically, the cooling-limit service stayed active at 1.5 GHz, all seven
+containers returned, and historical files matched. The temporary backup and
+recovery artifacts were removed afterward. The test used the Pi's system disk;
+recovery from an independently stored external drive remains open.
+
+**Mobile review.** Verify the Backups view at phone width. Confirm that actions
+stack without horizontal scrolling, the location and retained-copy count are
+visible, schedule changes require an explicit apply, and the off state is clear.
+
+**Release gates.** Run CI, upgrade the lab Pi from its installed 0.15.0 lab build,
+run `sudo vesselstackctl doctor`, confirm `VESSELSTACK_BACKUP_SCHEDULE=off`, and
+check the Control Panel after the upgrade. Do not publish 0.16.0 until every
+gate passes.
+
 ## 0.15.0 changes
 
 The owner approved stable publication on December 17, 2026 with the physical

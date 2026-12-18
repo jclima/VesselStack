@@ -605,6 +605,8 @@ dialog .keep{margin:.2rem 0 .5rem}
 .backup-check input{width:1.2rem;height:1.2rem;flex:none;min-height:auto;margin:.12rem 0 0}
 .backup-check small{font-weight:400;color:var(--muted)}
 .backup-save-row,.backup-row-actions{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.backup-advanced{margin-top:.9rem;border-top:1px solid var(--line);padding-top:.7rem}
+.backup-advanced summary{cursor:pointer;min-height:44px;padding:.6rem 0;font-weight:650;color:var(--sea)}
 .backup-history{display:grid;gap:.4rem}
 .backup-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.5rem;padding:.9rem 0;border-top:1px solid var(--line)}
 .backup-row>div:first-child{display:grid;gap:.2rem;min-width:0}
@@ -623,7 +625,15 @@ dialog .keep{margin:.2rem 0 .5rem}
   .backup-row{grid-template-columns:minmax(0,1fr)}
   .backup-row-actions:has([data-backup-action="restore"]){display:grid;grid-template-columns:1fr 1fr}
   .backup-save-row button{width:100%}
+  .backup-now{width:100%;min-height:48px}
+  .backup-row-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .backup-row-actions button{width:100%;min-height:46px}
   .backup-page .section-head{align-items:center}
+}
+@media(max-width:360px){
+  .backup-fields{grid-template-columns:1fr}
+  .backup-fields label:first-child{grid-column:auto}
+  .backup-row-actions{grid-template-columns:1fr}
 }
 
 .choices{display:grid;gap:.4rem;margin:.6rem 0}

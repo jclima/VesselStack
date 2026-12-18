@@ -38,7 +38,7 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
@@ -105,6 +105,34 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.16.0
+
+0.16.0 is an unpublished candidate during validation. An upgrade preserves the
+existing backup schedule. Fresh installations leave scheduling off by default.
+Keep scheduled backups off while testing unless you explicitly choose a schedule
+in **Backups** and apply it. Before and after updating, check that the displayed
+schedule matches your intended setting. Keep independent marine instruments and
+alarms available.
+
+- **Backup view.** On a phone, the Backups view stacks its actions, shows copy
+  locations and retained-copy counts, and keeps the schedule off until you save
+  and apply it. An upgrade preserves an existing schedule, while a fresh install
+  starts off. A system-disk copy is useful for a rehearsal but cannot protect
+  against loss of the Pi's storage.
+- **Recovery.** A verified restore can replace newer settings, credentials and
+  readings. It reinstates the archived controller when that file is present and
+  keeps the configured cooling-limit service running. Let recovery finish before
+  restarting services or removing its backup.
+- **Verify.** Run `sudo vesselstackctl doctor`, open **Control Panel → Backups**,
+  confirm the schedule matches the setting you intended, and check that your
+  retained copies and locations are listed. Download a backup ZIP and confirm it
+  contains the archive and checksum. Browser recovery still requires the local
+  receipt recorded by the installation. Compare a fresh reading with the
+  instrument.
+- **Rollback.** Restore the verified pre-update backup using the [rollback
+  procedure](#rollback). Keep the previous release and its backup until the
+  candidate passes the lab Pi and phone checks.
 
 ### Upgrading to 0.15.0
 

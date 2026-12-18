@@ -5,7 +5,34 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Further changes beyond 0.15.0 are not assigned to a release.
+- Further changes beyond 0.16.0 are not assigned to a release.
+
+## 0.16.0 - unpublished candidate
+
+This candidate makes Backup & Recovery easier to manage from a phone and keeps
+recovery safe when the installer replaces system files. Scheduled backups remain
+off until an owner turns them on.
+
+### Backup & Recovery
+
+- **Phone-first backup view.** The Control Panel stacks backup actions on narrow
+  screens, keeps the schedule and retention choices together, and shows where
+  each copy lives with the copy count.
+- **Safer recovery.** A verified restore reinstates the archived controller
+  automatically and preserves the configured cooling-limit service during the
+  recovery window. Recovery still replaces newer settings and readings.
+- **Verified exports.** Downloaded backups include the archive and its checksum
+  in one ZIP. Browser recovery also requires the installation's local receipt,
+  so an exported copy is for safekeeping or manual recovery on another system.
+- **Owner controls.** The backup view shows the next run, the selected location,
+  retained-copy limit and whether scheduling is off. Existing scheduled backup
+  settings are preserved by an upgrade. Fresh installations leave scheduling
+  off until an owner enables it.
+
+### Release status
+
+0.16.0 is prepared for validation and remains unpublished. CI, the lab Pi
+upgrade and the phone review must pass before a release is promoted.
 
 ## 0.15.0 - 2026-12-17
 

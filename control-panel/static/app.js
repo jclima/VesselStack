@@ -909,6 +909,9 @@ function renderBackups() {
   const s = data?.status || {};
   const archives = Array.isArray(data?.archives) ? data.archives : [];
   const recent = archives.find((row) => row.location === "drive");
+  const driveCopies = archives.filter((row) => row.location === "drive").length;
+  const computerCopies = archives.filter((row) => row.location !== "drive").length;
+  const copyCount = data.truncated ? `Showing ${archives.length.toLocaleString()} most recent copies` : `${archives.length.toLocaleString()} saved ${archives.length === 1 ? "copy" : "copies"}`;
   const failed = s.last_scheduled?.result === "failed" && s.schedule !== "off";
   const ready = s.state === "ok" && s.mount === "mounted" && recent && !failed;
   const title = failed ? "Last automatic backup failed" : ready ? "External drive connected"
@@ -920,6 +923,7 @@ function renderBackups() {
   const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
   status.innerHTML = `<span class="status-dot ${ready ? "good" : "warn"}"></span><strong>${escapeHtml(title)}</strong>
     ${s.last_backup_at ? `<span class="small muted">Last copy ${escapeHtml(backupDate(s.last_backup_at))}</span>` : ""}
+    <span class="small muted">${copyCount}${s.mount === "mounted" ? ` · ${driveCopies.toLocaleString()} on external drive` : ""}${computerCopies ? ` · ${computerCopies.toLocaleString()} on this computer` : ""}</span>
     <span class="small muted">${escapeHtml(warning)}</span>
     <span class="small muted">${escapeHtml(recovery[data?.restore_state] || "")}</span>`;
   const hasSpace = data?.free_bytes != null && data.total_bytes > 0;
@@ -933,9 +937,9 @@ function renderBackups() {
     if (hasSpace) meter.value = 1 - data.free_bytes / data.total_bytes;
   }
   const planNote = $("#backup-plan-note");
-  if (planNote) planNote.textContent = (s.next_run ? `Next run · ${backupRunLabel(s.next_run)}.`
+  if (planNote) planNote.textContent = s.next_run ? `Next run · ${backupRunLabel(s.next_run)}. Times are local to the boat computer. Allow up to 15 minutes for the start.`
     : s.schedule && s.schedule !== "off" ? "No next run confirmed. Check that you applied your plan."
-    : "Automatic backups are off.") + " Times are local to the boat computer. Allow up to 15 minutes for the start.";
+    : "Automatic backups are off.";
   if (!archives.length) {
     history.innerHTML = "<p class=\"muted\">No copies available here. Check your drive or make a new backup.</p>";
     return;
@@ -944,7 +948,7 @@ function renderBackups() {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
     const restorable = item.restorable === true && data.secure;
-    const label = item.kind === "scheduled" ? "Scheduled backup" : "Manual or pre-update backup";
+    const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
     return `<article class="backup-row"><div><strong>${label}</strong>
@@ -1108,9 +1112,10 @@ async function performBackupAction(action, id) {
   if (action === "restore" && (!item.restorable || !state.backups.verified.has(id))) return;
   try {
     if (action === "download") return await backupDownload(id);
+    const copyDescription = `${backupDate(item.created_at)} · ${backupBytes(item.size_bytes)} · ${item.location === "drive" ? "external drive" : "this computer"}`;
     const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
-      ? `Return to ${backupDate(item.created_at)}? This replaces newer settings, passwords and readings. Services restart. Make a fresh backup first.`
-      : action === "delete" ? `Delete the copy from ${backupDate(item.created_at)}? This cannot be undone.` : "Verify this backup before relying on it.");
+      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart. Make a fresh backup first.`
+      : action === "delete" ? `Delete the copy from ${copyDescription}? This cannot be undone.` : "Verify this backup before relying on it.");
     if (session !== state.session || (action !== "verify" && !confirmation)) return;
     if (action === "verify") state.backups.verified.delete(id);
     const result = await api(`/api/backups/${action}`, { method: "POST", body: JSON.stringify({ id, ...(confirmation ? { confirmation } : {}) }) });

@@ -105,6 +105,18 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### 0.16.0 candidate
+
+The 0.16.0 candidate introduces a phone-first **Control Panel → Backups** tab.
+Actions stack in a clear order, the schedule and retained-copy count stay
+together, and each copy shows whether it is on the external drive or this
+computer. Automatic backups remain off unless you turn them on and apply the
+plan. A verified restore reinstates the archived controller automatically and
+keeps the configured cooling limit in place during recovery.
+
+This candidate is still unpublished. Use the stable 0.15.0 installer below
+until CI, the lab Pi upgrade and phone review pass.
+
 [VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.
 
 The lab Pi recovered all seven running containers and 14 active VesselStack units after reboot. This check used an earlier test build with the updated watchdog diagnostic. Installation on fresh media, a full upgrade to the release, phone setup without internet, live instrument and display checks, and physical recovery remain open. See [validation](VALIDATION.md#0150-changes).

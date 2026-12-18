@@ -294,7 +294,7 @@ sudo vesselstackctl display wifi</code>
             <div id="backup-protection-status" class="backup-status"><span class="spinner" aria-hidden="true"></span> Checking backup storage…</div>
             <progress id="backup-space" aria-label="Storage used" max="1" hidden></progress>
             <div id="backup-capacity" class="small muted"></div>
-            <button type="button" class="primary" data-backup-action="now">Back up now</button>
+            <button type="button" class="primary backup-now" data-backup-action="now">Back up now</button>
             <p class="small muted">Use an external drive to keep your copies safe if the boot card fails.</p>
           </section>
           <section class="card" aria-labelledby="backup-plan-title">
@@ -302,15 +302,17 @@ sudo vesselstackctl display wifi</code>
             <div class="backup-fields">
               <label>Schedule<select id="backup-setting-schedule"><option value="off">Off</option><option value="daily">Every day</option><option value="weekly">Every Sunday</option></select></label>
               <label>Preferred time<input id="backup-setting-time" type="time" value="03:30" inputmode="numeric"></label>
-              <label>Copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric"></label>
+              <label>Automatic copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric"></label>
             </div>
             <p id="backup-plan-note" class="small muted">Use the boat computer’s local time. Backups can start up to 15 minutes later.</p>
+            <details class="backup-advanced"><summary>Storage options</summary>
             <label class="backup-folder">Backup folder
               <input id="backup-setting-folder" list="backup-folders" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="/media/vesselstack-backup/backups">
               <datalist id="backup-folders"></datalist>
             </label>
             <p class="small muted">Choose a mounted drive or enter a folder. Changing folders leaves existing copies where they are.</p>
             <label class="backup-check"><input id="backup-setting-system-disk" type="checkbox"> <span>Allow automatic backups on this computer’s disk<br><small>Only for a folder on the boot disk. A missing drive still stops the backup.</small></span></label>
+            </details>
             <div class="backup-save-row"><button type="button" class="primary" data-backup-action="save-settings">Save backup plan</button><button id="backup-discard" type="button" class="quiet" data-backup-action="discard" hidden>Discard changes</button><span id="backup-settings-note" class="small muted"></span></div>
           </section>
           <section class="card" aria-labelledby="backup-history-title">
