@@ -449,19 +449,25 @@ class CommandAllowlistTests(unittest.TestCase):
     def test_disabled_optional_workers_cannot_be_started(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             vessel = Path(directory) / "vessel.env"
-            panel.write_env(vessel, {"TELEGRAM_ENABLE": "false", "TELEMETRY_INDEXER_ENABLE": "false"}, [])
+            panel.write_env(vessel, {"TELEGRAM_ENABLE": "false", "ALERTS_ENABLE": "false", "TELEMETRY_INDEXER_ENABLE": "false"}, [])
             with mock.patch.object(panel, "VESSEL_ENV", vessel):
                 with self.assertRaisesRegex(ValueError, "disabled"):
                     panel.component_command("telegram", "start")
+                with self.assertRaisesRegex(ValueError, "disabled"):
+                    panel.component_command("alerts", "start")
+                with self.assertRaisesRegex(ValueError, "disabled"):
+                    panel.component_command("alerts", "restart")
+                self.assertEqual(panel.component_command("alerts", "stop"), ["systemctl", "stop", "vesselstack-alerts.timer"])
                 with self.assertRaisesRegex(ValueError, "disabled"):
                     panel.component_command("telemetry-indexer", "restart")
 
     def test_enabled_optional_workers_use_fixed_units(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             vessel = Path(directory) / "vessel.env"
-            panel.write_env(vessel, {"TELEGRAM_ENABLE": "true", "TELEMETRY_INDEXER_ENABLE": "true"}, [])
+            panel.write_env(vessel, {"TELEGRAM_ENABLE": "true", "ALERTS_ENABLE": "true", "TELEMETRY_INDEXER_ENABLE": "true"}, [])
             with mock.patch.object(panel, "VESSEL_ENV", vessel):
                 self.assertEqual(panel.component_command("telegram", "start"), ["systemctl", "start", "vesselstack-chat-telegram.service"])
+                self.assertEqual(panel.component_command("alerts", "start"), ["systemctl", "start", "vesselstack-alerts.timer"])
                 self.assertEqual(panel.component_command("telemetry-indexer", "restart"), ["systemctl", "restart", "vesselstack-telemetry-indexer.timer"])
 
     def test_metrics_and_sample_workers_follow_enable_flags(self) -> None:
@@ -802,6 +808,34 @@ class LifecycleStateTests(unittest.TestCase):
             with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", side_effect=output):
                 statuses = panel.component_status()
             self.assertEqual(statuses[0]["state"], "stopped")
+
+    def test_alerts_status_is_independent_of_telegram_and_preserves_leftover_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "vessel.env"
+            cases = (
+                ("", False, "disabled", False),
+                ("false", False, "disabled", False),
+                ("true", False, "stopped", False),
+                ("true", True, "running", False),
+                ("", True, "disabled", True),
+            )
+            for setting, active, expected, leftover in cases:
+                with self.subTest(setting=setting, active=active):
+                    env.write_text(f"TELEGRAM_ENABLE=true\nALERTS_ENABLE={setting}\n" if setting else "TELEGRAM_ENABLE=true\n")
+
+                    def output(command: list[str], timeout: int = 8) -> tuple[int, str]:
+                        if command[:2] == ["docker", "compose"]:
+                            return (0, "[]")
+                        if command[:3] == ["systemctl", "is-active", "vesselstack-alerts.timer"]:
+                            return (0, "active") if active else (3, "inactive")
+                        return (3, "inactive")
+
+                    with mock.patch.object(panel, "VESSEL_ENV", env), mock.patch.object(panel, "command_output", side_effect=output):
+                        statuses = {item["id"]: item for item in panel.component_status()}
+                    self.assertEqual(statuses["telegram"]["status"], "stopped")
+                    self.assertEqual(statuses["alerts"]["status"], expected)
+                    self.assertEqual(statuses["alerts"]["still_running"], leftover)
+                    self.assertEqual(statuses["alerts"]["label"], "Alerts")
 
     def test_status_reports_stopped_for_valid_rows_missing_a_service(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

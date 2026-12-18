@@ -621,13 +621,19 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
   // Existing Signal K is an external, read-only component. Its status is
   // intentionally distinct from managed service actions and labels.
-  ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'running', description: 'Connected to the existing Signal K server.', section: 'Configure', manageable: true, version_update: true }], true);
+  ui.renderComponents([
+    { id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'running', description: 'Connected to the existing Signal K server.', section: 'Configure', manageable: true, version_update: true },
+    { id: 'alerts', label: 'Alerts', description: 'Sends configured boat alerts through Telegram.', section: 'Boat Chat', manageable: false, enabled: false, state: 'inactive', status: 'disabled' },
+  ], true);
   let external = node('#component-grid').innerHTML;
   assert.match(external, /status running">Connected/);
   assert.match(external, /Connected to the existing Signal K server/);
+  assert.match(external, /<h3>Alerts<\/h3>[\s\S]*status disabled">Disabled/);
+  assert.match(external, /Alerts[\s\S]*Turn on in Settings/);
   assert.match(external, /data-configure-section="Configure"/);
   assert.doesNotMatch(external, /data-verb="(?:start|stop|restart|add|remove|update)"|data-more=/);
   assert.equal(node('#systems-summary').textContent, 'All systems running');
+  assert.doesNotMatch(node('#band').innerHTML, /stopped/);
   ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'unknown', description: 'Signal K could not be verified.', section: 'Configure' }], true);
   external = node('#component-grid').innerHTML;
   assert.match(external, /status unknown">Not verified/);

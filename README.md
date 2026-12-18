@@ -92,6 +92,12 @@ The owner approved stable publication with these checks pending for 0.14.2.
 
 VesselStack 0.15.0 is a pre-release candidate in this source tree. It is not published and does not change the `releases/latest` installer. Use it only on a test Raspberry Pi after reading the [candidate notes](docs/UPDATING.md#upgrading-to-0150). The Pi upgrade and seven app launches passed in the lab. An offline update and reboot passed with cached images. With an empty Docker cache and no internet, the Pi also passed image loading, verification and startup preflight. Fresh boot media, phone setup and live readings still need verification. See [validation](VALIDATION.md#0150-changes).
 
+**Unreleased.** In **Home → Systems**, Alerts shows **Disabled** when
+`ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
+timer is inactive. The Control Panel still warns if the timer runs while alerts
+are off. Configure boat alerts in **Settings → Boat Chat** independently of the
+Telegram chat bot (`TELEGRAM_ENABLE`).
+
 ## What you can do
 
 - **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading.
