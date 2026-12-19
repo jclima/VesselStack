@@ -87,7 +87,7 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
 
-If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
+If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Docker 29 retains only an untagged manifest index after loading, the resolver accepts it only when its immutable ID and descriptor digest equal the trusted release index, its OCI or Docker index media type and platform match, and it has no tags or repository digests. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
 
 ### Existing Signal K in the Control Panel
 

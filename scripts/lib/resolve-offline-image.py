@@ -91,6 +91,29 @@ def _metadata_matches(metadata: dict[str, Any], expected_id: str, platform: str,
         raise ResolutionError(f"image platform does not match the release pin for {reference}")
 
 
+def _index_metadata_matches(metadata: dict[str, Any], index_id: str, platform: str, reference: str) -> None:
+    """Validate Docker 29's untagged manifest-index record after an offline load."""
+    if metadata.get("Id") != index_id:
+        raise ResolutionError(f"image index ID does not match the release pin for {reference}")
+    descriptor = metadata.get("Descriptor")
+    if not isinstance(descriptor, dict):
+        raise ResolutionError(f"offline image index descriptor is missing for {reference}")
+    if descriptor.get("digest") != index_id:
+        raise ResolutionError(f"offline image index digest does not match the release pin for {reference}")
+    if descriptor.get("mediaType") not in {
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+    }:
+        raise ResolutionError(f"offline image index media type is not trusted for {reference}")
+    actual_platform = f"{metadata.get('Os', '')}/{metadata.get('Architecture', '')}"
+    if _normalise_platform(actual_platform) != platform:
+        raise ResolutionError(f"image platform does not match the release pin for {reference}")
+    for key in ("RepoTags", "RepoDigests"):
+        value = metadata.get(key)
+        if value not in (None, []):
+            raise ResolutionError(f"offline image index has unexpected {key} for {reference}")
+
+
 def _repo_digest_matches(metadata: dict[str, Any], image: str) -> bool:
     repository, digest = image.rsplit("@", 1)
     # Strip the optional tag, retaining a registry port when present.
@@ -159,10 +182,20 @@ def resolve(image: str, platform: str | None = None) -> str:
     # reference after `docker load`. Resolve by the immutable config ID as a
     # strict fallback; a mismatched ID or platform is never accepted.
     metadata, result = _inspect(expected_id)
-    if result.returncode != 0 or metadata is None:
-        raise ResolutionError("the pinned image config is not loaded locally")
-    _metadata_matches(metadata, expected_id, selected_platform, expected_id)
-    return expected_id
+    if result.returncode == 0 and metadata is not None:
+        _metadata_matches(metadata, expected_id, selected_platform, expected_id)
+        return expected_id
+
+    # Docker 29 can retain only the trusted manifest index after an offline
+    # load. Try that exact digest only after both canonical and config-ID
+    # lookups were unavailable. A mismatched successful lookup never reaches
+    # this fallback.
+    index_id = image.rsplit("@", 1)[1]
+    index_metadata, index_result = _inspect(index_id)
+    if index_result.returncode != 0 or index_metadata is None:
+        raise ResolutionError("the pinned image config or manifest index is not loaded locally")
+    _index_metadata_matches(index_metadata, index_id, selected_platform, image)
+    return index_id
 
 
 def main(argv: list[str] | None = None) -> int:

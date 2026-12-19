@@ -102,6 +102,54 @@ class OfflineImageResolutionTests(unittest.TestCase):
         pins = self.pins()
         self.assertEqual(self.resolve(pins=pins, docker=docker), IMAGE)
 
+    def test_docker29_untagged_index_fallback_requires_descriptor_binding(self):
+        index_id = IMAGE.rsplit("@", 1)[1]
+
+        def docker(*args):
+            if args[:2] == ("version", "--format"):
+                return completed("linux/arm64/v8\n")
+            if args[-1] in {IMAGE, CONFIG}:
+                return completed(returncode=1)
+            if args[-1] == index_id:
+                return completed(json.dumps({
+                    "Id": index_id,
+                    "Os": "linux",
+                    "Architecture": "arm64",
+                    "Descriptor": {
+                        "digest": index_id,
+                        "mediaType": "application/vnd.oci.image.index.v1+json",
+                    },
+                    "RepoTags": [],
+                    "RepoDigests": None,
+                }))
+            return completed(returncode=1)
+
+        self.assertEqual(self.resolve(docker=docker), index_id)
+
+    def test_untagged_index_fallback_rejects_descriptor_or_platform_metadata(self):
+        index_id = IMAGE.rsplit("@", 1)[1]
+        cases = [
+            {"Descriptor": {"digest": index_id}},
+            {"Descriptor": {"digest": CONFIG, "mediaType": "application/vnd.oci.image.index.v1+json"}},
+            {"Descriptor": {"digest": index_id, "mediaType": "application/json"}},
+            {"Descriptor": {"digest": index_id, "mediaType": "application/vnd.oci.image.index.v1+json"}, "Architecture": "amd64"},
+            {"Descriptor": {"digest": index_id, "mediaType": "application/vnd.oci.image.index.v1+json"}, "RepoTags": [IMAGE]},
+            {"Descriptor": {"digest": index_id, "mediaType": "application/vnd.oci.image.index.v1+json"}, "RepoDigests": [IMAGE]},
+        ]
+        for extra in cases:
+            def docker(*args, extra=extra):
+                if args[:2] == ("version", "--format"):
+                    return completed("linux/arm64/v8\n")
+                if args[-1] in {IMAGE, CONFIG}:
+                    return completed(returncode=1)
+                if args[-1] == index_id:
+                    metadata = {"Id": index_id, "Os": "linux", "Architecture": "arm64", "RepoTags": [], "RepoDigests": None}
+                    metadata.update(extra)
+                    return completed(json.dumps(metadata))
+                return completed(returncode=1)
+            with self.assertRaises(MODULE.ResolutionError):
+                self.resolve(docker=docker)
+
     def test_canonical_wrong_repo_digest_is_rejected(self):
         def docker(*args):
             result = self.docker(*args)
