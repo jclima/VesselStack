@@ -94,6 +94,11 @@ as root. For offline recovery, also pass `--offline` with
 Keep this file private. After verifying the recovered settings and
 access, remove only that recovery file to clear the block.
 
+When Boat Chat keeps its bind address in `config/boat-chat.env`, the recovery
+file also contains only its `BOAT_CHAT_HOST` line. Chat passwords, tokens and
+other credentials are never copied. If that host changes during the dry run,
+activation stops and leaves the existing installation untouched.
+
 Guided activation may otherwise download missing components. For an offline
 boat, place the matching root-owned [offline bundle](UPDATING.md#offline-install-no-internet-on-the-boat)
 at `/var/lib/vesselstack/offline-bundle` and verify and load it with

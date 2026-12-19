@@ -87,7 +87,10 @@ test "$(file_mode "$cfg/ca.key")" = 600
 test "$(file_mode "$cfg")" = 700
 grep -Fx -- '-' "$sandbox/sysusers.log"
 grep -F 'User=vesselstack-gateway' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
-grep -F 'ExecStartPost=/usr/local/libexec/vesselstack-gateway-ready' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+grep -F 'Type=notify' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+grep -F 'NotifyAccess=main' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+grep -F 'TimeoutStartSec=60s' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+! grep -F 'ExecStartPost=' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
 test -x "$sandbox/usr/local/libexec/vesselstack-gateway-ready"
 for app in -dockge -uptime-kuma -signalk-native -boat-chat ''; do
     openssl verify -CAfile "$cfg/ca.crt" -verify_hostname "$prefix$app.local" "$cfg/server.crt"

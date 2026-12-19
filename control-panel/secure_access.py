@@ -255,6 +255,24 @@ def _candidate(root: Path, bind: str, mode: str) -> Path:
     return destination
 
 
+def _recovery_settings(root: Path, source: Path) -> tuple[bytes, str | None]:
+    """Capture only Boat Chat's bind host when it lives outside vesselstack.env."""
+    original = source.read_bytes()
+    settings = {record.key: record.value for record in env_file.parse(original)}
+    if "BOAT_CHAT_HOST" in settings:
+        return original, None
+    chat_path = root / "config" / "boat-chat.env"
+    if not chat_path.is_file():
+        return original, None
+    records = env_file.load(chat_path)
+    host = next((record.value for record in records if record.key == "BOAT_CHAT_HOST"), None)
+    if host is None:
+        return original, None
+    line = env_file.canonical_line("BOAT_CHAT_HOST", host).encode("utf-8") + b"\n"
+    separator = b"" if not original or original.endswith(b"\n") else b"\n"
+    return original + separator + line, host
+
+
 def _locked(root: Path):
     return LifecycleLock(root, _system_root()).acquire()
 
@@ -302,7 +320,9 @@ def _cli(argv: list[str]) -> int:
                 return 0
             installer = root / "installer" / "install.sh"
             source, _ = _settings(root)
-            shutil.copyfile(source, original)
+            source_before = source.read_bytes()
+            original_bytes, chat_host = _recovery_settings(root, source)
+            original.write_bytes(original_bytes)
             os.chmod(original, 0o600)
             child_env = {**child_env, "VESSELSTACK_SKIP_PANEL_RESTART": "true",
                          "VESSELSTACK_LIFECYCLE_LOCK_FD": str(lock.fd)}
@@ -315,7 +335,8 @@ def _cli(argv: list[str]) -> int:
             latest = inspect_access(root)
             if (latest["state"] != "ready" or latest["blockers"] or latest["mode"] != mode
                     or latest["bind"] != bind or bind not in latest["addresses"]
-                    or source.read_bytes() != original.read_bytes()):
+                    or source.read_bytes() != source_before
+                    or _recovery_settings(root, source)[1] != chat_host):
                 raise SystemExit("Secure access checks changed during the dry run")
             # Persist a private recovery copy before closing the working URL.
             # Never replace a prior unresolved snapshot or remove it on a double failure.

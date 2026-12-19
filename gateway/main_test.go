@@ -1,12 +1,48 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSystemdNotifySupportsAbstractSockets(t *testing.T) {
+	old := os.Getenv("NOTIFY_SOCKET")
+	defer os.Setenv("NOTIFY_SOCKET", old)
+	path := "\x00vesselstack-test-notify"
+	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Skipf("abstract unix sockets unavailable: %v", err)
+	}
+	defer listener.Close()
+	os.Setenv("NOTIFY_SOCKET", "@vesselstack-test-notify")
+	if err := systemdNotify("READY=1"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	listener.SetReadDeadline(time.Now().Add(time.Second))
+	n, _, err := listener.ReadFromUnix(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "READY=1\n" {
+		t.Fatalf("notification %q", buf[:n])
+	}
+}
+
+func TestSystemdNotifyReportsUnavailableSocket(t *testing.T) {
+	old := os.Getenv("NOTIFY_SOCKET")
+	defer os.Setenv("NOTIFY_SOCKET", old)
+	os.Setenv("NOTIFY_SOCKET", "/tmp/vesselstack-notify-does-not-exist")
+	if err := systemdNotify("READY=1"); err == nil {
+		t.Fatal("expected notification socket failure")
+	}
+}
 
 func testGateway() *gateway {
 	return &gateway{c: Config{Prefix: "vs-abcdef", Bind: "127.0.0.1", Panel: 8780, Apps: map[string]int{"dockge": 5001}, Secret: "s"}, client: http.DefaultClient}

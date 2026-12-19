@@ -5,6 +5,11 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Offline installation and recovery.** Verify Docker 29’s untagged image
+  indexes against the release pins and target platform. On Debian 12 the
+  gateway now checks HTTPS from its own credential context before reporting
+  readiness. Rollback restores Boat Chat’s prior network address.
+
 - **Guided secure app access for existing installs.** Settings now offers a
   reviewable 30-minute preview with a QR setup link before activation. The
   temporary HTTP page never accepts passwords; verify the CA fingerprint out

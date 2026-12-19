@@ -165,8 +165,11 @@ class SecureAccessTests(unittest.TestCase):
         wheelhouse = self.system / "var/lib/vesselstack/offline-bundle/wheelhouse"
         wheelhouse.mkdir(parents=True)
         source = self.root / "config/vesselstack.env"
-        before = source.read_bytes()
+        (self.root / "config/boat-chat.env").write_text(
+            "BOAT_CHAT_HOST=192.168.10.20\nBOAT_CHAT_PASSPHRASE_HASH=secret-hash\n"
+        )
         snapshot = self.system / "etc/vesselstack-gateway/pre-activation.env"
+        recovery_bytes, _ = secure_access._recovery_settings(self.root, source)
         bind = "192.168.10.4"
         status = {"state": "off", "bind": bind, "addresses": [bind], "mode": "docker", "blockers": []}
         lock = mock.Mock(fd=9)
@@ -206,8 +209,10 @@ class SecureAccessTests(unittest.TestCase):
                     self.assertEqual(calls, ["--dry-run", "--start", "--start"])
                     self.assertEqual(snapshot.exists(), rollback_fails)
                     if not rollback_fails:
-                        self.assertEqual(source.read_bytes(), before)
-            self.assertEqual(snapshot.read_bytes(), before)
+                        self.assertEqual(source.read_bytes(), recovery_bytes)
+            self.assertEqual(snapshot.read_bytes(), recovery_bytes)
+            self.assertIn(b"BOAT_CHAT_HOST=192.168.10.20\n", snapshot.read_bytes())
+            self.assertNotIn(b"secret-hash", snapshot.read_bytes())
             self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
             with mock.patch.object(secure_access, "_addresses_result", return_value=([bind], True)):
                 self.assertEqual(secure_access.inspect_access(self.root)["state"], "unavailable")
@@ -219,6 +224,25 @@ class SecureAccessTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"VESSELSTACK_SYSTEM_ROOT": str(self.system)}):
             config = secure_access.preview_config(self.root)
         self.assertEqual("s" * 32, config["secret"])
+
+    def test_recovery_snapshot_preserves_external_boat_chat_host_without_secrets(self):
+        source = self.root / "config" / "vesselstack.env"
+        source.write_bytes(b"SECURE_APP_ACCESS=false\nCONTROL_PANEL_HOST=127.0.0.1")
+        (self.root / "config" / "boat-chat.env").write_text(
+            "BOAT_CHAT_HOST=192.168.10.20\nBOAT_CHAT_PASSPHRASE_HASH=secret-hash\n"
+        )
+        snapshot, host = secure_access._recovery_settings(self.root, source)
+        self.assertEqual("192.168.10.20", host)
+        self.assertTrue(snapshot.endswith(b"\nBOAT_CHAT_HOST=192.168.10.20\n"))
+        self.assertNotIn(b"secret-hash", snapshot)
+
+    def test_recovery_snapshot_does_not_duplicate_boat_chat_host(self):
+        source = self.root / "config" / "vesselstack.env"
+        source.write_bytes(b"BOAT_CHAT_HOST=127.0.0.1\n")
+        (self.root / "config" / "boat-chat.env").write_text("BOAT_CHAT_HOST=192.168.10.20\n")
+        snapshot, host = secure_access._recovery_settings(self.root, source)
+        self.assertIsNone(host)
+        self.assertEqual(source.read_bytes(), snapshot)
 
 
 if __name__ == "__main__":
