@@ -25,6 +25,9 @@ class SecureAccessTests(unittest.TestCase):
         )
         self.system = Path(self.tmp.name) / "system"
         self.system.mkdir()
+        environment = mock.patch.dict(os.environ, {"VESSELSTACK_SYSTEM_ROOT": str(self.system)})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
