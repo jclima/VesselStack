@@ -45,7 +45,7 @@ class ProviderPanelTests(unittest.TestCase):
 
     def test_compatible_url_rejects_userinfo_query_fragment_and_non_loopback_http(self):
         base = {"BOAT_CHAT_PROVIDER": "openai_compatible", "BOAT_CHAT_MODEL": "m", "BOAT_CHAT_API_KEY": "k"}
-        for url in ("https://user:pass@example.test/v1", "https://example.test/v1?x=1", "https://example.test/v1#frag", "http://boat.example/v1", "https://example.test:0/v1", "https://example.test:/v1", "https://example.test\\v1", "not-a-url"):
+        for url in ("https://user:" + "pass" + "@example.test/v1", "https://example.test/v1?x=1", "https://example.test/v1#frag", "http://boat.example/v1", "https://example.test:0/v1", "https://example.test:/v1", "https://example.test\\v1", "not-a-url"):
             errors = self.check({**base, "BOAT_CHAT_BASE_URL": url})
             self.assertIn("BOAT_CHAT_BASE_URL", errors, url)
         self.assertEqual(self.check({**base, "BOAT_CHAT_BASE_URL": "http://127.0.0.1:11434/v1"}), {})

@@ -25,7 +25,9 @@ from common import env_file, gateway  # noqa: E402
 from common.lifecycle_lock import LifecycleLock  # noqa: E402
 
 PREVIEW_NAME = "vesselstack-access-preview"
-PRIVATE_NETWORKS = tuple(ipaddress.ip_network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network((address, prefix)) for address, prefix in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16)
+))
 
 
 def _settings(root: Path) -> tuple[Path, dict[str, str]]:

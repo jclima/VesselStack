@@ -82,7 +82,7 @@ Open [Uptime Kuma on this device](http://127.0.0.1:3001), create an administrato
 
 **Dockge for administrators**
 
-This installation flow is unreleased after 0.16.0.
+This installation flow is included in 0.17.0.
 
 Dockge lets you create your own Docker Compose projects. Anyone who controls Dockge can control the whole boat computer through the Docker socket, including VesselStack settings and data. A separate folder helps avoid mistakes but provides no security isolation. Use a separate host if you need isolation. Do not import VesselStack’s generated Compose project, run custom projects during managed changes to the same resources, or share administrator access.
 
@@ -90,7 +90,7 @@ With secure app access ready, use **Apps → App Store → Advanced → Dockge �
 
 When installation succeeds, select **Set up Dockge**. Dockge opens through the secure gateway so its native first-run screen can create the first administrator. Use a new password that is different from the Control Panel password. If you close the tab or the handoff is interrupted, return to **Apps → Installed → Dockge → Open** and enter the panel passphrase again.
 
-For the optional SSH fallback on an older 0.16.0 installation, run the following command on your computer.
+For the optional SSH fallback on an older 0.16.0 (or earlier) installation, run the following command on your computer.
 
 ```sh
 ssh -N -L 5001:127.0.0.1:5001 USER@HOST

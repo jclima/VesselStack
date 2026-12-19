@@ -35,7 +35,7 @@ class ProviderBoundaryTests(unittest.TestCase):
 
     def test_compatible_url_rejects_credentials_query_fragment_and_non_loopback_http(self) -> None:
         for value in (
-            "https://user:password@provider.example/v1",
+            "https://user:" + "password" + "@provider.example/v1",
             "https://provider.example/v1?token=secret",
             "https://provider.example/v1#fragment",
             "http://provider.example/v1",

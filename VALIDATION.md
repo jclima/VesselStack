@@ -1,5 +1,29 @@
 # Validation
 
+## 0.17.0 release validation
+
+**Offline migration.** An isolated ARM64 Debian 12 machine ran the candidate
+runtime with synthetic credentials, a separate network client and a blocked
+uplink. The empty Docker 29 image store loaded 13 verified images from the
+matching development bundle. A direct managed Signal K connection blocked
+both preparation and activation. A forced gateway startup failure restored
+the previous Control Panel and Boat Chat addresses. After removing the fault,
+the switch completed, retaining the preview certificate authority and closing
+the old direct ports. The lab used the normal systemd credential and hardening
+settings in place of the container host’s overrides.
+
+**Private apps.** Dockge and Uptime Kuma installed offline through Apps.
+Local name discovery, HTTPS access, single-use launch tickets and access
+after a service restart passed. Signing out ended access to both apps and
+Signal K. Scheduled backups stayed off.
+
+**Device checks.** The Raspberry Pi passed the focused recovery, image,
+gateway and Signal K checks. The owner confirmed that Safari on a physical
+iPhone opened the existing lab’s secure Apps page without a warning after
+certificate verification and installation. That Pi already had HTTPS enabled.
+The full migration ran in the isolated lab. The release version was assigned
+after the rehearsal. Rebuild offline bundles for 0.17.0.
+
 ## 0.16.0 release validation
 
 Scheduled backups remained off throughout release validation.

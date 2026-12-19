@@ -95,7 +95,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 ## Backup & recovery
 
-In 0.16.0, open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
+Open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
 
 **Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 automatic copies to keep (default 2). Manual and update copies are kept separately. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
 
@@ -111,24 +111,20 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### 0.16.0
+### 0.17.0
 
-In **Control Panel → Backups**, choose when to back up and how many automatic
-copies to keep. The default is 2, with 1–365 allowed. On a phone, **Back up
-now** fills the available width. Each copy shows where it is saved. Expand
-**Storage options** to change the destination. Manual and update copies are
-kept separately. Upgrades preserve your schedule. New installations leave it
-off. A verified restore reinstates the archived controller automatically and
-keeps the configured cooling limit in place during recovery.
+On an existing installation, open **Apps → Set up secure app access** to try
+HTTPS before switching. Check instruments that connect directly to Signal K,
+including any that are switched off. Once secure access is on, install Dockge
+from **App Store → Advanced**. It can control the entire boat computer.
 
-VesselStack 0.16.0 is the current release. The lab upgrade and mobile review
-passed. Physical-phone setup, recovery from an independently stored drive,
-fresh-media installation, and live instrument readings remain important
-follow-up checks. Keep independent instruments available during maintenance.
+Keep a verified backup and independent instruments available during maintenance.
+Upgrades preserve your backup schedule. New installations leave it off.
+Rebuild offline bundles for this version.
 
-[VesselStack 0.16.0](https://github.com/jclima/VesselStack/releases/tag/v0.16.0) adds the owner-friendly Backup & Recovery view and mobile improvements. Read the [release notes](CHANGELOG.md#0160---2026-12-18) and [upgrade guide](docs/UPDATING.md#upgrading-to-0160) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the current release.
-
-The installed 0.15.0 lab build upgraded to 0.16.0 and, after the retention revision was reapplied, recovered all seven running containers and 14 active VesselStack units. Scheduled backups stayed off. See [validation](VALIDATION.md#0160-release-validation).
+Read the [release notes](CHANGELOG.md#0170---2026-12-18),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0170) and
+[validation results](VALIDATION.md#0170-release-validation).
 
 In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
@@ -136,7 +132,7 @@ timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the
 Telegram chat bot (`TELEGRAM_ENABLE`).
 
-**Unreleased after 0.16.0.** The **Settings → AI provider** section
+**In 0.17.0.** The **Settings → AI provider** section
 keeps the primary and fallback choices together. **Local (offline)** keeps
 answer generation on the boat. Hosted providers may charge fees and send the
 allowed context off the boat. Keys are write-only. Saving never calls a

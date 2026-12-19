@@ -528,7 +528,7 @@ A reminder can survive a refresh, but it cannot tell you what another device app
 - The **Boat Chat** section includes provider choices and provider-specific
   fields. **Advanced** contains less common ports, firewall lists and custom
   web addresses.
-- **Unreleased after 0.16.0.** The **AI provider** section keeps the primary
+- **In 0.17.0.** The **AI provider** section keeps the primary
   and fallback choices together. **Local (offline)** keeps answers on the boat.
   Hosted providers can incur fees and send the allowed prompt context off the
   boat. Provider keys remain write-only and the panel shows only whether a key

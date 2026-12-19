@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## Unreleased
 
+No unreleased changes.
+
+## 0.17.0 - 2026-12-18
+
 - **Offline installation and recovery.** Verify Docker 29’s untagged image
   indexes against the release pins and target platform. On Debian 12 the
   gateway now checks HTTPS from its own credential context before reporting

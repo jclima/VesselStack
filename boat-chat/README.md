@@ -109,7 +109,7 @@ Purpose-built telemetry questions are also answered deterministically before any
 Open **More** then **Settings** in the web app (it opens only after the current values have loaded). The interface is described in [Boat Chat setup](../docs/BOAT_CHAT.md#a-tour-of-the-interface). The page shows Models, Budgets and the provider sections; **Advanced** holds Telegram and the Server section with the **Access code** and **Admin code**. Settings configures:
 
 - Primary and fallback providers and models, all via dropdowns. Model dropdowns are provider-aware: Ollama lists the models actually installed (live from `/api/tags`), other providers show curated suggestions, and a `Custom...` entry accepts any exact model ID. Suggestions come from `GET /api/models`.
-- **Unreleased after 0.16.0.** The **AI provider** section keeps a friendly
+- **In 0.17.0.** The **AI provider** section keeps a friendly
   primary and fallback choice together. Choose **Local (offline)** to keep
   answer generation on the boat. Hosted providers may charge fees and send the
   allowed prompt context off the boat. The save screen explains that impact.
