@@ -49,6 +49,7 @@ const state = {
   rollbackPath: "",
   openSections: new Set(),
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
+  secureAccess: { data: null, loading: false, request: 0, error: "" },
   backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
 };
 
@@ -66,6 +67,15 @@ const escapeHtml = (value) => String(value ?? "")
   .replaceAll("'", "&#039;");
 
 const signedIn = () => Boolean(state.token || state.device);
+
+// This key is deliberately not part of state, storage, operation history, or
+// status responses. It exists only until the owner completes this setup flow
+// (or the session changes).
+let dockgeSetupKey = "";
+let dockgeSetupSession = 0;
+let dockgeSetupReady = false;
+let dockgeSetupOperationId = null;
+let dockgeSetupPresentedOperationId = null;
 
 function isLoopback(host) {
   return /^(?:localhost|127(?:\.\d+){3}|\[?::1\]?)$/i.test(host);
@@ -116,7 +126,7 @@ const OPTION_LABELS = {
   HOMEPAGE_COLUMNS: { compact: "2", standard: "3 (default)", wide: "4" },
   HOMEPAGE_CLOCK: { "24h": "24-hour", "12h": "12-hour", hidden: "Hidden" },
   SIGNALK_MODE: { docker: "Docker (recommended)", existing: "Existing server", native: "Native (on this Pi)" },
-  PROVIDER: { "": "None", local: "Local (built-in)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "OpenAI", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama", openai_compatible: "OpenAI-compatible API" },
+  PROVIDER: { "": "None", local: "Local (built-in, offline)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "OpenAI", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama", openai_compatible: "Other OpenAI-compatible service" },
 };
 const DIMENSION_KEYS = { BOAT_LOA_M: "loa", BOAT_BEAM_M: "beam" };
 const METRES_PER_FOOT = 0.3048;
@@ -455,9 +465,12 @@ function lock(force = false) {
   if (state.device || state.token) api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
   state.token = "";
   state.device = "";
+  dockgeSetupKey = ""; dockgeSetupSession = 0; dockgeSetupReady = false; dockgeSetupOperationId = null; dockgeSetupPresentedOperationId = null;
   forgetDevice();
   state.session += 1;
   state.saving = false;
+  state.secureAccess.data = null;
+  $("#secure-access-root")?.replaceChildren();
   state.config = null;
   state.backups = { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null };
   $("#backup-history").replaceChildren();
@@ -545,8 +558,10 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps", "backups"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
     else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+    if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0);
+    if (requestedTab !== "settings" && !$("#settings").hidden) loadSecureAccess();
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -562,6 +577,8 @@ async function unlock() {
 }
 
 function requireReauth(message) {
+  state.secureAccess.data = null;
+  $("#secure-access-root")?.replaceChildren();
   state.reauthDirty = isConfigDirty();
   clearTimeout(state.poller);
   clearTimeout(state.reconnectTimer);
@@ -569,6 +586,7 @@ function requireReauth(message) {
   state.reconnectTimer = null;
   state.token = "";
   state.device = "";
+  dockgeSetupKey = ""; dockgeSetupSession = 0; dockgeSetupReady = false; dockgeSetupOperationId = null; dockgeSetupPresentedOperationId = null;
   forgetDevice();
   state.session += 1;
   state.pendingOperation = null;
@@ -838,7 +856,7 @@ function selectTab(name, options = {}) {
       window.scrollTo(0, 0);
     }
   }
-  if (name === "settings") updateScrollSpy();
+  if (name === "settings") { updateScrollSpy(); loadSecureAccess(); }
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -1137,6 +1155,123 @@ async function performBackupAction(action, id) {
 
 // ---------------------------------------------------------------- Apps
 
+const secureAccessData = () => state.secureAccess.data || {};
+const secureAccessDirtyGuard = () => isConfigDirty()
+  ? "Save or discard your unsaved Settings changes before preparing secure app access."
+  : "";
+const secureAccessMatrix = (modules) => {
+  const matrix = Array.isArray(modules) ? modules : modules?.qr?.matrix;
+  if (!Array.isArray(matrix) || !matrix.length || !matrix.every(row => Array.isArray(row))) return "";
+  return `<table class="secure-qr" role="img" aria-label="QR code for secure app access">${matrix.map(row => `<tr>${row.map(cell => `<td class="${cell ? "on" : "off"}"></td>`).join("")}</tr>`).join("")}</table>`;
+};
+const secureAccessLink = (value) => {
+  const raw = String(value || "");
+  if (!/^https:\/\//i.test(raw)) return "";
+  try { const url = new URL(raw); url.searchParams.set("tab", "settings"); url.hash = "secure-app-access"; return url.toString(); } catch (_error) { return ""; }
+};
+function renderSecureAccess() {
+  const root = $("#secure-access-root");
+  if (!root) return;
+  const d = secureAccessData();
+  const error = state.secureAccess.error;
+  if (state.secureAccess.loading && !d.state) { root.innerHTML = "<p class=muted>Checking secure app access…</p>"; return; }
+  if (error) { root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2><p class="app-alert">${escapeHtml(error)}</p><button type="button" data-secure-access-retry>Try again</button>`; return; }
+  const addresses = Array.isArray(d.addresses) ? d.addresses.filter(value => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(value))) : [];
+  if (d.state === "unavailable") {
+    root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2><p>Secure app access needs attention.</p>${(d.blockers || []).map(item => `<p class=small>${escapeHtml(item)}</p>`).join("")}<button type="button" data-secure-access-retry>Check again</button>`;
+    return;
+  }
+  const ready = d.state === "ready" && d.secure === true;
+  const managed = d.mode === "docker" || d.mode === "native";
+  const needsPassword = !d.passphrase_set;
+  const blocked = Boolean(d.blockers?.length || secureAccessDirtyGuard() || needsPassword);
+  const retry = '<button type="button" data-secure-access-retry>Check again</button>';
+  const cancel = '<button type="button" data-secure-access-cancel>Cancel preparation</button>';
+  const link = escapeHtml(secureAccessLink(d.url));
+  const notes = [...(d.blockers || []), ...(d.warnings || [])];
+  if (isConfigDirty()) notes.push(secureAccessDirtyGuard());
+  if (needsPassword) notes.push("Set a Control Panel passphrase on the boat computer first. Keep your passphrase off this HTTP connection.");
+  const notice = notes.map(item => `<p class="small app-alert">${escapeHtml(item)}</p>`).join("");
+  let action;
+  if (d.state === "enabled") {
+    action = `<p>Secure app access is on. Open private apps from the secure Control Panel on your boat’s Wi-Fi.</p>
+      ${d.secure ? '<button type="button" class="primary" data-tab-link="apps">Open Apps</button>' :
+      `<a href="${link}" target="_blank" rel="noopener noreferrer">Open secure Control Panel ↗</a>`}`;
+  } else if (d.state === "off") {
+    const choices = addresses.length > 1
+      ? `<label for="secure-access-bind">Boat Wi-Fi address</label><select id="secure-access-bind">${addresses.map(address => `<option${address === (addresses.includes(location.hostname) ? location.hostname : d.bind) ? " selected" : ""}>${escapeHtml(address)}</option>`).join("")}</select>`
+      : `<p class="small">Boat Wi-Fi address · <span class="mono">${escapeHtml(addresses[0] || "Not detected")}</span></p>`;
+    action = `<p>Try a temporary HTTPS setup link for 30 minutes. Your current Control Panel stays available until you confirm the switch. Setup may need internet to download missing components.</p>
+      <div class="secure-access-fields">${choices}</div>${notice}
+      <button type="button" class="primary" data-secure-access-prepare ${blocked ? "disabled" : ""}>Prepare secure access</button>
+      ${blocked ? retry : ""}`;
+  } else if (ready) {
+    action = `<div class="secure-maintenance"><strong>Choose a time when safely docked</strong>
+      <p>This applies all saved settings and restarts services. Direct web links, including Home Assistant on port 8123, will stop working. Use Apps instead.</p>
+      <p>${managed ? "Check instruments that are switched off, too. We can only detect connected devices." : "Your external Signal K server stays unchanged."}</p></div>
+      ${notice}
+      ${blocked ? retry : `<label for="secure-access-passphrase">Current Control Panel passphrase</label>
+        <input id="secure-access-passphrase" type="password" autocomplete="current-password">
+        ${managed ? '<label class="sw secure-ack"><input id="secure-access-signalk" type="checkbox"><span class="track"></span><span class="txt">I’ve checked my instruments. They will lose direct access to Signal K on port 3000.</span></label>' : ""}
+        <button type="button" class="primary" data-secure-access-enable>Enable secure app access</button>`}
+      ${cancel}`;
+  } else if (d.state === "ready") {
+    action = `<p>Try the secure connection before switching. The setup link lasts 30 minutes.</p>
+      <div class="secure-link">${secureAccessMatrix(d.modules)}<div>
+      <strong>1. Trust your boat’s certificate</strong>
+      <p><a href="${escapeHtml(d.setup_url)}" target="_blank" rel="noopener noreferrer">Open setup instructions ↗</a> or scan the code on another device.</p>
+      <p class="small">Before trusting the certificate, compare its fingerprint with the one on your boat computer. Stop if they differ.</p>
+      <details><summary>How to check the fingerprint</summary>
+      <p>Run this on the boat computer and compare the result with the downloaded certificate.</p>
+      <code>sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint</code>
+      <p>Expected fingerprint</p><code>${escapeHtml(d.fingerprint || "")}</code></details>
+      </div></div>
+      <strong>2. Sign in securely</strong>
+      <p><a href="${link}" target="_blank" rel="noopener noreferrer">Open HTTPS Settings ↗</a> and sign in there. Stop if your browser shows a certificate warning.</p>
+      ${notice}${cancel} ${retry}`;
+  } else {
+    action = retry;
+  }
+  root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2>${action}`;
+}
+async function loadSecureAccess() {
+  if (!signedIn()) return;
+  const request = ++state.secureAccess.request;
+  state.secureAccess.loading = true; state.secureAccess.error = ""; renderSecureAccess();
+  try {
+    const data = await api("/api/secure-access");
+    if (request !== state.secureAccess.request || !signedIn()) return;
+    state.secureAccess.data = data || {};
+  } catch (error) {
+    if (request !== state.secureAccess.request || !signedIn()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    state.secureAccess.error = error.message;
+  } finally { if (request === state.secureAccess.request) { state.secureAccess.loading = false; renderSecureAccess(); } }
+}
+async function secureAccessOperation(action) {
+  const d = secureAccessData();
+  if (action !== "cancel" && secureAccessDirtyGuard()) { toast(secureAccessDirtyGuard(), true); return; }
+  if (["prepare", "enable"].includes(action) && d.blockers?.length) { toast("Resolve the secure access checks before continuing.", true); return; }
+  const bind = $("#secure-access-bind")?.value || d.bind || d.addresses?.[0] || "";
+  const mode = d.mode;
+  const body = { bind, mode, confirmed: true };
+  if (action === "enable") {
+    const passphraseInput = $("#secure-access-passphrase");
+    const passphrase = passphraseInput?.value || "";
+    if (!passphrase) { toast("Enter your current Control Panel passphrase.", true); return; }
+    if ((mode === "docker" || mode === "native") && !$("#secure-access-signalk")?.checked) { toast("Acknowledge the managed Signal K interruption before enabling.", true); return; }
+    body.passphrase = passphrase;
+    if (passphraseInput) passphraseInput.value = "";
+    if (mode === "docker" || mode === "native") body.accept_signalk = true;
+  }
+  await startOperation(body, { path: `/api/secure-access/${action}`, label: `secure access ${action}`, onAccepted: () => {
+    if (action === "enable") {
+      $("#secure-access-root").innerHTML = `<h2 id="secure-access-title">Switching to secure access</h2>
+        <p>Services will restart. Give them a few minutes, then <a href="${escapeHtml(secureAccessLink(d.url))}">reopen the secure Control Panel</a>. If the switch failed, return to your previous address.</p>`;
+    }
+  } });
+}
+
 const APP_STATUS_WORDS = { running: "Running", stopped: "Stopped", disabled: "Disabled", starting: "Starting", unhealthy: "Needs attention", unknown: "Status unknown" };
 const appStatus = (item) => item.status || (item.installed ? "unknown" : "disabled");
 const appName = (item) => item.label || item.name || item.id;
@@ -1179,18 +1314,21 @@ function renderAppGateway() {
   const node = $("#apps-gateway");
   const gateway = appGateway();
   if (!node) return;
-  if (!gateway?.enabled) {
-    node.innerHTML = "<div class=msg><strong>Want to open private apps here?</strong> Choose Secure app access during VesselStack setup to use them on your boat’s Wi-Fi.</div>";
+  if (!gateway || typeof gateway.enabled !== "boolean") {
+    node.hidden = true;
+  } else if (!gateway.enabled) {
+    node.innerHTML = "<div class=msg><strong>Secure app access is off.</strong><p>Prepare it from Settings when you are ready to open apps from another phone or computer on the private Wi-Fi.</p><button type=\"button\" class=\"primary\" data-secure-access-open>Set up secure app access</button></div>";
     node.hidden = false;
   } else if (gateway.unavailable) {
     node.textContent = "Secure app access needs attention. Check the last installation in Updates before opening apps.";
     node.hidden = false;
   } else if (!gateway.secure) {
     node.innerHTML = `<div class="msg"><strong>Open apps on your boat’s Wi-Fi</strong>
+      <p><a class="button primary" href="${escapeHtml(gateway.url)}" target="_blank" rel="noopener noreferrer">Open secure panel ↗</a></p>
       <p>First time here? <a href="${escapeHtml(gateway.setup_url)}" target="_blank" rel="noopener noreferrer">Set up secure access</a>.
       Check the certificate against the code on your installation screen before trusting it.</p>
       <details><summary>Show certificate fingerprint</summary><code>${escapeHtml(gateway.fingerprint?.match(/.{1,4}/g)?.join(" ") || "Unavailable")}</code></details>
-      <a class="button primary" href="${escapeHtml(gateway.url)}" target="_blank" rel="noopener noreferrer">Open secure panel ↗</a></div>`;
+      </div>`;
     node.hidden = false;
   } else node.hidden = true;
 }
@@ -1249,7 +1387,27 @@ function appButton(item, action) {
     aria-label="${label} ${escapeHtml(item.label)}" ${state.busy ? "disabled" : ""}>${label}</button>`;
 }
 
+function dockgeInstallButton(item) {
+  if (item.id !== "dockge" || !item.dockge_install) return "";
+  const label = item.retained || item.status === "stopped" ? "Enable" : "Install";
+  return `<button type="button" class="primary" data-dockge-install aria-label="${label} Dockge">${label}</button>`;
+}
+
+function dockgeSetupButton(item) {
+  if (item.id !== "dockge" || !dockgeSetupReady || !dockgeSetupKey || dockgeSetupSession !== state.session) return "";
+  return `<button type="button" class="primary" data-dockge-setup aria-label="Set up Dockge">Set up Dockge</button>`;
+}
+
+function renderDockgeSetupNext() {
+  const node = $("#dockge-setup-next");
+  if (!node) return;
+  const visible = dockgeSetupReady && dockgeSetupKey && dockgeSetupSession === state.session;
+  node.hidden = !visible;
+  if (visible) node.innerHTML = `<div class="msg"><strong>Dockge is ready for its first sign-in.</strong><br><span>Choose a new administrator password in Dockge, separate from your VesselStack panel password. If you leave setup, return to Installed → Dockge → Open.</span><br><button type="button" class="primary" data-dockge-setup>Set up Dockge</button></div>`;
+}
+
 function appOpen(item) {
+  if (item.id === "dockge" && dockgeSetupReady) return "";
   if (secureAppLaunch(item)) return `<button type="button" class="app-open" data-app-open="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(item.label)} in a new tab">Open <span aria-hidden="true">↗</span></button>`;
   const launch = item.status === "running" && appLaunchUrl(item);
   return launch ? `<a class="app-open" href="${launch}" aria-label="Open ${escapeHtml(item.label)} in a new tab"
@@ -1266,7 +1424,7 @@ function appCard(item) {
     <div class="app-card-foot">
       ${appStatusMarkup(item)}
       <button type="button" class="quiet" data-app-detail="${id}" aria-label="${name} details">Details</button>
-      ${primary ? appButton(item, primary) : appOpen(item)}
+      ${dockgeSetupButton(item)}${dockgeInstallButton(item)}${primary ? appButton(item, primary) : appOpen(item)}
     </div>
   </article>`;
 }
@@ -1298,6 +1456,7 @@ function renderApps() {
       + group("Already installed", installed)
     : group("Check these apps", attention) + group(attention.length ? "Other apps" : "", installed.filter(item => !attention.includes(item)));
   grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
+  renderDockgeSetupNext();
   renderAppDetail();
 }
 
@@ -1324,7 +1483,8 @@ function renderAppDetail() {
     <h2 id="app-detail-title" tabindex="-1">${escapeHtml(appName(item))}</h2></div>${appStatusMarkup(item)}</div>
     <p>${escapeHtml(item.description)}</p>
     ${problem ? `<p class="app-alert">${escapeHtml(problem)}</p>` : ""}
-    <div class="app-actions">${appOpen(item)}${actions.filter(a => ["add", "start"].includes(a)).map(a => appButton(item, a)).join("")}${settings}</div>
+    <div class="app-actions">${dockgeSetupButton(item)}${dockgeInstallButton(item)}${appOpen(item)}${actions.filter(a => ["add", "start"].includes(a)).map(a => appButton(item, a)).join("")}${settings}</div>
+    ${item.id === "dockge" && !item.dockge_install && !item.installed ? `<p class="app-alert">${appGateway()?.secure && item.dockge_passphrase_set === false ? "Set a panel passphrase in Settings → Sign-in first. " : ""}Dockge installation is available when secure app access is ready. Follow the secure app access guidance above, then return here.</p>` : ""}
     ${appSetupSteps(item)}
     ${metrics.length ? `<dl class="app-metrics">${metrics.map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(String(v))}</dd></div>`).join("")}</dl>` : ""}
     <dl class="app-facts">${facts.filter(([,v]) => v).map(([k,v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
@@ -1384,17 +1544,99 @@ async function openSecureApp(id) {
     popup.document.body.textContent = "Opening " + appName(item) + " securely…";
     const result = await api("/api/apps/open", { method: "POST", body: JSON.stringify({ app: id, passphrase }) });
     if (!result.ticket || !result.url) throw new Error("The secure app gateway did not return a complete launch reply. Try again.");
-    const target = new URL(result.url);
-    const expected = new URL("/__vs/open", gateway.url);
-    expected.hostname = expected.hostname.replace(/\.local$/, `-${id}.local`);
-    if (expected.protocol !== "https:" || expected.port !== "9443" || !expected.hostname.endsWith(".local") || target.href !== expected.href) throw new Error("The secure app gateway returned an unexpected launch address. Try again.");
-    const form = popup.document.createElement("form"); form.method = "POST"; form.action = target.toString(); form.target = "_self"; form.hidden = true;
-    const ticket = popup.document.createElement("input"); ticket.type = "hidden"; ticket.name = "ticket"; ticket.value = String(result.ticket); form.appendChild(ticket);
-    popup.document.body.appendChild(form); form.submit();
+    submitGatewayLaunch(popup, result, gateway, id);
   } catch (error) {
     popup.close?.();
     if (error.status === 401) requireReauth("Your session ended.");
     else appNotice(error.message || "Could not open this app securely. Try again.", "fail");
+  }
+}
+
+function submitGatewayLaunch(popup, result, gateway, id) {
+  if (!result?.ticket || !result?.url) throw new Error("The secure app gateway did not return a complete launch reply. Try again.");
+  const target = new URL(result.url);
+  const expected = new URL("/__vs/open", gateway.url);
+  expected.hostname = expected.hostname.replace(/\.local$/, `-${id}.local`);
+  if (expected.protocol !== "https:" || expected.port !== "9443" || !expected.hostname.endsWith(".local") || target.href !== expected.href) throw new Error("The secure app gateway returned an unexpected launch address. Try again.");
+  const form = popup.document.createElement("form"); form.method = "POST"; form.action = target.toString(); form.target = "_self"; form.hidden = true;
+  const ticket = popup.document.createElement("input"); ticket.type = "hidden"; ticket.name = "ticket"; ticket.value = String(result.ticket); form.appendChild(ticket);
+  popup.document.body.appendChild(form); form.submit();
+}
+
+function askDockgeInstall() {
+  const dialog = $("#dockge-install-dialog");
+  if (!dialog || dialog.open) return Promise.resolve(null);
+  const opener = document.activeElement;
+  const passphrase = $("#dockge-install-passphrase");
+  const consent = $("#dockge-host-access");
+  const error = $("#dockge-install-error");
+  const submit = $("#dockge-install-submit");
+  consent.checked = false; passphrase.value = ""; error.hidden = true; error.textContent = ""; submit.disabled = false;
+  return new Promise((resolve) => {
+    let answer = null;
+    dialog.onclose = () => {
+      dialog.onclose = null;
+      passphrase.value = "";
+      const target = opener && opener.isConnected !== false ? opener : null;
+      target?.focus?.();
+      resolve(answer);
+    };
+    $("#dockge-install-cancel").onclick = () => dialog.close("cancel");
+    $("#dockge-install-form").onsubmit = (event) => {
+      event.preventDefault();
+      if (!consent.checked) { error.textContent = "Confirm Dockge's whole-computer access before installing."; error.hidden = false; consent.focus(); return; }
+      if (!passphrase.value) { error.textContent = "Enter your VesselStack panel passphrase."; error.hidden = false; passphrase.focus(); return; }
+      answer = { passphrase: passphrase.value, accept_host_access: true };
+      dialog.close("ok");
+    };
+    dialog.returnValue = "";
+    dialog.showModal();
+    consent.focus();
+  });
+}
+
+async function installDockge() {
+  const item = appById("dockge");
+  if (!item || !item.dockge_install || state.busy) return;
+  const session = state.session;
+  const answer = await askDockgeInstall();
+  if (!answer || session !== state.session || !signedIn()) return;
+  // Clear the passphrase before doing any network work. It is never included
+  // in an operation object, shared state, logs, or browser storage.
+  const body = { passphrase: answer.passphrase, accept_host_access: true };
+  answer.passphrase = "";
+  await startOperation(body, {
+    path: "/api/apps/dockge/install", label: "install dockge",
+    onAccepted: (reply) => {
+      if (session !== state.session || !signedIn()) return;
+      dockgeSetupReady = false;
+      dockgeSetupOperationId = Number(reply?.operation?.id ?? reply?.id) || null;
+      if (typeof reply?.setup_key === "string" && reply.setup_key) {
+        dockgeSetupKey = reply.setup_key;
+        dockgeSetupSession = session;
+      }
+    },
+  });
+}
+
+async function setupDockge() {
+  if (!dockgeSetupKey || dockgeSetupSession !== state.session || state.busy) return;
+  const gateway = appGateway();
+  const popup = window.open("", "_blank");
+  if (!popup) { appNotice("Your browser blocked the new tab. Allow pop-ups for this Control Panel, then try again.", "fail"); return; }
+  try {
+    popup.opener = null; popup.document.title = "Opening Dockge"; popup.document.body.textContent = "Opening Dockge securely…";
+    const key = dockgeSetupKey;
+    const result = await api("/api/apps/dockge/setup", { method: "POST", body: JSON.stringify({ setup_key: key }) });
+    submitGatewayLaunch(popup, result, gateway, "dockge");
+    dockgeSetupKey = ""; dockgeSetupReady = false; dockgeSetupOperationId = null;
+    renderDockgeSetupNext();
+    renderApps();
+  } catch (error) {
+    popup.close?.();
+    if (error.status >= 400 && error.status < 500) { dockgeSetupKey = ""; dockgeSetupReady = false; dockgeSetupOperationId = null; renderApps(); }
+    if (error.status === 401) requireReauth("Your session ended.");
+    else appNotice(error.message || "Could not open Dockge securely. Try again.", "fail");
   }
 }
 
@@ -1768,7 +2010,8 @@ function componentCard(component) {
   const more = canMenu ? `<button type="button" class="more" aria-haspopup="true" aria-expanded="${state.menuOpen === component.id}" aria-label="More actions for ${name}" data-more="${id}" data-fk="${id}-more">&#8943;</button>` : "";
   const menu = canMenu && state.menuOpen === component.id
     ? `<div class="menu" role="group" aria-label="More actions for ${name}"><p class="stat">Disable turns ${name} off and keeps it off, including after a restart or Start all. It stops ${name}, removes its container and marks it disabled. You can enable it again any time; your saved data is kept.</p><button type="button" data-disable="${id}" data-fk="${id}-disable">Disable…</button></div>` : "";
-  const configure = component.section && status !== "disabled" ? `<button type="button" class="cfg" data-configure-section="${escapeHtml(component.section)}" data-fk="${id}-configure">Configure</button>` : "";
+  const configureSection = component.id === "boat-chat" ? "AI provider" : component.section;
+  const configure = configureSection && status !== "disabled" ? `<button type="button" class="cfg" data-configure-section="${escapeHtml(configureSection)}" data-fk="${id}-configure">Configure</button>` : "";
   const detailText = safeComponentDetail(component.detail ?? component.last_error ?? component.lastError);
   const detail = detailText ? `<span class="detail">${escapeHtml(detailText)}</span>` : "";
   const leftover = component.still_running ? `<p class="note">Still running although it is turned off.</p>` : "";
@@ -1854,6 +2097,7 @@ const OPERATION_TEXT = {
   "bootstrap-history": ["Setting up history storage…", "History storage is set up", "History storage setup failed", "Check the details, then try again. It is safe to run again."],
   update: ["Backing up, then updating from the folder…", "Update finished", "Update failed", "Nothing further was changed once it failed; check the details before trying again."],
   "restart-panel": ["Restarting the Control Panel…", "Control Panel restarted", "Control Panel restart failed", "Check the details, then try again."],
+  "install dockge": ["Installing Dockge…", "Dockge installed", "Dockge installation failed", "Check the details, then try again."],
 };
 const COMPONENT_VERBS = {
   update: (n) => [`Downloading and backing up before updating ${n}…`, `${n} updated. Check it before relying on it.`, `${n} update did not pass`],
@@ -1993,9 +2237,22 @@ function renderOperation(operation) {
   const uncertain = Boolean(state.pendingOperation && !["running", "succeeded", "failed"].includes(current.state));
   setNotice("opstatus", uncertain ? "Operation status is unavailable. Controls stay locked; use Retry now or unlock again to recover the session." : "");
   state.operation = current;
+  if (current.label === "install dockge") {
+    const matchesDockgeInstall = current.id != null && current.id === dockgeSetupOperationId && dockgeSetupSession === state.session;
+    if (matchesDockgeInstall && current.state === "succeeded" && dockgeSetupKey) {
+      dockgeSetupReady = true;
+      renderDockgeSetupNext();
+      if (dockgeSetupPresentedOperationId !== current.id) {
+        dockgeSetupPresentedOperationId = current.id;
+        if (!$("#apps").hidden) setTimeout(() => $("[data-dockge-setup]")?.focus?.(), 0);
+      }
+    }
+    if (matchesDockgeInstall && current.state === "failed") { dockgeSetupKey = ""; dockgeSetupReady = false; dockgeSetupOperationId = null; renderDockgeSetupNext(); }
+  }
   if (current.id != null && (active || terminalForPending)) state.watching.add(operationKey(current));
   renderBanner(current, { active, uncertain, verificationRequired: label === "verification-required" });
   if (terminalForPending || (wasRunning && !active)) {
+    if (String(current.label || "").startsWith("secure access ")) loadSecureAccess();
     if (["backup", "install", "apply"].includes(current.label) && !$("#backups").hidden && current.id !== state.backups.refreshedOperation) {
       state.backups.refreshedOperation = current.id;
       loadBackups();
@@ -2023,8 +2280,12 @@ async function startOperation(payload, route = null) {
   setBusy(true);
   renderBanner(state.operation, { active: true, uncertain: false });
   try {
-    const operation = await api(route?.path || (payload.component ? "/api/component" : "/api/action"), { method: "POST", body: JSON.stringify(payload) });
+    const reply = await api(route?.path || (payload.component ? "/api/component" : "/api/action"), { method: "POST", body: JSON.stringify(payload) });
+    // Dockge installation returns its one-time setup key beside the normal
+    // operation. Never place that credential in the operation/status state.
+    const operation = reply?.operation && typeof reply.operation === "object" ? reply.operation : reply;
     if (session !== state.session || !signedIn()) return;
+    route?.onAccepted?.(reply);
     if (label === "apply" && state.pendingOperation !== pending) return;
     if (state.pendingOperation) state.pendingOperation.operationId = operation.id ?? null;
     renderOperation(operation);
@@ -2359,6 +2620,54 @@ const PROVIDER_FIELDS = {
   AWS_ACCESS_KEY_ID: "bedrock", AWS_SECRET_ACCESS_KEY: "bedrock", GOOGLE_API_KEY: "google", GOOGLE_CLOUD_PROJECT: "google",
 };
 
+const AI_PROVIDER_LABELS = {
+  BOAT_CHAT_PROVIDER: "Primary provider", BOAT_CHAT_FALLBACK_PROVIDER: "Fallback provider",
+  BOAT_CHAT_MODEL: "Primary model ID", BOAT_CHAT_FALLBACK_MODEL: "Fallback model ID",
+  OLLAMA_HOST: "Ollama address", BOAT_CHAT_BASE_URL: "API endpoint", BOAT_CHAT_API_KEY: "API key",
+  OPENAI_API_KEY: "OpenAI API key", AI_GATEWAY_API_KEY: "Vercel AI Gateway key",
+  AWS_REGION: "Amazon Web Services region", AWS_ACCESS_KEY_ID: "AWS access key ID", AWS_SECRET_ACCESS_KEY: "AWS secret access key",
+  GOOGLE_API_KEY: "Google Gemini API key", GOOGLE_CLOUD_PROJECT: "Google Cloud project ID",
+};
+const AI_PROVIDER_DESCRIPTIONS = {
+  BOAT_CHAT_PROVIDER: "Used first for Boat Chat questions.", BOAT_CHAT_FALLBACK_PROVIDER: "Used when the primary provider is unavailable. Local is an offline fallback.",
+  BOAT_CHAT_MODEL: "Enter the model ID exactly as your provider shows it.", BOAT_CHAT_FALLBACK_MODEL: "Enter the fallback model ID exactly as your provider shows it.",
+  BOAT_CHAT_BASE_URL: "For an OpenAI-compatible service, for example https://provider.example/v1.", BOAT_CHAT_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
+  OPENAI_API_KEY: "Write-only secret. Leave blank to keep the saved key.", AI_GATEWAY_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
+  AWS_REGION: "For example us-east-1.", AWS_ACCESS_KEY_ID: "Write-only credential. Leave blank to keep the saved value.", AWS_SECRET_ACCESS_KEY: "Write-only credential. Leave blank to keep the saved value.",
+  GOOGLE_API_KEY: "Write-only secret. Leave blank to keep the saved key.", GOOGLE_CLOUD_PROJECT: "The Google Cloud project used by Gemini.", OLLAMA_HOST: "For example http://127.0.0.1:11434.",
+};
+const aiProviderField = (spec) => AI_PROVIDER_LABELS[spec.key] ? { ...spec, label: `${AI_PROVIDER_LABELS[spec.key]}${/overridden|override/i.test(spec.description || "") ? " (saved override)" : ""}`, description: /Overridden by/i.test(spec.description || "") ? spec.description : (AI_PROVIDER_DESCRIPTIONS[spec.key] || spec.description) } : spec;
+const aiProviderGuidance = (values, fields = [], overridden = []) => {
+  const selected = [values.BOAT_CHAT_PROVIDER, values.BOAT_CHAT_FALLBACK_PROVIDER].filter(Boolean);
+  const labels = selected.map((value) => optionLabel("PROVIDER", value));
+  const hasOverride = overridden.some((key) => key === "BOAT_CHAT_PROVIDER" || key === "BOAT_CHAT_FALLBACK_PROVIDER");
+  const localOnly = selected.every((value) => value === "local") && !hasOverride;
+  const primary = optionLabel("PROVIDER", values.BOAT_CHAT_PROVIDER);
+  const fallback = optionLabel("PROVIDER", values.BOAT_CHAT_FALLBACK_PROVIDER);
+  const detail = localOnly ? "Local (built-in) keeps Boat Chat on this computer and works without internet." : `Primary: ${primary}. Fallback: ${fallback}.`;
+  const override = hasOverride ? "A saved Boat Chat override currently takes precedence for one or more provider fields. Saving that field here replaces the override." : "";
+  const providerDetail = hasOverride ? "Provider selection is currently controlled by a saved override." : detail;
+  const transport = location.protocol === "http:" && !isLoopback(location.hostname) ? "<p class=app-alert>AI provider credentials are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>" : "";
+  return `<div class="ai-provider-guidance" role="note"><strong>Boat Chat provider</strong><p>${escapeHtml(providerDetail)}</p>${override ? `<p class="override-note">${escapeHtml(override)}</p>` : ""}${localOnly && !hasOverride ? "" : "<p>Your questions and boat data may go to this provider. Fees may apply. Saving does not contact the provider.</p>"}${transport}</div>`;
+};
+let providerLastSelection = { primary: "", fallback: "" };
+function updateAiProviderGuidance() {
+  const node = $(".ai-provider-guidance");
+  if (node) node.outerHTML = aiProviderGuidance(currentSettings(), state.config?.fields || [], state.config?.overridden || []);
+}
+
+function protectAiProviderFields() {
+  const blocked = location.protocol === "http:" && !isLoopback(location.hostname);
+  const section = $(`#s-${slug("AI provider")}`);
+  if (!section) return;
+  section.classList.toggle("transport-locked", blocked);
+  section.querySelectorAll("input[name], select[name]").forEach((control) => {
+    control.disabled = blocked || control.dataset.readOnly === "true";
+    control.dataset.transportLocked = String(blocked);
+    control.setAttribute("aria-disabled", String(blocked));
+  });
+}
+
 function updateProviderFields() {
   const primary = $("#setting-BOAT_CHAT_PROVIDER")?.value;
   const fallback = $("#setting-BOAT_CHAT_FALLBACK_PROVIDER")?.value;
@@ -2374,6 +2683,30 @@ function updateProviderFields() {
   for (const [key, provider] of Object.entries(PROVIDER_FIELDS)) {
     show(key, provider === primary || provider === fallback);
   }
+}
+
+function syncProviderSelection(control) {
+  if (!control || !["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) return;
+  const role = control.name === "BOAT_CHAT_PROVIDER" ? "primary" : "fallback";
+  const modelKey = role === "primary" ? "BOAT_CHAT_MODEL" : "BOAT_CHAT_FALLBACK_MODEL";
+  const previous = providerLastSelection[role];
+  const next = control.value;
+  const model = $(`#setting-${modelKey}`);
+  if (model && next === String(state.config?.values?.[control.name] || "")) model.value = state.config?.values?.[modelKey] || "";
+  else if (model && previous !== next) model.value = "";
+  providerLastSelection[role] = next;
+  updateProviderFields();
+  updateAiProviderGuidance();
+}
+
+function markProviderEndpointChanged(control) {
+  if (control?.name !== "BOAT_CHAT_BASE_URL") return;
+  const keyField = $(`#setting-BOAT_CHAT_API_KEY`)?.closest?.(".field");
+  if (!keyField || !state.config?.values?.BOAT_CHAT_API_KEY?.configured) return;
+  const help = keyField.querySelector(".help");
+  const restored = String(control.value || "").trim() === String(state.config.values.BOAT_CHAT_BASE_URL || "").trim();
+  keyField.classList.toggle("provider-key-warning", !restored);
+  if (help) help.textContent = restored ? (AI_PROVIDER_DESCRIPTIONS.BOAT_CHAT_API_KEY || "Write-only secret. Leave blank to keep the saved key.") : "Endpoint changed. A fresh API key is required for this endpoint.";
 }
 
 function webVisibility(spec) {
@@ -2407,7 +2740,7 @@ function sectionFields(specs, values, advancedSection) {
       advanced.push(fieldMarkup({ ...spec, label: "Web page IPv4 address" }, value));
     } else if (!advancedSection && (spec.kind === "port" || ["VESSELSTACK_FIREWALL_ALLOW_TCP", "VESSELSTACK_FIREWALL_ALLOW_UDP"].includes(spec.key))) {
       advanced.push(fieldMarkup(spec, value));
-    } else regular.push(fieldMarkup(spec, value));
+    } else regular.push(fieldMarkup(aiProviderField(spec), value));
   }
   const fields = (items) => `<div class="fields">${items.join("")}</div>`;
   return fields(regular) + (advanced.length ? `<details class="disc"><summary>Advanced</summary>${fields(advanced)}</details>` : "");
@@ -2448,7 +2781,7 @@ function renderConfiguration(config) {
   const info = Object.fromEntries((config.sections || []).map((item) => [item.name, item]));
   const bySection = (name) => config.fields.filter((item) => item.section === name);
   const displaysLink = (name) => name === "Displays" ? `<p class="small"><button type="button" class="linklike" data-tab-link="displays">Choose what each display shows on the Displays tab &rarr;</button></p>` : "";
-  const body = (name) => `${displaysLink(name)}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}${sectionFields(bySection(name), config.values, info[name]?.advanced)}`;
+  const body = (name) => `${displaysLink(name)}${name === "AI provider" ? aiProviderGuidance(config.values, config.fields, config.overridden || []) : ""}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}${sectionFields(bySection(name), config.values, info[name]?.advanced)}`;
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
   const jump = `<nav class="jump" aria-label="Jump to a settings section">${common.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}${advanced.length ? `<span class="grp">Advanced</span>` : ""}${advanced.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}</nav>`;
@@ -2459,13 +2792,16 @@ function renderConfiguration(config) {
   state.dimensionUnits = config.values.BOAT_UNITS || "us_customary";
   updateDimensionFields();
   updateProviderFields();
+  providerLastSelection = { primary: config.values.BOAT_CHAT_PROVIDER || "", fallback: config.values.BOAT_CHAT_FALLBACK_PROVIDER || "" };
+  protectAiProviderFields();
   syncWebVisibility();
   renderVesselTwin(config.values);
   $("#config-form").oninput = $("#config-form").onchange = (event) => {
     const control = event.target;
     if (control.name === "BOAT_UNITS") updateDimensionFields(state.dimensionUnits);
     clearFieldError(control);
-    if (["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) updateProviderFields();
+    if (["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) syncProviderSelection(control);
+    markProviderEndpointChanged(control);
     if (["web-visibility", "VESSELSTACK_WEB_BIND_ADDRESS"].includes(control.name)) syncWebVisibility(control);
     updateConfigStatus();
   };
@@ -2528,7 +2864,7 @@ function currentSettings() {
   // Read editable controls directly: busy-state disables the form, and unchecked
   // switches are absent from FormData, so neither can be left to the browser.
   $$("#config-form input[name], #config-form select[name]").forEach((control) => {
-    if (control.dataset.readOnly === "true" || control.name === "web-visibility" || control.closest?.(".field")?.hidden) return;
+    if (control.dataset.readOnly === "true" || control.name === "web-visibility" || control.closest?.(".field")?.hidden || control.dataset.transportLocked === "true") return;
     if (control.dataset.bool === "true") settings[control.name] = String(Boolean(control.checked));
     else if (DIMENSION_KEYS[control.name]) settings[control.name] = control.value === control.dataset.dimensionShown ? control.dataset.dimensionMetres : dimensionToMetres(control.value, selectedUnits());
     else settings[control.name] = control.value;
@@ -4126,6 +4462,8 @@ $$("#backups input, #backups select").forEach((control) => control.addEventListe
 
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
 $("#apps")?.addEventListener("click", (event) => {
+  const secureAccess = event.target.closest?.("[data-secure-access-open]");
+  if (secureAccess) { selectTab("settings", { focus: true }); setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0); return; }
   const view = event.target.closest?.("[data-app-view]");
   if (view) { appNotice(""); state.apps.query = ""; $("#apps-search").value = ""; state.apps.view = view.dataset.appView; state.apps.selected = null; state.apps.details = null; renderApps(); return; }
   const close = event.target.closest?.("[data-app-close]");
@@ -4140,6 +4478,10 @@ $("#apps")?.addEventListener("click", (event) => {
   if (detail) { state.apps.returnFocus = detail.dataset.appDetail; state.apps.selected = detail.dataset.appDetail; state.apps.details = null; state.apps.eventQuery = ""; renderApps(); $("#app-detail-title")?.focus?.(); loadAppDetails(state.apps.selected); return; }
   const action = event.target.closest?.("[data-app-action]");
   if (action) { runAppAction(action.dataset.appId, action.dataset.appAction); return; }
+  const dockgeInstall = event.target.closest?.("[data-dockge-install]");
+  if (dockgeInstall) { installDockge(); return; }
+  const dockgeSetup = event.target.closest?.("[data-dockge-setup]");
+  if (dockgeSetup) { setupDockge(); return; }
   const open = event.target.closest?.("[data-app-open]");
   if (open) { openSecureApp(open.dataset.appOpen); return; }
   const settings = event.target.closest?.("[data-app-settings]");
@@ -4149,6 +4491,14 @@ $("#apps")?.addEventListener("click", (event) => {
       if (state.session === session && !$("#apps").hidden) jumpToConfiguration(settings.dataset.appSettings);
     });
   }
+});
+$("#secure-access-root")?.addEventListener("click", (event) => {
+  const target = event.target.closest?.("[data-secure-access-prepare], [data-secure-access-enable], [data-secure-access-cancel], [data-secure-access-retry]");
+  if (!target) return;
+  if (target.hasAttribute("data-secure-access-retry")) { loadSecureAccess(); return; }
+  if (target.hasAttribute("data-secure-access-cancel")) { secureAccessOperation("cancel"); return; }
+  if (target.hasAttribute("data-secure-access-enable")) { secureAccessOperation("enable"); return; }
+  if (target.hasAttribute("data-secure-access-prepare")) secureAccessOperation("prepare");
 });
 $("#apps")?.addEventListener("input", (event) => {
   if (event.target.id === "app-event-search") { const query = event.target.value.toLowerCase().trim();

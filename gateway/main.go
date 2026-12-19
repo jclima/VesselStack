@@ -339,7 +339,43 @@ func serve(dir string) error {
 			log.Fatal(e)
 		}
 	}()
+	if os.Getenv("NOTIFY_SOCKET") != "" && os.Getenv("CREDENTIALS_DIRECTORY") != "" {
+		go func() {
+			if e := runGatewayReady(); e != nil {
+				log.Fatal(e)
+			}
+			if e := systemdNotify("READY=1"); e != nil {
+				log.Fatal(e)
+			}
+		}()
+	}
 	return tlsSrv.ListenAndServeTLS("", "")
+}
+
+func systemdNotify(message string) error {
+	address := os.Getenv("NOTIFY_SOCKET")
+	if address == "" {
+		return nil
+	}
+	if strings.HasPrefix(address, "@") {
+		address = "\x00" + address[1:]
+	}
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: address, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write([]byte(message + "\n"))
+	return err
+}
+
+func runGatewayReady() error {
+	cmd := exec.Command("/usr/local/libexec/vesselstack-gateway-ready")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("secure gateway readiness failed: %w", err)
+	}
+	return nil
 }
 func main() {
 	d := os.Getenv("CREDENTIALS_DIRECTORY")

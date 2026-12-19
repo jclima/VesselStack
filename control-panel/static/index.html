@@ -122,6 +122,7 @@
         </div>
         <div id="apps-notice" class="banner info" hidden role="status"></div>
         <div id="apps-gateway" class="banner info" hidden role="status"></div>
+        <div id="dockge-setup-next" class="banner ok dockge-next" hidden role="status"></div>
         <div id="apps-grid" class="apps-grid" aria-live="polite"><p class="muted">Checking apps…</p></div>
         <section id="app-detail" class="card app-detail" hidden aria-labelledby="app-detail-title"></section>
       </section>
@@ -195,6 +196,9 @@
 
       <section id="settings" class="tab-panel" hidden>
         <div class="pagehead"><h1>Settings</h1><p><strong>Save and apply</strong> puts your settings into effect and may restart or recreate affected services. Choose <strong>Save only</strong> to apply them later. Leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p><button type="button" id="apply-saved" data-action="apply" class="primary">Apply saved settings</button></div>
+        <section id="secure-app-access" class="card secure-access-card" aria-labelledby="secure-access-title">
+          <div id="secure-access-root" aria-live="polite"><p class="muted">Checking secure app access…</p></div>
+        </section>
         <form id="config-form" class="settings" novalidate></form>
         <section class="card flat" aria-labelledby="vesseltwin-h">
           <h2 id="vesseltwin-h">VesselTwin</h2>
@@ -400,6 +404,21 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
     <ul id="backup-choice-notes" class="notes" hidden></ul>
     <p id="backup-choice-error" role="alert" class="choice-error" hidden></p>
     <div class="foot"><button type="button" id="backup-choice-cancel" autofocus>Cancel</button><button type="button" id="backup-choice-ok" class="primary"></button></div>
+  </form></dialog>
+
+  <dialog id="dockge-install-dialog" aria-labelledby="dockge-install-title"><form method="dialog" id="dockge-install-form">
+    <h2 id="dockge-install-title">Install Dockge</h2>
+    <p id="dockge-install-intro">Dockge makes it easier to manage container projects from this Control Panel.</p>
+    <div class="dockge-warning" role="note"><strong>Important before you continue</strong>
+      <ul><li>Dockge can change or delete anything on this boat computer, including VesselStack.</li>
+      <li>Anyone you trust with this Control Panel can use that access. Keep your panel passphrase private.</li>
+      <li>Create a new, unique administrator password in Dockge. Do not reuse your VesselStack or email password.</li>
+      <li>Back up your custom Dockge projects separately.</li></ul>
+    </div>
+    <label class="ack" for="dockge-host-access"><input type="checkbox" id="dockge-host-access"> <span>I allow Dockge to control the whole boat computer.</span></label>
+    <label for="dockge-install-passphrase">VesselStack panel passphrase<input id="dockge-install-passphrase" type="password" autocomplete="current-password" spellcheck="false"></label>
+    <p id="dockge-install-error" class="choice-error" role="alert" hidden></p>
+    <div class="foot"><button type="button" id="dockge-install-cancel" autofocus>Cancel</button><button type="submit" id="dockge-install-submit" class="primary">Install Dockge</button></div>
   </form></dialog>
 
   <div id="toast" role="status" aria-live="polite"><span id="toast-text"></span><button id="toast-close" type="button" aria-label="Dismiss message" hidden>Dismiss</button></div>

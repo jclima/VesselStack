@@ -860,6 +860,8 @@ def validate_settings_update(updates: dict[str, Any]) -> None:
         if key in REQUIRED_SETTING_KEYS:
             if value is not None and not str(value).strip():
                 raise ValueError(f"{key} is required and cannot be blank")
+        if key == "BOAT_CHAT_BASE_URL" and value is not None and str(value).strip():
+            validate_compatible_base_url(str(value))
     for key in ("BOAT_CHAT_PORT", "BOAT_CHAT_MAX_TOKENS", "BOAT_CHAT_CONTEXT_CHARS"):
         if key in updates and updates[key] is not None:
             text = str(updates[key]).strip()
@@ -870,11 +872,63 @@ def validate_settings_update(updates: dict[str, Any]) -> None:
         raise ValueError("BOAT_CHAT_DAILY_TOKEN_BUDGET must be a whole number of tokens (0 or empty turns it off)")
 
 
+def validate_compatible_base_url(value: str) -> str:
+    """Return a safe OpenAI-compatible origin, or reject ambiguous destinations."""
+    text = str(value).strip()
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("BOAT_CHAT_BASE_URL has malformed host or port") from exc
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.netloc
+        or not hostname
+        or "@" in parsed.netloc
+        or parsed.netloc.endswith(":")
+        or "\\" in text
+    ):
+        raise ValueError("BOAT_CHAT_BASE_URL must be an HTTPS URL (or loopback HTTP URL)")
+    if parsed.query or parsed.fragment or any(char.isspace() for char in text):
+        raise ValueError("BOAT_CHAT_BASE_URL cannot contain credentials, query, or fragment")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("BOAT_CHAT_BASE_URL has an invalid port")
+    if parsed.scheme == "http":
+        host = hostname.lower()
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = host == "localhost"
+        if not is_loopback:
+            raise ValueError("BOAT_CHAT_BASE_URL HTTP is only allowed for loopback services")
+    return text.rstrip("/")
+
+
+def _guard_compatible_key_change(current: dict[str, str], updates: dict[str, Any]) -> None:
+    """Do not silently send a saved credential to a newly selected endpoint."""
+    if "BOAT_CHAT_BASE_URL" not in updates:
+        return
+    old_url = current.get("BOAT_CHAT_BASE_URL", os.environ.get("BOAT_CHAT_BASE_URL", "")).strip()
+    new_value = updates["BOAT_CHAT_BASE_URL"]
+    new_url = "" if new_value is None else str(new_value).strip()
+    if old_url == new_url:
+        return
+    stored_key = current.get("BOAT_CHAT_API_KEY", os.environ.get("BOAT_CHAT_API_KEY", "")).strip()
+    if not stored_key:
+        return
+    replacement = updates.get("BOAT_CHAT_API_KEY", "")
+    if replacement is None or (isinstance(replacement, str) and replacement.strip()):
+        return
+    raise ValueError("Changing BOAT_CHAT_BASE_URL requires replacing or clearing BOAT_CHAT_API_KEY")
+
+
 def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     validate_settings_update(updates)
     access_before = (setting_value("BOAT_CHAT_ACCESS_TOKEN") or "").strip()
     with env_config.locked(ENV_CONFIG):
         current = parse_env_config()
+        _guard_compatible_key_change(current, updates)
         for key, value in updates.items():
             if key not in SETTING_KEYS:
                 continue
@@ -921,17 +975,25 @@ def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int 
         return json.loads(response.read().decode("utf-8"))
 
 
-def http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None, timeout: int = 30, direct_local: bool = False) -> Any:
+def http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+    direct_local: bool = False,
+    refuse_redirects: bool = False,
+) -> Any:
     data = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
-    if direct_local:
+    if direct_local or refuse_redirects:
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
-                raise urllib.error.URLError("local provider redirect refused")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+                raise urllib.error.URLError("provider redirect refused")
+        proxy = urllib.request.ProxyHandler({}) if direct_local else urllib.request.ProxyHandler()
+        opener = urllib.request.build_opener(proxy, _NoRedirect())
     else:
         opener = None
     response_context = opener.open(req, timeout=timeout) if opener else urllib.request.urlopen(req, timeout=timeout)
@@ -6739,6 +6801,10 @@ def call_openai_compatible(
     model: str,
     raise_on_error: bool = False,
 ) -> str:
+    try:
+        base_url = validate_compatible_base_url(base_url)
+    except ValueError:
+        return model_call_error(message, context, f"{provider_name} is not configured with a valid endpoint.", raise_on_error)
     payload = {
         "model": model,
         "messages": [
@@ -6751,13 +6817,20 @@ def call_openai_compatible(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = base_url.rstrip("/") + "/chat/completions"
     try:
-        response = http_post_json(url, payload, headers=headers, timeout=90)
+        response = http_post_json(
+            url,
+            payload,
+            headers=headers,
+            timeout=90,
+            direct_local=urllib.parse.urlsplit(base_url).scheme == "http",
+            refuse_redirects=True,
+        )
         return extract_chat_completion_text(response)
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")
-        return model_call_error(message, context, f"{provider_name} API error {exc.code}: {body}", raise_on_error)
-    except Exception as exc:
-        return model_call_error(message, context, f"{provider_name} API call failed: {exc}", raise_on_error)
+        exc.close()
+        return model_call_error(message, context, f"{provider_name} request failed.", raise_on_error)
+    except Exception:
+        return model_call_error(message, context, f"{provider_name} request failed.", raise_on_error)
 
 
 def call_openai(
@@ -7288,7 +7361,7 @@ def _call_provider_unmetered(
             message,
             context,
             provider_name="Vercel AI Gateway",
-            base_url=setting_value("BOAT_CHAT_BASE_URL", "https://ai-gateway.vercel.sh/v1") or "https://ai-gateway.vercel.sh/v1",
+            base_url="https://ai-gateway.vercel.sh/v1",
             api_key=api_key,
             model=model or setting_value("BOAT_CHAT_MODEL", DEFAULT_VERCEL_MODEL) or DEFAULT_VERCEL_MODEL,
             raise_on_error=raise_on_error,

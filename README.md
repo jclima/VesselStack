@@ -63,15 +63,21 @@ Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry 
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
-**Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Dockge requires an [administrator’s explicit consent](docs/APPS.md#private-add-ons) because it can control the entire boat computer. Custom projects need separate backups.
+**Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.
 
-**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+
+To test without touching an installed gateway, run `python3 -B -m unittest tests.test_secure_access tests.test_secure_access_api` in the source checkout. The tests use disposable settings and simulated network checks. Run `bash tests/test-secure-app-gateway.sh` to verify the unprivileged gateway service and its startup checks. Use the [offline migration checklist](docs/CONTROL_PANEL_TESTING.md#qualify-secure-access-on-an-existing-installation) for full lab and phone testing.
+
+The panel uses local Linux network queries (`AF_NETLINK`) to find private addresses and check for conflicts. A direct connection to managed Signal K on TCP 3000 blocks both preparation and activation. Check powered-off instruments separately. External Signal K servers are unchanged.
+
+Guided activation can need internet for missing components. For an offline switch, provision the matching verified bundle at `/var/lib/vesselstack/offline-bundle` as described in the [existing installation guide](docs/CONTROL_PANEL.md#enable-secure-app-access-from-an-existing-installation). If activation fails, VesselStack attempts to restore the earlier settings, including Boat Chat’s network address. If recovery also fails, a root-only settings file remains for manual recovery.
 
 When setup finishes, keep the QR code and certificate fingerprint handy. Use them to connect another phone on the boat’s Wi-Fi. The installer also shows the secure Control Panel address to bookmark.
 
-This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. The gateway runs as the dedicated unprivileged `vesselstack-gateway` service user with no home directory or login shell, and checks that the secure panel responds after startup. It blocks direct network access to Home Assistant TCP port 8123. For managed Signal K, it also blocks direct network access to TCP port 3000; existing external Signal K servers are unaffected. Docker Engine 28 or later is required. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, turn the setting off, rerun installation and remove the trusted certificate from your devices.
+This opt-in setting makes managed dashboard ports local and adds ports 9442 for setup and 9443 for HTTPS on one private address. The gateway runs as the dedicated unprivileged `vesselstack-gateway` service user with no home directory or login shell, and reports readiness to systemd only after its HTTPS check reaches the secure panel. It blocks direct network access to Home Assistant TCP port 8123. For managed Signal K, it also blocks direct network access to TCP port 3000; active clients may disconnect and idle clients can fail when they reconnect, while existing external Signal K servers are unaffected. The host and VesselStack container network can still connect. Docker Engine 28 or later is required. For offline boats, prepare an offline bundle with `--with-gateway` (and `--with-apps` for optional apps), and preinstall `avahi-daemon`, `avahi-utils` and `nftables`. Read the [certificate, offline installation and rollback guide](docs/APPS.md#secure-app-access) before enabling it. Verify with Wi-Fi connected and internet disconnected. To remove the gateway, set `SECURE_APP_ACCESS=false`, rerun installation and remove the trusted certificate from your devices.
 
 **Rollback**. Disable a new app to retain its data. For Dockge, run `sudo vesselstackctl apps dockge disable`. Review and re-enable add-ons after restoring a backup.
 
@@ -81,7 +87,7 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
 
-If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
+If a check fails, stop and use a bundle for the same release and processor. Keep the original card or verified backup until the new setup works. Never rename a different image to get past the check. If Docker 29 retains only an untagged manifest index after loading, the resolver accepts it only when its immutable ID and descriptor digest equal the trusted release index, its OCI or Docker index media type and platform match, and it has no tags or repository digests. If Homepage uses an offline image ID, rerun the same installer online with your saved settings before updating Homepage separately.
 
 ### Existing Signal K in the Control Panel
 
@@ -89,7 +95,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 ## Backup & recovery
 
-In 0.16.0, open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
+Open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
 
 **Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 automatic copies to keep (default 2). Manual and update copies are kept separately. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
 
@@ -105,30 +111,40 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### 0.16.0
+### 0.17.0
 
-In **Control Panel → Backups**, choose when to back up and how many automatic
-copies to keep. The default is 2, with 1–365 allowed. On a phone, **Back up
-now** fills the available width. Each copy shows where it is saved. Expand
-**Storage options** to change the destination. Manual and update copies are
-kept separately. Upgrades preserve your schedule. New installations leave it
-off. A verified restore reinstates the archived controller automatically and
-keeps the configured cooling limit in place during recovery.
+On an existing installation, open **Apps → Set up secure app access** to try
+HTTPS before switching. Check instruments that connect directly to Signal K,
+including any that are switched off. Once secure access is on, install Dockge
+from **App Store → Advanced**. It can control the entire boat computer.
 
-VesselStack 0.16.0 is the current release. The lab upgrade and mobile review
-passed. Physical-phone setup, recovery from an independently stored drive,
-fresh-media installation, and live instrument readings remain important
-follow-up checks. Keep independent instruments available during maintenance.
+Keep a verified backup and independent instruments available during maintenance.
+Upgrades preserve your backup schedule. New installations leave it off.
+Rebuild offline bundles for this version.
 
-[VesselStack 0.16.0](https://github.com/jclima/VesselStack/releases/tag/v0.16.0) adds the owner-friendly Backup & Recovery view and mobile improvements. Read the [release notes](CHANGELOG.md#0160---2026-12-18) and [upgrade guide](docs/UPDATING.md#upgrading-to-0160) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the current release.
-
-The installed 0.15.0 lab build upgraded to 0.16.0 and, after the retention revision was reapplied, recovered all seven running containers and 14 active VesselStack units. Scheduled backups stayed off. See [validation](VALIDATION.md#0160-release-validation).
+Read the [release notes](CHANGELOG.md#0170---2026-12-18),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0170) and
+[validation results](VALIDATION.md#0170-release-validation).
 
 In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the
 Telegram chat bot (`TELEGRAM_ENABLE`).
+
+**In 0.17.0.** The **Settings → AI provider** section
+keeps the primary and fallback choices together. **Local (offline)** keeps
+answer generation on the boat. Hosted providers may charge fees and send the
+allowed context off the boat. Keys are write-only. Saving never calls a
+provider. **Save and apply** can pause or restart affected services. Use the
+HTTPS Control Panel or the local loopback Boat Chat page to edit provider
+credentials. Vercel always uses `https://ai-gateway.vercel.sh/v1`. An old
+`BOAT_CHAT_BASE_URL` override is
+ignored. For an OpenAI-compatible service, use an HTTPS base address ending in
+the provider path such as `/v1`. Enter the exact model ID and a new key when
+changing destinations. HTTP is limited to an exact loopback local service.
+Verify with a known non-sensitive question. Roll back by selecting Local or
+restoring the previous provider settings.
 
 ## What you can do
 

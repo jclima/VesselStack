@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the stable 0.16.0 release. To pin another version, replace `v0.16.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.17.0 release. To pin another version, replace `v0.17.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.16.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.17.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.16.0
+sudo vesselstackctl update /opt/vesselstack-release/0.17.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -106,9 +106,31 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Upgrading to 0.17.0
+
+0.17.0 adds guided secure app access, Dockge installation, owner-configurable
+AI providers and stricter offline bundle verification. Secure app access remains
+opt-in; existing installations keep their current access mode until an owner
+reviews and enables it in the Control Panel. Prepare offline bundles again for
+0.17.0 with the gateway and any optional apps required on the boat; older
+bundles are not silently promoted to this release.
+
+- **Secure app access.** In **Settings → Secure app access**, review the
+  certificate fingerprint and activate HTTPS only after checking for managed
+  Signal K use of TCP 3000. Open Dockge and Uptime Kuma from **Apps →
+  Installed** after activation; no SSH tunnel is needed.
+- **AI and Dockge.** Configure an AI provider from **Settings → AI provider**.
+  Keys are write-only and local mode keeps prompts on the boat. Dockge requires
+  explicit consent because it can control the Docker host.
+- **Offline and recovery.** Rebuild and checksum the 0.17.0 offline bundle,
+  including `--with-gateway` and `--with-apps` when needed. Keep the verified
+  pre-update backup until the Control Panel, Boat Chat, readings and app links
+  pass your checks. If activation fails, first check whether automatic recovery
+  restored your previous access. Follow the [recovery steps](CONTROL_PANEL.md#enable-secure-app-access-from-an-existing-installation) before considering a full restore.
+
 ### Upgrading to 0.16.0
 
-0.16.0 is the current release. An upgrade preserves the
+An upgrade to 0.16.0 preserves the
 existing backup schedule. Fresh installations leave scheduling off by default.
 Keep scheduled backups off while testing unless you explicitly choose a schedule
 in **Backups** and apply it. Before and after updating, check that the displayed
