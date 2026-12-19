@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction };';
 const nodes = new Map();
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
@@ -116,6 +116,17 @@ assert.match(html, /<span class="nowrap"><button[^>]*>Settings<\/button>\.<\/spa
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
 assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
 assert.match(html, /data-tab="apps"[^>]*>Apps/);
+assert.match(html, /data-tab="backups"[^>]*>Backups/);
+assert.match(html, /id="backups"/);
+assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
+assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
+assert.match(appSource, /input\.value === word/);
+assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
+assert.match(appSource, /restorable = item\.restorable === true/);
+assert.match(appSource, /"backups"\]\.includes\(requestedTab\)/);
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
 assert.match(appSource, /\/api\/apps\/plan/); assert.match(appSource, /\/api\/apps\/\$\{encodeURIComponent\(id\)\}\/details/);
@@ -1635,6 +1646,47 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(svg.children[1].getAttribute('d'), 'M0 0h1v1h-1zM1 1h1v1h-1z');
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
     ui.lock(true);
+  }
+  // A copy can only be recovered after verification on a protected connection.
+  {
+    const row = { id: 'a'.repeat(64), kind: 'scheduled', location: 'drive', created_at: 1700000000, restorable: true, size_bytes: 123456 };
+    const listing = { secure: true, status: { state: 'ok', mount: 'mounted', next_run: 'Sunday' },
+      archives: [row], free_bytes: 300000, total_bytes: 400000 };
+    const requests = [];
+    ui.state.token = 'fixture';
+    ui.state.busy = false;
+    ui.state.saving = false;
+    fetchImpl = async (path, options = {}) => {
+      if (path === '/api/backups') return ok(listing);
+      requests.push([path, options.method, JSON.parse(options.body)]);
+      return ok({ ok: true });
+    };
+    await ui.loadBackups();
+    await tick();
+    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action="restore"/);
+    assert.match(node('#backup-capacity').textContent, /2 more copies/);
+    assert.match(node('#backup-history').innerHTML, /Automatic copy/);
+    assert.match(node('#backup-history').innerHTML, /External drive/);
+    listing.restore_state = 'attention';
+    await ui.loadBackups();
+    assert.match(node('#backup-protection-status').innerHTML, /Data restored. Homepage needs attention/);
+    listing.restore_state = 'succeeded';
+    await ui.loadBackups();
+    assert.match(node('#backup-protection-status').innerHTML, /Last recovery completed/);
+    await ui.backupAction('restore', row.id);
+    assert.equal(requests.length, 0);
+    await ui.backupAction('verify', row.id);
+    assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
+    assert.match(node('#backup-history').innerHTML, /Automatic copy/);
+    assert.match(node('#backup-history').innerHTML, /data-backup-action="restore"/);
+    listing.secure = false;
+    await ui.loadBackups();
+    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action/);
+    listing.secure = true;
+    row.restorable = false;
+    await ui.loadBackups();
+    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action="restore"/);
+    assert.match(node('#backup-history').innerHTML, /boat computer/);
   }
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

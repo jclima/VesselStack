@@ -1,5 +1,26 @@
 # Validation
 
+## 0.16.0 release validation
+
+Scheduled backups remained off throughout release validation.
+
+**Upgrade and recovery.** The installed 0.15.0 lab build upgraded to 0.16.0,
+then the retention revision was reapplied. Fourteen units and seven containers
+returned healthy. The telemetry indexer passed after a manual retry following
+the first update. A same-disk full backup and restore passed, automatically restoring
+the archived controller while the cooling limit stayed in place. Temporary
+backup and recovery artifacts were removed afterward. Recovery from an
+independently stored drive remains open.
+
+**Mobile review.** Chromium checks passed at 320px and 390px, including dark
+mode at 390px. Actions stack without horizontal scrolling, locations and
+retained-copy counts remain visible, schedule changes require an explicit
+apply, and the off state is clear.
+
+**Follow-up checks.** Physical-phone setup, recovery from an independently
+stored drive, fresh-media installation and live instrument readings remain
+open. Keep scheduled backups off until an owner explicitly enables them.
+
 ## 0.15.0 changes
 
 The owner approved stable publication on December 17, 2026 with the physical

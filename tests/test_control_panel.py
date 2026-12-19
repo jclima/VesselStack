@@ -2685,3 +2685,101 @@ class EquipmentSyncTests(unittest.TestCase):
                 script.chmod(0o755)
                 with mock.patch.object(panel, "CTL", script):
                     self.assertIs(panel.sync_equipment_dashboard(object()), expected)
+
+
+class BackupBrowserTests(DisplaysApiBase):
+    def setUp(self):
+        super().setUp()
+        import hashlib
+        self.base = Path(self._tmp.name).resolve()
+        self.folder = self.base / "backups"
+        self.folder.mkdir(mode=0o700)
+        self.archive = self.folder / "vesselstack-20261218T102030Z-1.tar.gz"
+        self.archive.write_bytes(b"example private data")
+        self.digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        Path(str(self.archive) + ".sha256").write_text(self.digest + "  " + self.archive.name)
+        env = self.base / "settings"
+        env.write_text(f"VESSELSTACK_BACKUP={self.folder}\n")
+        for patch in (mock.patch.multiple(panel, VESSEL_ENV=env, DEFAULT_BACKUP_DIR=str(self.folder)),
+                      mock.patch.object(panel, "command_output", return_value=(0, "Sun 03:30")),
+                      mock.patch.object(panel.backup_recovery, "STATE", self.base),
+                      mock.patch.object(panel, "take_lifecycle_slot", return_value=12),
+                      mock.patch.object(panel, "release_lifecycle_slot"),
+                      mock.patch.object(panel, "verify_for_recovery", return_value=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.headers = {"Origin": self.origin}
+        self.api = "/api/backups"
+        status, body = self.get(self.api)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["status"]["next_run"], "Sun 03:30")
+        item = json.loads(body)["archives"][0]
+        self.assertNotIn("filename", item)
+        self.assertFalse(item["restorable"])
+        self.selection = {"id": item["id"]}
+
+    def test_manual_backup_never_skips_or_accepts_an_arbitrary_path(self):
+        self.assertEqual(panel.action_command("backup", {"path": "/etc"}, {"mode": "system_disk_once"}),
+                         [self.CTL, "backup", "--system-disk-once"])
+        self.assertEqual(panel.action_command("backup", {}, {"mode": "mount_fstab"}),
+                         [self.CTL, "backup", "--require-mounted"])
+        with self.assertRaises(ValueError):
+            panel.action_command("backup", {}, {"mode": "skip"})
+        request = {"action": "backup", "backup": {"mode": "skip", "confirm": "install-without-backup"}}
+        self.assertEqual(self.post("/api/action", request, headers=self.headers)[0], 400)
+
+    def test_access_confirmation_and_deletion(self):
+        self.assertEqual(self.get(self.api, token=None)[0], 401)
+        action = self.api + "/delete"
+        self.assertEqual(self.post(action, self.selection)[0], 403)
+        self.assertEqual(self.post(action, self.selection, headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.post(action, self.selection, headers=self.headers)[0], 400)
+        data = dict(self.selection, confirmation="DELETE")
+        with mock.patch.object(panel.ControlPanelHandler, "backup_secure", return_value=False):
+            self.assertEqual(self.post(action, data, headers=self.headers)[0], 403)
+        self.assertEqual(self.post(action, dict(data, path="/etc"), headers=self.headers)[0], 400)
+        self.assertTrue(self.archive.exists())
+        self.assertEqual(self.post(action, data, headers=self.headers)[0], 200)
+        self.assertFalse(self.archive.exists())
+        self.assertFalse(Path(str(self.archive) + ".sha256").exists())
+        self.assertEqual(self.post(action, data, headers=self.headers)[0], 400)
+
+    def test_archive_export_has_portable_checksum(self):
+        import io
+        import zipfile
+        data = json.dumps(dict(self.selection, confirmation="DOWNLOAD")).encode()
+        request = urllib.request.Request(self.origin + self.api + "/download", data=data,
+            headers={**self.headers, "X-VesselStack-Token": self.TOKEN, "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            with zipfile.ZipFile(io.BytesIO(response.read())) as exported:
+                self.assertEqual(exported.read(self.archive.name), self.archive.read_bytes())
+                self.assertEqual(exported.read(self.archive.name + ".sha256").decode(),
+                                 f"{self.digest}  {self.archive.name}\n")
+
+    def test_recovery_needs_original_local_record_and_private_copy(self):
+        action = self.api + "/restore"
+        data = dict(self.selection, confirmation="RESTORE")
+        receipts = self.base / "backup-receipts"
+        receipts.mkdir(mode=0o700)
+        record = receipts / self.archive.name
+        with mock.patch.object(panel.backup_recovery, "launch") as launch:
+            self.assertEqual(self.post(action, data, headers=self.headers)[0], 400)
+            record.write_text("0" * 64 + "\n")
+            self.assertEqual(self.post(action, data, headers=self.headers)[0], 400)
+            launch.assert_not_called()
+            record.write_text(self.digest + "\n")
+            self.assertEqual(self.post(action, data, headers=self.headers)[0], 202)
+            target = launch.call_args.args[0]
+            self.assertNotEqual(target, self.archive)
+            self.assertEqual(target.read_bytes(), self.archive.read_bytes())
+            self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+            self.assertTrue(Path(str(target) + ".sha256").is_file())
+
+    def test_verifier_failure_blocks_download_and_restore(self):
+        panel.verify_for_recovery.return_value = False
+        for verb in ("verify", "download", "restore"):
+            result = self.post(self.api + "/" + verb, dict(self.selection, confirmation=verb.upper()), headers=self.headers)
+            self.assertEqual(result[0], 400)
+        self.assertTrue(self.archive.exists())

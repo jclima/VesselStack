@@ -320,8 +320,7 @@ Home also shows your backup and software status.
   disk instead of an external drive. When scheduled backups are on
   (`VESSELSTACK_BACKUP_SCHEDULE`) it also shows the schedule, whether the last scheduled run
   succeeded, failed or was skipped because another operation was running, and when the timer runs
-  next. This is read-only; the schedule is changed under Settings, Storage & history (applied by a
-  reinstall). A scheduled backup stops the whole stack while it runs.
+  next. This is read-only; open **Backups** to change the schedule and apply the plan. A scheduled backup stops the whole stack while it runs.
 - **Software** shows the installed version, or the newer version found by the
   last update check, with a link to the Updates tab. It never checks by itself.
 - **Back up now** asks for confirmation first, because a backup stops every
@@ -693,8 +692,22 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 | History storage | **Provision history** | Creates the places where history is kept and the small job that builds one-minute averages. Safe to run again. | `installer/scripts/bootstrap-influx.sh` |
 | Panel | **Restart Control Panel** | Restarts only the panel. Boat services keep running and the page reconnects in a few seconds. | detached `systemctl restart` of the panel service |
 
-Restoring from a backup is deliberately not on this page. Restore replaces
-current data, so do it from the boat computer:
+For full backup settings and saved copies, choose **Backups**.
+
+## Backup & recovery
+
+Open **Backups** from Home or the **More** menu on your phone. The page works without internet. To use saved copies, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required.
+
+1. **Check storage.** Connect a trusted external drive and mount it under `/media` or `/mnt`. Select its backup folder or enter a folder. Changing the folder leaves existing files in place. Switch back to see those copies again. A copy on the boot disk cannot protect you from disk failure. Backups on a missing drive remain unavailable until you reconnect it.
+2. **Choose a plan.** Scheduling starts off. Choose every day or every Sunday, the boat computer’s local time and how many automatic copies to keep. The default is 2 and the range is 1–365. Manual and update copies are kept separately. Save and apply when services can restart. Applying also puts other previously saved settings into effect. Check the next run. The timer can start up to 15 minutes late. A missed run while the computer is off is skipped.
+3. **Make a copy.** Choose **Back up now** when you can pause services. If the drive is missing, reconnect it and check again. You can mount a listed drive or explicitly choose a one-time copy on the boot disk when permitted. This does not change scheduling. Each backup stops dashboards and logging for several minutes. Older scheduled copies are removed only after a new scheduled copy verifies. The limit never removes manual or pre-update copies. Leave enough space for one extra copy.
+4. **Check saved copies.** History lists up to 500 recent archive and checksum pairs in the chosen folder and the default local backup folder. Manual and pre-update copies share a filename format. Only private folders and files owned by the system are eligible. Verification reads the archive and runs the same checks as the recovery command. It cannot prove the hardware will boot. **Download** creates a ZIP with the original archive and its checksum. The ZIP is unencrypted and contains credentials and private data. Store it securely. **Delete** permanently removes the selected archive and checksum. Keep a separate verified copy.
+
+### Recover a saved copy
+
+Make a fresh backup before you start. Choose **Verify** on the copy you want to recover. For a backup recorded locally by this version, choose **Restore** and confirm the warning. The panel checks the copy against a separate local record, stages it privately on the system disk and starts the existing transactional restore. You need room for both the compressed copy and the restored installation. Services restart. Reconnect using the restored settings and sign-in details. Check your apps and readings. If recovery fails, follow [recovery and rollback](UPDATING.md#rollback) before trying again.
+
+For an older backup, a replacement computer or a missing local record, use the boat computer. Unzip a download first and keep the two files together. Use only a backup you trust. A matching checksum alone cannot prove its origin.
 
 ```bash
 sudo vesselstackctl verify-backup BACKUP_FILE

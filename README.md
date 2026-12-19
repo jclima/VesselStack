@@ -87,11 +87,42 @@ If a check fails, stop and use a bundle for the same release and processor. Keep
 
 If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
 
+## Backup & recovery
+
+In 0.16.0, open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
+
+**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 automatic copies to keep (default 2). Manual and update copies are kept separately. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
+
+**Verify**. Check the next run and verify a saved copy. Download the ZIP to a trusted device and keep it private. It includes passwords and boat data. Unzip it before using the archive and checksum on another computer.
+
+**Rollback**. To stop future runs, select **Off**, save and apply. To recover data, verify the desired copy and follow **Restore**. This replaces newer settings, credentials and readings. Only copies recorded by this installation support browser recovery. For older copies or a replacement computer, follow the [manual recovery guide](docs/UPDATING.md#rollback).
+
+Recovery continues while the Control Panel restarts. Reconnect and open **Backups** to see the result. The recovery service (`run-vesselstack-panel-recovery.service`) stays active while the restore stops other VesselStack services.
+
+The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automatically when that controller was included in the verified backup. The owner-installed `vesselstack-lab-cpu-limit.service` remains running throughout recovery, so its cooling limit does not depend on a manual repair.
+
+If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service in Maintenance. You don’t need to repeat the restore.
+
 ## Current release
 
-[VesselStack 0.15.0](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) adds the App Store, optional secure access over boat Wi-Fi, and verified offline image loading on a new Docker installation. Read the [release notes](CHANGELOG.md#0150---2026-12-17) and [upgrade guide](docs/UPDATING.md#upgrading-to-0150) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the stable release.
+### 0.16.0
 
-The lab Pi recovered all seven running containers and 14 active VesselStack units after reboot. This check used an earlier test build with the updated watchdog diagnostic. Installation on fresh media, a full upgrade to the release, phone setup without internet, live instrument and display checks, and physical recovery remain open. See [validation](VALIDATION.md#0150-changes).
+In **Control Panel → Backups**, choose when to back up and how many automatic
+copies to keep. The default is 2, with 1–365 allowed. On a phone, **Back up
+now** fills the available width. Each copy shows where it is saved. Expand
+**Storage options** to change the destination. Manual and update copies are
+kept separately. Upgrades preserve your schedule. New installations leave it
+off. A verified restore reinstates the archived controller automatically and
+keeps the configured cooling limit in place during recovery.
+
+VesselStack 0.16.0 is the current release. The lab upgrade and mobile review
+passed. Physical-phone setup, recovery from an independently stored drive,
+fresh-media installation, and live instrument readings remain important
+follow-up checks. Keep independent instruments available during maintenance.
+
+[VesselStack 0.16.0](https://github.com/jclima/VesselStack/releases/tag/v0.16.0) adds the owner-friendly Backup & Recovery view and mobile improvements. Read the [release notes](CHANGELOG.md#0160---2026-12-18) and [upgrade guide](docs/UPDATING.md#upgrading-to-0160) before updating. [GitHub Latest](https://github.com/jclima/VesselStack/releases/latest) tracks the current release.
+
+The installed 0.15.0 lab build upgraded to 0.16.0 and, after the retention revision was reapplied, recovered all seven running containers and 14 active VesselStack units. Scheduled backups stayed off. See [validation](VALIDATION.md#0160-release-validation).
 
 In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
@@ -151,6 +182,11 @@ VesselStack shows what is happening on your boat now. VesselTwin keeps your boat
 Sending is off by default. A managed Signal K installation can preload the plugin when available. Pairing alone sends no readings. Follow the [optional connection guide](docs/VESSELTWIN.md) to turn on **Send readings to VesselTwin** and choose what to share. Update an existing plugin through the Signal K Appstore.
 
 ## Documentation
+
+Run `tests/test-distribution.sh` and `tests/test-lifecycle.sh` in an isolated
+Linux environment. The lifecycle test checks that a failed backup leaves no
+partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which receipts
+are removed when older automatic backups are pruned.
 
 [Get started](docs/GETTING_STARTED.md) · [Browse the docs](docs/README.md)
 

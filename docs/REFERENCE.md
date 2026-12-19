@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-For an exact, checksum-verified stable installer, download the pinned 0.15.0
+For an exact, checksum-verified stable installer, download the pinned 0.16.0
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.16.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.16.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,8 +290,8 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. VesselStack 0.15.0 is the stable release as of 2026-12-17.
-> See the [lab results and remaining checks](../VALIDATION.md#0150-changes).
+> follows GitHub Latest. VesselStack 0.16.0 is the stable release as of 2026-12-18.
+> See the [lab results and remaining checks](../VALIDATION.md#0160-release-validation).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -2477,8 +2477,9 @@ installer; run `sudo vesselstackctl doctor` afterwards to see each one.
 | `VESSELSTACK_RESTORE_TIMEOUT` | `2700` | Time limit in whole seconds (45 minutes) for a restore from stopping the running stack to starting the restored one; `0` turns it off, any other value must be 600 to 86400. See [Restore time limit](#restore-time-limit). |
 | `VESSELSTACK_RESTORE_AT_BOOT` | `rollback` | What happens at boot when a restore was interrupted (a power loss). `rollback` rolls it back automatically; `hold` only records what it found and leaves the decision to you. Written to `/etc/vesselstack-recovery.conf`. See [Recovery at boot](#recovery-at-boot). |
 | `VESSELSTACK_JOURNAL_MAX_USE` | `200M` | Cap for the persistent system journal (`SystemMaxUse`), a size such as `200M` or `1G`; `off` writes no VesselStack journald drop-in and removes an existing one. |
-| `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly` (about 03:30). Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
-| `VESSELSTACK_BACKUP_KEEP` | `8` | Scheduled archives to keep (a whole number from 1 to 365, no leading zero). The backup drive needs room for `KEEP`+1 archives. |
+| `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly`. Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
+| `VESSELSTACK_BACKUP_TIME` | `03:30` | Local 24-hour time (`HH:MM`) for a daily backup or the weekly Sunday backup. The timer adds up to 15 minutes of random delay. |
+| `VESSELSTACK_BACKUP_KEEP` | `2` | Automatic scheduled archives to keep (a whole number from 1 to 365, no leading zero). Manual and update copies are kept separately. The backup drive needs room for `KEEP`+1 archives. |
 | `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK` | `false` | Allow scheduled backups to a folder on the system disk (not recommended). |
 
 Wi-Fi is not managed by VesselStack. If the Pi joins the boat's network over Wi-Fi, how it reconnects
@@ -3415,8 +3416,10 @@ system that is already running, a plain rerun (no `--start`) starts the timer im
 restarts it so a change between `daily` and `weekly` takes effect without a reboot; on a first
 install that has not been started yet, the timer starts with the stack. Check with
 `systemctl list-timers vesselstack-backup.timer`: it must show a `NEXT` time. It runs at about
-03:30 (daily, or Sundays) with up to 15 minutes of random delay. The timer uses `Persistent=false`,
-so a Raspberry Pi that is switched off at 03:30 skips that run and does not make it up when it
+the configured local time (daily, or Sundays) with up to 15 minutes of random delay. Set
+`VESSELSTACK_BACKUP_TIME="03:30"` (or another local `HH:MM`) before rerunning the installer.
+The timer uses `Persistent=false`,
+so a Raspberry Pi that is switched off at the scheduled time skips that run and does not make it up when it
 boots; `doctor` warns once the last success is older than twice the interval.
 
 > **Upgrading from 0.10.0 or earlier.** On those releases a plain rerun enabled the timer but left
@@ -3437,7 +3440,7 @@ What a scheduled run does (`vesselstackctl backup --scheduled`, run by `vesselst
   `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK="true"`. `--scheduled` cannot be combined with
   `--allow-unmounted`, `--system-disk-once` or a directory.
 - After the new archive has been written and verified it keeps the newest `VESSELSTACK_BACKUP_KEEP`
-  (default 8) and deletes older ones, each with its `.sha256`. Only files named
+  (default 2) and deletes older ones, each with its `.sha256`. Only files named
   `vesselstack-scheduled-<UTC stamp>-<pid>.tar.gz` (regular files, no symbolic links) that have a
   regular `.sha256` beside them, directly in the configured folder, are considered, and the archive
   just written is never removed. Scheduled archives carry that own name on purpose: manual backups

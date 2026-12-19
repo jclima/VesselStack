@@ -57,6 +57,9 @@ class PruneOrderTests(Base):
         archive.parent.mkdir(exist_ok=True)
         archive.write_text("x")
         (archive.parent / (name + ".sha256")).write_text("y")
+        receipt_dir = self.base / "var/lib/vesselstack/backup-receipts"
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        (receipt_dir / name).write_text("receipt")
         os.utime(archive, (mtime, mtime))
         return archive
 
@@ -69,11 +72,15 @@ class PruneOrderTests(Base):
         d = self.make("vesselstack-scheduled-19700101T000000Z-1.tar.gz", now - 1000)
         manual = self.make("vesselstack-19600101T000000Z-1.tar.gz", now - 9000)
         script = self.STAT + extract("prune_scheduled_backups") + f'\nprune_scheduled_backups "{a.parent}" 2 "{d}"\n'
-        result = self.bash(script)
+        result = self.bash(script, env={"SYSTEM_ROOT": str(self.base)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(a.exists()); self.assertFalse(b.exists())
         self.assertFalse(Path(str(a) + ".sha256").exists())
+        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / a.name).exists())
+        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / b.name).exists())
         self.assertTrue(c.exists()); self.assertTrue(d.exists()); self.assertTrue(manual.exists())
+        for kept in (c, d, manual):
+            self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / kept.name).exists())
 
     def test_equal_mtimes_fall_back_to_name_order_and_the_current_archive_is_kept(self):
         now = int(time.time()) - 100
@@ -81,11 +88,14 @@ class PruneOrderTests(Base):
         b = self.make("vesselstack-scheduled-20200102T000000Z-1.tar.gz", now)
         c = self.make("vesselstack-scheduled-20200103T000000Z-1.tar.gz", now)
         script = self.STAT + extract("prune_scheduled_backups") + f'\nprune_scheduled_backups "{a.parent}" 2 "{a}"\n'
-        result = self.bash(script)
+        result = self.bash(script, env={"SYSTEM_ROOT": str(self.base)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(a.exists())  # just written: never removed
         self.assertFalse(b.exists())
         self.assertTrue(c.exists())  # one removal was due (3 - 2); the oldest by name is the current one, so the next goes
+        self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / a.name).exists())
+        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / b.name).exists())
+        self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / c.name).exists())
 
 
 class PurgeGuardTests(Base):
@@ -346,9 +356,11 @@ class DurableRenameTests(Base):
 
     def test_every_publish_site_uses_it(self):
         text = CONTROLLER.read_text()
-        self.assertEqual(text.count('restore_durable_rename "$journal" "$tmp"'), 3)
-        for name in ("restore_publish_externals", "restore_restore_externals"):
-            self.assertNotIn('mv -f -- "$tmp"', extract(name))
+        self.assertEqual(text.count('restore_durable_rename "$journal" "$tmp"'), 4)
+        for name in ("restore_publish_externals", "restore_restore_externals", "restore_sync_system_files", "restore_install_controller"):
+            body = extract(name)
+            self.assertIn('restore_durable_rename "$journal" "$tmp"', body)
+            self.assertNotIn('mv -f -- "$tmp"', body)
 
 
 class WriterUnitsTests(Base):

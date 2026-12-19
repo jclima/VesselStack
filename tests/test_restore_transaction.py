@@ -821,6 +821,27 @@ VESSELSTACK_ROOT="{root}" VESSELSTACK_DATA="{data}" restore_config_identity "{cu
         result = subprocess.run(["bash", "-n", str(CONTROLLER)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_archived_sbin_controller_replaces_installer_output_atomically(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td); journal = base / "journal"; journal.mkdir(); sbin = base / "usr/local/sbin"; sbin.mkdir(parents=True)
+            stage = base / "stage"; staged = stage / "vesselstack-backup" / str(sbin).lstrip("/"); staged.mkdir(parents=True)
+            (journal / "inventory").write_text(str(sbin / "vesselstackctl") + "\n")
+            (journal / "new-controller").write_text("archived-controller\n")
+            target = sbin / "vesselstackctl"; target.write_text("installer-output\n"); target.chmod(0o755)
+            (staged / "vesselstackctl").write_text("archived-controller\n")
+            body = transaction_source() + f'''\nSYSTEMD_DIR="{base}/etc/systemd/system"\nSBIN_DIR="{sbin}"\nLIBEXEC_DIR="{base}/libexec"\nrestore_journal_has_path() {{ grep -qxF -- "$2" "$1/inventory"; }}\nrestore_external_validate_path() {{ return 0; }}\nrestore_durable_rename() {{ mv -f -- "$2" "$3"; }}\nrestore_install_controller "{journal}" "{journal / 'new-controller'}" "{stage}"\n'''
+            result = self.run_harness(body, base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_text(), "archived-controller\n")
+            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(target.read_text(), (staged / "vesselstackctl").read_text())
+
+    def test_cooling_limit_unit_is_exempt_from_restore_writer_stop_list(self):
+        with tempfile.TemporaryDirectory() as td:
+            body = transaction_source() + "\nrestore_not_a_writer vesselstack-lab-cpu-limit.service\n"
+            result = self.run_harness(body, Path(td))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     # ---- crash and recovery: restore_reconcile (what `restore-recover rollback` runs) from every journal phase ----
 
     # (name, phase recorded, data step, root step, system files published)

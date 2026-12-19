@@ -5,7 +5,40 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Further changes beyond 0.15.0 are not assigned to a release.
+- Further changes beyond 0.16.0 are not assigned to a release.
+
+## 0.16.0 - 2026-12-18
+
+This release makes Backup & Recovery easier to manage from a phone and keeps
+recovery safe when the installer replaces system files. Scheduled backups remain
+off until an owner turns them on.
+
+### Backup & Recovery
+
+- **Phone-first backup view.** The Control Panel stacks backup actions on narrow
+  screens, keeps the schedule and retention choices together, and shows where
+  each copy lives with the copy count.
+- **Safer recovery.** A verified restore reinstates the archived controller
+  automatically and preserves the configured cooling-limit service during the
+  recovery window. Recovery still replaces newer settings and readings.
+- **Verified exports.** Downloaded backups include the archive and its checksum
+  in one ZIP. Browser recovery also requires the installation's local receipt,
+  so an exported copy is for safekeeping or manual recovery on another system.
+- **Owner controls.** The backup view shows the next run, the selected location,
+  retained-copy limit and whether scheduling is off. The default is 2 automatic
+  copies. Existing scheduled backup settings are preserved by an upgrade. Fresh
+  installations leave scheduling off until an owner enables it. Manual and
+  update copies are kept separately.
+
+### Validation status
+
+The installed 0.15.0 lab build upgraded to 0.16.0, after which the retention
+revision was reapplied. Fourteen units and seven containers returned healthy,
+scheduled backups stayed off, the telemetry indexer passed after a manual retry
+following the first update, and same-disk backup and restore passed. Mobile Chromium checks passed
+at 320px and 390px, including dark mode at 390px. Physical-phone setup,
+recovery from an independently stored drive, fresh-media installation and live
+instrument readings remain follow-up checks.
 
 ## 0.15.0 - 2026-12-17
 
