@@ -1,12 +1,15 @@
 import json
-import sys
+import importlib.util
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "control-panel"))
-import app as panel
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("vesselstack_secure_access_api_panel", ROOT / "control-panel" / "app.py")
+assert spec and spec.loader
+panel = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(panel)
 
 PRIVATE_LAN = ".".join(("192", "168", "1", "20"))
 CLIENT_LAN = ".".join(("192", "168", "1", "5"))
@@ -14,9 +17,9 @@ CLIENT_LAN = ".".join(("192", "168", "1", "5"))
 
 class SecureAccessApiTests(unittest.TestCase):
     def handler(self, *, origin=None, host=None, client=None):
-        origin = origin or "http://" + PRIVATE_LAN + ":8780"
-        host = host or PRIVATE_LAN + ":8780"
-        client = client or CLIENT_LAN
+        origin = f"http://{PRIVATE_LAN}:8780" if origin is None else origin
+        host = f"{PRIVATE_LAN}:8780" if host is None else host
+        client = CLIENT_LAN if client is None else client
         h = object.__new__(panel.ControlPanelHandler)
         h.headers = {"Origin": origin, "Host": host}
         h.client_address = (client, 1234)
