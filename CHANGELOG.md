@@ -5,7 +5,26 @@ Semantic Versioning.
 
 ## Unreleased
 
-- Further changes beyond 0.16.0 are not assigned to a release.
+- **Boat Chat AI provider settings.** Control Panel and Boat Chat now present a
+  friendly primary/fallback provider choice, including **Local (offline)**.
+  Keys remain write-only, Save does not contact a provider, and Save and apply
+  may restart affected services. Hosted providers can incur fees and send the
+  allowed context off the boat. Vercel is pinned to
+  `https://ai-gateway.vercel.sh/v1`. Any legacy `BOAT_CHAT_BASE_URL` override
+  is ignored. OpenAI-compatible services require an HTTPS base address (or
+  exact loopback HTTP), an exact model ID and a replacement key when the
+  destination changes. Redirects and ambiguous destinations are refused.
+  Verify with a known non-sensitive question and roll back by selecting Local
+  or restoring the previous provider settings.
+
+- **Guided Dockge installation.** When secure app access is enabled and a panel
+  passphrase is set, **Apps → App Store → Advanced → Dockge → Install** asks for
+  explicit whole-computer access consent, installs the verified app and keeps
+  the one-time setup handoff in memory only. **Set up Dockge** opens Dockge's
+  native first-administrator screen; use a separate unique password. If the
+  handoff is interrupted, **Installed → Open** remains available. Custom
+  projects require separate backups and restores. Existing SSH/CLI fallback
+  remains documented for 0.16.0.
 
 ## 0.16.0 - 2026-12-18
 

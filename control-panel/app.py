@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import hmac
 import http.client
 import ipaddress
@@ -15,6 +16,7 @@ import re
 import shlex
 import shutil
 import signal
+import secrets
 import socket
 import socketserver
 import stat
@@ -262,6 +264,7 @@ SEC_VESSEL = "Vessel"
 SEC_HOMEPAGE = "Homepage"
 SEC_NETWORK = "Network & access"
 SEC_CHAT = "Boat Chat"
+SEC_AI = "AI provider"
 SEC_SIGNALK = "Signal K & NMEA 2000"
 SEC_DISPLAYS = "Displays"
 SEC_STORAGE = "Storage & history"
@@ -276,6 +279,7 @@ SECTIONS = [
     {"name": SEC_HOMEPAGE, "lead": "Choose how Homepage looks. Choose Save and apply to update it.", "advanced": False},
     {"name": SEC_NETWORK, "lead": "Who can reach the boat computer and its web pages.", "advanced": False},
     {"name": SEC_CHAT, "lead": "The assistant you can ask about your boat, and Telegram alerts.", "advanced": False},
+    {"name": SEC_AI, "lead": "Choose where Boat Chat gets answers. Keep keys private and use a secure provider address.", "advanced": False},
     {"name": SEC_SIGNALK, "lead": "How boat data gets in.", "advanced": False},
     {"name": SEC_DISPLAYS, "lead": "Instrument displays that show boat data.", "advanced": False},
     {"name": SEC_STORAGE, "lead": "How long data is kept, where backups go, and the database settings.", "advanced": True},
@@ -315,24 +319,24 @@ FIELDS = [
     field("VESSELSTACK_FIREWALL_ALLOW_TCP", "Allowed TCP ports (strict mode)", SEC_NETWORK, description="Comma-separated ports or LOW:HIGH ranges, for example 22,8000:8100. Default 22."),
     field("VESSELSTACK_FIREWALL_ALLOW_UDP", "Allowed UDP ports (strict mode)", SEC_NETWORK, description="Comma-separated ports or LOW:HIGH ranges. Default none."),
     # Boat Chat
-    field("BOAT_CHAT_PROVIDER", "Primary provider", SEC_CHAT, source="chat", kind="select", choices=["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Where answers come from. Local keeps everything on the boat."),
-    field("BOAT_CHAT_MODEL", "Primary model", SEC_CHAT, source="chat", description="Model name for the provider you picked."),
-    field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_CHAT, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
-    field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_CHAT, source="chat", description="Model name for the fallback provider."),
+    field("BOAT_CHAT_PROVIDER", "Primary provider", SEC_AI, source="chat", kind="select", choices=["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Where answers come from. Local keeps everything on the boat."),
+    field("BOAT_CHAT_MODEL", "Primary model", SEC_AI, source="chat", description="Model name for the provider you picked."),
+    field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_AI, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
+    field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Model name for the fallback provider."),
     field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="The address Boat Chat listens on. 127.0.0.1 keeps it on this computer only."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
     field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge."),
     field("TELEMETRY_INDEXER_ENABLE", "Refresh telemetry memory", SEC_CHAT, kind="boolean", description="Keeps Boat Chat's memory of your boat data up to date so it can answer questions about past readings."),
-    field("OLLAMA_HOST", "Ollama address", SEC_CHAT, source="chat", kind="url", description="Where your Ollama server is. Used only when Ollama is a provider."),
-    field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_CHAT, source="chat", kind="url", description="Address of an OpenAI-compatible service. Used only with that provider."),
-    field("OPENAI_API_KEY", "OpenAI API key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only when OpenAI is a provider."),
-    field("AI_GATEWAY_API_KEY", "Vercel AI Gateway key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only when Vercel AI Gateway is a provider."),
-    field("BOAT_CHAT_API_KEY", "Compatible API key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only with an OpenAI-compatible service."),
-    field("AWS_REGION", "AWS region", SEC_CHAT, source="chat", description="For example eu-west-1. Used only with Amazon Bedrock."),
-    field("AWS_ACCESS_KEY_ID", "AWS access key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
-    field("AWS_SECRET_ACCESS_KEY", "AWS secret key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
-    field("GOOGLE_API_KEY", "Google API key", SEC_CHAT, source="chat", kind="secret", description="Write-only. Used only when Google is a provider."),
-    field("GOOGLE_CLOUD_PROJECT", "Google Cloud project", SEC_CHAT, source="chat", description="The project name, if your Google setup needs one."),
+    field("OLLAMA_HOST", "Ollama address", SEC_AI, source="chat", kind="url", description="Where your Ollama server is. Used only when Ollama is a provider."),
+    field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_AI, source="chat", kind="url", description="Address of an OpenAI-compatible service. Use HTTPS, or HTTP only for a loopback address."),
+    field("OPENAI_API_KEY", "OpenAI API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when OpenAI is a provider."),
+    field("AI_GATEWAY_API_KEY", "Vercel AI Gateway key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Vercel AI Gateway is a provider."),
+    field("BOAT_CHAT_API_KEY", "Compatible API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with an OpenAI-compatible service."),
+    field("AWS_REGION", "AWS region", SEC_AI, source="chat", description="For example eu-west-1. Used only with Amazon Bedrock."),
+    field("AWS_ACCESS_KEY_ID", "AWS access key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
+    field("AWS_SECRET_ACCESS_KEY", "AWS secret key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
+    field("GOOGLE_API_KEY", "Google API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Google is a provider."),
+    field("GOOGLE_CLOUD_PROJECT", "Google Cloud project", SEC_AI, source="chat", description="The project name, if your Google setup needs one."),
     field("TELEGRAM_ENABLE", "Ask Boat Chat from Telegram", SEC_CHAT, kind="boolean", description="Runs the Telegram bot so allowed chats can ask Boat Chat questions. It needs the bot token below and allowed chat ids in Boat Chat Settings. This does not send boat alerts; use \"Boat alerts to Telegram\" for those."),
     field("REMOTE_ACCESS", "Remote access (Tailscale)", SEC_NETWORK, kind="select", choices=list(CONFIG_SETTINGS["REMOTE_ACCESS"].enum), description="Off by default. This only records the choice. Install and join Tailscale on the boat computer with sudo vesselstackctl remote enable (needs internet), then apply settings. Applying settings never installs it."),
     field("REMOTE_PANEL_SERVE", "Publish this panel on the tailnet", SEC_NETWORK, kind="boolean", description="With Tailscale remote access on, publish this panel to your private Tailscale network (your tailnet) only, over HTTPS on port 8780, through tailscale serve. The panel itself stays on this computer only (127.0.0.1)."),
@@ -622,6 +626,95 @@ def validate_value(spec: dict[str, Any], value: Any) -> str:
     return text
 
 
+PROVIDER_DESTINATION_KEYS = {"BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER", "OLLAMA_HOST", "BOAT_CHAT_BASE_URL"}
+PROVIDER_EDIT_KEYS = PROVIDER_DESTINATION_KEYS | {
+    "BOAT_CHAT_MODEL", "BOAT_CHAT_FALLBACK_MODEL", "OPENAI_API_KEY", "AI_GATEWAY_API_KEY",
+    "BOAT_CHAT_API_KEY", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+    "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT",
+}
+def _strict_provider_url(value: str, label: str) -> None:
+    if any(character.isspace() or character == "\\" for character in value):
+        raise ValueError(f"{label} must use HTTPS, or HTTP on this boat computer only, without a query or fragment")
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        hostname = parsed.hostname
+        port = parsed.port  # force malformed ports to fail here
+    except (ValueError, UnicodeError):
+        raise ValueError(f"{label} must use HTTPS, or HTTP on this boat computer only, without a query or fragment")
+    valid_http = False
+    if parsed.scheme == "http" and hostname:
+        if hostname.lower() == "localhost":
+            valid_http = True
+        else:
+            try:
+                valid_http = ipaddress.ip_address(hostname).is_loopback
+            except ValueError:
+                valid_http = False
+    if (not hostname or parsed.scheme not in {"http", "https"} or
+            (parsed.scheme == "http" and not valid_http) or
+            parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment or
+            (port is not None and not 1 <= port <= 65535) or parsed.netloc.endswith(":") or
+            re.search(r":0(?:/|$)", parsed.netloc)):
+        raise ValueError(f"{label} must use HTTPS, or HTTP on this boat computer only, without a query or fragment")
+
+
+def _provider_effective(chat: dict[str, str], vessel: dict[str, str]) -> dict[str, str]:
+    values = dict(chat)
+    path = chat_override_path(vessel)
+    if path:
+        try:
+            values.update(parse_env_text(_read_nofollow(path)[0]))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ValueError("The Boat Chat provider settings could not be read safely.") from exc
+    return values
+
+
+def validate_provider_updates(updates: dict[str, Any], vessel: dict[str, str], chat: dict[str, str], problems: dict[str, str], effective_before: dict[str, str] | None = None) -> None:
+    """Validate only provider-related edits; unrelated settings remain independent."""
+    if not PROVIDER_EDIT_KEYS.intersection(updates):
+        return
+    old = effective_before if effective_before is not None else _provider_effective(chat, vessel)
+    proposed = dict(old)
+    for key, raw in updates.items():
+        if key not in PROVIDER_EDIT_KEYS:
+            continue
+        if key in {"OPENAI_API_KEY", "AI_GATEWAY_API_KEY", "BOAT_CHAT_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_API_KEY"} and raw == "":
+            continue  # blank secret means keep the saved value
+        proposed[key] = "" if raw is None else str(raw).strip()
+    compatible_selected = any(proposed.get(key, "").strip().lower() == "openai_compatible"
+                              for key in ("BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"))
+    if "BOAT_CHAT_BASE_URL" in updates and proposed.get("BOAT_CHAT_BASE_URL") and not compatible_selected:
+        try:
+            _strict_provider_url(proposed["BOAT_CHAT_BASE_URL"], "Compatible API base address")
+        except ValueError as exc:
+            problems["BOAT_CHAT_BASE_URL"] = str(exc)
+    if ("BOAT_CHAT_BASE_URL" in updates and old.get("BOAT_CHAT_BASE_URL", "") != proposed.get("BOAT_CHAT_BASE_URL", "") and
+            old.get("BOAT_CHAT_API_KEY", "").strip()):
+        supplied = updates.get("BOAT_CHAT_API_KEY", "")
+        if supplied is not None and (not isinstance(supplied, str) or not supplied.strip()):
+            problems["BOAT_CHAT_API_KEY"] = "Enter a new credential when changing provider destination, or clear it explicitly."
+    for role, provider_key, model_key in (("primary", "BOAT_CHAT_PROVIDER", "BOAT_CHAT_MODEL"), ("fallback", "BOAT_CHAT_FALLBACK_PROVIDER", "BOAT_CHAT_FALLBACK_MODEL")):
+        provider = proposed.get(provider_key, "").strip().lower()
+        if provider != "openai_compatible":
+            continue
+        relevant = {provider_key, model_key, "BOAT_CHAT_BASE_URL", "BOAT_CHAT_API_KEY"}
+        if not PROVIDER_EDIT_KEYS.intersection(updates) & relevant:
+            continue
+        if not proposed.get(model_key, "").strip():
+            problems[model_key] = f"Choose a model for the {role} provider."
+        if not proposed.get("BOAT_CHAT_API_KEY", "").strip() and updates.get("BOAT_CHAT_API_KEY", "__missing__") is not None:
+            problems["BOAT_CHAT_API_KEY"] = f"Enter the {role} provider credential."
+        if not proposed.get("BOAT_CHAT_BASE_URL", "").strip():
+            problems["BOAT_CHAT_BASE_URL"] = "Enter the compatible API address."
+        else:
+            try:
+                _strict_provider_url(proposed["BOAT_CHAT_BASE_URL"], "Compatible API base address")
+            except ValueError as exc:
+                problems["BOAT_CHAT_BASE_URL"] = str(exc)
+
+
 def chat_override_path(vessel: dict[str, str] | None = None) -> Path | None:
     """Boat Chat Settings-page override file (BOAT_CHAT_ENV), if locatable."""
     explicit = os.environ.get("BOAT_CHAT_ENV")
@@ -836,6 +929,7 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
     access_before = effective_chat_token("BOAT_CHAT_ACCESS_TOKEN", vessel)
     panel = parse_env(PANEL_ENV)
     problems: dict[str, str] = {}
+    provider_before = _provider_effective(chat, vessel) if PROVIDER_EDIT_KEYS.intersection(updates) else None
     for key, raw in updates.items():
         spec = FIELD_BY_KEY.get(key)
         if not spec:
@@ -865,6 +959,7 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             saved_chat_keys.add(key)
         if key in {"CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT"}:
             panel[key] = value
+    validate_provider_updates(updates, vessel, chat, problems, effective_before=provider_before)
     if ("HOMEASSISTANT_BIND_ADDRESS" in updates
             and vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0") != previous_ha_bind
             and _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))):
@@ -2024,7 +2119,12 @@ class OperationStore:
                 assert process.stdout is not None
                 for line in process.stdout:
                     with self.lock:
-                        operation["output"].append(line.rstrip())
+                        if operation.get("label") == "install dockge":
+                            safe_line = _dockge_safe_output(line)
+                            if safe_line and (not operation["output"] or operation["output"][-1] != safe_line):
+                                operation["output"].append(safe_line)
+                        else:
+                            operation["output"].append(line.rstrip())
                 exit_code = process.wait()
                 if exit_code != 0:
                     break
@@ -2050,6 +2150,37 @@ class OperationStore:
 
 
 OPERATIONS = OperationStore()
+
+# The setup hand-off is deliberately process-local.  It is short lived, bound to
+# the authenticated gateway subject and secret, and never written to an
+# operation log or to disk.
+DOCKGE_SETUP_LOCK = threading.Lock()
+DOCKGE_SETUP: dict[str, Any] | None = None
+
+
+def _dockge_setup_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _clear_dockge_setup() -> None:
+    global DOCKGE_SETUP
+    with DOCKGE_SETUP_LOCK:
+        DOCKGE_SETUP = None
+
+
+def _dockge_safe_output(line: str) -> str | None:
+    """Keep owner-friendly progress without exposing CLI access instructions."""
+    text = str(line).replace("\r", "").strip()
+    lower = text.lower()
+    if not text or any(word in lower for word in ("ssh", "tunnel", "passphrase", "password", "token", "secret")):
+        return None
+    if any(word in lower for word in ("error", "failed", "unable", "cannot", "require")):
+        return "Dockge installation needs attention."
+    if any(word in lower for word in ("ready", "running", "enabled", "started")):
+        return "Dockge is installed and starting."
+    if "docker" in lower:
+        return "Checking Docker for Dockge."
+    return "Installing Dockge."
 
 
 def panel_settings() -> dict[str, str]:
@@ -2196,18 +2327,108 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if not subject:
             raise ValueError("Sign in again.")
         if app == "dockge":
-            store = auth_store()
-            if not store.passphrase_set():
-                raise ValueError("Set a Control Panel passphrase in Settings before opening Dockge.")
-            allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
-            if not allowed:
-                self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
+            if not self._check_dockge_passphrase(payload, subject):
                 return
-            if not store.check_passphrase(payload.get("passphrase")):
-                self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
-                return
-            LOGIN_THROTTLE.success(attempt)
         self.send_json(200, APP_GRANTS.issue(cfg, app, subject))
+
+    def _dockge_gateway(self) -> tuple[dict[str, Any], str]:
+        cfg = gateway.configuration()
+        if not cfg or not gateway.trusted(cfg, self):
+            raise ValueError("Open this page through the secure Control Panel on the boat’s Wi-Fi first.")
+        try:
+            panel_port = int(cfg["panel"])
+            configured_port = int(cfg["apps"].get("dockge"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Secure Dockge access is not configured.") from exc
+        if configured_port != 5001:
+            raise ValueError("Secure Dockge access is not configured for port 5001.")
+        # gateway/main.go rewrites the validated public HTTPS Origin to this
+        # loopback Origin before forwarding to the panel.
+        expected_origin = f"http://127.0.0.1:{panel_port}"
+        if (self.headers.get("Origin") != expected_origin or
+                self.headers.get("Host") != f"127.0.0.1:{panel_port}"):
+            raise ValueError("Open Dockge from the secure Control Panel.")
+        subject = self.gateway_subject()
+        if not subject or not self.gateway_valid(subject):
+            raise ValueError("Sign in again.")
+        return cfg, subject
+
+    def _check_dockge_passphrase(self, payload: dict[str, Any], subject: str) -> bool:
+        store = auth_store()
+        if not store.passphrase_set():
+            raise ValueError("Set a Control Panel passphrase in Settings before opening Dockge.")
+        allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
+        if not allowed:
+            self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
+            return False
+        if not isinstance(payload.get("passphrase"), str) or not store.check_passphrase(payload["passphrase"]):
+            self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
+            return False
+        LOGIN_THROTTLE.success(attempt)
+        return True
+
+    def dockge_install(self, payload: dict[str, Any]) -> None:
+        global DOCKGE_SETUP
+        cfg, subject = self._dockge_gateway()
+        if set(payload) != {"passphrase", "accept_host_access"} or not isinstance(payload.get("passphrase"), str) or not payload["passphrase"] or payload.get("accept_host_access") is not True:
+            raise ValueError("passphrase and accept_host_access=true are required")
+        if not self._check_dockge_passphrase(payload, subject):
+            return
+        def command() -> list[str]:
+            # OperationStore holds the shared lifecycle lock while evaluating
+            # this factory, so the status check and fixed command are atomic
+            # with respect to updates, backups, and component changes.
+            if install_in_progress(ROOT):
+                raise ValueError("Finish the interrupted installation in Updates first.")
+            status = addon_status().get("dockge", {})
+            state = status.get("status") if isinstance(status, dict) else None
+            if state not in {"disabled", "missing", "stopped"}:
+                raise ValueError("Dockge is already installed or another Dockge operation is running.")
+            return [str(CTL), "apps", "dockge", "enable", "--accept-host-access"]
+
+        with DOCKGE_SETUP_LOCK:
+            # A failed operation leaves no pending key, so a later attempt can
+            # retry. Hold this lock while start() and key assignment complete
+            # so two requests cannot race into separate setup hand-offs.
+            setup_key = secrets.token_urlsafe(32)
+            operation = OPERATIONS.start("install dockge", command)
+            DOCKGE_SETUP = {
+                "digest": _dockge_setup_digest(setup_key),
+                "subject": subject,
+                "operation_id": operation["id"],
+                "secret": _dockge_setup_digest(str(cfg["secret"])),
+                "expires_at": time.monotonic() + 600,
+            }
+        self.send_json(202, {"operation": operation, "setup_key": setup_key})
+
+    def dockge_setup(self, payload: dict[str, Any]) -> None:
+        global DOCKGE_SETUP
+        cfg, subject = self._dockge_gateway()
+        if set(payload) != {"setup_key"} or not isinstance(payload.get("setup_key"), str) or not payload["setup_key"]:
+            raise ValueError("setup_key is required")
+        now = time.monotonic()
+        with DOCKGE_SETUP_LOCK:
+            pending = DOCKGE_SETUP
+            if not pending or pending["expires_at"] <= now:
+                DOCKGE_SETUP = None
+                raise ValueError("Dockge setup has expired. Open Apps > Installed > Open and try again.")
+            if (not hmac.compare_digest(pending["digest"], _dockge_setup_digest(payload["setup_key"])) or
+                    pending["subject"] != subject or
+                    not hmac.compare_digest(pending["secret"], _dockge_setup_digest(str(cfg["secret"])) )):
+                raise ValueError("That Dockge setup link is not valid for this sign-in.")
+            operation = OPERATIONS.public()
+            if operation.get("id") != pending["operation_id"] or operation.get("label") != "install dockge":
+                raise ValueError("Dockge installation is no longer available.")
+            if operation.get("state") != "succeeded":
+                raise ValueError("Wait for Dockge installation to finish, then try again.")
+            status = addon_status().get("dockge", {})
+            if not isinstance(status, dict) or status.get("status") != "running":
+                raise ValueError("Dockge is not running yet. Wait a moment and try again.")
+            # Consume before issuing the ticket: retries cannot mint another
+            # session, even if the response is interrupted.
+            DOCKGE_SETUP = None
+        ticket = APP_GRANTS.issue(cfg, "dockge", subject)
+        self.send_json(200, {"operation": operation, **ticket})
 
     def client_ip(self) -> str:
         return str(self.client_address[0])
@@ -2314,6 +2535,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/auth/logout":
                 APP_GRANTS.revoke(self.gateway_subject())
+                _clear_dockge_setup()
                 if current:
                     store.revoke(current)
                 self.send_json(200, {"ok": True, "revoked": bool(current)})
@@ -2321,12 +2543,14 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 target = payload.get("id")
                 if target == "all":
                     count = store.revoke_all()
+                    _clear_dockge_setup()
                     self.send_json(200, {"ok": True, "revoked": count, "revoked_current": current is not None})
                 elif isinstance(target, str) and target:
                     found = store.revoke(target)
                     if not found:
                         self.send_json(404, {"error": "No such signed-in device"})
                         return
+                    _clear_dockge_setup()
                     self.send_json(200, {"ok": True, "revoked": 1, "revoked_current": target == current})
                 else:
                     raise ValueError('id (a device id or "all") is required')
@@ -2356,6 +2580,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     self.send_json(409, {"error": "passphrase changed, try again"})
                     return
                 APP_GRANTS.revoke()
+                _clear_dockge_setup()
                 self.send_json(200, {"ok": True, "revoked_others": revoked})
             else:
                 self.send_json(404, {"error": "Not found"})
@@ -2384,6 +2609,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ValueError("JSON object required")
         return payload
+
+    def provider_edit_allowed(self, updates: dict[str, Any]) -> bool:
+        if not PROVIDER_EDIT_KEYS.intersection(updates):
+            return True
+        try:
+            loopback = ipaddress.ip_address(str(self.client_address[0])).is_loopback
+        except (ValueError, IndexError):
+            loopback = False
+        return loopback or gateway.trusted(gateway.configuration(), self)
 
     def static_target(self, path: str) -> Path | None:
         if path == "/":
@@ -2582,6 +2816,16 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             elif path == "/api/apps":
                 catalog = apps_catalog()
                 cfg = gateway.configuration()
+                trusted_gateway = gateway.trusted(cfg, self)
+                dockge = next((row for row in catalog["apps"] if row.get("id") == "dockge"), None)
+                if dockge is not None:
+                    try:
+                        configured = bool(cfg and trusted_gateway and int(cfg.get("apps", {}).get("dockge")) == 5001)
+                    except (TypeError, ValueError):
+                        configured = False
+                    passphrase_set = bool(configured and auth_store().passphrase_set())
+                    dockge["dockge_passphrase_set"] = passphrase_set
+                    dockge["dockge_install"] = bool(passphrase_set and dockge.get("status") in {"disabled", "missing", "stopped"} and not install_in_progress(ROOT))
                 catalog["gateway"] = gateway.describe(cfg, gateway.trusted(cfg, self), catalog["apps"])
                 self.send_json(200, catalog)
             elif path.startswith("/api/apps/") and path.endswith("/details"):
@@ -2741,6 +2985,12 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/backups/"):
                 self.post_backup(path[len("/api/backups/"):], payload)
                 return
+            if path == "/api/apps/dockge/install":
+                self.dockge_install(payload)
+                return
+            if path == "/api/apps/dockge/setup":
+                self.dockge_setup(payload)
+                return
             if path == "/api/apps/open":
                 self.gateway_open(payload)
                 return
@@ -2757,6 +3007,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 updates = payload.get("settings", payload)
                 if not isinstance(updates, dict):
                     raise ValueError("settings object required")
+                if not self.provider_edit_allowed(updates):
+                    self.send_json(403, {"error": "AI provider settings may be changed only from the boat computer or its trusted secure Control Panel."})
+                    return
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
                 self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Maintenance and choose Restart Control Panel."})

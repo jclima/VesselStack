@@ -341,6 +341,18 @@ Open **Installed** to check an app, or **App Store** to see what you can add.
 [Manage apps](APPS.md) explains what changes, which services pause and how
 to undo a change. On a phone, find **Settings** under **More**.
 
+For Dockge, choose **App Store → Advanced → Dockge → Details → Install**. The
+guided install asks for the existing panel passphrase and explicit consent to
+whole-computer Docker access. Keep a fresh Dockge administrator password
+separate from the Control Panel password; Dockge can change or delete any
+container on the computer. After the operation succeeds, **Set up Dockge**
+opens its native administrator screen through secure app access. If that handoff
+is interrupted, use **Installed → Dockge → Open** and enter the panel passphrase
+again. The Dockge install action is shown only when secure app access is ready;
+otherwise follow the secure app access guidance and set the passphrase under
+**Settings → Sign-in**. Custom projects are outside VesselStack's managed
+backup and restore set and need their own copies.
+
 ### Equipment
 
 *New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
@@ -447,9 +459,22 @@ A reminder can survive a refresh, but it cannot tell you what another device app
   NMEA 2000, and Displays. Under **Advanced** it lists Storage & history,
   Services & ports, AIS receiver, Home Assistant and Installation. Advanced
   sections start collapsed; Installation is read-only here.
-- The **Boat Chat** section shows the primary and fallback provider fields. It
-  shows provider-specific fields for the providers you choose. **Advanced**
-  contains less common ports, firewall lists and custom web addresses.
+- The **Boat Chat** section includes provider choices and provider-specific
+  fields. **Advanced** contains less common ports, firewall lists and custom
+  web addresses.
+- **Unreleased after 0.16.0.** The **AI provider** section keeps the primary
+  and fallback choices together. **Local (offline)** keeps answers on the boat.
+  Hosted providers can incur fees and send the allowed prompt context off the
+  boat. Provider keys remain write-only and the panel shows only whether a key
+  is set. Saving settings does not send a provider request. **Save and apply**
+  writes configuration and can pause or restart affected services.
+- **Vercel AI Gateway** is pinned to `https://ai-gateway.vercel.sh/v1`.
+  `BOAT_CHAT_BASE_URL` is not used for it; remove any legacy override after
+  migrating. For **OpenAI-compatible**, enter an HTTPS base address ending in
+  a path such as `/v1`, the exact model ID, and a new API key whenever the
+  destination changes. HTTP is accepted only for an exact loopback local
+  service. The service rejects credentials, queries, fragments and redirects
+  on keyed requests.
 - The read-only **VesselTwin** card shows installation settings. Choose
   **Open Signal K admin to pair** when available to check installation.
   You need no VesselTwin account for VesselStack. Nothing is sent until you

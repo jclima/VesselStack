@@ -124,7 +124,7 @@ def catalog(component_items, addon_status=None, settings=None):
             item["setup"] = "In Settings, turn on Node Exporter and choose Save and apply. Use Prometheus to see the readings."
         if app == "dockge":
             item.update(backup="Back up your custom projects separately. VesselStack only backs up Dockge’s own settings.",
-                        setup="Dockge can control the entire boat computer. Ask your administrator to review the Apps guide before turning it on.")
+                        setup="Dockge can control the whole boat computer. Install it from Apps, confirm your Control Panel passphrase, then create Dockge’s own administrator account.")
         if app == "uptime-kuma":
             item["setup"] = ("Choose Secure app access in setup to open Uptime Kuma here. Alternatively use an SSH tunnel to port 3001 "
                              "and create the first account. Ask the person who set up your boat computer for help.")

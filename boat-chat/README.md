@@ -109,6 +109,12 @@ Purpose-built telemetry questions are also answered deterministically before any
 Open **More** then **Settings** in the web app (it opens only after the current values have loaded). The interface is described in [Boat Chat setup](../docs/BOAT_CHAT.md#a-tour-of-the-interface). The page shows Models, Budgets and the provider sections; **Advanced** holds Telegram and the Server section with the **Access code** and **Admin code**. Settings configures:
 
 - Primary and fallback providers and models, all via dropdowns. Model dropdowns are provider-aware: Ollama lists the models actually installed (live from `/api/tags`), other providers show curated suggestions, and a `Custom...` entry accepts any exact model ID. Suggestions come from `GET /api/models`.
+- **Unreleased after 0.16.0.** The **AI provider** section keeps a friendly
+  primary and fallback choice together. Choose **Local (offline)** to keep
+  answer generation on the boat. Hosted providers may charge fees and send the
+  allowed prompt context off the boat. The save screen explains that impact.
+  Saving never calls a provider. **Save and apply** persists configuration and
+  can pause or restart affected services.
 - The primary model is stored in the right env key automatically: `BOAT_CHAT_CODEX_MODEL` for `codex_cli`, `BOAT_CHAT_CLAUDE_MODEL` for `claude_cli`, `BOAT_CHAT_MODEL` for everything else (and the generic key is cleared when a CLI provider is chosen, so a stale value cannot shadow it). Fallback models always use `BOAT_CHAT_FALLBACK_MODEL`.
 - Context budget, output budget, and CLI timeout.
 - Codex CLI, Claude CLI, Ollama, OpenAI, Vercel AI Gateway, AWS Bedrock, Google, and OpenAI-compatible provider settings.
@@ -122,6 +128,19 @@ sudo systemctl restart vesselstack-chat.service
 ```
 
 Secrets are not shown back in the browser; blank password fields keep the existing saved value.
+
+Use the HTTPS Control Panel or the local loopback Boat Chat page to edit provider credentials.
+
+For **Vercel AI Gateway**, Boat Chat always uses
+`https://ai-gateway.vercel.sh/v1`. A legacy `BOAT_CHAT_BASE_URL` override is
+ignored and can be removed during migration. For **OpenAI-compatible**, use an
+HTTPS base address ending in a provider path such as `/v1`. Enter the exact
+model ID and a new key when changing to a new destination. Loopback HTTP is
+allowed for a local service only. Credentials, query strings, fragments and
+redirects are rejected. Verify by asking a known, non-sensitive question and
+checking the answer provider. Roll back by selecting **Local (offline)** or
+restoring the prior provider, model and key, then applying settings. No
+physical-device validation is implied by this configuration check.
 
 Settings requests (`GET` and `POST /api/settings`) require the access code (`BOAT_CHAT_ACCESS_TOKEN`). `POST` also needs the admin code where one is configured: without `BOAT_CHAT_SETTINGS_TOKEN` it is accepted from loopback only, and with it the matching `X-Boat-Chat-Token` header is required from every address, including loopback and private LAN addresses. The access code normally travels in `X-Boat-Chat-Token`; when it differs from the admin code, send the access code in the optional `X-Boat-Chat-Access-Token` header and the admin code in `X-Boat-Chat-Token`; `GET`, `HEAD` and `POST` all accept that header. The access code cannot be cleared (blank or `null` returns 400 with "The access code cannot be cleared; set a new one instead.") unless `BOAT_CHAT_ALLOW_OPEN=true`. A save that blanks provider, model, max tokens, context characters, host or port, or gives an invalid number, is rejected with a 400. The web app calls these the **Access code** and **Admin code** and keeps them only in browser session storage; closing the tab clears them. Settings does not open until the current values have loaded, and it saves only the fields you changed. Keep the app off the public internet.
 
@@ -337,6 +356,12 @@ BOAT_CHAT_API_KEY=... \
 BOAT_CHAT_MODEL=provider-model-name \
 python3 boat-chat/app.py
 ```
+
+The base address must be HTTPS (or exact loopback HTTP for a local service),
+must not contain credentials, a query or fragment, and should include the
+provider's API prefix such as `/v1`. Use the provider's exact model ID. When
+changing destinations, replace or explicitly clear the saved key; a blank key
+field means “keep the existing key.”
 
 ## Telegram bot
 

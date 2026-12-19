@@ -649,12 +649,22 @@ dialog .keep{margin:.2rem 0 .5rem}
 .notes{margin:.4rem 0;font-size:.85rem}
 .choice-error{margin:.4rem 0;color:var(--red)}
 #backup-choice-dialog{width:min(36rem,calc(100% - 2rem));max-height:calc(100% - 2rem);overflow:auto}
+#dockge-install-dialog{width:min(38rem,calc(100% - 2rem));max-height:calc(100% - 2rem);overflow:auto}
+.dockge-warning{margin:.8rem 0;padding:.8rem 1rem;background:var(--amber-soft);border:1px solid var(--amber);border-radius:.65rem}
+.dockge-warning ul{margin:.4rem 0 0;padding-left:1.25rem}
+.dockge-warning li{margin:.35rem 0}
 
 /* Sign-in: unlock screen and Settings section */
 .login #passphrase-form,.login #passphrase-hint{margin-top:.75rem}
 .login #device-label{width:100%;margin-top:.25rem}
 .login #login-error{margin:.75rem 0 0}
 #signin-card{margin:1.25rem 0}
+.ai-provider-guidance{margin:0 0 1rem;padding:.85rem 1rem;background:var(--sea-soft);border:1px solid var(--line);border-radius:.75rem}
+.ai-provider-guidance p{margin:.25rem 0 0;color:var(--secondary)}
+.provider-key-warning{border-color:var(--amber)!important;background:var(--amber-soft)}
+.dockge-next{margin:0 0 1rem}
+.dockge-next .msg{width:100%}
+.dockge-next button{margin-top:.65rem}
 #signin-card input{display:block;width:100%;max-width:24rem;margin:.25rem 0 .75rem}
 .device-list{list-style:none;margin:.5rem 0;padding:0}
 .device-row{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.6rem 0;border-top:1px solid var(--line)}

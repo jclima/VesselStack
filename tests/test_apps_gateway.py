@@ -17,7 +17,7 @@ spec.loader.exec_module(panel)
 
 class GatewayTests(unittest.TestCase):
     def cfg(self, secret="s" * 40):
-        return {"prefix": "boat", "bind": "192.0.2.10", "secret": secret, "apps": {"grafana": {}, "dockge": {}}}
+        return {"prefix": "boat", "bind": "192.0.2.10", "panel": 8780, "secret": secret, "apps": {"grafana": 43000, "dockge": 5001}}
 
     def test_grants_expire_replay_and_reject_cross_app_or_rotated_secret(self):
         grants = gateway.Grants()
@@ -83,7 +83,7 @@ class GatewayTests(unittest.TestCase):
 
     def handler(self, payload, *, trusted=True, origin="http://127.0.0.1:8780"):
         handler = object.__new__(panel.ControlPanelHandler)
-        handler.headers = {"Origin": origin} if origin is not None else {}
+        handler.headers = ({"Origin": origin, "Host": "127.0.0.1:8780"} if origin is not None else {})
         handler.client_address = ("127.0.0.1", 1)
         handler.send_json = mock.Mock()
         handler.read_payload = mock.Mock(return_value=payload)
@@ -121,6 +121,106 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.args[0], 200)
         self.assertEqual(store.check_passphrase.call_args_list, [mock.call("wrong"), mock.call("fresh")])
         grants.issue.assert_called_once_with(cfg, "dockge", "device-1")
+
+    def dockge_install_handler(self):
+        handler, _ = self.handler({"passphrase": "fresh", "accept_host_access": True})
+        handler._dockge_gateway = mock.Mock(return_value=(self.cfg(), "device-1"))
+        return handler
+
+    def test_dockge_install_uses_fixed_command_and_returns_only_one_setup_key(self):
+        handler = self.dockge_install_handler()
+        store = mock.Mock(passphrase_set=mock.Mock(return_value=True), check_passphrase=mock.Mock(return_value=True))
+        operation = {"id": 7, "label": "install dockge", "state": "running", "output": []}
+        with mock.patch.object(panel, "auth_store", return_value=store), \
+                mock.patch.object(panel, "install_in_progress", return_value=None), \
+                mock.patch.object(panel, "addon_status", return_value={"dockge": {"status": "missing"}}), \
+                mock.patch.object(panel.OPERATIONS, "start", return_value=operation) as start:
+            panel.ControlPanelHandler.dockge_install(handler, {"passphrase": "fresh", "accept_host_access": True})
+            start.assert_called_once()
+            command = start.call_args.args[1]()
+        self.assertEqual(command, [str(panel.CTL), "apps", "dockge", "enable", "--accept-host-access"])
+        response = handler.send_json.call_args.args[1]
+        self.assertEqual(set(response), {"operation", "setup_key"})
+        self.assertNotIn("passphrase", repr(response))
+        self.assertNotIn(response["setup_key"], repr(panel.OPERATIONS.public()))
+
+    def test_dockge_install_allows_retry_after_failed_start_and_rejects_bad_payload(self):
+        handler = self.dockge_install_handler()
+        store = mock.Mock(passphrase_set=mock.Mock(return_value=True), check_passphrase=mock.Mock(return_value=True))
+        with mock.patch.object(panel, "auth_store", return_value=store), \
+                mock.patch.object(panel, "install_in_progress", return_value=None), \
+                mock.patch.object(panel, "addon_status", return_value={"dockge": {"status": "disabled"}}), \
+                mock.patch.object(panel.OPERATIONS, "start", side_effect=ValueError("busy")):
+            with self.assertRaises(ValueError):
+                panel.ControlPanelHandler.dockge_install(handler, {"passphrase": "fresh", "accept_host_access": True})
+        self.assertIsNone(panel.DOCKGE_SETUP)
+        with self.assertRaises(ValueError):
+            panel.ControlPanelHandler.dockge_install(handler, {"passphrase": "fresh", "accept_host_access": False})
+
+    def test_dockge_setup_is_subject_bound_one_use_and_requires_running_success(self):
+        handler = self.dockge_install_handler()
+        key = "setup-key"
+        panel.DOCKGE_SETUP = {"digest": panel._dockge_setup_digest(key), "subject": "device-1", "operation_id": 9,
+                             "secret": panel._dockge_setup_digest(self.cfg()["secret"]),
+                             "expires_at": panel.time.monotonic() + 600}
+        with mock.patch.object(panel.OPERATIONS, "public", return_value={"id": 9, "label": "install dockge", "state": "succeeded"}), \
+                mock.patch.object(panel, "addon_status", return_value={"dockge": {"status": "running"}}), \
+                mock.patch.object(panel, "APP_GRANTS") as grants:
+            grants.issue.return_value = {"url": "https://boat-dockge.local:9443/__vs/open", "ticket": "ticket"}
+            panel.ControlPanelHandler.dockge_setup(handler, {"setup_key": key})
+            self.assertEqual(handler.send_json.call_args.args[0], 200)
+            self.assertIsNone(panel.DOCKGE_SETUP)
+            with self.assertRaises(ValueError):
+                panel.ControlPanelHandler.dockge_setup(handler, {"setup_key": key})
+
+    def test_dockge_setup_rejects_expired_and_wrong_subject_keys(self):
+        handler = self.dockge_install_handler()
+        panel.DOCKGE_SETUP = {"digest": panel._dockge_setup_digest("key"), "subject": "other", "operation_id": 1,
+                             "secret": panel._dockge_setup_digest(self.cfg()["secret"]),
+                             "expires_at": panel.time.monotonic() - 1}
+        with self.assertRaisesRegex(ValueError, "Installed"):
+            panel.ControlPanelHandler.dockge_setup(handler, {"setup_key": "key"})
+        panel.DOCKGE_SETUP = {"digest": panel._dockge_setup_digest("key"), "subject": "other", "operation_id": 1,
+                             "secret": panel._dockge_setup_digest(self.cfg()["secret"]),
+                             "expires_at": panel.time.monotonic() + 600}
+        with self.assertRaises(ValueError):
+            panel.ControlPanelHandler.dockge_setup(handler, {"setup_key": "key"})
+
+    def test_apps_api_dockge_flags_only_when_trusted_and_configured(self):
+        handler, _ = self.handler({})
+        handler.path = "/api/apps"
+        handler.require_auth = mock.Mock(return_value=True)
+        handler.host_allowed = mock.Mock(return_value=True)
+        rows = [{"id": "dockge", "status": "missing", "installed": False, "actions": []}]
+        store = mock.Mock(passphrase_set=mock.Mock(return_value=True))
+        with mock.patch.object(panel, "apps_catalog", return_value={"apps": rows}), \
+                mock.patch.object(panel, "auth_store", return_value=store), \
+                mock.patch.object(panel, "install_in_progress", return_value=None), \
+                mock.patch.object(panel, "gateway", wraps=panel.gateway) as gw:
+            gw.configuration.return_value = self.cfg()
+            gw.trusted.return_value = True
+            panel.ControlPanelHandler.do_GET(handler)
+        row = handler.send_json.call_args.args[1]["apps"][0]
+        self.assertTrue(row["dockge_install"])
+        self.assertTrue(row["dockge_passphrase_set"])
+        self.assertEqual(row["actions"], [])
+
+    def test_apps_api_dockge_install_is_hidden_until_panel_passphrase_exists(self):
+        handler, _ = self.handler({})
+        handler.path = "/api/apps"
+        handler.require_auth = mock.Mock(return_value=True)
+        handler.host_allowed = mock.Mock(return_value=True)
+        rows = [{"id": "dockge", "status": "missing", "installed": False, "actions": []}]
+        store = mock.Mock(passphrase_set=mock.Mock(return_value=False))
+        with mock.patch.object(panel, "apps_catalog", return_value={"apps": rows}), \
+                mock.patch.object(panel, "auth_store", return_value=store), \
+                mock.patch.object(panel, "install_in_progress", return_value=None), \
+                mock.patch.object(gateway, "configuration", return_value=self.cfg()), \
+                mock.patch.object(gateway, "trusted", return_value=True):
+            panel.ControlPanelHandler.do_GET(handler)
+        row = handler.send_json.call_args.args[1]["apps"][0]
+        self.assertFalse(row["dockge_install"])
+        self.assertFalse(row["dockge_passphrase_set"])
 
 
 if __name__ == "__main__":

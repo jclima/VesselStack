@@ -71,15 +71,15 @@ Open [Uptime Kuma on this device](http://127.0.0.1:3001), create an administrato
 
 **Dockge for administrators**
 
+This installation flow is unreleased after 0.16.0.
+
 Dockge lets you create your own Docker Compose projects. Anyone who controls Dockge can control the whole boat computer through the Docker socket, including VesselStack settings and data. A separate folder helps avoid mistakes but provides no security isolation. Use a separate host if you need isolation. Do not import VesselStack’s generated Compose project, run custom projects during managed changes to the same resources, or share administrator access.
 
-On the boat computer, explicitly accept this access to enable Dockge. There is no Control Panel action for this command.
+With secure app access ready, use **Apps → App Store → Advanced → Dockge → Details → Install**. The Control Panel asks for the current panel passphrase and an explicit, unchecked consent: **I allow Dockge to control the whole boat computer.** If the install action is unavailable, follow the secure app access guidance above and set a panel passphrase under **Settings → Sign-in**. No SSH tunnel is needed for this flow. VesselStack requires Docker Engine 28 or later and the verified Dockge image; include Dockge in an offline bundle before leaving internet coverage.
 
-```sh
-sudo vesselstackctl apps dockge enable --accept-host-access
-```
+When installation succeeds, select **Set up Dockge**. Dockge opens through the secure gateway so its native first-run screen can create the first administrator. Use a new password that is different from the Control Panel password. If you close the tab or the handoff is interrupted, return to **Apps → Installed → Dockge → Open** and enter the panel passphrase again.
 
-With secure access, select **Open** on Dockge, confirm your panel passphrase and create the first administrator account. For the optional SSH fallback, run the following command on your computer.
+For the optional SSH fallback on an older 0.16.0 installation, run the following command on your computer.
 
 ```sh
 ssh -N -L 5001:127.0.0.1:5001 USER@HOST
@@ -97,7 +97,7 @@ Open [Dockge on this device](http://127.0.0.1:5001), claim the first administrat
 
 **Verify**
 
-Use `sudo vesselstackctl apps list --json` or `sudo vesselstackctl apps status --json` on the boat computer. Confirm that the private ports are reachable through the tunnel, that a new browser must sign in and that the ports are unreachable directly from the boat network. Test backup and recovery with disposable data first. VesselStack has not verified these add-ons on a boat or a physical Raspberry Pi.
+Use **Apps → Installed → Open** from a trusted boat-network device and confirm that a new browser must sign in. Confirm that the private ports are unreachable directly from the boat network. The CLI checks remain available with `sudo vesselstackctl apps list --json` and `sudo vesselstackctl apps status --json`. Test backup and recovery with disposable data first.
 
 **Rollback**
 

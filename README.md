@@ -63,11 +63,11 @@ Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry 
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
-**Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Dockge requires an [administrator’s explicit consent](docs/APPS.md#private-add-ons) because it can control the entire boat computer. Custom projects need separate backups.
+**Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.
 
-**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge requires a fresh panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup or set `SECURE_APP_ACCESS=true` with a Control Panel passphrase. Scan the installer’s QR code, follow the numbered setup page, verify the certificate fingerprint and press **Check connection** before opening the HTTPS panel. Open **Apps → Installed → Open** without an SSH tunnel. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
 
 When setup finishes, keep the QR code and certificate fingerprint handy. Use them to connect another phone on the boat’s Wi-Fi. The installer also shows the secure Control Panel address to bookmark.
 
@@ -129,6 +129,20 @@ In **Home → Systems**, Alerts shows **Disabled** when
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the
 Telegram chat bot (`TELEGRAM_ENABLE`).
+
+**Unreleased after 0.16.0.** The **Settings → AI provider** section
+keeps the primary and fallback choices together. **Local (offline)** keeps
+answer generation on the boat. Hosted providers may charge fees and send the
+allowed context off the boat. Keys are write-only. Saving never calls a
+provider. **Save and apply** can pause or restart affected services. Use the
+HTTPS Control Panel or the local loopback Boat Chat page to edit provider
+credentials. Vercel always uses `https://ai-gateway.vercel.sh/v1`. An old
+`BOAT_CHAT_BASE_URL` override is
+ignored. For an OpenAI-compatible service, use an HTTPS base address ending in
+the provider path such as `/v1`. Enter the exact model ID and a new key when
+changing destinations. HTTP is limited to an exact loopback local service.
+Verify with a known non-sensitive question. Roll back by selecting Local or
+restoring the previous provider settings.
 
 ## What you can do
 
