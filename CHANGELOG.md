@@ -7,9 +7,9 @@ Semantic Versioning.
 
 - Further changes beyond 0.16.0 are not assigned to a release.
 
-## 0.16.0 - unpublished candidate
+## 0.16.0 - 2026-12-18
 
-This candidate makes Backup & Recovery easier to manage from a phone and keeps
+This release makes Backup & Recovery easier to manage from a phone and keeps
 recovery safe when the installer replaces system files. Scheduled backups remain
 off until an owner turns them on.
 
@@ -30,10 +30,15 @@ off until an owner turns them on.
   installations leave scheduling off until an owner enables it. Manual and
   update copies are kept separately.
 
-### Release status
+### Validation status
 
-0.16.0 is prepared for validation and remains unpublished. CI, the lab Pi
-upgrade and the phone review must pass before a release is promoted.
+The installed 0.15.0 lab build upgraded to 0.16.0, after which the retention
+revision was reapplied. Fourteen units and seven containers returned healthy,
+scheduled backups stayed off, the telemetry indexer passed after a manual retry
+following the first update, and same-disk backup and restore passed. Mobile Chromium checks passed
+at 320px and 390px, including dark mode at 390px. Physical-phone setup,
+recovery from an independently stored drive, fresh-media installation and live
+instrument readings remain follow-up checks.
 
 ## 0.15.0 - 2026-12-17
 

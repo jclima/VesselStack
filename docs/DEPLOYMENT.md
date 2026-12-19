@@ -23,12 +23,13 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.15.0.** See [GitHub
+**VesselStack 0.16.0.** See [GitHub
 Latest](https://github.com/jclima/VesselStack/releases/latest), the [release
-notes](https://github.com/jclima/VesselStack/releases/tag/v0.15.0) and
-[upgrade guide](UPDATING.md#upgrading-to-0150) for verification and rollback.
-The owner approved stable publication on 2026-12-17 with the
-[remaining checks](../VALIDATION.md#0150-changes) pending.
+notes](https://github.com/jclima/VesselStack/releases/tag/v0.16.0) and
+[upgrade guide](UPDATING.md#upgrading-to-0160) for verification and rollback.
+The release validation record lists the lab upgrade and mobile checks, along
+with follow-up checks for physical phones, independent-drive recovery,
+fresh-media installation and live readings.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
 

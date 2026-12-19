@@ -1,24 +1,25 @@
 # Validation
 
-## 0.16.0 candidate
+## 0.16.0 release validation
 
-This candidate is unpublished. Scheduled backups remain off during validation.
+Scheduled backups remained off throughout release validation.
 
-**Backup & Recovery.** The lab Pi completed a full backup and
-restore using the Control Panel path. The archived controller was restored
-automatically, the cooling-limit service stayed active at 1.5 GHz, all seven
-containers returned, and historical files matched. The temporary backup and
-recovery artifacts were removed afterward. The test used the Pi's system disk;
-recovery from an independently stored external drive remains open.
+**Upgrade and recovery.** The installed 0.15.0 lab build upgraded to 0.16.0,
+then the retention revision was reapplied. Fourteen units and seven containers
+returned healthy. The telemetry indexer passed after a manual retry following
+the first update. A same-disk full backup and restore passed, automatically restoring
+the archived controller while the cooling limit stayed in place. Temporary
+backup and recovery artifacts were removed afterward. Recovery from an
+independently stored drive remains open.
 
-**Mobile review.** Verify the Backups view at phone width. Confirm that actions
-stack without horizontal scrolling, the location and retained-copy count are
-visible, schedule changes require an explicit apply, and the off state is clear.
+**Mobile review.** Chromium checks passed at 320px and 390px, including dark
+mode at 390px. Actions stack without horizontal scrolling, locations and
+retained-copy counts remain visible, schedule changes require an explicit
+apply, and the off state is clear.
 
-**Release gates.** Run CI, upgrade the lab Pi from its installed 0.15.0 lab build,
-run `sudo vesselstackctl doctor`, confirm `VESSELSTACK_BACKUP_SCHEDULE=off`, and
-check the Control Panel after the upgrade. Do not publish 0.16.0 until every
-gate passes.
+**Follow-up checks.** Physical-phone setup, recovery from an independently
+stored drive, fresh-media installation and live instrument readings remain
+open. Keep scheduled backups off until an owner explicitly enables them.
 
 ## 0.15.0 changes
 

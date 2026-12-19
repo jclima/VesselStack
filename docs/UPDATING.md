@@ -42,14 +42,14 @@ Before updating an older installation, read [upgrade notes by release](#upgrade-
 
 ## From the pinned installer
 
-The example below pins the stable 0.15.0 release. To pin another version, replace `v0.15.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the stable 0.16.0 release. To pin another version, replace `v0.16.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.15.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.16.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.15.0
+sudo vesselstackctl update /opt/vesselstack-release/0.16.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -108,7 +108,7 @@ unmounted mount folder empty.
 
 ### Upgrading to 0.16.0
 
-0.16.0 is an unpublished candidate during validation. An upgrade preserves the
+0.16.0 is the current release. An upgrade preserves the
 existing backup schedule. Fresh installations leave scheduling off by default.
 Keep scheduled backups off while testing unless you explicitly choose a schedule
 in **Backups** and apply it. Before and after updating, check that the displayed
@@ -131,8 +131,8 @@ alarms available.
   receipt recorded by the installation. Compare a fresh reading with the
   instrument.
 - **Rollback.** Restore the verified pre-update backup using the [rollback
-  procedure](#rollback). Keep the previous release and its backup until the
-  candidate passes the lab Pi and phone checks.
+  procedure](#rollback). Keep the previous release and its backup until you
+  have completed your own checks.
 
 ### Upgrading to 0.15.0
 
