@@ -49,6 +49,7 @@ const state = {
   rollbackPath: "",
   openSections: new Set(),
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
+  secureAccess: { data: null, loading: false, request: 0, error: "" },
   backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
 };
 
@@ -468,6 +469,8 @@ function lock(force = false) {
   forgetDevice();
   state.session += 1;
   state.saving = false;
+  state.secureAccess.data = null;
+  $("#secure-access-root")?.replaceChildren();
   state.config = null;
   state.backups = { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null };
   $("#backup-history").replaceChildren();
@@ -555,8 +558,10 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps", "backups"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
     else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+    if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0);
+    if (requestedTab !== "settings" && !$("#settings").hidden) loadSecureAccess();
     loadSignIn();
     await refreshStatus();
   } catch (error) {
@@ -572,6 +577,8 @@ async function unlock() {
 }
 
 function requireReauth(message) {
+  state.secureAccess.data = null;
+  $("#secure-access-root")?.replaceChildren();
   state.reauthDirty = isConfigDirty();
   clearTimeout(state.poller);
   clearTimeout(state.reconnectTimer);
@@ -849,7 +856,7 @@ function selectTab(name, options = {}) {
       window.scrollTo(0, 0);
     }
   }
-  if (name === "settings") updateScrollSpy();
+  if (name === "settings") { updateScrollSpy(); loadSecureAccess(); }
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -1148,6 +1155,123 @@ async function performBackupAction(action, id) {
 
 // ---------------------------------------------------------------- Apps
 
+const secureAccessData = () => state.secureAccess.data || {};
+const secureAccessDirtyGuard = () => isConfigDirty()
+  ? "Save or discard your unsaved Settings changes before preparing secure app access."
+  : "";
+const secureAccessMatrix = (modules) => {
+  const matrix = Array.isArray(modules) ? modules : modules?.qr?.matrix;
+  if (!Array.isArray(matrix) || !matrix.length || !matrix.every(row => Array.isArray(row))) return "";
+  return `<table class="secure-qr" role="img" aria-label="QR code for secure app access">${matrix.map(row => `<tr>${row.map(cell => `<td class="${cell ? "on" : "off"}"></td>`).join("")}</tr>`).join("")}</table>`;
+};
+const secureAccessLink = (value) => {
+  const raw = String(value || "");
+  if (!/^https:\/\//i.test(raw)) return "";
+  try { const url = new URL(raw); url.searchParams.set("tab", "settings"); url.hash = "secure-app-access"; return url.toString(); } catch (_error) { return ""; }
+};
+function renderSecureAccess() {
+  const root = $("#secure-access-root");
+  if (!root) return;
+  const d = secureAccessData();
+  const error = state.secureAccess.error;
+  if (state.secureAccess.loading && !d.state) { root.innerHTML = "<p class=muted>Checking secure app access…</p>"; return; }
+  if (error) { root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2><p class="app-alert">${escapeHtml(error)}</p><button type="button" data-secure-access-retry>Try again</button>`; return; }
+  const addresses = Array.isArray(d.addresses) ? d.addresses.filter(value => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(value))) : [];
+  if (d.state === "unavailable") {
+    root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2><p>Secure app access needs attention.</p>${(d.blockers || []).map(item => `<p class=small>${escapeHtml(item)}</p>`).join("")}<button type="button" data-secure-access-retry>Check again</button>`;
+    return;
+  }
+  const ready = d.state === "ready" && d.secure === true;
+  const managed = d.mode === "docker" || d.mode === "native";
+  const needsPassword = !d.passphrase_set;
+  const blocked = Boolean(d.blockers?.length || secureAccessDirtyGuard() || needsPassword);
+  const retry = '<button type="button" data-secure-access-retry>Check again</button>';
+  const cancel = '<button type="button" data-secure-access-cancel>Cancel preparation</button>';
+  const link = escapeHtml(secureAccessLink(d.url));
+  const notes = [...(d.blockers || []), ...(d.warnings || [])];
+  if (isConfigDirty()) notes.push(secureAccessDirtyGuard());
+  if (needsPassword) notes.push("Set a Control Panel passphrase on the boat computer first. Keep your passphrase off this HTTP connection.");
+  const notice = notes.map(item => `<p class="small app-alert">${escapeHtml(item)}</p>`).join("");
+  let action;
+  if (d.state === "enabled") {
+    action = `<p>Secure app access is on. Open private apps from the secure Control Panel on your boat’s Wi-Fi.</p>
+      ${d.secure ? '<button type="button" class="primary" data-tab-link="apps">Open Apps</button>' :
+      `<a href="${link}" target="_blank" rel="noopener noreferrer">Open secure Control Panel ↗</a>`}`;
+  } else if (d.state === "off") {
+    const choices = addresses.length > 1
+      ? `<label for="secure-access-bind">Boat Wi-Fi address</label><select id="secure-access-bind">${addresses.map(address => `<option${address === (addresses.includes(location.hostname) ? location.hostname : d.bind) ? " selected" : ""}>${escapeHtml(address)}</option>`).join("")}</select>`
+      : `<p class="small">Boat Wi-Fi address · <span class="mono">${escapeHtml(addresses[0] || "Not detected")}</span></p>`;
+    action = `<p>Try a temporary HTTPS setup link for 30 minutes. Your current Control Panel stays available until you confirm the switch. Setup may need internet to download missing components.</p>
+      <div class="secure-access-fields">${choices}</div>${notice}
+      <button type="button" class="primary" data-secure-access-prepare ${blocked ? "disabled" : ""}>Prepare secure access</button>
+      ${blocked ? retry : ""}`;
+  } else if (ready) {
+    action = `<div class="secure-maintenance"><strong>Choose a time when safely docked</strong>
+      <p>This applies all saved settings and restarts services. Direct web links, including Home Assistant on port 8123, will stop working. Use Apps instead.</p>
+      <p>${managed ? "Check instruments that are switched off, too. We can only detect connected devices." : "Your external Signal K server stays unchanged."}</p></div>
+      ${notice}
+      ${blocked ? retry : `<label for="secure-access-passphrase">Current Control Panel passphrase</label>
+        <input id="secure-access-passphrase" type="password" autocomplete="current-password">
+        ${managed ? '<label class="sw secure-ack"><input id="secure-access-signalk" type="checkbox"><span class="track"></span><span class="txt">I’ve checked my instruments. They will lose direct access to Signal K on port 3000.</span></label>' : ""}
+        <button type="button" class="primary" data-secure-access-enable>Enable secure app access</button>`}
+      ${cancel}`;
+  } else if (d.state === "ready") {
+    action = `<p>Try the secure connection before switching. The setup link lasts 30 minutes.</p>
+      <div class="secure-link">${secureAccessMatrix(d.modules)}<div>
+      <strong>1. Trust your boat’s certificate</strong>
+      <p><a href="${escapeHtml(d.setup_url)}" target="_blank" rel="noopener noreferrer">Open setup instructions ↗</a> or scan the code on another device.</p>
+      <p class="small">Before trusting the certificate, compare its fingerprint with the one on your boat computer. Stop if they differ.</p>
+      <details><summary>How to check the fingerprint</summary>
+      <p>Run this on the boat computer and compare the result with the downloaded certificate.</p>
+      <code>sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint</code>
+      <p>Expected fingerprint</p><code>${escapeHtml(d.fingerprint || "")}</code></details>
+      </div></div>
+      <strong>2. Sign in securely</strong>
+      <p><a href="${link}" target="_blank" rel="noopener noreferrer">Open HTTPS Settings ↗</a> and sign in there. Stop if your browser shows a certificate warning.</p>
+      ${notice}${cancel} ${retry}`;
+  } else {
+    action = retry;
+  }
+  root.innerHTML = `<h2 id="secure-access-title">Secure app access</h2>${action}`;
+}
+async function loadSecureAccess() {
+  if (!signedIn()) return;
+  const request = ++state.secureAccess.request;
+  state.secureAccess.loading = true; state.secureAccess.error = ""; renderSecureAccess();
+  try {
+    const data = await api("/api/secure-access");
+    if (request !== state.secureAccess.request || !signedIn()) return;
+    state.secureAccess.data = data || {};
+  } catch (error) {
+    if (request !== state.secureAccess.request || !signedIn()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    state.secureAccess.error = error.message;
+  } finally { if (request === state.secureAccess.request) { state.secureAccess.loading = false; renderSecureAccess(); } }
+}
+async function secureAccessOperation(action) {
+  const d = secureAccessData();
+  if (action !== "cancel" && secureAccessDirtyGuard()) { toast(secureAccessDirtyGuard(), true); return; }
+  if (["prepare", "enable"].includes(action) && d.blockers?.length) { toast("Resolve the secure access checks before continuing.", true); return; }
+  const bind = $("#secure-access-bind")?.value || d.bind || d.addresses?.[0] || "";
+  const mode = d.mode;
+  const body = { bind, mode, confirmed: true };
+  if (action === "enable") {
+    const passphraseInput = $("#secure-access-passphrase");
+    const passphrase = passphraseInput?.value || "";
+    if (!passphrase) { toast("Enter your current Control Panel passphrase.", true); return; }
+    if ((mode === "docker" || mode === "native") && !$("#secure-access-signalk")?.checked) { toast("Acknowledge the managed Signal K interruption before enabling.", true); return; }
+    body.passphrase = passphrase;
+    if (passphraseInput) passphraseInput.value = "";
+    if (mode === "docker" || mode === "native") body.accept_signalk = true;
+  }
+  await startOperation(body, { path: `/api/secure-access/${action}`, label: `secure access ${action}`, onAccepted: () => {
+    if (action === "enable") {
+      $("#secure-access-root").innerHTML = `<h2 id="secure-access-title">Switching to secure access</h2>
+        <p>Services will restart. Give them a few minutes, then <a href="${escapeHtml(secureAccessLink(d.url))}">reopen the secure Control Panel</a>. If the switch failed, return to your previous address.</p>`;
+    }
+  } });
+}
+
 const APP_STATUS_WORDS = { running: "Running", stopped: "Stopped", disabled: "Disabled", starting: "Starting", unhealthy: "Needs attention", unknown: "Status unknown" };
 const appStatus = (item) => item.status || (item.installed ? "unknown" : "disabled");
 const appName = (item) => item.label || item.name || item.id;
@@ -1193,7 +1317,7 @@ function renderAppGateway() {
   if (!gateway || typeof gateway.enabled !== "boolean") {
     node.hidden = true;
   } else if (!gateway.enabled) {
-    node.innerHTML = "<div class=msg><strong>Secure app access is off.</strong> On an existing installation, enable it in the VesselStack installer or setup command, then return here. Installing Dockge does not turn secure app access on.<details><summary>How to set up secure access</summary><ol><li>Check for direct Signal K clients first; their connections may change.</li><li>Rerun VesselStack setup on the boat computer and choose Secure app access.</li><li>Set a Control Panel passphrase and verify the installer code on this device.</li><li>Open the HTTPS link shown by the installer.</li></ol></details></div>";
+    node.innerHTML = "<div class=msg><strong>Secure app access is off.</strong><p>Prepare it from Settings when you are ready to open apps from another phone or computer on the private Wi-Fi.</p><button type=\"button\" class=\"primary\" data-secure-access-open>Set up secure app access</button></div>";
     node.hidden = false;
   } else if (gateway.unavailable) {
     node.textContent = "Secure app access needs attention. Check the last installation in Updates before opening apps.";
@@ -2128,6 +2252,7 @@ function renderOperation(operation) {
   if (current.id != null && (active || terminalForPending)) state.watching.add(operationKey(current));
   renderBanner(current, { active, uncertain, verificationRequired: label === "verification-required" });
   if (terminalForPending || (wasRunning && !active)) {
+    if (String(current.label || "").startsWith("secure access ")) loadSecureAccess();
     if (["backup", "install", "apply"].includes(current.label) && !$("#backups").hidden && current.id !== state.backups.refreshedOperation) {
       state.backups.refreshedOperation = current.id;
       loadBackups();
@@ -4337,6 +4462,8 @@ $$("#backups input, #backups select").forEach((control) => control.addEventListe
 
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
 $("#apps")?.addEventListener("click", (event) => {
+  const secureAccess = event.target.closest?.("[data-secure-access-open]");
+  if (secureAccess) { selectTab("settings", { focus: true }); setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0); return; }
   const view = event.target.closest?.("[data-app-view]");
   if (view) { appNotice(""); state.apps.query = ""; $("#apps-search").value = ""; state.apps.view = view.dataset.appView; state.apps.selected = null; state.apps.details = null; renderApps(); return; }
   const close = event.target.closest?.("[data-app-close]");
@@ -4364,6 +4491,14 @@ $("#apps")?.addEventListener("click", (event) => {
       if (state.session === session && !$("#apps").hidden) jumpToConfiguration(settings.dataset.appSettings);
     });
   }
+});
+$("#secure-access-root")?.addEventListener("click", (event) => {
+  const target = event.target.closest?.("[data-secure-access-prepare], [data-secure-access-enable], [data-secure-access-cancel], [data-secure-access-retry]");
+  if (!target) return;
+  if (target.hasAttribute("data-secure-access-retry")) { loadSecureAccess(); return; }
+  if (target.hasAttribute("data-secure-access-cancel")) { secureAccessOperation("cancel"); return; }
+  if (target.hasAttribute("data-secure-access-enable")) { secureAccessOperation("enable"); return; }
+  if (target.hasAttribute("data-secure-access-prepare")) secureAccessOperation("prepare");
 });
 $("#apps")?.addEventListener("input", (event) => {
   if (event.target.id === "app-event-search") { const query = event.target.value.toLowerCase().trim();

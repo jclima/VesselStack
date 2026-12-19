@@ -119,3 +119,16 @@ func TestSetupServesOnlyPublicFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupPreviewLinksToHTTPSSettings(t *testing.T) {
+	c := testGateway().c
+	c.Apps = map[string]int{}
+	h := bootstrap(t.TempDir(), c)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	body := w.Body.String()
+	if !strings.Contains(body, `href="https://vs-abcdef.local:9443/?tab=settings#secure-app-access"`) ||
+		!strings.Contains(body, "Open HTTPS Settings") {
+		t.Fatalf("preview setup page did not link to HTTPS settings: %q", body)
+	}
+}

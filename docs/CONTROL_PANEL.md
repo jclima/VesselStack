@@ -47,6 +47,67 @@ untrusted interface (default mode always; strict mode unless the port is in
 `VESSELSTACK_FIREWALL_ALLOW_TCP`). `sudo vesselstackctl
 panel-access local` restores the loopback-only default.
 
+### Enable secure app access from an existing installation
+
+On an already-installed boat computer, sign in and open **Apps → Set up secure app access** or
+**Settings → Secure app access**. Set a Control Panel passphrase first. Select the
+private Wi-Fi address and choose **Prepare secure access**. The preview is
+temporary (30 minutes), creates a QR code and setup link on port `9442`, and
+does not activate the gateway. The setup page is for certificate download only:
+never enter a password over HTTP.
+
+Direct connections to managed Signal K on TCP 3000 block preparation and activation. Check for offline devices before switching.
+
+Before trusting the certificate, compare its SHA-256 fingerprint with a trusted
+console on the boat computer:
+
+```bash
+sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint
+```
+
+Scan the QR code or open the `:9442/` setup link from the private boat Wi-Fi,
+then return to the HTTPS Settings link. Enter the current panel passphrase and,
+for managed Signal K (`docker` or `native`), acknowledge that direct clients on
+TCP `3000` may lose access. **Enable secure app access** applies the saved
+settings and restarts the stack. Use Apps for Home Assistant and other managed
+web pages after the switch. Reopen the secure `.local:9443` URL after the restart.
+
+Activation is not a transparent network toggle. Existing managed Signal K
+clients may be disconnected or fail when idle clients reconnect, while an
+external Signal K server is unaffected. Home Assistant remains available to
+the host and container network but its direct LAN page is blocked. Do not
+activate while an uninterrupted dashboard or instrument connection is needed.
+
+If the preview is wrong, choose **Cancel preparation**. If activation fails,
+reconnect after the restart and check **Updates**, `sudo vesselstackctl doctor`,
+and the last verified backup. For recovery or rollback, set `SECURE_APP_ACCESS=false`
+in the installation settings and rerun the normal installer with
+`--start`; remove the trusted certificate profile from each device and verify
+that ports `9442` and `9443` are closed.
+
+If both activation and automatic rollback fail, or power is lost during
+activation, the panel blocks another attempt. A trusted administrator can
+recover from the root-only `/etc/vesselstack-gateway/pre-activation.env` using
+the same installed release’s `install.sh --config /etc/vesselstack-gateway/pre-activation.env --start`
+as root. For offline recovery, also pass `--offline` with
+`VESSELSTACK_WHEELHOUSE=/var/lib/vesselstack/offline-bundle/wheelhouse`.
+Keep this file private. After verifying the recovered settings and
+access, remove only that recovery file to clear the block.
+
+Guided activation may otherwise download missing components. For an offline
+boat, place the matching root-owned [offline bundle](UPDATING.md#offline-install-no-internet-on-the-boat)
+at `/var/lib/vesselstack/offline-bundle` and verify and load it with
+`sudo /opt/vesselstack/installer/scripts/prepare-offline-bundle.sh --load /var/lib/vesselstack/offline-bundle`.
+Its presence selects offline mode for preparation, activation and rollback.
+The installer verifies the wheelhouse and images. An incomplete or outdated
+bundle can prevent activation. Update the bundle with each release or move
+it away to return to normal installation. Existing offline installer
+limitations still apply, including native Signal K. Prepare the bundle with
+`--with-gateway` before leaving coverage. Include `--with-apps` for Dockge or
+Uptime Kuma, use Docker Engine 28 or later, and preinstall `avahi-daemon`,
+`avahi-utils` and `nftables`. The gateway itself needs no cloud service, but
+third-party applications may still require internet access.
+
 ## Sign in
 
 ![Control Panel sign-in options](images/control-panel-login.png)

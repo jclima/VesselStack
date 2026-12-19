@@ -140,7 +140,7 @@ class ControlPanelUnitTest(unittest.TestCase):
             "ProtectControlGroups": "true",
             "RestrictSUIDSGID": "true",
             "LockPersonality": "true",
-            "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
+            "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6 AF_NETLINK",
             "UMask": "0077",
         }.items():
             self.assertEqual(service[key], value)

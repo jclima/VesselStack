@@ -76,6 +76,17 @@ except ImportError:
     owner_setup_clear_draft = _owner_setup_module.clear_draft
 
 try:
+    from secure_access import inspect_access, preview_config, PRIVATE_NETWORKS
+except ImportError:
+    _secure_access_spec = importlib.util.spec_from_file_location("vesselstack_secure_access", Path(__file__).with_name("secure_access.py"))
+    assert _secure_access_spec and _secure_access_spec.loader
+    _secure_access_module = importlib.util.module_from_spec(_secure_access_spec)
+    _secure_access_spec.loader.exec_module(_secure_access_module)
+    inspect_access = _secure_access_module.inspect_access
+    preview_config = _secure_access_module.preview_config
+    PRIVATE_NETWORKS = _secure_access_module.PRIVATE_NETWORKS
+
+try:
     from browser_updates import installed_version, install_in_progress, release_catalog, read_operation, public_operation, release_snapshot, running_identity, acquire_slot, release_slot, start_detached
     from browser_updates import normalize_backup_choice, effective_backup_choice, backup_locked, ctl_supports
 except ImportError:
@@ -2123,6 +2134,10 @@ class OperationStore:
                             safe_line = _dockge_safe_output(line)
                             if safe_line and (not operation["output"] or operation["output"][-1] != safe_line):
                                 operation["output"].append(safe_line)
+                        elif str(operation.get("label", "")).startswith("secure access "):
+                            safe_line = _secure_access_safe_output(line)
+                            if safe_line and (not operation["output"] or operation["output"][-1] != safe_line):
+                                operation["output"].append(safe_line)
                         else:
                             operation["output"].append(line.rstrip())
                 exit_code = process.wait()
@@ -2181,6 +2196,14 @@ def _dockge_safe_output(line: str) -> str | None:
     if "docker" in lower:
         return "Checking Docker for Dockge."
     return "Installing Dockge."
+
+
+def _secure_access_safe_output(line: str) -> str | None:
+    """Expose only fixed progress text from the access installer."""
+    text = str(line).lower()
+    if any(word in text for word in ("error", "failed", "unable", "cannot", "require")):
+        return "Secure App Access needs attention."
+    return "Preparing Secure App Access."
 
 
 def panel_settings() -> dict[str, str]:
@@ -2354,18 +2377,105 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         return cfg, subject
 
     def _check_dockge_passphrase(self, payload: dict[str, Any], subject: str) -> bool:
+        return self._check_secure_access_passphrase(payload, subject, missing="Set a Control Panel passphrase in Settings before opening Dockge.")
+
+    def _secure_access_local(self) -> bool:
+        """Allow setup only from the boat computer or the authenticated gateway."""
+        if not self.headers.get("Origin"):
+            return False
+        try:
+            host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
+            local = ipaddress.ip_address(str(self.client_address[0])).is_loopback
+        except (ValueError, IndexError):
+            local, host = False, None
+        try:
+            private_ip = ipaddress.ip_address(str(self.client_address[0]))
+            private_client = any(private_ip in network for network in PRIVATE_NETWORKS)
+        except (ValueError, IndexError):
+            private_client = False
+        return bool((local or private_client) and host and host_allowlist(self.server.server_address).allowed(self.headers.get("Host"))) or gateway.trusted(gateway.configuration(), self)
+
+    def _secure_access_gateway(self) -> dict[str, Any]:
+        """Validate the preview gateway's rewritten loopback request for enable."""
+        cfg = preview_config(ROOT)
+        if not cfg or not gateway.trusted(cfg, self):
+            raise ValueError("Open Secure App Access from its secure Control Panel preview.")
+        try:
+            panel_port = int(cfg.get("panel", DEFAULT_PORT))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Secure App Access preview is unavailable.") from exc
+        expected = f"127.0.0.1:{panel_port}"
+        if self.headers.get("Host") != expected or self.headers.get("Origin") != f"http://{expected}":
+            raise ValueError("Open Secure App Access from its secure Control Panel preview.")
+        return cfg
+
+    def _check_secure_access_passphrase(self, payload: dict[str, Any], subject: str, *, missing: str = "Set a Control Panel passphrase before enabling secure access.") -> bool:
         store = auth_store()
         if not store.passphrase_set():
-            raise ValueError("Set a Control Panel passphrase in Settings before opening Dockge.")
+            raise ValueError(missing)
         allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
         if not allowed:
-            self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait})
+            self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
             return False
         if not isinstance(payload.get("passphrase"), str) or not store.check_passphrase(payload["passphrase"]):
             self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
             return False
         LOGIN_THROTTLE.success(attempt)
         return True
+
+    def secure_access(self, action: str, payload: dict[str, Any]) -> None:
+        if action not in {"prepare", "cancel", "enable"}:
+            self.send_json(404, {"error": "Not found"})
+            return
+        if not self._secure_access_local():
+            self.send_json(403, {"error": "Open Secure App Access from the boat computer or its private Control Panel."})
+            return
+        required = {"bind", "mode", "confirmed"}
+        if action == "enable":
+            required |= {"passphrase"}
+            if payload.get("mode") in {"docker", "native"}:
+                required.add("accept_signalk")
+        if set(payload) != required or payload.get("confirmed") is not True:
+            raise ValueError("bind, mode and confirmed=true are required" + (", plus passphrase for enable" if action == "enable" else ""))
+        bind, mode = payload.get("bind"), payload.get("mode")
+        if not isinstance(bind, str) or not isinstance(mode, str) or not bind or not mode:
+            raise ValueError("bind and mode are required")
+        if action == "enable":
+            self._secure_access_gateway()
+            if mode in {"docker", "native"} and payload.get("accept_signalk") is not True:
+                raise ValueError("accept_signalk=true is required for managed mode")
+            subject = self.gateway_subject()
+            if not subject or not self.gateway_valid(subject) or not self._check_secure_access_passphrase(payload, subject):
+                return
+
+        def command() -> list[str]:
+            current = inspect_access(ROOT)
+            if not isinstance(current, dict):
+                raise ValueError("Secure App Access status is unavailable.")
+            if action in {"prepare", "enable"} and install_in_progress(ROOT):
+                raise ValueError("Finish the interrupted installation in Updates first.")
+            state = current.get("state")
+            if action == "cancel":
+                if state != "ready" or current.get("bind") != bind or current.get("mode") != mode:
+                    raise ValueError("Refresh the Secure App Access preview and try again.")
+            else:
+                if state in {"enabled", "unavailable"}:
+                    raise ValueError("Secure App Access is already enabled or unavailable.")
+                if current.get("blockers"):
+                    raise ValueError("Resolve the Secure App Access checks before continuing.")
+                addresses = current.get("addresses") or []
+                if bind not in addresses:
+                    raise ValueError("Choose a detected private boat-network address.")
+                if action == "prepare" and (state != "off" or current.get("mode") != mode):
+                    raise ValueError("Refresh the Secure App Access status and try again.")
+                if action == "enable" and (state != "ready" or current.get("bind") != bind or current.get("mode") != mode):
+                    raise ValueError("Refresh the Secure App Access preview and try again.")
+                if action == "prepare" and not auth_store().passphrase_set():
+                    raise ValueError("Set a Control Panel passphrase before preparing secure access.")
+            return ["/usr/bin/python3", "-B", str(Path(__file__).with_name("secure_access.py")), action, str(ROOT), bind, mode]
+
+        operation = OPERATIONS.start("secure access " + action, command)
+        self.send_json(202, {"operation": operation})
 
     def dockge_install(self, payload: dict[str, Any]) -> None:
         global DOCKGE_SETUP
@@ -2778,6 +2888,16 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path == "/api/auth/devices":
                 store = auth_store()
                 self.send_json(200, {"devices": store.list_devices(self.current_device_id()), "max_devices": vsauth.MAX_DEVICES, "passphrase_set": store.passphrase_set(), "via": (self.auth_context() or {}).get("kind", "token")})
+            elif path == "/api/secure-access":
+                result = dict(inspect_access(ROOT))
+                state = result.get("state")
+                cfg = preview_config(ROOT) if state == "ready" else gateway.configuration() if state == "enabled" else None
+                result["secure"] = bool(cfg and gateway.trusted(cfg, self))
+                result["passphrase_set"] = bool(auth_store().passphrase_set())
+                setup_url = result.get("setup_url")
+                if isinstance(setup_url, str) and setup_url:
+                    result["modules"] = vsauth.qr_matrix(setup_url)
+                self.send_json(200, result)
             elif path == "/api/config":
                 self.send_json(200, public_configuration())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
@@ -2987,6 +3107,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/apps/dockge/install":
                 self.dockge_install(payload)
+                return
+            if path.startswith("/api/secure-access/"):
+                self.secure_access(path[len("/api/secure-access/"):], payload)
                 return
             if path == "/api/apps/dockge/setup":
                 self.dockge_setup(payload)

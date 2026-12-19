@@ -5,6 +5,21 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Guided secure app access for existing installs.** Settings now offers a
+  reviewable 30-minute preview with a QR setup link before activation. The
+  temporary HTTP page never accepts passwords; verify the CA fingerprint out
+  of band with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout
+  -sha256 -fingerprint`, then enable from the HTTPS Settings link with the
+  current Control Panel passphrase. Activation applies saved settings and
+  restarts services. Managed Signal K clients using TCP 3000 may lose access;
+  external Signal K servers are unaffected, and Home Assistant direct LAN
+  access is blocked while host/container access remains. Offline boats need a
+  bundle prepared with `--with-gateway` (and `--with-apps` for optional apps),
+  Docker Engine 28+, `avahi-daemon`, `avahi-utils` and `nftables`. See
+  [secure app access](docs/APPS.md#secure-app-access) and the [Control Panel
+  guide](docs/CONTROL_PANEL.md#enable-secure-app-access-from-an-existing-installation)
+  for rollback and recovery.
+
 - **Boat Chat AI provider settings.** Control Panel and Boat Chat now present a
   friendly primary/fallback provider choice, including **Local (offline)**.
   Keys remain write-only, Save does not contact a provider, and Save and apply

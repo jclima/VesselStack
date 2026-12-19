@@ -196,6 +196,9 @@
 
       <section id="settings" class="tab-panel" hidden>
         <div class="pagehead"><h1>Settings</h1><p><strong>Save and apply</strong> puts your settings into effect and may restart or recreate affected services. Choose <strong>Save only</strong> to apply them later. Leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p><button type="button" id="apply-saved" data-action="apply" class="primary">Apply saved settings</button></div>
+        <section id="secure-app-access" class="card secure-access-card" aria-labelledby="secure-access-title">
+          <div id="secure-access-root" aria-live="polite"><p class="muted">Checking secure app access…</p></div>
+        </section>
         <form id="config-form" class="settings" novalidate></form>
         <section class="card flat" aria-labelledby="vesseltwin-h">
           <h2 id="vesseltwin-h">VesselTwin</h2>

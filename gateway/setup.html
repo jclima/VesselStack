@@ -93,7 +93,7 @@
       <details><summary>Windows</summary><p>Open the file and choose Install Certificate. Select Current User and place it in Trusted Root Certification Authorities.</p></details>
       <h2 style="margin-top:1.5rem">3. Check your connection</h2>
       <div class="check"><button id="check-connection" class="download" type="button">Check connection</button><span id="check-result" role="status" aria-live="polite"></span></div>
-      <a class="signin mono" href="https://{{.Prefix}}.local:9443/">Open Control Panel ↗</a>
+      {{if .Apps}}<a class="signin mono" href="https://{{.Prefix}}.local:9443/">Open Control Panel ↗</a>{{else}}<a class="signin mono" href="https://{{.Prefix}}.local:9443/?tab=settings#secure-app-access">Open HTTPS Settings</a>{{end}}
       <p class="footer">Bookmark the secure panel. If the check says the certificate cannot be trusted, do not continue. Check the address, date, fingerprint and that you installed the certificate for this boat computer. A warning can also mean you are on the wrong network or the certificate has expired.</p>
     </section>
   </main>
