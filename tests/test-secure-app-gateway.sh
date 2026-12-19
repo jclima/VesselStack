@@ -90,7 +90,10 @@ grep -F 'User=vesselstack-gateway' "$sandbox/etc/systemd/system/vesselstack-gate
 grep -F 'Type=notify' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
 grep -F 'NotifyAccess=main' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
 grep -F 'TimeoutStartSec=60s' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
-! grep -F 'ExecStartPost=' "$sandbox/etc/systemd/system/vesselstack-gateway.service"
+if grep -q '^ExecStartPost=' "$sandbox/etc/systemd/system/vesselstack-gateway.service"; then
+    echo "Gateway readiness must use the main process's credential context" >&2
+    exit 1
+fi
 test -x "$sandbox/usr/local/libexec/vesselstack-gateway-ready"
 for app in -dockge -uptime-kuma -signalk-native -boat-chat ''; do
     openssl verify -CAfile "$cfg/ca.crt" -verify_hostname "$prefix$app.local" "$cfg/server.crt"

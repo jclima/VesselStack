@@ -196,6 +196,34 @@ Mosquitto, and Home page (Homepage). Hardware and systemd services remain
 configuration-driven. A passing lab result does not claim physical Pi,
 hardware, or production evidence.
 
+## Qualify secure access on an existing installation
+
+Use an isolated ARM64 lab with synthetic credentials and a second client on
+the same private network. Never clear the image store on a working boat.
+Leave scheduled backups off. For systemd containers, check for host overrides
+that clear `LoadCredential` or disable service hardening before testing.
+
+1. Prepare the matching [offline bundle](UPDATING.md#offline-install-no-internet-on-the-boat)
+   with `--with-gateway --with-apps`. Disconnect the uplink. Start with an
+   empty image store, load the verified bundle and follow the [guided offline
+   setup prerequisites](CONTROL_PANEL.md#enable-secure-app-access-from-an-existing-installation).
+   Start with managed Signal K, a panel passphrase and secure access off.
+2. Connect the second client directly to managed Signal K on TCP 3000.
+   Confirm preparation is blocked. Disconnect it, prepare access, then
+   reconnect it and verify that activation is blocked too.
+3. On a disposable installation, force a gateway startup failure. Verify
+   that automatic recovery restores both previous panel and Boat Chat
+   addresses. Remove the fault and repeat the switch with the client
+   disconnected. Check that the recovery file disappears after success.
+4. On a physical phone, verify the certificate fingerprint independently,
+   install the verified profile, and open the HTTPS link using local name
+   discovery. Confirm the same certificate authority works after activation
+   and a service restart. Never bypass a browser warning.
+5. Install Dockge and Uptime Kuma through Apps while still offline. Confirm
+   that both apps and Signal K open from the panel, direct network ports
+   are closed and launch tickets cannot be reused. Sign out and verify that
+   all three sessions lose access. Record phone and lab results separately.
+
 ## Exercise display editing and Apply (lab, with hardware)
 
 Needs a display added with `display add`, Wi-Fi stored (`display wifi`), Docker and about 3 GB free
