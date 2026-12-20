@@ -413,6 +413,41 @@ keeps it off, including after a restart or **Start all**. **Enable** brings it
 back. Optional workers that are not core show **Turn on in Settings** instead.
 Stopping, restarting and disabling a component ask in a dialog first.
 
+### Containers
+
+Open **Containers** (under **More** on a phone) to check the software running in Docker on this computer.
+For example, if a dashboard stops updating, check both Grafana and InfluxDB.
+Select a row for the image, time running, restarts, CPU and memory use.
+Search by app or container name. On some Raspberry Pi systems Docker cannot measure memory.
+An ≈ marks an estimate from the running processes. Shared pages may count
+more than once. If neither method has data, the value is unavailable. CPU can exceed 100% when several cores are busy.
+
+- **VesselStack** manages the core services. Use the controls offered for
+  each one. Recent events summarize recognized log messages for managed
+  apps. Raw logs may contain passwords or boat data and stay on the computer.
+- **Optional apps** include Dockge and Uptime Kuma. Manage these from **Apps**.
+  Dockge can see the VesselStack projects even though it does not manage them.
+- Other projects are read-only here. Use the tool that created them, such as
+  Dockge, to change them. Back up custom projects separately.
+
+Running means the process is up. Check the actual app for fresh readings.
+A health check only appears where the image supplies one. The version
+comparison uses this VesselStack release’s image choices and works offline.
+It does not check online registries for the latest upstream release.
+Boat Chat and other services running outside Docker remain on **Home**.
+
+**Operational impact.** Opening this view starts local checks. It changes
+no settings. Stop or restart only when docked and after checking which
+readings or automations depend on the service. Changing a supported image
+version requires internet and a verified backup, and pauses the stack.
+
+**Verify.** Refresh, reopen the app and check that its data is current.
+An administrator can compare the list with `sudo docker ps -a`.
+
+**Rollback.** Choose **Start** to bring back a stopped service. For an image
+change, restore the verified backup as described in [Updating](UPDATING.md).
+Restoring replaces the whole installation and loses newer data.
+
 ### Apps
 
 Open **Installed** to check an app, or **App Store** to see what you can add.

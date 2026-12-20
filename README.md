@@ -59,6 +59,14 @@ These are the [ten components you can run in containers](docs/REFERENCE.md#what-
 
 Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
 
+### See what’s running on the boat computer (unreleased)
+
+Open **Control Panel → Containers** to see running and stopped containers, including Dockge itself. Choose a name for uptime, processor and memory use, image version and recent diagnostic events where available. [How to read the list](docs/CONTROL_PANEL.md#containers) explains why Dockge shows some projects as unmanaged.
+
+**Operational impact.** Looking works offline and leaves services running. Stopping or restarting a service can interrupt readings and automations. Make changes dockside.
+
+**Verify.** Refresh the list and check the affected app. **Rollback.** Start a stopped service again. For an image change, follow the [backup and recovery guide](docs/UPDATING.md).
+
 ### Manage apps in the Control Panel
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
