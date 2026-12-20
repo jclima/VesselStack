@@ -125,6 +125,9 @@ const OPTION_LABELS = {
   HOMEPAGE_HEADING: { boat: "Boat name", brand: "VesselStack" },
   HOMEPAGE_COLUMNS: { compact: "2", standard: "3 (default)", wide: "4" },
   HOMEPAGE_CLOCK: { "24h": "24-hour", "12h": "12-hour", hidden: "Hidden" },
+  VESSELSTACK_WATCHDOG: { auto: "Automatic (Raspberry Pi only)", true: "On", false: "Off" },
+  VESSELSTACK_BACKUP_SCHEDULE: { off: "Off", daily: "Every day", weekly: "Every Sunday" },
+  REMOTE_ACCESS: { off: "Off", tailscale: "Tailscale" },
   SIGNALK_MODE: { docker: "Docker (recommended)", existing: "Existing server", native: "Native (on this Pi)" },
   PROVIDER: { "": "None", local: "Local (built-in, offline)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "OpenAI", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama", openai_compatible: "Other OpenAI-compatible service" },
 };
@@ -166,19 +169,21 @@ function toast(message, isError = false) {
   if (!isError) node.timer = setTimeout(() => { node.className = ""; }, 4200);
 }
 
-function setNotice(id, text, kind = "info") {
-  if (text) state.notices[id] = { text, kind };
+function setNotice(id, text, kind = "info", action = null) {
+  if (text) state.notices[id] = { text, kind, action };
   else delete state.notices[id];
   const host = $("#notice");
-  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  const link = (item) => item.action?.tab ? ` <button type="button" class="linklike" data-tab-link="${escapeHtml(item.action.tab)}">${escapeHtml(item.action.label)}</button>` : "";
+  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}${link(item)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
 }
 
 function installIncompleteText(marker) {
   if (!marker || typeof marker !== "object") return "";
   const backup = typeof marker.backup === "string" ? marker.backup : "";
   const what = marker.version ? `The update to ${marker.version} did not finish.` : "An installation did not finish.";
-  const restore = backup ? `, or restore the backup made before it (${backup.split("/").pop()}) from a terminal: sudo vesselstackctl restore ${backup} --yes` : "";
-  return `${what} Services may be stopped or out of date. Open Updates and choose "Finish this update" to try again${restore}.`;
+  const restore = backup ? ` and restore the copy made before it (${backup.split("/").pop()})` : "";
+  const fallback = backup ? ` If Restore is not offered there (it needs the secure Control Panel connection or the boat computer itself), run this on the boat computer: sudo vesselstackctl restore ${backup} --yes` : "";
+  return `${what} Services may be stopped or out of date. To go back, open Backup & recovery${restore}. To try again, open Updates and choose "Finish this update".${fallback}`;
 }
 
 function setConnection(mode) {
@@ -559,7 +564,10 @@ async function unlock() {
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
     if (["displays", "equipment", "setup", "apps", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
-    else if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+    else {
+      if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+      if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
+    }
     if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0);
     if (requestedTab !== "settings" && !$("#settings").hidden) loadSecureAccess();
     loadSignIn();
@@ -845,6 +853,15 @@ function setTabSelection(name) {
   }
 }
 
+// Scroll to a card on the tab that was just opened (a card that is still hidden is left alone).
+function scrollToCard(id) {
+  const card = document.getElementById(String(id));
+  if (!card || card.hidden) return;
+  card.scrollIntoView?.({ block: "start" });
+  const target = card.querySelector?.("h2, h3");
+  if (target) { target.tabIndex = -1; target.focus?.({ preventScroll: true }); }
+}
+
 function selectTab(name, options = {}) {
   setTabSelection(name);
   $$(".tab-panel").forEach((panel) => { panel.hidden = panel.id !== name; });
@@ -856,7 +873,7 @@ function selectTab(name, options = {}) {
       window.scrollTo(0, 0);
     }
   }
-  if (name === "settings") { updateScrollSpy(); loadSecureAccess(); }
+  if (name === "settings") { updateScrollSpy(); loadSecureAccess(); refetchPendingOptions(); }
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -865,6 +882,7 @@ function selectTab(name, options = {}) {
   }
   if (name === "backups") loadBackups();
   if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
+  if (name === "home" && typeof loadFirstRun === "function") loadFirstRun();
 }
 
 // ---------------------------------------------------------------- Backup & recovery
@@ -2359,7 +2377,7 @@ async function refreshStatus() {
     $("#version-chip").textContent = state.installedVersion;
     $("#version-chip").hidden = state.installedVersion === "unknown";
     $("#boat-name").textContent = data.boat_name || "";
-    setNotice("install-incomplete", installIncompleteText(data.install_incomplete));
+    setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
     setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Maintenance tab to use the new version." : "");
     renderRemote(data.remote);
     renderUpdates();
@@ -2550,8 +2568,215 @@ function hydrateHelpSpan(span, text, extraTokens = []) {
 }
 
 function hydrateHelp(container, fields = []) {
-  const descriptions = Object.fromEntries(fields.map((item) => [`setting-${item.key}-help`, item.description || ""]));
+  const descriptions = Object.fromEntries(fields.flatMap((item) => [[`setting-${item.key}-help`, item.description || ""], [`bind-${item.key}-help`, item.description || ""]]));
   container.querySelectorAll(".help").forEach((span) => hydrateHelpSpan(span, descriptions[span.id] || span.textContent, fields.map((item) => item.key)));
+}
+
+
+// ---- choice pickers: a select of ready-made answers in front of the real text input.
+// The text input keeps its name and stays the only source of the saved value; the picker has
+// no name, so saving, dirty tracking and the env file are unchanged. "Other" reveals the input.
+const CHOICE_OTHER = "__other__";
+const hasChoicePicker = (spec) => spec.kind !== "select" && spec.kind !== "boolean" && spec.kind !== "secret" && spec.control !== "bind" && spec.control !== "datalist" &&
+  (Array.isArray(spec.options) && spec.options.length || spec.options_by && typeof spec.options_by === "object");
+
+function choiceOptionList(spec) {
+  if (spec.options_by && typeof spec.options_by === "object") {
+    const provider = $(`#setting-${spec.options_from}`)?.value ?? state.config?.values?.[spec.options_from] ?? "";
+    return spec.options_by[provider] || [];
+  }
+  return spec.options || [];
+}
+
+// Pure model of one picker: which entries to show, which one is selected, whether the text box shows.
+function choiceModel(spec, value, options = choiceOptionList(spec)) {
+  const text = String(value ?? "");
+  const entries = options.map((item) => ({ value: String(item.value), label: item.label }));
+  if (!entries.length) return { entries: [], selected: CHOICE_OTHER, textOnly: true, showInput: true };
+  const has = (candidate) => entries.some((item) => item.value === candidate);
+  // A blank saved value that means "use the default" shows the default as chosen. The text box stays empty and nothing is written.
+  const shown = text === "" && spec.blank_means && has(String(spec.blank_means)) ? String(spec.blank_means) : text;
+  if (!has("") && (spec.empty_label || (text === "" && shown === ""))) entries.unshift({ value: "", label: spec.empty_label || "Not set" });
+  const isPreset = has(shown);
+  entries.push({ value: CHOICE_OTHER, label: spec.other_label || "Other…" });
+  return { entries, selected: isPreset ? shown : CHOICE_OTHER, textOnly: false, showInput: !isPreset };
+}
+
+function choiceFieldMarkup(spec, value, parts) {
+  const { id, help, described, error, readOnly, tag } = parts;
+  const model = choiceModel(spec, value);
+  const optionsHtml = model.entries.map((item) => `<option value="${escapeHtml(item.value)}" ${item.value === model.selected ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+  const picker = `<select id="${id}-choice" data-options-for="${spec.key}" data-read-only="${spec.read_only}"${described}${readOnly}${model.textOnly ? " hidden" : ""}>${optionsHtml}</select>`;
+  const inputMode = spec.kind === "number" ? ' inputmode="decimal"' : spec.kind === "port" ? ' inputmode="numeric"' : "";
+  // The label points at the picker, so the revealed text box needs a name of its own.
+  const otherName = escapeHtml(`${spec.label}, ${String(spec.other_label || "Other").replace(/[….]+$/, "")}`);
+  const input = `<input class="choice-other" id="${id}" name="${spec.key}" type="text" data-read-only="${spec.read_only}" aria-label="${otherName}"${described} value="${escapeHtml(value || "")}"${inputMode} autocomplete="off" spellcheck="false"${readOnly}${model.showInput ? "" : " hidden"}>`;
+  return `<div class="field text choice"><label for="${id}${model.textOnly ? "" : "-choice"}">${escapeHtml(spec.label)}${tag}</label>${picker}${input}${error}${help}</div>`;
+}
+
+// Rebuild one picker from the current provider and text value (after a render or a provider change).
+function refreshChoiceField(key) {
+  const spec = state.config?.fields?.find((item) => item.key === key);
+  const select = $(`#setting-${key}-choice`), input = $(`#setting-${key}`);
+  if (!spec || !select || !input) return;
+  const model = choiceModel(spec, input.value);
+  select.innerHTML = model.entries.map((item) => `<option value="${escapeHtml(item.value)}" ${item.value === model.selected ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+  select.value = model.selected;
+  select.hidden = model.textOnly;
+  input.hidden = !model.showInput;
+  select.closest?.(".field")?.querySelector?.("label")?.setAttribute?.("for", `setting-${key}${model.textOnly ? "" : "-choice"}`);
+}
+
+function refreshChoiceFields() {
+  (state.config?.fields || []).filter((spec) => hasChoicePicker(spec)).forEach((spec) => refreshChoiceField(spec.key));
+}
+
+function onChoiceChange(select) {
+  const key = select.dataset.optionsFor;
+  const input = $(`#setting-${key}`);
+  if (!input) return;
+  if (select.value === CHOICE_OTHER) {
+    const spec = state.config?.fields?.find((item) => item.key === key);
+    const presets = new Set(choiceOptionList(spec || {}).map((item) => String(item.value)));
+    if (presets.has(input.value)) input.value = "";
+    input.hidden = false;
+    input.focus?.();
+  } else {
+    const spec = state.config?.fields?.find((item) => item.key === key);
+    const saved = String(state.config?.values?.[key] ?? "");
+    // Picking the default that a blank setting already means must not turn into a written value.
+    const keepBlank = saved === "" && spec?.blank_means && select.value === String(spec.blank_means);
+    input.value = keepBlank ? "" : select.value;
+    input.hidden = true;
+  }
+  clearFieldError(input);
+}
+
+// ---- lists the panel is still fetching in the background (Home Assistant entities).
+// /api/config never waits for Home Assistant, so those fields arrive marked options_pending. Ask again once, shortly
+// after the page renders and whenever Settings is opened, and update only those fields: unsaved edits elsewhere stay.
+let pendingOptionsBusy = false;
+let pendingOptionsTimer = 0;
+const pendingOptionKeys = (config = state.config) => (config?.fields || []).filter((spec) => spec.options_pending).map((spec) => spec.key);
+
+function mergePendingOptions(config, fresh, skip = []) {
+  const changed = [];
+  for (const spec of config?.fields || []) {
+    if (!spec.options_pending || skip.includes(spec.key)) continue;
+    const next = (fresh?.fields || []).find((item) => item.key === spec.key);
+    if (!next || next.options_pending) continue;
+    spec.options = Array.isArray(next.options) ? next.options : [];
+    if (next.options_note) spec.options_note = next.options_note; else delete spec.options_note;
+    delete spec.options_pending;
+    changed.push(spec.key);
+  }
+  return changed;
+}
+
+function rebuildChoiceField(key) {
+  const spec = state.config?.fields?.find((item) => item.key === key);
+  const input = $(`#setting-${key}`);
+  const field = input?.closest?.(".field");
+  if (!spec || !field || typeof document.createElement !== "function") return;
+  // Keep what the person has typed (not the saved value) and an error message they are looking at.
+  const invalid = Boolean(field.classList?.contains?.("invalid"));
+  const errorText = field.querySelector?.(".err")?.textContent || "";
+  const holder = document.createElement("div");
+  holder.innerHTML = fieldMarkup(spec, input.value);
+  const next = holder.firstElementChild;
+  if (!next) return;
+  field.replaceWith(next);
+  hydrateHelp(next, state.config.fields);
+  refreshChoiceField(key);
+  if (!invalid) return;
+  const control = $(`#setting-${key}`);
+  const rebuilt = control?.closest?.(".field");
+  if (!rebuilt) return;
+  rebuilt.classList.add("invalid");
+  const message = rebuilt.querySelector(".err");
+  if (message) message.textContent = errorText;
+  control.setAttribute("aria-invalid", "true");
+  if (control.hidden) {
+    control.hidden = false;
+    const picker = $(`#setting-${key}-choice`);
+    if (picker) picker.value = CHOICE_OTHER;
+  }
+}
+
+async function refetchPendingOptions() {
+  clearTimeout(pendingOptionsTimer);
+  if (pendingOptionsBusy || !pendingOptionKeys().length || !signedIn()) return false;
+  const session = state.session, config = state.config;
+  pendingOptionsBusy = true;
+  try {
+    const fresh = await api("/api/config");
+    if (session !== state.session || config !== state.config) return false;
+    const typing = (config.fields || []).map((spec) => spec.key).filter((key) => $(`#setting-${key}`)?.contains?.(document.activeElement) || $(`#setting-${key}`) === document.activeElement);
+    // While a save or an operation locks the form, the lists stay as they are: a rebuilt field would be the one editable control.
+    const changed = state.busy || state.saving ? [] : mergePendingOptions(config, fresh, typing);
+    changed.forEach(rebuildChoiceField);
+    if (changed.length) updateConfigStatus();
+    if (pendingOptionKeys().length) pendingOptionsTimer = setTimeout(refetchPendingOptions, 8000);
+    return true;
+  } catch (_error) {
+    return false; // the text box still works; opening Settings again tries once more
+  } finally {
+    pendingOptionsBusy = false;
+  }
+}
+
+function schedulePendingOptions() {
+  clearTimeout(pendingOptionsTimer);
+  if (pendingOptionKeys().length) pendingOptionsTimer = setTimeout(refetchPendingOptions, 2500);
+}
+
+// Shortening raw retention permanently deletes readings, so it needs an explicit yes.
+const retentionHours = (text) => {
+  const value = String(text ?? "").trim();
+  if (value === "0") return Infinity;
+  const found = /^([1-9][0-9]{0,4})([hdw])$/.exec(value);
+  return found ? Number(found[1]) * { h: 1, d: 24, w: 168 }[found[2]] : null;
+};
+function retentionShortens(saved, next) {
+  const after = retentionHours(next);
+  if (after === null || after === Infinity || String(saved ?? "") === String(next ?? "")) return false;
+  const before = retentionHours(saved);
+  return before === null || after < before;
+}
+function retentionConfirm(next) {
+  const spec = state.config?.fields?.find((item) => item.key === "INFLUXDB_RAW_RETENTION");
+  const label = (spec?.options || []).find((item) => String(item.value) === String(next))?.label || String(next);
+  return {
+    title: "Delete older raw readings?",
+    intro: `Keeping raw readings for ${label} permanently deletes raw readings older than that the next time settings are applied.`,
+    items: ["Deleted readings cannot be recovered except from a backup", "The one-minute history is not part of this setting"],
+    note: "Choose Cancel to keep your saved retention.",
+    ok: "Shorten and delete",
+    danger: true,
+  };
+}
+
+// Letting other devices reach a service is a one-way door for a non-technical owner, so it needs an explicit yes.
+// The check runs in the save path, so it covers Save, Save and apply and a typed address in Advanced alike.
+const EXPOSURE_CONFIRM_KEYS = ["VESSELSTACK_DATA_BIND_ADDRESS", "NODERED_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS", "BOAT_CHAT_HOST"];
+const isThisComputerOnly = (value, blank) => (String(value ?? "").trim() || String(blank ?? "")) === "127.0.0.1";
+function exposedAddresses(saved, current) {
+  return EXPOSURE_CONFIRM_KEYS.filter((key) => {
+    if (!Object.hasOwn(current, key)) return false;
+    const blank = state.config?.fields?.find((item) => item.key === key)?.blank_means;
+    return isThisComputerOnly(saved?.[key], blank) && !isThisComputerOnly(current[key], blank);
+  });
+}
+function exposureConfirm(keys) {
+  const names = keys.map((key) => state.config?.fields?.find((item) => item.key === key)?.label || key);
+  return {
+    title: "Let other devices reach this?",
+    intro: `${names.join(" and ")} will no longer be limited to this computer. Other devices on the network will be able to reach ${keys.length === 1 ? "it" : "them"}.`,
+    items: ["Only do this on a network you trust, with your firewall on", "You can change it back here at any time"],
+    note: "Choose Cancel to keep it on this computer only.",
+    ok: "Allow other devices",
+    danger: true,
+  };
 }
 
 function fieldMarkup(spec, value) {
@@ -2564,6 +2789,7 @@ function fieldMarkup(spec, value) {
   if (spec.kind === "boolean") {
     return `<div class="field wide boolean"><label class="sw"><input type="checkbox" id="${id}" name="${spec.key}" data-bool="true" data-read-only="${spec.read_only}"${described} ${value === "true" ? "checked" : ""}${readOnly}><span class="track"></span><span class="txt"><strong>${escapeHtml(spec.label)}${tag}</strong>${help}</span></label>${error}</div>`;
   }
+  if (hasChoicePicker(spec)) return choiceFieldMarkup(spec, value, { id, help, described, error, readOnly, tag });
   let input;
   if (spec.kind === "select") {
     input = `<select id="${id}" name="${spec.key}" data-read-only="${spec.read_only}"${described}${readOnly}>${spec.choices.map((choice) => `<option value="${escapeHtml(choice)}" ${choice === value ? "selected" : ""}>${escapeHtml(optionLabel(spec.key, choice))}</option>`).join("")}</select>`;
@@ -2571,18 +2797,21 @@ function fieldMarkup(spec, value) {
     const type = spec.kind === "secret" ? "password" : "text";
     const shown = spec.kind === "secret" ? "" : escapeHtml(value || "");
     const configured = spec.kind === "secret" && value?.configured;
-    const placeholder = spec.kind === "secret" ? (configured ? "••••••••••••" : "Not set") : "";
+    const searchable = spec.control === "datalist" && Array.isArray(spec.options) && spec.options.length;
+    const placeholder = spec.kind === "secret" ? (configured ? "••••••••••••" : "Not set") : searchable ? "Start typing to search" : "";
     // Numeric settings stay text inputs so a saved value such as "12m" is shown as stored
     // (a type=number input would display it blank and the next Save would clear it).
     const numeric = spec.kind === "number" ? 'inputmode="decimal"' : spec.kind === "port" ? 'inputmode="numeric"' : "";
     const secretAttrs = spec.kind === "secret" ? ' autocomplete="new-password"' : ' autocomplete="off"';
-    input = `<input id="${id}" name="${spec.key}" type="${type}" data-read-only="${spec.read_only}"${described} value="${shown}" placeholder="${placeholder}" ${numeric}${secretAttrs} spellcheck="false"${readOnly}>`;
+    input = `<input id="${id}" name="${spec.key}" type="${type}" data-read-only="${spec.read_only}"${described} value="${shown}" placeholder="${placeholder}" ${numeric}${secretAttrs}${searchable ? ` list="${id}-list"` : ""} spellcheck="false"${readOnly}>${searchable ? `<datalist id="${id}-list">${spec.options.map((item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label && item.label !== item.value ? item.label : "")}</option>`).join("")}</datalist>` : ""}`;
   }
+  // One plain sentence when this computer could not offer a list (for example no Home Assistant token yet).
+  const note = spec.options_note && !(Array.isArray(spec.options) && spec.options.length) ? `<span class="small" id="${id}-note">${escapeHtml(spec.options_note)}</span>` : "";
   const saved = spec.kind === "secret" && value?.configured ? `<span class="saved">&#10003; Saved${spec.read_only ? "" : " · leave blank to keep"}</span>` : "";
   const clear = spec.kind === "secret" && value?.configured && !spec.read_only
     ? `<label class="clear-secret"><input type="checkbox" data-clear-secret="${spec.key}"> Clear stored value</label>`
     : "";
-  return `<div class="field ${spec.kind}"><label for="${id}">${escapeHtml(spec.label)}${tag}</label>${input}${error}${help}${saved}${clear}</div>`;
+  return `<div class="field ${spec.kind}"><label for="${id}">${escapeHtml(spec.label)}${tag}</label>${input}${error}${help}${note}${saved}${clear}</div>`;
 }
 
 function selectedUnits() { return $("#setting-BOAT_UNITS")?.value || state.config?.values?.BOAT_UNITS || "us_customary"; }
@@ -2630,11 +2859,11 @@ const AI_PROVIDER_LABELS = {
 };
 const AI_PROVIDER_DESCRIPTIONS = {
   BOAT_CHAT_PROVIDER: "Used first for Boat Chat questions.", BOAT_CHAT_FALLBACK_PROVIDER: "Used when the primary provider is unavailable. Local is an offline fallback.",
-  BOAT_CHAT_MODEL: "Enter the model ID exactly as your provider shows it.", BOAT_CHAT_FALLBACK_MODEL: "Enter the fallback model ID exactly as your provider shows it.",
+  BOAT_CHAT_MODEL: "Pick a model, or choose Custom and enter the model ID exactly as your provider shows it.", BOAT_CHAT_FALLBACK_MODEL: "Pick a fallback model, or choose Custom and enter the model ID exactly as your provider shows it.",
   BOAT_CHAT_BASE_URL: "For an OpenAI-compatible service, for example https://provider.example/v1.", BOAT_CHAT_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
   OPENAI_API_KEY: "Write-only secret. Leave blank to keep the saved key.", AI_GATEWAY_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
-  AWS_REGION: "For example us-east-1.", AWS_ACCESS_KEY_ID: "Write-only credential. Leave blank to keep the saved value.", AWS_SECRET_ACCESS_KEY: "Write-only credential. Leave blank to keep the saved value.",
-  GOOGLE_API_KEY: "Write-only secret. Leave blank to keep the saved key.", GOOGLE_CLOUD_PROJECT: "The Google Cloud project used by Gemini.", OLLAMA_HOST: "For example http://127.0.0.1:11434.",
+  AWS_REGION: "The Amazon region where your Bedrock models are enabled.", AWS_ACCESS_KEY_ID: "Write-only credential. Leave blank to keep the saved value.", AWS_SECRET_ACCESS_KEY: "Write-only credential. Leave blank to keep the saved value.",
+  GOOGLE_API_KEY: "Write-only secret. Leave blank to keep the saved key.", GOOGLE_CLOUD_PROJECT: "The Google Cloud project used by Gemini.", OLLAMA_HOST: "Choose this boat computer, or another computer if Ollama runs elsewhere on your network.",
 };
 const aiProviderField = (spec) => AI_PROVIDER_LABELS[spec.key] ? { ...spec, label: `${AI_PROVIDER_LABELS[spec.key]}${/overridden|override/i.test(spec.description || "") ? " (saved override)" : ""}`, description: /Overridden by/i.test(spec.description || "") ? spec.description : (AI_PROVIDER_DESCRIPTIONS[spec.key] || spec.description) } : spec;
 const aiProviderGuidance = (values, fields = [], overridden = []) => {
@@ -2661,7 +2890,7 @@ function protectAiProviderFields() {
   const section = $(`#s-${slug("AI provider")}`);
   if (!section) return;
   section.classList.toggle("transport-locked", blocked);
-  section.querySelectorAll("input[name], select[name]").forEach((control) => {
+  section.querySelectorAll("input[name], select[name], select[data-options-for]").forEach((control) => {
     control.disabled = blocked || control.dataset.readOnly === "true";
     control.dataset.transportLocked = String(blocked);
     control.setAttribute("aria-disabled", String(blocked));
@@ -2695,6 +2924,7 @@ function syncProviderSelection(control) {
   if (model && next === String(state.config?.values?.[control.name] || "")) model.value = state.config?.values?.[modelKey] || "";
   else if (model && previous !== next) model.value = "";
   providerLastSelection[role] = next;
+  refreshChoiceField(modelKey);
   updateProviderFields();
   updateAiProviderGuidance();
 }
@@ -2718,6 +2948,39 @@ function webVisibility(spec) {
     <span id="web-custom" class="small" hidden>You set a specific address in Advanced.</span></div>`;
 }
 
+function bindChoice(spec, value) {
+  const name = `bind-${spec.key}`;
+  const [local, network] = (spec.options || []).map((item) => item.label);
+  const disabled = spec.read_only ? " disabled" : "";
+  const current = String(value ?? "").trim() || spec.blank_means || "";
+  const radio = (option) => `<label class="optcheck"><input type="radio" name="${name}" value="${escapeHtml(option.value)}" data-read-only="${spec.read_only}"${current === option.value ? " checked" : ""}${disabled}>${escapeHtml(option.label)}</label>`;
+  return `<div class="field wide bind-choice" role="radiogroup" aria-labelledby="${name}-label" aria-describedby="${name}-help">
+    <strong id="${name}-label">${escapeHtml(spec.label)}${spec.read_only ? '<span class="tag">read-only</span>' : ""}</strong>
+    <div class="row">${(spec.options || []).map(radio).join("")}</div>
+    <span class="help" id="${name}-help">${escapeHtml(spec.description || "")}</span>
+    <span id="${name}-custom" class="small" ${["127.0.0.1", "0.0.0.0"].includes(current) ? "hidden" : ""}>You set a specific address in Advanced.</span></div>`;
+}
+
+function syncBindChoice(key, control) {
+  const address = $(`#setting-${key}`);
+  if (!address) return;
+  const blank = state.config?.fields?.find((item) => item.key === key)?.blank_means || "";
+  if (control?.name === `bind-${key}`) {
+    // Picking the address a blank setting already means must not turn into a written value.
+    const keepBlank = String(state.config?.values?.[key] ?? "") === "" && blank !== "" && control.value === String(blank);
+    address.value = keepBlank ? "" : control.value;
+    clearFieldError(address);
+  }
+  const value = address.value.trim() || blank;
+  $$(`[name="bind-${key}"]`).forEach((radio) => { radio.checked = radio.value === value; });
+  const custom = $(`#bind-${key}-custom`);
+  if (custom) custom.hidden = ["127.0.0.1", "0.0.0.0"].includes(value);
+}
+
+function syncBindChoices() {
+  (state.config?.fields || []).filter((spec) => spec.control === "bind").forEach((spec) => syncBindChoice(spec.key));
+}
+
 function syncWebVisibility(control) {
   const address = $("#setting-VESSELSTACK_WEB_BIND_ADDRESS");
   if (!address) return;
@@ -2738,6 +3001,9 @@ function sectionFields(specs, values, advancedSection) {
     if (spec.key === "VESSELSTACK_WEB_BIND_ADDRESS") {
       regular.push(webVisibility(spec));
       advanced.push(fieldMarkup({ ...spec, label: "Web page IPv4 address" }, value));
+    } else if (spec.control === "bind") {
+      regular.push(bindChoice(spec, value));
+      advanced.push(fieldMarkup({ ...spec, label: `${spec.label} (IPv4 address)` }, value));
     } else if (!advancedSection && (spec.kind === "port" || ["VESSELSTACK_FIREWALL_ALLOW_TCP", "VESSELSTACK_FIREWALL_ALLOW_UDP"].includes(spec.key))) {
       advanced.push(fieldMarkup(spec, value));
     } else regular.push(fieldMarkup(aiProviderField(spec), value));
@@ -2777,10 +3043,12 @@ function renderVesselTwin(values) {
 function renderConfiguration(config) {
   $$("#config-form details[data-section]").forEach((item) => { if (item.open) state.openSections.add(item.dataset.section); });
   const names = (config.sections || []).map((item) => item.name);
-  [...new Set(config.fields.map((item) => item.section))].forEach((name) => { if (!names.includes(name)) names.push(name); });
+  // Fields marked on_tab are edited on that tab (the backup plan), not in this form.
+  const shown = config.fields.filter((item) => !item.on_tab);
+  [...new Set(shown.map((item) => item.section))].forEach((name) => { if (!names.includes(name)) names.push(name); });
   const info = Object.fromEntries((config.sections || []).map((item) => [item.name, item]));
-  const bySection = (name) => config.fields.filter((item) => item.section === name);
-  const displaysLink = (name) => name === "Displays" ? `<p class="small"><button type="button" class="linklike" data-tab-link="displays">Choose what each display shows on the Displays tab &rarr;</button></p>` : "";
+  const bySection = (name) => shown.filter((item) => item.section === name);
+  const displaysLink = (name) => name === "Displays" ? `<p class="small"><button type="button" class="linklike" data-tab-link="displays">Choose what each display shows on the Displays tab &rarr;</button></p>` : name === "Storage & history" && config.fields.some((item) => item.on_tab === "backups") ? `<p class="small"><button type="button" class="linklike" data-tab-link="backups">Backup settings are on the Backups tab &rarr;</button></p>` : "";
   const body = (name) => `${displaysLink(name)}${name === "AI provider" ? aiProviderGuidance(config.values, config.fields, config.overridden || []) : ""}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}${sectionFields(bySection(name), config.values, info[name]?.advanced)}`;
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
@@ -2793,9 +3061,12 @@ function renderConfiguration(config) {
   updateDimensionFields();
   updateProviderFields();
   providerLastSelection = { primary: config.values.BOAT_CHAT_PROVIDER || "", fallback: config.values.BOAT_CHAT_FALLBACK_PROVIDER || "" };
+  refreshChoiceFields();
   protectAiProviderFields();
   syncWebVisibility();
+  syncBindChoices();
   renderVesselTwin(config.values);
+  schedulePendingOptions();
   $("#config-form").oninput = $("#config-form").onchange = (event) => {
     const control = event.target;
     if (control.name === "BOAT_UNITS") updateDimensionFields(state.dimensionUnits);
@@ -2803,6 +3074,9 @@ function renderConfiguration(config) {
     if (["BOAT_CHAT_PROVIDER", "BOAT_CHAT_FALLBACK_PROVIDER"].includes(control.name)) syncProviderSelection(control);
     markProviderEndpointChanged(control);
     if (["web-visibility", "VESSELSTACK_WEB_BIND_ADDRESS"].includes(control.name)) syncWebVisibility(control);
+    if (control.dataset?.optionsFor) onChoiceChange(control);
+    const bindKey = String(control.name || "").startsWith("bind-") ? control.name.slice(5) : (state.config?.fields || []).some((item) => item.control === "bind" && item.key === control.name) ? control.name : "";
+    if (bindKey) syncBindChoice(bindKey, control);
     updateConfigStatus();
   };
   updateConfigStatus();
@@ -2825,6 +3099,11 @@ function showFieldErrors(fields) {
     const field = control?.closest?.(".field");
     if (!field) return;
     field.classList.add("invalid");
+    if (control.hidden) {
+      control.hidden = false;
+      const picker = $(`#setting-${key}-choice`);
+      if (picker) picker.value = CHOICE_OTHER;
+    }
     control.setAttribute("aria-invalid", "true");
     const dimension = DIMENSION_KEYS[key];
     const units = selectedUnits();
@@ -2864,7 +3143,7 @@ function currentSettings() {
   // Read editable controls directly: busy-state disables the form, and unchecked
   // switches are absent from FormData, so neither can be left to the browser.
   $$("#config-form input[name], #config-form select[name]").forEach((control) => {
-    if (control.dataset.readOnly === "true" || control.name === "web-visibility" || control.closest?.(".field")?.hidden || control.dataset.transportLocked === "true") return;
+    if (control.dataset.readOnly === "true" || control.name === "web-visibility" || String(control.name).startsWith("bind-") || control.closest?.(".field")?.hidden || control.dataset.transportLocked === "true") return;
     if (control.dataset.bool === "true") settings[control.name] = String(Boolean(control.checked));
     else if (DIMENSION_KEYS[control.name]) settings[control.name] = control.value === control.dataset.dimensionShown ? control.dataset.dimensionMetres : dimensionToMetres(control.value, selectedUnits());
     else settings[control.name] = control.value;
@@ -2885,7 +3164,7 @@ function dirtyKeys() {
   if (!state.config) return [];
   const current = currentSettings();
   return state.config.fields.filter((spec) => {
-    if (spec.read_only) return false;
+    if (spec.read_only || spec.on_tab) return false;
     const original = state.config.values[spec.key];
     const next = Object.hasOwn(current, spec.key) ? current[spec.key] : defaultFieldValue(spec, original);
     if (spec.kind === "secret") {
@@ -2959,6 +3238,16 @@ async function saveConfiguration(apply = false) {
   if (!isConfigDirty()) return toast("No settings changes to save.");
   const current = currentSettings();
   const session = state.session;
+  const savedRetention = state.config.values.INFLUXDB_RAW_RETENTION ?? "";
+  if (Object.hasOwn(current, "INFLUXDB_RAW_RETENTION") && retentionShortens(savedRetention, current.INFLUXDB_RAW_RETENTION)) {
+    if (!(await ask(retentionConfirm(current.INFLUXDB_RAW_RETENTION)))) return;
+    if (session !== state.session || state.busy || state.saving || !signedIn()) return;
+  }
+  const exposed = exposedAddresses(state.config.values, current);
+  if (exposed.length) {
+    if (!(await ask(exposureConfirm(exposed)))) return;
+    if (session !== state.session || state.busy || state.saving || !signedIn()) return;
+  }
   const controls = $$("#config-form input, #config-form select");
   controls.forEach((control) => { control.dataset.wasDisabled = control.disabled ? "true" : "false"; control.disabled = true; });
   state.saving = true;
@@ -3011,7 +3300,7 @@ function setBusy(busy) {
   state.busy = busy;
   state.operationRunning = busy;
   $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-app-action], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
-  $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true"; });
+  $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true" || control.dataset.transportLocked === "true"; });
   updateReleaseControls();
   updateConfigStatus();
 }
@@ -4444,7 +4733,10 @@ document.addEventListener("click", (event) => {
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
-  else if (target.dataset.tabLink) selectTab(target.dataset.tabLink, { focus: true });
+  else if (target.dataset.tabLink) {
+    selectTab(target.dataset.tabLink, { focus: true });
+    if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);
+  }
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
   else if (target.id === "banner-x") {

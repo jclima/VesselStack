@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
+
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
 class FakeEl {
@@ -269,6 +270,20 @@ assert.equal(ui.normalizeToken('CONTROL_PANEL_TOKEN='), '');
   ], values: { BOAT_CHAT_PROVIDER: 'openai', BOAT_CHAT_FALLBACK_PROVIDER: 'local' }, overridden: ['BOAT_CHAT_PROVIDER'] });
   assert.match(node('#config-form').innerHTML, /Provider selection is currently controlled by a saved override/, 'provider guidance updates for mixed local/cloud choices');
   assert.match(node('#config-form').innerHTML, /saved Boat Chat override currently takes precedence/, 'provider guidance warns about saved overrides');
+  // Backup settings live on the Backups tab: Settings leaves the four out, says where they went, and never counts them as edited.
+  formControls.length = 0;
+  const backupSpecs = ['VESSELSTACK_BACKUP', 'VESSELSTACK_BACKUP_SCHEDULE', 'VESSELSTACK_BACKUP_TIME', 'VESSELSTACK_BACKUP_KEEP'].map((key) => ({ key, section: 'Storage & history', kind: 'text', label: key, choices: [], on_tab: 'backups' }));
+  const storageConfig = { sections: [{ name: 'Storage & history', advanced: true, lead: 'Where data is kept.' }], fields: [
+    { key: 'INFLUXDB_ORG', section: 'Storage & history', kind: 'text', label: 'InfluxDB organization', choices: [] }, ...backupSpecs,
+  ], values: { INFLUXDB_ORG: 'boat', VESSELSTACK_BACKUP: '/media/x', VESSELSTACK_BACKUP_SCHEDULE: 'daily', VESSELSTACK_BACKUP_TIME: '03:30', VESSELSTACK_BACKUP_KEEP: '2' } };
+  ui.renderConfiguration(storageConfig);
+  assert.match(node('#config-form').innerHTML, /Backup settings are on the Backups tab/);
+  assert.match(node('#config-form').innerHTML, /data-tab-link="backups"/);
+  assert.match(node('#config-form').innerHTML, /InfluxDB organization/);
+  assert.doesNotMatch(node('#config-form').innerHTML, /id="setting-VESSELSTACK_BACKUP|name="VESSELSTACK_BACKUP/);
+  ui.state.config = storageConfig; formControls.length = 0;
+  assert.equal(ui.dirtyKeys().filter((key) => key.startsWith('VESSELSTACK_BACKUP')).length, 0, 'fields edited on another tab are never dirty here');
+  ui.state.config = null;
   context.location.hostname = '192.0.2.10';
   const values = { SIGNALK_URL: 'http://127.0.0.1:3000/signalk?extra=1#fragment', SIGNALK_MODE: 'docker', SIGNALK_VESSELTWIN_PRELOAD: 'true' };
   ui.renderVesselTwin(values);
@@ -858,6 +873,10 @@ ui.state.configApply = null; ui.updateConfigStatus();
   await ui.refreshStatus();
   assert.match(ui.state.notices['install-incomplete'].text, /The update to 0\.6\.1 did not finish/); assert.match(ui.state.notices['install-incomplete'].text, /Finish this update/);
   assert.match(ui.state.notices['install-incomplete'].text, /sudo vesselstackctl restore .* --yes/);
+  // Recovery leads with the Backups tab; the terminal command is the fallback, after it.
+  assert.ok(ui.state.notices['install-incomplete'].text.indexOf('Backup & recovery') < ui.state.notices['install-incomplete'].text.indexOf('sudo vesselstackctl restore'));
+  assert.match(ui.state.notices['install-incomplete'].text, /If Restore is not offered/);
+  assert.match(node('#notice').innerHTML, /data-tab-link="backups">Open Backup &amp; recovery<\/button>/);
   assert.equal(ui.state.notices['restart-needed'], undefined, 'no restart note beside the unfinished-install note');
   assert.doesNotMatch(node('#notice').innerHTML, /<img/); assert.match(node('#notice').innerHTML, /&lt;img/);
   fetchImpl = () => Promise.resolve(ok({ ...incomplete, install_incomplete: { version: null, from: null, started: '2026-01-02T03:04:05Z', backup: '' } }));
@@ -1732,6 +1751,355 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await ui.loadBackups();
     assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action="restore"/);
     assert.match(node('#backup-history').innerHTML, /boat computer/);
+  }
+
+  // ---- choice pickers: ready-made answers in front of the real text input ----
+  {
+    const opts = (...pairs) => pairs.map(([value, label]) => ({ value, label }));
+    const boatType = { key: 'BOAT_TYPE', label: 'Boat type', kind: 'text', description: 'x', read_only: false, choices: [], allow_other: true, other_label: 'Other…', options: opts(['Motor vessel', 'Motor vessel'], ['Catamaran', 'Catamaran']) };
+    const known = ui.fieldMarkup(boatType, 'Catamaran');
+    assert.match(known, /<select id="setting-BOAT_TYPE-choice" data-options-for="BOAT_TYPE"/, 'the picker has no name of its own');
+    assert.doesNotMatch(known.match(/<select[^>]*>/)[0], /name=/, 'only the text input is submitted');
+    assert.match(known, /<option value="Catamaran" selected>Catamaran<\/option>/);
+    assert.match(known, /<option value="__other__" >Other…<\/option>/, 'the last entry is Other');
+    assert.match(known, /<input class="choice-other" id="setting-BOAT_TYPE" name="BOAT_TYPE"[^>]* value="Catamaran"[^>]* hidden>/, 'a preset hides the text input');
+    const unknown = ui.fieldMarkup(boatType, 'Ketch');
+    assert.match(unknown, /<option value="__other__" selected>Other…<\/option>/, 'an unlisted saved value shows as Other');
+    assert.match(unknown, /name="BOAT_TYPE"[^>]* value="Ketch"(?![^>]* hidden)/, 'and its value is shown, not blank');
+    assert.match(ui.fieldMarkup(boatType, ''), /<option value="" selected>Not set<\/option>/, 'a blank saved value is not shown as an empty Other');
+
+    // Unknown saved value round-trips: untouched means no edit, and the text input still carries it.
+    formControls.length = 0; control('BOAT_TYPE', 'Ketch');
+    ui.state.config = { fields: [boatType], values: { BOAT_TYPE: 'Ketch' } };
+    assert.deepEqual(ui.dirtyKeys(), []); assert.equal(ui.currentSettings().BOAT_TYPE, 'Ketch');
+    const model = ui.sectionFields([{ ...boatType, key: 'BOAT_TYPE' }], { BOAT_TYPE: 'Ketch' });
+    assert.match(model, /id="setting-BOAT_TYPE-choice"/);
+
+    // Picking a preset writes the stored string into the text input and hides it.
+    const input = node('#setting-BOAT_TYPE'), picker = node('#setting-BOAT_TYPE-choice');
+    picker.dataset = { optionsFor: 'BOAT_TYPE' }; picker.value = 'Catamaran'; input.value = 'Ketch'; input.hidden = false;
+    ui.state.config.fields = [boatType];
+    ui.refreshChoiceField('BOAT_TYPE');
+    assert.equal(node('#setting-BOAT_TYPE-choice').value, '__other__', 'render selects Other for an unlisted value');
+    assert.equal(node('#setting-BOAT_TYPE').hidden, false);
+    input.value = 'Catamaran'; ui.refreshChoiceField('BOAT_TYPE');
+    assert.equal(node('#setting-BOAT_TYPE-choice').value, 'Catamaran'); assert.equal(node('#setting-BOAT_TYPE').hidden, true);
+    formControls.length = 0;
+
+    // A blank saved value that means "use the default" shows the default as chosen; nothing is written.
+    const journal = { key: 'VESSELSTACK_JOURNAL_MAX_USE', label: 'System log size', kind: 'text', read_only: false, choices: [], allow_other: true, blank_means: '200M', other_label: 'Other size…',
+      options: opts(['100M', '100 MB'], ['200M', '200 MB (default)'], ['1G', '1 GB']) };
+    const blankJournal = ui.fieldMarkup(journal, '');
+    assert.match(blankJournal, /<option value="200M" selected>200 MB \(default\)<\/option>/, 'a blank saved value shows the effective default');
+    assert.doesNotMatch(blankJournal, /Not set/);
+    assert.match(blankJournal, /name="VESSELSTACK_JOURNAL_MAX_USE"[^>]* value=""[^>]* hidden>/, 'the text input stays empty and hidden, so Save writes nothing');
+    assert.match(ui.fieldMarkup(journal, '1G'), /<option value="1G" selected>/);
+    assert.match(ui.fieldMarkup(journal, '300M'), /<option value="__other__" selected>/);
+    assert.match(ui.fieldMarkup({ ...journal, blank_means: 'nope' }, ''), /<option value="" selected>Not set<\/option>/, 'a default that is not offered keeps Not set');
+    formControls.length = 0; control('VESSELSTACK_JOURNAL_MAX_USE', '');
+    ui.state.config = { fields: [journal], values: { VESSELSTACK_JOURNAL_MAX_USE: '' } };
+    assert.deepEqual(ui.dirtyKeys(), [], 'showing the default does not mark the form changed'); formControls.length = 0;
+
+    // Discovered lists: a searchable box for time zones, and one plain sentence when a list is not available.
+    const zone = { key: 'BOAT_TIMEZONE', label: 'Timezone', kind: 'text', read_only: false, choices: [], control: 'datalist', allow_other: false, options: opts(['Europe/Lisbon', 'Europe/Lisbon'], ['UTC', 'UTC']) };
+    const zoneHtml = ui.fieldMarkup(zone, 'Mars/Olympus');
+    assert.match(zoneHtml, /<input id="setting-BOAT_TIMEZONE" name="BOAT_TIMEZONE"[^>]* value="Mars\/Olympus"[^>]* list="setting-BOAT_TIMEZONE-list"/, 'a saved value outside the list still shows');
+    assert.match(zoneHtml, /<datalist id="setting-BOAT_TIMEZONE-list"><option value="Europe\/Lisbon"><\/option>/);
+    assert.doesNotMatch(zoneHtml, /data-options-for/);
+    const bilge = { key: 'ALERT_BILGE_ENTITY', label: 'Bilge alert entity', kind: 'text', read_only: false, choices: [], allow_other: true, empty_label: 'Off (no alert)', options: [], options_note: 'Connect Home Assistant to choose from a list.' };
+    const noList = ui.fieldMarkup(bilge, '');
+    assert.match(noList, /<input id="setting-ALERT_BILGE_ENTITY" name="ALERT_BILGE_ENTITY"/); assert.doesNotMatch(noList, /<select/);
+    assert.match(noList, /Connect Home Assistant to choose from a list\./);
+    const withList = ui.fieldMarkup({ ...bilge, options: opts(['binary_sensor.bilge_pump', 'Bilge pump (binary_sensor.bilge_pump)']) }, 'binary_sensor.bilge_pump');
+    assert.match(withList, /<option value="binary_sensor.bilge_pump" selected>Bilge pump/); assert.doesNotMatch(withList, /Connect Home Assistant/);
+    assert.match(ui.fieldMarkup({ ...bilge, options: opts(['binary_sensor.bilge_pump', 'Bilge pump']) }, ''), /<option value="" selected>Off \(no alert\)<\/option>/);
+
+    // Provider-dependent model list: no entries means a plain text box, entries add a provider default and Custom.
+    const modelSpec = { key: 'BOAT_CHAT_MODEL', label: 'Primary model', kind: 'text', read_only: false, choices: [], allow_other: true, empty_label: 'Provider default', other_label: 'Custom…',
+      options: [], options_from: 'BOAT_CHAT_PROVIDER', options_by: { openai: opts(['gpt-5.5', 'gpt-5.5'], ['gpt-5.4', 'gpt-5.4']) } };
+    node('#setting-BOAT_CHAT_PROVIDER').value = 'openai';
+    const openai = ui.fieldMarkup(modelSpec, '');
+    assert.match(openai, /<option value="" selected>Provider default<\/option>/); assert.match(openai, /<option value="gpt-5.4" >gpt-5.4<\/option>/); assert.match(openai, /Custom…/);
+    assert.match(ui.fieldMarkup(modelSpec, 'my-private-model'), /<option value="__other__" selected>Custom…<\/option>/);
+    node('#setting-BOAT_CHAT_PROVIDER').value = 'bedrock';
+    const bedrock = ui.fieldMarkup(modelSpec, 'amazon.nova-lite');
+    assert.match(bedrock, /<select[^>]* hidden>/, 'no list for this provider: only the text box shows');
+    assert.doesNotMatch(bedrock.match(/<input[^>]*>/)[0], / hidden/);
+
+    // Two-choice address radios reuse the web-pages pattern for the other address settings.
+    const bind = { key: 'NODERED_BIND_ADDRESS', label: 'Node-RED visible to', kind: 'text', description: 'Keep this computer only.', read_only: false, choices: [], control: 'bind', blank_means: '127.0.0.1',
+      options: opts(['127.0.0.1', 'This computer only'], ['0.0.0.0', 'Devices on the boat network']) };
+    const radios = ui.sectionFields([bind], { NODERED_BIND_ADDRESS: '' });
+    const [simple, advanced] = radios.split('<summary>Advanced</summary>');
+    assert.equal((simple.match(/type="radio" name="bind-NODERED_BIND_ADDRESS"/g) || []).length, 2);
+    assert.match(simple, /value="127.0.0.1" data-read-only="false" checked/, 'a blank saved address shows the default as chosen');
+    assert.match(advanced, /name="NODERED_BIND_ADDRESS"/); assert.doesNotMatch(simple, /name="NODERED_BIND_ADDRESS"/);
+    assert.match(advanced, /Node-RED visible to \(IPv4 address\)/);
+    assert.match(ui.sectionFields([{ ...bind, read_only: true }], { NODERED_BIND_ADDRESS: '0.0.0.0' }), /name="bind-NODERED_BIND_ADDRESS" value="0.0.0.0" data-read-only="true" checked disabled/);
+    formControls.length = 0; control('bind-NODERED_BIND_ADDRESS', '0.0.0.0', { type: 'radio' }); control('NODERED_BIND_ADDRESS', '127.0.0.1');
+    assert.deepEqual(Object.keys(ui.currentSettings()), ['NODERED_BIND_ADDRESS'], 'the radios are never submitted themselves');
+    formControls.length = 0;
+
+    // Plain words instead of raw values.
+    assert.equal(ui.optionLabel('VESSELSTACK_WATCHDOG', 'auto'), 'Automatic (Raspberry Pi only)');
+    assert.equal(ui.optionLabel('VESSELSTACK_WATCHDOG', 'false'), 'Off');
+    assert.equal(ui.optionLabel('VESSELSTACK_BACKUP_SCHEDULE', 'weekly'), 'Every Sunday');
+    assert.equal(ui.optionLabel('VESSELSTACK_BACKUP_SCHEDULE', 'daily'), 'Every day');
+    assert.equal(ui.optionLabel('REMOTE_ACCESS', 'tailscale'), 'Tailscale');
+    assert.match(ui.fieldMarkup({ key: 'VESSELSTACK_BACKUP_SCHEDULE', label: 'Scheduled backups', kind: 'select', choices: ['off', 'daily', 'weekly'], read_only: false }, 'off'), />Every Sunday<\/option>/);
+
+    // Shortening raw retention asks first; keeping or lengthening it does not.
+    assert.equal(ui.retentionShortens('30d', '7d'), true);
+    assert.equal(ui.retentionShortens('30d', '90d'), false);
+    assert.equal(ui.retentionShortens('30d', '720h'), false, '720h is the same as 30d');
+    assert.equal(ui.retentionShortens('30d', '0'), false, 'forever never deletes');
+    assert.equal(ui.retentionShortens('0', '365d'), true);
+    assert.equal(ui.retentionShortens('', '30d'), true, 'an unset saved window may hold older readings');
+    assert.equal(ui.retentionShortens('30d', '30d'), false);
+    assert.equal(ui.retentionShortens('30d', '1 month'), false, 'an unparsable value is left to validation');
+    const retention = { key: 'INFLUXDB_RAW_RETENTION', label: 'Keep raw data for', kind: 'text', read_only: false, choices: [], allow_other: true, options: opts(['', 'Keep as installed'], ['7d', '7 days'], ['30d', '30 days']) };
+    formControls.length = 0; const retentionBox = control('INFLUXDB_RAW_RETENTION', '7d');
+    ui.state.config = { fields: [retention], values: { INFLUXDB_RAW_RETENTION: '30d' } };
+    ui.state.token = 'retention-token';
+    const posts = []; dialogTitles.length = 0;
+    fetchImpl = async (path, options = {}) => { if (options.method === 'POST') posts.push(JSON.parse(options.body)); return ok({ configuration: { fields: [retention], values: { INFLUXDB_RAW_RETENTION: '7d' } } }); };
+    dialogAnswer = 'cancel';
+    await ui.saveConfiguration();
+    assert.equal(posts.length, 0, 'cancelling keeps the saved retention and sends nothing');
+    assert.equal(dialogTitles.at(-1).title, 'Delete older raw readings?');
+    assert.match(dialogTitles.at(-1).intro, /7 days/); assert.match(dialogTitles.at(-1).intro, /permanently deletes/);
+    dialogAnswer = 'ok';
+    await ui.saveConfiguration();
+    assert.deepEqual(posts, [{ settings: { INFLUXDB_RAW_RETENTION: '7d' } }]);
+    posts.length = 0; dialogTitles.length = 0;
+    ui.state.config = { fields: [retention], values: { INFLUXDB_RAW_RETENTION: '7d' } };
+    retentionBox.value = '30d';
+    await ui.saveConfiguration();
+    assert.equal(dialogTitles.length, 0, 'lengthening the window needs no confirmation'); assert.equal(posts.length, 1);
+    formControls.length = 0; ui.state.config = null; ui.state.token = '';
+  }
+
+  // ---- address exposure: leaving "this computer only" needs an explicit yes; staying or tightening does not ----
+  {
+    const opts = (...pairs) => pairs.map(([value, label]) => ({ value, label }));
+    const bindSpec = (key, label) => ({ key, label, kind: 'text', read_only: false, choices: [], control: 'bind', blank_means: '127.0.0.1', options: opts(['127.0.0.1', 'This computer only'], ['0.0.0.0', 'Devices on the boat network']) });
+    const specs = [bindSpec('VESSELSTACK_DATA_BIND_ADDRESS', 'Data services visible to'), bindSpec('NODERED_BIND_ADDRESS', 'Node-RED visible to'),
+      { ...bindSpec('HOMEASSISTANT_BIND_ADDRESS', 'Home Assistant visible to'), blank_means: '0.0.0.0' }];
+    const setup = (saved, typed) => {
+      formControls.length = 0;
+      Object.entries(typed).forEach(([key, value]) => control(key, value));
+      ui.state.config = { fields: specs, values: saved };
+      ui.state.token = 'exposure-token';
+    };
+    const posts = []; dialogTitles.length = 0;
+    fetchImpl = async (path, options = {}) => { if (options.method === 'POST') posts.push(JSON.parse(options.body)); return ok({ configuration: { fields: specs, values: { VESSELSTACK_DATA_BIND_ADDRESS: '0.0.0.0' } } }); };
+
+    ui.state.config = { fields: specs, values: {} };
+    assert.deepEqual([...ui.exposedAddresses({ NODERED_BIND_ADDRESS: '' }, { NODERED_BIND_ADDRESS: '0.0.0.0' })], ['NODERED_BIND_ADDRESS'], 'blank means this computer only');
+    assert.deepEqual([...ui.exposedAddresses({ NODERED_BIND_ADDRESS: '127.0.0.1' }, { NODERED_BIND_ADDRESS: '192.0.2.5' })], ['NODERED_BIND_ADDRESS'], 'a typed Other address counts');
+    assert.deepEqual([...ui.exposedAddresses({ NODERED_BIND_ADDRESS: '0.0.0.0' }, { NODERED_BIND_ADDRESS: '127.0.0.1' })], [], 'tightening needs no question');
+    assert.deepEqual([...ui.exposedAddresses({ NODERED_BIND_ADDRESS: '0.0.0.0' }, { NODERED_BIND_ADDRESS: '192.0.2.5' })], [], 'already open stays open');
+    assert.deepEqual([...ui.exposedAddresses({ NODERED_BIND_ADDRESS: '' }, { NODERED_BIND_ADDRESS: '' })], []);
+    assert.deepEqual([...ui.exposedAddresses({ HOMEASSISTANT_BIND_ADDRESS: '127.0.0.1' }, { HOMEASSISTANT_BIND_ADDRESS: '0.0.0.0' })], ['HOMEASSISTANT_BIND_ADDRESS'], 'widening Home Assistant asks too');
+    assert.deepEqual([...ui.exposedAddresses({ HOMEASSISTANT_BIND_ADDRESS: '' }, { HOMEASSISTANT_BIND_ADDRESS: '' })], [], 'a blank that already means network-wide is not a change');
+    assert.deepEqual([...ui.exposedAddresses({ HOMEASSISTANT_BIND_ADDRESS: '' }, { HOMEASSISTANT_BIND_ADDRESS: '0.0.0.0' })], [], 'picking the displayed network-wide default asks nothing');
+    assert.deepEqual([...ui.exposedAddresses({ HOMEASSISTANT_BIND_ADDRESS: '127.0.0.1' }, { HOMEASSISTANT_BIND_ADDRESS: '127.0.0.1' })], [], 'nothing changed');
+    ui.state.config = { fields: [...specs, { ...bindSpec('BOAT_CHAT_HOST', 'Boat Chat visible to'), blank_means: '0.0.0.0' }], values: {} };
+    assert.deepEqual([...ui.exposedAddresses({ BOAT_CHAT_HOST: '127.0.0.1' }, { BOAT_CHAT_HOST: '0.0.0.0' })], ['BOAT_CHAT_HOST'], 'widening Boat Chat asks too');
+    assert.deepEqual([...ui.exposedAddresses({ BOAT_CHAT_HOST: '' }, { BOAT_CHAT_HOST: '' })], [], 'a blank Boat Chat address already means the network');
+    assert.deepEqual([...ui.exposedAddresses({ BOAT_CHAT_HOST: '0.0.0.0' }, { BOAT_CHAT_HOST: '127.0.0.1' })], [], 'tightening asks nothing');
+    ui.state.config = { fields: specs, values: {} };
+
+    setup({ VESSELSTACK_DATA_BIND_ADDRESS: '' }, { VESSELSTACK_DATA_BIND_ADDRESS: '0.0.0.0' });
+    dialogAnswer = 'cancel';
+    await ui.saveConfiguration();
+    assert.equal(posts.length, 0, 'cancel sends nothing');
+    assert.equal(dialogTitles.at(-1).title, 'Let other devices reach this?');
+    assert.match(dialogTitles.at(-1).intro, /Data services visible to/);
+    dialogAnswer = 'cancel'; dialogTitles.length = 0;
+    setup({ NODERED_BIND_ADDRESS: '127.0.0.1' }, { NODERED_BIND_ADDRESS: '198.51.100.9' });
+    await ui.saveConfiguration();
+    assert.equal(posts.length, 0, 'the same check covers a typed address and every save path (Save and apply saves through here)');
+    dialogAnswer = 'ok'; dialogTitles.length = 0;
+    setup({ VESSELSTACK_DATA_BIND_ADDRESS: '' }, { VESSELSTACK_DATA_BIND_ADDRESS: '0.0.0.0' });
+    await ui.saveConfiguration();
+    assert.deepEqual(posts, [{ settings: { VESSELSTACK_DATA_BIND_ADDRESS: '0.0.0.0' } }]);
+    posts.length = 0; dialogTitles.length = 0;
+    setup({ VESSELSTACK_DATA_BIND_ADDRESS: '0.0.0.0' }, { VESSELSTACK_DATA_BIND_ADDRESS: '127.0.0.1' });
+    await ui.saveConfiguration();
+    assert.equal(dialogTitles.length, 0, 'switching back to this computer only is not questioned'); assert.equal(posts.length, 1);
+    formControls.length = 0; ui.state.config = null; ui.state.token = ''; posts.length = 0;
+  }
+
+  // ---- a blank setting stays blank when its displayed default is picked again ----
+  {
+    const journal = { key: 'VESSELSTACK_JOURNAL_MAX_USE', label: 'System log size', kind: 'text', read_only: false, choices: [], allow_other: true, blank_means: '200M',
+      options: [{ value: '200M', label: '200 MB (default)' }, { value: '1G', label: '1 GB' }] };
+    const input = node('#setting-VESSELSTACK_JOURNAL_MAX_USE');
+    const picker = { dataset: { optionsFor: 'VESSELSTACK_JOURNAL_MAX_USE' }, value: '200M' };
+    ui.state.config = { fields: [journal], values: { VESSELSTACK_JOURNAL_MAX_USE: '' } };
+    input.value = ''; ui.onChoiceChange(picker);
+    assert.equal(input.value, '', 're-picking the default on a blank setting writes nothing');
+    picker.value = '1G'; ui.onChoiceChange(picker);
+    assert.equal(input.value, '1G');
+    picker.value = '200M'; ui.onChoiceChange(picker);
+    assert.equal(input.value, '', 'going back to the default on a blank setting restores blank');
+    ui.state.config = { fields: [journal], values: { VESSELSTACK_JOURNAL_MAX_USE: '1G' } };
+    picker.value = '200M'; ui.onChoiceChange(picker);
+    assert.equal(input.value, '200M', 'a saved real value is changed to the default as written');
+    ui.state.config = null;
+  }
+
+  // ---- the revealed "Other" box has its own name, and numeric boxes keep their keyboard ----
+  {
+    const spec = { key: 'ALERT_REPEAT_MINUTES', label: 'Repeat alerts', kind: 'number', read_only: false, choices: [], allow_other: true, other_label: 'Other (minutes)…',
+      options: [{ value: '60', label: 'Every hour' }] };
+    const markup = ui.fieldMarkup(spec, '45');
+    assert.match(markup, /<input class="choice-other" id="setting-ALERT_REPEAT_MINUTES" name="ALERT_REPEAT_MINUTES"[^>]* aria-label="Repeat alerts, Other \(minutes\)"/);
+    assert.match(markup.match(/<input[^>]*>/)[0], /inputmode="decimal"/);
+    assert.match(ui.fieldMarkup({ ...spec, kind: 'port' }, '45').match(/<input[^>]*>/)[0], /inputmode="numeric"/);
+    assert.doesNotMatch(ui.fieldMarkup({ ...spec, kind: 'text' }, '45').match(/<input[^>]*>/)[0], /inputmode/);
+  }
+
+  // ---- controls locked for plain HTTP stay locked after a busy period ----
+  {
+    formControls.length = 0;
+    const locked = control('BOAT_CHAT_API_KEY_LOCKED', '', { dataset: { readOnly: 'false', transportLocked: 'true' }, disabled: true });
+    const open = control('BOAT_NAME', 'Example Boat');
+    ui.state.config = { fields: [], values: {} };
+    ui.setBusy(true);
+    assert.equal(locked.disabled, true); assert.equal(open.disabled, true);
+    ui.setBusy(false);
+    assert.equal(locked.disabled, true, 'an AI-provider control locked for plain HTTP is not re-enabled');
+    assert.equal(open.disabled, false);
+    formControls.length = 0; ui.state.config = null;
+  }
+
+  // ---- lists the panel fetches in the background are asked for again, without touching unsaved edits ----
+  {
+    const bilge = { key: 'ALERT_BILGE_ENTITY', label: 'Bilge alert entity', kind: 'text', read_only: false, choices: [], allow_other: true, options: [], options_pending: true, options_note: 'Looking.' };
+    const name = { key: 'BOAT_NAME', label: 'Boat name', kind: 'text', read_only: false, choices: [], options: [] };
+    const fresh = () => ({ fields: [{ ...bilge, options: [{ value: 'binary_sensor.bilge_pump', label: 'Bilge pump' }], options_pending: undefined, options_note: undefined }, name], values: { BOAT_NAME: 'Server value' } });
+    const config = { fields: [{ ...bilge }, { ...name }], values: { BOAT_NAME: 'Saved' } };
+    assert.deepEqual([...ui.pendingOptionKeys(config)], ['ALERT_BILGE_ENTITY']);
+    assert.deepEqual([...ui.mergePendingOptions(config, { fields: [{ ...bilge }] })], [], 'still pending stays pending');
+    assert.deepEqual([...ui.mergePendingOptions(config, fresh(), ['ALERT_BILGE_ENTITY'])], [], 'a field being typed in is left alone');
+    ui.state.config = config; ui.state.token = 'pending-token';
+    formControls.length = 0; control('BOAT_NAME', 'Typed but unsaved');
+    let fetched = 0;
+    fetchImpl = async () => { fetched += 1; return ok(fresh()); };
+    assert.equal(await ui.refetchPendingOptions(), true);
+    assert.equal(fetched, 1);
+    assert.equal(config.fields[0].options.length, 1); assert.equal(config.fields[0].options_pending, undefined);
+    assert.equal(config.values.BOAT_NAME, 'Saved', 'saved values are not replaced');
+    assert.equal(ui.currentSettings().BOAT_NAME, 'Typed but unsaved', 'unsaved edits survive');
+    assert.equal(await ui.refetchPendingOptions(), false); assert.equal(fetched, 1, 'nothing pending, nothing fetched');
+    formControls.length = 0; ui.state.config = null; ui.state.token = '';
+  }
+  // ---- fix-round regressions: each of these fails if the behaviour it names is removed ----
+  {
+    const bilge = { key: 'ALERT_BILGE_ENTITY', label: 'Bilge alert entity', kind: 'text', read_only: false, choices: [], allow_other: true, options: [], options_pending: true, options_note: 'Looking.' };
+    const ready = () => ({ fields: [{ ...bilge, options: [{ value: 'binary_sensor.bilge_pump', label: 'Bilge pump' }], options_pending: undefined, options_note: undefined }], values: {} });
+    const editor = node('#setting-ALERT_BILGE_ENTITY');
+    editor.value = 'binary_sensor.typed'; editor.closest = () => null;
+    fetchImpl = async () => ok(ready());
+
+    // A field being typed in is not rebuilt (refetchPendingOptions passes the "being typed in" list).
+    let config = { fields: [{ ...bilge }], values: { ALERT_BILGE_ENTITY: '' } };
+    ui.state.config = config; ui.state.token = 'regress-token';
+    context.document.activeElement = editor;
+    assert.equal(await ui.refetchPendingOptions(), true);
+    assert.equal(config.fields[0].options_pending, true, 'the focused field keeps its old list and is not rebuilt');
+    context.document.activeElement = { dataset: {} };
+
+    // While a save or an operation locks the form, nothing is merged, so no field becomes the one editable control.
+    for (const flag of ['busy', 'saving']) {
+      config = { fields: [{ ...bilge }], values: {} }; ui.state.config = config; ui.state[flag] = true;
+      assert.equal(await ui.refetchPendingOptions(), true);
+      assert.equal(config.fields[0].options_pending, true, `not merged while state.${flag}`);
+      ui.state[flag] = false;
+      assert.equal(await ui.refetchPendingOptions(), true);
+      assert.equal(config.fields[0].options_pending, undefined, `merged once state.${flag} is clear`);
+    }
+
+    // A rebuilt field keeps what was typed (not the saved value) and its inline error.
+    const spec = { ...bilge, options: [{ value: 'binary_sensor.bilge_pump', label: 'Bilge pump' }], options_pending: undefined };
+    ui.state.config = { fields: [spec], values: { ALERT_BILGE_ENTITY: 'binary_sensor.saved' } };
+    const marks = [];
+    const oldField = { classList: { contains: (name) => name === 'invalid', add: (name) => marks.push(name) },
+      querySelector: () => ({ textContent: 'Not a known entity' }), replaceWith(next) { marks.push('replaced'); this.next = next; } };
+    const newMessage = { textContent: '' };
+    const nextField = { classList: { contains: () => false, add: (name) => marks.push('new:' + name) }, querySelector: (selector) => selector === '.err' ? newMessage : null, querySelectorAll: () => [] };
+    editor.value = 'binary_sensor.typed_not_saved'; editor.closest = () => oldField; editor.hidden = false; editor.attrs = {};
+    let rebuiltMarkup = '';
+    const realCreate = context.document.createElement;
+    context.document.createElement = () => ({ set innerHTML(html) { rebuiltMarkup = html; }, get firstElementChild() { return nextField; } });
+    try {
+      editor.closest = (selector) => (marks.includes('replaced') ? nextField : oldField);
+      ui.rebuildChoiceField('ALERT_BILGE_ENTITY');
+    } finally { context.document.createElement = realCreate; }
+    assert.match(rebuiltMarkup, /value="binary_sensor.typed_not_saved"/, 'the unsaved input is carried into the rebuilt field');
+    assert.doesNotMatch(rebuiltMarkup, /binary_sensor\.saved/, 'not the saved value');
+    assert.equal(oldField.next, nextField);
+    assert.ok(marks.includes('new:invalid'), 'the inline error state is restored');
+    assert.equal(newMessage.textContent, 'Not a known entity');
+    assert.equal(editor.attrs['aria-invalid'], 'true');
+    ui.state.config = null; ui.state.token = '';
+  }
+
+  {
+    // Home asks for the Finish setup card.
+    let asked = 0;
+    context.loadFirstRun = () => { asked += 1; };
+    ui.state.token = 'tab-token'; fetchImpl = async () => ok({});
+    ui.selectTab('home');
+    assert.equal(asked, 1, 'showing Home loads the Finish setup card');
+    ui.selectTab('apps'); assert.equal(asked, 1, 'other tabs do not');
+    delete context.loadFirstRun; ui.state.token = '';
+  }
+
+  {
+    // The pickers in front of the AI-provider text boxes are locked with them on plain HTTP.
+    const controls = [{ tag: 'input', name: 'BOAT_CHAT_MODEL', dataset: { readOnly: 'false' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } },
+      { tag: 'select', dataset: { optionsFor: 'BOAT_CHAT_MODEL', readOnly: 'false' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }];
+    const section = node('#s-ai-provider');
+    section.classList = { toggle() {}, add() {}, remove() {}, contains: () => false };
+    section.querySelectorAll = (selector) => selector.split(',').map((part) => part.trim()).flatMap((part) => controls.filter((item) =>
+      (part === 'input[name]' && item.tag === 'input' && item.name) || (part === 'select[name]' && item.tag === 'select' && item.name) ||
+      (part === 'select[data-options-for]' && item.tag === 'select' && item.dataset.optionsFor)));
+    context.location.protocol = 'http:'; const hostBefore = context.location.hostname; context.location.hostname = 'boat.example';
+    try { ui.protectAiProviderFields(); } finally { context.location.protocol = 'https:'; context.location.hostname = hostBefore; }
+    assert.deepEqual(controls.map((item) => item.disabled), [true, true], 'the picker is locked with its text box');
+    assert.equal(controls[1].dataset.transportLocked, 'true');
+    ui.protectAiProviderFields();
+    assert.deepEqual(controls.map((item) => item.disabled), [false, false]);
+    delete section.querySelectorAll;
+  }
+
+  {
+    // Fields edited on another tab are never counted as edited here, even if a control for one exists with a different value.
+    ui.state.config = { fields: [{ key: 'VESSELSTACK_BACKUP_KEEP', kind: 'text', label: 'Copies', choices: [], on_tab: 'backups' }, { key: 'BOAT_NAME', kind: 'text', label: 'Name', choices: [] }],
+      values: { VESSELSTACK_BACKUP_KEEP: '2', BOAT_NAME: 'Example Boat' } };
+    formControls.length = 0; control('VESSELSTACK_BACKUP_KEEP', '9'); control('BOAT_NAME', 'Another');
+    assert.deepEqual([...ui.dirtyKeys()], ['BOAT_NAME'], 'an on_tab field is never dirty in Settings');
+    formControls.length = 0; ui.state.config = null;
+  }
+
+  {
+    // Picking the address a blank setting already means writes nothing, for the radios as for the pickers.
+    const spec = { key: 'HOMEASSISTANT_BIND_ADDRESS', label: 'Home Assistant visible to', kind: 'text', read_only: false, choices: [], control: 'bind', blank_means: '0.0.0.0',
+      options: [{ value: '127.0.0.1', label: 'This computer only' }, { value: '0.0.0.0', label: 'Devices on the boat network' }] };
+    const address = node('#setting-HOMEASSISTANT_BIND_ADDRESS');
+    ui.state.config = { fields: [spec], values: { HOMEASSISTANT_BIND_ADDRESS: '' } };
+    address.value = '';
+    ui.syncBindChoice('HOMEASSISTANT_BIND_ADDRESS', { name: 'bind-HOMEASSISTANT_BIND_ADDRESS', value: '0.0.0.0' });
+    assert.equal(address.value, '', 're-picking the displayed default leaves the blank setting blank');
+    ui.syncBindChoice('HOMEASSISTANT_BIND_ADDRESS', { name: 'bind-HOMEASSISTANT_BIND_ADDRESS', value: '127.0.0.1' });
+    assert.equal(address.value, '127.0.0.1', 'a different choice is written');
+    ui.state.config.values.HOMEASSISTANT_BIND_ADDRESS = '0.0.0.0';
+    ui.syncBindChoice('HOMEASSISTANT_BIND_ADDRESS', { name: 'bind-HOMEASSISTANT_BIND_ADDRESS', value: '0.0.0.0' });
+    assert.equal(address.value, '0.0.0.0', 'a saved real value is written as chosen');
+    ui.state.config = null;
   }
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

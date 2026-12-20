@@ -34,6 +34,16 @@ ROUTES = [
     {"id": "dock_later", "label": "I will connect it at the dock", "detail": "You can connect your source later.", "guide": "Return to Boat data when your boat and gateway are powered on."},
 ]
 ROUTE_IDS = {item["id"] for item in ROUTES}
+# Shown inside the panel so the steps work with no internet; the link is the longer version. Drawn from
+# docs/REFERENCE.md, "Bluetooth for Home Assistant" ("Find devices" and "Troubleshoot").
+BLUETOOTH_GUIDE = "https://github.com/jclima/VesselStack/blob/main/docs/REFERENCE.md#bluetooth-for-home-assistant"
+BLUETOOTH_HELP = [
+    "Open Home Assistant, then Settings, Devices & services. Accept the Bluetooth adapter when it is offered, then add your nearby sensors.",
+    "In Signal K, install a Bluetooth (BlueZ) plugin for your sensors and use its setup screen to find them.",
+    "No sensor? Check that the adapter is powered and the sensor is in range. On the boat computer, run sudo vesselstackctl doctor, or bluetoothctl list to see the adapters.",
+    "If the installer skipped Bluetooth, attach the adapter and run the installer again.",
+    "Two apps cannot share one adapter. Use a second adapter or a Bluetooth proxy if they compete.",
+]
 _RX_LOCK = threading.Lock()
 _RX_BASELINES: dict[str, int] = {}
 
@@ -196,13 +206,14 @@ def _features(settings: dict[str, str], state: dict[str, Any]) -> list[dict[str,
                       "enabled" if settings.get("HOMEASSISTANT_BLUETOOTH") == "true" else "optional",
             "detail": "Use a supported host adapter to find nearby sensors in Home Assistant or a compatible Signal K plugin.",
             "action": "Bluetooth setup and recovery",
-            "guide": "https://github.com/jclima/VesselStack#bluetooth-for-home-assistant",
+            "help": BLUETOOTH_HELP,
+            "guide": BLUETOOTH_GUIDE,
         },
         {
             "id": "backup", "label": "Scheduled backups",
             "status": "enabled" if settings.get("VESSELSTACK_BACKUP_SCHEDULE") in ("daily", "weekly") else "optional",
             "detail": "Choose mounted backup media and a schedule. Use Maintenance to check the last run or retry a backup.",
-            "action": "Backup settings", "field": "VESSELSTACK_BACKUP_SCHEDULE",
+            "action": "Backup settings", "tab": "backups",
         },
         {
             "id": "history", "label": "Local history",

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import hashlib
 import hmac
 import http.client
@@ -47,12 +48,19 @@ from common.lifecycle_lock import LifecycleLock, LifecycleLockError
 from common import component_versions as _component_versions
 from common.component_versions import scrub_environment  # noqa: F401  (kept importable; children use child_environment)
 from common import equipment as equipment_registry
+try:
+    from common.setting_choices import FIELD_CHOICES
+except ImportError:  # An older installed tree without the module still starts; settings fall back to plain text boxes.
+    FIELD_CHOICES = {}
 from common import apps_catalog as apps_catalog_module, gateway
 
 APP_GRANTS = gateway.Grants()
 
 try:
     from equipment import discover as equipment_discover, setup_observations, display_reading, discover_signalk
+    from equipment import read_feed as equipment_read_feed, configured_url as equipment_configured_url, HOME_ASSISTANT_BODY as EQUIPMENT_HA_BODY
+    from equipment import FeedAuthorizationError as EQUIPMENT_AUTH_ERROR, SIGNALK_PATHS as EQUIPMENT_SIGNALK_PATHS, SIGNALK_BODY as EQUIPMENT_SIGNALK_BODY
+    from equipment import SIGNALK_SELF as EQUIPMENT_SIGNALK_SELF, INSTRUMENTS as EQUIPMENT_INSTRUMENTS
 except ImportError:
     import importlib.util as _importlib_util
     _equipment_spec = _importlib_util.spec_from_file_location("vesselstack_equipment", Path(__file__).with_name("equipment.py"))
@@ -63,6 +71,30 @@ except ImportError:
     setup_observations = _equipment.setup_observations
     display_reading = _equipment.display_reading
     discover_signalk = _equipment.discover_signalk
+    equipment_read_feed = _equipment.read_feed
+    equipment_configured_url = _equipment.configured_url
+    EQUIPMENT_HA_BODY = _equipment.HOME_ASSISTANT_BODY
+    EQUIPMENT_AUTH_ERROR = _equipment.FeedAuthorizationError
+    EQUIPMENT_SIGNALK_PATHS = _equipment.SIGNALK_PATHS
+    EQUIPMENT_SIGNALK_BODY = _equipment.SIGNALK_BODY
+    EQUIPMENT_SIGNALK_SELF = _equipment.SIGNALK_SELF
+    EQUIPMENT_INSTRUMENTS = _equipment.INSTRUMENTS
+try:
+    import discovery as panel_discovery
+except ImportError:
+    import importlib.util as _discovery_importlib
+    _discovery_spec = _discovery_importlib.spec_from_file_location("vesselstack_panel_discovery", Path(__file__).with_name("discovery.py"))
+    assert _discovery_spec and _discovery_spec.loader
+    panel_discovery = _discovery_importlib.module_from_spec(_discovery_spec)
+    _discovery_spec.loader.exec_module(panel_discovery)
+try:
+    import first_run as panel_first_run
+except ImportError:
+    import importlib.util as _first_run_importlib
+    _first_run_spec = _first_run_importlib.spec_from_file_location("vesselstack_panel_first_run", Path(__file__).with_name("first_run.py"))
+    assert _first_run_spec and _first_run_spec.loader
+    panel_first_run = _first_run_importlib.module_from_spec(_first_run_spec)
+    _first_run_spec.loader.exec_module(panel_first_run)
 try:
     from owner_setup import read as owner_setup_read, save_draft as owner_setup_save_draft, clear_draft as owner_setup_clear_draft
 except ImportError:
@@ -261,14 +293,16 @@ def field(
         "description": description,
         "choices": choices or [],
         "read_only": read_only,
+        "options": [],
+        "allow_other": False,
     }
 
 
 INIT_ONLY_NOTE = (
-    "Read-only: {service} reads this only when its data volume is first created, so "
-    "changing it here would desynchronise the config from the running service. "
+    "Read-only: {service} reads this only when its data is first created, so "
+    "changing it here would put the settings out of step with the running service. "
     "Rotate it from the recovery shell (change it inside {service} first, then update "
-    "config/vesselstack.env and re-apply the configuration); see docs/REFERENCE.md, Rotating secrets."
+    "the settings file and apply); see docs/REFERENCE.md, Rotating secrets."
 )
 
 SEC_VESSEL = "Vessel"
@@ -319,9 +353,9 @@ FIELDS = [
     field("HOMEPAGE_CLOCK", "Clock", SEC_HOMEPAGE, kind="select",
           choices=list(CONFIG_SETTINGS["HOMEPAGE_CLOCK"].enum), description="Show the date and time in the header or hide the clock."),
     # Network & access
-    field("VESSELSTACK_WEB_BIND_ADDRESS", "Web pages visible to", SEC_NETWORK, description="Grafana, Homepage and AIS-catcher ports listen on this address. Use 127.0.0.1 for this computer only. Use 0.0.0.0 for all networks only if you trust them and your firewall is on."),
-    field("VESSELSTACK_DATA_BIND_ADDRESS", "Data services visible to", SEC_NETWORK, description="InfluxDB, Prometheus and MQTT listen on this address. Keep 127.0.0.1 unless another device must connect over a network you trust."),
-    field("HOMEASSISTANT_BIND_ADDRESS", "Home Assistant visible to", SEC_NETWORK, description="Use 127.0.0.1 for this computer only, or 0.0.0.0 for every device on the boat network. Choose Save and apply to write a managed http block in Home Assistant's configuration.yaml. Or run sudo vesselstackctl lan on the boat computer. Signal K has no such setting."),
+    field("VESSELSTACK_WEB_BIND_ADDRESS", "Web pages visible to", SEC_NETWORK, description="Who can open Grafana, Homepage and AIS-catcher. Choose this computer only (127.0.0.1), or every network connection (0.0.0.0) only if you trust those networks and your firewall is on."),
+    field("VESSELSTACK_DATA_BIND_ADDRESS", "Data services visible to", SEC_NETWORK, description="Who can reach the data services (InfluxDB, Prometheus and MQTT). Keep this computer only (127.0.0.1) unless another device must connect over a network you trust."),
+    field("HOMEASSISTANT_BIND_ADDRESS", "Home Assistant visible to", SEC_NETWORK, description="Use 127.0.0.1 for this computer only, or 0.0.0.0 for every device on the boat network. Choose Save and apply and VesselStack updates Home Assistant's own web settings for you, or run sudo vesselstackctl lan on the boat computer. Signal K has no such setting."),
     field("CONTROL_PANEL_HOST", "Control Panel address", SEC_NETWORK, description="Keep 127.0.0.1 to reach the panel through an SSH tunnel only. After changing this address, choose Save only, then open Maintenance and choose Restart Control Panel. To open it to a trusted network instead, run sudo vesselstackctl panel-access lan on the boat computer; that exposes unencrypted HTTP on every interface and a strict firewall may still block it. Undo it with sudo vesselstackctl panel-access local."),
     field("CONTROL_PANEL_PORT", "Control Panel port", SEC_NETWORK, kind="port", description="The port the panel listens on. Restart the Control Panel after changing it."),
     field("VESSELSTACK_FIREWALL_ENABLE", "Protect the boat network with a firewall", SEC_NETWORK, kind="boolean", description="Blocks incoming connections on the interface named below. Strict mode allows only the ports you list, so keep another way in."),
@@ -331,61 +365,61 @@ FIELDS = [
     field("VESSELSTACK_FIREWALL_ALLOW_UDP", "Allowed UDP ports (strict mode)", SEC_NETWORK, description="Comma-separated ports or LOW:HIGH ranges. Default none."),
     # Boat Chat
     field("BOAT_CHAT_PROVIDER", "Primary provider", SEC_AI, source="chat", kind="select", choices=["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Where answers come from. Local keeps everything on the boat."),
-    field("BOAT_CHAT_MODEL", "Primary model", SEC_AI, source="chat", description="Model name for the provider you picked."),
+    field("BOAT_CHAT_MODEL", "Primary model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
     field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_AI, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
-    field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Model name for the fallback provider."),
-    field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="The address Boat Chat listens on. 127.0.0.1 keeps it on this computer only."),
+    field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
+    field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="Who can open Boat Chat. This computer only (127.0.0.1) keeps it off the boat network."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
     field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge."),
     field("TELEMETRY_INDEXER_ENABLE", "Refresh telemetry memory", SEC_CHAT, kind="boolean", description="Keeps Boat Chat's memory of your boat data up to date so it can answer questions about past readings."),
-    field("OLLAMA_HOST", "Ollama address", SEC_AI, source="chat", kind="url", description="Where your Ollama server is. Used only when Ollama is a provider."),
+    field("OLLAMA_HOST", "Ollama address", SEC_AI, source="chat", kind="url", description="Choose this boat computer, or another computer if Ollama runs elsewhere on your network. Used only when Ollama is a provider."),
     field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_AI, source="chat", kind="url", description="Address of an OpenAI-compatible service. Use HTTPS, or HTTP only for a loopback address."),
     field("OPENAI_API_KEY", "OpenAI API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when OpenAI is a provider."),
     field("AI_GATEWAY_API_KEY", "Vercel AI Gateway key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Vercel AI Gateway is a provider."),
     field("BOAT_CHAT_API_KEY", "Compatible API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with an OpenAI-compatible service."),
-    field("AWS_REGION", "AWS region", SEC_AI, source="chat", description="For example eu-west-1. Used only with Amazon Bedrock."),
+    field("AWS_REGION", "AWS region", SEC_AI, source="chat", description="The Amazon region where your Bedrock models are enabled. Used only with Amazon Bedrock."),
     field("AWS_ACCESS_KEY_ID", "AWS access key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
     field("AWS_SECRET_ACCESS_KEY", "AWS secret key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
     field("GOOGLE_API_KEY", "Google API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Google is a provider."),
     field("GOOGLE_CLOUD_PROJECT", "Google Cloud project", SEC_AI, source="chat", description="The project name, if your Google setup needs one."),
     field("TELEGRAM_ENABLE", "Ask Boat Chat from Telegram", SEC_CHAT, kind="boolean", description="Runs the Telegram bot so allowed chats can ask Boat Chat questions. It needs the bot token below and allowed chat ids in Boat Chat Settings. This does not send boat alerts; use \"Boat alerts to Telegram\" for those."),
     field("REMOTE_ACCESS", "Remote access (Tailscale)", SEC_NETWORK, kind="select", choices=list(CONFIG_SETTINGS["REMOTE_ACCESS"].enum), description="Off by default. This only records the choice. Install and join Tailscale on the boat computer with sudo vesselstackctl remote enable (needs internet), then apply settings. Applying settings never installs it."),
-    field("REMOTE_PANEL_SERVE", "Publish this panel on the tailnet", SEC_NETWORK, kind="boolean", description="With Tailscale remote access on, publish this panel to your private Tailscale network (your tailnet) only, over HTTPS on port 8780, through tailscale serve. The panel itself stays on this computer only (127.0.0.1)."),
+    field("REMOTE_PANEL_SERVE", "Publish this panel on the tailnet", SEC_NETWORK, kind="boolean", description="With Tailscale remote access on, publish this panel to your private Tailscale network (your tailnet) only, over HTTPS on port 8780. The panel itself stays on this computer only (127.0.0.1)."),
     field("ALERTS_ENABLE", "Boat alerts to Telegram (opt-in)", SEC_CHAT, kind="boolean", description="Off by default. Sends Telegram messages for the alerts you configure below, using the bot token. A convenience, not a sole alarm system. Applies on the next apply."),
     field("ALERT_TELEGRAM_CHAT_IDS", "Alert chat ids", SEC_CHAT, kind="secret", description="Numeric Telegram chat ids, comma separated. Alerts go only to these chats. Kept private."),
-    field("ALERT_BATTERY_LOW_V", "Low battery alert voltage", SEC_CHAT, description="Volts, for example 12.0 (12 V bank) or 24.0 (24 V bank). Alert after 2 minutes below it. Blank = no battery alert; no limit is assumed."),
+    field("ALERT_BATTERY_LOW_V", "Low battery alert voltage", SEC_CHAT, description="Alerts after the battery bank stays below this voltage for 2 minutes. Choose the row for your bank, or Other for a different voltage (above 0 and up to 60). Off means no battery alert; no limit is assumed."),
     field("ALERT_BILGE_ENTITY", "Bilge alert entity", SEC_CHAT, description="Home Assistant entity id such as binary_sensor.bilge_pump; alerts when it is on. Needs the Home Assistant token. Blank = off."),
     field("ALERT_SHORE_POWER_ENTITY", "Shore power alert entity", SEC_CHAT, description="Home Assistant entity id; alerts when it is off or unavailable. Needs the Home Assistant token. Blank = off."),
     field("ALERT_HEARTBEAT_URL", "Alert heartbeat URL", SEC_CHAT, kind="secret", description="Optional https address (for example healthchecks.io) pinged every minute, and at /fail while a stack component is down. Kept private. Blank = off."),
-    field("ALERT_REPEAT_MINUTES", "Repeat an active alert every (minutes)", SEC_CHAT, kind="number", description="How often a still-active alert is repeated. 5 to 10080."),
-    field("ALERT_STALE_DATA_MINUTES", "Stale Signal K data after (minutes)", SEC_CHAT, kind="number", description="Alert when no Signal K data has been logged for this long. 2 to 10080."),
+    field("ALERT_REPEAT_MINUTES", "Repeat an active alert", SEC_CHAT, kind="number", description="How often a still-active alert is sent again. Other accepts 5 to 10080 minutes."),
+    field("ALERT_STALE_DATA_MINUTES", "Alert when boat data goes quiet for", SEC_CHAT, kind="number", description="Alert when no Signal K data has been logged for this long. Other accepts 2 to 10080 minutes."),
     field("TELEGRAM_BOT_TOKEN", "Telegram bot token", SEC_CHAT, source="chat", kind="secret", description="From BotFather. Used by the Telegram chat bot and by boat alerts."),
     field("TELEGRAM_ALLOWED_CHAT_IDS", "Allowed Telegram chats", SEC_CHAT, source="chat", kind="secret", description="The Telegram chat IDs that may use the bot. Kept private."),
     # Signal K & NMEA 2000
-    field("SIGNALK_MODE", "Signal K mode", SEC_SIGNALK, kind="select", choices=["existing", "docker", "native"], description="Docker: VesselStack runs Signal K for you in a container (recommended). Existing: you already run a Signal K server and VesselStack only connects to it. Native: Signal K is installed directly on this Pi. Changing it takes effect when you apply your settings."),
-    field("SIGNALK_VERSION", "Signal K version", SEC_SIGNALK, description="Leave empty to follow the release: updates move Signal K forward with it. A value (for example v2.28.0) keeps that Signal K version across updates; it is not tested with this release and Signal K data may upgrade one way. Back up first. Takes effect when you rerun the installer."),
+    field("SIGNALK_MODE", "Signal K mode", SEC_SIGNALK, kind="select", choices=["existing", "docker", "native"], description="Docker: VesselStack runs Signal K for you (recommended). Existing: you already run a Signal K server and VesselStack only connects to it. Native: Signal K is installed directly on this Pi. Changing it takes effect when you choose Save and apply."),
+    field("SIGNALK_VERSION", "Signal K version", SEC_SIGNALK, description="Follow the release (recommended): updates move Signal K forward with it. Keeping a specific version (for example v2.28.0) holds Signal K there across updates; it is not tested with this release and Signal K data may upgrade one way. Back up first. Takes effect when you choose Save and apply."),
     field("SIGNALK_URL", "Signal K address", SEC_SIGNALK, kind="url", description="Where VesselStack reaches Signal K. Needed when the mode is Existing."),
     field("SIGNALK_VESSELTWIN_PRELOAD", "Preload the VesselTwin plugin", SEC_SIGNALK, kind="boolean", description="Installs the pinned signalk-vesseltwin plugin before Signal K starts (Docker and Native modes). Existing mode is never modified; turning this off skips installation and never uninstalls."),
-    field("SIGNALK_DATAPATH_AUTOCONFIG", "Configure the Signal K data path", SEC_SIGNALK, kind="boolean", description="Docker and Native modes: installs the pinned signalk-to-influxdb2 plugin, adds the NMEA 2000 provider and gives the plugin its own InfluxDB token on the next install or update. Existing mode is never modified; turning this off skips the step and never uninstalls anything."),
+    field("SIGNALK_DATAPATH_AUTOCONFIG", "Configure the Signal K data path", SEC_SIGNALK, kind="boolean", description="Docker and Native modes: sets up Signal K to store readings in the history database and adds the NMEA 2000 connection, on the next install or update. Existing mode is never modified; turning this off skips the step and never uninstalls anything."),
     field("SIGNALK_MARINE_BUNDLE", "Marine essentials bundle", SEC_SIGNALK, kind="boolean", description="Docker and Native modes: NMEA 0183 on TCP port 10110 for chartplotter apps, an anchor alarm, an automatic logbook, and the KIP and Freeboard-SK web apps, applied on the next install or update (needs internet). Existing mode is never modified; turning this off never uninstalls anything."),
     field("SOCKETCAN_ENABLE", "Read the NMEA 2000 network (SocketCAN)", SEC_SIGNALK, kind="boolean", description="Turn on only after the CAN adapter is installed and tested."),
     field("SOCKETCAN_INTERFACE", "CAN interface", SEC_SIGNALK, description="Name of the CAN interface on this Pi: can0 to can999, or vcan0 for a virtual one. Usually can0."),
-    field("SOCKETCAN_BITRATE", "CAN speed (bits per second)", SEC_SIGNALK, kind="number", description="NMEA 2000 always uses 250000. Change it only for a non-marine CAN network. Whole number from 10000 to 1000000."),
+    field("SOCKETCAN_BITRATE", "CAN speed (bits per second)", SEC_SIGNALK, kind="number", description="NMEA 2000 always uses 250000 bits per second. Change it only for a non-marine CAN network (a whole number from 10000 to 1000000)."),
     # Displays
     field("DISPLAYS_ENABLE", "Enable instrument displays", SEC_DISPLAYS, kind="boolean", description="Lets the bridge publish boat data to each display, read-only. Adds the bridge and per-display accounts to the Mosquitto access list."),
     field("DISPLAYS_BRIDGE_MQTT_USERNAME", "Displays bridge MQTT username", SEC_DISPLAYS, description="Letters, numbers, dot, underscore and hyphen. Must differ from the main MQTT username."),
     field("DISPLAYS_SIGNALK_TOKEN", "Displays bridge Signal K token", SEC_DISPLAYS, kind="secret", description="Optional. Only needed if Signal K requires sign-in; leave blank otherwise."),
     field("DISPLAYS_HA_TOKEN", "Displays bridge Home Assistant token", SEC_DISPLAYS, kind="secret", description="Optional, only for Home Assistant items (ha) in displays.json; leave blank otherwise. A leaked token can operate every device in your Home Assistant; a non-admin user only prevents configuration changes. Keep it on the Pi (root-only), never reuse it, and revoke it in Home Assistant (Profile, Security) if it leaks."),
     # Advanced: Storage & history
-    field("INFLUXDB_RAW_RETENTION", "Keep raw data for", SEC_STORAGE, description="A duration such as 720h, 30d or 8w, or 0 to keep forever. Empty means 30d on new installs and no change on existing ones. A value is applied to the existing raw bucket on the next apply or start and permanently deletes raw data older than the window."),
-    field("PROMETHEUS_RETENTION", "Keep health numbers for", SEC_STORAGE, description="How long Prometheus keeps Pi and service health history: a duration such as 720h, 30d or 8w. Empty means 30d. Older metrics are deleted."),
+    field("INFLUXDB_RAW_RETENTION", "Keep raw data for", SEC_STORAGE, description="How long raw readings are kept. Shortening it permanently deletes raw readings older than the new window the next time you apply settings. Keep as installed means 30 days on new installs and no change on existing ones. Other accepts a length such as 720h, 30d or 8w, or 0 to keep everything."),
+    field("PROMETHEUS_RETENTION", "Keep health numbers for", SEC_STORAGE, description="How long Pi and service health history is kept. Older numbers are deleted. Other accepts a length such as 720h, 30d or 8w."),
     field("VESSELSTACK_BACKUP", "Backup folder", SEC_STORAGE, kind="path", description="Where backups are saved. Use a mounted external drive under /media or /mnt so a failed SD card does not take the backups with it."),
-    field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Applied when you reinstall (Maintenance)."),
+    field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_BACKUP_TIME", "Preferred backup time", SEC_STORAGE, description="Use the boat computer’s local time (HH:MM). Defaults to 03:30. Backups can start up to 15 minutes later."),
     field("VESSELSTACK_BACKUP_KEEP", "Scheduled backups to keep", SEC_STORAGE, kind="number", description="Keep 1–365 automatic copies. The default is 2. After a verified scheduled backup, older scheduled archives (vesselstack-scheduled-*) beyond this many are deleted; manual and pre-update backups are never deleted."),
     field("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK", "Allow scheduled backups on the system disk", SEC_STORAGE, kind="boolean", description="Normally a scheduled backup is refused unless the backup folder is on a mounted external drive. Turn this on only if the folder is on this computer's own disk on purpose."),
-    field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. auto turns it on only on a Raspberry Pi that has a watchdog device; true turns it on for any computer with one. Applied when you reinstall."),
-    field("VESSELSTACK_JOURNAL_MAX_USE", "System log size limit", SEC_STORAGE, description="Caps the disk space used by the persistent system journal, for example 200M or 1G, or off to leave the system journal settings alone. Applied when you reinstall."),
+    field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. Automatic turns it on only on a Raspberry Pi that has a watchdog device; On turns it on for any computer with one. Takes effect when you choose Save and apply."),
+    field("VESSELSTACK_JOURNAL_MAX_USE", "System log size limit", SEC_STORAGE, description="Caps the disk space the system log may use. Off leaves the system log settings alone. Other accepts a size such as 300M or 2G. Takes effect when you choose Save and apply."),
     field("INFLUXDB_URL", "InfluxDB address", SEC_STORAGE, kind="url", description="Where VesselStack reaches InfluxDB."),
     field("INFLUXDB_ORG", "InfluxDB organization", SEC_STORAGE, description="The InfluxDB organization name."),
     field("INFLUXDB_USERNAME", "InfluxDB admin username", SEC_STORAGE, description="The InfluxDB administrator account name."),
@@ -398,26 +432,26 @@ FIELDS = [
     field("GRAFANA_ADMIN_PASSWORD", "Grafana admin password", SEC_STORAGE, kind="secret", read_only=True, description=INIT_ONLY_NOTE.format(service="Grafana")),
     # Advanced: Services & ports
     field("INFLUXDB_PORT", "InfluxDB port", SEC_SERVICES, kind="port", description="The port InfluxDB is published on."),
-    field("INFLUXDB_CONTAINER_NAME", "InfluxDB container name", SEC_SERVICES, description="The Docker container name. Change only if it clashes with another container."),
+    field("INFLUXDB_CONTAINER_NAME", "InfluxDB container name", SEC_SERVICES, description="The name the database service runs under. Change only if it clashes with another service."),
     field("GRAFANA_PORT", "Grafana port", SEC_SERVICES, kind="port", description="The port Grafana is published on."),
     field("HOMEPAGE_PORT", "Homepage port", SEC_SERVICES, kind="port", description="The port Homepage is published on."),
     field("PROMETHEUS_PORT", "Prometheus port", SEC_SERVICES, kind="port", description="The port Prometheus is published on."),
     field("MQTT_USERNAME", "MQTT username", SEC_SERVICES, description="The account name used for the Mosquitto message broker."),
-    field("MQTT_PASSWORD", "MQTT password", SEC_SERVICES, kind="secret", description="Applied to the Mosquitto password file on the next apply or start; update Home Assistant's MQTT integration to match."),
+    field("MQTT_PASSWORD", "MQTT password", SEC_SERVICES, kind="secret", description="Takes effect on the next apply or start; update Home Assistant's MQTT integration to match."),
     field("MQTT_PORT", "MQTT port", SEC_SERVICES, kind="port", description="The port Mosquitto is published on."),
     field("NODE_EXPORTER_ENABLE", "Report Pi health numbers (Node Exporter)", SEC_SERVICES, kind="boolean", description="Runs the optional hardened host metrics exporter so Prometheus can record Pi temperature and disk use."),
-    field("NODERED_ENABLE", "Run Node-RED (flow editor)", SEC_SERVICES, kind="boolean", description="Optional. Adds a password-protected Node-RED editor wired to MQTT, InfluxDB (read-only) and Home Assistant. The editor can run code on the Pi: keep it on a trusted network. Save and apply installs it; the editor passphrase (user admin) is NODERED_ADMIN_PASSWORD and the dashboard passphrase (user crew) is NODERED_DASHBOARD_PASSWORD in the stack's vesselstack.env."),
+    field("NODERED_ENABLE", "Run Node-RED (flow editor)", SEC_SERVICES, kind="boolean", description="Optional. Adds a password-protected Node-RED editor wired to MQTT, InfluxDB (read-only) and Home Assistant. The editor can run code on the Pi: keep it on a trusted network. Save and apply installs it. Sign-in passphrases are generated for you: user admin for the editor (NODERED_ADMIN_PASSWORD) and user crew for the dashboard (NODERED_DASHBOARD_PASSWORD), kept in the settings file on the boat computer."),
     field("NODERED_PORT", "Node-RED port", SEC_SERVICES, kind="port", description="The port the Node-RED editor is published on."),
-    field("NODERED_BIND_ADDRESS", "Node-RED visible to", SEC_SERVICES, description="127.0.0.1 = only this computer (recommended; use an SSH tunnel or Tailscale); 0.0.0.0 = whole boat network, plain HTTP, password only."),
+    field("NODERED_BIND_ADDRESS", "Node-RED visible to", SEC_SERVICES, description="This computer only (127.0.0.1) is recommended; reach it through Tailscale or a secure tunnel. Devices on the boat network (0.0.0.0) uses plain HTTP with a password only."),
     # Advanced: AIS receiver
     field("AIS_ENABLE", "Enable AIS-catcher", SEC_AIS, kind="boolean", description="Shows nearby ships from a USB AIS receiver. Turn on only when a receiver is plugged in."),
-    field("AIS_IMAGE", "AIS-catcher image", SEC_AIS, description="Leave empty to follow the release. A value saved here must use the release image repository, ghcr.io/jvde-github/ais-catcher, with any tag and optional digest, such as ghcr.io/jvde-github/ais-catcher:v0.71, and keeps that version across updates; it is not tested with this release. To use a different image, edit vesselstack.env by hand. Takes effect when you rerun the installer."),
+    field("AIS_IMAGE", "AIS-catcher image", SEC_AIS, description="Follow the release (recommended), or keep a specific AIS-catcher version across updates; it is not tested with this release. A kept version is written ghcr.io/jvde-github/ais-catcher:TAG, optionally with a digest, for example ghcr.io/jvde-github/ais-catcher:v0.71. To use a different image, edit the settings file by hand. Takes effect when you choose Save and apply."),
     field("AIS_DEVICE", "AIS receiver device", SEC_AIS, kind="path", description="Where the USB AIS receiver appears on this Pi. The default, /dev/bus/usb, works for most single receivers. Only /dev/bus/usb and paths under /dev/bus/usb/ or /dev/serial/by-id/ are accepted."),
     field("AIS_CATCHER_ARGS", "AIS-catcher options", SEC_AIS, description="Extra command-line options for AIS-catcher. Leave empty unless you know you need them."),
     field("AIS_WEB_PORT", "AIS web page port", SEC_AIS, kind="port", description="The port of the AIS-catcher web page."),
     field("AIS_TCP_PORT", "AIS data output port", SEC_AIS, kind="port", description="The TCP port AIS-catcher sends decoded messages on."),
     # Advanced: Home Assistant
-    field("HOME_ASSISTANT_URL", "Home Assistant address", SEC_HA, kind="url", description="Where VesselStack reaches Home Assistant."),
+    field("HOME_ASSISTANT_URL", "Home Assistant address", SEC_HA, kind="url", description="Where VesselStack reaches Home Assistant. Choose Home Assistant on this boat computer unless it runs on another device."),
     field("HOME_ASSISTANT_TOKEN", "Home Assistant token", SEC_HA, kind="secret", description="Write-only. Use a token from a non-admin user and revoke it in Home Assistant if it leaks."),
     # Advanced: Installation (read-only)
     field("VESSELSTACK_USER", "Service account", SEC_INSTALL, read_only=True, description="The account VesselStack services run as. Change it from the recovery shell with a reviewed migration."),
@@ -425,6 +459,8 @@ FIELDS = [
     field("VESSELSTACK_DATA", "Data folder", SEC_INSTALL, kind="path", read_only=True, description="Where your data lives. Move it only with services stopped and a verified backup."),
     field("VESSELSTACK_DISABLED_COMPONENTS", "Disabled components", SEC_INSTALL, read_only=True, description="A read-only list. Use Disable and Enable on the Home tab to change which core services run."),
 ]
+for _spec in FIELDS:
+    _spec.update(copy.deepcopy(FIELD_CHOICES.get(_spec["key"], {})))
 FIELD_BY_KEY = {item["key"]: item for item in FIELDS}
 
 COMPOSE_COMPONENTS = dict(REGISTRY_COMPOSE_COMPONENTS)
@@ -827,6 +863,27 @@ def clear_chat_overrides(keys: set[str], vessel: dict[str, str]) -> None:
     replace_in_service_dir(path, "\n".join(kept) + "\n")
 
 
+def read_home_assistant_states(url: str, token: str) -> Any:
+    """The Home Assistant entity list, read the way the equipment pages read it.
+
+    ``configured_url`` accepts only an IP address or localhost, and the feed reader connects only to loopback, link-local
+    or private networks and sends the token only there, as the Authorization header of a GET to /api/states."""
+    return equipment_read_feed(equipment_configured_url(url), "/api/states", token, list, EQUIPMENT_HA_BODY)
+
+
+def discovered_field_options(vessel: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """What this computer can offer for settings that were blank text boxes. Never raises; empty means today's behaviour."""
+    try:
+        return panel_discovery.discover_options(vessel, read_home_assistant_states)
+    except Exception:
+        return {}
+
+
+# These five are edited on the Backups tab. They stay in FIELDS (the Backups tab saves them through the same
+# validated /api/config path and reads them from the same values); the Settings form leaves them out.
+BACKUP_TAB_KEYS = frozenset({"VESSELSTACK_BACKUP", "VESSELSTACK_BACKUP_SCHEDULE", "VESSELSTACK_BACKUP_TIME", "VESSELSTACK_BACKUP_KEEP", "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK"})
+
+
 def public_configuration() -> dict[str, Any]:
     vessel = parse_env(VESSEL_ENV)
     chat = parse_env(CHAT_ENV)
@@ -847,8 +904,20 @@ def public_configuration() -> dict[str, Any]:
     overridden = chat_overrides(vessel)
     ha_ui_http = _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))
     fields = []
+    discovered = discovered_field_options(vessel)
     for spec in FIELDS:
         spec = dict(spec)
+        if spec["key"] in BACKUP_TAB_KEYS:
+            spec["on_tab"] = "backups"
+        patch = discovered.get(spec["key"])
+        if patch:
+            if "options" in patch:
+                spec["options"] = list(patch["options"])
+            have = {item["value"] for item in spec["options"]}
+            spec["options"] = list(spec["options"]) + [item for item in patch.get("append", []) if item["value"] not in have]
+            for extra in ("control", "options_note", "options_pending"):
+                if patch.get(extra):
+                    spec[extra] = patch[extra]
         if ha_ui_http and spec["key"] == "HOMEASSISTANT_BIND_ADDRESS":
             spec["read_only"] = True
             spec["description"] = "Home Assistant 2026.8+ manages its actual web listener. Change and verify the address in Home Assistant, not here."
@@ -1011,6 +1080,9 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
                 shutil.copy2(snapshot, path)
         raise
     clear_chat_overrides(saved_chat_keys, vessel)
+    panel_first_run.forget_cache()  # a changed Signal K address or token must not be answered from the old result
+    if {"HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN"}.intersection(updates):
+        panel_discovery.clear_cache()  # entities for the old address and token pair are not kept
     if "BOAT_CHAT_ACCESS_TOKEN" in saved_chat_keys and effective_chat_token("BOAT_CHAT_ACCESS_TOKEN", vessel) != access_before:
         # Rotating the access code signs out every Boat Chat device and drops waiting pairing links.
         revoked = revoke_chat_devices(notes)
@@ -1786,6 +1858,13 @@ def backup_destinations() -> list[str]:
     return sorted(choices)
 
 
+def system_root_path() -> Path:
+    """The filesystem root the installer wrote to: "/" on an installed system, a test root when VESSELSTACK_SYSTEM_ROOT is set.
+
+    An unset or empty variable must mean "/", never the working directory (``Path("") / "var/..."`` is relative)."""
+    return Path(os.environ.get("VESSELSTACK_SYSTEM_ROOT") or "/")
+
+
 def backup_locations(status: dict[str, Any]) -> tuple[Path, Path, bool]:
     settings = parse_env(VESSEL_ENV)
     folder = Path(settings.get("VESSELSTACK_BACKUP") or os.environ.get("VESSELSTACK_BACKUP") or DEFAULT_BACKUP_DIR)
@@ -1795,7 +1874,7 @@ def backup_locations(status: dict[str, Any]) -> tuple[Path, Path, bool]:
 
 DEFAULT_BACKUP_DIR = "/var/backups/vesselstack"
 # Written by libexec/record-backup-result after every scheduled backup.
-BACKUP_LAST_FILE = Path(os.environ.get("VESSELSTACK_SYSTEM_ROOT", "")) / "var/lib/vesselstack/backup-last.json"
+BACKUP_LAST_FILE = system_root_path() / "var/lib/vesselstack/backup-last.json"
 BACKUP_ARCHIVE = re.compile(r"vesselstack-[0-9A-Za-z._-]+\.tar\.gz")
 
 
@@ -2219,6 +2298,60 @@ def normalize_token(text: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
         value = value[1:-1].strip()
     return value
+
+
+# The update state is read only from a folder tree that only root can write to (browser_updates._require_trusted_path).
+# When a parent folder is writable by others the read is refused; say so plainly instead of dropping the connection.
+UPDATE_STATE_UNSAFE = {"error": "VesselStack cannot read its update status because the folder it is installed in can be changed by other users on this computer. Ask whoever set up the boat computer to make the VesselStack folder and the folders above it owned by the administrator (root) only. Then reload this page.", "code": "untrusted_state_path"}
+UPDATE_STATE_UNREADABLE = {"error": "The Control Panel could not read its update status. Reload this page. If this stays, open Maintenance and choose Check setup.", "code": "update_state_unreadable"}
+
+
+def update_state_error(exc: ValueError) -> dict[str, str]:
+    if "untrusted state path" in str(exc):
+        return UPDATE_STATE_UNSAFE
+    # Only the exception type is logged: its message can name a folder on this computer.
+    logging.getLogger(__name__).warning("update state unreadable: exception=%s", type(exc).__name__)
+    return UPDATE_STATE_UNREADABLE
+
+
+def plain_error(exc: BaseException) -> str:
+    """The text a refused request shows: the update-state refusal in plain words, any other message unchanged."""
+    return UPDATE_STATE_UNSAFE["error"] if "untrusted state path" in str(exc) else str(exc)
+
+
+# The only Signal K paths the checklist asks after the battery branch, and only when that is empty: the engine (propulsion)
+# subtree and three instrument leaves, the same narrow paths the Equipment page reads. Never a position, name or identity path.
+FIRST_RUN_READING_PATHS = ((EQUIPMENT_SIGNALK_PATHS["generator-hours"], False),) + tuple(
+    (EQUIPMENT_SIGNALK_SELF + "/" + path.replace(".", "/"), True) for path, _unit in EQUIPMENT_INSTRUMENTS)
+
+
+def first_run_status() -> dict[str, Any]:
+    """The Home "Finish setup" checklist. Status only: see control-panel/first_run.py for what each step reads.
+
+    The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery
+    branch and, only when that is empty, the paths in FIRST_RUN_READING_PATHS. ``vesselstackctl claim`` additionally asks
+    each service's public sign-in status with no token (Signal K ``/skServer/loginStatus``, Home Assistant
+    ``/api/onboarding``). The panel sends no Home Assistant request with a token. ``claim`` is skipped while the saved
+    disabled-components list still names the retired ``heimdall``, because the tool would rewrite vesselstack.env while
+    loading its settings."""
+    vessel = parse_env(VESSEL_ENV)
+    system_root = str(system_root_path())
+    retired = panel_first_run.lists_retired_component(vessel.get("VESSELSTACK_DISABLED_COMPONENTS", ""))
+
+    def claim() -> dict[str, Any]:
+        if retired:
+            return {"state": panel_first_run.UNKNOWN, "names": [], "skipped": []}
+        return panel_first_run.classify_claim(*panel_first_run.run_claim(CTL, child_environment()))
+
+    return panel_first_run.build(
+        passphrase_set=lambda: bool(auth_store().passphrase_set()),
+        backup=lambda: backup_status(vessel),
+        claim=claim,
+        signalk=lambda: panel_first_run.probe_signalk(
+            vessel, equipment_read_feed, equipment_configured_url, EQUIPMENT_SIGNALK_PATHS["battery"],
+            EQUIPMENT_SIGNALK_BODY, EQUIPMENT_AUTH_ERROR, lambda: panel_first_run.pending_request_exists(system_root),
+            reading_paths=FIRST_RUN_READING_PATHS),
+    )
 
 
 class RequestTimeout(BaseException):
@@ -2695,7 +2828,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json(404, {"error": "Not found"})
         except (vsauth.AuthError, ValueError) as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except (vsauth.StoreError, OSError):
             self.send_json(500, {"error": "The sign-in store could not be used."})
 
@@ -2776,7 +2909,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json(404, {"error": "Not found"})
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except DisplayToolError as exc:
             self.send_json(exc.status, {"error": exc.message, "errors": exc.errors, "code": exc.code})
         except Exception:
@@ -2796,7 +2929,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json(404, {"error": "Not found"})
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except DisplayToolError as exc:
             self.send_json(exc.status, {"error": exc.message, "errors": exc.errors, "code": exc.code})
         except Exception:
@@ -2821,7 +2954,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     kind = payload.get("kind")
                     readings = equipment_discover(parse_env(VESSEL_ENV), kind)["candidates"]
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
             return
         except OSError:
             self.send_json(503, {"error": "The equipment registry could not be opened."})
@@ -2848,7 +2981,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 response = {"ok": True, "equipment": record, "dashboard_pending": not sync_equipment_dashboard(slot)}
             self.send_json(200, response)
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except OSError:
             self.send_json(503, {"error": "The equipment registry could not be saved."})
         finally:
@@ -2865,7 +2998,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 owner_setup_clear_draft(ROOT)
                 self.send_json(200, {"ok": True})
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except OSError:
             self.send_json(503, {"error": "The setup choice could not be saved."})
         finally:
@@ -2911,7 +3044,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                         response = equipment_registry.public(equipment_registry.load(ROOT / "config"))
                     self.send_json(200, response)
                 except ValueError as exc:
-                    self.send_json(400, {"error": str(exc)})
+                    self.send_json(400, {"error": plain_error(exc)})
                 except OSError:
                     self.send_json(503, {"error": "The equipment registry could not be opened."})
             elif path == "/api/owner-setup":
@@ -2927,12 +3060,24 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     self.send_json(503, {"error": "The local setup checks could not be completed."})
                 except Exception:
                     self.send_json(500, {"error": "The local setup checks failed unexpectedly."})
+            elif path == "/api/first-run":
+                try:
+                    self.send_json(200, first_run_status())
+                except Exception:
+                    self.send_json(500, {"error": "The setup checklist could not be checked.", "code": "first_run_failed"})
             elif path == "/api/status":
-                persisted = public_operation(ROOT)
+                try:
+                    persisted = public_operation(ROOT)
+                    installed = installed_version(ROOT)
+                    incomplete = install_in_progress(ROOT)
+                except ValueError as exc:
+                    self.send_json(503, update_state_error(exc))
+                    return
                 memory = OPERATIONS.public()
                 operation = memory if memory.get("state") == "running" else max((persisted, memory), key=lambda item: int(item.get("finished_at") or item.get("started_at") or 0))
                 vessel = parse_env(VESSEL_ENV)
-                self.send_json(200, {"components": component_status(), "operation": with_summary(operation), "installed_version": installed_version(ROOT), "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": install_in_progress(ROOT), **RUNNING_IDENTITY})
+                payload = {"components": component_status(), "operation": with_summary(operation), "installed_version": installed, "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": incomplete, **RUNNING_IDENTITY}
+                self.send_json(200, payload)
             elif path == "/api/apps":
                 catalog = apps_catalog()
                 cfg = gateway.configuration()
@@ -2959,7 +3104,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             elif path == "/api/backup-preflight":
                 self.send_json(200, backup_preflight())
             elif path == "/api/operation":
-                persisted = public_operation(ROOT)
+                try:
+                    persisted = public_operation(ROOT)
+                except ValueError as exc:
+                    self.send_json(503, update_state_error(exc))
+                    return
                 memory = OPERATIONS.public()
                 self.send_json(200, with_summary(memory if memory.get("state") == "running" else max((persisted, memory), key=lambda item: int(item.get("finished_at") or item.get("started_at") or 0))))
             elif path == "/api/releases":
@@ -3205,7 +3354,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         except FieldErrors as exc:
             self.send_json(400, {"error": str(exc), "fields": exc.fields})
         except (ValueError, json.JSONDecodeError) as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_json(400, {"error": plain_error(exc)})
         except Exception as exc:
             frames = "".join(traceback.format_tb(exc.__traceback__))
             logging.getLogger(__name__).error(

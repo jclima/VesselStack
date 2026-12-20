@@ -35,8 +35,9 @@ const sourceGuides = {
   },
   bluetooth: {
     label: "Set up a Bluetooth sensor",
-    steps: ["Open Home Assistant from the onboard Homepage. Go to Settings → Devices & services and add the integration for your sensor.",
-      "If Home Assistant cannot see a Bluetooth adapter, follow the Bluetooth setup guide to give it access to the boat computer’s adapter."],
+    steps: ["Open Home Assistant from the onboard Homepage. Go to Settings → Devices & services, accept the Bluetooth adapter when it is offered, then add your nearby sensors.",
+      "No sensor appears? Check that the adapter is powered and the sensor is in range. On the boat computer, run sudo vesselstackctl doctor to check the adapter, or bluetoothctl list to see it.",
+      "If the installer skipped Bluetooth, attach the adapter and run the installer again. Two apps cannot share one adapter, so use a second adapter or a Bluetooth proxy if they compete."],
   },
   mixed: {
     label: "Set up sources one at a time",
@@ -50,7 +51,7 @@ function renderSourceRoute(route) {
   const setting = routeSettings[route?.id];
   const guide = sourceGuides[route?.id];
   const docs = route?.id === "bluetooth"
-    ? { href: "https://github.com/jclima/VesselStack#bluetooth-for-home-assistant", label: "Open the Bluetooth setup guide" }
+    ? { href: "https://github.com/jclima/VesselStack/blob/main/docs/REFERENCE.md#bluetooth-for-home-assistant", label: "Full Bluetooth guide (needs internet)" }
     : route && ["nmea0183", "wifi_gateway", "ethernet_gateway"].includes(route.id)
       ? { href: "https://github.com/SignalK/signalk-server/blob/master/docs/setup/configuration.md", label: "Open the Signal K connection guide" }
       : null;
@@ -87,9 +88,12 @@ function ownerEvidence(state) {
     <article class="comp">
       <div class="top"><h3>${escapeHtml(feature.label)}</h3><span class="status">${escapeHtml(setupLabels[feature.status])}</span></div>
       <p class="small">${escapeHtml(feature.detail)}</p>
+      ${Array.isArray(feature.help) && feature.help.length ? `<ol class="small">${feature.help.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ol>` : ""}
       ${feature.guide
-        ? `<a href="${escapeHtml(feature.guide)}" target="_blank" rel="noopener noreferrer">${escapeHtml(feature.action)}</a>`
-        : `<button type="button" data-owner-setting="${escapeHtml(feature.field)}">${escapeHtml(feature.action)}</button>`}
+        ? `<a href="${escapeHtml(feature.guide)}" target="_blank" rel="noopener noreferrer">${escapeHtml(feature.action)} (needs internet)</a>`
+        : feature.tab
+          ? `<button type="button" data-tab-link="${escapeHtml(feature.tab)}">${escapeHtml(feature.action)}</button>`
+          : `<button type="button" data-owner-setting="${escapeHtml(feature.field)}">${escapeHtml(feature.action)}</button>`}
     </article>`).join("");
 }
 
@@ -206,8 +210,11 @@ function ownerSetting(field) {
   const input = document.getElementById(`setting-${field}`);
   const section = input?.closest("details");
   if (section) section.open = true;
-  input?.focus();
-  input?.scrollIntoView?.({ block: "center" });
+  // A setting with ready-made choices hides its text box behind a picker; land on whichever one is showing.
+  const picker = document.getElementById(`setting-${field}-choice`);
+  const target = picker && !picker.hidden && input?.hidden ? picker : input;
+  target?.focus();
+  target?.scrollIntoView?.({ block: "center" });
 }
 
 $("#owner-setup-source").addEventListener("change", (event) => {

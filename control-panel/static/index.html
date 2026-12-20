@@ -95,6 +95,11 @@
       <section id="home" class="tab-panel">
         <div class="pagehead"><h1>Home</h1><p class="home-apps-shortcut"><button type="button" class="primary" data-tab-link="apps">View all apps</button> <button type="button" data-tab-link="backups">Backup &amp; recovery</button></p></div>
         <p id="remote-note" class="small" hidden></p>
+        <section id="first-run" class="card first-run-card" aria-labelledby="first-run-title" hidden>
+          <h2 id="first-run-title">Finish setup</h2>
+          <p id="first-run-intro" class="small muted" role="status"></p>
+          <ol id="first-run-steps" class="first-run-steps"></ol>
+        </section>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
           <h2 id="home-measurement-title">Latest boat reading</h2>
           <div id="home-measurement" aria-live="polite"><p class="muted">Checking…</p></div>
@@ -424,5 +429,6 @@ sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
   <div id="toast" role="status" aria-live="polite"><span id="toast-text"></span><button id="toast-close" type="button" aria-label="Dismiss message" hidden>Dismiss</button></div>
   <script src="/app.js"></script>
   <script src="/owner-setup.js"></script>
+  <script src="/first-run.js"></script>
 </body>
 </html>

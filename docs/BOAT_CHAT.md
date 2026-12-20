@@ -290,7 +290,13 @@ The access code cannot be cleared through the API (blank or `null` returns 400) 
 `BOAT_CHAT_PROVIDER`, `BOAT_CHAT_MODEL`, `BOAT_CHAT_MAX_TOKENS`, `BOAT_CHAT_CONTEXT_CHARS`,
 `BOAT_CHAT_HOST` or `BOAT_CHAT_PORT`, or gives an invalid number, returns 400. The
 Settings page only opens once the current values have loaded and saves only the fields
-you changed. `TELEGRAM_ALLOWED_CHAT_IDS` is a
+you changed. In the Boat Chat Settings dialog, answer length, background information
+limit, command wait time and the AWS and Google Cloud regions are choice lists with a
+recommended value (1200 tokens, 12000 characters, 120 s) and an **Other…**
+choice that reveals the exact number or region; a saved value that is not in the list
+shows as **Other…** with the value visible. The settings keys and saved values are
+unchanged. The Codex and Claude command paths and the Claude per-answer spending
+limit sit under **Advanced**. `TELEGRAM_ALLOWED_CHAT_IDS` is a
 secret setting and is never returned by `GET /api/settings`.
 
 Settings updates are serialized and written atomically. Blank secret fields

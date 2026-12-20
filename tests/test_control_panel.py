@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
@@ -45,7 +46,9 @@ class OwnerExperienceTests(unittest.TestCase):
         self.assertIn("this computer only (127.0.0.1)", tailnet)
         home_assistant = fields["HOMEASSISTANT_BIND_ADDRESS"]["description"]
         self.assertLess(home_assistant.index("Choose Save and apply"), home_assistant.index("sudo vesselstackctl lan"))
-        self.assertIn("configuration.yaml", home_assistant)
+        self.assertNotIn("configuration.yaml", home_assistant)
+        self.assertNotIn("http block", home_assistant)
+        self.assertIn("Home Assistant's own web settings", home_assistant)
         panel_host = fields["CONTROL_PANEL_HOST"]["description"]
         self.assertLess(panel_host.index("choose Save only"), panel_host.index("sudo vesselstackctl panel-access lan"))
         self.assertIn("127.0.0.1", panel_host)
@@ -1196,6 +1199,16 @@ class StatusFieldTests(unittest.TestCase):
                 self.assertEqual((off["schedule"], off["next_run"]), ("off", None))
                 shown.assert_not_called()
 
+    def test_the_system_root_is_the_real_root_when_the_variable_is_unset_or_empty(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VESSELSTACK_SYSTEM_ROOT", None)
+            self.assertEqual(panel.system_root_path(), Path("/"))
+            os.environ["VESSELSTACK_SYSTEM_ROOT"] = ""
+            self.assertEqual(panel.system_root_path(), Path("/"))
+            os.environ["VESSELSTACK_SYSTEM_ROOT"] = "/srv/test-root"
+            self.assertEqual(panel.system_root_path(), Path("/srv/test-root"))
+        self.assertTrue(panel.BACKUP_LAST_FILE.is_absolute(), "never relative to the working directory")
+
     def test_backup_status_lists_scheduled_archives(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             backup = Path(directory) / "backups"
@@ -1547,6 +1560,277 @@ class InstallIncompleteStatusTests(DisplaysApiBase):
                     status, body = self.get("/api/status")
                     self.assertEqual(status, 200, body)
                     self.assertEqual(json.loads(body)["install_incomplete"], value)
+
+
+class FirstRunApiTests(DisplaysApiBase):
+    """GET /api/first-run: authenticated, read-only, never carries a secret, never raises into the handler."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = Path(self._tmp.name) / "root"
+        (self.root / "config").mkdir(parents=True)
+        self.env = self.root / "config" / "vesselstack.env"
+        self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\nSIGNALK_READ_TOKEN=secret-token-value\n")
+        for patch in (mock.patch.object(panel, "ROOT", self.root), mock.patch.object(panel, "VESSEL_ENV", self.env),
+                      mock.patch.object(panel.panel_first_run, "run_claim", return_value=(0, "Signal K   claimed: ok\n")),
+                      mock.patch.object(panel, "setup_observations", return_value=[{"fresh": True}]),
+                      mock.patch.object(panel, "equipment_read_feed", return_value={"0": {"voltage": {"value": 12.6}}}),
+                      mock.patch.object(panel, "backup_status", return_value={"last_backup_at": 1760000000, "state": "ok", "message": ""})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        panel.panel_first_run.forget_cache()
+        self.addCleanup(panel.panel_first_run.forget_cache)
+
+    def test_home_load_makes_no_home_assistant_request_and_no_second_observation_pass(self) -> None:
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            self.get("/api/first-run")
+        panel.setup_observations.assert_not_called()
+        self.assertEqual(panel.equipment_read_feed.call_count, 1, "one narrow Signal K request and nothing else")
+        self.assertEqual(panel.equipment_read_feed.call_args.args[1], panel.EQUIPMENT_SIGNALK_PATHS["battery"])
+
+    def test_an_empty_battery_answer_asks_only_the_narrow_reading_paths_never_a_position_or_identity(self) -> None:
+        asked = []
+
+        def feed(endpoint, path, token, expected, limit, empty_when_missing=False):
+            asked.append(path)
+            return {}
+
+        with mock.patch.object(panel, "equipment_read_feed", side_effect=feed), mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            data = json.loads(self.get("/api/first-run")[1])
+        self_root = "/signalk/v1/api/vessels/self"
+        self.assertEqual(asked, [panel.EQUIPMENT_SIGNALK_PATHS["battery"], self_root + "/propulsion", self_root + "/environment/wind/speedApparent",
+                                 self_root + "/environment/depth/belowTransducer", self_root + "/navigation/speedThroughWater"])
+        self.assertNotIn("reading", {step["id"]: step["state"] for step in data["steps"]})
+        self.assertTrue(data["complete"], "no readings yet does not hold the card open")
+
+    def test_no_probed_path_is_a_position_or_identity_path(self) -> None:
+        paths = [path for path, _leaf in panel.FIRST_RUN_READING_PATHS] + [panel.EQUIPMENT_SIGNALK_PATHS["battery"]]
+        self.assertEqual(len(paths), 5)
+        allowed = set(panel.EQUIPMENT_SIGNALK_PATHS.values()) | {
+            panel.EQUIPMENT_SIGNALK_SELF + "/" + name.replace(".", "/") for name, _unit in panel.EQUIPMENT_INSTRUMENTS}
+        self.assertLessEqual(set(paths), allowed, "only paths the Equipment page already reads")
+        for path in paths:
+            self.assertTrue(path.startswith(panel.EQUIPMENT_SIGNALK_SELF + "/"), path)
+            for forbidden in ("position", "mmsi", "name", "uuid", "url", "registrations", "communication", "design", "sensors", "notifications"):
+                self.assertNotIn(forbidden, path.lower(), path)
+            self.assertNotEqual(path, panel.EQUIPMENT_SIGNALK_SELF)
+
+    def test_claim_is_not_run_while_the_retired_heimdall_is_still_listed(self) -> None:
+        self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\nVESSELSTACK_DISABLED_COMPONENTS=homeassistant,heimdall\n")
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            data = json.loads(self.get("/api/first-run")[1])
+        panel.panel_first_run.run_claim.assert_not_called()
+        self.assertEqual(next(step["state"] for step in data["steps"] if step["id"] == "accounts"), "unknown")
+        panel.panel_first_run.forget_cache()
+        self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\nVESSELSTACK_DISABLED_COMPONENTS=homeassistant\n")
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            self.get("/api/first-run")
+        panel.panel_first_run.run_claim.assert_called_once()
+
+    def test_a_waiting_request_is_found_under_the_real_root_when_no_test_root_is_set(self) -> None:
+        seen = []
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(panel.panel_first_run, "pending_request_exists", side_effect=lambda root: seen.append(root) or False), \
+                mock.patch.object(panel, "equipment_read_feed", side_effect=panel.EQUIPMENT_AUTH_ERROR()), \
+                mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            os.environ.pop("VESSELSTACK_SYSTEM_ROOT", None)
+            self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\n")
+            self.get("/api/first-run")
+        self.assertEqual(seen, ["/"], "an unset VESSELSTACK_SYSTEM_ROOT is the real root, not the working directory")
+
+    def test_a_waiting_request_shows_up_under_a_configured_system_root(self) -> None:
+        pending = Path(self._tmp.name) / "sysroot" / "var/lib/vesselstack/signalk-token"
+        pending.mkdir(parents=True)
+        (pending / "pending.json").write_text("{}")
+        self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\n")
+        with mock.patch.dict(os.environ, {"VESSELSTACK_SYSTEM_ROOT": str(Path(self._tmp.name) / "sysroot")}), \
+                mock.patch.object(panel, "equipment_read_feed", side_effect=panel.EQUIPMENT_AUTH_ERROR()), \
+                mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            data = json.loads(self.get("/api/first-run")[1])
+        step = next(item for item in data["steps"] if item["id"] == "signalk")
+        self.assertIn("waiting for you to approve", step["detail"])
+
+    def test_requires_authentication(self) -> None:
+        self.assertEqual(self.get("/api/first-run", token=None)[0], 401)
+        self.assertEqual(self.get("/api/first-run", token="wrong")[0], 401)
+
+    def test_reports_each_step_and_no_secret(self) -> None:
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=False):
+            status, body = self.get("/api/first-run")
+        self.assertEqual(status, 200, body)
+        data = json.loads(body)
+        self.assertEqual([step["id"] for step in data["steps"]], ["passphrase", "accounts", "signalk", "backup", "reading"])
+        self.assertEqual({step["id"]: step["state"] for step in data["steps"]},
+                         {"passphrase": "todo", "accounts": "done", "signalk": "done", "backup": "done", "reading": "done"})
+        self.assertFalse(data["complete"])
+        for secret in ("secret-token-value", self.TOKEN, "127.0.0.1:3000"):
+            self.assertNotIn(secret, body)
+
+    def test_card_is_complete_when_everything_is_done(self) -> None:
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            data = json.loads(self.get("/api/first-run")[1])
+        self.assertTrue(data["complete"])
+        self.assertEqual(data["remaining"], 0)
+
+    def test_a_failing_check_is_could_not_check_not_an_error(self) -> None:
+        with mock.patch.object(panel.auth_store(), "passphrase_set", side_effect=OSError("unreadable")), \
+                mock.patch.object(panel.panel_first_run, "run_claim", side_effect=RuntimeError("boom")), \
+                mock.patch.object(panel, "backup_status", side_effect=RuntimeError("boom")):
+            status, body = self.get("/api/first-run")
+        self.assertEqual(status, 200, body)
+        states = {step["id"]: step["state"] for step in json.loads(body)["steps"]}
+        self.assertEqual((states["passphrase"], states["accounts"], states["backup"]), ("unknown", "unknown", "unknown"))
+
+    def test_signalk_refusal_with_no_saved_token_asks_for_one(self) -> None:
+        self.env.write_text("SIGNALK_URL=http://127.0.0.1:3000\n")
+        with mock.patch.object(panel, "equipment_read_feed", side_effect=panel.EQUIPMENT_AUTH_ERROR()), \
+                mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            data = json.loads(self.get("/api/first-run")[1])
+        step = next(item for item in data["steps"] if item["id"] == "signalk")
+        self.assertEqual((step["state"], step["action"]["command"]), ("todo", "sudo vesselstackctl signalk-token request"))
+
+    def test_the_route_runs_nothing_that_changes_state(self) -> None:
+        with mock.patch.object(panel.auth_store(), "passphrase_set", return_value=True):
+            self.get("/api/first-run")
+        self.assertEqual(self.calls, [], "no subprocess.run, no lifecycle command")
+        panel.panel_first_run.run_claim.assert_called_once()
+        self.assertEqual(panel.panel_first_run.run_claim.call_args.args[0], Path(self.CTL))
+        self.assertEqual(panel.panel_first_run.CLAIM_COMMAND, ["claim"])
+
+
+class UpdateStateErrorTests(DisplaysApiBase):
+    """An unsafe install folder makes the update state unreadable; the routes answer with JSON, not a dropped connection."""
+
+    def test_status_and_operation_answer_in_plain_json(self) -> None:
+        with mock.patch.object(panel, "public_operation", side_effect=ValueError("untrusted state path")):
+            for path in ("/api/status", "/api/operation"):
+                status, body = self.get(path)
+                self.assertEqual(status, 503, path)
+                data = json.loads(body)
+                self.assertEqual(data["code"], "untrusted_state_path")
+                self.assertIn("can be changed by other users", data["error"])
+                self.assertNotIn("untrusted state path", data["error"])
+
+    def test_only_value_errors_from_the_update_state_reads_are_caught_by_status_and_operation(self) -> None:
+        routes = (("/api/status", ("public_operation", "installed_version", "install_in_progress")), ("/api/operation", ("public_operation",)))
+        for path, names in routes:
+            for name in names:
+                benign = {"public_operation": {}, "installed_version": "0.0.0", "install_in_progress": None}
+                benign[name] = RuntimeError("not a state problem")
+                patches = [mock.patch.object(panel, key, side_effect=value) if isinstance(value, BaseException) else mock.patch.object(panel, key, return_value=value)
+                           for key, value in benign.items()]
+                patches += [mock.patch.object(panel, "component_status", return_value=[]), mock.patch.object(panel, "backup_status", return_value={}),
+                            mock.patch.object(panel, "remote_status", return_value={}), mock.patch.object(self.server, "handle_error")]
+                for patch in patches:
+                    patch.start()
+                try:
+                    try:
+                        status, body = self.get(path)
+                    except (urllib.error.URLError, http.client.HTTPException, OSError):
+                        status, body = None, ""
+                finally:
+                    for patch in reversed(patches):
+                        patch.stop()
+                self.assertNotEqual(status, 503, f"{path} {name}")
+                self.assertNotIn("update_state_unreadable", body, f"{path} {name}")
+
+    def test_other_unreadable_state_gets_a_generic_message(self) -> None:
+        with mock.patch.object(panel, "public_operation", side_effect=ValueError("private state file is invalid")):
+            status, body = self.get("/api/operation")
+        self.assertEqual((status, json.loads(body)["code"]), (503, "update_state_unreadable"))
+
+    def test_only_the_update_state_reads_are_treated_as_update_state_failures(self) -> None:
+        with mock.patch.object(panel, "component_status", side_effect=ValueError("private state file is invalid")), \
+                mock.patch.object(self.server, "handle_error"):
+            try:
+                status, body = self.get("/api/status")
+            except (urllib.error.URLError, http.client.HTTPException, OSError):
+                status, body = None, ""
+        self.assertNotEqual(status, 503, "an unrelated failure is not reported as an unreadable update state")
+        self.assertNotIn("update_state_unreadable", body)
+        for name in ("installed_version", "install_in_progress"):
+            with mock.patch.object(panel, name, side_effect=ValueError("untrusted state path")), \
+                    mock.patch.object(panel, "component_status", return_value=[]), mock.patch.object(panel, "backup_status", return_value={}), \
+                    mock.patch.object(panel, "remote_status", return_value={}):
+                status, body = self.get("/api/status")
+            self.assertEqual((status, json.loads(body)["code"]), (503, "untrusted_state_path"), name)
+
+    def test_the_generic_branch_logs_the_exception_type_and_not_its_message(self) -> None:
+        with self.assertLogs(panel.__name__, level="WARNING") as logged, \
+                mock.patch.object(panel, "public_operation", side_effect=ValueError("/home/someone/private-folder is odd")):
+            self.get("/api/operation")
+        text = "\n".join(logged.output)
+        self.assertIn("ValueError", text)
+        self.assertNotIn("private-folder", text)
+
+    def test_a_refused_change_shows_the_same_plain_words_not_the_raw_string(self) -> None:
+        self.assertEqual(panel.plain_error(ValueError("untrusted state path")), panel.UPDATE_STATE_UNSAFE["error"])
+        self.assertEqual(panel.plain_error(ValueError("Something else")), "Something else")
+        with mock.patch.object(panel, "component_command", side_effect=ValueError("untrusted state path")), \
+                mock.patch.object(panel, "take_lifecycle_slot", return_value=99), mock.patch.object(panel, "release_lifecycle_slot"):
+            status, body = self.post("/api/component", {"component": "grafana", "action": "restart"})
+        self.assertEqual(status, 400, body)
+        self.assertNotIn("untrusted state path", body)
+        self.assertIn("can be changed by other users", body)
+
+    def test_the_message_says_what_to_do_next(self) -> None:
+        text = panel.UPDATE_STATE_UNSAFE["error"]
+        self.assertIn("Ask whoever set up the boat computer", text)
+        self.assertIn("reload this page", text)
+
+    def test_the_trust_check_itself_is_unchanged(self) -> None:
+        spec = importlib.util.spec_from_file_location("browser_updates_strict", ROOT / "control-panel/browser_updates.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~")) as directory:
+            os.chmod(directory, 0o777)
+            with self.assertRaisesRegex(ValueError, "untrusted state path"):
+                module._require_trusted_path(Path(directory) / "state.json")
+
+
+class BackupSettingsHomeTests(DisplaysApiBase):
+    """The five backup settings are edited on the Backups tab; Settings leaves them out but they stay saved and validated."""
+
+    KEYS = ("VESSELSTACK_BACKUP", "VESSELSTACK_BACKUP_SCHEDULE", "VESSELSTACK_BACKUP_TIME", "VESSELSTACK_BACKUP_KEEP", "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK")
+
+    def setUp(self) -> None:
+        super().setUp()
+        root = Path(self._tmp.name) / "cfg"
+        root.mkdir()
+        self.vessel, self.chat = root / "vessel.env", root / "chat.env"
+        panel.write_env(self.vessel, {"VESSELSTACK_BACKUP": "/media/boat-backups", "VESSELSTACK_BACKUP_SCHEDULE": "weekly",
+                                      "VESSELSTACK_BACKUP_TIME": "02:15", "VESSELSTACK_BACKUP_KEEP": "5",
+                                      "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK": "true"}, [])
+        panel.write_env(self.chat, {}, [])
+        for patch in (mock.patch.object(panel, "VESSEL_ENV", self.vessel), mock.patch.object(panel, "CHAT_ENV", self.chat),
+                      mock.patch.object(panel, "CONFIG_BACKUP_ROOT", root / "backups"),
+                      mock.patch.object(panel, "take_lifecycle_slot", return_value=99),
+                      mock.patch.object(panel, "release_lifecycle_slot")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_settings_marks_the_five_fields_for_the_backups_tab_and_keeps_their_values(self) -> None:
+        config = panel.public_configuration()
+        marked = {item["key"] for item in config["fields"] if item.get("on_tab") == "backups"}
+        self.assertEqual(marked, set(self.KEYS))
+        self.assertEqual([config["values"][key] for key in self.KEYS], ["/media/boat-backups", "weekly", "02:15", "5", "true"])
+        self.assertTrue(all(key in panel.FIELD_BY_KEY for key in self.KEYS))
+
+    def test_backups_tab_save_still_persists_and_validates(self) -> None:
+        status, body = self.post("/api/config", {"settings": {"VESSELSTACK_BACKUP_SCHEDULE": "daily", "VESSELSTACK_BACKUP_TIME": "04:00",
+                                                              "VESSELSTACK_BACKUP_KEEP": "7", "VESSELSTACK_BACKUP": "/media/other-drive/backups",
+                                                              "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK": "false"}})
+        self.assertEqual(status, 200, body)
+        stored = panel.parse_env(self.vessel)
+        self.assertEqual([stored[key] for key in self.KEYS], ["/media/other-drive/backups", "daily", "04:00", "7", "false"])
+        status, body = self.post("/api/config", {"settings": {"VESSELSTACK_BACKUP_KEEP": "9000"}})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(panel.parse_env(self.vessel)["VESSELSTACK_BACKUP_KEEP"], "7")
+
+    def test_a_settings_save_without_those_fields_leaves_them_alone(self) -> None:
+        status, body = self.post("/api/config", {"settings": {"BOAT_NAME": "Example Boat"}})
+        self.assertEqual(status, 200, body)
+        stored = panel.parse_env(self.vessel)
+        self.assertEqual([stored[key] for key in self.KEYS], ["/media/boat-backups", "weekly", "02:15", "5", "true"])
 
 
 class DisplaysApiTests(DisplaysApiBase):
@@ -2783,3 +3067,81 @@ class BackupBrowserTests(DisplaysApiBase):
             result = self.post(self.api + "/" + verb, dict(self.selection, confirmation=verb.upper()), headers=self.headers)
             self.assertEqual(result[0], 400)
         self.assertTrue(self.archive.exists())
+
+
+class SettingChoiceTests(unittest.TestCase):
+    """Ready-made answers for settings that used to be blank text boxes (fictional values only)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location("setting_choices_for_tests", ROOT / "common/setting_choices.py")
+        assert spec and spec.loader
+        cls.choices = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.choices)
+
+    def test_every_entry_targets_a_real_field_and_reaches_the_api(self) -> None:
+        for key in self.choices.FIELD_CHOICES:
+            self.assertIn(key, panel.FIELD_BY_KEY, key)
+        with mock.patch.object(panel, "parse_env", return_value={}), mock.patch.object(panel, "chat_overrides", return_value=set()):
+            fields = {item["key"]: item for item in panel.public_configuration()["fields"]}
+        # The panel's own address is never a one-tap choice: it stays the plain text field with its original help.
+        self.assertNotIn("CONTROL_PANEL_HOST", self.choices.FIELD_CHOICES)
+        self.assertNotIn("control", fields["CONTROL_PANEL_HOST"])
+        self.assertEqual(fields["CONTROL_PANEL_HOST"]["options"], [])
+        self.assertIn("sudo vesselstackctl panel-access lan", fields["CONTROL_PANEL_HOST"]["description"])
+        for key in ("SIGNALK_URL", "HOME_ASSISTANT_URL"):
+            self.assertNotIn("blank_means", fields[key], "a blank address means not configured, so no address is shown as chosen")
+        self.assertTrue(fields["BOAT_TYPE"]["allow_other"])
+        self.assertEqual(fields["INFLUXDB_RAW_RETENTION"]["options"][-1], {"value": "0", "label": "Forever"})
+        self.assertEqual(fields["BOAT_NAME"]["options"], [])
+        self.assertFalse(fields["BOAT_NAME"]["allow_other"])
+
+    def test_every_offered_value_is_accepted_by_the_existing_validation(self) -> None:
+        for key, entry in self.choices.FIELD_CHOICES.items():
+            spec = panel.FIELD_BY_KEY[key]
+            offered = [item["value"] for item in entry.get("options", [])]
+            for provider_options in entry.get("options_by", {}).values():
+                offered += [item["value"] for item in provider_options]
+            for value in offered:
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(panel.validate_value(spec, value), value)
+
+    def test_retention_presets_match_the_installers_duration_rule(self) -> None:
+        import re
+        pattern = re.compile(r"^(0|[1-9][0-9]{0,4}[hdw])$")
+        for item in self.choices.FIELD_CHOICES["INFLUXDB_RAW_RETENTION"]["options"]:
+            self.assertTrue(item["value"] == "" or pattern.match(item["value"]), item)
+        prometheus = [item["value"] for item in self.choices.FIELD_CHOICES["PROMETHEUS_RETENTION"]["options"]]
+        self.assertNotIn("0", prometheus)
+        self.assertNotIn("", prometheus)
+        for value in prometheus:
+            self.assertTrue(re.fullmatch(r"[1-9][0-9]{0,4}[hdw]", value), value)
+
+    def test_bind_choices_keep_the_registry_defaults(self) -> None:
+        for key, entry in self.choices.FIELD_CHOICES.items():
+            if entry.get("control") == "bind":
+                self.assertEqual(entry["blank_means"], panel.CONFIG_SETTINGS[key].default, key)
+
+    def test_model_list_equals_the_one_boat_chat_uses(self) -> None:
+        import ast
+        tree = ast.parse((ROOT / "boat-chat/app.py").read_text())
+        names: dict[str, str] = {}
+        suggestions = None
+        for node in tree.body:
+            target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
+            if not isinstance(target, ast.Name) or getattr(node, "value", None) is None:
+                continue
+            if target.id.startswith("DEFAULT_") and target.id.endswith("_MODEL") and isinstance(node.value, ast.Constant):
+                names[target.id] = node.value.value
+            if target.id == "STATIC_MODEL_SUGGESTIONS":
+                suggestions = node.value
+        self.assertIsNotNone(suggestions)
+        resolved = {}
+        for key, items in zip(suggestions.keys, suggestions.values):
+            resolved[key.value] = [names[item.id] if isinstance(item, ast.Name) else item.value for item in items.elts]
+        self.assertEqual(self.choices.MODEL_SUGGESTIONS, resolved)
+
+    def test_no_stale_reinstall_wording_in_setting_help(self) -> None:
+        for item in panel.FIELDS:
+            self.assertNotIn("when you reinstall", item["description"], item["key"])
+            self.assertNotIn("rerun the installer", item["description"], item["key"])

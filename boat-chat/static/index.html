@@ -163,6 +163,16 @@
             <legend>Budgets</legend>
             <div class="setting-fields">
               <label>
+                Answer length
+                <select id="setting-max-tokens-select" data-preset-for="setting-max-tokens">
+                  <option value="600">Short (600 tokens)</option>
+                  <option value="1200" data-recommended>Standard (1200 tokens), recommended</option>
+                  <option value="2400">Long (2400 tokens)</option>
+                  <option value="4000">Very long (4000 tokens)</option>
+                  <option value="__other__">Other…</option>
+                </select>
+              </label>
+              <label id="setting-max-tokens-wrap" hidden>
                 Answer length limit (tokens)
                 <input name="BOAT_CHAT_MAX_TOKENS" id="setting-max-tokens" inputmode="numeric" />
               </label>
@@ -172,10 +182,33 @@
                 <small class="setting-help">Set <code>0</code> to turn the limit off. You can still get answers from readings on the boat when you reach the limit.</small>
               </label>
               <label>
+                Background information
+                <select id="setting-context-chars-select" data-preset-for="setting-context-chars">
+                  <option value="4000">Compact (4000 characters), for small models</option>
+                  <option value="8000">Medium (8000 characters)</option>
+                  <option value="12000" data-recommended>Standard (12000 characters), recommended</option>
+                  <option value="18000">Large (18000 characters)</option>
+                  <option value="24000">Very large (24000 characters)</option>
+                  <option value="__other__">Other…</option>
+                </select>
+              </label>
+              <label id="setting-context-chars-wrap" hidden>
                 Background information limit (characters)
                 <input name="BOAT_CHAT_CONTEXT_CHARS" id="setting-context-chars" inputmode="numeric" />
               </label>
               <label>
+                Time to wait for a command
+                <select id="setting-cli-timeout-select" data-preset-for="setting-cli-timeout">
+                  <option value="60">1 minute</option>
+                  <option value="120" data-recommended>2 minutes, recommended</option>
+                  <option value="180">3 minutes</option>
+                  <option value="300">5 minutes</option>
+                  <option value="600">10 minutes</option>
+                  <option value="__other__">Other…</option>
+                </select>
+                <small class="setting-help">The chat page itself waits at most 3 minutes for an answer. Telegram waits up to 4 minutes.</small>
+              </label>
+              <label id="setting-cli-timeout-wrap" hidden>
                 Time to wait for a command (seconds)
                 <input name="BOAT_CHAT_CLI_TIMEOUT" id="setting-cli-timeout" inputmode="numeric" placeholder="120" />
               </label>
@@ -195,10 +228,6 @@
                   <option value="xhigh">xhigh</option>
                 </select>
               </label>
-              <label>
-                Codex binary
-                <input name="BOAT_CHAT_CODEX_BIN" id="setting-codex-bin" autocomplete="off" placeholder="codex" />
-              </label>
             </div>
           </fieldset>
 
@@ -215,14 +244,6 @@
                   <option value="xhigh">xhigh</option>
                   <option value="max">max</option>
                 </select>
-              </label>
-              <label>
-                Claude binary
-                <input name="BOAT_CHAT_CLAUDE_BIN" id="setting-claude-bin" autocomplete="off" placeholder="claude" />
-              </label>
-              <label>
-                Max budget USD
-                <input name="BOAT_CHAT_CLAUDE_MAX_BUDGET_USD" id="setting-claude-max-budget" inputmode="decimal" placeholder="0.25" />
               </label>
             </div>
           </fieldset>
@@ -284,10 +305,53 @@
             <div class="setting-fields">
               <label>
                 AWS region
+                <select id="setting-aws-region-select" data-preset-for="setting-aws-region">
+                  <option value="">Not set</option>
+                  <option value="us-east-1">us-east-1 (N. Virginia)</option>
+                  <option value="us-east-2">us-east-2 (Ohio)</option>
+                  <option value="us-west-2">us-west-2 (Oregon)</option>
+                  <option value="ca-central-1">ca-central-1 (Canada)</option>
+                  <option value="eu-west-1">eu-west-1 (Ireland)</option>
+                  <option value="eu-west-2">eu-west-2 (London)</option>
+                  <option value="eu-west-3">eu-west-3 (Paris)</option>
+                  <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
+                  <option value="eu-north-1">eu-north-1 (Stockholm)</option>
+                  <option value="ap-south-1">ap-south-1 (Mumbai)</option>
+                  <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
+                  <option value="ap-southeast-2">ap-southeast-2 (Sydney)</option>
+                  <option value="ap-northeast-1">ap-northeast-1 (Tokyo)</option>
+                  <option value="sa-east-1">sa-east-1 (Sao Paulo)</option>
+                  <option value="__other__">Other…</option>
+                </select>
+              </label>
+              <label id="setting-aws-region-wrap" hidden>
+                Other AWS region
                 <input name="AWS_REGION" id="setting-aws-region" autocomplete="off" />
               </label>
               <label>
-                AWS default region
+                AWS fallback region
+                <select id="setting-aws-default-region-select" data-preset-for="setting-aws-default-region">
+                  <option value="">Not set</option>
+                  <option value="us-east-1">us-east-1 (N. Virginia)</option>
+                  <option value="us-east-2">us-east-2 (Ohio)</option>
+                  <option value="us-west-2">us-west-2 (Oregon)</option>
+                  <option value="ca-central-1">ca-central-1 (Canada)</option>
+                  <option value="eu-west-1">eu-west-1 (Ireland)</option>
+                  <option value="eu-west-2">eu-west-2 (London)</option>
+                  <option value="eu-west-3">eu-west-3 (Paris)</option>
+                  <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
+                  <option value="eu-north-1">eu-north-1 (Stockholm)</option>
+                  <option value="ap-south-1">ap-south-1 (Mumbai)</option>
+                  <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
+                  <option value="ap-southeast-2">ap-southeast-2 (Sydney)</option>
+                  <option value="ap-northeast-1">ap-northeast-1 (Tokyo)</option>
+                  <option value="sa-east-1">sa-east-1 (Sao Paulo)</option>
+                  <option value="__other__">Other…</option>
+                </select>
+                <small class="setting-help">Used only when the AWS region above is not set.</small>
+              </label>
+              <label id="setting-aws-default-region-wrap" hidden>
+                Other AWS fallback region
                 <input name="AWS_DEFAULT_REGION" id="setting-aws-default-region" autocomplete="off" />
               </label>
               <label>
@@ -327,6 +391,21 @@
               </label>
               <label>
                 Google Cloud location
+                <select id="setting-google-location-select" data-preset-for="setting-google-location">
+                  <option value="">Default (us-central1)</option>
+                  <option value="us-central1">us-central1 (Iowa)</option>
+                  <option value="us-east4">us-east4 (N. Virginia)</option>
+                  <option value="us-west1">us-west1 (Oregon)</option>
+                  <option value="europe-west1">europe-west1 (Belgium)</option>
+                  <option value="europe-west4">europe-west4 (Netherlands)</option>
+                  <option value="asia-southeast1">asia-southeast1 (Singapore)</option>
+                  <option value="asia-northeast1">asia-northeast1 (Tokyo)</option>
+                  <option value="australia-southeast1">australia-southeast1 (Sydney)</option>
+                  <option value="__other__">Other…</option>
+                </select>
+              </label>
+              <label id="setting-google-location-wrap" hidden>
+                Other Google Cloud location
                 <input name="GOOGLE_CLOUD_LOCATION" id="setting-google-location" autocomplete="off" />
               </label>
               <label>
@@ -345,7 +424,25 @@
           <details class="settings-advanced">
             <summary>Advanced</summary>
             <div class="settings-advanced-body">
-<fieldset class="settings-section">
+<fieldset class="settings-section" data-provider-config="codex_cli claude_cli">
+            <legend>Command-line tools</legend>
+            <div class="setting-fields">
+              <label>
+                Codex binary
+                <input name="BOAT_CHAT_CODEX_BIN" id="setting-codex-bin" autocomplete="off" placeholder="codex" />
+              </label>
+              <label>
+                Claude binary
+                <input name="BOAT_CHAT_CLAUDE_BIN" id="setting-claude-bin" autocomplete="off" placeholder="claude" />
+              </label>
+              <label>
+                Claude spending limit per answer (USD)
+                <input name="BOAT_CHAT_CLAUDE_MAX_BUDGET_USD" id="setting-claude-max-budget" inputmode="decimal" placeholder="0.25" />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section">
             <legend>Telegram</legend>
             <div class="setting-fields">
               <label>

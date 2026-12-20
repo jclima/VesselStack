@@ -363,6 +363,18 @@ device's light or dark setting.
 
 ### Home
 
+**Finish setup** lists what is left after the installer finishes, so you do not need the installer's terminal output. It shows up to five steps, each as **Done**, **To do**, **Checking…** or **Couldn't check**, with one action each. The card appears at once: the passphrase and backup steps are answered immediately and the slower checks show **Checking…** until they finish (the page asks again every 1.5 s, at most 12 times). Opening Home sends `GET /api/first-run` for the card, which reads the sign-in settings and backup status. The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery branch (`electrical/batteries`) and, only when that answers with nothing, `propulsion`, `environment/wind/speedApparent`, `environment/depth/belowTransducer` and `navigation/speedThroughWater`, stopping after about 8 s. It never reads a position, name or MMSI, and sends no Home Assistant request. It also runs `vesselstackctl claim`, which additionally asks each service's public sign-in status with no token (Signal K `/skServer/loginStatus`, Home Assistant `/api/onboarding`). It does not repeat the **Boat data** reading check. Only a real **To do** or a failure that may pass keeps the card open: once the slow checks have settled, later visits use that result while a refresh runs, so a finished setup does not bring the card back, and a hidden card is not shown again while every step is **Done** or **Checking…**. Saving settings forgets the result.
+
+| Step | How the panel decides | If it is not done |
+|---|---|---|
+| Set a Control Panel passphrase | Whether a passphrase is saved (the panel already knows) | A link that scrolls to the **Sign in** card in **Settings** |
+| Create your Signal K and Home Assistant owner accounts | Runs `vesselstackctl claim`, which reports and never creates an account. **Done** only when it printed `claimed:` for every service it named (the text says which, for example "Owner account found for Home Assistant" when Signal K is an existing server and is not checked). Exit 1 with an unclaimed service is **To do**. "Nothing to claim" means there was nothing to check, so the step is left out. A service `claim` prints as "not checked" (a Signal K you run separately, native) is outside what VesselStack manages: it never holds the card open, and the text says Signal K is run separately and its owner account was not checked; when nothing at all was checked the step is left out. Anything else (an unknown answer, a timeout after 15 s, or a missing tool) is **Couldn't check**. `claim` is not strictly read-only: while `VESSELSTACK_DISABLED_COMPONENTS` still lists the retired `heimdall` (spaces inside an item are ignored, as the tool does) it tidies that line in `vesselstack.env`, so the panel does not run it then and shows **Couldn't check** | A link to **Apps**. Open Signal K and Home Assistant from there and create the owner account. The first person to open each becomes the owner |
+| Approve VesselStack's read access in Signal K | One read-only request to the configured Signal K address for the battery branch, using the saved read token if there is one. It does not use `vesselstackctl signalk-token status`, which can save a token and restart services. A reply means **Done**. A refusal is **To do**, or says a request is waiting for you when one is pending. No answer is **Couldn't check** | Waiting: approve it in Signal K under **Security**, **Access Requests**, choose **Read Only** and expiry **NEVER**. Otherwise the only way is a terminal on the boat computer: `sudo vesselstackctl signalk-token request` is shown to copy |
+| Make your first backup | The backup folder already holds a verified copy | A link to **Backups** |
+| Receive your first boat reading | Decided from the Signal K requests above, so it claims only what was checked. Battery data, or when there is none at least one engine, wind, depth or boat-speed reading, is **Done**. Signal K answering with none of those leaves the step out (nothing to wait for is claimed) and the Signal K step says "No readings were seen yet. Open Boat data to check."; no answer is **Couldn't check** | A link to **Boat data**, which checks every kind of reading |
+
+On installed systems the Backups card now shows the last scheduled backup result (the panel looked for it under its working folder before). The card disappears when every step is **Done**. It reports only: no button on it runs a command, and its answer carries no token, passphrase or address. The slow checks run together in one background job, give up after about 16 s and are reused for 20 s, so reopening Home does not start new probes each time. Verify with `python3 -B -m unittest tests.test_first_run`. Rollback: revert `control-panel/first_run.py`, `control-panel/static/first-run.js` and the card in `index.html`.
+
 **Latest boat reading** shows the value and unit. Check **What**, **Source**
 and **Observed** to see what was measured, where it came from and when.
 If the source has no name or label, you see **Unknown source**.
@@ -514,6 +526,8 @@ The dialog shows your configured version. After you confirm, VesselStack checks 
 
 *Settings: a jump list, one section per topic, Advanced sections collapsed, and a save bar after a field edit; **Apply saved settings** is at the top.*
 
+The backup folder, schedule, time, number of copies and the "allow scheduled backups on the system disk" switch are not in Settings. **Settings → Storage & history** links to the **Backups** tab, where they are edited. They are still saved in the same settings file and checked by the same rules, so nothing stored changes and a save from either place leaves the other values alone.
+
 Choose **Save and apply** to put edits into effect now. Affected services may
 restart. On a wide screen, fields within a Settings section use two columns.
 They stack into one column on a phone. **Save only** writes your changes to disk. To use them later, choose
@@ -546,6 +560,50 @@ A reminder can survive a refresh, but it cannot tell you what another device app
   You need no VesselTwin account for VesselStack. Nothing is sent until you
   [pair the plugin and turn sending on](VESSELTWIN.md).
 
+- **Choices instead of blank boxes.** Settings with a short list of sensible answers
+  now show a picker, and its last entry (for example **Other…** or **Custom…**) reveals
+  the original text box. This covers boat type, Boat Chat models (the list follows the
+  chosen provider; **Provider default** lets the provider decide), the Ollama address,
+  AWS region, low-battery voltage (**Off**, or 12 V, 24 V and 48 V bank presets), alert
+  repeat and stale-data times, Signal K and AIS-catcher versions (**Follow the release
+  (recommended)** or **Keep a specific version…**), CAN speed (**NMEA 2000 (250000)**),
+  how long raw readings and health numbers are kept, the system log size limit and the
+  Home Assistant address. Stored values are exactly the same strings as before, so the
+  settings file format is unchanged. A saved value that is not in a list shows as
+  **Other** with the value filled in, and saving without touching it keeps it as it was.
+  The address settings for data services, Home Assistant, Boat Chat
+  and Node-RED use the same **This computer only** or **Devices on the boat network**
+  choice as web pages; a specific address is still available under **Advanced**.
+  Changing the data services or Node-RED from this computer only to anything else
+  (a radio or a typed address) asks you to confirm when you choose **Save only** or
+  **Save and apply**; Cancel sends nothing. The Control Panel's own address is not one
+  of these choices: it stays a plain text box with its original help. The
+  watchdog, scheduled backups and remote access pickers use plain words (for example
+  **Every Sunday**) in place of `weekly`.
+- Some lists come from the boat computer itself. **Timezone** is a searchable box
+  of system time zone names. **Untrusted network interface**, **CAN interface** and
+  **AIS receiver device** list the connections and USB devices found (AIS keeps **Any USB
+  receiver (recommended)**). **Bilge alert entity** and **Shore power alert entity** list
+  Home Assistant sensors, switches and binary sensors when the Home Assistant address and
+  token are saved and Home Assistant answers. Settings never waits for it: the first load
+  shows the text box and a note, the panel asks in the background (one request at a time,
+  remembered for 30 s) and the list fills in shortly after, without touching unsaved edits.
+  The read uses the same
+  restricted reader as the equipment pages: it sends the token only to an IP address on
+  the boat's own network, and the token is never shown or logged. If nothing is found, or
+  the list is not available (Home Assistant did not answer, the address is a host name or
+  the token was refused), you see the original text box (with "Connect Home
+  Assistant to choose from a list." when no token is saved). A saved value that is not in
+  a list is kept. A blank saved value that means "use the default" shows that default as
+  chosen (alert repeat 60 minutes, stale data 15 minutes, system log 200 MB, Prometheus
+  30 days) and writes nothing until you change it; picking that default again keeps it
+  blank. The Signal K and Home Assistant addresses show **Not set** until chosen, because
+  a blank address means not configured.
+- Choosing a shorter window for **Keep raw data for** than the saved one asks you to
+  confirm first, because raw readings older than the new window are permanently
+  deleted the next time settings are applied. Cancelling keeps the saved setting.
+- Settings that used to say they apply "when you reinstall" or "when you rerun the
+  installer" take effect when you choose **Save and apply**; both run the same install.
 - Every field has plain help text, with setting names and commands shown clearly
   where needed. For example, **Publish this panel on the tailnet** explains
   that Tailscale shares the panel over HTTPS on “your private Tailscale network (your tailnet)”
@@ -763,7 +821,7 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 
 *After a check, a newer release appears with its notes and a Back up & install button. Picture from 0.12.0; details may differ in later releases.*
 
-**An update that did not finish.** The installer records `config/install-in-progress` at its first change and removes it only after the services have started. While it exists, every page shows a notice ("The update to X did not finish...") instead of the "newer Control Panel installed" notice, and `/api/status` carries it as `install_incomplete` (version, previous version, start time, backup path). Updates then lists that same release with a **Finish this update** button, even though its version is already recorded as installed. It uses the normal update flow, including the backup choice. When a pre-update backup was made, the notice names it and the terminal command to restore it (`sudo vesselstackctl restore <backup> --yes`). Only the marker file enables this; a release older than the marker's version stays refused. Rollback: restore the named backup.
+**An update that did not finish.** The installer records `config/install-in-progress` at its first change and removes it only after the services have started. While it exists, every page shows a notice ("The update to X did not finish...") instead of the "newer Control Panel installed" notice, and `/api/status` carries it as `install_incomplete` (version, previous version, start time, backup path). Updates then lists that same release with a **Finish this update** button, even though its version is already recorded as installed. It uses the normal update flow, including the backup choice. When a pre-update backup was made, the notice names it, leads with a **Backup & recovery** link where you can restore it in the browser, and keeps the terminal command (`sudo vesselstackctl restore <backup> --yes`) as the fallback for when Restore is not offered (it needs the secure Control Panel connection or the boat computer itself). Only the marker file enables this; a release older than the marker's version stays refused. Rollback: restore the named backup.
 
 ### Maintenance
 
@@ -857,6 +915,7 @@ probes and the Signal K connectivity check still gate installer actions.
   restarting, it reconnects by itself and reloads when the panel has restarted.
   Unsaved Settings edits are kept and you are asked to save or discard them
   first.
+- **"Cannot read its update status".** The panel reads its update state only from folders that nobody but root can change. If the install folder or one above it is writable by other users, **Status** and operation checks answer with a plain message (HTTP 503, `untrusted_state_path`) that says what to do next, instead of dropping the connection, and an action refused for the same reason shows the same words. Any other failure reading the update state answers `update_state_unreadable` and is logged by exception type only. The check is as strict as before. Make those folders owned by root and not writable by others, then reload.
 - **Your session ended.** After a restart or a token change the panel returns
   to the unlock screen and says so. Paste the token again; unsaved edits are
   kept.
@@ -936,7 +995,8 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 - **Bluetooth overrides.** The panel includes each rendered Bluetooth override when recreating Home
   Assistant or Signal K. Change the Bluetooth setting in `config/vesselstack.env` and rerun the installer.
   The **Boat data** tab links to Home Assistant's integration picker for Govee, Wyze, and other devices.
-  [Bluetooth setup and recovery](REFERENCE.md#bluetooth-for-home-assistant)
+  **Boat data** also shows the main steps inline, so they work with no internet; the link opens the longer
+  [Bluetooth setup and recovery](REFERENCE.md#bluetooth-for-home-assistant) guide and needs internet.
 
 ## Troubleshooting
 

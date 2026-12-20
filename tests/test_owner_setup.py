@@ -33,6 +33,20 @@ class OwnerSetupTests(unittest.TestCase):
             self.assertTrue(result["storage"]["path"])
             self.assertEqual({item["id"] for item in result["features"]}, {"displays", "bluetooth", "backup", "history"})
 
+    def test_bluetooth_help_is_offline_and_the_docs_link_points_at_a_real_heading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); (root / "config").mkdir()
+            features = {item["id"]: item for item in owner_setup.read(root, directory)["features"]}
+        bluetooth = features["bluetooth"]
+        self.assertGreaterEqual(len(bluetooth["help"]), 3)
+        self.assertTrue(any("Devices & services" in line for line in bluetooth["help"]))
+        self.assertTrue(any("bluetoothctl list" in line for line in bluetooth["help"]))
+        self.assertTrue(bluetooth["guide"].endswith("/docs/REFERENCE.md#bluetooth-for-home-assistant"))
+        self.assertEqual(features["backup"]["tab"], "backups")
+        self.assertNotIn("field", features["backup"])
+        reference = (Path(__file__).resolve().parents[1] / "docs" / "REFERENCE.md").read_text()
+        self.assertIn("\n#### Bluetooth for Home Assistant\n", reference)
+
     def test_first_can_observation_is_only_a_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); (root / "config").mkdir()

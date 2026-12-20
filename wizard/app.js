@@ -97,6 +97,25 @@ const URL_RE=/^https?:\/\/[A-Za-z0-9_.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9_.\/-]*)?$/;
 const IFACE_RE=/^[A-Za-z][A-Za-z0-9_.-]{0,14}$/;
 const labelOf=(list,value)=>{const c=list.find(x=>x[0]===value);return c?c[1]:value};
 const field=(id,label,value,help)=>{const error=state.fieldErrors[id],described=[help&&`${id}-help`,error&&`${id}-error`].filter(Boolean).join(' ');return `<label for="${id}">${label}</label><input id="${id}" value="${esc(value)}"${described?` aria-describedby="${described}"`:''}${error?' aria-invalid="true"':''}>${help?`<p class="hint" id="${id}-help">${help}</p>`:''}${error?`<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>`:''}`};
+const OTHER_CHOICE='__other__';
+const boatTypeChoices=['Sailing yacht','Motor vessel','Motor yacht','Catamaran','Power catamaran','Trimaran','Trawler','Sportfisher','Fishing boat','Narrowboat','Houseboat','RIB','Workboat'];
+const choiceIds=['BOAT_TYPE','BOAT_TIMEZONE','SOCKETCAN_INTERFACE','VESSELSTACK_UNTRUSTED_INTERFACE'];
+function timeZoneChoices(){
+  try {
+    const zones=Intl.supportedValuesOf('timeZone');
+    if(!Array.isArray(zones)||!zones.length) return [];
+    return zones.includes('UTC')?[...zones]:['UTC',...zones];
+  } catch { return []; }
+}
+const interfaceChoices=keep=>(Array.isArray(state.system?.interfaces)?state.system.interfaces:[]).filter(name=>typeof name==='string'&&keep(name));
+// A list of choices plus "Other…". The text input keeps the field id, so saving,
+// drafts and validation read the same value as before. No list means the plain input.
+const choiceField=(id,label,options,value,help)=>{
+  if(!options.length) return field(id,label,value,help);
+  const error=state.fieldErrors[id],described=[help&&`${id}-help`,error&&`${id}-error`].filter(Boolean).join(' ');
+  const other=!options.includes(value),aria=`${described?` aria-describedby="${described}"`:''}${error?' aria-invalid="true"':''}`;
+  return `<label for="${id}-choice">${label}</label><div class="select-wrap"><select id="${id}-choice"${aria}>${options.map(o=>`<option value="${esc(o)}"${o===value?' selected':''}>${esc(o)}</option>`).join('')}<option value="${OTHER_CHOICE}"${other?' selected':''}>Other…</option></select></div><input id="${id}" aria-label="${esc(label)}, other" value="${esc(value)}"${other?'':' hidden'}${aria}>${help?`<p class="hint" id="${id}-help">${help}</p>`:''}${error?`<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>`:''}`;
+};
 const pwField=(id,label,required=false)=>`<label for="${id}">${label}</label><input id="${id}" type="password" autocomplete="new-password"${required?' required':''} value="${esc(state.secrets[id])}">`;
 const selectField = (id, label, list, value) => {
   const error = state.fieldErrors[id];
@@ -139,8 +158,8 @@ function boatPage() {
   const v = state.values;
   return `<h2 tabindex="-1">Your boat</h2>
     <div class="grid"><div>${field('BOAT_NAME','Boat name',v.BOAT_NAME)}
-    ${field('BOAT_TYPE','Boat type',v.BOAT_TYPE,'Use a description such as motorboat or sailing yacht.')}</div>
-    <div>${field('BOAT_TIMEZONE','Time zone',v.BOAT_TIMEZONE,'Use a name such as <code>Europe/Lisbon</code>.')}
+    ${choiceField('BOAT_TYPE','Boat type',boatTypeChoices,v.BOAT_TYPE,'Choose the closest match. Choose Other to describe it yourself.')}</div>
+    <div>${(zones=>choiceField('BOAT_TIMEZONE','Time zone',zones,v.BOAT_TIMEZONE,zones.length?'Choose where your boat spends most of its time. Not listed? Choose Other… to type a name such as <code>Europe/Lisbon</code>.':'Use a name such as <code>Europe/Lisbon</code>.'))(timeZoneChoices())}
     ${selectField('BOAT_UNITS','Display units',unitChoices,v.BOAT_UNITS)}
     <p class="hint">Speeds stay in knots and distances in nautical miles.</p></div></div>
     <h3>Check this Pi</h3><div id="system-check" aria-live="polite">${systemCheck()}</div>
@@ -183,11 +202,11 @@ function advancedSettings() {
     ${checkChoice('SIGNALK_DATAPATH_AUTOCONFIG','Save readings for your history and dashboard','Let VesselStack connect Signal K to InfluxDB and set up your NMEA 2000 adapter if you selected one.')}
     ${checkChoice('SIGNALK_MARINE_BUNDLE','Add marine apps and an anchor alarm','Off by default. Includes an automatic logbook, KIP, Freeboard-SK and NMEA 0183 on port <code>10110</code> for chartplotter apps. You need internet access during installation.')}` : ''}
     <h3>Instrument connections</h3>
-    ${field('SOCKETCAN_INTERFACE','NMEA 2000 adapter name',v.SOCKETCAN_INTERFACE ?? 'can0','Install the driver and check that the adapter appears before you enable NMEA 2000. Check for USB AIS receivers under <code>/dev/bus/usb</code>.')}
+    ${choiceField('SOCKETCAN_INTERFACE','NMEA 2000 adapter name',interfaceChoices(n=>/^v?can[0-9]{1,3}$/.test(n)),v.SOCKETCAN_INTERFACE ?? 'can0','Install the driver and check that the adapter appears before you enable NMEA 2000. Check for USB AIS receivers under <code>/dev/bus/usb</code>.')}
     <h3>Firewall</h3>
     ${checkChoice('VESSELSTACK_FIREWALL_ENABLE','Block access over an untrusted connection','Off by default. Check the connection name first. Make sure you can still reach your boat computer another way, such as Ethernet.')}
     <div id="iface-row"${v.VESSELSTACK_FIREWALL_ENABLE==='true'?'':' hidden'}>
-    ${field('VESSELSTACK_UNTRUSTED_INTERFACE','Connection to block',v.VESSELSTACK_UNTRUSTED_INTERFACE,'Wi-Fi is usually <code>wlan0</code>. Ethernet is usually <code>eth0</code>.')}</div>
+    ${choiceField('VESSELSTACK_UNTRUSTED_INTERFACE','Connection to block',interfaceChoices(n=>IFACE_RE.test(n)&&!/^v?can/.test(n)),v.VESSELSTACK_UNTRUSTED_INTERFACE,'Wi-Fi is usually <code>wlan0</code>. Ethernet is usually <code>eth0</code>.')}</div>
     <h3>Dashboard access notes</h3>
     <p class="hint">Signal K can still be reached on every network when dashboards are local, so use strict firewall rules to limit access. Boat Chat requires sign-in. The Control Panel has its own access choice.</p>
     <p class="hint">After installation, change dashboard access with <code>sudo vesselstackctl lan</code>. In Control Panel settings, choose Save, then Apply if prompted. The setup wizard keeps your firewall rules in place.</p>
@@ -309,6 +328,26 @@ async function loadSystem() {
       persist();
     }
     state.sysStatus = "ok";
+    if (state.step === 2 && state.system.interfaces?.length) {
+      // The adapter and connection lists arrived after this page was drawn.
+      // Keep the cursor, any typed text and the visible message across the redraw.
+      const active = document.activeElement;
+      const focusId = active?.id && panel.contains(active) ? active.id : "";
+      const selStart = Number.isInteger(active?.selectionStart) ? active.selectionStart : null;
+      const selEnd = Number.isInteger(active?.selectionEnd) ? active.selectionEnd : null;
+      const shown = { className: status.className, text: status.textContent };
+      sync();
+      state.advancedOpen = Boolean(document.querySelector("#advanced")?.open);
+      draw();
+      status.className = shown.className;
+      status.textContent = shown.text;
+      if (focusId) {
+        const again = document.getElementById(focusId);
+        const target = again?.hidden ? document.getElementById(focusId + "-choice") : again;
+        target?.focus();
+        try { if (selStart !== null && selEnd !== null && target === again) again.setSelectionRange(selStart, selEnd); } catch {}
+      }
+    }
   } catch { state.sysStatus = "failed"; }
   const check = document.getElementById("system-check");
   if (check) check.innerHTML = systemCheck();
@@ -410,7 +449,7 @@ function focusField(id) {
   }
   const details = input?.closest("details");
   if (details) details.open = true;
-  input?.focus();
+  (input?.hidden ? document.getElementById(id + "-choice") : input)?.focus();
 }
 
 function showProgress() {
@@ -475,6 +514,14 @@ function draw() {
     warning.innerHTML = lanWarning();
     warning.hidden = !warning.innerHTML;
     document.querySelector("#iface-row").hidden = !firewall.checked;
+  }
+  for (const id of choiceIds) {
+    const choice = document.getElementById(id + "-choice"), input = document.getElementById(id);
+    choice?.addEventListener("change", () => {
+      if (choice.value === OTHER_CHOICE) { input.hidden = false; input.focus(); input.select(); }
+      else { input.hidden = true; input.value = choice.value; }
+      if (id === "VESSELSTACK_UNTRUSTED_INTERFACE" && lan) refreshNetwork();
+    });
   }
   if (lan) {
     lan.addEventListener("change", refreshNetwork);
