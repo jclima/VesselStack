@@ -5,6 +5,23 @@ Semantic Versioning.
 
 ## Unreleased
 
+No unreleased changes.
+
+## 0.18.0 - 2026-12-20
+
+- **Upgrade notes and known limits.** No stored setting names, values or
+  settings-file format change, and there is no data migration. Rollback is the
+  normal one: reinstall the previous release. On an installed system the
+  **Backups** tab now shows the last scheduled backup result, which it never
+  showed before. Asking Signal K for read access still needs one terminal
+  command (`sudo vesselstackctl signalk-token request`). The setup wizard and
+  Settings screenshots in the documentation predate the choice lists. Verified
+  so far: the Python suite and Control Panel page scripts on macOS, and GitHub
+  CI (test, service-integration, displays-esphome-config, readme-policy) with
+  the Linux steps repeated on a local ARM64 Ubuntu machine. Nothing in this
+  release has been run on a Raspberry Pi, phone or boat yet; see
+  [validation](VALIDATION.md#0180-release-validation). Rebuild offline bundles
+  for this version.
 - **Settings offer choices instead of blank boxes.** Boat type, Boat Chat
   models (by provider), Ollama address, AWS region, low-battery voltage, alert
   repeat and stale-data times, Signal K and AIS-catcher versions, CAN speed,

@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-For an exact, checksum-verified installer, download the pinned 0.17.0
+For an exact, checksum-verified installer, download the pinned 0.18.0
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.17.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.17.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.18.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.18.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,7 +290,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. See the [0.17.0 validation results](../VALIDATION.md#0170-release-validation).
+> follows GitHub Latest. See the [0.18.0 validation results](../VALIDATION.md#0180-release-validation).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian

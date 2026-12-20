@@ -111,20 +111,27 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### 0.17.0
+### 0.18.0
 
-On an existing installation, open **Apps → Set up secure app access** to try
-HTTPS before switching. Check instruments that connect directly to Signal K,
-including any that are switched off. Once secure access is on, install Dockge
-from **App Store → Advanced**. It can control the entire boat computer.
+Control Panel Settings, the browser setup wizard and Boat Chat Settings now
+offer choices instead of blank fields, and Home has a status-only **Finish
+setup** card. Shortening how long raw readings are kept, or widening a service
+address, asks you to confirm first. The **Backups** tab now shows the last
+scheduled backup result on installed systems. No stored setting names or values
+change and there is no data migration. Roll back by reinstalling the previous
+release.
 
-Keep a verified backup and independent instruments available during maintenance.
-Upgrades preserve your backup schedule. New installations leave it off.
-Rebuild offline bundles for this version.
+Asking Signal K for read access still needs one terminal command, and the
+setup wizard and Settings screenshots in the documentation predate the choice
+lists. This release passed the automated checks only; it has not yet been run
+on a Raspberry Pi, phone or boat. Keep a verified backup and independent
+instruments available during maintenance. Rebuild offline bundles for this
+version.
 
-Read the [release notes](CHANGELOG.md#0170---2026-12-18),
-[upgrade guide](docs/UPDATING.md#upgrading-to-0170) and
-[validation results](VALIDATION.md#0170-release-validation).
+Read the [release notes](CHANGELOG.md#0180---2026-12-20),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0180) and
+[validation results](VALIDATION.md#0180-release-validation). The
+[0.17.0 notes](CHANGELOG.md#0170---2026-12-18) cover secure app access and Dockge.
 
 In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the

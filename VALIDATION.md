@@ -1,5 +1,18 @@
 # Validation
 
+## 0.18.0 release validation
+
+**Automated checks.** The full Python suite and the Control Panel page scripts
+passed on macOS. GitHub CI passed on the merged change (test,
+service-integration, displays-esphome-config and readme-policy), and the Linux
+steps also ran on a local ARM64 Ubuntu machine.
+
+**Pending.** No part of this release has run on a Raspberry Pi yet: the
+upgrade from 0.17.0, the Finish setup card, the Backups tab's last scheduled
+backup result on an installed system and the new choice lists on a phone are
+pending. Tag signing and release asset checks are done by the owner at
+publication. Rebuild offline bundles for 0.18.0.
+
 ## 0.17.0 release validation
 
 **Offline migration.** An isolated ARM64 Debian 12 machine ran the candidate
