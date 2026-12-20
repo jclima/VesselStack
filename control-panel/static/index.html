@@ -80,6 +80,7 @@
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections">More</summary>
           <div class="tabs-more-menu">
+            <button id="tab-containers" data-tab="containers" type="button">Containers</button>
             <button id="tab-settings" data-tab="settings" type="button">Settings</button>
             <button id="tab-backups" data-tab="backups" type="button">Backups</button>
             <button id="tab-displays" data-tab="displays" type="button">Displays</button>
@@ -120,6 +121,7 @@
             <button type="button" data-app-view="store" aria-pressed="false">App Store</button>
           </div>
         </div>
+        <p class="small">Looking for individual services? <button type="button" class="linklike" data-tab-link="containers">View containers</button></p>
         <div id="apps-toolbar" class="apps-toolbar">
           <p id="apps-view-note" role="status">Checking apps…</p>
           <label class="sr" for="apps-search">Search apps</label>
@@ -130,6 +132,33 @@
         <div id="dockge-setup-next" class="banner ok dockge-next" hidden role="status"></div>
         <div id="apps-grid" class="apps-grid" aria-live="polite"><p class="muted">Checking apps…</p></div>
         <section id="app-detail" class="card app-detail" hidden aria-labelledby="app-detail-title"></section>
+      </section>
+
+      <section id="containers" class="tab-panel" hidden>
+        <div class="pagehead containers-head">
+          <div>
+            <h1 tabindex="-1">Containers</h1>
+            <p>See which services are running on your boat computer.</p>
+          </div>
+          <button type="button" id="containers-refresh" class="primary">Refresh</button>
+        </div>
+        <section class="card containers-summary" aria-label="Container summary">
+          <div id="containers-summary-text" role="status">Checking containers…</div>
+          <div id="containers-refreshed" class="small muted"></div>
+        </section>
+        <div class="containers-toolbar">
+          <label class="sr" for="containers-search">Search containers</label>
+          <input id="containers-search" type="search" placeholder="Search containers" autocomplete="off">
+          <label class="container-filter">Show
+            <select id="containers-filter">
+              <option value="all">All containers</option>
+              <option value="running">Running</option>
+              <option value="attention">Needs attention</option>
+            </select>
+          </label>
+        </div>
+        <div id="containers-notice" class="banner info" hidden role="status"></div>
+        <div id="containers-list" class="containers-list"><p class="muted">Checking containers…</p></div>
       </section>
 
       <section id="equipment" class="tab-panel" hidden>

@@ -51,6 +51,7 @@ const state = {
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
   secureAccess: { data: null, loading: false, request: 0, error: "" },
   backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
+  containers: { items: [], loading: false, request: 0, query: "", filter: "all", expanded: new Set(), events: new Map(), stale: false, refreshedAt: "" },
 };
 
 const IDLE_POLL_MS = 15000;
@@ -482,6 +483,7 @@ function lock(force = false) {
   $("#backup-settings-note").textContent = "";
   state.components = [];
   state.apps = { items: [], view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: state.apps.request + 1, detailsRequest: state.apps.detailsRequest + 1, returnFocus: null, eventQuery: "" };
+  state.containers = { items: [], loading: false, request: state.containers.request + 1, query: "", filter: "all", expanded: new Set(), events: new Map(), stale: false, refreshedAt: "" };
   state.status = null;
   state.releases = [];
   state.releaseChecked = false;
@@ -509,6 +511,14 @@ function lock(force = false) {
   $("#release-result").innerHTML = "";
   $("#apps-search").value = ""; $("#app-detail").innerHTML = ""; appNotice("");
   $("#apps-grid").innerHTML = "<p class=\"muted\">Checking apps…</p>";
+  $("#containers-refresh").disabled = false;
+  $("#containers-list").setAttribute("aria-busy", "false");
+  $("#containers-search").value = "";
+  $("#containers-filter").value = "all";
+  $("#containers-notice").hidden = true;
+  $("#containers-summary-text").textContent = "Checking containers…";
+  $("#containers-refreshed").textContent = "";
+  $("#containers-list").innerHTML = "<p class=\"muted\">Checking containers…</p>";
   $("#app-detail").hidden = true;
   resetDisplays();
   clearTimeout(pairing.timer);
@@ -563,7 +573,7 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps", "containers", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
     else {
       if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
@@ -880,9 +890,163 @@ function selectTab(name, options = {}) {
     loadApps();
     if (state.apps.selected) loadAppDetails(state.apps.selected);
   }
+  if (name === "containers") loadContainers();
   if (name === "backups") loadBackups();
   if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
   if (name === "home" && typeof loadFirstRun === "function") loadFirstRun();
+}
+
+function containerState(item) {
+  if (item.state === "running") {
+    if (item.health === "unhealthy") return ["Unhealthy", "danger"];
+    if (item.health === "starting") return ["Starting", "unknown"];
+    return [item.health === "healthy" ? "Healthy" : "Running", "running"];
+  }
+  return [({ exited: "Stopped", dead: "Failed", paused: "Paused", restarting: "Restarting",
+    created: "Not started", removing: "Removing" })[item.state] || "Unknown", "danger"];
+}
+
+function containerVisible(item) {
+  const { query, filter } = state.containers;
+  if (filter === "running" && item.state !== "running") return false;
+  if (filter === "attention" && containerState(item)[1] !== "danger") return false;
+  return [item.name, item.label, item.description, item.image].some((value) =>
+    String(value || "").toLowerCase().includes(query.trim().toLowerCase()));
+}
+
+function containerDetails(item) {
+  const c = state.containers;
+  const id = escapeHtml(item.id);
+  const managed = item.group === "core" && item.id;
+  const metrics = [
+    ["Uptime", item.uptime_seconds == null ? null : formatAppUptime(item.uptime_seconds).replace(" uptime", "")],
+    ["CPU", item.cpu_percent == null ? null : `${item.cpu_percent}%`],
+    ["Memory", item.memory_mb == null ? null : `${item.memory_estimated ? "≈ " : ""}${item.memory_mb} MB`],
+    ["Restarts", item.restarts],
+  ];
+  const buttons = managed && !c.stale ? (item.actions || []).filter(action =>
+    ["start","stop","restart","update"].includes(action)).map(action =>
+    `<button type="button" data-container-action="${action}" data-container-id="${id}"
+       data-fk="container-${id}-${action}" ${state.busy ? "disabled" : ""}>${action === "update" ? "Change version" : action[0].toUpperCase() + action.slice(1)}</button>`).join("") : "";
+  const event = c.events.get(item.name);
+  const history = item.id && item.group !== "other" ? `
+    <div class="container-events">
+      <button type="button" class="linklike" data-container-events="${escapeHtml(item.name)}" data-fk="events-${id}">
+        ${event ? "Refresh recent events" : "Check recent events"}</button>
+      ${event ? `<p role="status" class="small">${escapeHtml(event.message)}</p>` : ""}
+    </div>` : "";
+  const guidance = item.group === "other" ? "Read-only here. Use the tool that created this container to manage it."
+    : item.id === "dockge" ? "Dockge manages custom projects. VesselStack looks after the boat’s built-in services."
+    : item.description;
+  return `<div class="container-detail">
+    <p>${escapeHtml(guidance)}</p>
+    <dl class="container-metrics">${metrics.map(([label,value]) =>
+      `<div><dt>${label}</dt><dd>${escapeHtml(value ?? "Unavailable")}</dd></div>`).join("")}</dl>
+    ${item.memory_estimated ? '<p class="small muted">Memory is estimated from running processes. Shared memory may count more than once.</p>' : ""}
+    <p class="small">Container <span class="mono">${escapeHtml(item.name)}</span></p>
+    <p class="small">Image <span class="mono">${escapeHtml(item.image || "Unavailable")}</span></p>
+    ${item.release_version ? `<p class="small">Included with VesselStack · ${escapeHtml(item.release_version)}
+      ${item.update_available === true ? '<strong class="container-update">Newer version available</strong>' : ""}</p>` : ""}
+    ${history}
+    <div class="container-actions">${buttons}${item.group === "addon" ?
+      '<button type="button" data-tab-link="apps">Go to Apps</button>' : ""}</div>
+  </div>`;
+}
+
+function containerCard(item) {
+  const [status,tone] = containerState(item);
+  const expanded = state.containers.expanded.has(item.name);
+  const subtitle = item.uptime_seconds != null && item.state === "running" ?
+    formatAppUptime(item.uptime_seconds) : item.name;
+  return `<article class="container-card">
+    <button type="button" class="container-summary" data-container-toggle="${escapeHtml(item.name)}"
+      data-fk="toggle-${escapeHtml(item.name)}" aria-expanded="${expanded}">
+      <span class="container-dot ${tone}" aria-hidden="true"></span>
+      <span class="container-title"><strong>${escapeHtml(item.label || item.name)}</strong>
+        <span class="small muted">${escapeHtml(subtitle)}</span></span>
+      <span class="container-usage">${item.cpu_percent == null ? "" : escapeHtml(item.cpu_percent) + "% CPU"}</span>
+      <span class="container-usage">${item.memory_mb == null ? "" : (item.memory_estimated ? "≈ " : "") + escapeHtml(item.memory_mb) + " MB"}</span>
+      <span class="container-state ${tone}">${status}</span>
+      <span class="container-chevron" aria-hidden="true">${expanded ? "−" : "+"}</span>
+    </button>${expanded ? containerDetails(item) : ""}
+  </article>`;
+}
+
+function renderContainers() {
+  const c = state.containers;
+  const root = $("#containers-list");
+  const focus = root.contains?.(document.activeElement) && document.activeElement?.dataset?.fk;
+  const running = c.items.filter(item => item.state === "running").length;
+  const attention = c.items.filter(item => containerState(item)[1] === "danger").length;
+  $("#containers-summary-text").textContent = c.refreshedAt ?
+    `${running} of ${c.items.length} running${attention ? " · " + attention + (attention === 1 ? " needs attention" : " need attention") : ""}` : "Checking containers…";
+  $("#containers-refreshed").textContent = c.refreshedAt ?
+    `Updated ${new Date(c.refreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+  const empty = !c.items.length ? "No Docker containers found on this computer."
+    : c.filter === "attention" && !c.query.trim() ? "No containers need attention."
+    : "No matches. Try a different name or filter.";
+  const groups = [["core", "VesselStack services"], ["addon", "Optional apps"], ["other", "Other containers"]];
+  const visible = c.items.filter(containerVisible);
+  root.innerHTML = groups.map(([key,label]) => {
+    const rows = visible.filter(item => item.group === key);
+    return rows.length ? `<h2 class="containers-group-heading">${label}</h2><div class="container-group">${rows.map(containerCard).join("")}</div>` : "";
+  }).join("") || `<p class="muted">${c.refreshedAt ? empty : ""}</p>`;
+  if (focus) [...root.querySelectorAll("[data-fk]")].find(btn => btn.dataset.fk === focus)?.focus({preventScroll:true});
+}
+
+async function containerEvents(item) {
+  const c = state.containers;
+  if (!item?.id || item.group === "other" || c.events.get(item.name)?.loading) return;
+  c.events.set(item.name, {loading:true, message:"Checking the last 10 minutes…"});
+  renderContainers();
+  try {
+    const data = await api(`/api/apps/${encodeURIComponent(item.id)}/details`);
+    const checked = new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+    const summary = data.events?.length ? data.events.join(" · ") : "No recognized events in the preceding 10 minutes.";
+    c.events.set(item.name, {message:`Checked ${checked} · ${summary}`});
+  } catch (error) {
+    if (c !== state.containers) return;
+    if (error.status === 401) return requireReauth("Your session ended.");
+    c.events.set(item.name, {message:"Couldn’t read recent events. Try again."});
+  }
+  if (c === state.containers && signedIn()) renderContainers();
+}
+
+async function loadContainers() {
+  if (!signedIn() || $("#containers")?.hidden) return;
+  if (state.containers.loading) return;
+  const request = ++state.containers.request;
+  state.containers.loading = true;
+  $("#containers-refresh").disabled = true;
+  $("#containers-list").setAttribute("aria-busy", "true");
+  try {
+    const data = await api("/api/containers");
+    if (request !== state.containers.request || !signedIn()) return;
+    if (!Array.isArray(data.containers)) throw new Error("Missing inventory");
+    state.containers.stale = false;
+    state.containers.items = data.containers;
+    const names = new Set(data.containers.map(item => item.name));
+    for (const key of state.containers.expanded) if (!names.has(key)) state.containers.expanded.delete(key);
+    for (const key of state.containers.events.keys()) if (!names.has(key)) state.containers.events.delete(key);
+    state.containers.refreshedAt = new Date().toISOString();
+    $("#containers-notice").hidden = true;
+    renderContainers();
+  } catch (error) {
+    if (request !== state.containers.request || !signedIn()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    state.containers.stale = true;
+    renderContainers();
+    if (!state.containers.refreshedAt) $("#containers-summary-text").textContent = "Status unavailable";
+    $("#containers-notice").textContent = state.containers.refreshedAt
+      ? "Showing older information. Refresh before making changes." : "Couldn’t check containers. Try Refresh again.";
+    $("#containers-notice").hidden = false;
+  } finally {
+    if (request === state.containers.request) {
+      state.containers.loading = false;
+      $("#containers-refresh").disabled = false;
+      $("#containers-list").setAttribute("aria-busy", "false");
+    }
+  }
 }
 
 // ---------------------------------------------------------------- Backup & recovery
@@ -2081,7 +2245,9 @@ function jumpToConfiguration(sectionName) {
   section.querySelector("input:not([disabled]), select:not([disabled])")?.focus({ preventScroll: true });
 }
 
-async function runComponent(component, action) {
+async function runComponent(component, action, fromContainers = false) {
+  const initialSession = state.session;
+  const focusKey = fromContainers ? "container-" + component : component;
   const known = state.components.find((item) => item.id === component);
   const name = known ? known.label : component;
   if (action === "update") {
@@ -2092,14 +2258,14 @@ async function runComponent(component, action) {
       intro: known.configured_version ? `Configured version: ${known.configured_version}. ${intro}` : intro,
       items: ["This version is not tested with this VesselStack release. It downloads over the internet.", "The stack stops and restarts for a verified backup. Only this container is recreated for the version change.", "This version stays selected across VesselStack updates."],
       note: "Do this dockside. Restoring the backup reverts the whole VesselStack installation and discards readings and changes made after the backup.",
-      ok: "Back up & update", returnFocus: `[data-fk="${component}-update"]` });
-    if (version && session === state.session && signedIn()) startOperation({ component, action, version, confirmed: true });
+      ok: "Back up & update", returnFocus: `[data-fk="${focusKey}-update"]` });
+    if (version && session === state.session && signedIn() && (!fromContainers || (!state.busy && !state.containers.stale))) startOperation({ component, action, version, confirmed: true });
     return;
   }
   if (["stop", "restart", "remove"].includes(action)) {
-    if (!(await ask({ ...componentConfirm(action, name), returnFocus: `[data-fk="${component}-${action === "remove" ? "more" : action}"]` }))) return;
+    if (!(await ask({ ...componentConfirm(action, name), returnFocus: `[data-fk="${focusKey}-${action === "remove" ? "more" : action}"]` }))) return;
   }
-  startOperation({ component, action });
+  if (initialSession === state.session && (!fromContainers || (signedIn() && !state.busy && !state.containers.stale))) startOperation({ component, action });
 }
 
 // ---------------------------------------------------------------- operations and the result banner
@@ -2385,6 +2551,7 @@ async function refreshStatus() {
     if (state.connection === "disconnected" && !$("#apps").hidden) loadApps();
     setConnection("connected");
     renderOperation(data.operation);
+    if ($("#containers")?.hidden === false && !state.busy && !document.hidden) loadContainers();
     if (!state.operationRunning) schedulePoll(IDLE_POLL_MS);
   } catch (error) {
     if (session !== state.session || !signedIn()) return;
@@ -3299,7 +3466,7 @@ async function discardEdits() {
 function setBusy(busy) {
   state.busy = busy;
   state.operationRunning = busy;
-  $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-app-action], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
+  $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-app-action], [data-container-action], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
   $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true" || control.dataset.transportLocked === "true"; });
   updateReleaseControls();
   updateConfigStatus();
@@ -4753,6 +4920,24 @@ $$("#backups input, #backups select").forEach((control) => control.addEventListe
 }));
 
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
+$("#containers-refresh")?.addEventListener("click", () => loadContainers());
+$("#containers-search")?.addEventListener("input", (event) => { state.containers.query = event.target.value; renderContainers(); });
+$("#containers-filter")?.addEventListener("change", (event) => { state.containers.filter = event.target.value; renderContainers(); });
+$("#containers")?.addEventListener("click", (event) => {
+  const toggle = event.target.closest?.("[data-container-toggle]");
+  if (toggle) {
+    const key = toggle.dataset.containerToggle;
+    if (state.containers.expanded.has(key)) state.containers.expanded.delete(key); else state.containers.expanded.add(key);
+    renderContainers();
+    return;
+  }
+  const action = event.target.closest?.("[data-container-action]");
+  const events = event.target.closest?.("[data-container-events]");
+  if (events) return containerEvents(state.containers.items.find(item => item.name === events.dataset.containerEvents));
+  if (!action || state.busy || state.containers.stale) return;
+  const item = state.containers.items.find(row => row.group === "core" && row.id === action.dataset.containerId);
+  if (item?.actions?.includes(action.dataset.containerAction)) runComponent(item.id, action.dataset.containerAction, true);
+});
 $("#apps")?.addEventListener("click", (event) => {
   const secureAccess = event.target.closest?.("[data-secure-access-open]");
   if (secureAccess) { selectTab("settings", { focus: true }); setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0); return; }

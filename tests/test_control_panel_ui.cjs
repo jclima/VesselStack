@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, containerCard, renderContainers, loadContainers, containerEvents };';
 const nodes = new Map();
 
 const documentListeners = {};
@@ -34,6 +34,7 @@ const makeNode = () => ({
   querySelector() { return null; }, querySelectorAll() { return []; }, isConnected: true, children: [], replaceChildren(...items) { this.children = items; },
 });
 const node = (id) => nodes.get(id) || nodes.set(id, makeNode()).get(id);
+node('#containers').hidden = true; // The Containers tab starts hidden in index.html.
 const fields = {};
 const formControls = [];
 const clearBoxes = [];
@@ -627,6 +628,40 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await ui.applyConfiguration(); await tick();
     assert.equal(requests[1][0], '/api/action');
     assert.equal(node('#savebar').hidden, true);
+  }
+
+  // A service name must never authorize controls on an unrelated project.
+  {
+    const saved = ui.state.containers;
+    const svc = { id: 'grafana', label: 'Grafana', name: 'vesselstack-grafana', group: 'core',
+      state: 'running', health: 'healthy', actions: ['stop', 'restart', 'update'], uptime_seconds: 3600,
+      memory_mb: 16, cpu_percent: 0, restarts: 0, image: 'example/grafana:1' };
+    const addon = { ...svc, label: 'Dockge', id: 'dockge', group: 'addon', name: 'vesselstack-addon-dockge' };
+    const custom = { ...svc, name: 'custom', label: '<unsafe>', group: 'other', state: 'exited', health: null };
+    ui.state.containers = { ...saved, items: [svc, addon, custom], refreshedAt: '2026-01-01T00:00:00Z',
+      expanded: new Set([svc.name, addon.name, custom.name]), events: new Map() };
+    ui.renderContainers();
+    const html = node('#containers-list').innerHTML;
+    assert.match(html, /1h 0m/);
+    assert.match(html, /16 MB/);
+    assert.match(html, /0% CPU/);
+    assert.match(html, /Check recent events/);
+    assert.match(html, /Change version/);
+    assert.match(html, /&lt;unsafe&gt;/);
+    assert.doesNotMatch(ui.containerCard(custom), /data-container-action|data-container-events|<unsafe>/);
+    assert.doesNotMatch(ui.containerCard(addon), /data-container-action/);
+    ui.state.containers.filter = 'attention';
+    ui.renderContainers();
+    assert.doesNotMatch(node('#containers-list').innerHTML, /Dockge|vesselstack-grafana/);
+    assert.match(node('#containers-list').innerHTML, /Stopped/);
+    ui.state.containers.filter = 'all';
+    ui.state.containers.query = 'DOCK';
+    ui.renderContainers();
+    assert.match(node('#containers-list').innerHTML, /Go to Apps/);
+    assert.doesNotMatch(node('#containers-list').innerHTML, /vesselstack-grafana/);
+    ui.state.containers.stale = true;
+    assert.doesNotMatch(ui.containerCard(svc), /data-container-action/);
+    ui.state.containers = saved;
   }
 
   // ---- components: names, statuses, menu, configure -----------------------

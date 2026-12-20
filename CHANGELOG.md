@@ -5,6 +5,10 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Containers** shows running and stopped Docker services, local resource
+  usage and image versions. Use existing service controls for managed apps.
+  Custom projects stay read-only. See the [Control Panel guide](docs/CONTROL_PANEL.md#containers).
+
 - **Settings offer choices instead of blank boxes.** Boat type, Boat Chat
   models (by provider), Ollama address, AWS region, low-battery voltage, alert
   repeat and stale-data times, Signal K and AIS-catcher versions, CAN speed,
