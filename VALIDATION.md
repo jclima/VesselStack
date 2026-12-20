@@ -7,11 +7,57 @@ passed on macOS. GitHub CI passed on the merged change (test,
 service-integration, displays-esphome-config and readme-policy), and the Linux
 steps also ran on a local ARM64 Ubuntu machine.
 
-**Pending.** No part of this release has run on a Raspberry Pi yet: the
-upgrade from 0.17.0, the Finish setup card, the Backups tab's last scheduled
-backup result on an installed system and the new choice lists on a phone are
-pending. Tag signing and release asset checks are done by the owner at
-publication. Rebuild offline bundles for 0.18.0.
+**Lab Raspberry Pi upgrade, December 19.** The lab Raspberry Pi (64-bit,
+Wi-Fi only) was upgraded from 0.17.0 to 0.18.0 using the exact files of the
+draft release for the signed tag v0.18.0 (commit 6ea2c84).
+`./scripts/deliver.py verify v0.18.0` passed against the draft, and the
+downloaded assets matched the published sha256 values on the workstation and on
+the Pi. The pinned installer, run with a local tarball and `--yes`, verified the
+sha256 pin and the release commit and reported the migration path as supported
+with 0 migration steps. `vesselstackctl update` then refused because the
+configured backup drive was not mounted and printed "Nothing was changed"; the
+installed version and all settings files were confirmed unchanged. With the
+owner's approval, `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=true vesselstackctl update
+<release dir>` completed with exit 0 in about 4.5 minutes. The pre-update
+backup (about 81 MiB, written to the system disk) passed `verify-backup`. The
+override was not saved to any settings file.
+
+**After the upgrade.** The version was 0.18.0 and `doctor` reported RESULT
+healthy. No unit was failed after the next telemetry indexer run, and the
+Control Panel and Boat Chat journals held no warnings. The settings key sets
+were identical to before; only the version entries and `HOMEPAGE_ALLOWED_HOSTS`
+changed value. Eight of 11 config files were byte-identical.
+
+**Control Panel API checks (read-only, on the Pi).** `/api/status` returned 200
+with 0.18.0. `/api/config` returned 109 fields in about 0.28 s on the first call
+and about 0.015 s once warm. The discovered options were the network interfaces
+wlan0 and eth0, the CAN interfaces can0 and vcan0 and 448 time zones. Five
+backup settings were tagged for the Backups tab. `/api/first-run` took 0.74 s on
+the first call and about 0.01 s afterwards; it reported the passphrase and
+accounts done, Signal K "waiting for you to approve", and backup and reading
+unknown. Static assets were served.
+
+**Observations (not release blockers).**
+
+- The update itself filed a Signal K read-access request, which was left
+  unapproved.
+- The Finish setup card reports the backup drive as not mounted even right after
+  a pre-update backup was written into that folder on the system disk.
+- One telemetry indexer timer run during the update window failed and left the
+  unit failed until its next run 30 minutes later, which succeeded.
+- `scripts/deliver.py deploy` refuses draft and pre-release releases, so it
+  could not be used for this test. The draft was installed through the pinned
+  installer instead.
+- The Pi's Wi-Fi link dropped for about 11 minutes roughly half an hour after
+  the update. The Pi logged no disconnect, did not reboot and showed no
+  throttling. This is not attributed to the release.
+
+**Not validated.** The pages in a browser or on a phone; the Home Assistant
+entity pickers (the lab Pi has no Home Assistant token); an AIS serial device;
+a fresh install, `--web-wizard`, no-prompt install and the offline upgrade
+rehearsals (docs/DEVELOPMENT.md step 6); and any boat. Tag signing and release
+asset checks remain with the owner at publication. Rebuild offline bundles for
+0.18.0.
 
 ## 0.17.0 release validation
 

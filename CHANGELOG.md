@@ -5,7 +5,11 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+- **Documentation.** Recorded the 0.18.0 upgrade validation on the lab
+  Raspberry Pi in [VALIDATION.md](VALIDATION.md#0180-release-validation). The
+  upgrade from 0.17.0 passed. Browser and phone pages, Home Assistant entity
+  pickers, an AIS serial device, fresh installs, offline upgrade rehearsals and
+  any boat are not validated yet.
 
 ## 0.18.0 - 2026-12-20
 

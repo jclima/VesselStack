@@ -123,8 +123,9 @@ release.
 
 Asking Signal K for read access still needs one terminal command, and the
 setup wizard and Settings screenshots in the documentation predate the choice
-lists. This release passed the automated checks only; it has not yet been run
-on a Raspberry Pi, phone or boat. Keep a verified backup and independent
+lists. The upgrade from 0.17.0 has been validated on the lab Raspberry Pi.
+Browser and phone checks, a fresh install and boat validation are still
+pending. Keep a verified backup and independent
 instruments available during maintenance. Rebuild offline bundles for this
 version.
 
