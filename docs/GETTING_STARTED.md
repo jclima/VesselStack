@@ -77,7 +77,9 @@ If a required access value is missing, the wizard returns you to **Who can open 
 
 ![Setup wizard showing the boat and data questions](images/wizard-preflight.png)
 
-On **Your boat**, enter the name, type, time zone and display units. Read **Check this Pi**.
+The screenshot above predates the choice lists: boat type and time zone now appear as lists instead of text boxes.
+
+On **Your boat**, enter the name, then choose your boat type, time zone and display units from the lists. Choose **Other…** in a list to type your own value. Read **Check this Pi**. Under **Advanced** on **Who can open it**, the NMEA 2000 adapter and the connection to block are also lists of what the wizard found on your boat computer. If it found none, you type the name instead.
 **Where your data comes from** covers Signal K, NMEA 2000 and a USB AIS receiver. **Who can open it** covers dashboard access and Control Panel access. The review includes
 the exact choices and keeps secrets hidden:
 

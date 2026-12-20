@@ -59,6 +59,14 @@ class WizardStylesTests(unittest.TestCase):
         for declaration in ("display:block", "margin:.2rem 0", "padding-left:1rem", "text-indent:-1rem", "white-space:pre-wrap", "overflow-wrap:anywhere"):
             self.assertIn(declaration, command_rule.group(1))
 
+    def test_choice_with_other_uses_existing_select_styles_and_hidden_input(self):
+        self.assertIn("[hidden] { display:none !important; }", CSS)
+        self.assertIn("const OTHER_CHOICE='__other__'", APP)
+        for field in ("BOAT_TYPE", "BOAT_TIMEZONE", "SOCKETCAN_INTERFACE", "VESSELSTACK_UNTRUSTED_INTERFACE"):
+            self.assertIn(f"choiceField('{field}'", APP)
+        self.assertIn("Other…", APP)
+        self.assertIn("field('SIGNALK_URL'", APP)
+
     def test_detail_summaries_match_field_label_size(self):
         summary = re.search(r"details > summary \{([^}]*)\}", CSS)
         self.assertIsNotNone(summary)

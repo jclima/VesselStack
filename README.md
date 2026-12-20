@@ -132,6 +132,83 @@ timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the
 Telegram chat bot (`TELEGRAM_ENABLE`).
 
+Settings with a short list of sensible answers (boat type, Boat Chat model,
+battery alert voltage, how long data is kept, listening addresses and similar)
+now offer a picker with an **Other…** entry that reveals the original text box.
+The saved values and the settings file format are unchanged. The listening
+addresses for the data services (InfluxDB, Prometheus and MQTT), Home Assistant,
+Boat Chat and Node-RED use the **This computer only** or **Devices on the boat
+network** choice. Changing the data services or Node-RED from **This computer
+only** to anything else (including a typed address under **Advanced**) asks you
+to confirm first, whether you choose **Save only** or **Save and apply**;
+Cancel sends nothing. The Control Panel's own address (`CONTROL_PANEL_HOST`) is
+deliberately not a choice: it stays the plain text box with its original help,
+because one tap there could expose the privileged panel or lock out an owner who
+is connected over the network. Boat type is one
+list in the setup wizard and in Settings: Sailing yacht, Motor vessel, Motor
+yacht, Catamaran, Power catamaran, Trimaran, Trawler, Sportfisher, Fishing boat,
+Narrowboat, Houseboat, RIB and Workboat.
+
+Settings also offers lists found on the boat computer itself:
+
+- **Timezone** is a searchable box that suggests the system's time zone names as
+  you type. Any saved name outside the list still shows and is kept.
+- **Untrusted network interface** lists the Wi-Fi and Ethernet connections
+  found (for example **Wi-Fi (wlan0)**). **CAN interface** lists the CAN
+  adapters found. **AIS receiver device** offers **Any USB receiver
+  (recommended)**, the default, and each USB serial device found under
+  `/dev/serial/by-id`. **Signal K address** offers Signal K on this boat computer.
+- **Bilge alert entity** and **Shore power alert entity** list your Home
+  Assistant sensors, switches and binary sensors, but only when a Home Assistant
+  address and token are saved and Home Assistant answers. Settings never waits for
+  Home Assistant: the first load shows the text box with a short note while the
+  panel asks in the background (one request at a time, remembered for 30 s), and
+  the list fills in a moment later or when you open Settings again, without
+  touching anything you have typed. The same restricted reader as the equipment
+  pages sends the token, only to an IP address on the boat's own network, and the
+  token is never shown. Otherwise you see the text box and a short note
+  ("Connect Home Assistant to choose from a list." with no token, or that the
+  list is not available right now when Home Assistant did not answer, the
+  address is a host name, or the token was refused).
+- When nothing is found, for example on a Mac, each field keeps its ready-made
+  choice and **Other…**, as before.
+- A blank saved value that means "use the default" now shows that default as
+  chosen instead of **Not set**: alert repeat (60 minutes), stale-data
+  alert (15 minutes), system log size (200 MB) and Prometheus history (30 days).
+  The Signal K and Home Assistant addresses show **Not set** until you choose one,
+  because the panel treats a blank address as not configured. Nothing is written
+  until you save a change, and picking the displayed default again on a blank
+  setting keeps it blank.
+
+Verify with `python3 -B -m unittest tests.test_panel_discovery`. Rollback: revert
+`control-panel/discovery.py` and the Settings page; the saved settings file is
+unchanged either way.
+
+The browser setup wizard now offers choices instead of blank fields. Boat type, time zone (the browser's list of zones), the NMEA 2000 adapter and the connection to block (the CAN and network connections found on the boat computer) are lists with an Other… entry that reveals the original text box. A saved value that is not in a list is shown under Other, never blank. When the wizard finds no connections (for example when run on a Mac), or the browser cannot list time zones, the original text box is shown. The saved `vesselstack.env` is the same for the same answers. Rollback: revert `wizard/app.js` and its tests. Verification: `python3 -B -m unittest tests.test_wizard tests.test_wizard_browser tests.test_wizard_styles`.
+
+Boat Chat Settings now uses choice lists instead of blank fields for answer length (600/1200/2400/4000 tokens), background information limit (4000/8000/12000/18000/24000 characters), command wait time (1 to 10 minutes) and the AWS and Google Cloud regions. The current default is marked recommended, and Other… reveals the exact number or region. A saved value that is not in a list shows as Other with the value visible and is saved unchanged. The Codex and Claude command paths and the Claude per-answer spending limit moved under Advanced. `AWS_REGION` and `AWS_DEFAULT_REGION` remain two separate settings; the second is used only when the first is not set. No stored setting names or values change, and there is no server change. Rollback: revert `boat-chat/static/index.html` and `boat-chat/static/app.js`. Verification: `python3 -m unittest tests.test_boat_chat_settings_presets`.
+
+The Control Panel no longer leaves you at a terminal prompt:
+
+- **Home** has a **Finish setup** card that lists the steps left after install (passphrase, Signal K and Home Assistant owner accounts, Signal K read access, first backup, first reading) as Done, To do, Checking or Couldn't check, each with one link or one instruction. It reports and does not set anything up, and disappears when all are done. It appears at once: the passphrase and backup steps are answered immediately and the slower checks show **Checking…** until they finish (the page asks again every 1.5 s, at most 12 times). Only a real To do or a failure that may pass keeps the card open. Once the slow checks have settled, a later visit uses that result while a refresh runs in the background, so a boat that is fully set up does not see the card come back, and the card is never shown again while every step is Done or Checking. Opening Home sends `GET /api/first-run`, which reads the sign-in settings and the backup status. The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery branch (`electrical/batteries`) and, only when that answers with nothing, the engine subtree (`propulsion`) and three instrument paths (`environment/wind/speedApparent`, `environment/depth/belowTransducer`, `navigation/speedThroughWater`), all within about 8 s. It never reads a position, name or MMSI. The panel sends no Home Assistant request. It also runs `vesselstackctl claim`, which additionally asks each service's public sign-in status with no token (Signal K `/skServer/loginStatus`, Home Assistant `/api/onboarding`). The owner-account step names only what was checked (for example "Owner account found for Home Assistant") and is left out when there is nothing to claim. A native Signal K is outside what VesselStack manages: it does not hold the card open, and the step says Signal K is run separately and its owner account was not checked (an existing Signal K server is not named by `claim` at all, so it is not counted). The reading step claims only what was checked: battery data, or at least one engine, wind, depth or boat-speed reading. When Signal K answers but none of those has a value yet, the reading step is left out and the Signal K step says no readings were seen yet and to open Boat data. `vesselstackctl claim` creates nothing, but it is not strictly read-only: while the saved `VESSELSTACK_DISABLED_COMPONENTS` still lists the retired `heimdall` (spaces inside an item are ignored, as the tool does) it tidies that line in `vesselstack.env`, so the panel does not run it then and shows the step as Couldn't check. On installed systems the Backups card and the Backup step now show the last scheduled backup result, which the panel previously looked for under its working folder. Saving settings forgets the checklist's result, and saving the Home Assistant address or token drops the cached entity list for the old pair. Where a terminal is still the only way (asking Signal K for read access), it says so and shows the command to copy: `sudo vesselstackctl signalk-token request`. New files: `control-panel/first_run.py` and `control-panel/static/first-run.js`; new `GET /api/first-run`.
+- **Boat data** shows the Bluetooth steps inline, so they work with no internet. The link to the longer guide now points at [Bluetooth for Home Assistant](docs/REFERENCE.md#bluetooth-for-home-assistant).
+- After an update that did not finish, the notice leads with **Backup & recovery** (restore in the browser) and keeps `sudo vesselstackctl restore` as the fallback.
+- The backup folder, schedule, time, number of copies and whether scheduled backups may use the system disk are edited only on the **Backups** tab. **Settings** links there. Stored values and the settings file are unchanged.
+- If the install folder is writable by other users, the panel now says so in plain words, and what to do next, instead of dropping the connection; the check is unchanged.
+
+Verify with `python3 -B -m unittest tests.test_first_run tests.test_control_panel tests.test_owner_setup`. Rollback: revert these files; nothing is stored.
+
+**Operational impact.** Shortening **Keep raw data for** asks you to confirm
+first, because raw readings older than the new window are permanently deleted
+when settings are applied. Nothing else changes until you choose **Save and
+apply**.
+
+**Verify.** Open **Settings → Vessel**: **Boat type** shows a list. A saved value
+that is not in a list shows **Other** with the value filled in.
+
+**Rollback.** Pick the previous entry and save again, or reinstall the previous
+release. Stored settings are unaffected either way.
+
 **In 0.17.0.** The **Settings → AI provider** section
 keeps the primary and fallback choices together. **Local (offline)** keeps
 answer generation on the boat. Hosted providers may charge fees and send the

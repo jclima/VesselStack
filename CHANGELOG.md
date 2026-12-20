@@ -5,7 +5,76 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+- **Settings offer choices instead of blank boxes.** Boat type, Boat Chat
+  models (by provider), Ollama address, AWS region, low-battery voltage, alert
+  repeat and stale-data times, Signal K and AIS-catcher versions, CAN speed,
+  data retention, the system log limit and the Home Assistant address are now
+  pickers with an **Other…** entry that reveals the original text box. Listening
+  addresses for data services, Home Assistant, Boat Chat and Node-RED use the
+  **This computer only** or **Devices on the boat network** choice; changing the
+  data services or Node-RED from this computer only to anything else (including a
+  typed address) asks for confirmation on Save and on Save and apply. The
+  Control Panel's own address stays a plain text box with its original help. Watchdog, scheduled backup and remote access pickers use plain words.
+  Saved values and the settings file format are unchanged, and an unlisted saved
+  value shows as **Other** and survives a save untouched. Shortening how long raw
+  readings are kept now asks for confirmation. Help text no longer says
+  settings apply "when you reinstall"; choose **Save and apply**. The new
+  `common/setting_choices.py` is added to the installer and release package.
+  Rollback: reinstall the previous release; stored settings are unaffected.
+- **Settings list what the boat computer finds.** Timezone is a searchable list.
+  Untrusted network interface, CAN interface and AIS receiver device list the
+  connections and USB devices found (AIS keeps **Any USB receiver** as the
+  default). Bilge and shore power alert entities list Home Assistant sensors and
+  switches when a Home Assistant address and token are saved and it answers.
+  Settings never waits for Home Assistant: the text box and a short note show
+  first, the panel asks in the background and the list fills in shortly after
+  without touching unsaved edits. Blank values that mean "use the default"
+  (alert repeat, stale-data time, system log size, Prometheus history) now show
+  the default as chosen; the Signal K and Home Assistant addresses show Not set
+  until chosen, because a blank address means not configured. Boat type is
+  one list in the setup wizard and Settings. Stored settings are unchanged. The
+  new `control-panel/discovery.py` is added to the installer and release
+  package. Rollback: reinstall the previous release.
+- **Control Panel: fewer terminal dead ends.** Home shows a **Finish setup**
+  card (passphrase, Signal K and Home Assistant owner accounts, Signal K read
+  access, first backup, first reading) as Done, To do, Checking or Couldn't
+  check, each with one link or instruction, hidden when all are done. It
+  reports and sets nothing up. It appears at once; the slower checks show
+  Checking and the page asks again (every 1.5 s, at most 12 times). Opening Home
+  sends `GET /api/first-run`, which reads the sign-in settings and backup
+  status. The panel sends Signal K requests with the saved read token (the battery
+  branch and, only when it is empty, `propulsion`, `environment/wind/speedApparent`,
+  `environment/depth/belowTransducer` and `navigation/speedThroughWater`; never a
+  position or identity path) and no Home Assistant request. It also runs
+  `vesselstackctl claim` (15 s limit), which asks each service's public sign-in
+  status with no token (Signal K `/skServer/loginStatus`, Home Assistant
+  `/api/onboarding`). Only a real To do or a transient failure keeps the card
+  open: an expired result is answered from the old one while it refreshes, a
+  Signal K run separately (native or existing) is reported as not checked and no
+  longer holds the card open, and a Signal K with no readings yet leaves the
+  reading step out and says so. The owner
+  account step names only what was checked and is left out when there is nothing
+  to claim. `claim` creates nothing but is not strictly read-only: while
+  `VESSELSTACK_DISABLED_COMPONENTS` still lists the retired `heimdall` it tidies
+  that line in `vesselstack.env`, so the panel skips it then and shows Couldn't
+  check. A waiting Signal K access request is now found on an installed system.
+  Asking Signal K for access still needs `sudo vesselstackctl signalk-token request`
+  in a terminal; the card says so and shows it. Boat data shows the Bluetooth
+  steps inline and its docs link now points at a real heading. After a failed
+  update the notice leads with **Backup & recovery**. The backup folder,
+  schedule, time, copies to keep and the system-disk allowance are edited only
+  on **Backups** (Settings links there; stored values unchanged). The Backups
+  card showed no last scheduled backup on installed systems because the panel
+  looked for it relative to its working folder; it now reads the real system
+  path. `/api/status` and `/api/operation`
+  answer an unsafe install folder with a plain JSON message that says what to
+  do next, instead of closing the connection; other failures are logged by
+  exception type and no longer shown as that message, and the raw refusal text
+  no longer reaches the page from other actions (the check itself is unchanged). New files `control-panel/first_run.py`
+  and `control-panel/static/first-run.js`, added to the release package; new
+  endpoint `GET /api/first-run`. Rollback: reinstall the previous release.
+- Setup wizard: boat type, time zone, NMEA 2000 adapter and firewall connection are now choice lists with an "Other…" option instead of blank text boxes. Saved values outside a list appear under Other. Falls back to the text box when no connections are found or the browser cannot list time zones. The saved configuration file is unchanged.
+- Boat Chat: Settings uses choice lists with a recommended value (and an Other option) for answer length, background information limit, command wait time and AWS or Google Cloud region, and moves command paths and the Claude spending limit under Advanced. Stored settings and the settings API are unchanged.
 
 ## 0.17.0 - 2026-12-18
 

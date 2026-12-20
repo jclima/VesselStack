@@ -1009,6 +1009,47 @@ function setSettingValue(name, value) {
   }
 }
 
+// Preset selects: each <select data-preset-for="input-id"> offers plain-language choices plus
+// "Other…". The named input stays the single source of truth for the saved value (its name is
+// what gets sent), so the settings payload is identical to the old free-text fields.
+const PRESET_OTHER = "__other__";
+function presetSelects() {
+  return [...settingsForm.querySelectorAll("select[data-preset-for]")];
+}
+function syncPresetSelect(select) {
+  const input = document.getElementById(select.dataset.presetFor);
+  const wrap = document.getElementById(`${select.dataset.presetFor}-wrap`);
+  if (!input || !wrap) return;
+  const value = input.value.trim();
+  const options = [...select.options];
+  const exact = options.find((option) => option.value !== PRESET_OTHER && option.value === value);
+  const recommended = options.find((option) => option.hasAttribute("data-recommended"));
+  if (exact) {
+    select.value = exact.value;
+  } else if (value === "" && recommended) {
+    // Nothing saved: the built-in default applies. Show it without writing it back.
+    select.value = recommended.value;
+  } else {
+    select.value = PRESET_OTHER;
+  }
+  wrap.hidden = select.value !== PRESET_OTHER;
+}
+function syncPresetSelects() {
+  presetSelects().forEach(syncPresetSelect);
+}
+function onPresetChange(select) {
+  const input = document.getElementById(select.dataset.presetFor);
+  const wrap = document.getElementById(`${select.dataset.presetFor}-wrap`);
+  if (!input || !wrap) return;
+  if (select.value === PRESET_OTHER) {
+    wrap.hidden = false;
+    input.focus();
+    return;
+  }
+  input.value = select.value;
+  wrap.hidden = true;
+}
+
 function primaryModelKey(provider) {
   return modelCatalog.model_setting_key?.[provider] || "BOAT_CHAT_MODEL";
 }
@@ -1188,6 +1229,7 @@ async function loadSettings() {
   const fallbackProvider = populateProviderSelect("#setting-fallback-provider", true);
 
   Object.entries(loadedSettings).forEach(([key, value]) => setSettingValue(key, value));
+  syncPresetSelects();
   if (!provider.value && data.active_provider) {
     provider.value = data.active_provider;
   }
@@ -1427,6 +1469,7 @@ Object.values(modelControls).forEach((controls) => {
     }
   });
 });
+presetSelects().forEach((select) => select.addEventListener("change", () => onPresetChange(select)));
 settingsForm.addEventListener("submit", saveSettings);
 
 function addWelcomeMessage() {

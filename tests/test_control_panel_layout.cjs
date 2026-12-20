@@ -63,4 +63,12 @@ assert.match(css, /\.comp \.acts\{[^}]*display:flex;flex-wrap:wrap;gap:\.45rem/)
 assert.match(css, /\.comp \.acts button:not\(\.more\)\{[^}]*flex:1 1 [0-9.]+rem;white-space:nowrap/);
 assert.match(css, /\.comp \.more\{[^}]*flex:none/);
 
+// Home "Finish setup" card: one card, hidden until the script shows it, above the latest reading, script loaded once.
+assert.equal((html.match(/id="first-run"/g) || []).length, 1);
+assert.match(html, /<section id="first-run" class="card first-run-card"[^>]*hidden>/);
+assert.ok(html.indexOf('id="first-run"') < html.indexOf('id="home-measurement-title"'));
+assert.equal((html.match(/<script src="\/first-run\.js"><\/script>/g) || []).length, 1);
+assert.ok(html.indexOf('/owner-setup.js') < html.indexOf('/first-run.js'), 'first-run.js wraps loadOwnerSetup, so it loads after it');
+assert.match(css, /\.first-run-steps\{[^}]*display:grid/);
+assert.doesNotMatch(css.slice(css.indexOf('.first-run-card'), css.indexOf('.measurement-card{')), /#[0-9a-fA-F]{3,8}\b/, 'no raw colours in the new rules');
 console.log('control panel layout regression checks passed');
