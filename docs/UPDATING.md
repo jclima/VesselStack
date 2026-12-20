@@ -125,8 +125,9 @@ promoted to this release; rebuild and checksum them for 0.18.0.
 - **Known limits.** Asking Signal K for read access still needs
   `sudo vesselstackctl signalk-token request` in a terminal. The setup wizard
   and Settings screenshots in the documentation predate the choice lists.
-- **Validation status.** The automated checks passed. The upgrade has not yet
-  been run on a Raspberry Pi, phone or boat; see the
+- **Validation status.** The automated checks passed, and the upgrade from
+  0.17.0 has been run on the lab Raspberry Pi. Browser and phone checks, a fresh
+  install and boat validation are still pending; see the
   [validation record](../VALIDATION.md#0180-release-validation). Take a
   verified backup first and compare readings with your instruments afterwards.
 - **Rollback.** The normal one: reinstall the previous release or restore the
