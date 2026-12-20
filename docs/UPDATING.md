@@ -38,18 +38,18 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.17.0 release. To pin another version, replace `v0.17.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.18.0 release. To pin another version, replace `v0.18.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
 `vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
 installs and starts the release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.17.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.18.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +63,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.17.0
+sudo vesselstackctl update /opt/vesselstack-release/0.18.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -105,6 +105,32 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.18.0
+
+0.18.0 replaces blank fields with choices in Control Panel Settings, the
+browser setup wizard and Boat Chat Settings, and adds a status-only **Finish
+setup** card on Home. No stored setting names, values or settings-file format
+change, and there is no data migration. Offline bundles for 0.17.0 are not
+promoted to this release; rebuild and checksum them for 0.18.0.
+
+- **What you will notice.** Settings that had a blank box now show a list with
+  an **Other…** entry; a saved value that is not in a list still shows and is
+  kept. Shortening **Keep raw data for**, or changing the data services or
+  Node-RED listening address from **This computer only** to anything else,
+  asks you to confirm first. The backup folder, schedule, time, copies to keep
+  and system-disk allowance are edited only on **Backups**. The **Backups** tab
+  and the Finish setup card now show the last scheduled backup result on an
+  installed system, which was never shown before.
+- **Known limits.** Asking Signal K for read access still needs
+  `sudo vesselstackctl signalk-token request` in a terminal. The setup wizard
+  and Settings screenshots in the documentation predate the choice lists.
+- **Validation status.** The automated checks passed. The upgrade has not yet
+  been run on a Raspberry Pi, phone or boat; see the
+  [validation record](../VALIDATION.md#0180-release-validation). Take a
+  verified backup first and compare readings with your instruments afterwards.
+- **Rollback.** The normal one: reinstall the previous release or restore the
+  pre-update backup. Stored settings are unaffected.
 
 ### Upgrading to 0.17.0
 
