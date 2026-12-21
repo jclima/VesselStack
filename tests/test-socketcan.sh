@@ -38,6 +38,26 @@ grep -qx 'ExecStart=/usr/sbin/ip link set vcan0 up' "$UNIT"
 grep '^Exec' "$UNIT" | grep -qE 'bitrate|type can|restart-ms' && fail "vcan unit passes physical-CAN arguments"
 grep -q '@CAN' "$UNIT" && fail "unrendered placeholder in unit"
 
+# An interface that is already up must not make the unit fail: a tolerant down step runs after the
+# modprobe/create lines and before ExecStart (the kernel answers "busy" to bitrate on an up interface).
+check_down_step() {
+    # check_down_step INTERFACE
+    local down_line="ExecStartPre=-/usr/sbin/ip link set $1 down"
+    grep -qx -- "$down_line" "$UNIT" || fail "$1 unit lacks the tolerant down step"
+    [ "$(grep -c '^ExecStartPre=.*ip link set .* down' "$UNIT")" = 1 ] || fail "$1 unit must have exactly one down step"
+    local down_n modprobe_n create_n start_n
+    down_n=$(grep -nxF -- "$down_line" "$UNIT" | cut -d: -f1)
+    modprobe_n=$(grep -n '^ExecStartPre=.*modprobe\|^ExecStartPre=/bin/true' "$UNIT" | head -1 | cut -d: -f1)
+    create_n=$(grep -n '^ExecStartPre=' "$UNIT" | sed -n 2p | cut -d: -f1)
+    start_n=$(grep -n '^ExecStart=' "$UNIT" | cut -d: -f1)
+    [ -n "$modprobe_n" ] && [ -n "$create_n" ] || fail "$1 unit lacks the modprobe/create lines"
+    [ "$create_n" -lt "$down_n" ] || fail "$1 down step must come after the modprobe/create lines"
+    [ "$down_n" -lt "$start_n" ] || fail "$1 down step must come before ExecStart"
+    grep -qx "ExecStop=/usr/sbin/ip link set $1 down" "$UNIT" || fail "$1 ExecStop changed"
+    grep -qx 'Restart=on-failure' "$UNIT" || fail "$1 Restart setting changed"
+}
+check_down_step vcan0
+
 # vcan that must already exist.
 if render vcan0 false; then fail "missing vcan accepted without VESSELSTACK_CAN_CREATE_VCAN"; fi
 grep -q "ip link add dev vcan0 type vcan" "$TEST_ROOT/err"
@@ -45,6 +65,7 @@ touch "$FAKE_SYS/vcan0"
 render vcan0 false
 grep -qx 'ExecStart=/usr/sbin/ip link set vcan0 up' "$UNIT"
 grep -q 'link add' "$UNIT" && fail "existing vcan must not be created"
+check_down_step vcan0
 
 # Physical CAN keeps bitrate and restart-ms and is never auto-created.
 if render can0 true; then fail "missing can0 accepted"; fi
@@ -53,6 +74,7 @@ touch "$FAKE_SYS/can0"
 render can0 true
 grep -qx 'ExecStart=/usr/sbin/ip link set can0 up type can bitrate 250000 restart-ms 100' "$UNIT"
 grep -q 'link add' "$UNIT" && fail "physical CAN must not be created"
+check_down_step can0
 if render eth0 false; then fail "invalid interface accepted"; fi
 for hostile in 'vcan0 ; /bin/sh -c id ;' 'can0 up' 'can1234' 'vcan'; do
     if render "$hostile" true; then fail "hostile interface accepted: $hostile"; fi

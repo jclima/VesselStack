@@ -5,6 +5,17 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **NMEA 2000 (SocketCAN) start fix.** `vesselstack-socketcan.service` no longer
+  fails when the CAN interface is already up (for example brought up by hand or
+  by another tool). The kernel refuses to set the bitrate on an interface that
+  is up (`RTNETLINK answers: Device or resource busy`), so the unit retried
+  every 15 seconds without end and `install.sh --start` left an update
+  unfinished. The unit now runs a tolerant `ip link set ... down` after the
+  modprobe and create steps and before bringing the interface up, for both
+  `can*` and `vcan*` interfaces. An interface that is already up is briefly
+  taken down and reconfigured, so CAN traffic pauses for a moment each time the
+  unit starts. Rollback: reinstall the previous release, which restores the
+  previous unit file.
 - **Documentation.** Recorded the 0.18.0 upgrade validation on the lab
   Raspberry Pi in [VALIDATION.md](VALIDATION.md#0180-release-validation). The
   upgrade from 0.17.0 passed. Browser and phone pages, Home Assistant entity
