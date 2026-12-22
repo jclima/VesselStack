@@ -21,7 +21,7 @@ import catalog  # noqa: E402
 import inventory  # noqa: E402
 import yamlout  # noqa: E402
 
-GENERATOR_REVISION = 2
+GENERATOR_REVISION = 3
 # Always exits 0 (an unreadable zone gives an empty value, which the availability template turns into "unavailable").
 CPU_COMMAND = "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true"
 # Where the YAML dashboard is registered: "package" puts `lovelace: dashboards:` into the generated package
@@ -98,6 +98,12 @@ def jinja_number(convert: str, precision: int, var: str = "x") -> str:
         text = f"{body} | round(0) | int"
         return f"({text}) % 360" if convert == "rad->deg_360" else text
     return f"{body} | round({precision})"
+
+
+def _valid_nonnegative(entity: str) -> str:
+    """Jinja predicate for a real, non-negative Home Assistant entity state."""
+    return (f"(has_value('{entity}') and states('{entity}') | is_number and "
+            f"states('{entity}') | float(0) >= 0)")
 
 
 class Registry:
@@ -256,11 +262,11 @@ class Build:
             self.rest_sensors.append(row)
         if inv["has_position"] or not inv["probe"]:
             eid, slug = self.reg.add("sensor", "VesselStack position")
-            imp = "{% from '" + TEMPLATE_IMPORT + "' import sk %}"
+            imp = "{% from '" + TEMPLATE_IMPORT + "' import position_status %}"
             self.rest_sensors.append({
                 "name": "VesselStack position", "unique_id": slug, "icon": "mdi:ferry",
-                "value_template": imp + "{{ 'fresh' if sk(value_json, 'navigation.position', 120) != '' else 'stale' }}",
-                "availability": imp + "{{ sk(value_json, 'navigation.position', 0) != '' }}",
+                "value_template": imp + "{{ position_status(value_json) }}",
+                "availability": imp + "{{ position_status(value_json) != 'unavailable' }}",
                 "json_attributes_path": "$.navigation.position.value",
                 "json_attributes": ["latitude", "longitude"]})
             self.ent["pos"] = eid
@@ -308,9 +314,13 @@ class Build:
         sensors: list = []
         if engines:
             eid, slug = self.reg.add("binary_sensor", "VesselStack engines running")
-            test = " or ".join(f"states('{e['rpm']}') | float(0) > {ENGINE_RUNNING_RPM}" for e in engines.values())
+            running = " or ".join(
+                f"({_valid_nonnegative(e['rpm'])} and states('{e['rpm']}') | float(0) > {ENGINE_RUNNING_RPM})"
+                for e in engines.values())
+            valid = " and ".join(_valid_nonnegative(e["rpm"]) for e in engines.values())
             binaries.append({"name": "VesselStack engines running", "unique_id": slug, "icon": "mdi:engine",
-                             "device_class": "running", "state": "{{ " + test + " }}"})
+                             "device_class": "running", "state": "{{ " + running + " }}",
+                             "availability": "{{ " + running + " or (" + valid + ") }}"})
             self.ent["tpl"]["engines_running"] = eid
         for slug_, ents in self.ent["battery"].items():
             if "current" not in ents:
@@ -323,14 +333,15 @@ class Build:
             self.ent["tpl"][f"charging_{slug_}"] = eid
         convert, rate_unit = catalog.resolve_quantity("flow", self.units)
         rates = [e["fuel_rate"] for e in engines.values() if "fuel_rate" in e]
-        rate_entity = rates[0] if len(rates) == 1 else None
-        if len(rates) >= 2:
+        all_engines_have_rates = bool(engines) and len(rates) == len(engines)
+        rate_entity = rates[0] if all_engines_have_rates and len(rates) == 1 else None
+        if all_engines_have_rates and len(rates) >= 2:
             name = "VesselStack total fuel rate"
             eid, slug = self.reg.add("sensor", name)
             total = " + ".join(f"states('{r}') | float(0)" for r in rates)
             sensors.append({"name": name, "unique_id": slug, "unit_of_measurement": rate_unit, "state_class": "measurement",
                             "icon": "mdi:fuel", "state": "{{ (" + total + ") | round(1) }}",
-                            "availability": "{{ " + " or ".join(f"has_value('{r}')" for r in rates) + " }}"})
+                            "availability": "{{ " + " and ".join(_valid_nonnegative(r) for r in rates) + " }}"})
             self.ent["tpl"]["fuel_rate_total"] = eid
             rate_entity = eid
         fuel = [(t, self.ent["tank"][(t["kind"], t["slug"])]) for t in self.inv["tanks"] if t["kind"] == "fuel"]
@@ -342,7 +353,7 @@ class Build:
             total = " + ".join(f"states('{v}') | float(0)" for v in volumes)
             sensors.append({"name": name, "unique_id": slug, "unit_of_measurement": unit, "state_class": "measurement",
                             "icon": "mdi:gas-station", "state": "{{ (" + total + ") | round(0) | int }}",
-                            "availability": "{{ " + " and ".join(f"has_value('{v}')" for v in volumes) + " }}"})
+                            "availability": "{{ " + " and ".join(_valid_nonnegative(v) for v in volumes) + " }}"})
             self.ent["tpl"]["fuel_remaining"] = eid
             if rate_entity:
                 name = "VesselStack fuel endurance"
@@ -350,7 +361,7 @@ class Build:
                 sensors.append({"name": name, "unique_id": slug2, "unit_of_measurement": "h", "device_class": "duration",
                                 "icon": "mdi:timer-outline",
                                 "state": "{{ (states('" + eid + "') | float(0) / ([states('" + rate_entity + "') | float(1), 0.5] | max)) | round(1) }}",
-                                "availability": "{{ has_value('" + eid + "') and states('" + rate_entity + "') | float(0) > 0.5 }}"})
+                                "availability": "{{ " + _valid_nonnegative(eid) + " and " + _valid_nonnegative(rate_entity) + " and states('" + rate_entity + "') | float(0) > 0.5 }}"})
                 self.ent["tpl"]["fuel_endurance"] = eid2
                 speed = self.ent["nav"].get("speed_over_ground")
                 if speed:
@@ -358,7 +369,7 @@ class Build:
                     eid3, slug3 = self.reg.add("sensor", name)
                     sensors.append({"name": name, "unique_id": slug3, "unit_of_measurement": "nmi", "icon": "mdi:map-marker-path",
                                     "state": "{{ (states('" + eid2 + "') | float(0) * states('" + speed + "') | float(0)) | round(0) | int }}",
-                                    "availability": "{{ has_value('" + eid2 + "') and states('" + speed + "') | float(0) > 1 }}"})
+                                    "availability": "{{ has_value('" + eid2 + "') and states('" + speed + "') | is_number and states('" + speed + "') | float(0) > 1 }}"})
                     self.ent["tpl"]["fuel_range"] = eid3
         if binaries:
             self.templates.append({"binary_sensor": binaries})
@@ -433,11 +444,11 @@ def conflict_keys() -> list:
 # --- dashboard -------------------------------------------------------------------------------
 
 def _visible(entity: str) -> list:
-    return [{"condition": "state", "entity": entity, "state_not": "unavailable"}]
+    return [{"condition": "state", "entity": entity, "state_not": ["unavailable", "unknown"]}]
 
 
 def _hidden(entity: str) -> list:
-    return [{"condition": "state", "entity": entity, "state": "unavailable"}]
+    return [{"condition": "state", "entity": entity, "state": ["unavailable", "unknown"]}]
 
 
 def _tile(entity: str, name: str, visibility=None, **extra) -> dict:
@@ -474,11 +485,16 @@ def _value(entity: str) -> str:
             "if has_value('" + entity + "') else 'no data' }}")
 
 
+def _battery_value(soc: str, voltage: str) -> str:
+    return ("{% if has_value('" + soc + "') %}" + _value(soc) +
+            "{% else %}" + _value(voltage) + "{% endif %}")
+
+
 COMFORT_TEMPLATE = (
     "{% set ns = namespace(rows=[], low=[]) %}"
     "{% for s in states.sensor %}"
     "{% if not s.entity_id.startswith('sensor.vesselstack_') %}"
-    "{% if s.attributes.device_class in ['temperature', 'humidity'] and s.state not in ['unknown', 'unavailable'] %}"
+    "{% if s.attributes.device_class in ['temperature', 'humidity'] %}"
     "{% set ns.rows = ns.rows + [s] %}{% endif %}"
     "{% if s.attributes.device_class == 'battery' and s.state | is_number and s.state | float(100) < 20 %}"
     "{% set ns.low = ns.low + [s] %}{% endif %}"
@@ -490,6 +506,57 @@ COMFORT_TEMPLATE = (
     "{% endfor %}{% endif %}"
     "{% if ns.low | length > 0 %}\n**Low sensor batteries**\n"
     "{% for s in ns.low %}- {{ s.entity_id }}: {{ s.state }} %\n{% endfor %}{% endif %}")
+
+COMFORT_SUMMARY_TEMPLATE = (
+    "{% set ns = namespace(rows=[], total=0) %}"
+    "{% for s in states.sensor %}"
+    "{% if not s.entity_id.startswith('sensor.vesselstack_') and s.attributes.device_class in ['temperature', 'humidity'] and s.state | is_number and s.attributes.unit_of_measurement in ['°C', '°F', 'C', 'F', 'K', '°', '%'] %}"
+    "{% set ns.total = ns.total + 1 %}{% if ns.rows | length < 3 %}{% set ns.rows = ns.rows + [s] %}{% endif %}"
+    "{% endif %}{% endfor %}"
+    "{% if ns.total == 0 %}No temperature or humidity readings yet. See **Energy & comfort** for the full list."
+    "{% else %}{{ ns.total }} temperature or humidity sensor{{ '' if ns.total == 1 else 's' }} reporting. "
+    "{% for s in ns.rows %}{{ s.entity_id }}: {{ s.state }} {{ s.attributes.unit_of_measurement }}{% if not loop.last %}, {% endif %}{% endfor %}. "
+    "See **Energy & comfort** for the full list.{% endif %}")
+
+
+def _engine_state(entity: str) -> str:
+    """A three-state engine summary that does not turn missing RPM into stopped."""
+    return ("{{ 'running' if is_state('" + entity + "', 'on') else "
+            "('stopped' if is_state('" + entity + "', 'off') and has_value('" + entity + "') else 'unknown') }}")
+
+
+def _coverage(b: Build, detail: bool = False) -> str:
+    """Build a live coverage summary from generated primary-reading entities only."""
+    ent = b.ent
+    checks = []
+    for key, label in (("speed_over_ground", "Speed over ground"), ("course_over_ground", "Course over ground"),
+                       ("heading", "Heading"), ("depth", "Depth")):
+        if key in ent["nav"]:
+            checks.append((label, f"has_value('{ent['nav'][key]}')"))
+    if ent["pos"]:
+        checks.append(("Position", f"is_state('{ent['pos']}', 'fresh')"))
+    for slug, values in ent["engine"].items():
+        if "rpm" in values:
+            checks.append((f"Engine {slug} RPM", f"has_value('{values['rpm']}')"))
+    for slug, values in ent["battery"].items():
+        soc, voltage = values.get("soc"), values.get("voltage")
+        if soc and voltage:
+            checks.append((f"Battery {slug} voltage or charge", f"(has_value('{voltage}') or has_value('{soc}'))"))
+        elif soc:
+            checks.append((f"Battery {slug} charge", f"has_value('{soc}')"))
+        elif voltage:
+            checks.append((f"Battery {slug} voltage", f"has_value('{voltage}')"))
+    for (kind, slug), values in ent["tank"].items():
+        if "level" in values:
+            checks.append((f"Tank {kind} {slug} level", f"has_value('{values['level']}')"))
+    prefix = "{% set ns = namespace(total=0, available=0, missing=[]) %}"
+    body = "".join("{% set ns.total = ns.total + 1 %}{% if " + expr + " %}{% set ns.available = ns.available + 1 %}"
+                    "{% else %}{% set ns.missing = ns.missing + ['" + label + "'] %}{% endif %}" for label, expr in checks)
+    if not checks:
+        return "No core readings are configured. Check Signal K and rerun `sudo vesselstackctl ha-setup plan`."
+    if detail:
+        return prefix + body + "{% if ns.missing %}**Coverage gaps**  \n{{ ns.missing | join('  \\n') }}{% else %}Core readings are being monitored.{% endif %}"
+    return prefix + body + "Monitoring coverage: {{ ns.available }}/{{ ns.total }} core readings available."
 
 
 def build_dashboard(b: Build) -> dict:
@@ -504,15 +571,21 @@ def build_dashboard(b: Build) -> dict:
             lines.append(f"{label}: **" + _value(ent["nav"][key]) + "**")
     primary = next((s for s, bank in zip(ent["battery"], inv["batteries"]) if bank["role"] == "house"), None)
     primary = primary or next(iter(ent["battery"]), None)
-    if primary and "soc" in ent["battery"][primary]:
-        lines.append("Battery: **" + _value(ent["battery"][primary]["soc"]) + "**")
+    if primary:
+        battery = ent["battery"][primary]
+        if "soc" in battery and "voltage" in battery:
+            lines.append("Battery: **" + _battery_value(battery["soc"], battery["voltage"]) + "**")
+        elif "soc" in battery:
+            lines.append("Battery: **" + _value(battery["soc"]) + "**")
+        elif "voltage" in battery:
+            lines.append("Battery: **" + _value(battery["voltage"]) + "**")
     if "engines_running" in ent["tpl"]:
-        lines.append("Engines: **{{ 'running' if is_state('" + ent["tpl"]["engines_running"] + "', 'on') else 'stopped' }}**")
+        lines.append("Engines: **" + _engine_state(ent["tpl"]["engines_running"]) + "**")
     if lines:
         now_cards.append(_markdown("  \n".join(lines)))
-    for key in ("speed_over_ground", "depth"):
-        if key in ent["nav"]:
-            now_cards.append(_tile(ent["nav"][key], key.replace("_", " ").capitalize()))
+    now_cards.append(_markdown(COMFORT_SUMMARY_TEMPLATE))
+    now_cards.append(_markdown(_coverage(b)))
+    # Core readings are presented once in the compact summary, avoiding duplicate tiles.
     sections = [{"type": "grid", "cards": now_cards}]
     aboard = [_heading("Aboard", "mdi:ferry")]
     if primary:
@@ -529,8 +602,11 @@ def build_dashboard(b: Build) -> dict:
         sections.append({"type": "grid", "cards": aboard})
     where = []
     if ent["pos"]:
+        where.append(_markdown("Position is stale or unavailable. The map appears when a fresh position is reported.",
+                              [{"condition": "state", "entity": ent["pos"], "state_not": "fresh"}]))
         where.append({"type": "map", "entities": [{"entity": ent["pos"], "name": b.boat_name}], "default_zoom": 15,
-                      "hours_to_show": 0, "grid_options": {"columns": 12, "rows": 5}})
+                      "hours_to_show": 0, "grid_options": {"columns": 12, "rows": 5},
+                      "visibility": [{"condition": "state", "entity": ent["pos"], "state": "fresh"}]})
     for key in ("tide_state", "tide_high_time", "tide_low_time", "tide_high_height", "tide_low_height"):
         if key in ent["tide"]:
             where.append(_tile(ent["tide"][key], key.replace("_", " ").replace("tide ", "").capitalize()))
@@ -546,15 +622,14 @@ def build_dashboard(b: Build) -> dict:
     for key, nm in (("heading", "Heading"), ("course_over_ground", "Course (COG)"), ("depth", "Depth")):
         if key in ent["nav"]:
             nav.append(_tile(ent["nav"][key], nm))
-    for key, nm in (("fuel_rate_total", "Total fuel burn"), ("fuel_range", "Range at this speed"),
-                    ("fuel_endurance", "Endurance"), ("fuel_remaining", "Fuel remaining")):
+    for key, nm in (("fuel_rate_total", "Total fuel burn"), ("fuel_remaining", "Fuel remaining")):
         if key in ent["tpl"]:
             nav.append(_tile(ent["tpl"][key], nm))
     for tank in inv["tanks"]:
         level = ent["tank"][(tank["kind"], tank["slug"])]["level"]
         severity = {"red": 0, "yellow": 20, "green": 40} if tank["kind"] in ("fuel", "freshWater") else None
         nav.append(dict(_gauge(level, tank["label"], 0, 100, severity), grid_options={"columns": 6}))
-    sections = [{"type": "grid", "cards": nav}]
+    sections = [{"type": "grid", "cards": nav}] if len(nav) > 1 else []
     for engine in inv["engines"]:
         e = ent["engine"][engine["slug"]]
         rpm = e["rpm"]
@@ -567,8 +642,9 @@ def build_dashboard(b: Build) -> dict:
             if key in e:
                 cards.append(_tile(e[key], nm, _visible(rpm) if key != "hours" else None))
         sections.append({"type": "grid", "cards": cards})
-    views.append({"title": "Underway", "path": "underway", "icon": "mdi:ship-wheel", "type": "sections",
-                  "max_columns": 3, "sections": sections})
+    if sections:
+        views.append({"title": "Underway", "path": "underway", "icon": "mdi:ship-wheel", "type": "sections",
+                      "max_columns": 3, "sections": sections})
 
     # Energy & comfort
     sections = []
@@ -597,6 +673,7 @@ def build_dashboard(b: Build) -> dict:
               _markdown("This dashboard and its sensors were generated by `vesselstackctl ha-setup`. To change "
                         "them, copy the dashboard to your own (see the README); regenerate with "
                         "`sudo vesselstackctl ha-setup apply`.")]
+    system.append(_markdown(_coverage(b, detail=True)))
     views.append({"title": "System", "path": "system", "icon": "mdi:cog", "type": "sections", "max_columns": 3,
                   "sections": [{"type": "grid", "cards": system}]})
     return {"title": b.boat_name, "views": views}

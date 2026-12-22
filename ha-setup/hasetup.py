@@ -554,7 +554,8 @@ def describe(cfg, inv, live, rows, block_plan, rendered, ha=None, registry=None)
                      "differs": unit_note(cfg["units"], ha, rendered.build.dc_omitted)} if ha else None,
         "registry": registry or {"checked": False, "note": "", "collisions": []},
         "dashboard": {"path": render.DASHBOARD_FILE, "key": render.DASHBOARD_KEY,
-                      "registration": render.DASHBOARD_REGISTRATION},
+                      "registration": render.DASHBOARD_REGISTRATION,
+                      "views": [view["title"] for view in render.build_dashboard(rendered.build)["views"]]},
     }
 
 
@@ -591,6 +592,7 @@ def print_plan(info, written=False):
     for key, cut in sorted((info.get("capped") or {}).items()):
         out(f"  Note: {cut['found']} {key} were detected; only the first {cut['kept']} are generated (declare the ones you want with your own answers).")
     out(f"  Navigation: {', '.join(info['navigation']) or 'none'}   Tide: {'yes' if info['tide'] else 'no'}   Position map: {'yes' if info['position'] else 'no'}")
+    out("  Dashboard views: " + ", ".join(info["dashboard"]["views"]))
     out("  Entities: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in sorted(info["entities"].items())))
     out("  Files under the Home Assistant configuration directory:")
     for row in info["files"]:

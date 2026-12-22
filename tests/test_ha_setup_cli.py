@@ -196,6 +196,12 @@ class PlanTests(Base):
         self.assertIn("sudo vesselstackctl ha-setup apply", out)
         self.assertIn("add the line shown by apply yourself", out)
 
+    def test_plan_describes_dashboard_views(self):
+        info = json.loads(self.run_tool("plan", "--json", "--block-plan", "add")[1])
+        self.assertEqual(info["dashboard"]["views"], ["Boat", "Underway", "Energy & comfort", "System"])
+        _, out, _ = self.run_tool("plan", "--block-plan", "add")
+        self.assertIn("Dashboard views: Boat, Underway, Energy & comfort, System", out)
+
 
 
 class RegistryCollisionTests(Base):

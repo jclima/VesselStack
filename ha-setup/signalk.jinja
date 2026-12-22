@@ -9,7 +9,9 @@
 {%- if ns.ok and ns.o is mapping and k in ns.o -%}{%- set ns.o = ns.o[k] -%}{%- else -%}{%- set ns.ok = false -%}{%- endif -%}
 {%- endfor -%}
 {%- if ns.ok and ns.o is mapping and ns.o.get('value') is not none -%}
-{%- if maxage > 0 and ns.o.get('timestamp') and (now() - as_datetime(ns.o.timestamp)).total_seconds() > maxage -%}
+{%- if maxage > 0 -%}
+{%- set age = timestamp_age(ns.o.get('timestamp')) | float(-1) -%}
+{%- if age >= 0 and age <= maxage -%}{{ ns.o.value }}{%- endif -%}
 {%- else -%}{{ ns.o.value }}{%- endif -%}
 {%- endif -%}
 {%- endmacro %}
@@ -19,4 +21,20 @@
 {%- if ns.v == '' -%}{%- set ns.v = sk(j, p, maxage) | trim -%}{%- endif -%}
 {%- endfor -%}
 {{ ns.v }}
+{%- endmacro %}
+{% macro timestamp_age(timestamp) -%}
+{%- set ts = as_datetime(timestamp, none) if timestamp is string else none -%}
+{%- set valid_ts = ts is not none and ts.tzinfo is not none and ts.utcoffset() is not none -%}
+{{ (as_timestamp(now()) - as_timestamp(ts)) if valid_ts else -1 }}
+{%- endmacro %}
+{% macro position_status(j) -%}
+{%- set nav = j.get('navigation') if j is mapping else none -%}
+{%- set p = nav.get('position') if nav is mapping else none -%}
+{%- set v = p.get('value') if p is mapping else none -%}
+{%- set lat = v.get('latitude') if v is mapping else none -%}
+{%- set lon = v.get('longitude') if v is mapping else none -%}
+{%- set age = timestamp_age(p.get('timestamp')) | float(-1) if p is mapping else -1 -%}
+{%- set valid = v is mapping and lat is number and lat is not boolean and lon is number and lon is not boolean
+   and lat >= -90 and lat <= 90 and lon >= -180 and lon <= 180 and age >= 0 -%}
+{{ 'unavailable' if not valid else ('fresh' if age <= 120 else 'stale') }}
 {%- endmacro %}

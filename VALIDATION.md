@@ -541,7 +541,8 @@ Checklist to run on a Pi before relying on them:
 
 ### Home Assistant starter (`vesselstackctl ha-setup`; needs a Raspberry Pi with Home Assistant running)
 
-Verified in a Home Assistant 2026.6.4 container (not yet on a Pi): the package-registered YAML dashboard
+The rendering and derived-reading behavior is covered by focused Python unit tests (not a new Home Assistant integration run).
+Previously verified in a Home Assistant 2026.6.4 container (not yet on a Pi): the package-registered YAML dashboard
 (`lovelace: dashboards:`) loads, `!secret` resolves from `vesselstack/secrets.yaml`, every entity id the dashboard
 references exists, and a YAML dashboard reload shows edits without a restart. The card `visibility` `state_not` schema is
 accepted, but how it renders was not checked. Duplicate-key behaviour, verified on 2026.6.4 in a container (recheck on the
@@ -560,7 +561,11 @@ Still to check on a Raspberry Pi with real Home Assistant (2026.6 or later), the
       (the `lovelace: dashboards:` entry in the package is merged; if not, switch `DASHBOARD_REGISTRATION` to `config`).
 - [ ] With Signal K security on, the sensors read data (`!secret` resolves from `vesselstack/secrets.yaml`).
 - [ ] Sensor entity ids are `sensor.vesselstack_*` as listed by `plan` (REST sensor ids derive from the names).
+- [ ] The Boat view shows its compact comfort summary, coverage count and SOC-to-voltage battery fallback. System lists named live coverage gaps and omits an empty Underway view.
+- [ ] A stale or unavailable position hides the map, a fresh position shows it, and the full Comfort card includes unavailable temperature and humidity sensors by entity id.
 - [ ] Engines off: sensors `unavailable`, engine cards hidden, hint shown (card `visibility` with `state_not`).
+- [ ] Derived readings: engine-running is unavailable for invalid or negative RPM. Any valid RPM above 300 shows running. Otherwise every configured engine RPM is required to show stopped. Total fuel rate, endurance and range stay unavailable for incomplete engine capability or invalid/negative flow and volume, then recover when all inputs return.
+- [ ] Signal K age rules: age-limited readings require a valid, timezone-aware, non-future timestamp; position is fresh only for 120 s on the map, while tank level/volume and engine hours have no age cutoff.
 - [ ] Metric and US units both load; fuel rate in L/h and gal/h is accepted without a unit warning.
 - [ ] Editing `vesselstack/dashboard.yaml` shows after a browser refresh or needs a restart (note which).
 - [ ] `signalk-token request` then a Home Assistant restart: sensors keep reading with the new token.
