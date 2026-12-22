@@ -99,10 +99,15 @@ assert.equal((html.match(/id="sb-apply"/g) || []).length, 1, 'exactly one Apply 
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>${name}`)));
+['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
 assert.match(html, /id="home-measurement"[\s\S]*id="band"[\s\S]*<details id="systems">/);
+assert.match(html, /id="home-title"[^>]*>Home<\/h1>/);
+assert.doesNotMatch(html, /home-apps-shortcut/);
+assert.match(appSource, /#home-title"\)\.textContent = data\.boat_name \|\| "Home"/);
+assert.match(appSource, /class="band-icon"/);
+assert.match(appSource, /data-systems-open/);
 assert.doesNotMatch(html + appSource, /component-search|data-component-filter|component-note|lan all|—/);
 assert.match(html, /Sign out and forget this device/);
 assert.match(html, /<p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account./);
@@ -116,8 +121,8 @@ assert.match(html, /id="equipment"/); assert.match(html, /Save for later/);
 assert.match(html, /<span class="nowrap"><button[^>]*>Settings<\/button>\.<\/span>/, 'Settings and its punctuation stay together');
 assert.match(appSource, /\/api\/equipment\/draft/); assert.match(appSource, /candidate_id/); assert.match(appSource, /dashboard_pending/);
 assert.match(html, /id="owner-setup-routes"/); assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\/api\/owner-setup/);
-assert.match(html, /data-tab="apps"[^>]*>Apps/);
-assert.match(html, /data-tab="backups"[^>]*>Backups/);
+assert.match(html, /data-tab="apps"[^>]*>[\s\S]*?<span>Apps<\/span>/);
+assert.match(html, /data-tab="backups"[^>]*>[\s\S]*?<span>Backups<\/span>/);
 assert.match(html, /id="backups"/);
 assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
 assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
@@ -127,7 +132,7 @@ assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
 assert.match(appSource, /restorable = item\.restorable === true/);
-assert.match(appSource, /"backups", "settings"\]\.includes\(requestedTab\)/);
+assert.match(appSource, /\["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
 assert.match(appSource, /\/api\/apps\/plan/); assert.match(appSource, /\/api\/apps\/\$\{encodeURIComponent\(id\)\}\/details/);
@@ -191,8 +196,8 @@ assert.match(appSource, /component\.last_error \?\? component\.lastError/);
   assert.match(html, /id="owner-setup-clear"/); assert.match(ownerSource, /\/api\/owner-setup\/clear/);
   assert.match(ownerSource, /target="_blank" rel="noopener noreferrer"/, 'external guide link opens safely');
   assert.match(ownerSource, /requireReauth/, 'a 401 returns to sign-in');
-  assert.match(ownerSource, /sample\.source \|\| sample\.label/);
-  assert.doesNotMatch(ownerSource, /\[sample\.source, sample\.label\]\.filter/);
+  assert.match(ownerSource, /sample\?\.source \|\| sample\?\.label/);
+  assert.match(ownerSource, /class="sensor-line"/);
 }
 assert.equal((html.match(/id="displays"/g) || []).length, 1, 'one Displays panel');
 assert.doesNotMatch(html, /\sstyle=/, 'no inline style attributes (CSP style-src self)');
@@ -585,7 +590,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   await ui.runComponent('grafana', 'remove'); await tick();
   assert.deepEqual(posts.at(-1), { path: '/api/component', body: { component: 'grafana', action: 'remove' } });
   assert.ok(ui.CONFIRMS.backup && ui.CONFIRMS.backup.ok === 'Back up now' && ui.CONFIRMS.backup.items.length > 0, 'a plain backup stops every service, so it needs its own confirmation');
-  assert.match(appSource, /<button type="button" data-action="backup">Back up now<\/button>/, 'the Home band backup button is not the primary action');
+  assert.match(appSource, /class="linklike" data-action="backup">Back up now<\/button>/, 'the Home band keeps a direct backup action');
   assert.equal(Object.keys(ui.CONFIRMS).sort().join(), ['apply', 'backup', 'install', 'restart', 'restart-panel', 'start', 'stop'].join());
   ui.state.pendingOperation = null; ui.state.busy = false;
 
@@ -863,7 +868,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#release-result').innerHTML, /0\.6\.1 is available/); assert.match(node('#release-result').innerHTML, /Back up &amp; install 0\.6\.1/);
   assert.doesNotMatch(node('#release-result').innerHTML, /0\.5\.0|9\.0\.0|evil\.example/, 'older and unreviewable releases are never offered');
   assert.equal(node('#update-badge').hidden, false); assert.equal(node('#update-badge').textContent, '1');
-  assert.match(node('#band').innerHTML, /0\.6\.1 available/); assert.match(node('#band').innerHTML, /Go to Updates/);
+  assert.match(node('#band').innerHTML, /0\.6\.1 available/); assert.match(node('#band').innerHTML, /Updates/);
 
   // An unfinished installation: persistent notice (escaped), no restart note, and a resumable release row.
   const hostile = '/x/<img src=x onerror=alert(1)>.tar.gz';
@@ -2049,6 +2054,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
   {
     // Home asks for the Finish setup card.
+    const firstRunSource = fs.readFileSync('control-panel/static/first-run.js', 'utf8');
+    assert.match(firstRunSource, /\["todo", "unknown", "checking"\]/, 'Finish setup prioritizes actionable steps over checking');
+    assert.match(firstRunSource, /Other steps \(\$\{rest\.length\}\)/, 'remaining setup steps use a compact disclosure');
     let asked = 0;
     context.loadFirstRun = () => { asked += 1; };
     ui.state.token = 'tab-token'; fetchImpl = async () => ok({});

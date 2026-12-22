@@ -67,7 +67,7 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   assert.deepEqual(requests, ['/api/owner-setup']);
   const home = node('#home-measurement'), setup = node('#owner-setup-measurement');
   assert.equal(home.innerHTML, setup.innerHTML);
-  assert.match(home.innerHTML, /12\.30 V.*Battery voltage.*Signal K.*2026-12-14T10:15:00Z/);
+  assert.match(home.innerHTML, /12\.30[\s\S]*<span class="measurement-unit">V<\/span>[\s\S]*Signal K[\s\S]*2026-12-14T10:15:00Z/);
   assert.doesNotMatch(home.innerHTML, /12\.304/);
   node('#owner-setup-source').listeners.change({ target: { value: 'bluetooth' } });
   assert.match(node('#owner-setup-route-settings').innerHTML, /<ol>.*Home Assistant/);

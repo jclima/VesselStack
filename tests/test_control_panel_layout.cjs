@@ -3,6 +3,7 @@ const fs = require('node:fs');
 
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
+const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 
 // Focus suppression is restricted to the page-heading target used after a tab
 // change; the global :focus-visible rule still owns control focus rings.
@@ -12,8 +13,8 @@ assert.doesNotMatch(css, /button[^}]*:focus[^}]*outline:none/);
 
 // The wide header keeps its full product name for assistive technology while
 // the narrow visual title can fit beside all connection actions.
-assert.match(html, /<strong><span class="sr">VesselStack <\/span><span class="brand-product" aria-hidden="true">VesselStack <\/span>Control Panel/);
-assert.match(css, /@media \(max-width:760px\)\{[\s\S]*\.brand-product\{display:none\}/);
+assert.match(html, /<strong><span class="sr">VesselStack <\/span><span class="brand-product" aria-hidden="true">VesselStack <\/span><span class="brand-context">Control Panel <\/span>/);
+assert.match(css, /@media \(max-width:760px\)\{[\s\S]*\.brand-context\{display:none\}/);
 assert.doesNotMatch(css, /@media \(max-width:370px\)/);
 
 // The 430px header keeps status and both actions in one non-clipping row.
@@ -27,11 +28,21 @@ assert.match(css, /\[role="radiogroup"\]\[aria-labelledby="web-visibility-label"
 assert.match(css, /\[role="radiogroup"\]\[aria-labelledby="web-visibility-label"\] \.optcheck\{[^}]*min-height:44px/);
 assert.match(css, /\.optcheck input\{[^}]*margin:0;padding:0[^}]*accent-color:var\(--sea\)/);
 
-// Settings chips retain a visible mobile fade cue and end padding for the
-// final chip, so it remains reachable at the end of the scroll range.
-assert.match(css, /\.jump\{[^}]*mask-image:linear-gradient\(to right,var\(--ink\) calc\(100% - 2rem\),transparent\)/);
-assert.match(css, /\.jump\{[^}]*scroll-padding-inline-end:3rem/);
-assert.match(css, /\.jump\{[^}]*padding-right:3rem/);
+// Settings use one scannable list of native disclosures rather than a second
+// navigation rail or a crowded mobile chip row.
+assert.match(html, /<form id="config-form" class="settings"/);
+assert.match(css, /\.settings-topic-list\{display:grid;gap:0;background:var\(--panel\)/);
+assert.match(css, /details\.sect,details\.settings-secondary\{background:var\(--panel\)/);
+assert.match(css, /details\.sect>summary,details\.settings-secondary>summary\{[^}]*min-height:64px/);
+assert.doesNotMatch(css, /\.jump\{[^}]*mask-image:/);
+
+// Apps stay a compact divided list, with descriptions and actions readable on
+// desktop and a full-width action row on narrow screens.
+assert.match(css, /\.apps-grid\{display:grid;gap:0;background:var\(--panel\);border:1px solid var\(--line\)/);
+assert.match(css, /\.app-card\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
+assert.match(css, /@media\(max-width:640px\)\{[\s\S]*\.app-card\{grid-template-columns:1fr/);
+assert.match(appSource, /: group\("", \[\.\.\.attention/);
+assert.match(appSource, /state\.apps\.view === "store" \? `<p class="app-category"/);
 
 // Boat data layout keeps the reset action beside a capped source select on
 // desktop, groups them on phone, and separates adjacent cards/actions.
@@ -48,7 +59,9 @@ assert.match(html, /<span class="nowrap"><button[\s\S]*>Settings<\/button>\.<\/s
 assert.match(html, /If Signal K asks you to sign in, VesselStack needs permission to read it\./);
 assert.match(html, /id="equipment-discover"[^>]*>Find readings<\/button>/);
 assert.doesNotMatch(html, />Find configured feeds<\/button>/);
-assert.match(html, /<details class="disc"><summary>On the boat computer<\/summary>[\s\S]*<code>sudo vesselstackctl signalk-token request<\/code>/);
+assert.match(html, /<details id="equipment-computer-help" class="disc"><summary>Help on the boat computer<\/summary>[\s\S]*<code>sudo vesselstackctl signalk-token request<\/code>/);
+assert.match(html, /<details id="equipment-add-disclosure" class="card equipment-add-disclosure"/);
+assert.match(html, /id="owner-setup-integrations"[^>]*>[\s\S]*<summary>[\s\S]*Add Home Assistant integrations/);
 assert.match(css, /\.equipment-pinned\{margin-top:1\.25rem\}/);
 assert.match(css, /#equipment \.row \+ p\{margin-top:\.6rem\}/);
 assert.match(css, /#equipment-settings-help \+ \.disc\{margin-top:\.6rem\}/);

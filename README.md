@@ -63,6 +63,12 @@ Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry 
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
+On wide screens the Control Panel uses a grouped sidebar. On a phone, Home,
+Apps and Equipment stay in the bottom bar and the other destinations are under
+**More**. Installed apps keep status and actions together, with apps needing
+attention first; App Store categories remain available. See the [Control Panel
+guide](docs/CONTROL_PANEL.md) for Settings, verification and rollback.
+
 **Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.

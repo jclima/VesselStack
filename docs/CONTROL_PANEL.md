@@ -350,20 +350,22 @@ it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 ## The tabs
 
 On wide screens the header shows **VesselStack Control Panel** and the installed
-version. On narrow screens it says **Control Panel** and hides the version.
+version. On narrow screens it shows **VesselStack** and hides the version.
 The connection state is **Connected**, **Disconnected** or **Locked**.
-The tabs are **Home**, **Apps**, **Equipment**, **Boat data**, **Settings**, **Displays**,
-**Updates** and **Maintenance**. **Updates** shows a number when an update is
-available. On a phone the cards stack in one column. The page follows your
-device's light or dark setting.
+On wide screens the tabs use a grouped sidebar: **Home**, **Apps** and
+**Equipment** are the main group, followed by **Boat data**, **Displays**,
+**Settings**, **Backups**, **Updates** and **Maintenance**. On a
+phone the bottom bar keeps Home, Apps and Equipment visible and puts the rest in
+**More**. **Updates** shows a number when an update is available. Cards stack in
+one column and the page follows your device's light or dark setting.
 
-![Control Panel on a phone in dark mode](images/control-panel-phone-dark.png)
+![Control Panel Home at phone width in dark mode](images/control-panel-phone-dark.png)
 
 *The Control Panel at phone width in dark mode.*
 
 ### Home
 
-**Finish setup** lists what is left after the installer finishes, so you do not need the installer's terminal output. It shows up to five steps, each as **Done**, **To do**, **Checking…** or **Couldn't check**, with one action each. The card appears at once: the passphrase and backup steps are answered immediately and the slower checks show **Checking…** until they finish (the page asks again every 1.5 s, at most 12 times). Opening Home sends `GET /api/first-run` for the card, which reads the sign-in settings and backup status. The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery branch (`electrical/batteries`) and, only when that answers with nothing, `propulsion`, `environment/wind/speedApparent`, `environment/depth/belowTransducer` and `navigation/speedThroughWater`, stopping after about 8 s. It never reads a position, name or MMSI, and sends no Home Assistant request. It also runs `vesselstackctl claim`, which additionally asks each service's public sign-in status with no token (Signal K `/skServer/loginStatus`, Home Assistant `/api/onboarding`). It does not repeat the **Boat data** reading check. Only a real **To do** or a failure that may pass keeps the card open: once the slow checks have settled, later visits use that result while a refresh runs, so a finished setup does not bring the card back, and a hidden card is not shown again while every step is **Done** or **Checking…**. Saving settings forgets the result.
+**Finish setup** highlights the next action after installation and keeps **Other steps** visible for context, so you do not need the installer's terminal output. It shows up to five steps, each as **Done**, **To do**, **Checking…** or **Couldn't check**. The card appears at once: the passphrase and backup steps are answered immediately and the slower checks show **Checking…** until they finish (the page asks again every 1.5 s, at most 12 times). Opening Home sends `GET /api/first-run` for the card, which reads the sign-in settings and backup status. The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery branch (`electrical/batteries`) and, only when that answers with nothing, `propulsion`, `environment/wind/speedApparent`, `environment/depth/belowTransducer` and `navigation/speedThroughWater`, stopping after about 8 s. It never reads a position, name or MMSI, and sends no Home Assistant request. It also runs `vesselstackctl claim`, which additionally asks each service's public sign-in status with no token (Signal K `/skServer/loginStatus`, Home Assistant `/api/onboarding`). It does not repeat the **Boat data** reading check. Only a real **To do** or a failure that may pass keeps the card open: once the slow checks have settled, later visits use that result while a refresh runs, so a finished setup does not bring the card back, and a hidden card is not shown again while every step is **Done** or **Checking…**. Saving settings forgets the result.
 
 | Step | How the panel decides | If it is not done |
 |---|---|---|
@@ -375,15 +377,15 @@ device's light or dark setting.
 
 On installed systems the Backups card now shows the last scheduled backup result (the panel looked for it under its working folder before). The card disappears when every step is **Done**. It reports only: no button on it runs a command, and its answer carries no token, passphrase or address. The slow checks run together in one background job, give up after about 16 s and are reused for 20 s, so reopening Home does not start new probes each time. Verify with `python3 -B -m unittest tests.test_first_run`. Rollback: revert `control-panel/first_run.py`, `control-panel/static/first-run.js` and the card in `index.html`.
 
-**Latest boat reading** shows the value and unit. Check **What**, **Source**
-and **Observed** to see what was measured, where it came from and when.
-If the source has no name or label, you see **Unknown source**.
+**Latest boat reading** shows the value and unit, with a short description of
+what was measured, where it came from and when it was observed. If the source
+has no name or label, you see **Unknown source**.
 
 - **Fresh at last check** means “This reading arrived in the last 15 minutes.”
 - **Last known reading** means “This is the last reading received. Nothing newer has arrived.”
 
-Expand **All systems running** to see the controls. **Check your systems** opens
-automatically when a system needs attention. If a check fails, the card shows
+Open **Systems → Details** to see the controls. It opens automatically
+when a system needs attention. If a check fails, the card shows
 a plain message in place of the technical error.
 
 - “VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.”
@@ -417,8 +419,11 @@ Stopping, restarting and disabling a component ask in a dialog first.
 
 Open **Installed** to check an app, or **App Store** to see what you can add.
 [Manage apps](APPS.md) explains what changes, which services pause and how
-to undo a change. On a phone, find **Settings** under **More**.
-
+to undo an action. Installed apps appear in one compact list, with apps needing
+attention first. Each row keeps the app icon, name, short description, status,
+**Details** and **Open** or the available action together. The App Store keeps
+its categories so you can scan what is available. On a phone, the actions form
+a full-width row. Find **Settings** under **More**.
 For Dockge, choose **App Store → Advanced → Dockge → Details → Install**. The
 guided install asks for the existing panel passphrase and explicit consent to
 whole-computer Docker access. Keep a fresh Dockge administrator password
@@ -492,7 +497,7 @@ settings.
 *Boat data, with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample; no real vessel, path or reading).*
 
 - **Latest boat reading** shows the value and unit, with **Fresh at last check**, **Last known reading**,
-  **No observation** or **Check failed**, and the **What**, **Source** and **Observed** captions. Speed stays in knots. Depth follows `BOAT_UNITS`
+  **No observation** or **Check failed**, plus an instrument heading, source and observation time. Speed stays in knots. Depth follows `BOAT_UNITS`
   in feet or metres. The panel rounds voltage to two decimal places and other values
   to one. Stored precision stays the same. Choose **Check for a reading** to try again or **Add equipment** to open Equipment.
 - **How does your boat data arrive?** Select **Data source** to see the next steps immediately. This does not save a new choice. You can still see and clear an older one.
@@ -522,23 +527,33 @@ The dialog shows your configured version. After you confirm, VesselStack checks 
 
 ### Settings
 
-![Control Panel Settings tab with a jump list, sections, and the save bar](images/control-panel-settings.png)
+![Control Panel Settings with grouped topics, an expanded Vessel topic and the save bar](images/control-panel-settings.png)
 
-*Settings: a jump list, one section per topic, Advanced sections collapsed, and a save bar after a field edit; **Apply saved settings** is at the top.*
+*Settings: grouped topic disclosures and a save bar after a field edit; **Apply saved settings** is at the top.*
+
+**Secure app access** appears above the topic list. Open it when you need to
+prepare or enable private-network app links.
 
 The backup folder, schedule, time, number of copies and the "allow scheduled backups on the system disk" switch are not in Settings. **Settings → Storage & history** links to the **Backups** tab, where they are edited. They are still saved in the same settings file and checked by the same rules, so nothing stored changes and a save from either place leaves the other values alone.
 
 Choose **Save and apply** to put edits into effect now. Affected services may
-restart. On a wide screen, fields within a Settings section use two columns.
-They stack into one column on a phone. **Save only** writes your changes to disk. To use them later, choose
-**Apply saved settings** at the top with no unsaved edits, even on another device. The
+restart. Settings topics are expandable rows in one divided list. Open a
+topic to edit it; longer guidance appears inside the open topic. On a wide
+screen, fields within a topic use two columns. They stack into one column on a
+phone. **Save only** writes your changes to disk. To use them later, open the
+**Apply saved settings** explanation and choose its action with no unsaved edits,
+even on another device. The
 save bar appears after you change a field or when a saved-settings reminder is pending in this tab.
 A reminder can survive a refresh, but it cannot tell you what another device applied.
 
-- A jump list at the top goes to Vessel, Network & access, Boat Chat, Signal K &
-  NMEA 2000, and Displays. Under **Advanced** it lists Storage & history,
-  Services & ports, AIS receiver, Home Assistant and Installation. Advanced
-  sections start collapsed; Installation is read-only here.
+- Ordinary topics start closed. The **Advanced** heading is always visible and
+  each advanced topic starts closed. Deep links, setup
+  shortcuts and validation errors open the relevant topic automatically, and
+  the page keeps your disclosure choices while it refreshes saved settings.
+- **VesselTwin** and **Sign-in** are secondary disclosures below the settings
+  list. Open **Sign-in** to change the passphrase, pair a phone or revoke
+  devices. Security warnings and restart consequences remain beside the action
+  that causes them.
 - The **Boat Chat** section includes provider choices and provider-specific
   fields. **Advanced** contains less common ports, firewall lists and custom
   web addresses.

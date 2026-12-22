@@ -160,11 +160,15 @@ function renderReading(reading) {
     "navigation.speedThroughWater": "Speed through water",
   };
   const what = instruments[sample?.source_path] || ({ V: "Battery voltage", h: "Generator hours" })[sample?.unit] || "Boat reading";
+  const source = sample?.source || sample?.label || "Unknown source";
+  const tone = status === "fresh" ? "fresh" : status === "last known" ? "last-known" : status === "check failed" ? "check-failed" : "not-verified";
   const markup = sample
-    ? `<div class="measurement-value"><strong>${escapeHtml(readingValue(sample))} ${escapeHtml(sample.unit)}</strong><span class="${status === "fresh" ? "fresh" : status === "last known" ? "last-known" : ""}">${escapeHtml(readingStatus[status] || status)}</span></div><dl><div><dt>What</dt><dd>${escapeHtml(what)}</dd></div><div><dt>Source</dt><dd>${escapeHtml(sample.source || sample.label || "Unknown source")}</dd></div><div><dt>Observed</dt><dd>${escapeHtml(equipmentTime(sample.observed_at))}</dd></div></dl><p class="small muted">${escapeHtml(reading.reason || "")}</p>`
-    : `<p>${escapeHtml(reading?.reason || "No readings yet. Check that your source is connected and turned on.")}</p>`;
+    ? `<div class="measurement-value ${tone}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><strong>${escapeHtml(readingValue(sample))}</strong><span class="measurement-unit">${escapeHtml(sample.unit || "")}</span></div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p class="reading-context"><span class="sr">Source: </span>${escapeHtml(source)} <span aria-hidden="true">·</span> <span class="sr">Observed: </span>${escapeHtml(equipmentTime(sample.observed_at))}</p>${reading.reason && reading.reason !== "This reading arrived in the last 15 minutes." ? `<p class="small muted reading-reason">${escapeHtml(reading.reason)}</p>` : ""}`
+    : `<div class="reading-empty ${status === "check failed" ? "check-failed" : ""}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><p>${escapeHtml(reading?.reason || "No reading yet. Connect a source to see boat data here.")}</p></div>`;
   $("#home-measurement").innerHTML = markup;
   $("#owner-setup-measurement").innerHTML = markup;
+  $("#home-measurement-title").textContent = sample ? what : "Latest boat reading";
+  $("#owner-setup-measurement-title").textContent = sample ? what : "Latest boat reading";
 }
 
 function setOwnerSetupBusy(busy) {
