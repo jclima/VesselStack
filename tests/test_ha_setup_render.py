@@ -206,7 +206,7 @@ class RenderTests(unittest.TestCase):
         gauge = next(c for c in cards if c.get("type") == "gauge" and c["entity"] == "sensor.vesselstack_engine_aft_rpm")
         self.assertEqual(gauge["visibility"], [{"condition": "state", "entity": "sensor.vesselstack_engine_aft_rpm",
                                                 "state_not": ["unavailable", "unknown"]}])
-        hint = next(c for c in cards if c.get("type") == "markdown" and "off or not reporting" in c["content"])
+        hint = next(c for c in cards if c.get("type") == "markdown" and "No RPM reading for this engine." in c["content"])
         self.assertEqual(hint["visibility"][0]["state"], ["unavailable", "unknown"])
 
     def test_adaptive_dashboard_sparse_profile_and_protected_paths(self):
@@ -464,9 +464,19 @@ class JinjaTests(unittest.TestCase):
                                            S("sensor.room_text", "warm", device_class="temperature", unit_of_measurement="text"),
                                            S("sensor.room_h", "unavailable", device_class="humidity", unit_of_measurement="%")]})
         text = self.env().from_string(render.COMFORT_SUMMARY_TEMPLATE).render(states=states)
-        self.assertIn("sensor.room_t", text)
+        self.assertIn("room t", text)
+        self.assertNotIn("sensor.room_t", text)
         self.assertNotIn("sensor.room_text", text)
         self.assertNotIn("sensor.room_h", text)
+
+    def test_comfort_summary_is_empty_when_no_numeric_readings(self):
+        class S:
+            def __init__(self, eid, state, **attrs):
+                self.entity_id, self.state, self.attributes = eid, state, attrs
+
+        states = type("St", (), {"sensor": [S("sensor.room_t", "warm", device_class="temperature", unit_of_measurement="text")]})
+        text = self.env().from_string(render.COMFORT_SUMMARY_TEMPLATE).render(states=states)
+        self.assertEqual(text.strip(), "")
 
 
 

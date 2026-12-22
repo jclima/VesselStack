@@ -113,6 +113,29 @@ class DashboardTests(unittest.TestCase):
                                                   "sensor.vesselstack_position": "fresh"})
         self.assertIn("Core readings are being monitored.", fresh)
 
+    def test_boat_coverage_count_links_to_system_only_when_incomplete(self):
+        out = render.render(_inventory(), "metric", "Test Boat", "http://127.0.0.1:3000")
+        template = render._coverage(out.build)
+        partial = self._render_markdown(template, {"sensor.vesselstack_battery_house_voltage": "12.4"})
+        self.assertIn("of", partial)
+        self.assertIn("See **System** for missing readings.", partial)
+        complete_states = {entity: "1" for entity in out.entities}
+        complete_states["sensor.vesselstack_position"] = "fresh"
+        complete = self._render_markdown(template, complete_states)
+        self.assertNotIn("See **System** for missing readings.", complete)
+
+    def test_boat_has_no_empty_comfort_upsell_or_duplicate_battery_tiles(self):
+        out = render.render(_inventory(), "metric", "Test Boat", "http://127.0.0.1:3000")
+        dashboard = render.build_dashboard(out.build)
+        boat_text = _text(dashboard["views"][0])
+        self.assertNotIn("No temperature or humidity readings", boat_text)
+        boat = next(view for view in dashboard["views"] if view["title"] == "Boat")
+        aboard = [section for section in boat["sections"]
+                  if any(card.get("heading") == "Aboard" for card in section["cards"])]
+        self.assertFalse(aboard, "Aboard should not duplicate battery detail when it has no non-battery cards")
+        comfort = next(view for view in dashboard["views"] if view["title"] == "Energy & comfort")
+        self.assertIn("battery_house_charge", _text(comfort))
+
     def test_empty_probe_still_has_populated_system_and_unknown_rpm(self):
         inv = _inventory({})
         out = render.render(inv, "metric", "Test Boat", "http://127.0.0.1:3000")

@@ -1170,8 +1170,10 @@ To get ready-made sensors and a dashboard for the boat's Signal K data, run the 
 speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fuel rate, alternator, hours),
 each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
 provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
-`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). Boat includes a compact comfort summary and a core-reading
-coverage count. System lists live coverage gaps. An empty Underway view is omitted. The Comfort card lists every temperature and humidity sensor
+`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). Boat includes a compact comfort summary when numeric
+temperature or humidity readings exist and a core-reading coverage count; when readings are missing, the count points to
+System. System lists live coverage gaps and provides the `ha-setup plan` command when no core readings are configured.
+Battery detail is kept in Energy & comfort rather than duplicated in Aboard. An empty Underway view is omitted. The Comfort card lists every temperature and humidity sensor
 you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. Engine status says running when any
 valid RPM is above 300. Otherwise every configured engine RPM is needed to show stopped. A total fuel rate needs a valid flow
 reading from every configured engine, including one without a flow capability. Endurance and range need valid non-negative flow and volume inputs. They are never placed on the

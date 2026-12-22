@@ -513,9 +513,8 @@ COMFORT_SUMMARY_TEMPLATE = (
     "{% if not s.entity_id.startswith('sensor.vesselstack_') and s.attributes.device_class in ['temperature', 'humidity'] and s.state | is_number and s.attributes.unit_of_measurement in ['°C', '°F', 'C', 'F', 'K', '°', '%'] %}"
     "{% set ns.total = ns.total + 1 %}{% if ns.rows | length < 3 %}{% set ns.rows = ns.rows + [s] %}{% endif %}"
     "{% endif %}{% endfor %}"
-    "{% if ns.total == 0 %}No temperature or humidity readings yet. See **Energy & comfort** for the full list."
-    "{% else %}{{ ns.total }} temperature or humidity sensor{{ '' if ns.total == 1 else 's' }} reporting. "
-    "{% for s in ns.rows %}{{ s.entity_id }}: {{ s.state }} {{ s.attributes.unit_of_measurement }}{% if not loop.last %}, {% endif %}{% endfor %}. "
+    "{% if ns.total > 0 %}{{ ns.total }} temperature or humidity sensor{{ '' if ns.total == 1 else 's' }} reporting. "
+    "{% for s in ns.rows %}{{ s.entity_id | replace('sensor.', '') | replace('_', ' ') }}: {{ s.state }} {{ s.attributes.unit_of_measurement }}{% if not loop.last %}, {% endif %}{% endfor %}. "
     "See **Energy & comfort** for the full list.{% endif %}")
 
 
@@ -537,26 +536,29 @@ def _coverage(b: Build, detail: bool = False) -> str:
         checks.append(("Position", f"is_state('{ent['pos']}', 'fresh')"))
     for slug, values in ent["engine"].items():
         if "rpm" in values:
-            checks.append((f"Engine {slug} RPM", f"has_value('{values['rpm']}')"))
+            checks.append((f"Engine {slug.replace('_', ' ')} RPM", f"has_value('{values['rpm']}')"))
     for slug, values in ent["battery"].items():
         soc, voltage = values.get("soc"), values.get("voltage")
         if soc and voltage:
-            checks.append((f"Battery {slug} voltage or charge", f"(has_value('{voltage}') or has_value('{soc}'))"))
+            checks.append((f"Battery {slug.replace('_', ' ')} voltage or charge", f"(has_value('{voltage}') or has_value('{soc}'))"))
         elif soc:
-            checks.append((f"Battery {slug} charge", f"has_value('{soc}')"))
+            checks.append((f"Battery {slug.replace('_', ' ')} charge", f"has_value('{soc}')"))
         elif voltage:
-            checks.append((f"Battery {slug} voltage", f"has_value('{voltage}')"))
+            checks.append((f"Battery {slug.replace('_', ' ')} voltage", f"has_value('{voltage}')"))
     for (kind, slug), values in ent["tank"].items():
         if "level" in values:
-            checks.append((f"Tank {kind} {slug} level", f"has_value('{values['level']}')"))
+            kind_label = b.readings.get("tank_kinds", {}).get(kind, kind.replace("_", " "))
+            checks.append((f"{kind_label} tank {slug.replace('_', ' ')} level", f"has_value('{values['level']}')"))
     prefix = "{% set ns = namespace(total=0, available=0, missing=[]) %}"
     body = "".join("{% set ns.total = ns.total + 1 %}{% if " + expr + " %}{% set ns.available = ns.available + 1 %}"
                     "{% else %}{% set ns.missing = ns.missing + ['" + label + "'] %}{% endif %}" for label, expr in checks)
     if not checks:
-        return "No core readings are configured. Check Signal K and rerun `sudo vesselstackctl ha-setup plan`."
+        return (prefix + "No core readings are configured yet. See **System** for setup instructions."
+                if not detail else
+                prefix + "No core readings are configured yet. Run `sudo vesselstackctl ha-setup plan` after connecting Signal K.")
     if detail:
         return prefix + body + "{% if ns.missing %}**Coverage gaps**  \n{{ ns.missing | join('  \\n') }}{% else %}Core readings are being monitored.{% endif %}"
-    return prefix + body + "Monitoring coverage: {{ ns.available }}/{{ ns.total }} core readings available."
+    return prefix + body + "Core readings available: {{ ns.available }} of {{ ns.total }}{% if ns.missing %}. See **System** for missing readings.{% else %}.{% endif %}"
 
 
 def build_dashboard(b: Build) -> dict:
@@ -566,33 +568,30 @@ def build_dashboard(b: Build) -> dict:
     # Boat
     now_cards = [_heading("Right now", "mdi:ferry")]
     lines = []
-    for label, key in (("Speed", "speed_over_ground"), ("Depth", "depth"), ("Heading", "heading")):
+    for label, key in (("Speed over ground", "speed_over_ground"), ("Depth", "depth"), ("Heading", "heading")):
         if key in ent["nav"]:
             lines.append(f"{label}: **" + _value(ent["nav"][key]) + "**")
     primary = next((s for s, bank in zip(ent["battery"], inv["batteries"]) if bank["role"] == "house"), None)
     primary = primary or next(iter(ent["battery"]), None)
     if primary:
         battery = ent["battery"][primary]
+        battery_label = "Battery" if len(ent["battery"]) == 1 else f"Battery ({primary.replace('_', ' ')})"
         if "soc" in battery and "voltage" in battery:
-            lines.append("Battery: **" + _battery_value(battery["soc"], battery["voltage"]) + "**")
+            lines.append(battery_label + ": **" + _battery_value(battery["soc"], battery["voltage"]) + "**")
         elif "soc" in battery:
-            lines.append("Battery: **" + _value(battery["soc"]) + "**")
+            lines.append(battery_label + ": **" + _value(battery["soc"]) + "**")
         elif "voltage" in battery:
-            lines.append("Battery: **" + _value(battery["voltage"]) + "**")
+            lines.append(battery_label + ": **" + _value(battery["voltage"]) + "**")
     if "engines_running" in ent["tpl"]:
         lines.append("Engines: **" + _engine_state(ent["tpl"]["engines_running"]) + "**")
     if lines:
-        now_cards.append(_markdown("  \n".join(lines)))
-    now_cards.append(_markdown(COMFORT_SUMMARY_TEMPLATE))
-    now_cards.append(_markdown(_coverage(b)))
+        now_cards.append(_markdown("  \n".join(lines) + "  \n" + COMFORT_SUMMARY_TEMPLATE))
+        now_cards.append(_markdown(_coverage(b)))
+    else:
+        now_cards.append(_markdown(_coverage(b) + "  \n" + COMFORT_SUMMARY_TEMPLATE))
     # Core readings are presented once in the compact summary, avoiding duplicate tiles.
     sections = [{"type": "grid", "cards": now_cards}]
     aboard = [_heading("Aboard", "mdi:ferry")]
-    if primary:
-        label = next(bank["label"] for bank in inv["batteries"] if bank["slug"] == primary)
-        for key, nm in (("soc", "charge"), ("voltage", "voltage")):
-            if key in ent["battery"][primary]:
-                aboard.append(_tile(ent["battery"][primary][key], f"{label} {nm}"))
     for tank in inv["tanks"]:
         level = ent["tank"][(tank["kind"], tank["slug"])]["level"]
         aboard.append(_tile(level, tank["label"]))
@@ -635,7 +634,7 @@ def build_dashboard(b: Build) -> dict:
         rpm = e["rpm"]
         label = engine["label"]
         cards = [_heading(f"{label} engine", "mdi:engine"),
-                 _markdown(f"{label} engine is off or not reporting data.", _hidden(rpm)),
+                 _markdown("No RPM reading for this engine.", _hidden(rpm)),
                  _gauge(rpm, "RPM", 0, 4000, visibility=_visible(rpm))]
         for key, nm in (("coolant", "Coolant"), ("oil_pressure", "Oil pressure"), ("load", "Load"),
                         ("fuel_rate", "Fuel rate"), ("alternator", "Alternator"), ("hours", "Hours")):
@@ -669,11 +668,11 @@ def build_dashboard(b: Build) -> dict:
                   "max_columns": 3, "sections": sections})
 
     # System
-    system = [_heading("Health", "mdi:heart-pulse"), _tile(ent["cpu"], "Pi CPU temperature"),
+    system = [_heading("Health", "mdi:heart-pulse"), _markdown(_coverage(b, detail=True)),
+              _tile(ent["cpu"], "Pi CPU temperature"),
               _markdown("This dashboard and its sensors were generated by `vesselstackctl ha-setup`. To change "
                         "them, copy the dashboard to your own (see the README); regenerate with "
                         "`sudo vesselstackctl ha-setup apply`.")]
-    system.append(_markdown(_coverage(b, detail=True)))
     views.append({"title": "System", "path": "system", "icon": "mdi:cog", "type": "sections", "max_columns": 3,
                   "sections": [{"type": "grid", "cards": system}]})
     return {"title": b.boat_name, "views": views}
