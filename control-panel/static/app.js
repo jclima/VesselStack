@@ -473,6 +473,7 @@ function lock(force = false) {
   dockgeSetupKey = ""; dockgeSetupSession = 0; dockgeSetupReady = false; dockgeSetupOperationId = null; dockgeSetupPresentedOperationId = null;
   forgetDevice();
   state.session += 1;
+  if (typeof resetOwnerSetup === "function") resetOwnerSetup();
   state.saving = false;
   state.secureAccess.data = null;
   $("#secure-access-root")?.replaceChildren();
@@ -1506,7 +1507,11 @@ function renderAppDetail() {
     ["Restarts", detail?.restarts],
   ].filter(([,value]) => value != null);
   const events = detail?.events || [];
-  const facts = [["Access",item.access], ["Getting started", item.setup], ["Backups",item.backup]];
+  const facts = [["Access",item.access], ["Getting started", item.setup]];
+  if (item.id === "homeassistant" && item.installed) {
+    facts.push(["Boat dashboard", "If you set up the optional Signal K dashboard, open Home Assistant and choose your boat’s name in the sidebar."]);
+  }
+  facts.push(["Backups",item.backup]);
   const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
   const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
   root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>

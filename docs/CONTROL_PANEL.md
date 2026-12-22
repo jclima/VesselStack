@@ -381,8 +381,10 @@ On installed systems the Backups card now shows the last scheduled backup result
 what was measured, where it came from and when it was observed. If the source
 has no name or label, you see **Unknown source**.
 
-- **Fresh at last check** means “This reading arrived in the last 15 minutes.”
+- **Fresh at last check** means “This reading arrived in the last 15 minutes.” The browser re-evaluates the server-provided `observed_at` timestamp at 15 minutes and downgrades it to **Over 15 minutes old**; it never upgrades a server-reported stale result. Home offers a compact **Check again** action for an expired, last-known or failed check. This is a one-shot expiry timer plus visibility re-check, not an additional polling loop.
 - **Last known reading** means “This is the last reading received. Nothing newer has arrived.”
+- **Check failed** is distinct from **No observation**: the former means the check could not complete, while the latter means no sample was available. A small clock-skew allowance prevents a future-dated observation from being called live.
+- **Time unverified** means the sample had no usable observation time (or was implausibly future-dated), so the panel does not call it live.
 
 Open **Systems → Details** to see the controls. It opens automatically
 when a system needs attention. If a check fails, the card shows
@@ -500,10 +502,11 @@ settings.
   **No observation** or **Check failed**, plus an instrument heading, source and observation time. Speed stays in knots. Depth follows `BOAT_UNITS`
   in feet or metres. The panel rounds voltage to two decimal places and other values
   to one. Stored precision stays the same. Choose **Check for a reading** to try again or **Add equipment** to open Equipment.
-- **How does your boat data arrive?** Select **Data source** to see the next steps immediately. This does not save a new choice. You can still see and clear an older one.
+- **How does your boat data arrive?** Select **Data source** to see the next steps immediately. This does not save a new choice. **Start again** appears only after you select a route or when an older choice is saved, and clears that choice.
   NMEA 2000 and Existing Signal K offer a shortcut to the relevant field in Settings.
   Use the setup instructions beside the selected route for NMEA 0183, Wi-Fi,
   Ethernet or Bluetooth, then return to **Check for a reading**.
+- In **Apps → Home Assistant → Details**, look for **Boat dashboard** to find an existing dashboard. To preview one, run `sudo vesselstackctl ha-setup plan` on the boat computer. Follow the [Starter sensors and dashboard (Home Assistant)](REFERENCE.md#starter-sensors-and-dashboard-ha-setup) setup guide; the Control Panel does not install or open a dashboard for you.
 - **Technical checks** shows adapter discovery, traffic, saved history, local storage and the history destination.
 - **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.

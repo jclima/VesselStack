@@ -239,7 +239,7 @@ restoring the previous provider settings.
 
 ## What you can do
 
-- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading.
+- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading. A reading is downgraded to **Over 15 minutes old** when its observation time reaches the 15-minute limit; missing or implausible timestamps are **Time unverified**. Home offers **Check again** without adding another polling loop. Last-known and failed checks stay distinct from having no observation.
 - **Spot changes over time.** Open **Boat Overview** in Grafana to review recorded battery voltage or tank levels.
 - **Check a Boat Chat answer.** On board, Boat Chat shows the readings it used and when they were taken. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed and off by default. Enable them with `TELEGRAM_ENABLE=true`.
 - **Check the safety limits.** Boat Chat's **About** dialog keeps the VesselStack safety statement word for word, even when the page title uses your boat name.

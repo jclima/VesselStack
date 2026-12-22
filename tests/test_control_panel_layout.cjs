@@ -43,14 +43,22 @@ assert.match(css, /\.app-card\{display:grid;grid-template-columns:minmax\(0,1fr\
 assert.match(css, /@media\(max-width:640px\)\{[\s\S]*\.app-card\{grid-template-columns:1fr/);
 assert.match(appSource, /: group\("", \[\.\.\.attention/);
 assert.match(appSource, /state\.apps\.view === "store" \? `<p class="app-category"/);
+assert.match(appSource, /item\.id === "homeassistant" && item\.installed/);
+assert.match(appSource, /Boat dashboard[\s\S]*choose your boat’s name in the sidebar/);
 
 // Boat data layout keeps the reset action beside a capped source select on
-// desktop, groups them on phone, and separates adjacent cards/actions.
+// desktop, then gives the picker the full row and keeps reset left-aligned on
+// narrow screens.
 assert.match(css, /\[aria-labelledby="owner-setup-routes"\]>\.row\{[^}]*grid-template-columns:auto minmax\(12rem,24rem\) auto/);
 assert.match(css, /#owner-setup-integrations\{margin-top:1\.25rem\}/);
 assert.match(css, /#owner-setup-measurement~\[data-tab-link="equipment"\]\{margin-top:\.5rem\}/);
-assert.match(css, /@media \(max-width:760px\)\{[\s\S]*\[aria-labelledby="owner-setup-routes"\]>\.row\{grid-template-columns:minmax\(0,1fr\) auto/);
+assert.match(css, /\.band-detail\{[^}]*flex-wrap:wrap/);
+assert.match(css, /\.band \.v\{[^}]*overflow-wrap:anywhere/);
+assert.doesNotMatch(css, /@media \(max-width:1000px\)\{[\s\S]*\.band \.v\{[^}]*white-space:nowrap/);
+assert.match(css, /@media \(max-width:760px\)\{[\s\S]*\[aria-labelledby="owner-setup-routes"\]>\.row\{grid-template-columns:minmax\(0,1fr\);gap:\.35rem\}/);
+assert.match(css, /@media \(max-width:760px\)\{[\s\S]*\[aria-labelledby="owner-setup-routes"\]>\.row>#owner-setup-clear\{justify-self:start\}/);
 assert.match(html, /<section class="card" aria-labelledby="owner-setup-routes">[\s\S]*<select id="owner-setup-source">/);
+assert.match(fs.readFileSync('control-panel/static/owner-setup.js', 'utf8'), /\$\("#owner-setup-clear"\)\.hidden = !route/);
 
 // Equipment help keeps the Settings action native, and the token command is
 // disclosed as a single readable block before the pinned section.

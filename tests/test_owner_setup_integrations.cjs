@@ -3,6 +3,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const nodes = new Map();
+let fakeNow = Date.parse('2026-12-14T10:15:00Z');
+class FakeDate extends Date { static now() { return fakeNow; } }
+const visibilityListeners = {};
 function node(selector) {
   if (!nodes.has(selector)) {
     nodes.set(selector, {
@@ -17,7 +20,8 @@ const context = {
   console,
   URL,
   window: { location: { hostname: 'boat.local' } },
-  document: { getElementById: node },
+  document: { getElementById: node, hidden: false, addEventListener(type, callback) { visibilityListeners[type] = callback; } },
+  Date: FakeDate,
   $: node,
   api: async () => ({}),
   escapeHtml: (value) => String(value),
@@ -66,20 +70,48 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   await context.loadOwnerSetup();
   assert.deepEqual(requests, ['/api/owner-setup']);
   const home = node('#home-measurement'), setup = node('#owner-setup-measurement');
-  assert.equal(home.innerHTML, setup.innerHTML);
+  assert.equal(home.innerHTML.replace(/<button[^>]*data-owner-reading-check[^>]*>.*?<\/button>/, ''), setup.innerHTML);
+  assert.match(home.innerHTML, /Fresh at last check/);
+  assert.doesNotMatch(home.innerHTML, /data-owner-reading-check/);
   assert.match(home.innerHTML, /12\.30[\s\S]*<span class="measurement-unit">V<\/span>[\s\S]*Signal K[\s\S]*2026-12-14T10:15:00Z/);
   assert.doesNotMatch(home.innerHTML, /12\.304/);
+  const expiry = context.timers.find((timer) => !timer.cancelled);
+  assert.ok(expiry, 'fresh reading schedules one expiry timer');
+  fakeNow += 15 * 60 * 1000;
+  await expiry.callback();
+  assert.match(home.innerHTML, /Over 15 minutes old/);
+  assert.doesNotMatch(home.innerHTML, /This reading arrived in the last 15 minutes/);
+  result.reading = { status: 'fresh', measurement: { ...result.reading.measurement, observed_at: new Date(fakeNow).toISOString() } };
+  await context.loadOwnerSetup();
+  assert.match(home.innerHTML, /Fresh at last check/);
+  context.api = async () => { throw new Error('Unavailable'); };
+  await context.loadOwnerSetup();
+  assert.match(home.innerHTML, /Check failed/);
+  assert.doesNotMatch(home.innerHTML, /12\.30/);
+  context.resetOwnerSetup();
+  visibilityListeners.visibilitychange();
+  assert.doesNotMatch(home.innerHTML, /Fresh at last check/);
+  context.api = async (path) => { requests.push(path); return result; };
+  await context.loadOwnerSetup();
+  assert.equal(node('#owner-setup-clear').hidden, true, 'reset stays hidden without a selected or saved route');
+  const requestCount = requests.length;
   node('#owner-setup-source').listeners.change({ target: { value: 'bluetooth' } });
+  assert.equal(node('#owner-setup-clear').hidden, false, 'reset appears for an unsaved selection');
   assert.match(node('#owner-setup-route-settings').innerHTML, /<ol>.*Home Assistant/);
   assert.doesNotMatch(node('#owner-setup-route-settings').innerHTML, /<details/);
-  assert.equal(requests.length, 1, 'selection immediately shows steps without posting a draft');
+  assert.equal(requestCount, requests.length, 'selection immediately shows steps without posting a draft');
+  node('#owner-setup-source').listeners.change({ target: { value: '' } });
+  assert.equal(node('#owner-setup-clear').hidden, true, 'reset hides again when an unsaved selection is cleared');
+  result.draft = { route: 'bluetooth' };
+  node('#owner-setup-source').listeners.change({ target: { value: '' } });
+  assert.equal(node('#owner-setup-clear').hidden, false, 'reset stays reachable when an older draft remains saved');
   result.reading = { status: 'not verified', reason: 'Data is arriving, but none of the readings shown here yet.' };
   await context.loadOwnerSetup();
   assert.equal(home.innerHTML, setup.innerHTML);
   assert.ok(home.innerHTML.includes(result.reading.reason));
   context.api = async () => { throw new Error('Unavailable'); };
   await context.loadOwnerSetup();
-  assert.match(home.innerHTML, /Could not check/);
+  assert.match(home.innerHTML, /Check the connection to your boat computer/);
   assert.doesNotMatch(home.innerHTML, /Fresh/);
   // Bluetooth help works offline: the steps are inline, the link is secondary and points at a heading that exists.
   context.api = async () => ({ ...result, features: [
