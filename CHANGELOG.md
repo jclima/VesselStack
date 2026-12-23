@@ -5,6 +5,16 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Your boat only in Boat Chat history.** Boat Chat and
+  `scripts/cruise-efficiency.py` now ignore readings in InfluxDB that the Signal
+  K plugin did not mark as your own boat (`self` = `true`). Pitch, roll and yaw
+  are kept by name, because the plugin never marks them.
+  - **Operational impact:** no migration. Answers do not change where only your
+    boat is recorded. Installs that also record other vessels, such as AIS
+    targets, stop mixing them in. Home Assistant history is not affected.
+  - **Verify:** ask Boat Chat for your speed over ground for yesterday and
+    compare it with your instruments or log.
+  - **Rollback:** reinstall the previous release.
 - **Ontology.** `docs/ONTOLOGY.md` documents the concepts, stores, units and
   open design decisions.
 - **Alerts bucket name.** When `INFLUXDB_RAW_BUCKET` is missing, the alerts job

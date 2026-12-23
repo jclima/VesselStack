@@ -33,7 +33,7 @@ def main():
     filters = " or ".join(f'r._measurement == "{e["path"]}.fuel.rate" or r._measurement == "{e["path"]}.revolutions"' for e in engines)
     query = f'''from(bucket: "{app.INFLUX_HISTORY_BUCKET}")
       |> range(start: -{args.days}d)
-      |> filter(fn: (r) => {filters} or r._measurement == "navigation.speedOverGround")
+      |> filter(fn: (r) => {filters} or r._measurement == "navigation.speedOverGround"){app.flux_own_boat_filter(app.INFLUX_HISTORY_BUCKET)}
       |> filter(fn: (r) => r._field == "value")
       |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
       |> keep(columns: ["_time", "_measurement", "_value"])
