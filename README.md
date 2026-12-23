@@ -126,6 +126,22 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### 0.19.1
+
+This patch release adds a preflight for host TCP ports before installs, updates,
+component changes and app activation. The Control Panel can suggest an available
+port and saves it only after explicit confirmation. It pauses when a listener
+looks like a second VesselStack service or cannot be identified, so owners can
+review the existing service before continuing. Older installations receive the
+check when they install this release and the new Control Panel starts.
+
+Physical lab, Home Assistant hardware and boat validation remain pending. Keep a
+verified backup and independent instruments available during maintenance.
+
+Read the [release notes](CHANGELOG.md#0191---2026-12-23),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0191) and
+[validation results](VALIDATION.md#0191-release-validation).
+
 ### 0.19.0
 
 On phones, Home, Apps and Equipment stay in the bottom bar. On wider screens,

@@ -1,5 +1,19 @@
 # Validation
 
+## 0.19.1 release validation
+
+The port preflight has focused coverage for configured collisions, Docker
+publications, host-network containers, native services, duplicate installations,
+unknown listeners, available-port suggestions and TCP-only behavior. Control
+Panel tests cover explicit confirmation, stale suggestions, duplicate guidance,
+unsaved settings and retry behavior. Component-update and clean-install tests
+confirm that conflicts stop before backup, image pulls or service changes.
+
+The full physical lab upgrade, Home Assistant hardware review, fresh install,
+offline upgrade rehearsals and live boat checks remain pending. Older
+installations do not gain the interactive Control Panel prompt until this
+release's panel is installed.
+
 ## 0.19.0 release validation
 
 Browser and phone flows use synthetic Chromium and WebKit coverage for expiry,
