@@ -204,9 +204,34 @@ class RenderTests(unittest.TestCase):
         board = render.build_dashboard(out.build)
         cards = [c for s in board["views"][1]["sections"] for c in s["cards"]]
         gauge = next(c for c in cards if c.get("type") == "gauge" and c["entity"] == "sensor.vesselstack_engine_aft_rpm")
-        self.assertEqual(gauge["visibility"], [{"condition": "state", "entity": "sensor.vesselstack_engine_aft_rpm", "state_not": "unavailable"}])
-        hint = next(c for c in cards if c.get("type") == "markdown" and "off or not reporting" in c["content"])
-        self.assertEqual(hint["visibility"][0]["state"], "unavailable")
+        self.assertEqual(gauge["visibility"], [{"condition": "state", "entity": "sensor.vesselstack_engine_aft_rpm",
+                                                "state_not": ["unavailable", "unknown"]}])
+        hint = next(c for c in cards if c.get("type") == "markdown" and "No RPM reading for this engine." in c["content"])
+        self.assertEqual(hint["visibility"][0]["state"], ["unavailable", "unknown"])
+
+    def test_adaptive_dashboard_sparse_profile_and_protected_paths(self):
+        _, out = rendered(FIXTURES[1], answers={"engines": [], "batteries": [], "tanks": []})
+        out.build.ent["nav"] = {}
+        board = render.build_dashboard(out.build)
+        self.assertNotIn("underway", [v["path"] for v in board["views"]])
+        self.assertTrue(any(v["path"] == "boat" for v in board["views"]))
+        text = out.files[render.DASHBOARD_FILE][0].decode()
+        self.assertNotIn("Range at this speed", text)
+        self.assertNotIn("Endurance", text)
+
+    def test_position_map_requires_fresh_state(self):
+        _, out = rendered(FIXTURES[1])
+        board = render.build_dashboard(out.build)
+        maps = [c for s in board["views"][0]["sections"] for c in s["cards"] if c.get("type") == "map"]
+        self.assertEqual(len(maps), 1)
+        self.assertEqual(maps[0]["visibility"][0]["state"], "fresh")
+
+    def test_battery_summary_uses_live_soc_then_voltage_fallback(self):
+        _, out = rendered(FIXTURES[0])
+        board = render.build_dashboard(out.build)
+        content = board["views"][0]["sections"][0]["cards"][1]["content"]
+        self.assertIn("{% if has_value('sensor.vesselstack_battery_shunt_charge') %}", content)
+        self.assertIn("sensor.vesselstack_battery_shunt_voltage", content)
 
     def test_undeclared_and_undetected_equipment_is_omitted(self):
         _, out = rendered(FIXTURES[1])
@@ -300,12 +325,20 @@ class JinjaTests(unittest.TestCase):
             except ValueError:
                 return False
 
-        def as_datetime(value):
-            return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        def as_datetime(value, default=None):
+            try:
+                if not isinstance(value, str):
+                    return default
+                return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return default
+
+        def as_timestamp(value):
+            return value.timestamp()
 
         env = j.Environment(loader=j.DictLoader({render.TEMPLATE_IMPORT: (ROOT / "ha-setup/signalk.jinja").read_text()}))
         env.filters["is_number"] = is_number
-        env.globals.update(now=lambda: NOW, as_datetime=as_datetime, pi=math.pi)
+        env.globals.update(now=lambda: NOW, as_datetime=as_datetime, as_timestamp=as_timestamp, pi=math.pi)
         return env
 
     def sensors(self, name, units="us_customary"):
@@ -347,6 +380,47 @@ class JinjaTests(unittest.TestCase):
         self.assertEqual(self.run_template(sensors["VesselStack engine main RPM"]["availability"], tree), "False")
         self.assertEqual(self.run_template(sensors["VesselStack battery house charge"]["availability"], tree), "True")
 
+    def test_age_gated_readings_reject_bad_timestamps_but_zero_age_does_not_gate(self):
+        sensors, tree = self.sensors(FIXTURES[0])
+        row = sensors["VesselStack speed over ground"]
+        for timestamp in (None, "not-a-timestamp", "2026-01-01T12:00:00"):
+            with self.subTest(timestamp=timestamp):
+                item = tree["navigation"]["speedOverGround"]
+                item["timestamp"] = timestamp
+                self.assertEqual(self.run_template(row["availability"], tree), "False")
+        tree["navigation"]["speedOverGround"]["timestamp"] = "2026-01-01T12:00:31Z"
+        self.assertEqual(self.run_template(row["availability"], tree), "False")
+        tree["navigation"]["speedOverGround"].pop("timestamp")
+        zero_age = self.env().from_string("{% from '" + render.TEMPLATE_IMPORT + "' import sk %}{{ sk(value_json, 'navigation.speedOverGround', 0) }}")
+        self.assertEqual(zero_age.render(value_json=tree), "5.14")
+        tree["navigation"]["speedOverGround"]["timestamp"] = 123
+        self.assertEqual(self.run_template(row["availability"], tree), "False")
+
+    def test_position_requires_bounded_numbers_and_aware_nonfuture_timestamp(self):
+        sensors, tree = self.sensors(FIXTURES[1])
+        row = sensors["VesselStack position"]
+        def available(position):
+            tree["navigation"]["position"] = position
+            return self.run_template(row["availability"], tree)
+        base = tree["navigation"]["position"]
+        self.assertEqual(available(base), "True")
+        self.assertEqual(self.run_template(row["value_template"], tree), "fresh")
+        good_value = dict(base["value"])
+        for position in (
+            {"value": {**good_value, "latitude": 91}, "timestamp": base["timestamp"]},
+            {"value": {**good_value, "latitude": True}, "timestamp": base["timestamp"]},
+            {"value": good_value, "timestamp": "bad"},
+            {"value": good_value, "timestamp": "2026-01-01T12:00:00"},
+            {"value": good_value, "timestamp": "2026-01-01T12:00:31Z"},
+        ):
+            with self.subTest(position=position):
+                self.assertEqual(available(position), "False")
+        old = {"value": good_value, "timestamp": "2026-01-01T11:57:00Z"}
+        self.assertEqual(available(old), "True")
+        self.assertEqual(self.run_template(row["value_template"], tree), "stale")
+        tree["navigation"] = None
+        self.assertEqual(self.run_template(row["availability"], tree), "False")
+
     def test_time_left_above_ten_days_is_unavailable(self):
         sensors, tree = self.sensors(FIXTURES[0])
         sensor = sensors["VesselStack battery shunt time left"]
@@ -379,7 +453,30 @@ class JinjaTests(unittest.TestCase):
         self.assertIn("| sensor.room_t | 20.5 C |", text)
         self.assertIn("- sensor.room_b: 12 %", text)
         self.assertNotIn("sensor.vesselstack_x", text)
-        self.assertNotIn("sensor.gone", text)
+        self.assertIn("| sensor.gone | unavailable", text)
+
+    def test_comfort_summary_is_numeric_allowlisted_and_entity_based(self):
+        class S:
+            def __init__(self, eid, state, **attrs):
+                self.entity_id, self.state, self.attributes = eid, state, attrs
+
+        states = type("St", (), {"sensor": [S("sensor.room_t", "20.5", device_class="temperature", unit_of_measurement="C"),
+                                           S("sensor.room_text", "warm", device_class="temperature", unit_of_measurement="text"),
+                                           S("sensor.room_h", "unavailable", device_class="humidity", unit_of_measurement="%")]})
+        text = self.env().from_string(render.COMFORT_SUMMARY_TEMPLATE).render(states=states)
+        self.assertIn("room t", text)
+        self.assertNotIn("sensor.room_t", text)
+        self.assertNotIn("sensor.room_text", text)
+        self.assertNotIn("sensor.room_h", text)
+
+    def test_comfort_summary_is_empty_when_no_numeric_readings(self):
+        class S:
+            def __init__(self, eid, state, **attrs):
+                self.entity_id, self.state, self.attributes = eid, state, attrs
+
+        states = type("St", (), {"sensor": [S("sensor.room_t", "warm", device_class="temperature", unit_of_measurement="text")]})
+        text = self.env().from_string(render.COMFORT_SUMMARY_TEMPLATE).render(states=states)
+        self.assertEqual(text.strip(), "")
 
 
 
