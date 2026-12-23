@@ -14,7 +14,7 @@
   <header class="topbar">
     <div class="brand">
       <img class="brand-mark" src="/vesselstack-icon.svg" alt="">
-      <span><strong><span class="sr">VesselStack </span><span class="brand-product" aria-hidden="true">VesselStack </span>Control Panel <span id="version-chip" class="ver" title="Installed version" hidden></span></strong><small id="boat-name"></small></span>
+      <span><strong><span class="sr">VesselStack </span><span class="brand-product" aria-hidden="true">VesselStack </span><span class="brand-context">Control Panel </span><span id="version-chip" class="ver" title="Installed version" hidden></span></strong><small id="boat-name"></small></span>
     </div>
     <div class="conn">
       <span id="connection" class="conn-state" role="status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection-label">Locked</span></span>
@@ -25,15 +25,16 @@
 
   <main>
     <section id="login" class="login card">
-      <p class="eyebrow">Local administration</p>
       <h1>Unlock the Control Panel</h1>
       <form id="passphrase-form" novalidate>
         <p>Enter your passphrase.</p>
         <label for="passphrase">Passphrase</label>
         <div class="tokrow"><input id="passphrase" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="login-error"><button class="primary" type="submit">Unlock</button></div>
         <label class="sw show-token"><input type="checkbox" id="remember-device"><span class="track"></span><span class="txt"><strong>Remember this device (30 days)</strong></span></label>
-        <label for="device-label" class="small">Name for this device</label>
-        <input id="device-label" type="text" maxlength="60" autocomplete="off">
+        <div id="device-label-row" hidden>
+          <label for="device-label" class="small">Name for this device</label>
+          <input id="device-label" type="text" maxlength="60" autocomplete="off">
+        </div>
       </form>
       <p id="passphrase-hint" class="small muted" hidden>Use a pairing code or the long token to sign in. You can set a passphrase in Settings under Sign-in.</p>
       <p id="login-error" class="field-err" role="alert"></p>
@@ -73,18 +74,20 @@
 
     <div id="app" hidden>
       <nav class="tabs" aria-label="Control Panel sections">
-        <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button">Home</button>
-        <button id="tab-apps" data-tab="apps" type="button">Apps</button>
-        <button id="tab-equipment" data-tab="equipment" type="button">Equipment</button>
-        <button id="tab-setup" data-tab="setup" type="button">Boat data</button>
+        <div class="nav-group nav-group-primary" aria-label="Main">
+          <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9H4zM9 20v-6h6v6"/></svg><span>Home</span></button>
+          <button id="tab-apps" data-tab="apps" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg><span>Apps</span></button>
+          <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
+        </div>
         <details class="tabs-more" open>
-          <summary id="tabs-more-label" aria-label="More sections">More</summary>
+          <summary id="tabs-more-label" aria-label="More sections"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></summary>
           <div class="tabs-more-menu">
-            <button id="tab-settings" data-tab="settings" type="button">Settings</button>
-            <button id="tab-backups" data-tab="backups" type="button">Backups</button>
-            <button id="tab-displays" data-tab="displays" type="button">Displays</button>
-            <button id="tab-updates" data-tab="updates" type="button">Updates<span id="update-badge" class="badge" hidden></span></button>
-            <button id="tab-maintenance" data-tab="maintenance" type="button">Maintenance</button>
+            <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
+            <button id="tab-displays" data-tab="displays" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Displays</span></button>
+            <button id="tab-settings" data-tab="settings" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19 12 2-1-1-3-2 .2a7 7 0 0 0-1.4-1.4L17 4l-3-1-1 2a7 7 0 0 0-2 0L10 3 7 4l.4 2.8A7 7 0 0 0 6 8.2L4 8l-1 3 2 1a7 7 0 0 0 0 2l-2 1 1 3 2-.2a7 7 0 0 0 1.4 1.4L7 20l3 1 1-2a7 7 0 0 0 2 0l1 2 3-1-.4-2.8a7 7 0 0 0 1.4-1.4L20 16l1-3-2-1a7 7 0 0 0 0-2z"/></svg><span>Settings</span></button>
+            <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
+            <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
+            <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Maintenance</span></button>
           </div>
         </details>
       </nav>
@@ -93,7 +96,7 @@
       <div id="banner" aria-live="polite"></div>
 
       <section id="home" class="tab-panel">
-        <div class="pagehead"><h1>Home</h1><p class="home-apps-shortcut"><button type="button" class="primary" data-tab-link="apps">View all apps</button> <button type="button" data-tab-link="backups">Backup &amp; recovery</button></p></div>
+        <div class="pagehead"><h1 id="home-title" tabindex="-1">Home</h1></div>
         <p id="remote-note" class="small" hidden></p>
         <section id="first-run" class="card first-run-card" aria-labelledby="first-run-title" hidden>
           <h2 id="first-run-title">Finish setup</h2>
@@ -101,9 +104,8 @@
           <ol id="first-run-steps" class="first-run-steps"></ol>
         </section>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
-          <h2 id="home-measurement-title">Latest boat reading</h2>
+          <div class="measurement-head"><h2 id="home-measurement-title">Latest boat reading</h2><button type="button" class="quiet" data-tab-link="setup">Boat data <span aria-hidden="true">→</span></button></div>
           <div id="home-measurement" aria-live="polite"><p class="muted">Checking…</p></div>
-          <button type="button" data-tab-link="setup">Boat data</button>
         </section>
         <section id="band" class="band" aria-label="Status"></section>
         <details id="systems">
@@ -135,8 +137,10 @@
       <section id="equipment" class="tab-panel" hidden>
         <div class="pagehead"><h1>Equipment</h1><p>Show your battery voltage or generator hours from Signal K or Home Assistant on Homepage.</p></div>
         <div id="equipment-notice" class="banner info" hidden role="status"></div>
-        <section class="card" aria-labelledby="equipment-add-title">
-          <h2 id="equipment-add-title">Add equipment</h2>
+        <section class="equipment-pinned" aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
+        <details id="equipment-add-disclosure" class="card equipment-add-disclosure" aria-labelledby="equipment-add-title">
+          <summary><h2 id="equipment-add-title">Add equipment</h2></summary>
+          <div class="equipment-add-body">
           <div class="row">
             <label>Reading
               <select id="equipment-kind">
@@ -158,12 +162,12 @@
             <span class="nowrap"><button type="button" class="equipment-settings-help-link quiet" data-tab-link="settings">Settings</button>.</span>
             If Signal K asks you to sign in, VesselStack needs permission to read it.
           </p>
-          <details class="disc"><summary>On the boat computer</summary>
+          <details id="equipment-computer-help" class="disc"><summary>Help on the boat computer</summary>
             <p>Run this command, then approve the request in Signal K.</p>
             <code>sudo vesselstackctl signalk-token request</code>
           </details>
-        </section>
-        <section class="equipment-pinned" aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
+          </div>
+        </details>
       </section>
 
       <section id="setup" class="tab-panel" hidden>
@@ -191,31 +195,37 @@
           <summary><h2 id="owner-setup-features-title">Optional features</h2></summary>
           <div id="owner-setup-features" class="grid" aria-live="polite"></div>
         </details>
-        <section id="owner-setup-integrations" class="card" aria-labelledby="owner-setup-integrations-title" hidden>
-          <h2 id="owner-setup-integrations-title">Add Home Assistant integrations</h2>
+        <details id="owner-setup-integrations" class="card setup-integrations" aria-labelledby="owner-setup-integrations-title" hidden>
+          <summary><h2 id="owner-setup-integrations-title">Add Home Assistant integrations</h2></summary>
+          <div class="setup-integrations-body">
           <p>Govee Bluetooth and Govee lights local are ready to add from Home Assistant. Search for Wyze to connect your account and discover supported devices. You can add other integrations from the same screen.</p>
           <a id="owner-setup-integrations-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>Open Home Assistant integrations</a>
           <p id="owner-setup-integrations-manual" class="small muted" hidden>Open Home Assistant, then choose Settings → Devices &amp; services → Add Integration. Search for Govee Bluetooth, Govee lights local, or Wyze.</p>
-        </section>
+          </div>
+        </details>
       </section>
 
       <section id="settings" class="tab-panel" hidden>
-        <div class="pagehead"><h1>Settings</h1><p><strong>Save and apply</strong> puts your settings into effect and may restart or recreate affected services. Choose <strong>Save only</strong> to apply them later. Leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p><button type="button" id="apply-saved" data-action="apply" class="primary">Apply saved settings</button></div>
-        <section id="secure-app-access" class="card secure-access-card" aria-labelledby="secure-access-title">
+        <div class="pagehead"><h1>Settings</h1><p><strong>Save and apply</strong> puts your settings into effect and may restart or recreate affected services. Choose <strong>Save only</strong> to apply them later. Leave a secret blank to keep its current value.</p><p id="rollback-note" class="small mono"></p><details class="apply-disclosure"><summary>Apply saved settings</summary><p class="small">This uses the values already saved on the boat computer. Affected services may restart or be recreated. Check Home when it finishes.</p><button type="button" id="apply-saved" data-action="apply" class="quiet">Apply saved settings</button></details></div>
+        <details id="secure-app-access" class="card secure-access-card settings-secondary" aria-labelledby="secure-access-heading">
+          <summary><h2 id="secure-access-heading">Secure app access</h2></summary>
           <div id="secure-access-root" aria-live="polite"><p class="muted">Checking secure app access…</p></div>
-        </section>
+        </details>
         <form id="config-form" class="settings" novalidate></form>
-        <section class="card flat" aria-labelledby="vesseltwin-h">
-          <h2 id="vesseltwin-h">VesselTwin</h2>
+        <details class="card flat settings-secondary" id="vesseltwin-card" aria-labelledby="vesseltwin-h">
+          <summary><h2 id="vesseltwin-h">VesselTwin</h2></summary>
+          <div class="settings-secondary-body">
           <p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account.</p>
           <p id="vesseltwin-install"></p>
           <p>The plugin is off until you pair it. Nothing is sent until you pair it and turn on sending.</p>
           <p>In Signal K admin, open Webapps &gt; VesselTwin to pair.</p>
           <a id="vesseltwin-admin" target="_blank" rel="noopener noreferrer" hidden>Open Signal K admin to pair</a>
           <p id="vesseltwin-admin-note" class="small" hidden>This link works on the boat computer itself, so from another computer, open Signal K at the boat computer's address.</p>
-        </section>
-        <section id="signin-card" class="card flat" aria-labelledby="signin-h" hidden>
-          <h2 id="signin-h">Sign-in</h2>
+          </div>
+        </details>
+        <details id="signin-card" class="card flat settings-secondary" aria-labelledby="signin-h" hidden>
+          <summary><h2 id="signin-h">Sign-in</h2></summary>
+          <div class="settings-secondary-body">
           <p id="signin-state" class="small"></p>
           <form id="signin-form" novalidate>
             <div id="signin-current-row" hidden><label for="current-passphrase">Current passphrase</label><input id="current-passphrase" type="password" autocomplete="current-password"></div>
@@ -233,7 +243,8 @@
           <h3>Signed-in devices</h3>
           <p class="small muted">Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
           <div id="signin-root" aria-live="polite"></div>
-        </section>
+          </div>
+        </details>
         <div class="savebar" id="savebar" role="region" aria-label="Settings changes" hidden>
           <span class="state" id="sb-state" aria-live="polite">No changes</span>
           <span class="note" id="sb-note"></span>
@@ -344,7 +355,7 @@ sudo vesselstackctl display wifi</code>
           <section class="group" aria-labelledby="g-backup"><h2 id="g-backup">Backup</h2>
             <div class="actions">
               <div class="action"><div class="d"><strong>Back up now</strong><span>Saves your settings and data to the backup folder. Services pause while the copy is made, so this can take a few minutes.</span><span id="maint-backup-last" class="last-backup"></span></div><div class="b"><button type="button" class="primary" data-action="backup">Back up now</button></div></div>
-              <div class="card small flat"><strong>Restoring from a backup</strong><p>Open <button type="button" class="quiet" data-tab-link="backups">Backup &amp; recovery</button> to verify a copy and see your recovery options. For older copies, use the boat computer and check the file first.</p>
+              <div class="maintenance-help card small flat"><strong>Restoring from a backup</strong><p>Open <button type="button" class="quiet" data-tab-link="backups">Backup &amp; recovery</button> to verify a copy and see your recovery options. For older copies, use the boat computer and check the file first.</p>
 <code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
 sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
             </div>

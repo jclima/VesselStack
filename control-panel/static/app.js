@@ -473,6 +473,7 @@ function lock(force = false) {
   dockgeSetupKey = ""; dockgeSetupSession = 0; dockgeSetupReady = false; dockgeSetupOperationId = null; dockgeSetupPresentedOperationId = null;
   forgetDevice();
   state.session += 1;
+  if (typeof resetOwnerSetup === "function") resetOwnerSetup();
   state.saving = false;
   state.secureAccess.data = null;
   $("#secure-access-root")?.replaceChildren();
@@ -499,6 +500,8 @@ function lock(force = false) {
   state.componentSignature = "";
   state.systemsNeedAttention = null;
   $("#home-measurement").textContent = "Checking…";
+  $("#home-measurement-title").textContent = "Latest boat reading";
+  $("#owner-setup-measurement-title").textContent = "Latest boat reading";
   $("#owner-setup-measurement").textContent = "Not checked yet.";
   $("#owner-setup-source").value = "";
   $("#toast").className = "";
@@ -519,6 +522,7 @@ function lock(force = false) {
   $("#login").hidden = false;
   $("#version-chip").hidden = true;
   $("#boat-name").textContent = "";
+  $("#home-title").textContent = "Home";
   $("#token").value = "";
   $("#passphrase").value = "";
   loginError("");
@@ -563,12 +567,16 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps", "backups", "settings"].includes(requestedTab)) selectTab(requestedTab);
+    if (["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"].includes(requestedTab)) selectTab(requestedTab);
     else {
       if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
     }
-    if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0);
+    if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => {
+      const secure = $("#secure-app-access");
+      if (secure) secure.open = true;
+      secure?.scrollIntoView({ block: "start" });
+    }, 0);
     if (requestedTab !== "settings" && !$("#settings").hidden) loadSecureAccess();
     loadSignIn();
     await refreshStatus();
@@ -654,6 +662,7 @@ async function refreshAuthStatus() {
   }
   $("#passphrase-form").hidden = state.passphraseSet === false;
   $("#passphrase-hint").hidden = state.passphraseSet !== false;
+  $("#device-label-row").hidden = !$("#remember-device").checked;
   if (state.passphraseSet === false) $("#pair-disclosure").open = true;
 }
 
@@ -857,6 +866,11 @@ function setTabSelection(name) {
 function scrollToCard(id) {
   const card = document.getElementById(String(id));
   if (!card || card.hidden) return;
+  let disclosure = card;
+  while (disclosure) {
+    if (disclosure.tagName === "DETAILS") disclosure.open = true;
+    disclosure = disclosure.parentElement;
+  }
   card.scrollIntoView?.({ block: "start" });
   const target = card.querySelector?.("h2, h3");
   if (target) { target.tabIndex = -1; target.focus?.({ preventScroll: true }); }
@@ -873,7 +887,7 @@ function selectTab(name, options = {}) {
       window.scrollTo(0, 0);
     }
   }
-  if (name === "settings") { updateScrollSpy(); loadSecureAccess(); refetchPendingOptions(); }
+  if (name === "settings") { loadSecureAccess(); refetchPendingOptions(); }
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -1436,9 +1450,9 @@ function appCard(item) {
   const primary = (item.actions || []).find(action => ["add", "start"].includes(action));
   const id = escapeHtml(item.id);
   const name = escapeHtml(appName(item));
+  const category = state.apps.view === "store" ? `<p class="app-category">${escapeHtml(item.category)}</p>` : "";
   return `<article class="app-card">
-    <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}</p><h3>${name}</h3></div></div>
-    <p>${escapeHtml(item.description)}</p>
+    <div class="app-card-top">${appIcon(item.id)}<div>${category}<h3>${name}</h3><p class="app-description">${escapeHtml(item.description)}</p></div></div>
     <div class="app-card-foot">
       ${appStatusMarkup(item)}
       <button type="button" class="quiet" data-app-detail="${id}" aria-label="${name} details">Details</button>
@@ -1472,7 +1486,7 @@ function renderApps() {
   const cards = store
     ? group("Available", available) + group("Advanced", items.filter(item => ["dockge", "node-exporter"].includes(item.id) && !item.installed))
       + group("Already installed", installed)
-    : group("Check these apps", attention) + group(attention.length ? "Other apps" : "", installed.filter(item => !attention.includes(item)));
+    : group("", [...attention, ...installed.filter(item => !attention.includes(item))]);
   grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
   renderDockgeSetupNext();
   renderAppDetail();
@@ -1493,7 +1507,11 @@ function renderAppDetail() {
     ["Restarts", detail?.restarts],
   ].filter(([,value]) => value != null);
   const events = detail?.events || [];
-  const facts = [["Access",item.access], ["Getting started", item.setup], ["Backups",item.backup]];
+  const facts = [["Access",item.access], ["Getting started", item.setup]];
+  if (item.id === "homeassistant" && item.installed) {
+    facts.push(["Boat dashboard", "If you set up the optional Signal K dashboard, open Home Assistant and choose your boat’s name in the sidebar."]);
+  }
+  facts.push(["Backups",item.backup]);
   const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
   const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
   root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>
@@ -1740,7 +1758,13 @@ function readingValue(sample) {
 }
 
 function renderEquipmentList() {
-  const rows = state.equipment.rows;
+  const rows = [...state.equipment.rows].sort((a, b) => {
+    const aPinned = a.pinned && !a.replaced_at ? 0 : 1;
+    const bPinned = b.pinned && !b.replaced_at ? 0 : 1;
+    return aPinned - bPinned;
+  });
+  const pinnedSection = $("#equipment-list")?.closest?.(".equipment-pinned");
+  if (pinnedSection) pinnedSection.hidden = rows.length === 0;
   $("#equipment-list").innerHTML = rows.length ? rows.map((item) => `
     <article class="comp" id="equipment-${escapeHtml(item.id)}">
       <div class="top"><h3>${escapeHtml(item.name)}</h3>
@@ -1753,6 +1777,14 @@ function renderEquipmentList() {
         ? `<p class="small">Replaced ${escapeHtml(equipmentTime(item.replaced_at))}</p>`
         : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from Homepage</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
     </article>`).join("") : `<p class="muted">No equipment pinned yet.</p>`;
+}
+
+function syncEquipmentDisclosure(hasDraft = false, force = false) {
+  const disclosure = $("#equipment-add-disclosure");
+  if (!disclosure) return;
+  if (!force && state.equipment?.loaded) return;
+  const hasPinned = (state.equipment?.rows || []).some((item) => item.pinned && !item.replaced_at);
+  disclosure.open = !hasPinned || hasDraft || Boolean(state.equipment?.replaces);
 }
 
 async function loadEquipment() {
@@ -1769,6 +1801,7 @@ async function loadEquipment() {
     const firstLoad = !state.equipment.loaded;
     state.equipment.loaded = true;
     renderEquipmentList();
+    syncEquipmentDisclosure(Boolean(result.draft), firstLoad);
     const record = new URLSearchParams(location.search).get("equipment");
     if (firstLoad && record && /^[a-f0-9]{32}$/.test(record)) {
       document.getElementById(`equipment-${record}`)?.scrollIntoView({ block: "nearest" });
@@ -1921,6 +1954,7 @@ $("#equipment-list").addEventListener("click", (event) => {
   $("#equipment-name").value = row.name;
   $("#equipment-candidates").textContent = "";
   equipmentNotice("Choose a fresh reading from the replacement equipment. The previous reading stays in the retired record.");
+  syncEquipmentDisclosure(false, true);
   $("#equipment-discover").focus();
 });
 
@@ -1967,7 +2001,7 @@ function backupSummary() {
 function softwareSummary() {
   const version = state.installedVersion;
   const available = state.releases.filter(releaseEligible);
-  if (available.length) return { tone: "warn", value: `${available[0].version} available`, sub: "", html: `<button type="button" class="linklike" data-tab-link="updates">Go to Updates &rarr;</button>` };
+  if (available.length) return { tone: "warn", value: `${available[0].version} available`, sub: "" };
   if (state.releaseChecked) return { tone: "good", value: `Up to date on ${version}`, sub: "Checked only when you ask" };
   return { tone: "plain", value: `Version ${version}`, sub: "Updates are checked only when you ask" };
 }
@@ -1985,27 +2019,31 @@ function renderBand() {
   else services = { tone: enabled.length ? "good" : "plain", value: enabled.length ? `${enabled.length} running` : "None enabled", sub: "" };
   const backup = backupSummary();
   const software = softwareSummary();
-  const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${key}</span><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${item.html ?? escapeHtml(item.sub)}</span></div>`;
+  const icons = { services: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01M10 7.5h7M10 16.5h7"/></svg>', backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
+  const actions = { services: '<button type="button" class="linklike" data-systems-open>Details <span aria-hidden="true">→</span></button>', backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
+  const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${icons[id] || ""}<span>${key}</span></span><span class="band-detail"><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${escapeHtml(item.sub || "")}</span></span>${actions[id] || ""}</div>`;
   const band = $("#band");
-  const desired = `${cell("services", "Systems", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}<div class="act" data-band-cell="action"><button type="button" data-action="backup">Back up now</button></div>`;
-  const updateCell = (selector, html) => {
+  const desired = `${cell("services", "Systems", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
+  const updateCell = (selector, item) => {
     const current = band.querySelector?.(selector);
     if (!current) return false;
-    if (current.innerHTML !== html) {
-      const focused = document.activeElement?.dataset || {};
-      current.innerHTML = html;
-      const focusSelector = focused.action ? `[data-action="${focused.action}"]` : focused.tabLink ? `[data-tab-link="${focused.tabLink}"]` : "";
-      if (focusSelector) current.querySelector?.(focusSelector)?.focus();
+    const value = current.querySelector?.(".v");
+    const sub = current.querySelector?.(".sub");
+    const nextClass = `v ${item.tone}`;
+    const changed = value && (value.textContent !== item.value || value.className !== nextClass)
+      || sub && sub.textContent !== (item.sub || "");
+    if (changed) {
+      if (value) { value.textContent = item.value; value.className = nextClass; }
+      if (sub) sub.textContent = item.sub || "";
     }
     return true;
   };
   const existing = band.querySelector?.("[data-band-cell]");
   if (!existing) band.innerHTML = desired;
   else {
-    updateCell('[data-band-cell="services"]', cell("services", "Systems", services).replace(/^<div[^>]*>|<\/div>$/g, ""));
-    updateCell('[data-band-cell="backup"]', cell("backup", "Backup", backup).replace(/^<div[^>]*>|<\/div>$/g, ""));
-    updateCell('[data-band-cell="software"]', cell("software", "Software", software).replace(/^<div[^>]*>|<\/div>$/g, ""));
-    updateCell('[data-band-cell="action"]', '<button type="button" data-action="backup">Back up now</button>');
+    updateCell('[data-band-cell="services"]', services);
+    updateCell('[data-band-cell="backup"]', backup);
+    updateCell('[data-band-cell="software"]', software);
   }
   $("#maint-backup-last").textContent = backup.value;
   if (state.busy) setBusy(true);
@@ -2377,6 +2415,7 @@ async function refreshStatus() {
     $("#version-chip").textContent = state.installedVersion;
     $("#version-chip").hidden = state.installedVersion === "unknown";
     $("#boat-name").textContent = data.boat_name || "";
+    $("#home-title").textContent = data.boat_name || "Home";
     setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
     setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Maintenance tab to use the new version." : "");
     renderRemote(data.remote);
@@ -3041,7 +3080,11 @@ function renderVesselTwin(values) {
 }
 
 function renderConfiguration(config) {
-  $$("#config-form details[data-section]").forEach((item) => { if (item.open) state.openSections.add(item.dataset.section); });
+  const existingSections = $$("#config-form details[data-section]");
+  existingSections.forEach((item) => {
+    if (item.open) state.openSections.add(item.dataset.section);
+    else state.openSections.delete(item.dataset.section);
+  });
   const names = (config.sections || []).map((item) => item.name);
   // Fields marked on_tab are edited on that tab (the backup plan), not in this form.
   const shown = config.fields.filter((item) => !item.on_tab);
@@ -3052,10 +3095,9 @@ function renderConfiguration(config) {
   const body = (name) => `${displaysLink(name)}${name === "AI provider" ? aiProviderGuidance(config.values, config.fields, config.overridden || []) : ""}${info[name]?.advanced && info[name]?.lead && bySection(name).every((item) => item.read_only) ? `<p class="small read-only-note">${escapeHtml(info[name].lead)}</p>` : ""}${sectionFields(bySection(name), config.values, info[name]?.advanced)}`;
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
-  const jump = `<nav class="jump" aria-label="Jump to a settings section">${common.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}${advanced.length ? `<span class="grp">Advanced</span>` : ""}${advanced.map((name) => `<a href="#s-${slug(name)}" data-jump="${escapeHtml(name)}">${escapeHtml(name)}</a>`).join("")}</nav>`;
-  const commonHtml = common.map((name) => `<section class="card sect" id="s-${slug(name)}" data-section="${escapeHtml(name)}"><h2>${escapeHtml(name)}</h2><p class="lead">${escapeHtml(info[name]?.lead || "")}</p>${body(name)}</section>`).join("");
-  const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a section only if you know you need it.</p>${advanced.map((name) => `<details class="sect" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body"><p class="small">${escapeHtml(info[name]?.lead || "")}</p>${body(name)}</div></details>`).join("")}</div>` : "";
-  $("#config-form").innerHTML = `${jump}<div class="settings-body">${commonHtml}${advancedHtml}</div>`;
+  const topic = (name, isAdvanced) => `<details class="sect${isAdvanced ? " advanced" : ""}" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body">${info[name]?.lead ? `<p class="lead">${escapeHtml(info[name].lead)}</p>` : ""}${body(name)}</div></details>`;
+  const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a topic only if you know you need it.</p>${advanced.map((name) => topic(name, true)).join("")}</div>` : "";
+  $("#config-form").innerHTML = `<div class="settings-body"><div class="settings-topic-list">${common.map((name) => topic(name, false)).join("")}</div>${advancedHtml}</div>`;
   hydrateHelp($("#config-form"), config.fields);
   state.dimensionUnits = config.values.BOAT_UNITS || "us_customary";
   updateDimensionFields();
@@ -3080,7 +3122,6 @@ function renderConfiguration(config) {
     updateConfigStatus();
   };
   updateConfigStatus();
-  updateScrollSpy();
 }
 
 function clearFieldError(control) {
@@ -3115,27 +3156,15 @@ function showFieldErrors(fields) {
           : message)
       : message;
     field.querySelector(".err").textContent = displayMessage;
-    const details = control.closest("details");
-    if (details) details.open = true;
+    let details = control.closest("details");
+    while (details) {
+      details.open = true;
+      details = details.parentElement?.closest?.("details") || null;
+    }
     first ||= control;
   });
   if (first) { first.scrollIntoView({ block: "center" }); first.focus({ preventScroll: true }); }
   updateConfigStatus();
-}
-
-function updateScrollSpy() {
-  const links = $$("[data-jump]");
-  if (!links.length) return;
-  let current = links[0];
-  links.forEach((link) => {
-    const target = $(`#s-${slug(link.dataset.jump)}`);
-    if (target && target.getBoundingClientRect().top < 160) current = link;
-  });
-  links.forEach((link) => {
-    link.classList.toggle("on", link === current);
-    if (link === current) link.setAttribute("aria-current", "location");
-    else link.removeAttribute("aria-current");
-  });
 }
 
 function currentSettings() {
@@ -4682,6 +4711,7 @@ $("#token").addEventListener("input", () => loginError(""));
 $("#passphrase").addEventListener("input", () => loginError(""));
 $("#passphrase-form").addEventListener("submit", (event) => { event.preventDefault(); passphraseLogin(); });
 $("#device-label").value = deviceLabel();
+$("#remember-device").addEventListener("change", (event) => { $("#device-label-row").hidden = !event.target.checked; if (event.target.checked) $("#device-label").focus(); });
 $("#signin-form").addEventListener("submit", savePassphrase);
 $("#pair-form").addEventListener("submit", (event) => { event.preventDefault(); redeemPairing($("#pair-code").value); });
 $("#pair-panel").addEventListener("click", () => createPairing("panel"));
@@ -4708,13 +4738,26 @@ compactTabs?.addEventListener("change", syncTabsMode);
 $$("[data-tab]").forEach((button) => button.addEventListener("click", () => {
   const compact = Boolean(compactTabs?.matches);
   if (compact && tabsMore) tabsMore.open = false;
-  selectTab(button.dataset.tab, { focus: compact });
+  // Sidebar and bottom-dock changes always begin at the destination top. The
+  // keyboard handler below restores focus to the selected control afterward.
+  selectTab(button.dataset.tab, { focus: true });
 }));
-tabsMore?.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !compactTabs?.matches || !tabsMore.open) return;
-  event.stopPropagation();
-  tabsMore.open = false;
-  $("#tabs-more-label")?.focus();
+document.addEventListener("click", (event) => {
+  if (!compactTabs?.matches || !tabsMore?.open) return;
+  if (!event.target.closest(".tabs-more")) tabsMore.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && compactTabs?.matches && tabsMore?.open) {
+    tabsMore.open = false;
+    $("#tabs-more-label")?.focus();
+  }
+});
+
+$("#systems")?.addEventListener("toggle", () => {
+  const systems = $("#systems");
+  if (!systems?.open && document.activeElement === $("#systems-summary")) {
+    setTimeout(() => $("[data-systems-open]")?.focus(), 0);
+  }
 });
 $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydown", (event) => {
   if (compactTabs?.matches) return;
@@ -4728,11 +4771,17 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], [data-systems-open], #banner-x, [data-install]");
   if (!target) return;
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
+  else if (target.hasAttribute("data-systems-open")) {
+    $("#systems").open = true;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    $("#systems").scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+    $("#systems-summary").focus({ preventScroll: true });
+  }
   else if (target.dataset.tabLink) {
     selectTab(target.dataset.tabLink, { focus: true });
     if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);
@@ -4755,7 +4804,7 @@ $$("#backups input, #backups select").forEach((control) => control.addEventListe
 $("#apps-search")?.addEventListener("input", (event) => { state.apps.query = event.target.value; renderApps(); });
 $("#apps")?.addEventListener("click", (event) => {
   const secureAccess = event.target.closest?.("[data-secure-access-open]");
-  if (secureAccess) { selectTab("settings", { focus: true }); setTimeout(() => $("#secure-app-access")?.scrollIntoView({ block: "start" }), 0); return; }
+  if (secureAccess) { selectTab("settings", { focus: true }); setTimeout(() => { const card = $("#secure-app-access"); if (card) card.open = true; card?.scrollIntoView({ block: "start" }); }, 0); return; }
   const view = event.target.closest?.("[data-app-view]");
   if (view) { appNotice(""); state.apps.query = ""; $("#apps-search").value = ""; state.apps.view = view.dataset.appView; state.apps.selected = null; state.apps.details = null; renderApps(); return; }
   const close = event.target.closest?.("[data-app-close]");
@@ -4822,16 +4871,13 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-$("#config-form").addEventListener("click", (event) => {
-  const link = event.target.closest?.("[data-jump]");
-  if (!link) return;
-  event.preventDefault();
-  const target = $(`#s-${slug(link.dataset.jump)}`);
-  if (target?.tagName === "DETAILS") target.open = true;
-  target?.scrollIntoView({ behavior: "smooth", block: "start" });
-});
-window.addEventListener("scroll", updateScrollSpy, { passive: true });
-
+$("#config-form").addEventListener("toggle", (event) => {
+  const section = event.target;
+  if (section?.matches?.("details[data-section]")) {
+    if (section.open) state.openSections.add(section.dataset.section);
+    else state.openSections.delete(section.dataset.section);
+  }
+}, true);
 $("#displays").addEventListener("click", onDisplaysClick);
 $("#displays").addEventListener("input", onDisplaysInput);
 $("#displays").addEventListener("change", onDisplaysInput);

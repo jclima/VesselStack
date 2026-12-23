@@ -69,7 +69,36 @@ function renderSourceRoute(route) {
       ${link}<p class="small">Return here and choose Check for a reading.</p>`;
   }
 }
-const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "not verified": "No observation", "check failed": "Check failed" };
+const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "check again": "Over 15 minutes old", "time unverified": "Time unverified", "not verified": "No observation", "check failed": "Check failed" };
+const OWNER_READING_EXPIRY_MS = 15 * 60 * 1000;
+const OWNER_READING_CLOCK_SKEW_MS = 60 * 1000;
+let ownerReadingExpiryTimer = 0;
+
+function cancelOwnerReadingExpiry() {
+  clearTimeout(ownerReadingExpiryTimer);
+  ownerReadingExpiryTimer = 0;
+}
+
+function readingDisplayState(reading, now = Date.now()) {
+  const serverStatus = reading?.status || "not verified";
+  if (serverStatus !== "fresh") return serverStatus;
+  const observed = Date.parse(reading?.measurement?.observed_at || "");
+  if (!Number.isFinite(observed) || observed > now + OWNER_READING_CLOCK_SKEW_MS) return "time unverified";
+  return now - observed >= OWNER_READING_EXPIRY_MS ? "check again" : serverStatus;
+}
+
+function scheduleOwnerReadingExpiry(reading, session) {
+  cancelOwnerReadingExpiry();
+  if (readingDisplayState(reading) !== "fresh") return;
+  const observed = Date.parse(reading?.measurement?.observed_at || "");
+  if (!Number.isFinite(observed)) return;
+  const delay = Math.max(0, observed + OWNER_READING_EXPIRY_MS - Date.now());
+  ownerReadingExpiryTimer = setTimeout(() => {
+    ownerReadingExpiryTimer = 0;
+    if (session !== state.session || ownerSetupState?.reading !== reading) return;
+    renderReading(reading);
+  }, delay);
+}
 
 function ownerEvidence(state) {
   const { adapter, storage, boundaries, history } = state;
@@ -145,6 +174,7 @@ function renderOwnerSetup(state, preferredRoute = "") {
   const route = state.routes.find((item) => item.id === (preferredRoute || state.draft?.route));
   $("#owner-setup-source").innerHTML = `<option value="">Choose a source</option>` + state.routes.map((item) =>
     `<option value="${escapeHtml(item.id)}" ${route?.id === item.id ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+  $("#owner-setup-clear").hidden = !route;
   renderSourceRoute(route);
   renderReading(state.reading);
   ownerEvidence(state);
@@ -153,28 +183,38 @@ function renderOwnerSetup(state, preferredRoute = "") {
 
 function renderReading(reading) {
   const sample = reading?.measurement;
-  const status = reading?.status || "not verified";
+  const status = readingDisplayState(reading);
   const instruments = {
     "environment.wind.speedApparent": "Apparent wind speed",
     "environment.depth.belowTransducer": "Depth below the transducer",
     "navigation.speedThroughWater": "Speed through water",
   };
   const what = instruments[sample?.source_path] || ({ V: "Battery voltage", h: "Generator hours" })[sample?.unit] || "Boat reading";
+  const source = sample?.source || sample?.label || "Unknown source";
+  const tone = status === "fresh" ? "fresh" : status === "last known" ? "last-known" : status === "check again" ? "check-again" : status === "time unverified" ? "time-unverified" : status === "check failed" ? "check-failed" : "not-verified";
+  const needsCheck = ["check again", "time unverified", "last known", "check failed"].includes(status);
+  const action = needsCheck ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
   const markup = sample
-    ? `<div class="measurement-value"><strong>${escapeHtml(readingValue(sample))} ${escapeHtml(sample.unit)}</strong><span class="${status === "fresh" ? "fresh" : status === "last known" ? "last-known" : ""}">${escapeHtml(readingStatus[status] || status)}</span></div><dl><div><dt>What</dt><dd>${escapeHtml(what)}</dd></div><div><dt>Source</dt><dd>${escapeHtml(sample.source || sample.label || "Unknown source")}</dd></div><div><dt>Observed</dt><dd>${escapeHtml(equipmentTime(sample.observed_at))}</dd></div></dl><p class="small muted">${escapeHtml(reading.reason || "")}</p>`
-    : `<p>${escapeHtml(reading?.reason || "No readings yet. Check that your source is connected and turned on.")}</p>`;
-  $("#home-measurement").innerHTML = markup;
+    ? `<div class="measurement-value ${tone}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><strong>${escapeHtml(readingValue(sample))}</strong><span class="measurement-unit">${escapeHtml(sample.unit || "")}</span></div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p class="reading-context"><span class="sr">Source: </span>${escapeHtml(source)} <span aria-hidden="true">·</span> <span class="sr">Observed: </span>${escapeHtml(equipmentTime(sample.observed_at))}</p>${reading.reason && !["This reading arrived in the last 15 minutes.", "This is the last reading received. Nothing newer has arrived."].includes(reading.reason) ? `<p class="small muted reading-reason">${escapeHtml(reading.reason)}</p>` : ""}`
+    : `<div class="reading-empty ${status === "check failed" ? "check-failed" : ""}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p>${escapeHtml(reading?.reason || "No reading yet. Connect a source to see boat data here.")}</p></div></div>`;
+  $("#home-measurement").innerHTML = markup + action;
   $("#owner-setup-measurement").innerHTML = markup;
+  $("#home-measurement-title").textContent = sample ? what : "Latest boat reading";
+  $("#owner-setup-measurement-title").textContent = sample ? what : "Latest boat reading";
 }
 
 function setOwnerSetupBusy(busy) {
   ownerSetupBusy = busy;
   ["#owner-setup-source", "#owner-setup-clear", "#owner-setup-resume"].forEach((id) => { $(id).disabled = busy; });
+  document.querySelectorAll?.("[data-owner-reading-check]").forEach((node) => { node.disabled = busy; node.textContent = busy ? "Checking…" : "Check again"; });
 }
 
 async function runOwnerSetupOperation(work) {
   const session = state.session;
-  if (ownerSetupBusy && ownerSetupSession === session) return false;
+  if (ownerSetupBusy && ownerSetupSession === session) {
+    ownerSetupMessage("Already checking. Please wait for this check to finish.", "info");
+    return false;
+  }
   ownerSetupSession = session;
   setOwnerSetupBusy(true);
   try { return await work(); } finally {
@@ -189,21 +229,33 @@ async function refreshOwnerSetup() {
   try {
     const result = await api("/api/owner-setup");
     if (session !== state.session) return null;
+    cancelOwnerReadingExpiry();
     ownerSetupState = result;
     renderOwnerSetup(result, preferredRoute);
+    scheduleOwnerReadingExpiry(result.reading, session);
     ownerSetupMessage("");
     return true;
   } catch (error) {
     if (session !== state.session) return null;
     if (error.status === 401) { requireReauth("Your session ended."); return null; }
     else {
-      renderReading({ reason: "Could not check your readings. Try again in Boat data." });
+      cancelOwnerReadingExpiry();
+      const failed = { status: "check failed", reason: "Check the connection to your boat computer." };
+      ownerSetupState = ownerSetupState ? { ...ownerSetupState, reading: failed } : { reading: failed };
+      renderReading(failed);
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
     }
     return false;
   }
 }
 function loadOwnerSetup() { return runOwnerSetupOperation(refreshOwnerSetup); }
+
+function resetOwnerSetup() {
+  cancelOwnerReadingExpiry();
+  ownerSetupState = null;
+  ownerSetupSession = null;
+  ownerSetupBusy = false;
+}
 
 function ownerSetting(field) {
   selectTab("settings", { focus: true });
@@ -219,6 +271,8 @@ function ownerSetting(field) {
 
 $("#owner-setup-source").addEventListener("change", (event) => {
   const route = ownerSetupState?.routes.find((item) => item.id === event.target.value);
+  const hasSavedRoute = Boolean(ownerSetupState?.draft?.route);
+  $("#owner-setup-clear").hidden = !(route || hasSavedRoute);
   ownerSetupMessage("");
   renderSourceRoute(route);
 });
@@ -227,6 +281,7 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
     await api("/api/owner-setup/clear", { method: "POST", body: "{}" });
     if (ownerSetupState) ownerSetupState.draft = null;
     $("#owner-setup-source").value = "";
+    $("#owner-setup-clear").hidden = true;
     $("#owner-setup-guidance").textContent = "";
     $("#owner-setup-route-settings").textContent = "";
     const refreshed = await refreshOwnerSetup();
@@ -238,6 +293,12 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
   }
 }));
 $("#owner-setup-resume").addEventListener("click", loadOwnerSetup);
+$("#home-measurement").addEventListener("click", (event) => {
+  if (event.target.closest?.("[data-owner-reading-check]")) loadOwnerSetup();
+});
+document.addEventListener?.("visibilitychange", () => {
+  if (!document.hidden && ownerSetupState?.reading) renderReading(ownerSetupState.reading);
+});
 $("#owner-setup-features").addEventListener("click", (event) => {
   const button = event.target.closest("[data-owner-setting]");
   if (!button) return;

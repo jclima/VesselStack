@@ -23,6 +23,7 @@ function firstRunAction(action) {
 function renderFirstRun(data) {
   const card = $("#first-run");
   const steps = Array.isArray(data?.steps) ? data.steps : [];
+  const moreWasOpen = card.querySelector?.(".first-run-more")?.open;
   // A hidden card is never brought back while every step is done or still being checked: a boat that is fully set up
   // must not see it flash while a slow check runs. Only a real To do or a "couldn't check" opens it.
   const settled = steps.every((step) => step.state === "done" || step.state === "checking");
@@ -33,10 +34,15 @@ function renderFirstRun(data) {
   }
   const busy = steps.some((step) => step.state === "checking");
   $("#first-run-intro").textContent = busy ? "Checking your setup…" : data.remaining === 1 ? "One step is left." : `${data.remaining} steps are left.`;
-  $("#first-run-steps").innerHTML = steps.map((step) => {
+  const stepMarkup = (step) => {
     const state = firstRunLabels[step.state] ? step.state : "unknown";
     return `<li class="first-run-step ${state}"><div class="top"><strong>${escapeHtml(step.label)}</strong><span class="status">${escapeHtml(firstRunLabels[state])}</span></div><p class="small muted">${escapeHtml(step.detail || "")}</p>${firstRunAction(step.action)}</li>`;
-  }).join("");
+  };
+  const firstIndex = ["todo", "unknown", "checking"].map((state) => steps.findIndex((step) => step.state === state)).find((index) => index >= 0) ?? -1;
+  const index = firstIndex === -1 ? 0 : firstIndex;
+  const first = steps[index];
+  const rest = steps.filter((_, stepIndex) => stepIndex !== index);
+  $("#first-run-steps").innerHTML = first ? stepMarkup(first) + (rest.length ? `<li class="first-run-more-wrap"><details class="first-run-more"${moreWasOpen ? " open" : ""}><summary>Other steps (${rest.length})</summary><ol>${rest.map(stepMarkup).join("")}</ol></details></li>` : "") : "";
   card.hidden = false;
 }
 

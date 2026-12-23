@@ -63,6 +63,12 @@ Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry 
 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
+On wide screens the Control Panel uses a grouped sidebar. On a phone, Home,
+Apps and Equipment stay in the bottom bar and the other destinations are under
+**More**. Installed apps keep status and actions together, with apps needing
+attention first; App Store categories remain available. See the [Control Panel
+guide](docs/CONTROL_PANEL.md) for Settings, verification and rollback.
+
 **Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.
@@ -233,7 +239,7 @@ restoring the previous provider settings.
 
 ## What you can do
 
-- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading.
+- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading. A reading is downgraded to **Over 15 minutes old** when its observation time reaches the 15-minute limit; missing or implausible timestamps are **Time unverified**. Home offers **Check again** without adding another polling loop. Last-known and failed checks stay distinct from having no observation.
 - **Spot changes over time.** Open **Boat Overview** in Grafana to review recorded battery voltage or tank levels.
 - **Check a Boat Chat answer.** On board, Boat Chat shows the readings it used and when they were taken. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed and off by default. Enable them with `TELEGRAM_ENABLE=true`.
 - **Check the safety limits.** Boat Chat's **About** dialog keeps the VesselStack safety statement word for word, even when the page title uses your boat name.
