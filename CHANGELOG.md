@@ -17,6 +17,9 @@ Semantic Versioning.
 - **Status service list.** `sudo vesselstackctl status` takes its core service
   list from the shared registry, with no change in output today.
 - **Drift tests.** New tests stop duplicated definitions drifting apart.
+- **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
+  in a separate Git worktree and keep the main checkout clean. This has no effect
+  on installed boat computers.
 - **Upgrade and rollback.** No action is needed on upgrade. To roll back,
   reinstall the previous release.
 

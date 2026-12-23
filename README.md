@@ -340,7 +340,8 @@ are removed when older automatic backups are pruned.
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
 
-Unreleased: small consistency fixes so duplicated definitions agree.
+Unreleased: small consistency fixes so duplicated definitions agree, and a
+worktree rule for contributors.
 
 - The alerts job uses the same older-install bucket name as Boat Chat when the
   setting is missing.
@@ -350,6 +351,8 @@ Unreleased: small consistency fixes so duplicated definitions agree.
 - `sudo vesselstackctl status` takes its core service list from the shared
   registry, with no change in output today.
 - New tests catch duplicated definitions that drift.
+- Contributors and coding agents work in a separate Git worktree and keep the
+  main checkout clean. This has no effect on installed boat computers.
 
 **Operational impact:** no action on upgrade. Standard installs already write the
 bucket name, so alerts behave the same.

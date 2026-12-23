@@ -13,6 +13,8 @@ operationally bounded.
    `python3 scripts/check-public-tree.py` and `git diff --check`.
 5. Explain operational impact, verification, and rollback in the pull request.
 6. Update `README.md` in every pull request. CI rejects changes without it.
+7. Work in a [separate worktree](AGENTS.md#work-in-a-separate-worktree) and keep
+   the main checkout clean.
 
 Follow the [writing rules](brand/README.md#writing-for-vesselstack) in documentation.
 Use short imperative commit subjects. Keep pull requests focused, and use a
