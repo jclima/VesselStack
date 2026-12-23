@@ -516,6 +516,16 @@ class HomeAssistantSchemaTests(unittest.TestCase):
         self.assertEqual(schema.validate_config(dashboard, REGISTRY), [])
 
 
+class DriftGuards(unittest.TestCase):
+    def test_ha_no_value_matches_severity(self):
+        import severity
+        self.assertEqual(schema.HA_NO_VALUE, severity.HA_NO_VALUE)
+
+    def test_instrument_id_matches_catalog_key_pattern(self):
+        import catalog
+        self.assertEqual(schema.INSTRUMENT_ID.pattern, catalog.KEY_RE.pattern)
+
+
 if __name__ == "__main__":
     unittest.main()
 

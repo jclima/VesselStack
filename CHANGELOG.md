@@ -5,7 +5,20 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+- **Ontology.** `docs/ONTOLOGY.md` documents the concepts, stores, units and
+  open design decisions.
+- **Alerts bucket name.** When `INFLUXDB_RAW_BUCKET` is missing, the alerts job
+  now uses the same older-install name as Boat Chat.
+- **Equipment units.** The Equipment tab accepts the same metric unit names as
+  Boat Chat and displays.
+- **AIS-catcher service name.** The component version list
+  (`component_versions.py --json`) now names the compose service `ais-catcher`
+  instead of `ais`.
+- **Status service list.** `sudo vesselstackctl status` takes its core service
+  list from the shared registry, with no change in output today.
+- **Drift tests.** New tests stop duplicated definitions drifting apart.
+- **Upgrade and rollback.** No action is needed on upgrade. To roll back,
+  reinstall the previous release.
 
 ## 0.19.1 - 2026-12-23
 

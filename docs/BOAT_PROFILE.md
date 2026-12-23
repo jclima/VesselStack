@@ -3,8 +3,9 @@
 `config/boat-profile.json` is the shared, validated description of engines,
 battery banks, and fuel tanks. It contains no credentials, positions, or
 telemetry. If the file is absent, consumers use the legacy diagnostic default:
-port/starboard combustion engines, a house bank, and fuel tanks `0` and `1`.
+port/starboard combustion engines, a house bank with id `shunt`, and fuel tanks `0` and `1`.
 Malformed or unsafe files are errors and never silently fall back.
+Equipment you pin in the Control Panel is a separate record; see the [ontology](ONTOLOGY.md#3-equipment).
 
 ## Commands
 

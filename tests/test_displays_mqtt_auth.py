@@ -704,5 +704,11 @@ class ReadRegularTests(unittest.TestCase):
                 os.close(fd)
 
 
+class TopicRootParity(unittest.TestCase):
+    def test_acl_root_matches_bridge_topic_root(self):
+        import topics
+        self.assertEqual(mqtt_auth.ROOT_TOPIC, topics.TOPIC_ROOT)
+
+
 if __name__ == "__main__":
     unittest.main()

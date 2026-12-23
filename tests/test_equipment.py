@@ -527,5 +527,22 @@ class HomepageEquipmentTests(unittest.TestCase):
             self.assertTrue((root / "config" / "homepage" / "services.yaml").is_file())
 
 
+class UnitPreferenceParity(unittest.TestCase):
+    def test_equipment_catalog_and_boat_chat_agree(self):
+        catalog = load_module("catalog_for_unit_parity", ROOT / "displays" / "catalog.py")
+        chat = load_module("display_units_for_unit_parity", ROOT / "boat-chat" / "display_units.py")
+        metric = sorted({"metric", "si", "metre", "meters", "nautical"} | catalog.METRIC_ALIASES)
+        cases = {alias: "metric" for alias in metric}
+        cases.update({alias.upper(): "metric" for alias in metric})
+        cases.update({f"  {alias.title()}\t": "metric" for alias in metric})
+        cases.update({value: "us_customary" for value in ("", "   ", None, "None", "null", "imperial", "metrics", "us_customary")})
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                settings = {} if value is None else {"BOAT_UNITS": value}
+                self.assertEqual(panel_equipment._units(settings), expected)
+                self.assertEqual(catalog.normalize_units(value), expected)
+                self.assertEqual(chat.normalize_preference(value), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

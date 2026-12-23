@@ -401,7 +401,7 @@ class Probes:
         self.influx_fail = ""                  # "HTTP nnn" or "timeout" when a query got an unusable answer (not 401/403)
         self.faults: list[tuple[str, str]] = []   # (check label, exception class name) of checks that raised unexpectedly
         self.influx_url = (settings.get("INFLUXDB_URL") or "http://127.0.0.1:8086").rstrip("/")
-        self.bucket = settings.get("INFLUXDB_RAW_BUCKET") or "signalk"
+        self.bucket = settings.get("INFLUXDB_RAW_BUCKET") or "vesselstack_raw"
 
     def expired(self) -> bool:
         """True once the per-run deadline has passed; the caller then skips that probe (and it is counted)."""

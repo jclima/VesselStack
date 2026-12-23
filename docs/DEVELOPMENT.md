@@ -508,6 +508,8 @@ steps and report a spurious busy state.
 
 ## Shared configuration contract
 
+Before you add an entity, store, setting or unit, read the [ontology](ONTOLOGY.md), and update it in the same change.
+
 The installation wizard and Control Panel use the data-only registry in
 `common/config_registry.py` for shared defaults, types, ranges, choices,
 ownership, and component mappings. The registry validates configuration without

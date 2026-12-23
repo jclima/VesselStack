@@ -1895,7 +1895,7 @@ status_stack() {
             failed=1
         fi
     fi
-    local services=(homeassistant influxdb grafana prometheus mosquitto homepage)
+    local services=("${CORE_COMPONENTS[@]}")
     local -a selected=()
     for service in "${services[@]}"; do
         case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,"$service",*) ;; *) selected+=("$service") ;; esac

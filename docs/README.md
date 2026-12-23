@@ -41,6 +41,7 @@ VesselStack shows what is happening on your boat now. VesselTwin keeps your boat
 | Review power sources and instrument-reading coverage | [Power monitoring](../boat-chat/POWER_MONITORING.md) |
 | Connect selected readings to VesselTwin | [Optional VesselTwin connection](VESSELTWIN.md) |
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
+| Design a new entity, store, setting or unit | [Ontology](ONTOLOGY.md) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
 | Read the complete technical reference | [Technical reference](REFERENCE.md) |
 | Pin a battery or generator-hours reading to the Homepage (Equipment tab) | [Control Panel: Equipment](CONTROL_PANEL.md#equipment) |
