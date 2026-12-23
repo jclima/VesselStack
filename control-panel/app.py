@@ -52,7 +52,7 @@ try:
     from common.setting_choices import FIELD_CHOICES
 except ImportError:  # An older installed tree without the module still starts; settings fall back to plain text boxes.
     FIELD_CHOICES = {}
-from common import apps_catalog as apps_catalog_module, gateway
+from common import apps_catalog as apps_catalog_module, gateway, port_plan, env_file
 
 APP_GRANTS = gateway.Grants()
 
@@ -991,6 +991,37 @@ def release_lifecycle_slot(slot_fd) -> None:
             release_slot(slot_fd)
     finally:
         LIFECYCLE_LOCK.release()
+
+
+def port_review(payload: dict[str, Any], resolve: bool) -> dict[str, Any]:
+    """Only accept a specific, still-current recommendation under the settings lock."""
+    app = payload.get("app", "")
+    if not isinstance(app, str):
+        raise ValueError("Choose an app to check.")
+    if app and app not in _component_versions.BY_ID:
+        apps_catalog_module.validate_action(app, "add")
+
+    def conflicts():
+        settings = {entry.key: entry.value for entry in env_file.load(VESSEL_ENV)}
+        # Never send host addresses, process details or container metadata to the browser.
+        fields = ("service", "label", "key", "port", "kind", "suggested")
+        return [{k: item[k] for k in fields} for item in port_plan.check(settings, ROOT, app)]
+
+    if not resolve:
+        return {"conflicts": conflicts()}
+    key, port, suggested = (payload.get(k) for k in ("key", "port", "suggested"))
+    if (not isinstance(key, str) or type(port) is not int or type(suggested) is not int
+            or FIELD_BY_KEY.get(key, {}).get("kind") != "port"):
+        raise ValueError("Choose a suggested port.")
+    slot = take_lifecycle_slot()
+    try:
+        if not any(item["key"] == key and item["port"] == port and item["suggested"] == suggested
+                   and item["kind"] in {"busy", "configured"} for item in conflicts()):
+            raise ValueError("The port check changed. Check again before saving.")
+        _update_configuration({key: str(suggested)})
+        return {"conflicts": conflicts(), "configuration": public_configuration()}
+    finally:
+        release_lifecycle_slot(slot)
 
 
 def update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
@@ -3274,6 +3305,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path in {"/api/equipment/draft", "/api/equipment/pin", "/api/equipment/unpin"}:
                 self.post_equipment(path, payload)
+                return
+            if path in {"/api/ports/check", "/api/ports/resolve"}:
+                self.send_json(200, port_review(payload, path == "/api/ports/resolve"))
                 return
             if path == "/api/config":
                 updates = payload.get("settings", payload)

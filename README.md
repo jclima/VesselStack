@@ -55,6 +55,15 @@ With VesselStack, you set up and look after your own boat computer. If you want 
 
 These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
 
+### When a port is already in use
+
+Before an install or update, VesselStack checks the TCP ports its services need. The Control Panel also checks when you apply settings or add an app. A running service from this installation can keep its own port.
+
+- If another app uses a configurable port, choose **Use port 8101** (for example) to save the suggested port, then retry. VesselStack checks again before saving. Update bookmarks, clients and any custom firewall rules that refer to the old port. To undo the change, restore the old port in **Settings** once it is free and choose **Save and apply**.
+- If a second copy may already exist, VesselStack pauses without stopping or removing either service. For example, if you already run AIS-catcher separately, turn off **Enable AIS-catcher** in **Settings → AIS receiver** and save before retrying. If the listener cannot be identified or the port is fixed, resolve the conflict before continuing.
+
+The interactive choice requires a Control Panel that includes this feature. On a fresh install or when upgrading from an older panel, the installer reports the affected setting and a suggested value when available. Port checks do not reserve sockets. [How port checks work](docs/CONTROL_PANEL.md#port-conflicts)
+
 ### Check automatic recovery
 
 Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.
@@ -117,12 +126,32 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### 0.19.1
+
+This patch release adds a preflight for host TCP ports before installs, updates,
+component changes and app activation. The Control Panel can suggest an available
+port and saves it only after explicit confirmation. It pauses when a listener
+looks like a second VesselStack service or cannot be identified, so owners can
+review the existing service before continuing. Older installations receive the
+check when they install this release and the new Control Panel starts.
+
+Physical lab, Home Assistant hardware and boat validation remain pending. Keep a
+verified backup and independent instruments available during maintenance.
+
+Read the [release notes](CHANGELOG.md#0191---2026-12-23),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0191) and
+[validation results](VALIDATION.md#0191-release-validation).
+
 ### 0.19.0
 
 On phones, Home, Apps and Equipment stay in the bottom bar. On wider screens,
 use the grouped sidebar. Home highlights the next setup step, Settings groups
 fields by topic and Apps lists problems first. When a reading reaches 15 minutes
 old, choose **Check again** on Home.
+
+The AIS-catcher web page and decoded TCP output have separate ports. Changing
+the AIS web port only changes the browser page. Update clients that consume the
+AIS TCP output separately if that port is changed.
 
 The optional Home Assistant starter adapts its generated sensors and dashboard
 to the equipment that is reporting. Its read-only plan previews dashboard

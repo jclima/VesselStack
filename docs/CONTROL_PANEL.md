@@ -1026,3 +1026,12 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 | Check for updates fails | The Pi has no route to `github.com`. Check its internet connection; offline boats use [the offline path](UPDATING.md). |
 | A component shows Stopped with extra detail | The detail is the raw state, for example restarting. Open its log with `sudo vesselstackctl logs COMPONENT`. |
 | A disabled component says it is still running | Press **Retry disabling**. |
+
+
+## Port conflicts
+
+The installer checks configured TCP listeners during the dry run used by both release update paths, before backup, and checks again on installation. Apps and individual container updates check the requested app before making changes. The panel asks before saving a replacement. It saves a settings snapshot, changes only the selected setting and waits for you to retry. A port that was taken while the prompt was open cannot be accepted as the original suggestion.
+
+For AIS-catcher, the web page and data feed are separate. Changing **AIS web page port** changes the port on the Pi. Leave the port inside **AIS-catcher options** alone. After retrying, verify the new web address and confirm the data feed still works.
+
+VesselStack checks Docker publications, Linux TCP listeners and the installation identity of running services. It can recognize common container images and process names on other ports. This cannot identify every renamed program or custom image. An unknown listener, a possible duplicate, or a port with separate client configuration may require manual review. No process is killed, adopted or uninstalled by this check. A port can still be taken between the last check and startup.

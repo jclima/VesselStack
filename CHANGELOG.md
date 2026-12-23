@@ -7,6 +7,23 @@ Semantic Versioning.
 
 No unreleased changes.
 
+## 0.19.1 - 2026-12-23
+
+- **Port preflight.** Installs, release updates, component updates and app
+  activation inspect Docker publications and Linux TCP listeners before making
+  changes. A running service from the current installation is allowed to keep
+  its port during an update.
+- **Control Panel recovery.** When an unrelated configurable port is occupied,
+  the panel can save a suggested available port after explicit confirmation and
+  asks the owner to retry. Unknown listeners and possible duplicate services do
+  not receive an automatic replacement.
+- **Duplicate protection.** The check recognizes common managed containers and
+  VesselStack services on host networking. It does not stop, remove or adopt a
+  service, and custom or renamed programs may still require owner review.
+- **Validation status.** Automated port, Control Panel, component-update and
+  clean-install checks pass. Physical lab, Home Assistant hardware and boat
+  validation remain pending.
+
 ## 0.19.0 - 2026-12-22
 
 - **Control Panel.** Home, Apps and Equipment stay in the bottom bar on phones.

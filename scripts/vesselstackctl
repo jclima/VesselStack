@@ -1764,6 +1764,7 @@ component_update() {
     [ "$observed" = "$old_image" ] || {
         echo "The running image differs from its configured image. Run sudo /opt/vesselstack/installer/install.sh --config /opt/vesselstack/config/vesselstack.env --start before updating. Nothing was changed." >&2; return 1;
     }
+    python3 -B -I "$ROOT/common/port_plan.py" "$ROOT" "$ENV_FILE" "$component" || return 1
     local ha_probe_host=''
     if [ "$component" = homeassistant ]; then
         ha_probe_host=${HOMEASSISTANT_BIND_ADDRESS:-0.0.0.0}

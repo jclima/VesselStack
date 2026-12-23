@@ -869,6 +869,13 @@ if [ "$NODERED_ENABLE" = true ]; then
     register_port NodeRED "$NODERED_PORT"
 fi
 
+# Both update paths run this dry run before backup. Repeat under the
+# lifecycle lock on the actual install. An alternate system root stages
+# another machine's files and must not inspect this machine's sockets.
+if [ -z "$SYSTEM_ROOT" ]; then
+    python3 -B -I "$SOURCE_ROOT/common/port_plan.py" "$VESSELSTACK_ROOT" "$CONFIG_FILE"
+fi
+
 COMPOSE_PROFILES=()
 [ "$SIGNALK_MODE" = docker ] && COMPOSE_PROFILES+=(--profile signalk)
 [ "$AIS_ENABLE" = true ] && COMPOSE_PROFILES+=(--profile ais)
@@ -2255,7 +2262,7 @@ tar -C "$SOURCE_ROOT/control-panel" --exclude='__pycache__' --exclude='*.pyc' -c
 # not writable by anyone else: the panel and vesselstackctl load them as root.
 install -d -m 0755 "$VESSELSTACK_ROOT/common"
 install -m 0644 "$SOURCE_ROOT/common/vesselstack_auth.py" "$SOURCE_ROOT/common/vesselstack_authctl.py" "$SOURCE_ROOT/common/qrcodegen.py" \
-    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/apps_plan.py" "$SOURCE_ROOT/common/apps_catalog.py" "$SOURCE_ROOT/common/gateway.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
+    "$SOURCE_ROOT/common/config_registry.py" "$SOURCE_ROOT/common/component_versions.py" "$SOURCE_ROOT/common/port_plan.py" "$SOURCE_ROOT/common/port_probe.py" "$SOURCE_ROOT/common/apps_plan.py" "$SOURCE_ROOT/common/apps_catalog.py" "$SOURCE_ROOT/common/gateway.py" "$SOURCE_ROOT/common/boat_profile.py" "$SOURCE_ROOT/common/boat_profile_cli.py" \
     "$SOURCE_ROOT/common/lifecycle_lock.py" "$SOURCE_ROOT/common/env_file.py" "$SOURCE_ROOT/common/influx_tokens.py" "$SOURCE_ROOT/common/equipment.py" "$SOURCE_ROOT/common/setting_choices.py" "$VESSELSTACK_ROOT/common/"
 tar -C "$SOURCE_ROOT/displays" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/displays" -xf -

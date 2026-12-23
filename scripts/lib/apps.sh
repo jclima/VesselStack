@@ -64,6 +64,9 @@ apps_apply() {
         return 1
     fi
     image=$(apps_review "$id" "$action" "$3")
+    if [ "$action" = add ]; then
+        python3 -B -I "$VESSELSTACK_ROOT/common/port_plan.py" "$VESSELSTACK_ROOT" "$ENV_FILE" "$id" || return 1
+    fi
     if [ "$id" = uptime-kuma ]; then
         case "$action" in
             add) vs_addon_enable "$id" ;;

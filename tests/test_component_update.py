@@ -95,6 +95,11 @@ class ComponentUpdateTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.fixture = Path(tmp.name)
+        # The Python probe runs commands outside the shell fixture functions.
+        for name in ("docker", "ss"):
+            executable = self.fixture / name
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
         self.settings = self.fixture / "vesselstack.env"
         self.original = "MQTT_PASSWORD=fixture\n"
         self.settings.write_text(self.original)
@@ -116,6 +121,7 @@ class ComponentUpdateTests(unittest.TestCase):
             self.script.write_text(self.script.read_text().replace(HARNESS, harness, 1))
         env.setdefault("VESSELSTACK_BACKUP", str(self.fixture / "backups"))
         process_env = {**os.environ, **env, "REPO": str(ROOT), "FIXTURE": str(self.fixture)}
+        process_env["PATH"] = str(self.fixture) + os.pathsep + process_env["PATH"]
         if env.get("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED") is None:
             process_env.pop("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED", None)
         result = subprocess.run(
@@ -125,6 +131,16 @@ class ComponentUpdateTests(unittest.TestCase):
         )
         calls = self.fixture / "calls"
         return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_duplicate_before_pull_or_backup(self):
+        (self.fixture / "docker").write_text(
+            "#!/bin/sh\necho '[\"abc\",\"other\",\"homeassistant/home-assistant:stable\",\"\","
+            "\"running\",\"other\",\"ha\",\"/srv/other\"]'\n")
+        result, calls = self.run_update("2026.6.5", "--yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Another copy", result.stderr)
+        self.assertFalse(any("pull " in line or "backup " in line for line in calls))
+        self.assertEqual(self.settings.read_text(), self.original)
 
     def test_post_pin_recovery_trap_is_cleared_only_at_branch_success(self):
         pin = CONTROLLER.index('trap component_update_recovery EXIT')
