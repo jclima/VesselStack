@@ -79,4 +79,50 @@ curl -fsS -u boatadmin:integration-grafana \
     "http://127.0.0.1:$GRAFANA_TEST_PORT/api/dashboards/uid/vesselstack-system-health" | \
     jq -e '.dashboard.title == "VesselStack System Health"' >/dev/null
 
+# Boat Chat's own-boat rule on a real InfluxDB: the Flux comes from
+# boat-chat/app.py. The second speed point has no self tag, like an AIS target.
+influx_cli() {
+    local command=$1
+    shift
+    docker exec vesselstack-test-influxdb influx "$command" \
+        --org vesselstack --token integration-token-0123456789 "$@"
+}
+own_boat_flux() {
+    INFLUXDB_HISTORY_BUCKET=signalk_1m BOAT_CHAT_STATE_DIR="$TEST_ROOT/boat-chat-state" \
+        PYTHONDONTWRITEBYTECODE=1 python3 - "$ROOT/boat-chat" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import app
+
+queries = []
+app.query_influx = lambda flux: queries.append(flux) or []
+app.telemetry_cache.get_summary = lambda *args, **kwargs: None
+app.telemetry_cache.put_summary = lambda *args, **kwargs: None
+bucket = app.INFLUX_HISTORY_BUCKET
+if sys.argv[2] == "list":
+    app.influx_measurements(bucket)
+else:
+    names = app.flux_measurement_filter(["navigation.speedOverGround", "navigation.attitude.pitch"])
+    queries.append(app.build_extrema_flux(bucket, names, "range(start: -1h)"))
+print(queries[0])
+PY
+}
+influx_cli write --bucket signalk_1m 'navigation.speedOverGround,self=true value=5.5
+navigation.speedOverGround,source=other value=4242.5
+navigation.attitude.pitch value=0.25
+navigation.otherVesselOnly value=1'
+listing_flux=$(own_boat_flux list)
+listing=$(influx_cli query --raw "$listing_flux")
+extrema_flux=$(own_boat_flux extrema)
+extrema=$(influx_cli query --raw "$extrema_flux")
+for expected in navigation.speedOverGround navigation.attitude.pitch; do
+    grep -qF "$expected" <<<"$listing"
+    grep -qF "$expected" <<<"$extrema"
+done
+grep -qF ',5.5' <<<"$extrema"
+if grep -qF 'navigation.otherVesselOnly' <<<"$listing" || grep -qF '4242.5' <<<"$extrema"; then
+    echo "Own-boat rule let another vessel's data through" >&2
+    exit 1
+fi
+
 echo "service integration checks passed"

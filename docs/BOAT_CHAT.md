@@ -565,6 +565,8 @@ Boat Chat fuel totals require finite, non-negative values and complete channel c
 
 ## Limits, history and min and max
 
+History from the Signal K buckets counts only your own boat: points marked `self` = `true`, plus pitch, roll and yaw, which the Signal K plugin never marks. Home Assistant history has no such mark and is read as it is.
+
 - **Limits.** A chat message may be 4,000 characters at most. The server closes a socket that stalls for
   15 s and reads the request body before it takes the chat slot. `/api/models` needs access and caches the
   Ollama list for 60 s; `/health` gives only limited detail without access. The Claude CLI gets its prompt

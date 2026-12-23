@@ -221,7 +221,7 @@ One voltage limit cannot fit banks of different nominal voltage.
 
 | Store | Holds | Written by | Read by | Kept for | Can it be rebuilt? |
 | --- | --- | --- | --- | --- | --- |
-| Raw bucket (`INFLUXDB_RAW_BUCKET`) | Own-boat points, at most one per second per path (`onlySelf`, `resolution` 1000 ms) | Signal K InfluxDB plugin (`scripts/configure-signalk-datapath.py`) | Downsample task, Grafana, alerts, Control Panel and `vesselstackctl` data checks. In Boat Chat only `propulsion_summary`, which only a test calls | 30 days on a fresh install; existing installs keep what they had | No |
+| Raw bucket (`INFLUXDB_RAW_BUCKET`) | Own-boat points, at most one per second per path (`onlySelf`, `resolution` 1000 ms) | Signal K InfluxDB plugin (`scripts/configure-signalk-datapath.py`) | Downsample task, Grafana, alerts, Control Panel, `vesselstackctl` data checks and optional Node-RED flows. In Boat Chat only `propulsion_summary`, which only a test calls | 30 days on a fresh install; existing installs keep what they had | No |
 | History bucket (`INFLUXDB_HISTORY_BUCKET`) | One-minute means; `min` and `max` for linear `value`; circular values as `sin`, `cos` and a vector mean; text and boolean fields dropped | Downsample task (`scripts/bootstrap-influx.sh`) | Boat Chat, `scripts/cruise-efficiency.py` and optional Node-RED flows. The Grafana data source defaults to this bucket, but the supplied boat panels query raw | Created with 8760h | Only while raw still holds the period. After that it is the **only** copy: treat it as a record, not a cache |
 | `homeassistant` bucket | Home Assistant history | Home Assistant, only when `ha-influx` is enabled | Boat Chat, when history is asked for | 720h | No |
 | `ais` bucket | Nothing found | No writer found in this repository | Name is configured, never queried | 168h | Not applicable |
@@ -236,6 +236,8 @@ One voltage limit cannot fit banks of different nominal voltage.
 | Mosquitto retained messages | Last value per topic | Bridge and displays | Displays, bridge | Until replaced | Bridge topics yes |
 
 A damaged `boat_memory.sqlite` is renamed as a whole (`memory_index.quarantine_corrupt`) and an empty one is created. The chat tables and `status_history` then start empty too. A full backup archives both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA` (`scripts/vesselstackctl`).
+
+**Fact.** Boat Chat and `scripts/cruise-efficiency.py` read only your own boat from the raw and history buckets (`boat-chat/app.py` `flux_own_boat_filter`). A point is kept when it has the tag `self` = `true`, which the Signal K InfluxDB plugin adds to own-vessel points, or when its measurement is `navigation.attitude.pitch`, `.roll` or `.yaw`, which the plugin never tags. The limit of that exception: if another vessel's attitude were recorded, it would pass. AIS does not normally send attitude. The `homeassistant` bucket has no `self` tag and is not filtered.
 
 ### 8.2 Flow and cadence
 
@@ -262,6 +264,7 @@ The downsample script notes that its Flux was not executed when written. Verify 
 | A derived cache key includes the profile fingerprint and, where the calculation can change, a calculation version. | Rule |
 | Deltas of counters use `max` and `min`, not `mean`. | Rule |
 | Never average angles arithmetically. | Rule |
+| Every query on a Signal K bucket uses the shared own-boat rule. In Python that is `boat-chat/app.py` `flux_own_boat_filter`. | Rule |
 | A missing bucket setting means the `LEGACY_DEFAULTS` name (`common/config_registry.py`: `vesselstack_raw`, `vesselstack_1m`), not the fresh-install default (`signalk`, `signalk_1m`). Old installs depend on it. | Rule |
 
 ## 9. Scale and performance
@@ -328,7 +331,7 @@ The downsample script notes that its Flux was not executed when written. Verify 
 | Boat Chat and the Control Panel also define settings or choices outside the registry (`common/setting_choices.py`, `control-panel/app.py` `FIELDS`). | Fact |
 | The Signal K port is fixed at 3000 in `common/port_plan.py` and `common/gateway.py`, but taken from `SIGNALK_URL` in `common/apps_catalog.py`. | Fact |
 | Which Signal K port rule to keep (section 17, f). | Open |
-| Tests fail when these deliberate duplicates drift: older-install bucket names, metric unit names, port defaults, MQTT user name pattern, MQTT topic root, instrument id pattern, compose service names, setting component ids. | Fact |
+| Tests fail when these deliberate duplicates drift: older-install bucket names, metric unit names, port defaults, MQTT user name pattern, MQTT topic root, instrument id pattern, compose service names, setting component ids, Home Assistant "no value" states, the Home Assistant version fallback in `install.sh`. | Fact |
 | Add a new component to the registry first. Every other table refers to its id. | Rule |
 | If a definition must be duplicated, add a test that compares the copies. | Rule |
 
@@ -458,7 +461,6 @@ See [the VesselTwin connection guide](VESSELTWIN.md).
 | | Decision | Recommendation | Trigger |
 | --- | --- | --- | --- |
 | a | Link the two equipment models | The profile is the list of equipment. An `equipment.json` record gains an optional reference to a profile id | Before adding a new equipment kind |
-| b | Own-boat filter in Boat Chat history. Alerts, Grafana and the Control Panel already filter `r.self`. It matters only when an existing Signal K setup records other vessels too | Add it, after confirming the tag survives into history and exists on older data. Highest correctness value | An existing Signal K install with AIS in its bucket |
 | c | Incremental daily summaries for the indexer | Read `indexer.last_run` on a Pi first. Raising the 240 s limit is a smaller first step. Skipping the refresh of the "first engine run" summary is not a safe shortcut, because a cached "no run found" could then last up to 24 hours | Indexer time near the limit |
 | d | Move owner data out of `boat_memory.sqlite` | Yes, with a tested migration and backup coverage | Before adding more owner data to that file |
 | e | One freshness and severity policy for all consumers | Per-quantity limits, starting from the display catalog | Before adding another consumer |

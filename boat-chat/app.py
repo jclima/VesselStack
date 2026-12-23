@@ -2027,9 +2027,18 @@ def influx_measurements(bucket: str) -> list[str]:
     cached = telemetry_cache.get_summary("influx_measurements", bucket, max_age_seconds=TELEMETRY_CACHE_STATIC_SECONDS)
     if cached and isinstance(cached.get("measurements"), list):
         return [str(item) for item in cached["measurements"]]
+    if is_home_assistant_bucket(bucket):
+        listing = f'schema.measurements(bucket: "{flux_string(bucket)}")'
+    else:
+        # schema.measurements() is this call without a predicate; the default
+        # time range is the same.
+        listing = (
+            f'schema.tagValues(bucket: "{flux_string(bucket)}", tag: "_measurement", '
+            f'predicate: (r) => {FLUX_OWN_BOAT_RULE})'
+        )
     flux = f'''
 import "influxdata/influxdb/schema"
-schema.measurements(bucket: "{flux_string(bucket)}")
+{listing}
 '''
     rows = query_influx(flux)
     measurements = sorted({str(row.get("_value")) for row in rows if row.get("_value")})
@@ -2102,6 +2111,27 @@ def flux_measurement_filter(names: Any) -> str:
     return " or ".join(parts) if parts else "false"
 
 
+# The Signal K InfluxDB plugin tags own-vessel points self="true" and leaves
+# other vessels (AIS) untagged.  It never tags navigation.attitude pitch, roll
+# or yaw, not even for the own vessel, so those are accepted by name.
+SELF_UNTAGGED_MEASUREMENTS = ("navigation.attitude.pitch", "navigation.attitude.roll", "navigation.attitude.yaw")
+FLUX_OWN_BOAT_RULE = 'r.self == "true" or ' + flux_measurement_filter(SELF_UNTAGGED_MEASUREMENTS)
+
+
+def is_home_assistant_bucket(bucket: str) -> bool:
+    """True for the Home Assistant bucket, plain or passed through flux_string."""
+    return bucket in (INFLUX_HOME_ASSISTANT_BUCKET, flux_string(INFLUX_HOME_ASSISTANT_BUCKET))
+
+
+def flux_own_boat_filter(bucket: str) -> str:
+    """The filter step that keeps only your own boat in a Signal K bucket, to
+    append to the measurement filter.  Empty for the Home Assistant bucket,
+    which has no self tag."""
+    if is_home_assistant_bucket(bucket):
+        return ""
+    return f"\n  |> filter(fn: (r) => {FLUX_OWN_BOAT_RULE})"
+
+
 FLUX_NUMERIC_FILTER = (
     '  |> filter(fn: (r) => types.isType(v: r._value, type: "float") or '
     'types.isType(v: r._value, type: "int") or types.isType(v: r._value, type: "uint"))'
@@ -2169,7 +2199,7 @@ def build_extrema_flux(bucket: str, measurement_filter: str, range_clause: str, 
 import "types"
 base = from(bucket: "{bucket}")
   |> {range_clause}
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
 {FLUX_NUMERIC_FILTER}
   |> toFloat()
@@ -2184,7 +2214,7 @@ union(tables: [
 import "types"
 base = from(bucket: "{bucket}")
   |> {range_clause}
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value" or r._field == "min" or r._field == "max")
 {FLUX_NUMERIC_FILTER}
   |> toFloat()
@@ -2308,13 +2338,13 @@ import "math"
 import "types"
 base = from(bucket: "{bucket}")
   |> range(start: {flux_time(window["start"])}, stop: {flux_time(window["stop"])})
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
 {FLUX_NUMERIC_FILTER}
   |> toFloat()
 stored = from(bucket: "{bucket}")
   |> range(start: {flux_time(window["start"])}, stop: {flux_time(window["stop"])})
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "sin" or r._field == "cos")
 {FLUX_NUMERIC_FILTER}
   |> toFloat()
@@ -2337,7 +2367,7 @@ import "math"
 import "types"
 base = from(bucket: "{bucket}")
   |> range(start: {flux_time(window["start"])}, stop: {flux_time(window["stop"])})
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
 {FLUX_NUMERIC_FILTER}
   |> toFloat()
@@ -2839,7 +2869,7 @@ def generic_influx_history_summary(message: str, limit: int = 24, include_numeri
 import "types"
 from(bucket: "{bucket_flux}")
   |> range(start: {flux_time(window["start"])}, stop: {flux_time(window["stop"])})
-  |> filter(fn: (r) => {measurement_filter})
+  |> filter(fn: (r) => {measurement_filter}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
   |> filter(fn: (r) => types.isType(v: r._value, type: "float") or types.isType(v: r._value, type: "int") or types.isType(v: r._value, type: "uint"))
   |> aggregateWindow(every: {interval}, fn: mean, createEmpty: false)
@@ -3086,7 +3116,7 @@ def battery_voltage_summary(days: int = 14, use_cache: bool = True) -> dict[str,
     flux = f'''
 from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
   |> range(start: -{days}d)
-  |> filter(fn: (r) => {flux_measurement_filter([bp + ".voltage", bp + ".capacity.stateOfCharge", bp + ".current"])})
+  |> filter(fn: (r) => {flux_measurement_filter([bp + ".voltage", bp + ".capacity.stateOfCharge", bp + ".current"])}){flux_own_boat_filter(INFLUX_HISTORY_BUCKET)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)
   |> keep(columns: ["_time", "_measurement", "_value"])
@@ -3201,7 +3231,7 @@ def engine_run_history_summary(
     flux = f'''
 from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
   |> range(start: -{int(days)}d)
-  |> filter(fn: (r) => {filters})
+  |> filter(fn: (r) => {filters}){flux_own_boat_filter(INFLUX_HISTORY_BUCKET)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
   |> filter(fn: (r) => r._value >= {threshold_rev_s})
@@ -3421,12 +3451,12 @@ def fuel_usage_summary(
         window_closed = isinstance(stop, dt.datetime) and stop < now - dt.timedelta(minutes=5)
         max_age = TELEMETRY_CACHE_STATIC_SECONDS if window_closed else TELEMETRY_CACHE_INDEXED_SECONDS
         cached = telemetry_cache.get_summary("fuel_usage", cache_key, max_age_seconds=max_age)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 3:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 4:
             return cached
     profile = runtime["profile"]
     engines = [e for e in profile.get("engines", []) if e.get("fuel_rate_supported")]
     if not engines:
-        result = {"calculation_version": 3, "label": window["label"], "available": False,
+        result = {"calculation_version": 4, "label": window["label"], "available": False,
                   "diagnostic": "Fuel usage is unavailable: no configured engine supports fuel rate.",
                   "profile_fingerprint": runtime["fingerprint"]}
         telemetry_cache.put_summary("fuel_usage", cache_key, result)
@@ -3437,7 +3467,7 @@ def fuel_usage_summary(
         return f'''
 from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
   |> {range_clause}
-  |> filter(fn: (r) => {flux_measurement_filter(n for e in engines for n in (f'{e["path"]}.fuel.rate', f'{e["path"]}.revolutions'))})
+  |> filter(fn: (r) => {flux_measurement_filter(n for e in engines for n in (f'{e["path"]}.fuel.rate', f'{e["path"]}.revolutions'))}){flux_own_boat_filter(INFLUX_HISTORY_BUCKET)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
   |> keep(columns: ["_time", "_measurement", "_value"])
@@ -3496,7 +3526,7 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
     complete_coverage = bool(running) and rpm_invalid_minutes == 0 and all(running_samples[e["id"]] == fuel_samples[e["id"]] for e in engines)
     total_liters = sum(liters_by_engine.values()) if complete_coverage else None
     summary = {
-        "calculation_version": 3,
+        "calculation_version": 4,
         "label": window["label"],
         "source_bucket": INFLUX_HISTORY_BUCKET,
         "rpm_threshold": rpm_threshold,
@@ -3578,7 +3608,7 @@ def fuel_economy_summary(
         cache_key += ":both"
     if use_cache:
         cached = telemetry_cache.get_summary("fuel_economy", cache_key, max_age_seconds=TELEMETRY_CACHE_INDEXED_SECONDS)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 2:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 3:
             return cached
     bucket = INFLUX_HISTORY_BUCKET
     if window:
@@ -3595,7 +3625,7 @@ def fuel_economy_summary(
         return f'''
 from(bucket: "{flux_string(bucket)}")
   |> {range_clause}
-  |> filter(fn: (r) => {flux_measurement_filter([n for e in engines for n in (f'{e["path"]}.fuel.rate', f'{e["path"]}.revolutions')] + ["navigation.speedOverGround"])})
+  |> filter(fn: (r) => {flux_measurement_filter([n for e in engines for n in (f'{e["path"]}.fuel.rate', f'{e["path"]}.revolutions')] + ["navigation.speedOverGround"])}){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
   |> keep(columns: ["_time", "_measurement", "_value"])
@@ -3637,7 +3667,7 @@ from(bucket: "{flux_string(bucket)}")
     fuel_gallons = fuel_liters * US_GALLONS_PER_LITER
     running_hours = matched_minutes / 60.0
     summary = {
-        "calculation_version": 2,
+        "calculation_version": 3,
         "profile_fingerprint": runtime["fingerprint"],
         "label": label,
         "source_bucket": bucket,
@@ -3690,7 +3720,7 @@ def fuel_balance_summary(hours: int = 168, rpm_threshold: float = ENGINE_RUNNING
     flux = f'''
 from(bucket: "{flux_string(bucket)}")
   |> range(start: -{int(hours)}h)
-  |> filter(fn: (r) => r._measurement == "propulsion.port.fuel.rate" or r._measurement == "propulsion.starboard.fuel.rate" or r._measurement == "propulsion.port.revolutions" or r._measurement == "propulsion.starboard.revolutions")
+  |> filter(fn: (r) => r._measurement == "propulsion.port.fuel.rate" or r._measurement == "propulsion.starboard.fuel.rate" or r._measurement == "propulsion.port.revolutions" or r._measurement == "propulsion.starboard.revolutions"){flux_own_boat_filter(bucket)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
   |> keep(columns: ["_time", "_measurement", "_value"])
@@ -3920,7 +3950,7 @@ def propulsion_summary(hours: int = 24) -> dict[str, Any]:
     flux = f'''
 from(bucket: "{flux_string(INFLUX_RAW_BUCKET)}")
   |> range(start: -{int(hours)}h)
-  |> filter(fn: (r) => {path_filter})
+  |> filter(fn: (r) => {path_filter}){flux_own_boat_filter(INFLUX_RAW_BUCKET)}
   |> filter(fn: (r) => r._field == "value")
   |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
 '''
