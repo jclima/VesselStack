@@ -23,11 +23,10 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.18.0.** See [GitHub
-Latest](https://github.com/jclima/VesselStack/releases/latest), the [release
-notes](https://github.com/jclima/VesselStack/releases/tag/v0.18.0) and
-[upgrade guide](UPDATING.md#upgrading-to-0180) for verification and rollback.
-The [validation record](../VALIDATION.md#0180-release-validation) lists the automated checks and the Raspberry Pi, phone and boat checks still pending.
+**VesselStack 0.19.0.** See the [release notes](../CHANGELOG.md#0190---2026-12-22),
+[upgrade guide](UPDATING.md#upgrading-to-0190) and
+[validation record](../VALIDATION.md#0190-release-validation). Physical lab,
+phone, Home Assistant and boat checks remain pending.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
 

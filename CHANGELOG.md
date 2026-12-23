@@ -5,11 +5,32 @@ Semantic Versioning.
 
 ## Unreleased
 
-- **Documentation.** Recorded the 0.18.0 upgrade validation on the lab
-  Raspberry Pi in [VALIDATION.md](VALIDATION.md#0180-release-validation). The
-  upgrade from 0.17.0 passed. Browser and phone pages, Home Assistant entity
-  pickers, an AIS serial device, fresh installs, offline upgrade rehearsals and
-  any boat are not validated yet.
+No unreleased changes.
+
+## 0.19.0 - 2026-12-22
+
+- **Control Panel.** Home, Apps and Equipment stay in the bottom bar on phones.
+  Wider screens use a grouped sidebar. Home highlights the next setup step,
+  Apps shows problems first and Settings groups fields by topic.
+- **Boat data.** Readings on an open page age out after 15 minutes. Use
+  **Check again** on Home to request a new reading. Selecting a source shows
+  guidance without saving it.
+- **Optional Home Assistant dashboard.** Preview revision 3 with
+  `sudo vesselstackctl ha-setup plan`. Boat shows battery voltage when charge
+  is missing, reports unknown engine state when RPM is inconclusive and hides
+  the map when position is stale. Open System to see which readings are
+  missing. See the [upgrade guide](docs/UPDATING.md#upgrading-to-0190) before
+  regenerating managed files.
+- **Earlier documentation note.** The 0.18.0 lab Raspberry Pi upgrade record
+  is preserved in [VALIDATION.md](VALIDATION.md#0180-release-validation).
+  Browser, phone, Home Assistant entity picker, AIS serial device, fresh
+  install, offline upgrade and boat checks remain separate validation work.
+- **Validation status.** This version records no physical lab or boat
+  acceptance. Synthetic Chromium and WebKit flows cover expiry, retry and the
+  narrow phone source picker. The 207 Home Assistant tests and three JavaScript
+  suites passed on the feature branches. Physical lab, Home Assistant hardware
+  and boat checks remain pending. See
+  [validation](VALIDATION.md#0190-release-validation).
 
 ## 0.18.0 - 2026-12-20
 

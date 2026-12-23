@@ -38,18 +38,19 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.18.0 release. To pin another version, replace `v0.18.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.19.0 release. To pin another version, replace `v0.19.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
-Re-run the pinned release installer over `ssh -t`. It finds the installed system and offers
-`vesselstackctl update RELEASE_DIR`, which runs preflight, makes a verified backup and then
-installs and starts the release:
+After publication, download and run the pinned release installer over `ssh -t`.
+It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
+which runs preflight, makes a verified backup and then installs and starts the
+release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.18.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.19.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -63,7 +64,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.18.0
+sudo vesselstackctl update /opt/vesselstack-release/0.19.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -105,6 +106,44 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.19.0
+
+0.19.0 redesigns the Control Panel and updates the optional Home Assistant dashboard.
+It does not change stored setting names or
+require a data migration. `sudo vesselstackctl ha-setup plan` is read-only and
+previews dashboard revision 3. `apply` writes the generated files. It uses
+reporting equipment and saved answers to shape sensors and views, then checks
+Home Assistant before restarting it. The installer does not run it.
+
+- **What you will notice.** Fresh readings age out after 15 minutes on an open
+  page, missing or implausibly future timestamps show **Time unverified**, and a focused
+  **Check again** action appears when needed. Boat data source selection is an
+  unsaved preview. **Start again** is available for a selected route or saved
+  draft and remains reachable while an older draft exists. The installed Home
+  Assistant app points owners to an existing Boat dashboard.
+- **Control Panel redesign.** Phones use a bottom bar and wide screens use a
+  grouped desktop sidebar. The first setup action points to the next step.
+  Settings are grouped by topic and Apps put attention items first. Missing
+  readings stay visible. The Home Assistant dashboard falls back to battery
+  voltage, marks an engine unknown when its state cannot be established and
+  hides stale map positions.
+- **Managed files and rollback.** Existing owner configuration is not rewritten.
+  Edited generated files are kept unless `ha-setup apply --force` is chosen,
+  which first makes a root-only backup. `ha-setup remove` removes only managed
+  content that is still unchanged, preserves owner edits and saved labels, and
+  does not remove Home Assistant entity-registry entries. Follow the detailed
+  [starter guide](REFERENCE.md#starter-sensors-and-dashboard-ha-setup) for
+  manual package wiring and cleanup.
+- **Validation status.** This version has no recorded physical lab or boat
+  acceptance. Browser, phone, Home Assistant-on-hardware, fresh-install and
+  offline-upgrade checks remain pending. See the
+  [validation record](../VALIDATION.md#0190-release-validation). Keep a
+  verified backup and independent instruments available.
+- **Rollback.** Reinstall the previous release or restore the pre-update
+  backup. For the optional starter, use `sudo vesselstackctl ha-setup remove`
+  for managed content. Owner-edited files and Home Assistant entities require
+  the documented manual cleanup.
 
 ### Upgrading to 0.18.0
 

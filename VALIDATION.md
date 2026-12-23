@@ -1,5 +1,22 @@
 # Validation
 
+## 0.19.0 release validation
+
+Browser and phone flows use synthetic Chromium and WebKit coverage for expiry,
+retry and the narrow phone source picker. The 207 Home Assistant tests and
+three JavaScript suites passed on the feature branches. Physical lab, Home
+Assistant hardware, fresh install, offline upgrade rehearsals and live boat
+checks remain pending.
+
+The optional Home Assistant starter remains opt-in. `ha-setup plan` is
+read-only and previews dashboard revision 3. `apply` writes the generated
+files.
+Generated-file protection, `--force` backups, managed-block rollback and
+owner-edit preservation are documented in
+[REFERENCE.md](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup).
+
+Rebuild offline bundles for the published version.
+
 ## 0.18.0 release validation
 
 **Automated checks.** The full Python suite and the Control Panel page scripts
