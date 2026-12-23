@@ -55,6 +55,15 @@ With VesselStack, you set up and look after your own boat computer. If you want 
 
 These are the [ten components you can run in containers](docs/REFERENCE.md#what-vesselstack-installs). Boat Chat and the Control Panel run directly on the Pi. If you already run Signal K, [set up history separately](docs/REFERENCE.md#signal-k-and-influxdb).
 
+### When a port is already in use
+
+Before an install or update, VesselStack checks the TCP ports its services need. The Control Panel also checks when you apply settings or add an app. A running service from this installation can keep its own port.
+
+- If another app uses a configurable port, choose **Use port 8101** (for example) to save the suggested port, then retry. VesselStack checks again before saving. Update bookmarks, clients and any custom firewall rules that refer to the old port. To undo the change, restore the old port in **Settings** once it is free and choose **Save and apply**.
+- If a second copy may already exist, VesselStack pauses without stopping or removing either service. For example, if you already run AIS-catcher separately, turn off **Enable AIS-catcher** in **Settings → AIS receiver** and save before retrying. If the listener cannot be identified or the port is fixed, resolve the conflict before continuing.
+
+The interactive choice requires a Control Panel that includes this feature. On a fresh install or when upgrading from an older panel, the installer reports the affected setting and a suggested value when available. Port checks do not reserve sockets. [How port checks work](docs/CONTROL_PANEL.md#port-conflicts)
+
 ### Check automatic recovery
 
 Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry Pi systems already manage it. When the kernel reports an active watchdog, VesselStack 0.15.0 can show the current timeout even if the system reports a maximum of zero. Leave a working watchdog in place. See [watchdog settings and rollback](docs/REFERENCE.md#unattended-operation-and-power) before changing anything.

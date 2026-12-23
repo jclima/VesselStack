@@ -53,6 +53,10 @@ printf '%s\n' "$*" >> "$(dirname "$0")/docker.log"
 # Compose before 2.35 (no `config --no-env-resolution`: "unknown flag", exit 16, and an enabled nodered profile
 # needs $VESSELSTACK_ROOT/config/nodered.env to exist); FAKE_COMPOSE_CONFIG_FAIL=<message> makes every
 # `config` fail with that message.
+if [ "${1:-}" = ps ] && [ -n "${FAKE_TCP_OWNER:-}" ]; then
+    printf '%s\n' "$FAKE_TCP_OWNER"
+    exit 0
+fi
 if [ "${1:-}" = compose ]; then
     if [ "${2:-}" = version ]; then
         if [ "${3:-}" = --short ]; then echo "${FAKE_COMPOSE_VERSION:-2.40.0}"; else echo "Docker Compose version v${FAKE_COMPOSE_VERSION:-2.40.0}"; fi
@@ -240,6 +244,17 @@ EOF
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$REPO_ROOT/install.sh" --config "$CONFIG" --dry-run > "$TEST_ROOT/dry-run.out"
 grep -q 'Preflight passed' "$TEST_ROOT/dry-run.out"  # not a pipe: grep -q would SIGPIPE the installer under pipefail
+# The same dry run runs before a release update backup. Simulate a foreign
+# Docker publication without a userland proxy, before anything is installed.
+sed 's/^AIS_ENABLE=.*/AIS_ENABLE=true/' "$CONFIG" > "$TEST_ROOT/ais.env"
+if env -u VESSELSTACK_SYSTEM_ROOT PATH="$FAKE_BIN:$PATH" \
+    FAKE_TCP_OWNER='["abc","other","nginx","0.0.0.0:8100->80/tcp","running","other","web","/srv/web"]' \
+    "$REPO_ROOT/install.sh" --config "$TEST_ROOT/ais.env" --dry-run >"$TEST_ROOT/ais.out" 2>&1; then
+    echo "Preflight overlooked a Docker publication on the AIS web port" >&2
+    exit 1
+fi
+grep -q 'AIS_WEB_PORT=' "$TEST_ROOT/ais.out" || { cat "$TEST_ROOT/ais.out"; exit 1; }
+test ! -e "$APP_ROOT/config/install-in-progress"
 COLLISION_CONFIG="$TEST_ROOT/port-collision.env"
 cp "$CONFIG" "$COLLISION_CONFIG"
 printf '\nGRAFANA_PORT="8086"\nINFLUXDB_PORT="8086"\n' >> "$COLLISION_CONFIG"

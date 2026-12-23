@@ -246,6 +246,7 @@ function ask(spec) {
   $("#confirm-items").hidden = !(spec.items || []).length;
   $("#confirm-note").textContent = spec.note || "";
   $("#confirm-note").hidden = !spec.note;
+  $("#confirm-cancel").hidden = Boolean(spec.informational);
   $("#confirm-ok").textContent = spec.ok;
   $("#confirm-ok").className = spec.danger ? "danger solid" : "primary";
   const versionInput = $("#confirm-version");
@@ -1716,6 +1717,7 @@ async function runAppAction(id, action) {
   const usePlan = ["add", "remove"].includes(action) || (id === "uptime-kuma" && ["start", "stop", "restart"].includes(action));
   if (usePlan) {
     try {
+      if (action === "add" && !(await portPreflight({ app: id }))) return;
       const plan = await api("/api/apps/plan", { method: "POST", body: JSON.stringify({ id, action }) });
       if (session !== state.session || !signedIn() || $("#apps").hidden || state.busy) return;
       if ((plan.blockers || []).length) { appNotice(`Can't ${appActionText(item, action).toLowerCase()} ${appName(item)}: ${(plan.blockers || []).join(" ")}`, "fail"); return; }
@@ -1731,6 +1733,76 @@ async function runAppAction(id, action) {
     }
   }
   if (["start", "stop", "restart", "update"].includes(action)) { await runComponent(id, action); }
+}
+
+// Check sockets before an operation can stop or recreate services. A suggested
+// port is always an explicit, saved change. The owner must retry the action so
+// the final preflight runs against the new configuration.
+function portHelp(item) {
+  if (item.kind === "duplicate") {
+    const guidance = {
+      "ais-catcher": "If you already use another AIS receiver, turn off Enable AIS-catcher in Settings → AIS receiver.",
+      signalk: "If you already run Signal K, choose the existing server in Settings.",
+    };
+    return guidance[item.service] || "Check which copy you want to keep before turning this app on.";
+  }
+  if (item.kind === "unknown") return "VesselStack couldn’t identify the listener. Check which app uses this port before continuing.";
+  return "No safe alternative is available. Check the port settings for both apps before continuing.";
+}
+
+async function portPreflight(target = {}) {
+  const session = state.session;
+  const active = () => session === state.session && signedIn() && !state.busy;
+  let saved = false;
+  try {
+    let result = await api("/api/ports/check", { method: "POST", body: JSON.stringify(target) });
+    while (active()) {
+      const conflicts = result?.conflicts;
+      if (!Array.isArray(conflicts) || conflicts.some(item => !item?.label || !Number.isInteger(item.port))) {
+        throw new Error("Check the saved settings and try again.");
+      }
+      if (!conflicts.length) {
+        if (saved) toast("Port setting saved. Retry the action to continue.");
+        return !saved;
+      }
+      const blocked = conflicts.find(item => !["busy", "configured"].includes(item.kind)
+        || !item.key || !Number.isInteger(item.suggested) || item.suggested < 1 || item.suggested > 65535);
+      if (blocked) {
+        const duplicate = blocked.kind === "duplicate";
+        await ask({
+          title: duplicate ? "This app may already be installed" : "A port is unavailable",
+          intro: duplicate ? `VesselStack found another possible copy of ${blocked.label}. Changing ports could start a second copy.`
+            : `${blocked.label} needs port ${blocked.port}.`,
+          items: [portHelp(blocked)], note: "No services were stopped.", ok: "Close", informational: true,
+        });
+        return false;
+      }
+      if (isConfigDirty() || state.saving) {
+        toast("Save or discard your Settings edits before changing ports.", true);
+        return false;
+      }
+      const { label, key, port, suggested } = conflicts[0];
+      const ok = await ask({
+        title: "A port is already in use",
+        intro: `${label} needs port ${port}. Port ${suggested} is available instead.`,
+        note: "This saves the new port. Retry the action to use it, then update any saved links or devices that use the old port.",
+        ok: `Use port ${suggested}`,
+      });
+      if (!ok || !active() || isConfigDirty() || state.saving) return false;
+      result = await api("/api/ports/resolve", { method: "POST", body: JSON.stringify({ app: target.app || "", key, port, suggested }) });
+      if (!active()) return false;
+      if (isConfigDirty() || !result?.configuration?.fields || Number(result.configuration.values?.[key]) !== suggested) {
+        throw new Error("Check Settings to confirm the saved port.");
+      }
+      acceptSavedConfiguration(result);
+      saved = true;
+    }
+  } catch (error) {
+    if (!active()) return false;
+    if (error.status === 401) requireReauth("Your session ended.");
+    else toast(`Could not complete the port check. ${error.message}`, true);
+  }
+  return false;
 }
 
 const equipmentFeedStates = {
@@ -2330,6 +2402,10 @@ async function startOperation(payload, route = null) {
   const session = state.session;
   if (state.busy) return;
   const label = route?.label || (payload.component ? `${payload.action} ${payload.component}` : payload.action);
+  if (payload.action === "update" && payload.component) {
+    if (!(await portPreflight({ app: payload.component }))) return;
+  } else if (["apply", "update", "update-release", "install", "preflight"].includes(label) && !(await portPreflight())) return;
+  if (session !== state.session || !signedIn() || state.busy) return;
   if (label === "apply") state.configApply = { revision: state.configRevision, status: "running" };
   const pending = { baselineId: state.lastOperationId, operationId: null, label };
   state.pendingOperation = pending;

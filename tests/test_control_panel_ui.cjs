@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
 
 const documentListeners = {};
@@ -62,7 +62,7 @@ backupDialog.showModal = function showModal() {
   setImmediate(async () => { if (backupDriver) await backupDriver(); else backupDialog.close('cancel'); });
 };
 backupDialog.close = function close(value) { this.returnValue = value; this.open = false; if (this.onclose) this.onclose(); };
-let fetchImpl = async () => ({ ok: true, json: async () => ({ configuration: context.__ui.state.config }) });
+let fetchImpl = async () => ({ ok: true, json: async () => ({ configuration: context.__ui.state.config, conflicts: [] }) });
 const context = {
   console, location: { hash: '', pathname: '/', search: '' }, history: { calls: [], replaceState(...args) { this.calls.push(args); context.location.hash = ''; } },
   setTimeout: () => 0, clearTimeout() {},
@@ -377,7 +377,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.loginError('');
   const posts = [];
   fetchImpl = async (path, options = {}) => {
-    if (options.method === 'POST') { posts.push({ path, body: JSON.parse(options.body) }); return ok({ id: 1, label: 'x', state: 'running', output: [] }); }
+    if (options.method === 'POST') { posts.push({ path, body: JSON.parse(options.body) }); return path === '/api/ports/check' ? ok({ conflicts: [] }) : ok({ id: 1, label: 'x', state: 'running', output: [] }); }
     return ok({ components: [], operation: { state: 'idle' }, installed_version: '0.6.0', running_version: '0.6.0' });
   };
   ui.state.token = 'test-token';
@@ -445,8 +445,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     posts.length = 0; dialogAnswer = 'cancel'; clickApply(); await tick();
     assert.equal(posts.length, 0, 'cancelling clean Apply posts nothing');
     dialogAnswer = 'ok'; clickApply(); await tick(); await tick();
-    assert.deepEqual(posts.map((post) => post.path), ['/api/action'], 'clean Apply posts only the action');
-    assert.deepEqual(posts[0].body, { action: 'apply' });
+    assert.deepEqual(posts.map((post) => post.path), ['/api/ports/check', '/api/action'], 'clean Apply checks ports before posting the action');
+    assert.deepEqual(posts[1].body, { action: 'apply' });
     ui.state.busy = false; ui.state.configApply = { revision: ui.state.configRevision, status: 'running' }; ui.updateConfigStatus(); assert.equal(node('#apply-saved').disabled, true);
     ui.state.busy = false; ui.state.configApply.status = 'uncertain'; ui.updateConfigStatus(); assert.equal(node('#apply-saved').disabled, true);
     ui.state.configApply = savedConfigApply; ui.state.pendingOperation = savedPendingOperation; ui.state.busy = savedBusy; ui.state.saving = savedSaving;
@@ -466,7 +466,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
       fetchImpl = async (path, options = {}) => {
         if (path === '/api/backup-preflight') { if (preflights.length === 0) throw new Error('offline'); const next = preflights.length > 1 ? preflights.shift() : preflights[0]; if (next instanceof Error) throw next; return ok(next); }
         if (path === '/api/config' && options.method === 'POST') { configPosts.push(JSON.parse(options.body)); return ok({ configuration: ui.state.config }); }
-        if (options.method === 'POST') { posts.push({ path, body: JSON.parse(options.body) }); return ok({ id: 1, label: 'x', state: 'running', output: [] }); }
+        if (options.method === 'POST') { posts.push({ path, body: JSON.parse(options.body) }); return path === '/api/ports/check' ? ok({ conflicts: [] }) : ok({ id: 1, label: 'x', state: 'running', output: [] }); }
         return ok({ components: [], operation: { state: 'idle' }, installed_version: '0.6.0', running_version: '0.6.0' });
       };
     };
@@ -479,12 +479,13 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await ui.installRelease(9); await tick();
     assert.equal(backupShown.length, 0, 'a working backup never shows the choice dialog');
     assert.equal(dialogTitles[0].title, 'Back up & install 0.6.1?');
-    assert.deepEqual(posts[0].body, { action: 'update-release', release_id: 9, channel: ui.state.releaseChannel }, 'the default request is unchanged');
+    assert.deepEqual(posts[0].body, {}, 'the normal operation preflight sends no settings');
+    assert.deepEqual(posts[1].body, { action: 'update-release', release_id: 9, channel: ui.state.releaseChannel }, 'the default request is unchanged');
     // A failed lookup falls back to the same confirmation (the server still requires a mounted backup).
     reset(); preflights = [];
     await ui.installRelease(9); await tick();
     assert.equal(backupShown.length, 0); assert.equal(dialogTitles[0].title, 'Back up & install 0.6.1?');
-    assert.equal(Object.hasOwn(posts[0].body, 'backup'), false);
+    assert.equal(Object.hasOwn(posts.at(-1).body, 'backup'), false);
 
     // Not mounted: the choice dialog lists drives, refused and already-mounted ones, and escapes names.
     const listing = pre({ fstab_mount: true, drives: [drive],
@@ -610,6 +611,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
         ? { ok: false, status: 400, json: async () => ({ error: 'Check your settings.' }) }
         : ok({ configuration: { fields: ui.state.config.fields, values: { BOAT_NAME: field.value } } });
       const operation = { id: 80, state: 'succeeded', label: 'apply' };
+      if (path === '/api/ports/check') return ok({ conflicts: [] });
       return ok(path === '/api/action' ? operation : { components: [], operation });
     };
     dialogAnswer = 'cancel'; await ui.applyConfiguration();
@@ -619,7 +621,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(ui.isConfigDirty(), true);
     refuse = false; requests.length = 0;
     await ui.applyConfiguration(); await tick();
-    assert.deepEqual(requests, [['/api/config', { settings: { BOAT_NAME: field.value } }], ['/api/action', { action: 'apply' }]]);
+    assert.deepEqual(requests, [['/api/config', { settings: { BOAT_NAME: field.value } }], ['/api/ports/check', {}], ['/api/action', { action: 'apply' }]]);
     assert.equal(node('#savebar').hidden, true);
     assert.ok(!context.sessionStorage.getItem('vesselstack_apply_pending'));
     requests.length = 0;
@@ -630,7 +632,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#sb-apply').disabled, false);
     assert.equal(context.sessionStorage.getItem('vesselstack_apply_pending'), '1');
     await ui.applyConfiguration(); await tick();
-    assert.equal(requests[1][0], '/api/action');
+    assert.equal(requests[2][0], '/api/action');
     assert.equal(node('#savebar').hidden, true);
   }
 
@@ -914,9 +916,39 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#release-result').innerHTML, /Couldn't check for updates<\/strong>\. Can&#039;t reach the boat computer/); assert.equal(ui.state.releaseChecked, false);
 
   // ---- operations, reconciliation and connection states -------------------------
+  {
+    const portPosts = [];
+    fetchImpl = async (path, options = {}) => {
+      if (options.method === 'POST') portPosts.push([path, JSON.parse(options.body || '{}')]);
+      if (path === '/api/ports/check') return ok({ conflicts: [{ service: 'ais-catcher', label: 'AIS-catcher', key: 'AIS_WEB_PORT', port: 8100, kind: 'busy', suggested: 8101 }] });
+      if (path === '/api/ports/resolve') return ok({ conflicts: [], configuration: { fields: [{ key: 'AIS_WEB_PORT', kind: 'port', read_only: false }], values: { AIS_WEB_PORT: '8101' } } });
+      return ok({ operation: { id: 90, state: 'running', label: 'update' } });
+    };
+    dialogAnswer = 'ok';
+    ui.state.token = 'async-token'; ui.state.busy = false; ui.state.pendingOperation = null;
+    const portPrompt = await askedFor(() => ui.startOperation({ action: 'update' }));
+    assert.equal(portPosts.length, 1, 'cancel leaves ports and services unchanged');
+    dialogAnswer = 'ok';
+    await ui.startOperation({ action: 'update' });
+    assert.match(portPrompt[0].title, /port is already in use/i);
+    assert.match(portPrompt[0].ok, /8101/);
+    assert.equal(portPosts[0][0], '/api/ports/check');
+    assert.deepEqual(portPosts[2], ['/api/ports/resolve', { app: '', key: 'AIS_WEB_PORT', port: 8100, suggested: 8101 }]);
+    assert.equal(ui.state.config.values.AIS_WEB_PORT, '8101');
+    assert.equal(portPosts.length, 3, 'a changed port requires an explicit retry');
+    fetchImpl = async (path, options = {}) => path === '/api/ports/check'
+      ? ok({ conflicts: [{ service: 'ais-catcher', label: 'AIS-catcher', port: 8100, kind: 'duplicate', suggested: null } ] })
+      : ok({ operation: { id: 91, state: 'running' } });
+    dialogAnswer = 'ok';
+    const duplicatePrompt = await askedFor(() => ui.portPreflight({ app: 'ais-catcher' }));
+    assert.equal(duplicatePrompt.length, 1, 'duplicate installations show guidance without a replacement action');
+    assert.match(duplicatePrompt[0].items, /another AIS receiver/i);
+  }
   ui.state.token = 'async-token'; ui.state.busy = false; ui.state.operationRunning = false; ui.state.pendingOperation = null;
-  fetchImpl = (path, options = {}) => options.method === 'POST'
+  fetchImpl = (path, options = {}) => options.method === 'POST' && path !== '/api/ports/check'
     ? Promise.reject(new Error('network drop'))
+    : path === '/api/ports/check'
+      ? Promise.resolve(ok({ conflicts: [] }))
     : Promise.resolve(ok({ components: [], operation: { state: 'idle' } }));
   await ui.startOperation({ action: 'update-release', release_id: 2, channel: 'stable' });
   await Promise.resolve(); await Promise.resolve();

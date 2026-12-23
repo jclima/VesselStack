@@ -1551,6 +1551,49 @@ class DisplaysApiBase(unittest.TestCase):
             return exc.code, exc.read().decode()
 
 
+class PortReviewTests(DisplaysApiBase):
+    def setUp(self):
+        super().setUp()
+        root = Path(self._tmp.name)
+        os.environ["VESSELSTACK_SYSTEM_ROOT"] = str(root)
+        self.vessel = root / "vesselstack.env"
+        self.vessel.write_text("AIS_ENABLE=true\nAIS_WEB_PORT=8100\nAIS_TCP_PORT=5011\nMQTT_PASSWORD=private-secret\n")
+        self.original = self.vessel.read_bytes()
+        paths = mock.patch.multiple(panel, VESSEL_ENV=self.vessel, CHAT_ENV=root / "chat.env",
+                                    CONFIG_BACKUP_ROOT=root / "saved")
+        paths.start()
+        self.addCleanup(paths.stop)
+        self.choice = {"key": "AIS_WEB_PORT", "port": 8100, "suggested": 8101}
+        self.issue = dict(self.choice, label="AIS-catcher web", service="ais-catcher",
+                          kind="busy", host="0.0.0.0", process="private-process")
+
+    def test_authenticated_check_and_explicit_resolution(self):
+        with mock.patch.object(panel.port_plan, "check", side_effect=[[self.issue], [self.issue], []]):
+            self.assertIn(self.post("/api/ports/check", token=None)[0], (401, 403))
+            status, data = self.post("/api/ports/check")
+            self.assertEqual(status, 200, data)
+            self.assertNotIn("private-", data)
+            self.assertEqual(json.loads(data)["conflicts"][0]["suggested"], 8101)
+            self.assertEqual(self.vessel.read_bytes(), self.original)
+            status, data = self.post("/api/ports/resolve", self.choice)
+            self.assertEqual(status, 200, data)
+            self.assertNotIn("private-secret", data)
+            self.assertEqual(json.loads(data)["conflicts"], [])
+            self.assertEqual(panel.parse_env(self.vessel), dict(panel.parse_env_text(self.original.decode()),
+                                                               AIS_WEB_PORT="8101"))
+            self.assertEqual(next(panel.CONFIG_BACKUP_ROOT.glob("*/vesselstack.env")).read_bytes(), self.original)
+
+    def test_reject_stale_duplicate_and_arbitrary_edits(self):
+        for issue in (dict(self.issue, suggested=8102), dict(self.issue, kind="duplicate"),
+                      dict(self.issue, kind="unknown")):
+            with mock.patch.object(panel.port_plan, "check", return_value=[issue]):
+                self.assertEqual(self.post("/api/ports/resolve", self.choice)[0], 400)
+        self.assertEqual(self.post("/api/ports/resolve", dict(self.choice, key="AIS_ENABLE"))[0], 400)
+        self.assertEqual(self.post("/api/ports/check", {"app": "anything"})[0], 400)
+        self.assertEqual(self.vessel.read_bytes(), self.original)
+        self.assertFalse(panel.CONFIG_BACKUP_ROOT.exists())
+
+
 class InstallIncompleteStatusTests(DisplaysApiBase):
     def test_status_carries_the_unfinished_installation_or_null(self) -> None:
         marker = {"version": "0.6.1", "from": "0.6.0", "started": "2026-01-02T03:04:05Z", "backup": "/var/backups/x.tar.gz"}
