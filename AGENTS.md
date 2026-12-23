@@ -14,6 +14,27 @@ Never commit credentials, tokens, vessel positions, MMSIs, call signs, device
 identifiers, telemetry databases, logs, backups, generated runtime env files,
 or release artifacts.
 
+## Work in a separate worktree
+
+- Start each change on a new branch in its own Git worktree, created from the
+  latest `origin/main`. Fetch first.
+- Do not edit, commit or switch branches in the main checkout. Keep it on `main`
+  with no uncommitted changes.
+- If the main checkout already has uncommitted changes, leave them alone and
+  tell the owner. Never stash, reset or discard them.
+- After a pull request merges, update the main checkout only when it is on
+  `main` and clean, with `git fetch origin main` and
+  `git merge --ff-only origin/main`. If that is refused, stop and tell the owner.
+- The owner may ask for something different for a specific task.
+
+Run this from the root of the main checkout. Replace `BRANCH_NAME` with the
+name of your branch:
+
+```bash
+git fetch origin main
+git worktree add -b BRANCH_NAME .claude/worktrees/BRANCH_NAME origin/main
+```
+
 ## Brand
 
 Read `brand/README.md` before any interface, documentation, icon or screenshot
