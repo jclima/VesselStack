@@ -33,7 +33,7 @@ class PortPlanTests(unittest.TestCase):
         self.assertTrue(any(row["service"] == "ais-catcher" for row in port_plan.endpoints({}, "ais-catcher")))
 
     def test_secure_bindings_and_legacy_homepage(self):
-        rows = port_plan.endpoints({"SECURE_APP_ACCESS": "true", "SECURE_APP_BIND": "192.168.1.50",
+        rows = port_plan.endpoints({"SECURE_APP_ACCESS": "true", "SECURE_APP_BIND": "192.0.2.50",
                                     "AIS_ENABLE": "true", "HEIMDALL_PORT": "5000"})
         self.assertEqual([row["port"] for row in rows if row["service"] == "gateway"], [9442, 9443])
         self.assertEqual([row["port"] for row in rows if row["service"] == "homepage"], [5000])

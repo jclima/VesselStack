@@ -149,6 +149,10 @@ use the grouped sidebar. Home highlights the next setup step, Settings groups
 fields by topic and Apps lists problems first. When a reading reaches 15 minutes
 old, choose **Check again** on Home.
 
+The AIS-catcher web page and decoded TCP output have separate ports. Changing
+the AIS web port only changes the browser page. Update clients that consume the
+AIS TCP output separately if that port is changed.
+
 The optional Home Assistant starter adapts its generated sensors and dashboard
 to the equipment that is reporting. Its read-only plan previews dashboard
 revision 3 before `ha-setup apply` writes anything. The dashboard falls back to
