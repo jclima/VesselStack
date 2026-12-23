@@ -32,6 +32,13 @@ class BucketFallbacks(unittest.TestCase):
             self.assertIsNotNone(match, key)
             self.assertEqual(match.group(1), LEGACY_DEFAULTS[key], key)
 
+    def test_alerts_fallback(self):
+        text = (ROOT / "scripts" / "vesselstack-alerts.py").read_text()
+        key = "INFLUXDB_RAW_BUCKET"
+        match = re.search(r'settings\.get\("%s"\) or "([^"]*)"' % key, text)
+        self.assertIsNotNone(match, key)
+        self.assertEqual(match.group(1), LEGACY_DEFAULTS[key], key)
+
 
 if __name__ == "__main__":
     unittest.main()

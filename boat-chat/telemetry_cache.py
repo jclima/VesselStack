@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import memory_index
+from data_age import FUTURE_TOLERANCE_SECONDS
 try:
     import profile_runtime
 except ImportError:
@@ -38,7 +39,6 @@ def _configured_timezone() -> dt.tzinfo:
 
 LOCAL_TZ = _configured_timezone()
 POWER_MAX_GAP_SECONDS = 15 * 60
-FUTURE_TOLERANCE_SECONDS = 60
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:

@@ -654,5 +654,23 @@ class SharedEnvGrammarTests(unittest.TestCase):
         self.assertEqual(self.read("OTHER=a#b\nGRAFANA_VERSION=3\n"), "3")
 
 
+class DriftGuards(unittest.TestCase):
+    def test_every_component_service_is_a_compose_service(self):
+        block = re.search(r"^services:\n(.*?)(?=^\S|\Z)", COMPOSE, re.M | re.S).group(1)
+        services = set(re.findall(r"^  ([A-Za-z0-9_.-]+):[ \t]*$", block, re.M))
+        for component in cv.COMPONENTS:
+            with self.subTest(component=component.id):
+                self.assertIn(component.service, services)
+
+    def test_install_sh_home_assistant_fallback_is_the_release_default(self):
+        # Only the ":-" fallback. The version it is compared with is deliberately fixed: the CFFI pin
+        # written there is for that Home Assistant release, whatever the default becomes.
+        text = (ROOT / "install.sh").read_text()
+        fallbacks = re.findall(r"\$\{HOMEASSISTANT_VERSION:-([^}]+)\}", text)
+        self.assertTrue(fallbacks)
+        for fallback in fallbacks:
+            self.assertEqual(fallback, cv.default("homeassistant"))
+
+
 if __name__ == "__main__":
     unittest.main()

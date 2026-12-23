@@ -336,8 +336,27 @@ are removed when older automatic backups are pruned.
 | Use Boat Chat and Home Assistant | [Boat Chat](docs/BOAT_CHAT.md) · [Home Assistant setup](docs/REFERENCE.md#home-assistant) |
 | Update, back up, or recover an installation | [Updates and rollback](docs/UPDATING.md) · [Deployment](docs/DEPLOYMENT.md) |
 | Understand network access and remote connections | [Network guidance](docs/NETWORK.md) |
+| Design new features: concepts, stores, units and open decisions | [Ontology](docs/ONTOLOGY.md) |
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
+
+Unreleased: small consistency fixes so duplicated definitions agree.
+
+- The alerts job uses the same older-install bucket name as Boat Chat when the
+  setting is missing.
+- The Equipment tab accepts the same metric unit names as Boat Chat and displays.
+- The component version list (`component_versions.py --json`) now names
+  AIS-catcher's compose service `ais-catcher` instead of `ais`.
+- `sudo vesselstackctl status` takes its core service list from the shared
+  registry, with no change in output today.
+- New tests catch duplicated definitions that drift.
+
+**Operational impact:** no action on upgrade. Standard installs already write the
+bucket name, so alerts behave the same.
+
+**Verify:** `sudo vesselstackctl status`.
+
+**Rollback:** reinstall the previous release.
 
 Read the [changelog](CHANGELOG.md) and [validation notes](VALIDATION.md).
 

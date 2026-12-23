@@ -48,7 +48,7 @@ COMPONENTS: tuple[Component, ...] = (
     Component("signalk", "Signal K", "SIGNALK_VERSION", "cr.signalk.io/signalk/signalk-server", "v2.27.0", "v2.28.0",
               r"v?2\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9.]+)?", True, "signalk"),
     Component("ais-catcher", "AIS-catcher", "AIS_IMAGE", "ghcr.io/jvde-github/ais-catcher", "ghcr.io/jvde-github/ais-catcher:v0.70",
-              "ghcr.io/jvde-github/ais-catcher:v0.71", r".*[0-9].*", False, "ais"),
+              "ghcr.io/jvde-github/ais-catcher:v0.71", r".*[0-9].*", False, "ais-catcher"),
     Component("nodered", "Node-RED", "NODERED_VERSION", "nodered/node-red", "5.0.9-debian", "5.0.10-debian",
               r"5\.[0-9]+\.[0-9]+-debian", True, "nodered"),
     Component("homeassistant", "Home Assistant", "HOMEASSISTANT_VERSION", "homeassistant/home-assistant", "2026.6.4", "2026.7.0",

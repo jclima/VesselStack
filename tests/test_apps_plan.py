@@ -119,5 +119,14 @@ class AppsPlanTests(unittest.TestCase):
             self.assertNotIn("top-secret", proc.stdout + proc.stderr)
 
 
+class CatalogPortDefaults(unittest.TestCase):
+    def test_ports_with_a_setting_use_the_registry_default(self):
+        for app, (key, port, _bind, _address) in apps_catalog.PORTS.items():
+            if key is None:
+                continue
+            with self.subTest(app=app):
+                self.assertEqual(str(port), apps_catalog.registry.DEFAULTS[key])
+
+
 if __name__ == "__main__":
     unittest.main()

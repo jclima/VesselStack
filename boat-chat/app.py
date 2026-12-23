@@ -1624,8 +1624,8 @@ def telemetry_overview_requested(message: str) -> bool:
 
 
 def history_bucket_for_hours(hours: int) -> str:
-    # All history math runs on the 1-minute downsample bucket; the raw
-    # The raw bucket adds no precision once samples are aggregated to 1m.
+    # All history math runs on the 1-minute downsample bucket, whatever the window:
+    # the raw bucket adds no precision once samples are aggregated to 1m.
     return INFLUX_HISTORY_BUCKET
 
 

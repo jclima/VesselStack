@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import unittest
 import tempfile
 from pathlib import Path
@@ -266,6 +267,45 @@ class SharedEnvGrammarTests(unittest.TestCase):
             self.read("BOAT_CHAT_HOST=a#b\n")
         self.assertIn("line 1", str(caught.exception))
         self.assertNotIn("a#b", str(caught.exception))
+
+
+class MqttUsernameParity(unittest.TestCase):
+    KEYS = ("MQTT_USERNAME", "DISPLAYS_BRIDGE_MQTT_USERNAME")
+    # No leading or trailing blanks: validate_value strips its input before matching.
+    NAMES = ("a", "A9", "boat.user_1-x", "-", ".", "_", "x" * 64, "x" * 65, "a b", "a:b", "a/b", "a@b",
+             "a+b", "a#b", "a$b", "a*b", "a\\b", "a'b", "a\"b", "a\tb", "b\u00f6t")
+
+    def test_every_copy_accepts_the_same_names(self):
+        mqtt_auth = load("mqtt_auth_registry_test", "displays/mqtt_auth.py")
+        script = (ROOT / "install.sh").read_text()
+        match = re.search(r"^for key in %s; do\n\s*if ! \[\[ \"\$\{!key\}\" =~ (\S+) \]\]" % " ".join(self.KEYS), script, re.M)
+        self.assertIsNotNone(match)
+        installer = re.compile(match.group(1))
+
+        def accepted(key, name):
+            try:
+                registry.validate_value(key, name)
+            except ValueError:
+                return False
+            return True
+
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                expected = bool(mqtt_auth.USERNAME_RE.fullmatch(name))
+                self.assertEqual(bool(panel.MQTT_ACCOUNT_NAME.fullmatch(name)), expected)
+                self.assertEqual(bool(installer.search(name)), expected)
+                for key in self.KEYS:
+                    self.assertEqual(accepted(key, name), expected, key)
+
+
+class SettingComponentIds(unittest.TestCase):
+    # These are features rather than managed components.
+    FEATURES = {"gateway", "remote"}
+
+    def test_every_setting_component_is_a_known_id(self):
+        known = set(registry.COMPOSE_COMPONENTS) | set(registry.SYSTEMD_COMPONENTS)
+        used = {spec.component for spec in registry.SETTINGS.values() if spec.component}
+        self.assertEqual(used - known, self.FEATURES)
 
 
 if __name__ == "__main__":

@@ -233,7 +233,7 @@ def observation(endpoint, source, path, label, value, stamp, kind, now):
 
 
 def _units(settings):
-    return "metric" if str(settings.get("BOAT_UNITS", "")).strip().lower() in {"metric", "nautical"} else "us_customary"
+    return "metric" if str(settings.get("BOAT_UNITS", "")).strip().lower() in {"metric", "si", "metre", "meters", "nautical"} else "us_customary"
 
 
 def display_reading(reading, settings):
