@@ -117,28 +117,29 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### 0.18.0
+### 0.19.0
 
-Control Panel Settings, the browser setup wizard and Boat Chat Settings now
-offer choices instead of blank fields, and Home has a status-only **Finish
-setup** card. Shortening how long raw readings are kept, or widening a service
-address, asks you to confirm first. The **Backups** tab now shows the last
-scheduled backup result on installed systems. No stored setting names or values
-change and there is no data migration. Roll back by reinstalling the previous
-release.
+On phones, Home, Apps and Equipment stay in the bottom bar. On wider screens,
+use the grouped sidebar. Home highlights the next setup step, Settings groups
+fields by topic and Apps lists problems first. When a reading reaches 15 minutes
+old, choose **Check again** on Home.
 
-Asking Signal K for read access still needs one terminal command, and the
-setup wizard and Settings screenshots in the documentation predate the choice
-lists. The upgrade from 0.17.0 has been validated on the lab Raspberry Pi.
-Browser and phone checks, a fresh install and boat validation are still
-pending. Keep a verified backup and independent
-instruments available during maintenance. Rebuild offline bundles for this
-version.
+The optional Home Assistant starter adapts its generated sensors and dashboard
+to the equipment that is reporting. Its read-only plan previews dashboard
+revision 3 before `ha-setup apply` writes anything. The dashboard falls back to
+battery voltage when charge data is missing, marks an engine unknown when its
+state cannot be established, puts missing readings first in System, and hides
+stale map positions. Existing generated files remain protected when edited.
 
-Read the [release notes](CHANGELOG.md#0180---2026-12-20),
-[upgrade guide](docs/UPDATING.md#upgrading-to-0180) and
-[validation results](VALIDATION.md#0180-release-validation). The
-[0.17.0 notes](CHANGELOG.md#0170---2026-12-18) cover secure app access and Dockge.
+Synthetic Chromium and WebKit flows cover expiry, retry and the narrow phone
+source picker. Physical lab, Home Assistant hardware and boat validation are
+still pending. Keep a verified backup and independent instruments available
+during maintenance. Rebuild offline bundles after publication.
+
+Read the [release notes](CHANGELOG.md#0190---2026-12-22),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0190) and
+[validation results](VALIDATION.md#0190-release-validation). The
+[0.18.0 notes](CHANGELOG.md#0180---2026-12-20) cover the previous release.
 
 In **Home → Systems**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
