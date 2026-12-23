@@ -1170,8 +1170,14 @@ To get ready-made sensors and a dashboard for the boat's Signal K data, run the 
 speed, course, heading, depth, each engine (RPM, coolant, oil pressure, load, fuel rate, alternator, hours),
 each battery bank (charge, voltage, current, power, time left, charging), each tank (level, and volume when Signal K
 provides it), tide and position when Signal K has them, a Raspberry Pi CPU temperature, and a dashboard named after
-`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). The Comfort card lists every temperature and humidity sensor
-you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. It is never run by the installer (which only prints a hint at the end of a `--start` run)
+`BOAT_NAME` (views Boat, Underway, Energy & comfort, System). Boat includes a compact comfort summary when numeric
+temperature or humidity readings exist and a core-reading coverage count; when readings are missing, the count points to
+System. System lists live coverage gaps and provides the `ha-setup plan` command when no core readings are configured.
+Battery detail is kept in Energy & comfort rather than duplicated in Aboard. An empty Underway view is omitted. The Comfort card lists every temperature and humidity sensor
+you add yourself (for example Bluetooth sensors) and low sensor batteries, by entity id. Engine status says running when any
+valid RPM is above 300. Otherwise every configured engine RPM is needed to show stopped. A total fuel rate needs a valid flow
+reading from every configured engine, including one without a flow capability. Endurance and range need valid non-negative flow and volume inputs. They are never placed on the
+dashboard. It is never run by the installer (which only prints a hint at the end of a `--start` run)
 and not part of the setup wizard.
 
 ```bash
@@ -1180,6 +1186,11 @@ sudo vesselstackctl ha-setup apply           # ask about engines, batteries and 
 sudo vesselstackctl ha-setup status          # what was generated, whether you edited it, whether it is out of date
 sudo vesselstackctl ha-setup remove          # take it out again (asks first; --yes skips the question, --purge also forgets your labels)
 ```
+
+`plan` is read-only and previews the generated files, entities and actual dashboard view tabs. Add `--json` for scripts, and inspect `dashboard.views`. The generated dashboard is revision 3. Position freshness is checked at 120 s on polling, while tank data has no age cutoff.
+`apply` validates Home Assistant configuration and restarts Home Assistant only after the check passes. With `--force`, an
+edited generated file is copied to the root-only backup area before replacement. `status` reports generated, edited and out-of-date files. `remove` removes the managed setup and leaves
+owner configuration alone. The starter adds no dependencies and keeps the existing 10 s Signal K polling cadence.
 
 When `apply` finishes it prints the dashboard address, `http://HOST:8123/vesselstack-boat` (also in the Home Assistant sidebar).
 The port comes from `HOME_ASSISTANT_URL` when that is set (for `http://127.0.0.1:18123` the address is
@@ -1303,17 +1314,18 @@ device class, but fuel volume and fuel flow have none, so their history keeps th
 line up; fix or delete those statistics (Developer tools, Statistics) if the mixed history bothers you. A new Signal K token from
 `signalk-token request|clear` is written into the secrets file automatically and, when the file changed and Home Assistant
 is running, Home Assistant is restarted so it reads it. The token itself is never stored in `config/ha-setup.json`
-or printed; `status` and `doctor` compare it with the secrets file only as root. Stale-reading detection compares Signal K's
-timestamps with the Pi's clock, so the Pi's clock must be right (a boat without internet needs a battery-backed clock or GPS
-time), or every reading looks stale or fresh by the size of the error.
+or printed; `status` and `doctor` compare it with the secrets file only as root. Stale-reading detection accepts an
+age-limited Signal K reading only when its timestamp is valid, timezone-aware and not in the future. The Pi's clock must be
+right. A boat without internet needs a battery-backed clock or GPS time. Position is shown on the map only for 120 s. Tank
+level, tank volume and engine hours have no age cutoff.
 
 **Customise.** The generated files are replaced by `apply`, so to change the dashboard copy `vesselstack/dashboard.yaml`
 into a dashboard of your own (Settings, Dashboards, Add dashboard, raw configuration editor) and edit that copy; the
 generated one keeps working. Sensors you add yourself in Home Assistant appear in the Comfort card without changes.
 
 **Limitations.** Signal K path variants are handled for coolant temperature (`temperature` or `coolantTemperature`), depth
-and a few navigation readings; other paths need your own sensors. Fuel remaining, endurance and range appear only when
-Signal K reports `currentVolume` for every fuel tank. No alarms, watch mode, anchor or dock helpers, or automations are
+and a few navigation readings; other paths need your own sensors. Fuel remaining appears only when Signal K reports
+`currentVolume` for every fuel tank. Endurance and range are never placed on the generated dashboard. No alarms, watch mode, anchor or dock helpers, or automations are
 generated (use the blueprints). The tool does not read or write Home Assistant's UI storage. Rounding in Home Assistant
 templates differs from the displays by at most one unit in the last place on exact halves.
 
@@ -1327,11 +1339,11 @@ select all, Remove selected). The dashboard is registered from the generated pac
 Assistant restarts without it. If an unfinished `apply` is pending, `remove`
 rolls it back first.
 
-**Verification status.** The generator, the file handling, the managed block, `check_config` rollback and removal are covered by
-unit tests, including real Jinja rendering and PyYAML parsing in a test environment that has them. They have not run against a
-real Home Assistant: whether it merges `lovelace: dashboards:` from a package, resolves `!secret` from
-`vesselstack/secrets.yaml`, derives the REST sensor entity ids from the names, reloads a YAML dashboard without a restart and
-honours the card `visibility` conditions is checked on a Raspberry Pi before this is relied on (VALIDATION.md).
+**Verification status.** The generator, file handling, managed block, `check_config` rollback and removal are covered by unit
+tests, including real Jinja rendering and PyYAML parsing in a test environment that has them. A Home Assistant 2026.6.4
+container check confirmed package dashboard registration, `!secret` resolution, entity references and YAML dashboard reload.
+Current card visibility, generated dashboard cards and derived sensors still need validation in Home Assistant on a Raspberry Pi,
+as listed in `VALIDATION.md`.
 
 #### Home Assistant history in InfluxDB (`ha-influx`)
 
