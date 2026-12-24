@@ -1407,6 +1407,43 @@ status_output=$(run_ctl status)
 doctor_output=$(run_ctl doctor)
 grep -Eq 'OK   Boat Chat memory index: [1-9][0-9]* chunks' <<<"$doctor_output"
 
+# Owner data: doctor passes it, a backup carries the file, its marker and the snapshots with their owner
+# and mode, and `owner-data recover` puts a snapshot back after damage.
+grep -q 'OK   owner data file passes its check' <<<"$doctor_output"
+owner_doctor_all=$(run_ctl doctor 2>&1)
+grep -q 'WARN no usable owner data snapshot' <<<"$owner_doctor_all"
+grep -q 'owner-data recover' <<<"$help_text"
+owner_db="$DATA_ROOT/boat-chat/data/boat_owner.sqlite"
+env PYTHONPATH="$APP_ROOT/boat-chat" BOAT_CHAT_STATE_DIR="$DATA_ROOT/boat-chat" \
+    python3 -B -c 'import owner_store; owner_store.take_snapshot()'
+owner_status=$(run_ctl owner-data status)
+grep -qx 'State: ok' <<<"$owner_status"
+owner_archive=$(run_ctl backup "$TEST_ROOT/owner-backups" | tail -n 1)
+owner_listing=$(tar --numeric-owner -tvzf "$owner_archive")
+for owner_member in 'boat_owner\.sqlite' 'boat_owner\.created' 'snapshots/owner-000001-[0-9TZ]*\.sqlite'; do
+    grep -Eq -- "^-rw------- +$(id -u)/$(id -g) .*vesselstack-backup/${DATA_ROOT#/}/boat-chat/data/$owner_member\$" <<<"$owner_listing"
+done
+printf 'damaged' > "$owner_db"
+rm -f -- "$owner_db-wal" "$owner_db-shm"
+if damaged_doctor=$(run_ctl doctor 2>&1); then
+    echo 'doctor passed a damaged owner data file' >&2
+    exit 1
+fi
+grep -q 'FAIL owner data file is damaged' <<<"$damaged_doctor"
+run_ctl owner-data recover | grep -q 'Nothing was changed'
+[ "$(cat "$owner_db")" = damaged ]
+mkdir "$TEST_ROOT/owner-units"
+FAKE_SYSTEMCTL_STATE_DIR="$TEST_ROOT/owner-units" run_ctl owner-data recover --yes >/dev/null
+if compgen -G "$TEST_ROOT/owner-units/*chat.service.stopped" >/dev/null; then
+    echo 'owner-data recover left Boat Chat stopped' >&2
+    exit 1
+fi
+test ! -e "$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
+[ "$(cat "$DATA_ROOT"/boat-chat/data/damaged-*/boat_owner.sqlite)" = damaged ]
+[ "$(stat -c '%a %u' "$owner_db")" = "600 $(id -u)" ]
+owner_status=$(run_ctl owner-data status)
+grep -qx 'State: ok' <<<"$owner_status"
+
 # Component versions: everything at the release default prints no doctor or status line; an override and a drift do.
 if grep -q 'Component versions' <<<"$status_output"; then exit 1; fi
 if grep -q 'not tested with this release' <<<"$doctor_output"; then exit 1; fi

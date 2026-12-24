@@ -5,6 +5,20 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Owner data snapshots and recovery.** The history indexer keeps daily
+  snapshots of `boat_owner.sqlite` on the same disk; they do not replace
+  backups. New: `vesselstackctl owner-data status` and
+  `vesselstackctl owner-data recover`. `doctor` checks the file, and backups
+  warn when it is damaged or missing.
+  - **Operational impact:** disk space of about 8 times the owner file.
+    Snapshots can hold cleared chats while they are kept. `doctor` fails on a
+    damaged or missing owner file.
+  - **Verify:** `sudo vesselstackctl owner-data status` shows `State: ok` and a
+    snapshot.
+  - **Rollback:** reinstall the previous release. The snapshots stay on disk.
+- **Undated maintenance tasks.** A task without a due date can be ticked off and
+  edited again instead of being rejected.
+
 - **Owner data has its own file.** Chats, feedback, maintenance tasks and
   equipment reporting history move from `boat_memory.sqlite` to
   `boat_owner.sqlite` (`BOAT_CHAT_OWNER_DB`). The cache database can still be
