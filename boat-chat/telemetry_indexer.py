@@ -17,6 +17,7 @@ from typing import Any
 import app
 import data_age
 import memory_index
+import owner_store
 import session_store
 import telemetry_cache
 import profile_runtime
@@ -387,10 +388,22 @@ def _record_status_history(runtime: dict[str, Any], telemetry: dict[str, Any], h
     current = app.status_model.reported_equipment(
         telemetry, ha_states, runtime["profile"], app.setting_value("ALERT_BILGE_ENTITY", "")
     )
-    if not telemetry_cache.status_history(runtime["fingerprint"]):
+    retained = telemetry_cache.status_history(runtime["fingerprint"])
+    if not retained:
         # Seed the first refresh after upgrade from the previous usable snapshot.
         current.update(app.previous_equipment(runtime))
-    return telemetry_cache.record_status_history(runtime["fingerprint"], current)
+    if retained is not None:
+        try:
+            return telemetry_cache.record_status_history(runtime["fingerprint"], current)
+        except owner_store.StoreError as exc:
+            print(f"status history was not saved: {type(exc).__name__}", file=sys.stderr)
+    else:
+        print("status history is unavailable; nothing was saved to it", file=sys.stderr)
+    # The snapshot still carries what the previous one showed; the owner file is left alone.
+    previous = telemetry_cache.last_cached_status() or {}
+    if app.profile_cache_usable(previous, runtime):
+        current.update({key: True for key, value in (previous.get("status_history_seen") or {}).items() if value})
+    return {key: True for key, value in current.items() if value}
 
 
 def _unit_factor_to_ft(unit: Any) -> float | None:
@@ -544,6 +557,7 @@ def main() -> None:
     parser.add_argument("command", nargs="?", default="history", choices=["run", "history", "sample", "status"])
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
+    owner_store.startup()  # before anything opens the older database
     if args.command == "status":
         print(json.dumps(telemetry_cache.status(), indent=2, sort_keys=True))
         return

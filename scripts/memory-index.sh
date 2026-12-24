@@ -63,10 +63,15 @@ environment=(PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent PYTHONDONTWRITE
     "BOAT_CHAT_STATE_DIR=$STATE_DIR" "BOAT_CHAT_ENV=$STATE_DIR/boat-chat.env")
 # The units load config/boat-chat.env; keep the index in step with an embedding model
 # or database path set there (a mismatch would make search quality silently worse).
-for key in BOAT_CHAT_EMBEDDING_MODEL BOAT_CHAT_MEMORY_DB; do
+for key in BOAT_CHAT_EMBEDDING_MODEL BOAT_CHAT_MEMORY_DB BOAT_CHAT_OWNER_DB; do
     value=$(chat_env_value "$key")
     [ -z "$value" ] || environment+=("$key=$value")
 done
+# A dropped owner path would create a second owner data file at the default place.
+owner_db=$(chat_env_value BOAT_CHAT_OWNER_DB)
+if [ -z "$owner_db" ] && [ -r "$CHAT_ENV" ] && grep -qE "^BOAT_CHAT_OWNER_DB=[\"']*[^\"']" "$CHAT_ENV"; then
+    fail "BOAT_CHAT_OWNER_DB in $CHAT_ENV is not a plain path"
+fi
 
 run_as_service_user() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -86,7 +91,8 @@ index_command() {
     (cd / && run_as_service_user env -i "${environment[@]}" "$PYTHON" "$SCRIPT" "$1")
 }
 
-if ! output=$(index_command "$ACTION" 2>&1); then
+# Only stdout is parsed; errors and notices go straight to stderr.
+if ! output=$(index_command "$ACTION"); then
     printf '%s\n' "$output" >&2
     fail "'$ACTION' failed"
 fi
@@ -108,10 +114,12 @@ fi
 
 # Everything the service user created must stay owned by it (never root).
 db="$STATE_DIR/memory/boat_memory.sqlite"
-for file in "$db" "$db-wal" "$db-shm"; do
+owner_db=${owner_db:-$STATE_DIR/data/boat_owner.sqlite}
+owner_stem=${owner_db%.*}
+for file in "$db" "$db-wal" "$db-shm" "$owner_db" "$owner_db-wal" "$owner_db-shm" "$owner_stem.created" "$owner_stem.import.lock"; do
     [ -e "$file" ] || continue
     [ "$(stat -c %u "$file")" = "$service_uid" ] || \
-        fail "$file is not owned by $VESSELSTACK_USER; fix with: chown -R $VESSELSTACK_USER:$VESSELSTACK_USER '$STATE_DIR/memory'"
+        fail "$file is not owned by $VESSELSTACK_USER; fix with: chown $VESSELSTACK_USER:$VESSELSTACK_USER '$file'"
 done
 printf 'memory index: %s (%s chunks)\n' "$result" "$chunks"
 [ "$chunks" -gt 0 ] || fail "the index has no content"

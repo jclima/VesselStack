@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 import env_config
 import chat_budget
 import memory_index
+import owner_store
 import query_planner
 import session_store
 import telemetry_cache
@@ -5802,6 +5803,20 @@ def active_models() -> dict[str, str]:
     }
 
 
+def session_status() -> dict[str, Any]:
+    try:
+        return session_store.status()
+    except session_store.StoreError:
+        return {"available": False}
+
+
+def owner_import_report() -> dict[str, Any]:
+    try:
+        return owner_store.import_report()
+    except (session_store.StoreError, ValueError):
+        return {}
+
+
 def readiness_status() -> dict[str, Any]:
     runtime = profile_runtime.current()
     memory = memory_index.status()
@@ -5896,7 +5911,12 @@ def experience_insights() -> dict[str, Any]:
     nearby = []
     for target in ais.get("targets", []):
         nearby.append({key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None})
-    maintenance = session_store.list_maintenance()
+    maintenance_available = True
+    try:
+        maintenance = session_store.list_maintenance()
+    except session_store.StoreError as exc:
+        print(f"maintenance is unavailable: {type(exc).__name__}", file=sys.stderr)
+        maintenance, maintenance_available = [], False
     today = dt.datetime.now(LOCAL_TZ).date()
     for task in maintenance:
         task["due_status"] = "complete" if task.get("completed") else "none"
@@ -5914,6 +5934,7 @@ def experience_insights() -> dict[str, Any]:
         "position": position,
         "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais.get("error")},
         "maintenance": maintenance,
+        "maintenance_available": maintenance_available,
         "maintenance_counts": {"open": sum(not item.get("completed") for item in maintenance), "overdue": sum(item.get("due_status") == "overdue" for item in maintenance)},
         "generated_at": dt.datetime.now(LOCAL_TZ).isoformat(),
     }
@@ -7880,11 +7901,13 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/health":
             readiness = readiness_status()
+            # Reported beside readiness, never in it: restarting or rolling back cannot repair owner data.
+            owner = {"state": owner_store.state()}
             if not self.access_allowed():
                 # Without access: readiness only, no provider or model names.
                 layers = {name: {key: value for key, value in layer.items() if key != "provider"} for name, layer in readiness["layers"].items()}
                 self.send_json(200, {"ok": True, "ready": readiness["ready"], "readiness": {"ready": readiness["ready"], "layers": layers},
-                                     "access_token_required": access_token_required()})
+                                     "owner_store": owner, "access_token_required": access_token_required()})
                 return
             self.send_json(
                 200,
@@ -7900,7 +7923,8 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                     "access_token_required": access_token_required(),
                     "memory": memory_index.status() if self.access_allowed() else {"available": memory_index.db_path().exists()},
                     "telemetry_cache": telemetry_cache.status() if self.access_allowed() else {"available": True},
-                    "sessions": session_store.status() if self.access_allowed() else {"available": True},
+                    "sessions": session_status() if self.access_allowed() else {"available": True},
+                    "owner_store": {**owner, **owner_import_report()} if self.access_allowed() else owner,
                 },
             )
             return
@@ -8014,6 +8038,10 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True})
             except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 self.send_json(400, {"error": str(exc)})
+            except session_store.StoreError as exc:
+                self.log_message("%s failed: %s", path, exc)
+                self.send_json(503, {"error": "Your feedback could not be saved. Try again shortly." if path == "/api/feedback"
+                                     else "The chat could not be fully cleared. Try again shortly."})
             return
         if path != "/api/chat":
             self.send_error(404)
@@ -8131,6 +8159,7 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 def main() -> None:
     host = setting_value("BOAT_CHAT_HOST", DEFAULT_HOST) or DEFAULT_HOST
     port = int(setting_value("BOAT_CHAT_PORT", str(DEFAULT_PORT)) or str(DEFAULT_PORT))
+    owner_store.startup()  # before any request can open the older database
     server = BoundedThreadingHTTPServer((host, port), BoatChatHandler)
     print(f"Boat Chat listening on http://{host}:{port}")
     server.serve_forever()

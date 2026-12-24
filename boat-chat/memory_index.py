@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import struct
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -486,6 +487,14 @@ def main() -> None:
     parser.add_argument("query", nargs="?", default="")
     parser.add_argument("--limit", type=int, default=8)
     args = parser.parse_args()
+
+    # Owner data is imported before this command opens (and possibly quarantines) the database.
+    try:
+        import owner_store
+
+        owner_store.startup()
+    except Exception as exc:
+        print(f"owner store: import did not run ({type(exc).__name__}: {exc})", file=sys.stderr)
 
     if args.command == "rebuild":
         print(json.dumps(rebuild(), indent=2, sort_keys=True))
