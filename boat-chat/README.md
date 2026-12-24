@@ -431,6 +431,13 @@ and `/help`.
 
 Operator/runbook files such as root `BOAT_AGENT.md`, `STACK_OVERVIEW.md`, `AGENTS.md`, and Codex memory are intentionally excluded from normal Boat Chat retrieval so the user-facing bot does not repeat implementation instructions.
 
+## Owner data file
+
+Chats, feedback, maintenance tasks and status history are in
+`$VESSELSTACK_DATA/boat-chat/data/boat_owner.sqlite` (or `BOAT_CHAT_OWNER_DB`).
+Only `owner_store.py` opens it. See
+[Owner data](../docs/BOAT_CHAT.md#owner-data) for the import and recovery.
+
 ## Local memory index
 
 Boat Chat uses a local SQLite memory index when present:

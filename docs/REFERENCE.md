@@ -2050,7 +2050,8 @@ Battery state of charge with Signal K units `ratio` is converted as the specific
 metadata, a value above 1.2 is read as a percentage. An over-full tank or battery shows `100% (sensor reads N%)`
 instead of Unavailable. After changing `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only until the
 index is rebuilt (`sudo vesselstackctl reindex`). `/api/maintenance` answers 400 for a malformed request and 503
-when the store cannot be written, and never saves part of a request.
+when the store cannot be written, and never saves part of a request. Owner records are in
+`boat_owner.sqlite`; see [Owner data](BOAT_CHAT.md#owner-data).
 
 ### Control Panel
 

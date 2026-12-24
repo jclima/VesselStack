@@ -549,6 +549,15 @@ class CarryForwardTests(Base):
         owner_store._write_marker(self.legacy, "g", found["inode"])
         self.assertEqual([], sql(self.legacy, "select name from sqlite_master where name='owner_store_marker'"))
 
+    def test_an_unreadable_older_file_changes_nothing(self):
+        before = owner_rows(self.owner, "owner_meta")
+        self.legacy.write_bytes(b"garbage" * 1000)
+        for suffix in ("-wal", "-shm"):
+            Path(str(self.legacy) + suffix).unlink(missing_ok=True)
+        self.assertEqual("synced", self.run_import())
+        self.assertEqual(before, owner_rows(self.owner, "owner_meta"))
+        self.assertEqual(2, len(self.tasks()))
+
     def test_status_history_is_a_union_and_chats_are_not_carried(self):
         telemetry_cache.record_status_history("fp", {"ais": True})
         sql(self.legacy, "update telemetry_summaries set payload=? where category='status_history'",

@@ -452,10 +452,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_display_units tests.tes
 when the OpenAI provider is selected. This can send the question and grounded
 context to an external service and may incur provider charges; it is disabled
 by default. Boat Chat sessions, audits, feedback, and maintenance tasks stay in
-the private SQLite memory database
-(`$VESSELSTACK_DATA/boat-chat/memory/boat_memory.sqlite`, power observations in
+the private owner data file
+(`$VESSELSTACK_DATA/boat-chat/data/boat_owner.sqlite`, power observations in
 `$VESSELSTACK_DATA/boat-chat/data/power_tracking.sqlite`) and are excluded from
-release packages. Settings values containing a newline, carriage return or NUL
+release packages. See [Owner data](#owner-data). Settings values containing a newline, carriage return or NUL
 byte are rejected (HTTP 400, nothing written), matching the Control Panel.
 
 `vesselstackctl urls` reports the **real** bind state of each service from the
@@ -545,6 +545,81 @@ development environment; run it on the Pi after upgrading
 (`systemd-analyze verify /etc/systemd/system/vesselstack-chat*.service`).
 
 
+## Owner data
+
+Chats, feedback, maintenance tasks and equipment reporting history are kept in
+`boat_owner.sqlite`, apart from the rebuildable `boat_memory.sqlite`. Only you
+can bring back a damaged or missing owner file: Boat Chat never renames,
+recreates or empties it.
+
+The first start after an upgrade copies the older records once. It needs free
+space of at least twice the size of `boat_memory.sqlite`. Damaged tables in the
+older file are not copied; the log names them. `.corrupt-*` files are never
+imported. Keep them: they may hold earlier records.
+
+`BOAT_CHAT_OWNER_DB` in `config/boat-chat.env` moves the file. Use a plain path
+without spaces that the service user can write. Set it before the first start,
+or move the file, `boat_owner.created` and any `-wal` and `-shm` files yourself
+with the services stopped.
+
+`/health` reports `owner_store.state`: `ok`, `not_imported` (the copy has not
+finished; see the service log), `damaged` or `unavailable` (locked, unreadable
+or written by a newer release). It does not change `ready`. With access, it also
+shows the import result: `fresh`, `imported`, `partial` (some tables could not
+be read) or `possible_earlier_loss` (a quarantined file exists and no records
+were found).
+
+Chat tables in `boat_memory.sqlite` stay for now. **Clear** and the 180-day
+prune remove chats from both files. They do not reach `.corrupt-*` copies or
+backups.
+
+### Recover a damaged owner data file
+
+These commands use the default paths.
+
+1. Stop everything that writes owner data:
+
+   ```bash
+   sudo systemctl stop vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer \
+     vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service \
+     vesselstack-chat.service
+   ```
+
+2. Move the file with its `-wal` and `-shm` files together. Keep them. Leave
+   `boat_owner.created` where it is.
+
+   ```bash
+   sudo sh -c 'cd /opt/vesselstack-data/boat-chat/data && mkdir owner-damaged &&
+     for f in boat_owner.sqlite boat_owner.sqlite-wal boat_owner.sqlite-shm; do
+       if [ -e "$f" ]; then mv -- "$f" owner-damaged/; fi; done'
+   ```
+
+3. Copy `boat_owner.sqlite` from a backup to
+   `/opt/vesselstack-data/boat-chat/data/`. If the backup has `-wal` and `-shm`
+   files beside it, copy them too. Give them to the service user:
+
+   ```bash
+   sudo sh -c 'cd /opt/vesselstack-data/boat-chat/data &&
+     chown VESSELSTACK_USER:VESSELSTACK_USER boat_owner.sqlite* && chmod 600 boat_owner.sqlite*'
+   ```
+
+4. Start the services:
+
+   ```bash
+   sudo systemctl start vesselstack-chat.service \
+     vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
+   ```
+
+**Verify:** `/health` shows `"state": "ok"` and your tasks are listed.
+
+**Without a backup:** after step 2, also move `boat_owner.created` into
+`owner-damaged`, then start the services. Boat Chat then copies the older
+records from `boat_memory.sqlite` again. That copy stops at the upgrade (or at
+the last rollback): everything added later is missing. Without moving
+`boat_owner.created`, no new file is created.
+
+**Rollback:** stop the services again and move the files back.
+
 ## Timezone and units
 
 By default, Boat Chat uses the configured `BOAT_TIMEZONE` for query windows and
@@ -596,7 +671,8 @@ History from the Signal K buckets counts only your own boat: points marked `self
 - **Embedding model.** After you change `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only
   until the index is rebuilt.
 - **Maintenance API.** `POST /api/maintenance` returns 400 for a malformed request and 503 when the store
-  cannot be written; nothing is partly saved.
+  cannot be written; nothing is partly saved. `GET /api/insights` sets `maintenance_available` to `false`
+  when tasks cannot be read.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
 - **Browser alerts.** Alerts work only while the page is open. They are not an alarm.

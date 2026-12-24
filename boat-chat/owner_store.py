@@ -245,6 +245,8 @@ def startup() -> None:
     """Import before anything opens legacy.  A failure is logged and retried at the next start."""
     try:
         ensure_imported()
+    except OwnerStoreDamaged as exc:
+        _log(f"{exc}. It was left as found; see docs/BOAT_CHAT.md to recover it")
     except Exception as exc:
         _log(f"import did not finish ({type(exc).__name__}: {exc}); it is retried at the next start")
 
@@ -559,7 +561,7 @@ def _merge_status(conn: sqlite3.Connection, rows: list[tuple]) -> None:
 def _carry_forward(target: Path, source: Path) -> None:
     """Bring forward maintenance tasks and status history an older release wrote to legacy."""
     found = _read_legacy(source, ("maintenance_tasks", "status_history"))
-    if found is None:
+    if found is None or "maintenance_tasks" in found["failed"]:
         return
     marker = found["marker"]
     with connection(target) as conn:

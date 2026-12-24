@@ -5,6 +5,19 @@ Semantic Versioning.
 
 ## Unreleased
 
+- **Owner data has its own file.** Chats, feedback, maintenance tasks and
+  equipment reporting history move from `boat_memory.sqlite` to
+  `boat_owner.sqlite` (`BOAT_CHAT_OWNER_DB`). The cache database can still be
+  renamed and recreated when damaged; the owner file never is. Clearing a chat
+  and the 180-day prune apply to both files. `/health` reports `owner_store`.
+  - **Operational impact:** a one-time copy at the first start, needing free
+    space of at least twice the size of `boat_memory.sqlite`. The older rows
+    stay for now. While the owner file is unavailable, chat answers without
+    history and maintenance cannot be saved.
+  - **Verify:** `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows
+    `"state": "ok"`.
+  - **Rollback:** reinstall the previous release. It shows the older copy.
+    Chats are not moved between releases.
 - **Your boat only in Boat Chat history.** Boat Chat and
   `scripts/cruise-efficiency.py` now ignore readings in InfluxDB that the Signal
   K plugin did not mark as your own boat (`self` = `true`). Pitch, roll and yaw

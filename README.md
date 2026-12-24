@@ -126,6 +126,48 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+Unreleased: chats, feedback, maintenance tasks and equipment reporting history
+move to their own file, `boat_owner.sqlite`. Before this change they shared
+`boat_memory.sqlite` with rebuildable caches, so a damaged cache emptied them.
+The new file is never silently replaced.
+
+**Operational impact:** the first start after the upgrade copies your records
+once and leaves the older copy in place. It needs free space of at least twice
+the size of `boat_memory.sqlite`. If it cannot finish, Boat Chat still answers,
+shows maintenance as unavailable and tries again at the next start. A new
+optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
+service user can write, without spaces.
+
+**Verify:** `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows
+`"state": "ok"`. Open **Trips & maintenance** and check your tasks.
+
+**Rollback:** reinstall the previous release. It reads the older copy, so it
+does not show what you added or changed after the upgrade. Chats are not copied
+back, and chats written by the older release are not copied forward again.
+Tasks and reporting history it adds or changes come forward at the next upgrade.
+A task changed in both places is kept twice, and the copy is labelled.
+
+If the new file is damaged, follow
+[Recover a damaged owner data file](docs/BOAT_CHAT.md#recover-a-damaged-owner-data-file).
+
+Also unreleased: small consistency fixes so duplicated definitions agree, and a
+worktree rule for contributors.
+
+- The alerts job uses the same older-install bucket name as Boat Chat when the
+  setting is missing.
+- The Equipment tab accepts the same metric unit names as Boat Chat and displays.
+- The component version list (`component_versions.py --json`) now names
+  AIS-catcher's compose service `ais-catcher` instead of `ais`.
+- `sudo vesselstackctl status` takes its core service list from the shared
+  registry, with no change in output today.
+- New tests catch duplicated definitions that drift.
+- Contributors and coding agents work in a separate Git worktree and keep the
+  main checkout clean. This has no effect on installed boat computers.
+
+For these fixes, no action is needed on upgrade. Standard installs already write
+the bucket name, so alerts behave the same. Verify with
+`sudo vesselstackctl status`. Roll back by reinstalling the previous release.
+
 ### 0.19.1
 
 This patch release adds a preflight for host TCP ports before installs, updates,
@@ -341,27 +383,6 @@ are removed when older automatic backups are pruned.
 | Design new features: concepts, stores, units and open decisions | [Ontology](docs/ONTOLOGY.md) |
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
-
-Unreleased: small consistency fixes so duplicated definitions agree, and a
-worktree rule for contributors.
-
-- The alerts job uses the same older-install bucket name as Boat Chat when the
-  setting is missing.
-- The Equipment tab accepts the same metric unit names as Boat Chat and displays.
-- The component version list (`component_versions.py --json`) now names
-  AIS-catcher's compose service `ais-catcher` instead of `ais`.
-- `sudo vesselstackctl status` takes its core service list from the shared
-  registry, with no change in output today.
-- New tests catch duplicated definitions that drift.
-- Contributors and coding agents work in a separate Git worktree and keep the
-  main checkout clean. This has no effect on installed boat computers.
-
-**Operational impact:** no action on upgrade. Standard installs already write the
-bucket name, so alerts behave the same.
-
-**Verify:** `sudo vesselstackctl status`.
-
-**Rollback:** reinstall the previous release.
 
 Read the [changelog](CHANGELOG.md) and [validation notes](VALIDATION.md).
 
