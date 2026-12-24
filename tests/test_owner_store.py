@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -781,7 +782,11 @@ class MemoryIndexScriptTests(Base):
             (root / name).mkdir(parents=True)
         for name in ("memory_index.py", "owner_store.py"):
             shutil.copy(ROOT / "boat-chat" / name, root / "boat-chat" / name)
-        (root / "boat-chat/.venv/bin/python").symlink_to(sys.executable)
+        python = root / "boat-chat/.venv/bin/python"
+        # The script runs it with an empty environment; keep what a relocated interpreter needs to start.
+        python.write_text(f"#!/bin/sh\nLD_LIBRARY_PATH={shlex.quote(os.environ.get('LD_LIBRARY_PATH', ''))} "
+                          f"exec {shlex.quote(sys.executable)} \"$@\"\n")
+        python.chmod(0o755)
         (self.dir / "data/boat-chat").mkdir(parents=True)
         user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
         self.env_file = self.dir / "vesselstack.env"
