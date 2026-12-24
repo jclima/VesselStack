@@ -1,5 +1,113 @@
 # Validation
 
+## Unreleased: AI services and boat lookups
+
+**What was checked.** Unit tests with fictional data and fake services for the
+lookups, the tool loop, the adapters, consent, the privacy filter, maintenance,
+fuel periods, the `claude_cli` command line and the Control Panel page. The
+Connect your AI page and the Boat Hub maintenance form were viewed in a desktop
+browser engine with fictional data.
+
+**Not checked.**
+
+- No real Anthropic, OpenAI, xAI, OpenRouter, Vercel or Ollama account or
+  server. Model IDs, prices, request shapes and tool use, including GPT-6, are
+  unconfirmed.
+- No live call to xAI. The address `https://api.grok.com/v1` is from xAI's own
+  documentation: [its index](https://docs.grok.com/llms.txt) (docs.x.ai
+  redirects to docs.grok.com) says "The API is served at https://api.grok.com",
+  the quickstart uses `/v1`, and the host's TLS certificate is for `api.grok.com`
+  (checked 2026-12-23).
+- No real Claude CLI. It is not confirmed that each flag works with `--bare`, or
+  that `--tools ""` keeps Bash and file tools off. No Bedrock or Google Cloud
+  setup.
+- No Raspberry Pi, real Signal K, Home Assistant or InfluxDB, and no real boat
+  data. Engine hours and run time were never read from a real engine.
+- No phone or physical browser.
+
+`tests/live_agent_check.py` runs the three question scenarios against a real
+service, with fictional data. It costs money, so CI does not run it. Start with
+`--dry-run`, which sends nothing and reads no key.
+
+## Unreleased: approved Home Assistant changes
+
+**What was checked.** Unit tests with fictional data and a fake Home Assistant,
+including an end-to-end run with the write service as its own process. The
+Control Panel and chat card were viewed with fictional data. A Linux socket test
+ran once in a container. The automation design was tried on a disposable Home
+Assistant with fictional devices before the product was built.
+
+**Not checked.** No real heater, Home Assistant installation, Raspberry Pi or
+phone. No real AI model has passed the changes check. The systemd unit
+(`LoadCredential`, `StateDirectory`, sandbox settings), stop order at shutdown,
+memory use and clock behaviour after a cold boot are unproven. Heater approvals
+stay off until the checklist below passes.
+
+### Approved changes owner checklist
+
+Do this on your own boat, while you are aboard and can reach the breaker. Use a
+**lamp** and a sensor that does not measure temperature (humidity, for example)
+for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
+filed as a heater with a temperature sensor, and it heats nothing. Record the
+date, Home Assistant version and results.
+
+Keep `AGENT_WRITE_LIMITED_LOADS="off"` in
+`/opt/vesselstack/config/vesselstack.env` until every step has passed. The one
+exception is these lamp tests: step 8 turns it on, and you turn it off again if
+any step fails.
+
+1. Check the relay. It must report its real state (not "assumed"), show
+   `unavailable` when unplugged, and have its power-on state set to **off**.
+2. Check how often the temperature sensor reports. It must report at least every
+   30 minutes, even when the value does not change.
+3. Turn changes on. Run `sudo vesselstackctl agent-write status` and
+   `sudo vesselstackctl doctor`. Confirm
+   `/opt/vesselstack-data/homeassistant/automations.yaml.before-vesselstack`
+   exists (when `automations.yaml` did).
+4. Ask Boat Chat for a lamp automation on the sensor that is not a temperature
+   (kind "other"). Approve it. Change the reading, or choose thresholds around
+   it, and confirm the lamp follows. Then ask for the same on a temperature
+   sensor and confirm it is refused unless filed as a heater.
+5. Unplug the sensor. Confirm the lamp does what the card said.
+6. Remove the change. Confirm the automation is gone in Home Assistant.
+7. If you can create a read-only Home Assistant user, give Boat Chat its token
+   and confirm Boat Chat still answers questions about your readings.
+8. Set `AGENT_WRITE_LIMITED_LOADS="on"` and run
+   `sudo vesselstackctl agent-write enable`. Propose the **lamp** as a heater
+   with a run limit of 2 minutes. Confirm it turns off at the limit, stays off
+   after a Home Assistant restart and a Pi reboot, and turns on again only after
+   **Reset run limit**. Then remove it.
+9. Propose the lamp as a heater again, with a run limit of 30 minutes. While it
+   is on, run `sudo systemctl stop vesselstack-agent-write.service`. Confirm the
+   lamp goes off. Start the service again.
+10. While it is on, run this on one line, so that systemd does not restart the
+    service: `sudo systemctl kill -s KILL vesselstack-agent-write.service; sudo systemctl stop vesselstack-agent-write.service`.
+    The lamp must be off within about 4 minutes. Start the service again.
+11. While the lamp is on, reboot with `sudo reboot`. Watch that the lamp goes off
+    before the Pi is down, and stays off until the rest time has passed.
+12. While the lamp is on, pull the Pi's power, then restore it. Note what the
+    lamp does with the Pi down, and confirm it is off after boot. Boot once
+    without a network and check the clock and the lamp.
+13. With the boat's usual load running, approve a change and note how long Home
+    Assistant takes to load it. Check the Control Panel's **Changes** for "guard
+    is running late".
+14. Check memory with
+    `systemctl show -p MemoryCurrent vesselstack-agent-write.service`. It must
+    stay below 96 MB.
+15. Still with the lamp as a heater: make the switch unreadable (unplug the
+    relay) while it is on. Within about 4 minutes the Control Panel must say
+    "VesselStack cannot see this heater. It was last on. Check it now.", and
+    Home Assistant must show the same notification.
+16. With the service stopped and the lamp unplugged at the socket, run
+    `sudo vesselstackctl agent-write forget ID` and type the sentence it shows.
+    With the relay unreachable, the message must say the automation was kept.
+17. Check that another local user cannot open
+    `/run/vesselstack-agent-write/`, and that Boat Chat still can propose.
+18. Only if every step passed, connect the real heater, with its own thermostat
+    and cut-off, and repeat steps 8 to 14 while you watch.
+19. If any step fails, run `sudo vesselstackctl agent-write disable` and set
+    `AGENT_WRITE_LIMITED_LOADS="off"`.
+
 ## 0.19.1 release validation
 
 The port preflight has focused coverage for configured collisions, Docker

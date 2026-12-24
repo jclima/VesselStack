@@ -2545,6 +2545,76 @@ grep -qxF "sudo $APP_ROOT/installer/install.sh --config $APP_ROOT/config/vessels
 }
 rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
 
+# --- the write service: a real backup and restore with a proposal store (all data fictional) ----------
+agent_env_before="$TEST_ROOT/vesselstack.env.before-agent-write"
+cp -p "$APP_ROOT/config/vesselstack.env" "$agent_env_before"
+printf 'AGENT_WRITE_ENABLE=true\n' >> "$APP_ROOT/config/vesselstack.env"
+install -d "$APP_ROOT/agent-write" "$SYSTEM_ROOT/var/lib/vesselstack/agent-write" \
+    "$SYSTEM_ROOT/var/lib/vesselstack-agent-write" "$SYSTEM_ROOT/etc/systemd/system/multi-user.target.wants"
+cp "$REPO_ROOT"/agent-write/*.py "$APP_ROOT/agent-write/"
+agent_store="$SYSTEM_ROOT/var/lib/vesselstack-agent-write/proposals.sqlite"
+agent_link="$SYSTEM_ROOT/etc/systemd/system/multi-user.target.wants/vesselstack-agent-write.service"
+printf 'write unit\n' > "$SYSTEM_ROOT/etc/systemd/system/vesselstack-agent-write.service"
+ln -s ../vesselstack-agent-write.service "$agent_link"
+printf 'fictional-token-fictional-token\n' > "$SYSTEM_ROOT/var/lib/vesselstack/agent-write/ha-token"
+python3 -B - "$REPO_ROOT/agent-write" "$agent_store" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import aw_store
+store = aw_store.Store(sys.argv[2])
+for target, status in (("switch.example_load", "applied"), ("switch.spare_load", "pending")):
+    payload = {"name": "Example", "target_entity": target, "target_kind": "other"}
+    row = store.add_pending(payload, {"fixed": {}}, {}, {"label": ""}, 1001)
+    if status == "applied":
+        store.transition(row["id"], "pending", "approved")
+        store.transition(row["id"], "approved", "applied")
+store.close()
+PY
+agent_rows() { python3 -c 'import sqlite3,sys; print(sorted(sqlite3.connect(sys.argv[1]).execute("SELECT status, result FROM proposals")))' "$agent_store"; }
+agent_archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+agent_listing=$(tar -tzf "$agent_archive")
+grep -q 'var/lib/vesselstack-agent-write/proposals.sqlite$' <<<"$agent_listing" || { echo 'the proposal store is not in the backup' >&2; exit 1; }
+if grep -q 'ha-token' <<<"$agent_listing"; then echo 'the write service token is in the backup' >&2; exit 1; fi
+agent_archived=$(agent_rows)
+
+# A restore that is rolled back returns the store, the setting and the enable link as they were.
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("UPDATE proposals SET result=\"later\""); c.commit()' "$agent_store"
+agent_later=$(agent_rows)
+KILL_ON_INSTALLER=1 run_ctl restore "$agent_archive" --yes >/dev/null 2>&1 || true
+env PATH="$FAKE_BIN:$PATH" "$SYSTEM_ROOT/var/lib/vesselstack/restore/current/recover" rollback >/dev/null 2>&1 \
+    || { echo 'rollback with a proposal store failed' >&2; exit 1; }
+[ "$(agent_rows)" = "$agent_later" ] || { echo "rollback did not return the store: $(agent_rows)" >&2; exit 1; }
+test -L "$agent_link"
+grep -qx 'AGENT_WRITE_ENABLE=true' "$APP_ROOT/config/vesselstack.env"
+rm -rf -- "$APP_ROOT".failed-restore-* "$DATA_ROOT".failed-restore-*
+
+printf 'a newer token\n' > "$SYSTEM_ROOT/var/lib/vesselstack/agent-write/ha-token"
+run_ctl restore "$agent_archive" --yes > "$TEST_ROOT/agent-restore.out" 2>&1 || { cat "$TEST_ROOT/agent-restore.out" >&2; exit 1; }
+[ "$(agent_rows)" = "[('applied', 'restored'), ('expired', '')]" ] || { echo "restored store: $(agent_rows), archived $agent_archived" >&2; exit 1; }
+[ "$(stat -c %a "$agent_store")" = 600 ]
+[ "$(stat -c %a "${agent_store%/*}")" = 700 ]
+grep -qx 'AGENT_WRITE_ENABLE=false' "$APP_ROOT/config/vesselstack.env"
+[ ! -e "$agent_link" ] && [ ! -L "$agent_link" ] || { echo 'restore left the write service enabled' >&2; exit 1; }
+grep -qx 'a newer token' "$SYSTEM_ROOT/var/lib/vesselstack/agent-write/ha-token"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+
+# An archive of a release without the service: refused while a heater automation is installed.
+mv "$APP_ROOT/agent-write" "$TEST_ROOT/agent-write.aside"
+old_archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+mv "$TEST_ROOT/agent-write.aside" "$APP_ROOT/agent-write"
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("UPDATE proposals SET status=\"applied\", payload_json=replace(payload_json, \"other\", \"heater\") WHERE status=\"applied\""); c.commit()' "$agent_store"
+: > "$FAKE_BIN/calls.log"
+if run_ctl restore "$old_archive" --yes > "$TEST_ROOT/agent-old.out" 2>&1; then echo 'a release without the write service was restored over a heater automation' >&2; exit 1; fi
+grep -q 'agent-write disable' "$TEST_ROOT/agent-old.out"
+if grep -Eq 'systemctl stop|compose.* down' "$FAKE_BIN/calls.log"; then echo 'the refused restore stopped something' >&2; exit 1; fi
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("UPDATE proposals SET status=\"undone\""); c.commit()' "$agent_store"
+run_ctl restore "$old_archive" --yes >/dev/null 2>&1 || { echo 'restore without a heater automation was refused' >&2; exit 1; }
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-* "$APP_ROOT/agent-write" \
+    "${agent_store%/*}" "$SYSTEM_ROOT/var/lib/vesselstack/agent-write"
+rm -f -- "$SYSTEM_ROOT/etc/systemd/system/vesselstack-agent-write.service" "$agent_link" "$agent_archive" "$agent_archive.sha256" \
+    "$old_archive" "$old_archive.sha256"
+cp -p "$agent_env_before" "$APP_ROOT/config/vesselstack.env"
+
 # The same restore run in the terminal (--foreground) and by the background worker prints the same lines on
 # stdout; the worker's run is followed by the foreground, which returns the worker's exit status.
 normalise_restore_output() { sed -E 's/pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+/pre-restore-STAMP/g'; }

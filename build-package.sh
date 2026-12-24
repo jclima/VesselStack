@@ -65,6 +65,9 @@ for required_runtime in \
     common/port_plan.py common/port_probe.py common/apps_plan.py common/apps_catalog.py scripts/lib/apps.sh scripts/lib/apps-addons.sh control-panel/static/app.js \
     common/vesselstack_auth.py common/vesselstack_authctl.py common/qrcodegen.py common/config_registry.py common/component_versions.py common/boat_profile.py common/boat_profile_cli.py common/lifecycle_lock.py common/env_file.py common/influx_tokens.py common/equipment.py common/setting_choices.py control-panel/equipment.py control-panel/discovery.py control-panel/owner_setup.py control-panel/static/owner-setup.js control-panel/first_run.py control-panel/static/first-run.js \
     boat-chat/display_units.py boat-chat/signalk_units.py boat-chat/data_age.py boat-chat/profile_runtime.py boat-chat/telemetry_indexer.py \
+    boat-chat/agent_tools.py boat-chat/agent_loop.py boat-chat/agent_write_client.py boat-chat/agent_destination.py boat-chat/maintenance.py boat-chat/model_catalog.json boat-chat/knowledge/agent_tools.md \
+    control-panel/agent_changes.py systemd/vesselstack-agent-write.service.in agent-write/server.py agent-write/aw_admin.py agent-write/aw_canonical.py agent-write/aw_card.py agent-write/aw_guard.py \
+    agent-write/aw_ha.py agent-write/aw_server.py agent-write/aw_service.py agent-write/aw_store.py agent-write/aw_template.py \
     templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml templates/compose.signalk-bluetooth.yml \
     systemd/vesselstack-telemetry-indexer.timer systemd/vesselstack-telemetry-sample.service.in \
     systemd/vesselstack-bluetooth.service.in \

@@ -917,9 +917,17 @@ nano vesselstack.env
 | `INFLUXDB_READY_TIMEOUT` | Seconds the InfluxDB bootstrap waits for InfluxDB to report healthy; default `120` |
 | `VESSELSTACK_DISK_WARN_PERCENT` | `doctor` warns when a VesselStack filesystem is fuller than this; default `80` |
 | `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED` | Empty (default), `true` or `false`; whether a backup may be written to a destination that is not a mounted drive; see [Backups](#backups) |
-| `BOAT_CHAT_PROVIDER` | `local` works without an external LLM |
+| `BOAT_CHAT_PROVIDER` | `local` works without an external LLM. The unreleased code adds `anthropic`, `xai` and `openrouter` |
+| `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | Unreleased. Secret keys for those providers; `claude_cli` can use the Anthropic key. Set in Boat Chat Settings, the Control Panel or `config/boat-chat.env`; the installer does not copy them from `vesselstack.env`. See [providers](../boat-chat/README.md#anthropic-xai-and-openrouter) |
+| `BOAT_CHAT_AGENT_TOOLS` | Unreleased. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
+| `AGENT_WRITE_ENABLE` | Unreleased. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
+| `AGENT_WRITE_LIMITED_LOADS` | Unreleased. `off` (default) refuses heater approvals. It is in `/opt/vesselstack/config/vesselstack.env`. Set `on` only after the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) passes, then run `agent-write enable` again |
+
+Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
+| `BOAT_CHAT_AGENT_MAX_STEPS` | Unreleased. 2 to 6 lookup steps for each question; default 6 |
+| `BOAT_CHAT_AGENT_DESTINATION` | Unreleased. The service and address you agreed lookups with. Written by Boat Chat or the Control Panel. Do not edit it |
 | `BOAT_CHAT_DAILY_TOKEN_BUDGET` | Optional cap on answer-model tokens per boat-local day, whole tokens; empty or `0` turns it off; see [Boat Chat](#boat-chat) |
-| `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) withholds the boat’s MMSI and call sign from hosted models. `true` permits those identifiers when web search is off. Boat coordinates are withheld from hosted models in either setting. Changed in Boat Chat Settings |
+| `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) withholds the boat’s MMSI and call sign from hosted models. `true` permits those identifiers and the boat’s name when web search is off. Boat coordinates and other vessels’ names are withheld from hosted models in either setting, as far as the [filters](BOAT_CHAT.md#answers-without-lookups) recognise them. Changed in Boat Chat Settings |
 | `TELEGRAM_ENABLE` | Run the optional Telegram chat bot worker ("Ask Boat Chat from Telegram" in the Control Panel); requires its token and allowed chat IDs in Boat Chat Settings. It does not send boat alerts; those are `ALERTS_ENABLE` ("Boat alerts to Telegram"). The allow-list is checked before every command; a chat that is not allowed gets at most one reply per hour, and `/id`, `/start` and `/help` answer once.
 | `ALERTS_ENABLE` and `ALERT_*` | Opt-in Telegram alerts, off by default; see [Alerts](#alerts) |
 | `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes; a plain installer rerun on a running system stops these timers when off, and starts them when it finishes when on |
@@ -2040,9 +2048,9 @@ averages use the stored `sin` and `cos` means, with the same fallback for older 
 
 **Daily token budget.** `BOAT_CHAT_DAILY_TOKEN_BUDGET` (whole tokens; empty or `0` = off) caps answer-model tokens
 per boat-local day (`BOAT_TIMEZONE`, UTC if unset). It covers the browser, Telegram, web search, and the primary
-and fallback providers. When it is reached no provider is called until midnight; answers from local telemetry
-still work. Usage is what the provider reports, or an estimate of about 4 characters per token for CLI providers,
-and the last call can overshoot. It is a token cap, not a money cap (there is no price table). The day's total is
+and fallback providers, lookup steps and connection tests. When it is reached no provider is called until midnight; answers from local telemetry
+still work. Usage is what the provider reports, or an estimate of about 4 characters per token when it reports none.
+The last call can overshoot, and two questions answered at once can together pass the budget. It is a token cap, not a money cap (there is no price table). The day's total is
 in `$BOAT_CHAT_STATE_DIR/memory/chat-budget.json`; a corrupt file is moved to `*.corrupt-<time>` and the day restarts
 at 0. **Rollback:** unset it or set `0`; deleting the file resets today's count.
 
@@ -2051,6 +2059,9 @@ metadata, a value above 1.2 is read as a percentage. An over-full tank or batter
 instead of Unavailable. After changing `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only until the
 index is rebuilt (`sudo vesselstackctl reindex`). `/api/maintenance` answers 400 for a malformed request and 503
 when the store cannot be written, and never saves part of a request.
+
+The unreleased code adds [AI services and boat lookups, maintenance by engine hours and clearer fuel periods](BOAT_CHAT.md#ai-services-and-boat-lookups).
+The models and listed prices are in the [model catalogue](../boat-chat/model_catalog.json).
 
 ### Control Panel
 

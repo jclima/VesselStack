@@ -164,7 +164,9 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & m
   **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
   trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form.
+  inline note form. In the unreleased code, if **Boat Hub** cannot read Signal K for AIS, it
+  says so in one sentence. The technical detail goes to the Boat Chat log
+  (`sudo journalctl -u vesselstack-chat.service`), without credentials.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
   your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in
@@ -195,7 +197,9 @@ page, exactly:
 | Request | What it needs |
 |---|---|
 | `POST /api/chat`, `/api/feedback`, `/api/session/clear` | Access code in `X-Boat-Chat-Token` |
-| `GET /api/status`, `/api/insights`, `POST /api/maintenance` | Access code in `X-Boat-Chat-Token` |
+| `GET /api/status`, `/api/insights`, `POST /api/maintenance`, `/api/maintenance/meter` | Access code in `X-Boat-Chat-Token` |
+| `GET /api/agent/proposals/ID` (status of a proposed change; read only) | Access code in `X-Boat-Chat-Token` |
+| `POST /api/agent/test` (connection test) | As `POST /api/settings`, and only from the boat computer itself |
 | `GET` / `HEAD /api/settings` | Access code in `X-Boat-Chat-Token` or `X-Boat-Chat-Access-Token` |
 | `POST /api/settings` | The same access code check, then the admin code: with `BOAT_CHAT_SETTINGS_TOKEN` set, `X-Boat-Chat-Token` must carry it from every address; with none set, only loopback (a `localhost` or `127.0.0.1` Host name) may write |
 
@@ -311,10 +315,11 @@ request authority.
 
 `BOAT_CHAT_DAILY_TOKEN_BUDGET` is optional (whole tokens; empty or `0` turns it off). It caps the tokens
 the answer model uses per boat-local day (`BOAT_TIMEZONE`, UTC when unset) across the browser,
-Telegram, web search and both the primary and fallback provider. Once it is reached no provider is
+Telegram, web search, lookup steps, connection tests and both the primary and fallback provider. Once it is reached no provider is
 called until midnight; answers built from local telemetry still work. Usage is what the provider
-reports, or an estimate of about 4 characters per token for CLI providers, and the last call can
-overshoot. The running total is kept in `$BOAT_CHAT_STATE_DIR/memory/chat-budget.json`; a corrupt file
+reports, or an estimate of about 4 characters per token when it reports none. With lookups it is
+checked before every step. The last call can overshoot, and two questions answered at the same time
+can together pass the budget, because each is recorded when it finishes. The running total is kept in `$BOAT_CHAT_STATE_DIR/memory/chat-budget.json`; a corrupt file
 is renamed to `*.corrupt-<time>` and the day restarts at 0. It is a token cap, not a money limit (there
 is no price table), and not a security control. Rollback: unset it or set `0`; deleting the file resets
 today's count.
@@ -364,6 +369,520 @@ coordinate sharing. Web search continues to withhold those identifiers.
 Boat Chat removes position fields and recognizable coordinates from hosted
 requests. Avoid putting private coordinates in questions or notes intended
 for hosted models.
+
+## AI services and boat lookups
+
+> [!NOTE]
+> This section describes code that is not released yet. It has not been run
+> against a real AI service, a Claude CLI, a Raspberry Pi or real boat data. See
+> [VALIDATION.md](../VALIDATION.md#unreleased-ai-services-and-boat-lookups).
+
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
+
+Boat Chat answers many questions on the boat without an AI service. It works out
+fuel, history and maintenance answers itself. Connect an AI service for fuller
+answers.
+
+### Connect your AI
+
+Open the Control Panel and choose **Connect your AI**.
+
+1. Choose a service: Claude (Anthropic), ChatGPT models (OpenAI), Grok (xAI),
+   OpenRouter, Vercel AI Gateway, Ollama or another compatible service.
+2. Choose a model. The list comes from the
+   [model catalogue](../boat-chat/model_catalog.json). You can type another ID.
+3. Paste an API key. API use is billed separately from a Claude, ChatGPT or Grok
+   subscription. Ollama needs no key.
+4. Choose **Test connection**. The test sends made-up boat data, never yours. It
+   saves nothing. It uses a few tokens, which count against your daily budget.
+5. Choose **Save and restart Boat Chat**. The service becomes your main one.
+   An answer in progress is interrupted.
+6. After a passed test and the restart, the page offers **Turn on boat lookups**.
+   Choose **Not now** to leave them off.
+
+The page takes keys only on the boat computer itself or through the trusted
+[secure Control Panel](APPS.md). Boat Chat runs the test. If Boat Chat listens on
+a network address, set an admin code first or it refuses the test.
+
+The catalogue records prices and the date they were listed. Some prices are not
+confirmed. No model is marked as recommended yet, because none has been tested
+with a real account.
+
+- **Operational impact:** your questions and boat data go to the service you
+  save. It may charge you. With Anthropic, the output limit is at least 4096
+  tokens even with lookups off, so an answer can cost more than **Answer length**
+  suggests. Saving restarts Boat Chat. If lookups are on and you
+  save a different service or address here, they are turned off.
+- **Verify:** ask a question you can check against your instruments, then open
+  **Sources and reading times**.
+- **Rollback:** in **Settings**, choose **Local** as the primary provider, then
+  **Save and apply**.
+
+### Boat lookups
+
+Boat lookups are off by default. They let the AI service ask Boat Chat for
+readings while it answers. All 11 lookups are read only. They cover the boat
+profile, current readings, history, fuel, engine runs, maintenance, Home
+Assistant states and history, nearby vessels, system status and your documents.
+
+Turn them on in one of these places:
+
+- **Connect your AI** in the Control Panel: **Turn on boat lookups**.
+- Boat Chat **Settings**, **Boat lookups**: **On, read only**.
+
+The setting is `BOAT_CHAT_AGENT_TOOLS=read`. `propose` adds one thing: the model
+can propose an automation that you approve, only while
+[approved changes](#approved-home-assistant-changes) are turned on. Otherwise it
+only reads. Nothing can change your boat through a lookup.
+
+Lookups work with Anthropic, OpenAI, xAI, OpenRouter, Vercel AI Gateway, Ollama
+and compatible services, if the model can use tools. Codex CLI, Claude CLI,
+Amazon Bedrock, Google and Local answer without them. Telegram never uses them.
+
+**Agreed service.** Turning lookups on records the service and address of your
+main provider in `BOAT_CHAT_AGENT_DESTINATION`. Boat Chat writes it. Do not edit
+it. Lookups are **paused** when the service in use is not that one:
+
+- you changed the provider or its address outside **Connect your AI**;
+- a backup service is answering;
+- an Ollama model changed between local and `cloud`;
+- the settings file has lookups on but no agreed service.
+
+A paused question is answered [without lookups](#answers-without-lookups), and
+**Sources and reading times** says so. To agree again, choose **Turn on for this
+service** on **Connect your AI**. In Boat Chat **Settings**, choose **Off** and
+save, then **On, read only** and save. Changing only the model keeps lookups on.
+
+**Turn on for this service** is unavailable while the saved service needs an API
+key and none is saved. The page says which key is missing. Paste it and save.
+Ollama and other compatible services can be turned on without a key.
+
+**Limits.**
+
+- `BOAT_CHAT_AGENT_MAX_STEPS` is 2 to 6 steps for each question; the default is 6. The last step
+  must answer. A step runs at most four lookups.
+- While lookups are on, the AI part of one answer has 120 seconds, including a
+  backup service and the check of the text described under
+  [answers without lookups](#answers-without-lookups). Boat Chat collects the data
+  for your question first, outside that time. A single model call has 45 seconds.
+  A lookup already running is not cut off, so a service that replies very slowly
+  can take an answer past the total.
+- The output limit is at least 4096 tokens, even if **Answer length** is lower.
+- Each step sends the instructions and earlier results again. One question can
+  use several times the tokens of an answer without lookups.
+- Answers that use lookups do not search the web.
+
+- **Operational impact:** more data leaves the boat and each question can cost
+  more. Set a [daily token budget](#daily-token-budget).
+- **Verify:** with a hosted service, ask “what Home Assistant cameras do I
+  have?”. **Sources and reading times** lists what was looked up.
+- **Rollback:** choose **Turn off boat lookups** on **Connect your AI**, or
+  choose **Off** in Settings. This also clears the agreed service.
+
+### What leaves the boat with lookups
+
+A hosted service is any service that is not on the boat computer. An Ollama model
+whose tag ends in `cloud` is hosted too. It can receive:
+
+- your question, earlier messages, any answer Boat Chat worked out itself, and
+  your time zone and local times;
+- your boat's make, model, size and equipment list;
+- instrument readings and history, and maintenance tasks;
+- Home Assistant names, values and history;
+- counts of AIS vessels, how many are out of date, and how many are under 1,
+  1 to 5 and over 5 nautical miles away;
+- system status and passages from your documents.
+
+Boat Chat adds nearby vessels' names and distances on the boat, under **Sources
+and reading times**. They are not sent with lookups.
+
+Before sending, Boat Chat withholds:
+
+- positions and coordinates it recognises, including degrees and minutes such as
+  `12 20.7 N 45 40.7 W`;
+- Home Assistant `device_tracker`, `person`, `zone`, `sun` and `weather` items,
+  and anything with a latitude;
+- items whose name or ID mentions sun, sunrise, sunset, dawn, dusk, moonrise,
+  moonset, moon times, geocoded, address, nearest, time zone, tide or destination;
+- items whose name or ID mentions SSID, BSSID, a Wi-Fi or network name, a Wi-Fi
+  connection, an access point, or a public, external or WAN IP address;
+- Home Assistant IDs that contain `closest`, `nearby`, `mmsi`, `cpa` or `ais`;
+- your boat's name, MMSI and call sign, unless you chose to
+  [share them](#sharing-boat-identity-with-cloud-providers). A name of two or
+  more words and at least 10 letters is also found with its words joined and a
+  plural or short ending, such as `ExampleLantern5G`. Shorter and one-word names
+  joined to other text are not;
+- the MMSI numbers of other vessels that AIS reports now, whatever you share;
+- the names of your Home Assistant zones and places, and your home port and
+  registration, where they appear in text. Each part set off by a comma, slash or
+  bracket counts too;
+- in text such as notes, task titles and Home Assistant states: distances and
+  bearings in lines about other vessels, clock times in lines about sunrise,
+  sunset, dawn, dusk or moon times, and time zone names;
+- earlier exchanges that look like they are about other vessels.
+
+The last filter is broad. A word such as “vessel”, “target” or “bearing” can
+withhold an exchange that had nothing to do with another boat.
+
+A search of Home Assistant names matches only the text that could be sent.
+
+Sun times or distances that you type in your question or in `BOAT_CHAT_AGENT.md`
+are sent. Solar output with its times can hint at sunrise and sunset, and so at
+a rough position.
+
+**No filter catches everything.** Names, messages and document text can still
+hold places, vessel names and personal details. A boat named with an ordinary
+word, such as Port, is not removed. If Boat Chat cannot read the sources it needs
+to check text, most lookups refuse. If Signal K asks for a login, run
+`sudo vesselstackctl signalk-token request` and approve the request in Signal K.
+
+Ollama on the boat computer keeps everything on board and is not filtered.
+
+### Answers without lookups
+
+<!-- The full description of the answer-only path. Other pages link here. The consent text in
+control-panel/static/index.html (#ai-lookups-explain) also states it: change both together. -->
+
+With lookups off, lookups paused, a backup service you have not agreed to, or a
+model that cannot use lookups, Boat Chat sends a summary of the data it
+collected for your question. When the service is hosted, the summary is filtered
+with the [rules for lookups](#what-leaves-the-boat-with-lookups). That covers
+every hosted service, including an Ollama service on another computer and an
+Ollama model whose tag ends in `cloud`.
+
+It can receive:
+
+- your question, earlier messages, any answer Boat Chat worked out itself, and
+  your time zone and local times;
+- your boat's facts, type, size and equipment list;
+- instrument readings and history, maintenance tasks, Home Assistant readings and
+  passages from your documents;
+- forecast values from Home Assistant for an outing question;
+- counts of AIS vessels, how many are out of date, and how many are under 1,
+  1 to 5 and over 5 nautical miles away.
+
+Boat Chat also removes your boat's home port and registration fields.
+
+Nearby vessels' names and distances are added on the boat, under **Sources and
+reading times**, which lists only readings that passed the filter. Questions that
+Boat Chat answers itself, without an AI service, are unchanged.
+
+If Home Assistant or Signal K cannot be read, Boat Chat cannot check the text. It
+then sends your question, the kind of question and your equipment list, with no
+readings, documents or earlier messages, and **Sources and reading times** says
+that some boat data was not sent. If Signal K asks for a login, run
+`sudo vesselstackctl signalk-token request` and approve the request in Signal K.
+
+**No filter catches everything.** A boat named with an ordinary word, such as
+Port, is not removed. Names, places and details written inside notes, documents
+or messages can slip through, especially a place that Home Assistant does not
+know. To keep everything on board, choose **Local**, or Ollama on the boat
+computer with a model whose tag does not end in `cloud`. Those are not filtered.
+
+An OpenAI answer without lookups still searches the web if
+`BOAT_CHAT_WEB_SEARCH=true`, including while lookups are paused. Your boat's
+name, MMSI and call sign are then withheld even if you chose to share them.
+
+- **Operational impact:** hosted answers about nearby vessels, places and weather
+  are less specific. Each question to a hosted service also reads Home Assistant
+  and Signal K to check the text. It reads them at the same time and waits at most
+  8 seconds, after it has collected the data for your question. A source that
+  timed out is not asked again for 60 seconds and counts as unreadable until
+  then. Nothing read for the check is kept for a later question.
+- **Verify:** with a hosted service and lookups off, ask “explain which AIS
+  vessels are nearby”. The model is given counts, and **Sources and reading times** lists the vessels as not
+  sent.
+- **Rollback:** reinstall the previous release. It sends vessel names and more
+  detail to hosted services again. To stay private, choose **Local** instead.
+
+### Maintenance schedule and engine hours
+
+Add tasks in Boat Chat under **Boat Hub**. Open **Engine hours and service
+interval (optional)** to add an engine, an interval in engine hours or days, when
+it was last done, or the hours it is due at. **Edit** changes a saved task.
+
+Ask “when is my next engine maintenance?” Boat Chat answers from your tasks
+without an AI service. A task is **due soon** within 25 engine hours or 14 days.
+
+Engine hours come from the first of these that exists:
+
+1. Signal K `runTime` for the engine.
+2. The last value Boat Chat saw from Signal K.
+3. Your own hour-meter reading, entered in Boat Hub, plus recorded running after
+   that day. The answer calls this an estimate.
+
+If Signal K reports more than 1 h less than before, Boat Chat keeps the last good
+value and shows both. Enter your meter reading to settle which is right. A
+reading dated on or after the drop settles it.
+
+Ticking a task that has an interval records the service and keeps it open. Boat
+Chat asks for the engine hours if it has no current reading. Ticking a one-off
+task closes it, as before.
+
+- **Operational impact:** the first start adds columns and a table to the chat
+  database. A maintenance question now reads your schedule, not service health.
+- **Verify:** add a fictional task, then ask when your next maintenance is.
+- **Rollback:** reinstall the previous release. It ignores the new fields.
+  Ticking a repeating task there closes it for good.
+
+### Fuel periods
+
+| You ask for | Boat Chat uses |
+|---|---|
+| “past week”, “this past week” | the last 7 days |
+| “past month”, “this past month” | the last 30 days |
+| “past year”, “this past year” | the last 365 days |
+| “last month” | the previous calendar month |
+| “this month” | the calendar month so far |
+
+- **Operational impact:** “this month” and “last month” fuel economy used to
+  cover 365 days. Those answers change.
+- **Verify:** ask for fuel economy for last month and check the dates shown.
+- **Rollback:** reinstall the previous release.
+
+## Approved Home Assistant changes
+
+> [!WARNING]
+> **Heater approvals are off.** `AGENT_WRITE_LIMITED_LOADS` is `off`, and stays
+> off until the [checks on your own Home Assistant](../VALIDATION.md#approved-changes-owner-checklist)
+> pass. None of this was tested on a real heater, a real Home Assistant
+> installation or a Raspberry Pi.
+>
+> - If VesselStack's write service stops, a heater it runs turns off and stays
+>   off. **You get no heat.** Do not rely on it for frost protection.
+> - If Home Assistant or the Pi is down, nothing here can switch a heater off.
+> - A heater needs its own thermostat and over-temperature cut-off.
+> - Set the relay's power-on state to **off**. Otherwise a power cut can leave
+>   the heater on when power returns.
+
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
+
+Boat Chat can propose one Home Assistant automation in an answer. You read it in
+the Control Panel and approve it there. Off by default, and not released yet.
+
+### What it can and cannot change
+
+It can add one kind of automation: a switch turns on when one sensor reading
+stays below a value, and off above a higher value. VesselStack writes the
+automation itself from checked values. No model text goes into it except the
+short name.
+
+It cannot:
+
+- approve, reject, remove or reset anything from Boat Chat, Telegram or a model;
+- turn anything on itself. The write service's only switching call is
+  `switch.turn_off`;
+- edit or delete your own automations, dashboards or settings;
+- use pumps, engine, fuel, gas, navigation, radio, alarm, lock, charger,
+  inverter, battery, medical and other listed loads. Names are how these are
+  recognised, so a badly named switch can get through. You confirm what the
+  switch powers when you approve.
+
+### What leaves the boat
+
+A proposal uses boat lookups. See
+[what leaves the boat with lookups](#what-leaves-the-boat-with-lookups). The
+model is told a proposal's id, status and expiry. The card goes to your screen.
+
+### Turn changes on
+
+1. In Home Assistant, make a long-lived access token for an **administrator**.
+2. Give Boat Chat a token from a user who is **not** an administrator.
+3. In the Control Panel, on the secure page or the boat computer, open
+   **Connect your AI**, then **Changes**. Paste the token and choose **Save
+   token**. Or run `sudo vesselstackctl agent-write token`.
+4. Choose **Turn on changes**, or run `sudo vesselstackctl agent-write enable`.
+5. Set boat lookups to **Propose changes** (`BOAT_CHAT_AGENT_TOOLS=propose`).
+   The Control Panel does this when you turn changes on there and lookups are
+   already on.
+
+The administrator token is read only by the write service. It is kept in
+`/var/lib/vesselstack/agent-write/ha-token`, readable by root only. It is not
+shown again, not written to a settings file or log, and not in backups.
+
+Turning on is refused when there is no token, Home Assistant is not on the boat
+computer, Boat Chat holds an administrator token, or the Boat Chat user is in the
+`docker`, `lxd`, `incus` or `disk` group. A user in `sudo` gets a warning.
+
+Home Assistant rewrites `automations.yaml` when it saves and can drop your
+comments and layout. Turning changes on keeps one copy first:
+`/opt/vesselstack-data/homeassistant/automations.yaml.before-vesselstack`. It is
+never overwritten. To restore it, turn changes off, copy it over
+`automations.yaml` with `sudo cp -p`, and restart Home Assistant. You lose every
+automation change made since the copy.
+
+Home Assistant must be 2024.10 or newer and `configuration.yaml` must include
+`automations.yaml`.
+
+### Propose and approve
+
+Ask in Boat Chat, for example "turn on the cabin heater below 40 F, off above
+45 F, at most 2 hours". The card in the chat shows the change. A value that none
+of your recent messages gives is named in the card itself, in the chat and in the
+Control Panel: **Boat Chat reports that you did not give: ... Check it before you
+approve.** It is part of what you approve. The comparison is simple and can miss
+or wrongly mark a value, so read every number.
+
+In **Changes**, read the card, tick the statement about the switch and approve.
+A heater also needs your Control Panel passphrase. Any device paired to the
+Control Panel is an administrator and can approve.
+
+A proposal expires after 15 minutes. If the sensor, switch or their names change,
+or the reading crosses a threshold, you must read and approve again. At most 5
+proposals can wait, 20 can be made in an hour, one switch can have one change and
+3 heaters can be guarded.
+
+### How the automation behaves
+
+- It waits 5 minutes below the value by default (0 to 120).
+- A switch that is not a heater starts only when the reading **crosses** the
+  value. If it is already below when you approve, it waits until the reading has
+  risen and dropped again. After a Home Assistant restart or a sensor dropout it
+  can switch on once the reading has been below for the wait, without rising
+  first.
+- **Any rule on a temperature sensor is a heater**, whatever the switch is
+  called. A temperature sensor is one whose unit is a spelling of °F, °C or K,
+  whose class is temperature, or whose entity id or name has the word `temp`,
+  `temps` or `temperature`. A heater is accepted only with a sensor that
+  reports °F or °C. A heater must turn off at 86 °F (30 °C) or below, turn on at
+  32 °F (0 °C) or above, and leave a gap of 2 °F (1 °C) or more. Sensors named
+  for a fridge, freezer, outdoors, engine, coolant, exhaust, water or battery are
+  refused.
+- A heater runs at most N minutes at a time (1 to 1440). **After 5 minutes off,
+  the count starts again**, so this is not a daily limit. A run that reaches N
+  turns off and stays off until you choose **Reset run limit** and give your
+  passphrase. Switching it on by hand counts too.
+- After it turns off, a heater stays off at least 7 minutes (longer if the wait
+  before turning on is longer). **If you switch it off by hand it can come back
+  on after that.** To keep it off, remove the automation or use the breaker.
+- If the sensor's unit changes, or it stops being a temperature sensor, the
+  heater turns off and cannot start again. Remove the change and propose it again.
+- **A heater that cannot be seen.** If it was on when last read and then reads
+  neither on nor off for 3 minutes (renamed, removed, unplugged or Home Assistant
+  not answering), VesselStack keeps sending off, and says "VesselStack cannot see
+  this heater. It was last on. Check it now." in the Control Panel, the chat card
+  and, when Home Assistant takes it, a notification. An open panel shows and
+  clears this without a reload. When the heater is seen again, the service takes
+  the notification back.
+- The service notes when you edit its automation in Home Assistant.
+- A heater turns off when the reading is above the value, the sensor is
+  unavailable or has not reported for 30 minutes, the run limit is used up, its
+  automation is off, or the write service stops. After a service crash this can
+  take about 4 minutes.
+- If Home Assistant rejects the token, the service stops asking. Heaters turn
+  off within about 4 minutes. Enter a new token.
+
+### Remove a change and turn changes off
+
+- A rule on a temperature sensor that was not filed as a heater is removed. If
+  you edited it in Home Assistant, VesselStack keeps switching its switch off,
+  leaves the automation and tells you. Delete it in Home Assistant, then remove
+  it in **Changes**.
+- When a release change, removing Home Assistant, turning changes off or
+  uninstalling is refused because of a heater, the message lists each ID and
+  switch.
+- **Remove** one change in **Changes**. A heater is switched off and confirmed off
+  first. If it does not confirm off, the automation stays: switch it off at the
+  breaker. An automation you edited in Home Assistant is left alone.
+- **Turn off changes**, or `sudo vesselstackctl agent-write disable`, removes
+  every heater automation, then turns the service off. Automations for other
+  switches stay in Home Assistant and are listed.
+- Setting boat lookups to **On, read only** or **Off** only stops new proposals.
+  Applied automations keep running.
+
+### When an automation cannot be removed
+
+For a switch that is gone, a heater that never confirms off, a damaged proposal
+list or a Home Assistant that will not come back. **First cut the power at the
+breaker.** Then, on the boat computer:
+
+```bash
+sudo vesselstackctl agent-write forget ID
+```
+
+It asks you to type one sentence exactly and records it. For a heater it then
+tells the switch to turn off and reads it. The automation is deleted only if the
+switch reads `off`. Otherwise it is **kept**, and the message says so. Without a
+permit, a kept automation keeps switching the heater off, while it is enabled and
+unchanged. Delete it only after the heater is removed or confirmed off. The
+change is released from VesselStack either way. Without a terminal it does nothing
+unless you
+pass `--statement "..."` with the same sentence. The ID is in the warning or
+refusal you were given. There is no button for this in the Control Panel and Boat
+Chat cannot ask for it.
+
+If the proposal list itself is damaged, run
+`sudo vesselstackctl agent-write forget --damaged-store`. One altered or
+unreadable record is enough. The list is moved aside, not deleted. Each heater
+automation is deleted only if the switch named in it reads `off`. Run limits and
+history start again from nothing.
+
+**Verify:** `sudo vesselstackctl agent-write status`, and check Home Assistant's
+automation list. **Roll back:** there is none; propose the change again.
+
+### Stop, backup, restore, update and uninstall
+
+- Stopping the write service says when a heater did not confirm off: an error in
+  its log, a notification, exit status 3, and a warning from `vesselstackctl`
+  with the switch to turn off at the breaker. Backup, update and stop go on after
+  the warning. `component remove homeassistant` is refused while a heater change
+  exists.
+- After a restore, every heater is latched off until you reset it, because a
+  backup cannot know how long it had run. The card says "This came back from a
+  backup, so it stays off until you reset it."
+- If the proposal list inside a backup is damaged, the restore sets it aside,
+  warns and goes on with an empty list. Heater automations found in Home
+  Assistant stay off without a permit. Review them there.
+- After turning changes off or uninstalling, **revoke the administrator token in
+  Home Assistant** (your profile, Security). Uninstall deletes the token file.
+- Only root and the Boat Chat user's group can reach the service's socket.
+- `vesselstackctl` and the Control Panel's Home Assistant buttons stop the write
+  service before they stop or recreate Home Assistant. Stopping the container any
+  other way, for example with `docker stop`, skips this: a heater that is on
+  stays on until Home Assistant is back.
+- Backups include the proposal list, never the token. **After a restore changes
+  are off.** Enter the token again if it is missing and turn changes on again.
+  Waiting proposals expire. Applied ones are looked up again.
+- While a heater change exists, `vesselstackctl update` and restore refuse a
+  release that has no write service. Turn changes off first. Running an older
+  `install.sh` yourself is not blocked.
+- Uninstall removes heater automations first and stops if a heater does not
+  confirm off. Other automations stay. `--purge-data` also removes the list,
+  token and service user.
+
+### Commands and exit codes
+
+| Command | Exit codes |
+|---|---|
+| `sudo vesselstackctl agent-write status [--json]` | 0, or 2 for wrong usage |
+| `sudo vesselstackctl agent-write token [--stdin]` | 3 not an administrator token, 4 Home Assistant unreachable, 5 bad format |
+| `sudo vesselstackctl agent-write enable` | 10 no token or token refused, 11 Home Assistant not on this computer, 12 Boat Chat holds an administrator token, 13 Boat Chat user in a root-level group, 14 Home Assistant unreachable |
+| `sudo vesselstackctl agent-write disable` | 20 a heater did not confirm off, 21 Home Assistant or the service unreachable |
+
+For all of them: 0 done, 1 failed, 2 wrong usage. All but `status` can also
+exit 75: another VesselStack operation is running.
+
+### Limits
+
+- An ordinary (non-administrator) Home Assistant user token can still switch
+  devices and turn automations off. No model tool can.
+- Automations without an `id` are not checked for use of the same switch, and
+  automations that use a device, area, label, scene or script are not checked.
+- **Names are not proof of what a switch powers or what a sensor measures.**
+- A welded relay, or a sensor that reads wrong, is not detected.
+- The run count restarts after 5 minutes off.
+- A relay's power-on state must be off.
+- If the Pi or Home Assistant is down, nothing runs and nothing can switch off.
+- With Home Assistant down, approval and removal are refused.
+- A sensor that reports only when its value changes can look stale after 30
+  minutes and turn a heater off.
+- **Operational impact:** one more service (`vesselstack-agent-write.service`,
+  at most 96 MB) and writes to `automations.yaml` when you approve or remove.
+- **Verify:** `sudo vesselstackctl agent-write status` and `sudo vesselstackctl
+  doctor`, then the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist),
+  with a lamp before any heater.
+- **Rollback:** set lookups to **On, read only**, remove each change, then turn
+  changes off.
 
 ## Automatic telemetry refresh
 
@@ -596,7 +1115,8 @@ History from the Signal K buckets counts only your own boat: points marked `self
 - **Embedding model.** After you change `BOAT_CHAT_EMBEDDING_MODEL`, memory search uses full-text only
   until the index is rebuilt.
 - **Maintenance API.** `POST /api/maintenance` returns 400 for a malformed request and 503 when the store
-  cannot be written; nothing is partly saved.
+  cannot be written; nothing is partly saved. It returns 409 with `needs_hours` when a repeating task needs
+  the engine hours. An update keeps any field you leave out.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
 - **Browser alerts.** Alerts work only while the page is open. They are not an alarm.

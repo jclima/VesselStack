@@ -107,6 +107,7 @@ async function api(path, options = {}) {
     if (Array.isArray(payload?.errors)) error.errors = payload.errors;
     if (typeof payload?.code === "number") error.code = payload.code;
     if (typeof payload?.retry_after === "number") error.retryAfter = payload.retry_after;
+    if (typeof payload?.reason === "string") error.reason = payload.reason;
     throw error;
   }
   return payload;
@@ -129,7 +130,8 @@ const OPTION_LABELS = {
   VESSELSTACK_BACKUP_SCHEDULE: { off: "Off", daily: "Every day", weekly: "Every Sunday" },
   REMOTE_ACCESS: { off: "Off", tailscale: "Tailscale" },
   SIGNALK_MODE: { docker: "Docker (recommended)", existing: "Existing server", native: "Native (on this Pi)" },
-  PROVIDER: { "": "None", local: "Local (built-in, offline)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "OpenAI", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama", openai_compatible: "Other OpenAI-compatible service" },
+  PROVIDER: { "": "None", local: "Local (built-in, offline)", codex_cli: "Codex CLI", claude_cli: "Claude CLI", openai: "ChatGPT models (OpenAI)", vercel: "Vercel AI Gateway", bedrock: "Amazon Bedrock", google: "Google Gemini", ollama: "Ollama (on your network)", openai_compatible: "Other compatible service", anthropic: "Claude (Anthropic)", xai: "Grok (xAI)", openrouter: "OpenRouter" },
+  BOAT_CHAT_AGENT_MAX_STEPS: { "": "Default (6)" },
 };
 const DIMENSION_KEYS = { BOAT_LOA_M: "loa", BOAT_BEAM_M: "beam" };
 const METRES_PER_FOOT = 0.3048;
@@ -515,6 +517,7 @@ function lock(force = false) {
   $("#apps-grid").innerHTML = "<p class=\"muted\">Checking apps…</p>";
   $("#app-detail").hidden = true;
   resetDisplays();
+  resetAiConnect();
   clearTimeout(pairing.timer);
   $("#pair-result").replaceChildren();
   sessionStorage.removeItem("vesselstack_control_token");
@@ -568,7 +571,7 @@ async function unlock() {
       renderConfiguration(config);
     }
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    if (["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"].includes(requestedTab)) selectTab(requestedTab);
+    if (["ai", "displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"].includes(requestedTab)) selectTab(requestedTab);
     else {
       if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
@@ -889,6 +892,8 @@ function selectTab(name, options = {}) {
     }
   }
   if (name === "settings") { loadSecureAccess(); refetchPendingOptions(); }
+  if (name === "ai") { renderAiConnect(); state.agent.on = true; loadAgentChanges(); }
+  else leaveAiConnect();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
   if (name === "apps") {
@@ -2358,6 +2363,7 @@ function renderOperation(operation) {
   }
   const terminalForPending = matchesPending && ["succeeded", "failed"].includes(current.state);
   if (terminalForPending) state.pendingOperation = null;
+  if (terminalForPending && pending.label === AI_RESTART) aiRestartSettled(verified);
   const label = current.state === "succeeded" && !verified ? "verification-required" : (current.state || "idle");
   const active = Boolean(state.pendingOperation || label === "running" || label === "verification-required" || (label !== "succeeded" && label !== "failed" && current.phase && current.phase !== "complete"));
   setBusy(active);
@@ -2962,6 +2968,7 @@ const PROVIDER_FIELDS = {
   OLLAMA_HOST: "ollama", BOAT_CHAT_BASE_URL: "openai_compatible", BOAT_CHAT_API_KEY: "openai_compatible",
   OPENAI_API_KEY: "openai", AI_GATEWAY_API_KEY: "vercel", AWS_REGION: "bedrock",
   AWS_ACCESS_KEY_ID: "bedrock", AWS_SECRET_ACCESS_KEY: "bedrock", GOOGLE_API_KEY: "google", GOOGLE_CLOUD_PROJECT: "google",
+  ANTHROPIC_API_KEY: ["anthropic", "claude_cli"], XAI_API_KEY: "xai", OPENROUTER_API_KEY: "openrouter",
 };
 
 const AI_PROVIDER_LABELS = {
@@ -2971,6 +2978,7 @@ const AI_PROVIDER_LABELS = {
   OPENAI_API_KEY: "OpenAI API key", AI_GATEWAY_API_KEY: "Vercel AI Gateway key",
   AWS_REGION: "Amazon Web Services region", AWS_ACCESS_KEY_ID: "AWS access key ID", AWS_SECRET_ACCESS_KEY: "AWS secret access key",
   GOOGLE_API_KEY: "Google Gemini API key", GOOGLE_CLOUD_PROJECT: "Google Cloud project ID",
+  ANTHROPIC_API_KEY: "Claude (Anthropic) API key", XAI_API_KEY: "Grok (xAI) API key", OPENROUTER_API_KEY: "OpenRouter API key",
 };
 const AI_PROVIDER_DESCRIPTIONS = {
   BOAT_CHAT_PROVIDER: "Used first for Boat Chat questions.", BOAT_CHAT_FALLBACK_PROVIDER: "Used when the primary provider is unavailable. Local is an offline fallback.",
@@ -2978,7 +2986,8 @@ const AI_PROVIDER_DESCRIPTIONS = {
   BOAT_CHAT_BASE_URL: "For an OpenAI-compatible service, for example https://provider.example/v1.", BOAT_CHAT_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
   OPENAI_API_KEY: "Write-only secret. Leave blank to keep the saved key.", AI_GATEWAY_API_KEY: "Write-only secret. Leave blank to keep the saved key.",
   AWS_REGION: "The Amazon region where your Bedrock models are enabled.", AWS_ACCESS_KEY_ID: "Write-only credential. Leave blank to keep the saved value.", AWS_SECRET_ACCESS_KEY: "Write-only credential. Leave blank to keep the saved value.",
-  GOOGLE_API_KEY: "Write-only secret. Leave blank to keep the saved key.", GOOGLE_CLOUD_PROJECT: "The Google Cloud project used by Gemini.", OLLAMA_HOST: "Choose this boat computer, or another computer if Ollama runs elsewhere on your network.",
+  GOOGLE_API_KEY: "Write-only secret. Leave blank to keep the saved key.", GOOGLE_CLOUD_PROJECT: "The Google Cloud project used by Gemini.",
+  ANTHROPIC_API_KEY: "Write-only secret. Leave blank to keep the saved key.", XAI_API_KEY: "Write-only secret. Leave blank to keep the saved key.", OPENROUTER_API_KEY: "Write-only secret. Leave blank to keep the saved key.", OLLAMA_HOST: "Choose this boat computer, or another computer if Ollama runs elsewhere on your network.",
 };
 const aiProviderField = (spec) => AI_PROVIDER_LABELS[spec.key] ? { ...spec, label: `${AI_PROVIDER_LABELS[spec.key]}${/overridden|override/i.test(spec.description || "") ? " (saved override)" : ""}`, description: /Overridden by/i.test(spec.description || "") ? spec.description : (AI_PROVIDER_DESCRIPTIONS[spec.key] || spec.description) } : spec;
 const aiProviderGuidance = (values, fields = [], overridden = []) => {
@@ -3024,8 +3033,8 @@ function updateProviderFields() {
   };
   show("BOAT_CHAT_MODEL", primary && primary !== "local");
   show("BOAT_CHAT_FALLBACK_MODEL", fallback && fallback !== "local");
-  for (const [key, provider] of Object.entries(PROVIDER_FIELDS)) {
-    show(key, provider === primary || provider === fallback);
+  for (const [key, providers] of Object.entries(PROVIDER_FIELDS)) {
+    show(key, [providers].flat().some((provider) => provider === primary || provider === fallback));
   }
 }
 
@@ -3184,6 +3193,7 @@ function renderConfiguration(config) {
   syncWebVisibility();
   syncBindChoices();
   renderVesselTwin(config.values);
+  renderAiConnect();
   schedulePendingOptions();
   $("#config-form").oninput = $("#config-form").onchange = (event) => {
     const control = event.target;
@@ -3331,6 +3341,10 @@ async function applyConfiguration() {
 function acceptSavedConfiguration(result) {
   if (!result.configuration?.fields || !result.configuration.values) throw new Error("Could not confirm your saved settings. Check Settings before applying changes.");
   state.config = result.configuration;
+  // Settings may have changed the service or its key, so an earlier test says nothing about what is saved now.
+  state.ai.passedRev = null;
+  state.ai.earned = false;
+  state.ai.touched = false;
   state.configRevision += 1;
   state.configApply = { revision: state.configRevision, status: "saved" };
   try { sessionStorage.setItem(APPLY_PENDING_KEY, "1"); } catch (_error) { /* keep the in-memory reminder */ }
@@ -3408,7 +3422,747 @@ function setBusy(busy) {
   $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true" || control.dataset.transportLocked === "true"; });
   updateReleaseControls();
   updateConfigStatus();
+  syncAiButtons();
 }
+
+// ---------------------------------------------------------------- Connect your AI
+// The key is never kept in state: it lives in its password box until Save, a change of service or leaving the tab.
+// ``rev`` counts the owner's edits; a test result counts only for the revision it tested.
+
+const AI_OTHER = "__other";
+const AI_KEY_SETTINGS = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", xai: "XAI_API_KEY", openrouter: "OPENROUTER_API_KEY", vercel: "AI_GATEWAY_API_KEY", openai_compatible: "BOAT_CHAT_API_KEY" };
+// Each address is the one the vendor's own documentation gives for making a key.
+const AI_KEY_PAGES = {
+  anthropic: ["https://platform.claude.com/keys/api-keys", "platform.claude.com"],
+  openai: ["https://platform.openai.com/api-keys", "platform.openai.com"],
+  xai: ["https://console.x.ai/team/default/api-keys", "console.x.ai"],
+  openrouter: ["https://openrouter.ai/keys", "openrouter.ai"],
+  vercel: ["https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys", "vercel.com"],
+};
+const AI_TIERS = { best: "Best", balanced: "Balanced", budget: "Lowest cost", other: "Other" };
+const AI_LABELS = { recommended_questions: "Recommended for questions" };
+const AI_RESTART = "restart boat-chat";
+const freshAi = () => ({ rev: 0, passedRev: null, testing: false, saving: false, restart: "idle", statusNode: "#ai-save-status", earned: false, dismissed: false, touched: false });
+state.ai = freshAi();
+
+const aiName = (gateway) => optionLabel("PROVIDER", gateway);
+const aiLocked = () => location.protocol === "http:" && !isLoopback(location.hostname);
+const aiGateways = () => [...Object.keys(state.config?.ai?.catalog?.gateways || {}), "ollama", "openai_compatible"];
+const aiModels = (gateway) => (state.config?.ai?.catalog?.models || []).filter((item) => item.gateway === gateway);
+const aiModel = () => {
+  const choice = aiModels($("#ai-gateway").value).length ? $("#ai-model-choice").value : AI_OTHER;
+  return choice === AI_OTHER ? String($("#ai-model-other").value || "").trim() : choice;
+};
+const cleanAiKey = (value) => String(value || "").trim().replace(/^bearer(\s+|$)/i, "");
+
+function setAiStatus(selector, text, kind = "info") {
+  const node = $(selector);
+  node.textContent = text;
+  node.className = text ? `ai-status banner ${kind}` : "ai-status";
+}
+
+function aiPriceText(entry) {
+  const asOf = state.config?.ai?.catalog?.prices_as_of;
+  if (!entry || !entry.price_verified || typeof entry.input_price !== "number" || typeof entry.output_price !== "number") {
+    return "Price not confirmed. Check the service's own price page.";
+  }
+  return `$${entry.input_price} in and $${entry.output_price} out per million tokens, as listed on ${asOf || "an unknown date"}.${entry.price_note ? ` ${entry.price_note}` : ""}`;
+}
+
+function aiModelOption(entry) {
+  const labels = (entry.labels || []).map((label) => AI_LABELS[label]).filter(Boolean);
+  return [`${AI_TIERS[entry.tier] || "Other"}: ${entry.id}`, ...labels].join(", ");
+}
+
+// What still has to be filled in before Test or Save, or "" when nothing does.
+function aiNeed() {
+  const info = state.config?.ai;
+  const gateway = $("#ai-gateway").value;
+  if (!info || !gateway) return "Choose an AI service.";
+  const model = aiModel();
+  if (!model) return "Enter a model ID.";
+  if (!/^[A-Za-z0-9._:\/-]{1,120}$/.test(model)) return "Enter the model ID exactly as the service shows it, without spaces.";
+  const address = String($("#ai-base-url").value || "").trim();
+  if (gateway === "openai_compatible" && !address) return "Enter the service address.";
+  if (!AI_KEY_SETTINGS[gateway]) return "";
+  const typed = String($("#ai-key").value || "");
+  if (typed) {
+    const key = cleanAiKey(typed);
+    return key.length > 512 || !/^[!-~]+$/.test(key) ? "That does not look like an API key. Paste the key alone, with no spaces or line breaks." : "";
+  }
+  if (!info.keys_set?.[gateway]) return "Paste an API key.";
+  return gateway === "openai_compatible" && address !== info.base_url ? "Enter the key again for a new service address." : "";
+}
+
+function syncAiModel() {
+  const gateway = $("#ai-gateway").value;
+  const listed = aiModels(gateway);
+  const other = !listed.length || $("#ai-model-choice").value === AI_OTHER;
+  $("#ai-model-choice-row").hidden = !listed.length;
+  $("#ai-model-other-row").hidden = !gateway || !other;
+  const entry = listed.find((item) => item.id === $("#ai-model-choice").value);
+  $("#ai-model-detail").hidden = !gateway;
+  $("#ai-model-detail").textContent = !gateway ? "" : gateway === "ollama" ? "Ollama runs on your own hardware and has no price per token." : aiPriceText(other ? null : entry);
+}
+
+// Rebuild the lists for the chosen service. ``reset`` fills the model and address from what is saved.
+function syncAiGateway(reset) {
+  const info = state.config?.ai;
+  const gateway = $("#ai-gateway").value;
+  const listed = aiModels(gateway);
+  const keep = $("#ai-model-choice").value;
+  $("#ai-model-choice").replaceChildren(...listed.map((entry) => h("option", { value: entry.id, text: aiModelOption(entry) })), h("option", { value: AI_OTHER, text: "Another model ID" }));
+  if (reset) {
+    const saved = info?.provider === gateway ? String(info.model || "") : "";
+    const fallback = info?.catalog?.gateways?.[gateway]?.default_model;
+    const wanted = saved || fallback || listed[0]?.id || "";
+    const known = listed.some((entry) => entry.id === wanted);
+    $("#ai-model-choice").value = known ? wanted : AI_OTHER;
+    $("#ai-model-other").value = known ? "" : saved;
+    $("#ai-base-url").value = gateway === "openai_compatible" ? info?.base_url || "" : "";
+  } else {
+    $("#ai-model-choice").value = keep;
+  }
+  const keyed = Boolean(AI_KEY_SETTINGS[gateway]);
+  $("#ai-key-row").hidden = !keyed;
+  $("#ai-address-row").hidden = gateway !== "openai_compatible";
+  $("#ai-ollama-note").hidden = gateway !== "ollama";
+  $("#ai-ollama-address").textContent = `Boat Chat uses Ollama at ${info?.ollama_address || "the default address on this boat computer"}.`;
+  $("#ai-key-label").textContent = gateway === "openai_compatible" ? "3. API key" : `3. ${aiName(gateway)} API key`;
+  $("#ai-key-help").textContent = info?.keys_set?.[gateway]
+    ? "A key is saved. Leave this blank to test and keep it. The saved key is never shown."
+    : "No key is saved for this service yet. Paste one here.";
+  const page = AI_KEY_PAGES[gateway];
+  const link = $("#ai-key-link");
+  link.hidden = !page;
+  if (page) { link.href = page[0]; link.textContent = `Create a key at ${page[1]} (opens in a new tab)`; }
+  syncAiModel();
+}
+
+// Lookups that are on were agreed for one destination. A different one needs a new yes.
+function aiSaveEndsLookups() {
+  const info = state.config?.ai;
+  const gateway = $("#ai-gateway").value;
+  if (!info || !gateway || info.tools === "off") return false;
+  const address = (value) => String(value || "").trim().replace(/\/+$/, "");
+  return gateway !== info.provider || (gateway === "openai_compatible" && address($("#ai-base-url").value) !== address(info.base_url));
+}
+
+function syncAiButtons() {
+  const locked = aiLocked();
+  const busy = state.busy || state.ai.saving || state.ai.testing || state.ai.restart === "running";
+  const need = aiNeed();
+  $("#ai-locked").hidden = !locked;
+  $("#ai-key").disabled = locked;
+  $("#ai-test").disabled = locked || busy || Boolean(need);
+  $("#ai-save").disabled = locked || busy || Boolean(need);
+  $("#ai-need").textContent = locked ? "" : need;
+  $("#ai-save-lookups").textContent = !locked && aiSaveEndsLookups()
+    ? "Saving also turns boat lookups off, because your boat data would go somewhere new. You can turn them on again after a passed test." : "";
+  ["#ai-lookups-on", "#ai-lookups-off", "#ai-restart"].forEach((id) => { $(id).disabled = locked || busy; });
+  if (state.config?.ai?.key_missing) $("#ai-lookups-on").disabled = true;
+}
+
+function renderAiLookups() {
+  const info = state.config?.ai;
+  if (!info) return;
+  const on = info.tools !== "off";
+  const offer = !on && state.ai.earned && state.ai.restart === "done";
+  const waiting = state.ai.restart === "running" || state.ai.restart === "failed";
+  const paused = on && Boolean(info.paused);
+  const noKey = (paused || offer) && info.key_missing
+    ? ` Turning them on needs an API key for ${aiName(info.provider)}, and none is saved. Paste one above and save.` : "";
+  const text = paused ? `Boat lookups are paused: they were not agreed for the AI service now saved.${noKey || " Read what can leave the boat, then turn them on for this service."}`
+    : on ? "Boat lookups are on."
+    : offer ? (state.ai.dismissed ? "Boat lookups are off." : "Boat lookups are off. Turn them on?")
+      : "Boat lookups are off. Test your connection and save it, then you can turn them on here.";
+  const stated = paused ? text : `${text}${noKey}`;
+  $("#ai-lookups-state").textContent = waiting ? `${stated} Boat Chat has not restarted with this setting yet.` : stated;
+  $("#ai-lookups-explain").hidden = !(on || offer);
+  $("#ai-lookups-on").hidden = !(offer || paused);
+  $("#ai-lookups-on").textContent = paused ? "Turn on for this service" : "Turn on boat lookups";
+  $("#ai-lookups-later").hidden = !offer || state.ai.dismissed;
+  $("#ai-lookups-off").hidden = !on;
+  $("#ai-restart").hidden = state.ai.restart !== "failed";
+}
+
+function renderAiConnect() {
+  const info = state.config?.ai;
+  if (!info) return;
+  const chosen = state.ai.touched ? $("#ai-gateway").value : info.provider;
+  $("#ai-gateway").replaceChildren(h("option", { value: "", text: "Choose a service" }), ...aiGateways().map((id) => h("option", { value: id, text: aiName(id) })));
+  $("#ai-gateway").value = aiGateways().includes(chosen) ? chosen : "";
+  syncAiGateway(!state.ai.touched);
+  renderAiLookups();
+  syncAiButtons();
+}
+
+// The owner changed something, so an earlier pass no longer describes what is on the page.
+function aiEdited() {
+  const tested = state.ai.passedRev !== null || state.ai.testing;
+  state.ai.rev += 1;
+  state.ai.passedRev = null;
+  state.ai.touched = true;
+  state.ai.earned = false;
+  if (tested) setAiStatus("#ai-result", "You changed something since the test. Test again.");
+  else setAiStatus("#ai-result", "");
+  if (state.ai.restart !== "running" && state.ai.restart !== "failed") ["#ai-save-status", "#ai-lookups-status"].forEach((id) => setAiStatus(id, ""));
+  renderAiLookups();
+  syncAiButtons();
+}
+
+function leaveAiConnect() {
+  leaveAgentChanges();
+  const key = $("#ai-key");
+  if (!key.value) return;
+  key.value = "";
+  state.ai.rev += 1;
+  state.ai.passedRev = null;
+  setAiStatus("#ai-result", "The key you typed was cleared when you left this page.");
+  syncAiButtons();
+}
+
+async function runAiTest() {
+  if (aiLocked() || state.ai.testing || aiNeed()) return;
+  const session = state.session;
+  const rev = state.ai.rev;
+  const gateway = $("#ai-gateway").value;
+  const model = aiModel();
+  const body = { gateway, model };
+  const key = AI_KEY_SETTINGS[gateway] ? cleanAiKey($("#ai-key").value) : "";
+  if (key) body.api_key = key;
+  if (gateway === "openai_compatible") body.base_url = $("#ai-base-url").value.trim();
+  const hadFocus = document.activeElement === $("#ai-test");
+  state.ai.testing = true;
+  state.ai.passedRev = null;
+  setAiStatus("#ai-result", "Testing. This can take about a minute.");
+  syncAiButtons();
+  try {
+    const result = await api("/api/ai/test", { method: "POST", body: JSON.stringify(body) });
+    if (session !== state.session) return;
+    if (rev !== state.ai.rev) {
+      setAiStatus("#ai-result", "You changed something during the test. Test again.");
+    } else if (result.ok === true) {
+      state.ai.passedRev = rev;
+      const entry = aiModels(gateway).find((item) => item.id === model);
+      const price = gateway === "ollama" ? "" : ` ${aiPriceText(entry)}`;
+      setAiStatus("#ai-result", `Passed. ${result.message} Model: ${model}.${result.tools_worked ? " Lookups work with this model." : ""}${price}`, "ok");
+    } else {
+      setAiStatus("#ai-result", `Test failed. ${result.message}`, "fail");
+    }
+  } catch (error) {
+    if (session !== state.session) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    setAiStatus("#ai-result", `Test failed. ${error.message}`, "fail");
+  } finally {
+    if (session === state.session) {
+      state.ai.testing = false;
+      syncAiButtons();
+      if (hadFocus) $("#ai-test").focus();
+    }
+  }
+}
+
+function aiRestartSettled(ok) {
+  if (state.ai.restart !== "running" && state.ai.restart !== "failed") return;
+  state.ai.restart = ok ? "done" : "failed";
+  if (!ok) setAiStatus(state.ai.statusNode, "Saved, but Boat Chat has not restarted and still uses its old settings. Choose Restart Boat Chat.", "fail");
+  else if (state.ai.statusNode === "#ai-lookups-status") setAiStatus(state.ai.statusNode, `Saved. Boat Chat restarted and boat lookups are ${state.config?.ai?.tools === "off" ? "off" : "on"}.`, "ok");
+  else {
+    const next = state.ai.earned && state.config?.ai?.tools === "off" ? " You can now turn on boat lookups below." : "";
+    setAiStatus(state.ai.statusNode, `Saved. Boat Chat restarted.${state.ai.endedLookups ? " Boat lookups are off." : ""}${next}`, "ok");
+  }
+  renderAiLookups();
+  syncAiButtons();
+  // Disabled buttons drop focus to the page; take keyboard and screen-reader users to the offer.
+  const lost = !document.activeElement || document.activeElement === document.body;
+  if (ok && lost && state.ai.earned && state.config?.ai?.tools === "off" && state.ai.statusNode === "#ai-save-status") $("#ai-lookups-title").focus();
+}
+
+async function restartBoatChat() {
+  state.ai.restart = "running";
+  setAiStatus(state.ai.statusNode, "Saved. Restarting Boat Chat.");
+  renderAiLookups();
+  syncAiButtons();
+  let accepted = false;
+  await startOperation({ component: "boat-chat", action: "restart" }, { path: "/api/component", label: AI_RESTART, onAccepted: () => { accepted = true; } });
+  // A lost reply stays pending and is settled by status polling; a refusal or a busy panel is a failure here.
+  if (!accepted && state.pendingOperation?.label !== AI_RESTART) aiRestartSettled(false);
+}
+
+// One save path: the same /api/config the Settings form uses, then a restart so Boat Chat reads it.
+async function saveAiSettings(settings, statusNode, onSaved) {
+  if (aiLocked() || state.busy || state.ai.saving) return;
+  if (isConfigDirty()) {
+    setAiStatus(statusNode, "You have unsaved changes on the Settings tab. Save or discard them first.", "fail");
+    return;
+  }
+  const session = state.session;
+  state.ai.saving = true;
+  state.ai.statusNode = statusNode;
+  setAiStatus(statusNode, "Saving.");
+  syncAiButtons();
+  try {
+    const result = await api("/api/config", { method: "POST", body: JSON.stringify({ settings }) });
+    if (session !== state.session || !signedIn()) return;
+    if (!result.configuration?.fields || !result.configuration.values) throw new Error("Could not confirm the saved settings. Reload the page and check.");
+    state.config = result.configuration;
+    if (result.backup) state.rollbackPath = result.backup;
+    onSaved();
+    renderConfiguration(state.config);
+    state.ai.saving = false;
+    await restartBoatChat();
+  } catch (error) {
+    if (session !== state.session || !signedIn()) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    setAiStatus(statusNode, `Nothing was saved and Boat Chat was not restarted. ${error.message}`, "fail");
+  } finally {
+    if (session === state.session) {
+      state.ai.saving = false;
+      syncAiButtons();
+    }
+  }
+}
+
+async function saveAiConnect() {
+  if (aiNeed()) return;
+  const gateway = $("#ai-gateway").value;
+  const settings = { BOAT_CHAT_PROVIDER: gateway, BOAT_CHAT_MODEL: aiModel() };
+  const key = AI_KEY_SETTINGS[gateway] ? cleanAiKey($("#ai-key").value) : "";
+  if (key) settings[AI_KEY_SETTINGS[gateway]] = key;
+  if (gateway === "openai_compatible") settings.BOAT_CHAT_BASE_URL = $("#ai-base-url").value.trim();
+  const passed = state.ai.passedRev === state.ai.rev;
+  const endsLookups = aiSaveEndsLookups();
+  if (endsLookups) settings.BOAT_CHAT_AGENT_TOOLS = "off";
+  await saveAiSettings(settings, "#ai-save-status", () => {
+    state.ai.endedLookups = endsLookups;
+    $("#ai-key").value = "";
+    state.ai.touched = false;
+    state.ai.earned = passed;
+    state.ai.dismissed = false;
+  });
+}
+
+const setAiLookups = (tools) => saveAiSettings({ BOAT_CHAT_AGENT_TOOLS: tools }, "#ai-lookups-status", () => {
+  setAiStatus("#ai-save-status", "");
+  // The owner just chose, so do not ask again.
+  state.ai.dismissed = true;
+});
+
+function resetAiConnect() {
+  resetAgentChanges();
+  state.ai = freshAi();
+  ["#ai-key", "#ai-base-url", "#ai-model-other", "#ai-gateway"].forEach((id) => { $(id).value = ""; });
+  ["#ai-result", "#ai-save-status", "#ai-lookups-status"].forEach((id) => setAiStatus(id, ""));
+}
+
+$("#ai-gateway").onchange = () => { $("#ai-key").value = ""; aiEdited(); syncAiGateway(true); syncAiButtons(); };
+$("#ai-model-choice").onchange = () => { aiEdited(); syncAiModel(); syncAiButtons(); };
+$("#ai-model-other").oninput = $("#ai-base-url").oninput = $("#ai-key").oninput = () => aiEdited();
+$("#ai-form").onsubmit = (event) => { event.preventDefault(); return runAiTest(); };
+$("#ai-save").onclick = () => saveAiConnect();
+$("#ai-restart").onclick = () => restartBoatChat();
+$("#ai-lookups-on").onclick = () => (state.config?.ai?.key_missing ? undefined : state.config?.ai?.paused
+  ? saveAiSettings({ BOAT_CHAT_AGENT_DESTINATION: "confirm" }, "#ai-lookups-status", () => setAiStatus("#ai-save-status", ""))
+  : setAiLookups("read"));
+$("#ai-lookups-off").onclick = () => setAiLookups("off");
+$("#ai-lookups-later").onclick = () => { state.ai.dismissed = true; renderAiLookups(); $("#ai-lookups-title").focus(); };
+
+// ---------------------------------------------------------------- Connect your AI: Changes
+// Boat Chat proposes, the owner approves here. Everything from the write service or Home Assistant goes in
+// through textContent. Passphrases and the token live only in their input fields.
+const AGENT_GUARDED = ["approved", "applied", "cleaning", "undoing"];
+const AGENT_BREAKER = "The heater did not confirm off. Switch it off at the breaker.";
+const AGENT_LOST = "VesselStack cannot see this heater. It was last on. Check it now.";
+const AGENT_RESTORED = "This came back from a backup, so it stays off until you reset it.";
+const AGENT_NOTES = {
+  restored: "Restored from a backup, which cannot say how long this heater had run. It stays off until you reset it.",
+  edited: "Its automation was changed in Home Assistant. What it does may no longer be what you approved.",
+};
+const freshAgent = () => ({ data: null, rows: [], nodes: new Map(), pendingIds: [], activeIds: [], seen: new Map(),
+  alarms: new Set(), busy: new Set(), unconfirmed: new Set(), timer: 0, on: false, job: 0, handled: 0, problems: "", announced: new Set(), ticket: 0 });
+state.agent = freshAgent();
+
+const agentTime = (seconds) => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const agentStopped = () => !["running", "off"].includes(state.agent.data?.service?.state);
+
+function agentSay(message) { $("#ac-status").textContent = message; }
+
+async function loadAgentChanges() {
+  clearTimeout(state.agent.timer);
+  if (!signedIn()) return;
+  const agent = state.agent;
+  const ticket = ++agent.ticket;
+  try {
+    const data = await api("/api/agent/changes");
+    if (agent !== state.agent || ticket !== agent.ticket) return;
+    agent.data = data;
+    renderAgentChanges();
+    agentJob(data.job);
+  } catch (error) {
+    if (agent !== state.agent || ticket !== agent.ticket) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    agentSay(`Changes could not be checked. ${error.message}`);
+  }
+  if (agent === state.agent && agent.on) agent.timer = setTimeout(loadAgentChanges, agent.data?.job?.running ? 3000 : 10000);
+}
+
+// A job this page started: announce how it ended, and restart Boat Chat when its mode changed.
+function agentJob(job) {
+  if (!job || job.number !== state.agent.job || job.running) return;
+  state.agent.job = 0;
+  agentSay(job.message);
+  if (job.restart_chat) agentRestart(job.number);
+}
+
+function agentRestart(number) {
+  state.agent.handled = number;
+  $("#ac-restart").hidden = true;
+  state.ai.statusNode = "#ac-status";
+  return restartBoatChat();
+}
+
+async function agentPost(key, route, body) {
+  const agent = state.agent;
+  if (agent.busy.has(key)) return null;
+  agent.busy.add(key);
+  agentSync();
+  let result = null;
+  try {
+    result = await api(`/api/agent/changes/${route}`, { method: "POST", body: JSON.stringify(body) });
+    if (agent !== state.agent) return null;
+    agent.alarms.delete(body.id);
+    agentSay(result.message || "Done.");
+  } catch (error) {
+    if (agent !== state.agent) return null;
+    if (error.status === 401) { requireReauth("Your session ended."); return null; }
+    if (error.reason === "off_unconfirmed") agent.alarms.add(body.id);
+    agentSay(error.message);
+  }
+  await loadAgentChanges();
+  agent.busy.delete(key);
+  if (agent !== state.agent) return result;
+  agentSync();
+  // The pressed button is now disabled or gone: put the keyboard on what replaced it.
+  const shown = agent.nodes.get(body.id);
+  if (shown && [...agent.pendingIds, ...agent.activeIds].includes(shown.node)) shown.heading.focus?.();
+  else $("#ac-title").focus();
+  return result;
+}
+
+// Buttons only: nothing here rebuilds a card, so a tick or a typed passphrase survives a poll.
+function agentSync() {
+  state.agent.nodes.forEach((card) => card.sync());
+  const data = state.agent.data;
+  const locked = !data?.secure;
+  const working = Boolean(data?.job?.running) || state.agent.busy.has("switch");
+  $("#ac-enable").disabled = locked || working || data?.service?.token !== "set";
+  $("#ac-propose").disabled = locked || working;
+  $("#ac-disable").disabled = locked || working;
+  $("#ac-disable-yes").disabled = locked || working;
+  $("#ac-token").disabled = locked || !data?.token_allowed;
+  $("#ac-token-save").disabled = locked || !data?.token_allowed || state.agent.busy.has("token");
+}
+
+function agentLines(row) {
+  const fixed = row.card?.fixed || {};
+  const live = row.card?.live || {};
+  const read = live.read_at ? new Date(live.read_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "an unknown time";
+  return [
+    h("ul", { class: "ac-lines" }, (fixed.lines || []).map((line) => h("li", { text: line }))),
+    h("p", { class: "ac-reading", text: `Reading used: ${live.reading ?? "unavailable"}, taken ${read}.` }),
+  ];
+}
+
+const passphraseField = (id) => {
+  const input = h("input", { id, type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  return { input, row: h("div", { class: "field" }, h("label", { for: id, text: "Control Panel passphrase" }), input) };
+};
+
+function takeSecret(input) {
+  const value = String(input?.value || "");
+  if (input) input.value = "";
+  return value;
+}
+
+function pendingCard(row, changed) {
+  const short = row.id.slice(0, 8);
+  const heater = row.target_kind === "heater";
+  const tick = h("input", { type: "checkbox", id: `ac-tick-${short}` });
+  const secretField = heater ? passphraseField(`ac-pass-${short}`) : null;
+  const approve = h("button", { type: "submit", class: "primary", text: "Approve", "aria-describedby": `ac-why-${short}` });
+  const reject = h("button", { type: "button", text: "Reject" });
+  const why = h("p", { class: "small warn-text", id: `ac-why-${short}` });
+  const expires = h("p", { class: "small muted" });
+  const why_not = () => {
+    const data = state.agent.data || {};
+    if (!data.secure) return "Approving is locked on plain HTTP boat Wi-Fi. Open the secure Control Panel or use the boat computer.";
+    if (data.service?.state !== "running") return "The write service cannot take an approval now.";
+    if (heater && data.service?.health?.limited_loads === "off") return "Heater approvals are off until they are checked on this boat's Home Assistant.";
+    if (heater && !data.passphrase_set) return "Set a Control Panel passphrase in Settings, under Signed-in devices, to approve a heater.";
+    return "";
+  };
+  const sync = () => {
+    const problem = why_not();
+    const busy = state.agent.busy.has(row.id);
+    why.textContent = problem;
+    why.hidden = !problem;
+    approve.disabled = busy || Boolean(problem) || !tick.checked;
+    reject.disabled = busy || !state.agent.data?.secure;
+  };
+  tick.onchange = sync;
+  const form = h("form", {},
+    h("label", { class: "optcheck ac-attest", for: `ac-tick-${short}` }, tick, h("span", { text: row.card?.fixed?.attestation || "" })),
+    secretField?.row,
+    why,
+    h("div", { class: "row" }, approve, reject));
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    sync();
+    if (approve.disabled) return;
+    const body = { id: row.id, payload_sha256: row.payload_sha256, card_sha256: row.card_sha256, confirmation: "APPROVE", attested: true };
+    if (heater) body.passphrase = takeSecret(secretField.input);
+    await agentPost(row.id, "approve", body);
+  };
+  reject.onclick = () => agentPost(row.id, "reject", { id: row.id });
+  const heading = h("h3", { tabindex: "-1", text: row.name });
+  const node = h("article", { class: "ac-card" },
+    heading,
+    changed ? h("p", { class: "ac-notice", text: "This proposal changed since you last read it. Read it again and tick the statement again." }) : null,
+    agentLines(row),
+    h("p", { class: "small", text: row.card?.fixed?.notice || "" }),
+    form,
+    expires);
+  return { node, heading, secrets: secretField ? [secretField.input] : [], sync: () => {
+    const left = Math.max(0, Math.ceil((row.expires_at - (state.agent.data?.now || 0)) / 60));
+    expires.textContent = `Proposal ${short}. It expires in about ${left} min.`;
+    sync();
+  } };
+}
+
+const AGENT_STATE_TEXT = {
+  approved: "Approved, not confirmed yet. Home Assistant has not reported the automation as running. VesselStack keeps checking.",
+  applied: "Running in Home Assistant.",
+  cleaning: "Removal is not confirmed yet. VesselStack keeps trying.",
+  undoing: "Off and removal are not confirmed yet. VesselStack keeps trying.",
+};
+
+function activeCard(row) {
+  const card = { row };
+  const short = row.id.slice(0, 8);
+  const heater = row.target_kind === "heater";
+  const guard = row.guard || {};
+  const buttons = [];
+  const secrets = [];
+  const stale = h("p", { class: "ac-notice", text: "Last known. The write service is not answering, so this may be out of date." });
+  const remove = h("button", { type: "button", text: "Remove automation" });
+  const keep = h("button", { type: "button", text: "Keep it" });
+  const sure = h("button", { type: "button", class: "primary", text: heater ? "Switch off and remove" : "Remove" });
+  const offBox = heater ? null : h("input", { type: "checkbox", id: `ac-off-${short}` });
+  if (offBox) offBox.checked = true;
+  const confirm = h("div", { class: "ac-confirm" },
+    h("p", { text: heater ? "This switches the heater off, then removes the automation." : "This removes the automation from Home Assistant." }),
+    offBox ? h("label", { class: "optcheck", for: `ac-off-${short}` }, offBox, h("span", { text: "Also switch it off" })) : null,
+    h("div", { class: "row" }, sure, keep));
+  confirm.hidden = true;
+  remove.onclick = () => { confirm.hidden = false; remove.hidden = true; sure.focus?.(); };
+  keep.onclick = () => { confirm.hidden = true; remove.hidden = false; remove.focus?.(); };
+  sure.onclick = () => {
+    const body = { id: row.id, confirmation: "UNDO" };
+    if (offBox) body.turn_target_off = Boolean(offBox.checked);
+    return agentPost(row.id, "undo", body);
+  };
+  buttons.push(remove, sure);
+  let latch = null;
+  if (heater && guard.latched_at) {
+    const secretField = passphraseField(`ac-reset-${short}`);
+    const reset = h("button", { type: "submit", text: "Reset run limit" });
+    latch = h("form", { class: "ac-latch" },
+      h("p", { class: "warn-text", text: guard.restored ? AGENT_RESTORED : `Run limit reached ${agentTime(guard.latched_at)}. The heater stays off until you reset it.` }),
+      secretField.row, h("div", { class: "row" }, reset));
+    latch.onsubmit = async (event) => {
+      event.preventDefault();
+      if (reset.disabled) return;
+      await agentPost(row.id, "reset-limit", { id: row.id, confirmation: "RESET", passphrase: takeSecret(secretField.input) });
+    };
+    buttons.push(reset);
+    secrets.push(secretField.input);
+  }
+  const lost = heater && guard.guard_note === "lost";
+  const failedOff = heater && (guard.off_failed || state.agent.alarms.has(row.id));
+  const alarm = lost || failedOff ? h("p", { class: "ac-alarm", role: "alert", text: lost ? AGENT_LOST : AGENT_BREAKER }) : null;
+  const note = AGENT_NOTES[guard.guard_note] && !(guard.restored && guard.guard_note === "restored") ? h("p", { class: "warn-text", text: AGENT_NOTES[guard.guard_note] }) : null;
+  const which = h("p", { class: "small", text: `Switch: ${row.target_name ? `${row.target_name} (${row.target_entity})` : row.target_entity}` });
+  const wrongKindText = {
+    needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack is switching it off and removing it.",
+    needs_heater_edited: "This rule acts on a temperature sensor but was not filed as a heater, and it was changed in Home Assistant. VesselStack keeps switching it off and leaves the automation. Delete it in Home Assistant, then remove it here.",
+  }[row.result];
+  const wrongKind = wrongKindText ? h("p", { class: "warn-text", text: wrongKindText }) : null;
+  let line = AGENT_STATE_TEXT[row.status] || "Not running.";
+  if (row.status === "applied" && row.applied_at) line = `Running in Home Assistant. Applied ${agentTime(row.applied_at)}.`;
+  if (lost) line = "State not known. VesselStack keeps sending off.";
+  const used = h("p", { class: "small muted" });
+  const edited = row.result === "edited" ? h("p", { class: "warn-text", text: "It was changed in Home Assistant, so VesselStack left it alone. Delete it in Home Assistant, then remove it here again." }) : null;
+  const heading = h("h3", { tabindex: "-1", text: row.name });
+  const node = h("article", { class: "ac-card" },
+    heading,
+    alarm, stale,
+    which,
+    h("p", { text: line }),
+    used, edited, note, wrongKind, latch,
+    h("details", {}, h("summary", { text: "What was approved" }), agentLines(row)),
+    h("div", { class: "row" }, remove), confirm,
+    h("p", { class: "small muted", text: `Proposal ${short}.` }));
+  const sync = () => {
+    const seconds = card.row.guard?.on_seconds;
+    used.textContent = heater && seconds ? `Run time counted toward the limit: ${Math.round(seconds / 60)} min.` : "";
+    used.hidden = !used.textContent;
+    const lost = agentStopped() || Boolean(card.row.lost);
+    stale.hidden = !lost;
+    const blocked = lost || !state.agent.data?.secure || state.agent.busy.has(row.id);
+    buttons.forEach((button) => { button.disabled = blocked; });
+  };
+  return Object.assign(card, { node, heading, secrets, sync });
+}
+
+// Cards are reused while what they show is unchanged; the list is replaced only when its members change.
+function agentList(container, rows, kind) {
+  const agent = state.agent;
+  const cards = rows.map((row) => {
+    const hashes = `${row.payload_sha256}|${row.card_sha256}`;
+    const key = kind === "pending" ? `${kind}|${hashes}`
+      : `${kind}|${row.status}|${row.result}|${row.guard?.latched_at || 0}|${Boolean(row.guard?.restored)}|${row.guard?.guard_note || ""}|${Boolean(row.guard?.off_failed)}|${agent.alarms.has(row.id)}`;
+    let card = agent.nodes.get(row.id);
+    if (!card || card.key !== key) {
+      const before = agent.seen.get(row.id);
+      const changed = kind === "pending" && before !== undefined && before !== hashes;
+      card = kind === "pending" ? pendingCard(row, changed) : activeCard(row);
+      card.key = key;
+      agent.nodes.set(row.id, card);
+    }
+    card.row = row;
+    agent.seen.set(row.id, hashes);
+    return card;
+  });
+  const ids = kind === "pending" ? "pendingIds" : "activeIds";
+  const shown = cards.map((card) => card.node);
+  if (agent[ids].length !== shown.length || shown.some((node, index) => node !== agent[ids][index])) {
+    const focused = document.activeElement;
+    container.replaceChildren(...shown);
+    agent[ids] = shown;
+    if (focused?.isConnected) focused.focus?.();
+  }
+}
+
+function agentHistory(rows) {
+  // Approvals and removals come first, so that rejected or expired proposals cannot push them off the list.
+  const acted = (row) => (row.applied_at || row.undone_at ? 1 : 0);
+  const items = [...rows].sort((a, b) => acted(b) - acted(a)).map((row) => {
+    const times = [];
+    if (row.applied_at) times.push(`Applied ${agentTime(row.applied_at)}`);
+    if (row.undone_at) times.push(`removed ${agentTime(row.undone_at)}`);
+    if (row.status === "rejected") times.push(`Rejected (proposed ${agentTime(row.created_at)})`);
+    else if (row.status === "failed") times.push(`Did not apply, or was removed before it was confirmed (proposed ${agentTime(row.created_at)})`);
+    else if (row.status === "expired" || row.status === "pending") times.push(`Expired ${agentTime(row.expires_at)}`);
+    return h("li", {}, h("strong", { text: row.name }), h("span", { text: `: ${times.join(", ") || row.status}.` }));
+  });
+  $("#ac-history").replaceChildren(...items.slice(0, 10));
+  $("#ac-history-block").hidden = !items.length;
+}
+
+function renderAgentChanges() {
+  const agent = state.agent;
+  const data = agent.data;
+  if (!data) return;
+  const service = data.service || {};
+  // While the list cannot be read, keep showing what was last known to be running.
+  const fresh = data.proposals || [];
+  const have = new Set(fresh.map((row) => row.id));
+  const kept = data.complete ? [] : agent.rows.filter((row) => !have.has(row.id) && AGENT_GUARDED.includes(row.status)).map((row) => ({ ...row, lost: true }));
+  agent.rows = [...fresh, ...kept];
+  agent.rows.forEach((row) => {
+    if (row.status === "applied") agent.alarms.delete(row.id);  // from here the guard's own flag decides
+    if (row.status === "approved") agent.unconfirmed.add(row.id);
+    else if (agent.unconfirmed.delete(row.id)) {
+      agentSay(row.status === "applied" ? `${row.name}: applied. Home Assistant is running the automation.`
+        : `${row.name}: it was not confirmed as running. Check its status below.`);
+    }
+  });
+  const waiting = agent.rows.filter((row) => row.status === "pending" && row.expires_at > data.now);
+  const active = agent.rows.filter((row) => AGENT_GUARDED.includes(row.status));
+  agentList($("#ac-pending"), waiting, "pending");
+  agentList($("#ac-active"), active, "active");
+  agentHistory(agent.rows.filter((row) => !waiting.includes(row) && !active.includes(row)));
+
+  const problems = data.problems || [];
+  const signature = JSON.stringify(problems);
+  if (signature !== agent.problems) {
+    agent.problems = signature;
+    $("#ac-alerts").replaceChildren(...problems.map((problem) => h("p", { class: problem.level === "danger" ? "ac-alarm" : "ac-problem", text: problem.text })));
+  }
+  const off = ["off", "not_installed"].includes(service.state);
+  const words = { running: "Changes are on.", off: "Changes are off.", not_installed: "This installation does not have the write service yet. Update VesselStack.",
+    stopped: "Changes are on, but the write service is stopped.", unanswered: "Changes are on, but the write service is not answering.", unknown: "The write service could not be checked." };
+  $("#ac-state").textContent = data.job?.running ? `Turning changes ${data.job.action === "enable" ? "on" : "off"}. This can take a few minutes.` : words[service.state] || words.unknown;
+  $("#ac-locked").hidden = Boolean(data.secure);
+  $("#ac-off").hidden = service.state !== "off";
+  $("#ac-token-form").hidden = !(service.state === "off" || (!off && ["missing", "unknown"].includes(service.token)) || service.health?.token === "rejected" || service.health?.token === "missing");
+  $("#ac-enable").hidden = service.state !== "off";
+  // A page reloaded while changes were being turned on or off has not restarted Boat Chat.
+  const job = data.job;
+  $("#ac-restart").hidden = !(job && !job.running && job.restart_chat && job.number !== agent.handled && job.number !== agent.job);
+  $("#ac-disable").hidden = off || service.enabled !== true;
+  const on = service.state === "running" && service.enabled === true;
+  const reading = data.lookups?.tools === "read" && !data.lookups?.paused;
+  $("#ac-propose").hidden = !(on && reading);
+  $("#ac-lookups").hidden = !(on && (data.lookups?.tools === "off" || data.lookups?.paused));
+  $("#ac-empty").hidden = Boolean(waiting.length || active.length) || !data.complete || off;
+  $("#ac-waiting").hidden = !waiting.length;
+  $("#ac-waiting").textContent = waiting.length === 1 ? "1 change is waiting for your approval" : `${waiting.length} changes are waiting for your approval`;
+  if (waiting.some((row) => !agent.announced.has(row.id))) {
+    waiting.forEach((row) => agent.announced.add(row.id));
+    agentSay("A change is waiting for your approval.");
+  }
+  agentSync();
+}
+
+function leaveAgentChanges() {
+  state.agent.on = false;
+  clearTimeout(state.agent.timer);
+  $("#ac-token").value = "";
+  $("#ac-disable-confirm").hidden = true;
+  state.agent.nodes.forEach((card) => card.secrets.forEach((input) => { input.value = ""; }));
+}
+
+function resetAgentChanges() {
+  leaveAgentChanges();
+  state.agent = freshAgent();
+  ["#ac-pending", "#ac-active", "#ac-history", "#ac-alerts"].forEach((id) => $(id).replaceChildren());
+  agentSay("");
+}
+
+async function switchAgentChanges(action) {
+  const result = await agentPost("switch", action, {});
+  if (!result) return;
+  state.agent.job = result.job;
+  agentJob(state.agent.data?.job);
+}
+
+$("#ac-token-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const token = takeSecret($("#ac-token")).trim();
+  if (!token) { agentSay("Paste the token first."); return; }
+  await agentPost("token", "token", { token });
+};
+$("#ac-enable").onclick = () => switchAgentChanges("enable");
+$("#ac-propose").onclick = () => switchAgentChanges("enable");
+const confirmDisable = (show) => { $("#ac-disable-confirm").hidden = !show; };
+$("#ac-disable").onclick = () => { confirmDisable(true); $("#ac-disable-yes").focus(); };
+$("#ac-disable-no").onclick = () => { confirmDisable(false); $("#ac-disable").focus(); };
+$("#ac-disable-yes").onclick = () => { confirmDisable(false); return switchAgentChanges("disable"); };
+$("#ac-check").onclick = () => loadAgentChanges();
+$("#ac-restart").onclick = () => agentRestart(state.agent.data?.job?.number);
+$("#ac-waiting").onclick = () => { $("#ac-title").focus(); $("#ac-title").scrollIntoView(); };
 
 // ---------------------------------------------------------------- Displays tab
 // Pure helpers first (unit-tested), then DOM builders. Every piece of data reaches the page through

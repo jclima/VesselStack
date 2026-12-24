@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
 const nodes = new Map();
 
 const documentListeners = {};
@@ -132,13 +132,13 @@ assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
 assert.match(appSource, /restorable = item\.restorable === true/);
-assert.match(appSource, /\["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
+assert.match(appSource, /\["ai", "displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
 assert.match(appSource, /\/api\/apps\/plan/); assert.match(appSource, /\/api\/apps\/\$\{encodeURIComponent\(id\)\}\/details/);
 assert.doesNotMatch(appSource, /item\.url/);
 assert.match(appSource, /launch_port/); assert.match(appSource, /uptime-kuma/);
-assert.match(appSource, /Other OpenAI-compatible service/);
+assert.match(appSource, /Other compatible service/);
 assert.match(appSource, /https:\/\/provider\.example\/v1/);
 assert.match(appSource, /Your questions and boat data may go to this provider/);
 assert.match(appSource, /Saving does not contact the provider/);
@@ -214,7 +214,7 @@ assert.match(html, /id="lock"[^>]*aria-label="Sign out and forget this device"[^
 assert.match(html, /In Settings, choose Apply saved settings to put your saved changes into effect\./);
 assert.doesNotMatch(html, /\bstyle="/, 'CSP forbids inline styles');
 // The SVG namespace identifier (never fetched) is the one allowed non-local URL.
-assert.doesNotMatch(html + appSource, /https?:\/\/(?!127\.0\.0\.1|github\.com|provider\.example|www\.w3\.org\/2000\/svg")/, 'no external requests');
+assert.doesNotMatch(html + appSource, /https?:\/\/(?!127\.0\.0\.1|github\.com|provider\.example|platform\.claude\.com\/keys\/api-keys\"|platform\.openai\.com\/api-keys\"|console\.x\.ai\/team\/default\/api-keys\"|openrouter\.ai\/keys\"|vercel\.com\/d\?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI\+Gateway\+API\+Keys\"|www\.w3\.org\/2000\/svg")/, 'no external requests');
 assert.doesNotMatch(css, /@import|url\(\s*["']?https?:/, 'no external stylesheet or font requests');
 assert.match(css, /prefers-color-scheme: dark/); assert.match(css, /IBM Plex Mono/);
 assert.doesNotMatch(appSource, /style="/, 'generated markup has no inline styles');
@@ -266,6 +266,13 @@ assert.equal(ui.normalizeToken('CONTROL_PANEL_TOKEN='), '');
   fallback.value = 'local'; ui.updateProviderFields();
   assert.equal(providerRows.AWS_SECRET_ACCESS_KEY.hidden, true);
   assert.equal(providerRows.OPENAI_API_KEY.hidden, false);
+  providerRows.ANTHROPIC_API_KEY = makeNode();
+  node('#setting-ANTHROPIC_API_KEY').closest = () => providerRows.ANTHROPIC_API_KEY;
+  for (const [first, backup, shown] of [['claude_cli', '', true], ['local', 'claude_cli', true], ['anthropic', '', true], ['openai', 'codex_cli', false]]) {
+    primary.value = first; fallback.value = backup; ui.updateProviderFields();
+    assert.equal(providerRows.ANTHROPIC_API_KEY.hidden, !shown, `Anthropic key with ${first} and ${backup || 'no backup'}`);
+  }
+  primary.value = 'openai'; fallback.value = 'local'; ui.updateProviderFields();
   control('AWS_REGION', 'edited', { closest: () => providerRows.AWS_REGION });
   assert.equal(Object.hasOwn(ui.currentSettings(), 'AWS_REGION'), false, 'hidden edits are not submitted');
   formControls.length = 0;
@@ -2140,6 +2147,480 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.syncBindChoice('HOMEASSISTANT_BIND_ADDRESS', { name: 'bind-HOMEASSISTANT_BIND_ADDRESS', value: '0.0.0.0' });
     assert.equal(address.value, '0.0.0.0', 'a saved real value is written as chosen');
     ui.state.config = null;
+  }
+
+  {
+    // ---- Connect your AI ------------------------------------------------------
+    assert.match(html, /<button id="tab-ai" data-tab="ai"[^>]*>[\s\S]*?<span>Connect your AI<\/span><\/button>/);
+    assert.ok(html.indexOf('class="tabs-more-menu"') < html.indexOf('id="tab-ai"'), 'the tab is in the More group');
+    assert.match(html, /<section id="ai" class="tab-panel ai-connect" hidden>/);
+    assert.match(html, /<input id="ai-key" type="password" autocomplete="off"/);
+    assert.match(html, /billed separately from a Claude, ChatGPT or Grok subscription/);
+    assert.match(html, /made-up boat data/);
+    assert.match(html, /restarts Boat Chat[\s\S]*id="ai-save"/, 'the restart is announced before Save');
+    for (const id of ['ai-result', 'ai-save-status', 'ai-lookups-status']) assert.match(html, new RegExp(`id="${id}"[^>]*role="status"`));
+    const block = css.slice(css.indexOf('/* Connect your AI */'), css.indexOf('/* end Connect your AI */'));
+    assert.ok(block.length > 100, 'the page has its own CSS block');
+    assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsl/, 'existing colour variables only');
+
+    const entry = (gateway, id, extra = {}) => ({ gateway, id, tier: 'balanced', input_price: 2, output_price: 10, price_verified: true, price_note: '', labels: [], ...extra });
+    const catalog = { prices_as_of: '2026-12-23', gateways: { anthropic: { default_model: 'claude-sonnet-5-6' }, openai: { default_model: 'gpt-6.2-sol' } },
+      models: [entry('anthropic', 'claude-sonnet-5-6'), entry('anthropic', 'claude-haiku-5-5', { tier: 'budget', labels: ['recommended_questions'] }),
+        entry('openai', 'gpt-6.2-sol', { input_price: null, output_price: null, price_verified: false })] };
+    const config = (ai = {}) => ({ sections: [], fields: [], values: {}, ai: { catalog, tools: 'off', keys_set: {}, provider: 'local', model: '', base_url: '', ollama_address: '', ...ai } });
+    const calls = [];
+    let testReply = { ok: true, tools_worked: true, code: '', message: 'Connected.' };
+    let saveFails = false;
+    let restartState = 'succeeded';
+    let operationId = 100;
+    let saved = config();
+    const reply = async (path, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push({ path, body });
+      if (path === '/api/ai/test') return ok(typeof testReply === 'function' ? await testReply() : testReply);
+      if (path === '/api/config') {
+        if (saveFails) return { ok: false, status: 400, json: async () => ({ error: 'Choose a model.' }) };
+        const settings = body.settings;
+        const ai = { ...saved.ai };
+        if (settings.BOAT_CHAT_PROVIDER) Object.assign(ai, { provider: settings.BOAT_CHAT_PROVIDER, model: settings.BOAT_CHAT_MODEL });
+        if (settings.ANTHROPIC_API_KEY) ai.keys_set = { anthropic: true };
+        if (settings.BOAT_CHAT_AGENT_TOOLS) ai.tools = settings.BOAT_CHAT_AGENT_TOOLS;
+        saved = config(ai);
+        return ok({ configuration: saved, backup: '/example/backup' });
+      }
+      if (path === '/api/component') return ok({ id: (operationId += 1), state: restartState, label: 'restart boat-chat' });
+      return new Promise(() => {}); // status polling stays out of the way
+    };
+    const paths = () => calls.map((item) => item.path).filter((path) => path !== '/api/status');
+    const key = node('#ai-key');
+    node('#s-ai-provider').querySelectorAll = () => [];
+    ['BOAT_LOA_M', 'BOAT_BEAM_M'].forEach((name) => { node('#setting-' + name).closest = () => null; });
+    const open = (ai) => {
+      formControls.length = 0; clearBoxes.length = 0; calls.length = 0;
+      ui.state.token = 'tab-token'; ui.state.busy = false; ui.state.pendingOperation = null; ui.state.ai = ui.freshAi();
+      key.value = ''; saved = config(ai); ui.state.config = saved; ui.renderConfiguration(saved);
+    };
+    const pick = (value) => { node('#ai-gateway').value = value; node('#ai-gateway').onchange(); };
+    const typeKey = (value) => { key.value = value; key.oninput(); };
+    const submit = async () => { await node('#ai-form').onsubmit({ preventDefault() {} }); };
+    const offered = () => !node('#ai-lookups-on').hidden;
+    fetchImpl = reply; node('#apps').hidden = true; node('#backups').hidden = true;
+    context.location.protocol = 'https:';
+
+    // Model choice, price date, unverified price and the Recommended label.
+    open();
+    assert.equal(node('#ai-test').disabled, true, 'nothing to test before a service is chosen');
+    pick('anthropic');
+    const models = () => node('#ai-model-choice').children.map((option) => option.textContent).join('|');
+    assert.equal(node('#ai-model-choice').value, 'claude-sonnet-5-6');
+    assert.match(node('#ai-model-detail').textContent, /\$2 in and \$10 out per million tokens, as listed on 2026-12-23/);
+    assert.doesNotMatch(node('#ai-model-detail').textContent, /Recommended/);
+    assert.equal((models().match(/Recommended for questions/g) || []).length, 1, 'only the labelled model says Recommended');
+    assert.match(node('#ai-key-label').textContent, /Claude \(Anthropic\)/);
+    assert.equal(node('#ai-key-link').href, 'https://platform.claude.com/keys/api-keys');
+    pick('openai');
+    assert.match(node('#ai-model-detail').textContent, /Price not confirmed/);
+    assert.doesNotMatch(node('#ai-model-detail').textContent, /null|\$/);
+    assert.match(node('#ai-key-label').textContent, /ChatGPT models \(OpenAI\)/);
+    pick('ollama');
+    assert.equal(node('#ai-key-row').hidden, true);
+    assert.equal(node('#ai-model-choice-row').hidden, true);
+    assert.equal(node('#ai-model-other-row').hidden, false);
+    pick('openai_compatible');
+    assert.equal(node('#ai-address-row').hidden, false);
+    assert.equal(node('#ai-key-label').textContent, '3. API key');
+
+    // Plain HTTP on boat Wi-Fi locks the key, Test, Save and the lookup switches.
+    const host = context.location.hostname;
+    context.location.protocol = 'http:'; context.location.hostname = '192.0.2.10';
+    open({ tools: 'read', provider: 'anthropic', model: 'claude-sonnet-5-6', keys_set: { anthropic: true } });
+    assert.deepEqual([key.disabled, node('#ai-test').disabled, node('#ai-save').disabled, node('#ai-lookups-off').disabled], [true, true, true, true]);
+    assert.equal(node('#ai-locked').hidden, false);
+    context.location.protocol = 'https:'; context.location.hostname = host;
+
+    // A saved key is tested without typing it, and a pasted Bearer prefix is removed.
+    open({ provider: 'anthropic', model: 'claude-sonnet-5-6', keys_set: { anthropic: true } });
+    assert.equal(node('#ai-test').disabled, false);
+    await submit();
+    assert.equal('api_key' in calls[0].body, false);
+    typeKey('sk bad'); assert.equal(node('#ai-test').disabled, true);
+    typeKey('  Bearer sk-example-1 '); calls.length = 0; await submit();
+    assert.equal(calls[0].body.api_key, 'sk-example-1');
+    assert.match(node('#ai-result').textContent, /Passed\. Connected\./);
+    assert.match(node('#ai-result').textContent, /claude-sonnet-5-6/);
+
+    // Test, Save, restart, then the offer.
+    open(); pick('anthropic'); typeKey('sk-example-1');
+    assert.equal(offered(), false);
+    await submit();
+    assert.equal(offered(), false, 'a passed test alone does not offer lookups');
+    await node('#ai-save').onclick();
+    assert.deepEqual(paths(), ['/api/ai/test', '/api/config', '/api/component']);
+    assert.deepEqual(calls[1].body.settings, { BOAT_CHAT_PROVIDER: 'anthropic', BOAT_CHAT_MODEL: 'claude-sonnet-5-6', ANTHROPIC_API_KEY: 'sk-example-1' });
+    assert.deepEqual(calls[2].body, { component: 'boat-chat', action: 'restart' });
+    assert.equal(key.value, '', 'the key is cleared after Save');
+    assert.equal(offered(), true);
+    assert.equal(node('#ai-lookups-later').hidden, false);
+    assert.equal(node('#ai-lookups-explain').hidden, false, 'what leaves the boat is explained with the offer');
+    node('#ai-lookups-later').onclick();
+    assert.equal(node('#ai-lookups-later').hidden, true);
+    assert.equal(offered(), true, 'the switch stays after Not now');
+
+    // Turning them on and off again are each one click, one save and one restart.
+    calls.length = 0; await node('#ai-lookups-on').onclick();
+    assert.deepEqual(paths(), ['/api/config', '/api/component']);
+    assert.deepEqual(calls[0].body.settings, { BOAT_CHAT_AGENT_TOOLS: 'read' });
+    assert.equal(node('#ai-lookups-off').hidden, false);
+    assert.equal(offered(), false);
+    calls.length = 0; await node('#ai-lookups-off').onclick();
+    assert.deepEqual(calls[0].body.settings, { BOAT_CHAT_AGENT_TOOLS: 'off' });
+    assert.equal(calls[1].path, '/api/component');
+    assert.equal(node('#ai-lookups-later').hidden, true, 'turning lookups off does not ask to turn them on again');
+    assert.equal(node('#ai-save-status').textContent, '', 'the earlier save message is cleared');
+
+    // Lookups that are already on (read or propose) can be turned off without a test.
+    open({ tools: 'propose' });
+    assert.equal(node('#ai-lookups-off').hidden, false);
+    assert.doesNotMatch(html + appSource, /BOAT_CHAT_AGENT_TOOLS: "propose"/);
+
+    // Changing the key, the model or the service after a pass voids it.
+    open(); pick('anthropic'); typeKey('sk-example-1'); await submit();
+    typeKey('sk-example-2');
+    assert.match(node('#ai-result').textContent, /changed/i);
+    await node('#ai-save').onclick();
+    assert.equal(offered(), false, 'a changed key was never tested');
+    open({ keys_set: { anthropic: true, openai: true } }); pick('anthropic'); typeKey('sk-example-1');
+    pick('openai');
+    assert.equal(key.value, '', 'a key typed for one service is not carried to another');
+
+    // A change while the test is running discards its result.
+    open(); pick('anthropic'); typeKey('sk-example-1');
+    testReply = async () => { typeKey('sk-example-9'); return { ok: true, tools_worked: true, message: 'Connected.' }; };
+    await submit();
+    assert.doesNotMatch(node('#ai-result').textContent, /Passed/);
+    await node('#ai-save').onclick();
+    assert.equal(offered(), false);
+    testReply = { ok: false, tools_worked: false, code: 'auth', message: 'The service refused the key.' };
+    open(); pick('anthropic'); typeKey('sk-example-1'); await submit();
+    assert.match(node('#ai-result').textContent, /Test failed\. The service refused the key\./);
+    await node('#ai-save').onclick();
+    assert.equal(offered(), false, 'saving after a failed test offers nothing');
+    testReply = { ok: true, tools_worked: true, message: 'Connected.' };
+
+    // Leaving the tab clears a typed key, and its pass with it.
+    open({ keys_set: { anthropic: true } }); pick('anthropic'); typeKey('sk-example-1'); await submit();
+    ui.selectTab('maintenance');
+    assert.equal(key.value, '');
+    await node('#ai-save').onclick();
+    assert.equal(offered(), false);
+
+    // A failed save keeps the key and restarts nothing.
+    open(); pick('anthropic'); typeKey('sk-example-1'); saveFails = true; await node('#ai-save').onclick(); saveFails = false;
+    assert.deepEqual(paths(), ['/api/config']);
+    assert.equal(key.value, 'sk-example-1');
+    assert.match(node('#ai-save-status').textContent, /Nothing was saved/);
+
+    // A failed restart says so, offers nothing and can be retried.
+    let titleFocused = 0; node('#ai-lookups-title').focus = () => { titleFocused += 1; };
+    open(); pick('anthropic'); typeKey('sk-example-1'); await submit(); restartState = 'failed'; await node('#ai-save').onclick();
+    assert.match(node('#ai-save-status').textContent, /has not restarted/);
+    assert.equal(node('#ai-restart').hidden, false);
+    assert.equal(offered(), false);
+    restartState = 'succeeded'; context.document.activeElement = context.document.body; ui.state.busy = false; ui.state.pendingOperation = null; await node('#ai-restart').onclick();
+    assert.equal(node('#ai-restart').hidden, true);
+    assert.equal(offered(), true);
+    assert.equal(titleFocused > 0, true, 'focus moves to the offer once Boat Chat has restarted');
+
+    // Lookups that are on do not follow the owner to a new destination unasked.
+    const note = () => node('#ai-save-lookups').textContent;
+    const running = { tools: 'read', provider: 'ollama', model: 'example-model', keys_set: { anthropic: true } };
+    open(running);
+    assert.equal(note(), '', 'the saved service keeps lookups');
+    pick('anthropic');
+    assert.match(note(), /also turns boat lookups off/);
+    calls.length = 0; await node('#ai-save').onclick();
+    assert.equal(calls[0].body.settings.BOAT_CHAT_AGENT_TOOLS, 'off');
+    assert.match(node('#ai-save-status').textContent, /Boat lookups are off/);
+    assert.equal(offered(), false, 'no offer without a passed test');
+    open(running); pick('anthropic'); await submit(); await node('#ai-save').onclick();
+    assert.equal(offered(), true, 'offered again after a passed test');
+    // The same destination with another model keeps them; a new address does not.
+    open({ tools: 'read', provider: 'anthropic', model: 'claude-sonnet-5-6', keys_set: { anthropic: true } });
+    assert.equal(note(), '');
+    calls.length = 0; await node('#ai-save').onclick();
+    assert.equal('BOAT_CHAT_AGENT_TOOLS' in calls[0].body.settings, false);
+    open({ tools: 'read', provider: 'openai_compatible', model: 'example-model', base_url: 'https://one.example/v1' });
+    assert.equal(note(), '');
+    node('#ai-base-url').value = 'https://two.example/v1'; node('#ai-base-url').oninput();
+    assert.match(note(), /also turns boat lookups off/);
+    // Lookups agreed for another service show as paused, and turning them on only asks the server to agree.
+    open({ tools: 'read', provider: 'xai', model: 'example-model', keys_set: { xai: true }, paused: true });
+    assert.match(node('#ai-lookups-state').textContent, /paused/);
+    assert.equal(node('#ai-lookups-on').hidden, false);
+    assert.equal(node('#ai-lookups-on').textContent, 'Turn on for this service');
+    calls.length = 0; await node('#ai-lookups-on').onclick();
+    assert.deepEqual({ ...calls[0].body.settings }, { BOAT_CHAT_AGENT_DESTINATION: 'confirm' });
+    open({ tools: 'read', provider: 'xai', model: 'example-model', keys_set: { xai: true } });
+    assert.doesNotMatch(node('#ai-lookups-state').textContent, /paused/);
+    // Lookups cannot be turned on for a service that needs a key when none is saved.
+    open({ tools: 'read', provider: 'xai', model: 'example-model', paused: true, key_missing: true });
+    assert.equal(node('#ai-lookups-on').disabled, true);
+    assert.match(node('#ai-lookups-state').textContent, /needs an API key for Grok \(xAI\), and none is saved/);
+    assert.doesNotMatch(node('#ai-lookups-state').textContent, /then turn them on/);
+    calls.length = 0; await node('#ai-lookups-on').onclick();
+    assert.deepEqual(paths(), [], 'nothing is saved');
+    assert.equal(node('#ai-lookups-off').disabled, false, 'lookups can still be turned off');
+    typeKey('sk-example-1');
+    assert.equal(node('#ai-lookups-on').disabled, true, 'a typed key is not a saved key');
+    for (const provider of ['ollama', 'openai_compatible', 'xai']) {
+      open({ tools: 'read', provider, model: 'example-model', paused: true, key_missing: false });
+      assert.equal(node('#ai-lookups-on').disabled, false, `${provider} can be turned on`);
+    }
+    assert.match(html, /id="ai-lookups-on"[^>]*aria-describedby="ai-lookups-state"/);
+    assert.match(html, /your boat's name, MMSI and call sign unless you chose to share them/);
+
+    // Unsaved Settings edits are never thrown away by saving here.
+    open(); pick('anthropic'); typeKey('sk-example-1');
+    ui.state.config = { ...ui.state.config, fields: [{ key: 'BOAT_NAME', kind: 'text', label: 'Name', choices: [] }], values: { BOAT_NAME: 'Example Boat' } };
+    control('BOAT_NAME', 'Another');
+    await node('#ai-save').onclick();
+    assert.deepEqual(paths(), []);
+    assert.match(node('#ai-save-status').textContent, /unsaved changes/i);
+    formControls.length = 0;
+
+    ui.state.token = ''; ui.state.config = null; ui.state.ai = ui.freshAi();
+  }
+
+  // ------------------------------------------------ Changes (Connect your AI): approvals, undo and reset
+  {
+    const ui = context.__ui;
+    const calls = [];
+    const heater = (extra = {}) => ({
+      id: 'a'.repeat(32), status: 'pending', created_at: 1800000000, expires_at: 1800000900, revision: 1, result: '',
+      target_kind: 'heater', target_entity: 'switch.example_heater', name: 'Example heater', applied_at: null, undone_at: null,
+      payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64),
+      card: { fixed: { title: 'Example heater', target_kind: 'heater', lines: ['Name: <img src=x onerror=alert(1)>'],
+        attestation: 'This switch powers only an electric heater. It has its own thermostat and over-temperature cut-off. It is safe to lose power at any moment.', notice: 'fictional notice' },
+        live: { reading: '50 °F', read_at: '2027-01-15T08:00:00Z' } },
+      guard: { latched_at: null, on_seconds: 0, run_open: false, off_failed: false, guard_note: '' }, ...extra });
+    const overview = (extra = {}) => ({
+      service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: { limited_loads: 'on' } },
+      secure: true, token_allowed: true, passphrase_set: true, now: 1800000010, complete: true, problems: [], job: null,
+      lookups: { tools: 'propose', paused: false }, proposals: [heater()], ...extra });
+    let next = overview();
+    let reply = { ok: true, json: async () => ({ ok: true, message: 'Applied.', record: heater({ status: 'applied' }) }) };
+    let held = null;
+    fetchImpl = async (path, options = {}) => {
+      calls.push({ path, body: options.body ? JSON.parse(options.body) : null, method: options.method || 'GET' });
+      if (path === '/api/agent/changes') return { ok: true, json: async () => next };
+      if (held) await held;
+      return reply;
+    };
+    const posts = () => calls.filter((item) => item.method === 'POST');
+    ui.state.token = 'x';
+    ui.resetAgentChanges();
+    const pane = (id) => node(id).children;
+    const found = (id, predicate) => pane(id).flatMap((child) => (child.find ? child.find(predicate) : []));
+    const text = (id) => pane(id).map(allText).join(' ');
+    const button = (id, label) => found(id, (el) => el.tagName === 'button' && el.textContent === label)[0];
+    const box = (id) => found(id, (el) => el.tagName === 'input' && el.getAttribute('type') === 'checkbox')[0];
+    const secret = (id) => found(id, (el) => el.tagName === 'input' && el.getAttribute('type') === 'password')[0];
+    const tick = (on = true) => { box('#ac-pending').checked = on; box('#ac-pending').onchange(); };
+    const submit = () => found('#ac-pending', (el) => el.tagName === 'form')[0].onsubmit({ preventDefault() {} });
+    const load = async (value) => { next = value || next; await ui.loadAgentChanges(); };
+
+    await load(overview());
+    assert.match(text('#ac-pending'), /<img src=x onerror=alert\(1\)>/, 'service text is shown as text');
+    assert.match(text('#ac-pending'), /It has its own thermostat and over-temperature cut-off/);
+    assert.match(text('#ac-pending'), /50 °F/);
+    let approve = button('#ac-pending', 'Approve');
+    assert.equal(approve.disabled, true, 'Approve waits for the tick');
+    await submit();
+    assert.equal(posts().length, 0);
+    tick();
+    assert.equal(approve.disabled, false);
+    assert.ok(secret('#ac-pending'), 'a heater asks for the passphrase');
+
+    // A poll keeps the tick and the typed passphrase.
+    secret('#ac-pending').value = 'example passphrase';
+    await load(overview({ now: 1800000020 }));
+    assert.equal(box('#ac-pending').checked, true);
+    assert.equal(secret('#ac-pending').value, 'example passphrase');
+    assert.equal(button('#ac-pending', 'Approve'), approve);
+
+    // Two presses send one approval, with the hashes on the card, and the passphrase does not stay.
+    let release; held = new Promise((resolve) => { release = resolve; });
+    const first = submit();
+    const second = submit();
+    assert.equal(secret('#ac-pending').value, '', 'the passphrase field is cleared at once');
+    assert.equal(approve.disabled, true);
+    release(); held = null; await first; await second;
+    assert.equal(posts().length, 1);
+    assert.deepEqual(posts()[0], { path: '/api/agent/changes/approve', method: 'POST', body: { id: 'a'.repeat(32), payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), confirmation: 'APPROVE', attested: true, passphrase: 'example passphrase' } });
+    assert.doesNotMatch(JSON.stringify(ui.state.agent), /example passphrase/);
+    assert.match(node('#ac-status').textContent, /Applied/);
+
+    // A changed card is shown again, unticked, and is never approved by itself.
+    ui.resetAgentChanges(); await load(overview()); calls.length = 0;
+    tick(); secret('#ac-pending').value = 'example passphrase';
+    const changed = heater({ card_sha256: 'd'.repeat(64), revision: 2 });
+    reply = { ok: false, status: 409, json: async () => ({ error: 'This proposal changed since you read it. Read it again, tick the statement again, then approve.', reason: 'changed', record: changed }) };
+    next = overview({ proposals: [changed] });
+    await submit();
+    assert.equal(posts().length, 1, 'no retry');
+    assert.equal(box('#ac-pending').checked || false, false);
+    assert.equal(button('#ac-pending', 'Approve').disabled, true);
+    assert.match(text('#ac-pending'), /changed since you last read it/i);
+    assert.match(node('#ac-status').textContent, /Read it again/);
+
+    // Without a secure page or a passphrase there is no approval.
+    for (const [extra, why] of [[{ secure: false }, /secure Control Panel/], [{ passphrase_set: false }, /passphrase in Settings/], [{ service: { ...overview().service, health: { limited_loads: 'off' } } }, /Heater approvals are off/]]) {
+      ui.resetAgentChanges(); await load(overview(extra)); tick();
+      assert.equal(button('#ac-pending', 'Approve').disabled, true, String(why));
+      assert.match(text('#ac-pending'), why);
+    }
+    // Another load takes no passphrase.
+    const other = heater({ target_kind: 'other' });
+    reply = { ok: true, json: async () => ({ ok: true, message: 'Not confirmed yet.', record: other }) };
+    ui.resetAgentChanges(); await load(overview({ proposals: [other] })); calls.length = 0; tick();
+    assert.equal(secret('#ac-pending'), undefined);
+    await submit();
+    assert.equal('passphrase' in posts()[0].body, false);
+    assert.match(node('#ac-status').textContent, /Not confirmed yet/);
+
+    // A heater that did not switch off is shown red with the breaker sentence; removal has no leave-on choice.
+    const stuck = heater({ status: 'applied', applied_at: 1800000000, guard: { ...heater().guard, off_failed: true } });
+    ui.resetAgentChanges(); await load(overview({ proposals: [stuck] })); calls.length = 0;
+    const alarm = found('#ac-active', (el) => el.getAttribute('class') === 'ac-alarm')[0];
+    assert.match(alarm.textContent, /Switch it off at the breaker\./);
+    assert.equal(alarm.getAttribute('role'), 'alert');
+    button('#ac-active', 'Remove automation').onclick();
+    assert.equal(box('#ac-active'), undefined, 'no leave-on choice for a heater');
+    assert.equal(posts().length, 0, 'removal takes a second press');
+    reply = { ok: false, status: 409, json: async () => ({ error: 'The heater did not confirm off. Switch it off at the breaker.', reason: 'off_unconfirmed' }) };
+    await button('#ac-active', 'Switch off and remove').onclick();
+    assert.deepEqual(posts()[0].body, { id: 'a'.repeat(32), confirmation: 'UNDO' });
+    assert.match(node('#ac-status').textContent, /breaker/);
+
+    // Latched: reset needs the passphrase.
+    ui.resetAgentChanges(); await load(overview({ proposals: [heater({ status: 'applied', applied_at: 1800000000, guard: { ...heater().guard, latched_at: 1800000000 } })] })); calls.length = 0;
+    assert.match(text('#ac-active'), /Run limit reached/);
+    reply = { ok: true, json: async () => ({ ok: true, message: 'Run limit reset.' }) };
+    secret('#ac-active').value = 'example passphrase';
+    const reset = found('#ac-active', (el) => el.tagName === 'form')[0].onsubmit({ preventDefault() {} });
+    assert.equal(secret('#ac-active').value, '');
+    await reset;
+    assert.deepEqual(posts()[0], { path: '/api/agent/changes/reset-limit', method: 'POST', body: { id: 'a'.repeat(32), confirmation: 'RESET', passphrase: 'example passphrase' } });
+    assert.ok(button('#ac-active', 'Remove automation'));
+
+    // A lost heater alert appears and clears in an open panel, with no reload.
+    const guarded = (guard) => overview({ proposals: [heater({ status: 'applied', applied_at: 1800000000, guard: { ...heater().guard, ...guard } })] });
+    const alarms = () => found('#ac-active', (el) => el.getAttribute('class') === 'ac-alarm');
+    ui.resetAgentChanges(); await load(guarded({}));
+    assert.equal(alarms().length, 0);
+    await load(guarded({ guard_note: 'lost' }));
+    assert.match(alarms()[0].textContent, /cannot see this heater/);
+    await load(guarded({}));
+    assert.equal(alarms().length, 0);
+    assert.doesNotMatch(text('#ac-active'), /State not known/);
+    await load(guarded({ guard_note: 'edited' }));
+    assert.match(text('#ac-active'), /changed in Home Assistant/);
+
+    // A row from a backup says so, not that it reached its run limit.
+    await load(guarded({ latched_at: 1800000000, guard_note: 'restored', restored: true }));
+    assert.match(text('#ac-active'), /This came back from a backup, so it stays off until you reset it\./);
+    assert.doesNotMatch(text('#ac-active'), /Run limit reached/);
+    assert.ok(secret('#ac-active'), 'reset still takes the passphrase');
+    await load(guarded({ latched_at: 1800000000, guard_note: 'run_limit', restored: false }));
+    assert.match(text('#ac-active'), /Run limit reached/);
+
+    // A changed rule that was not filed as a heater is flagged.
+    await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater_edited' })] }));
+    assert.match(text('#ac-active'), /keeps switching it off and leaves the automation/);
+
+    // Another load may be left as it is or switched off.
+    ui.resetAgentChanges(); await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', applied_at: 1800000000 })] })); calls.length = 0;
+    button('#ac-active', 'Remove automation').onclick();
+    box('#ac-active').checked = false;
+    await button('#ac-active', 'Remove').onclick();
+    assert.deepEqual(posts()[0].body, { id: 'a'.repeat(32), confirmation: 'UNDO', turn_target_off: false });
+
+    // Heaters in states that are not finished say so, and can still be removed.
+    for (const [status, words] of [['approved', /not confirmed yet/i], ['cleaning', /Removal is not confirmed/], ['undoing', /Off and removal are not confirmed/]]) {
+      ui.resetAgentChanges(); await load(overview({ proposals: [heater({ status })] }));
+      assert.match(text('#ac-active'), words, status);
+      assert.ok(button('#ac-active', 'Remove automation'), status);
+    }
+    // History shows approvals and removals with their times.
+    ui.resetAgentChanges(); await load(overview({ proposals: [heater({ status: 'undone', applied_at: 1800000000, undone_at: 1800000600 })] }));
+    assert.match(text('#ac-history'), /Example heater.*Applied .*removed /);
+    assert.equal(text('#ac-active'), '');
+
+    // A stopped service: the last known heaters stay, with nothing to press.
+    ui.resetAgentChanges(); await load(overview({ proposals: [heater({ status: 'applied', applied_at: 1800000000 })] }));
+    await load(overview({ proposals: [], complete: false, service: { ...overview().service, state: 'stopped' }, problems: [{ level: 'danger', text: 'The write service is stopped. A heater it was running turns off.' }] }));
+    assert.match(text('#ac-alerts'), /write service is stopped/);
+    assert.match(text('#ac-active'), /Last known/);
+    assert.equal(button('#ac-active', 'Remove automation').disabled, true);
+
+    // Off: the explanation, the token and the button to turn it on. The token is sent once and cleared.
+    ui.resetAgentChanges(); await load(overview({ proposals: [], service: { state: 'off', installed: true, enabled: false, running: false, token: 'missing', health: null }, lookups: { tools: 'read', paused: false } }));
+    assert.equal(node('#ac-off').hidden, false);
+    assert.equal(node('#ac-token-form').hidden, false);
+    assert.equal(node('#ac-enable').disabled, true, 'a token is needed first');
+    assert.equal(node('#ac-disable').hidden, true);
+    calls.length = 0; node('#ac-token').value = 'fictional-token';
+    reply = { ok: true, json: async () => ({ ok: true, message: 'Token saved.' }) };
+    const saving = node('#ac-token-form').onsubmit({ preventDefault() {} });
+    assert.equal(node('#ac-token').value, '');
+    await saving;
+    assert.deepEqual(posts(), [{ path: '/api/agent/changes/token', method: 'POST', body: { token: 'fictional-token' } }]);
+    node('#ac-token').value = 'left-behind'; ui.leaveAgentChanges();
+    assert.equal(node('#ac-token').value, '');
+    for (const phrase of [/approve it here/i, /administrator/, /turns off and stays off/, /own thermostat and over-temperature cut-off/, /AGENT_WRITE_LIMITED_LOADS/, /automations\.yaml/]) {
+      assert.match(html.slice(html.indexOf('id="ac-off"'), html.indexOf('id="ac-enable"')), phrase, 'explained before the button');
+    }
+    assert.match(html, /id="ac-status"[^>]*role="status"/);
+    assert.match(html, /id="ac-token" type="password" autocomplete="off"/);
+    assert.match(css, /\.ac-alarm\{[^}]*var\(--red\)/);
+    // A poll that only moves the run time keeps the card; a kept heater is marked and locked.
+    const running = (seconds) => heater({ status: 'applied', applied_at: 1800000000, guard: { ...heater().guard, latched_at: 1800000000, on_seconds: seconds } });
+    ui.resetAgentChanges(); await load(overview({ proposals: [running(600)] }));
+    secret('#ac-active').value = 'half typed';
+    await load(overview({ proposals: [running(900)] }));
+    assert.equal(secret('#ac-active').value, 'half typed');
+    assert.match(text('#ac-active'), /15 min/);
+    await load(overview({ proposals: [], complete: false }));
+    assert.equal(button('#ac-active', 'Remove automation').disabled, true);
+    assert.equal(found('#ac-active', (el) => el.getAttribute('class') === 'ac-notice')[0].hidden, false);
+    // An unconfirmed approval is announced when it resolves.
+    ui.resetAgentChanges(); await load(overview({ proposals: [heater({ status: 'approved' })] }));
+    await load(overview({ proposals: [heater({ status: 'applied', applied_at: 1800000000 })] }));
+    assert.match(node('#ac-status').textContent, /Example heater: applied/);
+    // Rejected proposals do not push an approval out of the history.
+    const rejected = Array.from({ length: 12 }, (_, i) => heater({ id: String(i).padStart(32, '0'), status: 'rejected', name: 'Rejected one' }));
+    ui.resetAgentChanges(); await load(overview({ proposals: [...rejected, heater({ status: 'undone', applied_at: 1800000000, undone_at: 1800000600, name: 'Old approval' })] }));
+    assert.match(text('#ac-history'), /Old approval/);
+    // A page reloaded during turn on still offers the Boat Chat restart.
+    ui.resetAgentChanges(); await load(overview({ proposals: [], job: { number: 3, action: 'enable', running: false, ok: true, message: 'Changes are on.', restart_chat: true } }));
+    assert.equal(node('#ac-restart').hidden, false);
+    calls.length = 0; await node('#ac-restart').onclick();
+    assert.deepEqual(posts().map((item) => item.path), ['/api/component']);
+    assert.equal(node('#ac-restart').hidden, true);
+    // Turning changes off takes a second press, because it removes heater automations. A finished job that
+    // changed Boat Chat's mode restarts Boat Chat.
+    ui.resetAgentChanges(); await load(overview({ proposals: [] })); calls.length = 0;
+    node('#ac-disable').onclick();
+    assert.equal(node('#ac-disable-confirm').hidden, false);
+    assert.equal(posts().length, 0);
+    reply = { ok: true, json: async () => ({ ok: true, job: 7, message: 'Turning changes off.' }) };
+    next = overview({ proposals: [], job: { number: 7, action: 'disable', running: false, ok: true, message: 'Changes are off.', restart_chat: true } });
+    ui.state.pendingOperation = null; ui.state.busy = false; ui.state.ai = ui.freshAi();  // the restart above is still running
+    await node('#ac-disable-yes').onclick();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(posts().map((item) => [item.path, item.body]), [['/api/agent/changes/disable', {}], ['/api/component', { component: 'boat-chat', action: 'restart' }]]);
+    assert.match(html, /id="ac-disable-confirm"[^>]*hidden[\s\S]*?removes every heater automation/);
+    ui.resetAgentChanges(); ui.state.token = '';
   }
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

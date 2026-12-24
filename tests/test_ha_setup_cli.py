@@ -25,6 +25,10 @@ TOKEN = "test-token-0123456789"
 TWIN = (ROOT / "tests/fixtures/signalk-self-twin.json").read_bytes()
 DOCKED = (ROOT / "tests/fixtures/signalk-self-single-docked.json").read_bytes()
 
+# The write service's helpers have their own tests (test_agent_write_install.py).
+AGENT_STUBS = 'agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }\n'
+
+
 
 class FakeSignalK:
     """Serves one vessels/self document; remembers the Authorization header it saw."""
@@ -752,7 +756,7 @@ class ControllerTests(unittest.TestCase):
 
     def sh(self, body, env=None):
         script = (f'set -euo pipefail\necho $$ > "$BASE/shpid"\nrm -f "$BASE/ncheck"\nSYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_DATA="{self.data}"\nVESSELSTACK_ROOT="{self.vroot}"\n'
-                  'COMPOSE=(docker)\nusage() { echo usage >&2; }\n' + REGION + "\n" + body + "\n")
+                  + AGENT_STUBS + 'COMPOSE=(docker)\nusage() { echo usage >&2; }\n' + REGION + "\n" + body + "\n")
         return subprocess.run([BASH, "-c", script], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                               env={**self.env, **(env or {})}, timeout=120)
 

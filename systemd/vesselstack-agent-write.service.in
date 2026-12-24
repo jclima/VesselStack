@@ -1,0 +1,52 @@
+[Unit]
+Description=VesselStack write service for approved Home Assistant changes
+# After docker.service: systemd then stops this service before Docker at shutdown, so it can still
+# turn a heater off.
+After=docker.service network.target boot-vesselstack-restore.service
+ConditionPathExists=@TOKEN_FILE@
+
+[Service]
+Type=simple
+User=vesselstack-write
+Group=vesselstack-write
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=AGENT_WRITE_HA_URL=@HA_URL@
+Environment=AGENT_WRITE_SOCKET=/run/vesselstack-agent-write/agent-write.sock
+Environment=AGENT_WRITE_SUBMIT_UIDS=@CHAT_UID@
+Environment=AGENT_WRITE_APPROVE_UIDS=0
+Environment=AGENT_WRITE_LIMITED_LOADS=@LIMITED_LOADS@
+LoadCredential=ha-token:@TOKEN_FILE@
+ExecStart=/usr/bin/python3 @VESSELSTACK_ROOT@/agent-write/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+# Only Boat Chat's group may reach the socket; root can anyway. The directory is made here, not with
+# RuntimeDirectory=, which would give it back to this service's group. The service gets no other group.
+ExecStartPre=+/usr/bin/install -d -m 0750 -o vesselstack-write -g @CHAT_GROUP@ /run/vesselstack-agent-write
+ReadWritePaths=-/run/vesselstack-agent-write
+StateDirectory=vesselstack-agent-write
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-@VESSELSTACK_ROOT@/config -@VESSELSTACK_DATA@
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+SystemCallArchitectures=native
+UMask=0077
+MemoryHigh=64M
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

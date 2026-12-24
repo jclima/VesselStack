@@ -11,6 +11,8 @@ FUNCTIONS = CONTROLLER.split("\ncomponent_versions_helper() {", 1)[1].split("\n#
 BACKUP_FUNCTIONS = CONTROLLER[CONTROLLER.index("\nexisting_ancestor() {"):CONTROLLER.index("\n# flush_backup_files")]
 HARNESS = r'''
 set -euo pipefail
+# The write service helpers have their own tests.
+agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }
 ROOT=$REPO
 VESSELSTACK_ROOT=$REPO
 ENV_FILE=$FIXTURE/vesselstack.env

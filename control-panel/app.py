@@ -57,6 +57,15 @@ from common import apps_catalog as apps_catalog_module, gateway, port_plan, env_
 APP_GRANTS = gateway.Grants()
 
 try:
+    import agent_changes
+except ImportError:
+    _changes_spec = importlib.util.spec_from_file_location("vesselstack_agent_changes",
+                                                           Path(__file__).with_name("agent_changes.py"))
+    assert _changes_spec and _changes_spec.loader
+    agent_changes = importlib.util.module_from_spec(_changes_spec)
+    _changes_spec.loader.exec_module(agent_changes)
+
+try:
     from equipment import discover as equipment_discover, setup_observations, display_reading, discover_signalk
     from equipment import read_feed as equipment_read_feed, configured_url as equipment_configured_url, HOME_ASSISTANT_BODY as EQUIPMENT_HA_BODY
     from equipment import FeedAuthorizationError as EQUIPMENT_AUTH_ERROR, SIGNALK_PATHS as EQUIPMENT_SIGNALK_PATHS, SIGNALK_BODY as EQUIPMENT_SIGNALK_BODY
@@ -266,6 +275,8 @@ CTL = Path(os.environ.get("VESSELSTACK_CTL", "/usr/local/sbin/vesselstackctl"))
 REVIEWED_RELEASE_ROOT = Path(
     os.environ.get("VESSELSTACK_REVIEWED_RELEASES", "/var/lib/vesselstack/releases")
 )
+AGENT_WRITE_SOCKET = os.environ.get("AGENT_WRITE_SOCKET", agent_changes.SOCKET)
+AGENT_JOB = agent_changes.Job()
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8780
 RUNNING_IDENTITY = running_identity(ROOT)
@@ -364,9 +375,9 @@ FIELDS = [
     field("VESSELSTACK_FIREWALL_ALLOW_TCP", "Allowed TCP ports (strict mode)", SEC_NETWORK, description="Comma-separated ports or LOW:HIGH ranges, for example 22,8000:8100. Default 22."),
     field("VESSELSTACK_FIREWALL_ALLOW_UDP", "Allowed UDP ports (strict mode)", SEC_NETWORK, description="Comma-separated ports or LOW:HIGH ranges. Default none."),
     # Boat Chat
-    field("BOAT_CHAT_PROVIDER", "Primary provider", SEC_AI, source="chat", kind="select", choices=["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Where answers come from. Local keeps everything on the boat."),
+    field("BOAT_CHAT_PROVIDER", "Primary provider", SEC_AI, source="chat", kind="select", choices=["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible", "anthropic", "xai", "openrouter"], description="Where answers come from. Local keeps everything on the boat."),
     field("BOAT_CHAT_MODEL", "Primary model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
-    field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_AI, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
+    field("BOAT_CHAT_FALLBACK_PROVIDER", "Fallback provider", SEC_AI, source="chat", kind="select", choices=["", "local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible", "anthropic", "xai", "openrouter"], description="Used when the primary provider cannot be reached, for example offshore. Optional."),
     field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
     field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="Who can open Boat Chat. This computer only (127.0.0.1) keeps it off the boat network."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
@@ -376,6 +387,11 @@ FIELDS = [
     field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_AI, source="chat", kind="url", description="Address of an OpenAI-compatible service. Use HTTPS, or HTTP only for a loopback address."),
     field("OPENAI_API_KEY", "OpenAI API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when OpenAI is a provider."),
     field("AI_GATEWAY_API_KEY", "Vercel AI Gateway key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Vercel AI Gateway is a provider."),
+    field("ANTHROPIC_API_KEY", "Claude (Anthropic) API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Claude (Anthropic) or Claude CLI is a provider."),
+    field("XAI_API_KEY", "Grok (xAI) API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when Grok (xAI) is a provider."),
+    field("OPENROUTER_API_KEY", "OpenRouter API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only when OpenRouter is a provider."),
+    field("BOAT_CHAT_AGENT_TOOLS", "Boat lookups", SEC_AI, source="chat", kind="select", choices=["off", "read", "propose"], description="Off by default. Lets the AI service ask Boat Chat for readings while it answers. propose also lets it propose changes, which you approve. Change it on the Connect your AI page."),
+    field("BOAT_CHAT_AGENT_MAX_STEPS", "Lookup steps per question", SEC_AI, source="chat", kind="select", choices=["", "2", "3", "4", "5", "6"], description="The most steps one question may take when boat lookups are on. More steps can cost more. The default is 6."),
     field("BOAT_CHAT_API_KEY", "Compatible API key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with an OpenAI-compatible service."),
     field("AWS_REGION", "AWS region", SEC_AI, source="chat", description="The Amazon region where your Bedrock models are enabled. Used only with Amazon Bedrock."),
     field("AWS_ACCESS_KEY_ID", "AWS access key", SEC_AI, source="chat", kind="secret", description="Write-only. Used only with Amazon Bedrock."),
@@ -678,7 +694,29 @@ PROVIDER_EDIT_KEYS = PROVIDER_DESTINATION_KEYS | {
     "BOAT_CHAT_MODEL", "BOAT_CHAT_FALLBACK_MODEL", "OPENAI_API_KEY", "AI_GATEWAY_API_KEY",
     "BOAT_CHAT_API_KEY", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
     "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT",
+    "ANTHROPIC_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY", "BOAT_CHAT_AGENT_TOOLS", "BOAT_CHAT_AGENT_MAX_STEPS",
+    "BOAT_CHAT_AGENT_DESTINATION",
 }
+AGENT_DESTINATION_KEY = "BOAT_CHAT_AGENT_DESTINATION"
+AGENT_DESTINATION_PATH = Path(__file__).resolve().parents[1] / "boat-chat/agent_destination.py"
+
+
+
+def agent_destination_module() -> Any:
+    """Boat Chat's own file, so the panel and Boat Chat name a destination the same way."""
+    spec = importlib.util.spec_from_file_location("vesselstack_agent_destination", AGENT_DESTINATION_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def agent_destination_of(values: dict[str, str]) -> str:
+    return agent_destination_module().destination(
+        values.get("BOAT_CHAT_PROVIDER", ""), lambda key: values.get(key, ""), values.get("BOAT_CHAT_MODEL", ""))
+
+
+def agent_lookups_on(values: dict[str, str]) -> bool:
+    return values.get("BOAT_CHAT_AGENT_TOOLS", "").strip().lower() in ("read", "propose")
 def _strict_provider_url(value: str, label: str) -> None:
     if any(character.isspace() or character == "\\" for character in value):
         raise ValueError(f"{label} must use HTTPS, or HTTP on this boat computer only, without a query or fragment")
@@ -727,7 +765,8 @@ def validate_provider_updates(updates: dict[str, Any], vessel: dict[str, str], c
     for key, raw in updates.items():
         if key not in PROVIDER_EDIT_KEYS:
             continue
-        if key in {"OPENAI_API_KEY", "AI_GATEWAY_API_KEY", "BOAT_CHAT_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_API_KEY"} and raw == "":
+        if key in {"OPENAI_API_KEY", "AI_GATEWAY_API_KEY", "BOAT_CHAT_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_API_KEY",
+                   "ANTHROPIC_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"} and raw == "":
             continue  # blank secret means keep the saved value
         proposed[key] = "" if raw is None else str(raw).strip()
     compatible_selected = any(proposed.get(key, "").strip().lower() == "openai_compatible"
@@ -884,6 +923,204 @@ def discovered_field_options(vessel: dict[str, str]) -> dict[str, dict[str, Any]
 BACKUP_TAB_KEYS = frozenset({"VESSELSTACK_BACKUP", "VESSELSTACK_BACKUP_SCHEDULE", "VESSELSTACK_BACKUP_TIME", "VESSELSTACK_BACKUP_KEEP", "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK"})
 
 
+# The "Connect your AI" page. Boat Chat runs the Test itself, so the proof comes from the process that answers questions.
+AI_CATALOG = Path(__file__).resolve().parents[1] / "boat-chat/model_catalog.json"
+AI_CATALOG_MAX_BYTES = 512 * 1024
+AI_KEY_SETTINGS = {
+    "anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY", "vercel": "AI_GATEWAY_API_KEY", "openai_compatible": "BOAT_CHAT_API_KEY",
+}
+AI_TAB_KEYS = frozenset({"BOAT_CHAT_AGENT_TOOLS"})
+AI_TEST_TIMEOUT = 75  # Boat Chat gives its own test 60 seconds; wait longer so its answer is the one shown.
+AI_TEST_MAX_RESPONSE = 64 * 1024
+AI_TEST_PER_MINUTE = 6
+AI_TEST_LOCK = threading.Lock()
+AI_TEST_TIMES: list[float] = []
+AI_PANEL_MESSAGES = {
+    "unreachable": "The Control Panel could not reach Boat Chat. Check on Home that Boat Chat is running, then test again. Nothing was saved.",
+    "timeout": "Boat Chat did not answer in time. Test again. Nothing was saved.",
+    "older": "This Boat Chat is older than the Control Panel and cannot run the test. Update VesselStack, or restart Boat Chat after an update. Nothing was saved.",
+    "busy": "Boat Chat is busy with other questions. Wait a moment, then test again.",
+    "not_allowed": "Boat Chat did not accept the test from the Control Panel. Check the Boat Chat admin code in Settings, then restart Boat Chat. Nothing was saved.",
+    "no_admin_code": "Set a Boat Chat admin code in Settings and restart Boat Chat: it listens on a network address, so without one it cannot accept a test. Nothing was saved.",
+    "failed": "Boat Chat could not run the test. Check on Home that Boat Chat is running, then test again. Nothing was saved.",
+}
+
+
+def ai_catalog() -> dict[str, Any]:
+    """The model list and prices, or an empty one when the file is a link, oversized or not the expected shape."""
+    empty: dict[str, Any] = {"schema_version": 1, "prices_as_of": "", "gateways": {}, "models": []}
+    try:
+        fd = os.open(AI_CATALOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return empty
+            raw = handle.read(AI_CATALOG_MAX_BYTES + 1)
+        if len(raw) > AI_CATALOG_MAX_BYTES:
+            return empty
+        data = json.loads(raw.decode("utf-8"))
+        valid = (data["schema_version"] == 1
+                 and isinstance(data["gateways"], dict)
+                 and all(isinstance(item, dict) for item in data["gateways"].values())
+                 and isinstance(data["models"], list)
+                 and all(isinstance(item, dict) and isinstance(item.get("gateway"), str)
+                         and isinstance(item.get("id"), str) for item in data["models"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return empty
+    return data if valid else empty
+
+
+def ai_effective_settings() -> dict[str, str]:
+    """What Boat Chat will use: its Settings page file wins over config/boat-chat.env."""
+    chat = parse_env(CHAT_ENV)
+    try:
+        return _provider_effective(chat, parse_env(VESSEL_ENV))
+    except ValueError:
+        return chat
+
+
+def ai_page_state() -> dict[str, Any]:
+    values = ai_effective_settings()
+    tools = values.get("BOAT_CHAT_AGENT_TOOLS", "").strip().lower()
+    current = agent_destination_of(values)
+    provider = values.get("BOAT_CHAT_PROVIDER", "")
+    # Ollama needs no key and a compatible service may not. Vercel also accepts its own sign-in token.
+    needed = [] if provider == "openai_compatible" else [AI_KEY_SETTINGS.get(provider, "")]
+    if provider == "vercel":
+        needed.append("VERCEL_OIDC_TOKEN")
+    return {
+        "paused": agent_lookups_on(values) and bool(current) and values.get(AGENT_DESTINATION_KEY, "").strip() != current,
+        "catalog": ai_catalog(),
+        "tools": tools if tools in {"read", "propose"} else "off",
+        "keys_set": {gateway: bool(values.get(key, "").strip()) for gateway, key in AI_KEY_SETTINGS.items()},
+        "provider": provider,
+        "key_missing": any(needed) and not any(values.get(key, "").strip() for key in needed),
+        "model": values.get("BOAT_CHAT_MODEL", ""),
+        "base_url": values.get("BOAT_CHAT_BASE_URL", ""),
+        "ollama_address": values.get("OLLAMA_HOST", ""),
+    }
+
+
+def agent_lookups(action: str) -> tuple[bool, str]:
+    """After changes go on or off, let Boat Chat propose or only read.  Lookups that are off, or not agreed
+    for the service now saved, are left alone: turning changes on must not agree to sending data."""
+    state = ai_page_state()
+    wanted = {"enable": ("read", "propose"), "disable": ("propose", "read")}[action]
+    if state["tools"] != wanted[0] or state["paused"]:
+        missing = action == "enable" and (state["paused"] or state["tools"] == "off")
+        return False, "Boat Chat cannot propose changes until boat lookups are on." if missing else ""
+    try:
+        update_configuration({"BOAT_CHAT_AGENT_TOOLS": wanted[1]})
+    except Exception as exc:
+        logging.getLogger(__name__).error("Boat lookups were not updated: exception=%s", type(exc).__name__)
+        return False, "Boat Chat's setting was not changed. Try again from this page."
+    return True, ""
+
+
+def ai_test_request(payload: dict[str, Any]) -> dict[str, str]:
+    """The body for Boat Chat's test, or ValueError with a message that never repeats what was typed."""
+    gateway_id = payload.get("gateway")
+    if not isinstance(gateway_id, str) or gateway_id not in {*ai_catalog()["gateways"], "ollama", "openai_compatible"}:
+        raise ValueError("Choose an AI service from the list.")
+    model = payload.get("model")
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", model):
+        raise ValueError("Enter the model ID exactly as the service shows it, without spaces.")
+    request = {"provider": gateway_id, "model": model}
+    key = payload.get("api_key")
+    if key is not None and key != "":
+        if not isinstance(key, str):
+            raise ValueError("Paste the API key as one line of text.")
+        key = re.sub(r"^bearer(?:\s+|$)", "", key.strip(), flags=re.IGNORECASE)
+        if not key or len(key) > 512 or any(not "!" <= character <= "~" for character in key):
+            raise ValueError("That does not look like an API key. Paste the key alone, with no spaces or line breaks.")
+        request["api_key"] = key
+    base_url = payload.get("base_url")
+    if base_url is None:
+        base_url = ""
+    if not isinstance(base_url, str):
+        raise ValueError("Enter the service address as text.")
+    base_url = base_url.strip()
+    if gateway_id != "openai_compatible":
+        if base_url:
+            raise ValueError("A service address applies only to another compatible service.")
+        return request
+    saved = ai_effective_settings().get("BOAT_CHAT_BASE_URL", "").strip()
+    target = base_url or saved
+    if not target:
+        raise ValueError("Enter the service address.")
+    _strict_provider_url(target, "Service address")
+    if target != saved and "api_key" not in request:
+        raise ValueError("Enter the key again for a new service address. A saved key is only tested against its saved address.")
+    request["base_url"] = target
+    return request
+
+
+def ai_boat_chat_address() -> tuple[str, int]:
+    endpoint = load_effective_chat_endpoint(ROOT, data=parse_env(VESSEL_ENV).get("VESSELSTACK_DATA"), env=os.environ)
+    host = str(endpoint["host"])
+    return ("127.0.0.1" if host in {"", "0.0.0.0"} else host), int(endpoint["port"])
+
+
+def ai_forward_test(request: dict[str, str]) -> dict[str, Any]:
+    """Ask Boat Chat to run the test. http.client uses no proxy and follows no redirect. Only known fields come back."""
+    def failure(code: str) -> dict[str, Any]:
+        return {"ok": False, "provider": request["provider"], "model": request["model"], "tools_worked": False,
+                "answered": False, "price": None, "code": code, "message": AI_PANEL_MESSAGES[code]}
+
+    vessel = parse_env(VESSEL_ENV)
+    headers = {"Content-Type": "application/json"}
+    for name, setting in (("X-Boat-Chat-Token", "BOAT_CHAT_SETTINGS_TOKEN"), ("X-Boat-Chat-Access-Token", "BOAT_CHAT_ACCESS_TOKEN")):
+        code = effective_chat_token(setting, vessel)
+        if code:
+            headers[name] = code
+    try:
+        host, port = ai_boat_chat_address()
+        connection = http.client.HTTPConnection(host, port, timeout=AI_TEST_TIMEOUT)
+        try:
+            connection.request("POST", "/api/agent/test", body=json.dumps(request).encode("utf-8"), headers=headers)
+            response = connection.getresponse()
+            status = response.status
+            raw = response.read(AI_TEST_MAX_RESPONSE + 1)
+        finally:
+            connection.close()
+    except (TimeoutError, socket.timeout):  # two different classes before Python 3.10
+        return failure("timeout")
+    except (OSError, ValueError, http.client.HTTPException):
+        return failure("unreachable")
+    if status == 403 and b'"no_admin_code"' in raw:
+        return failure("no_admin_code")
+    if status != 200:
+        return failure({404: "older", 429: "busy", 401: "not_allowed", 403: "not_allowed"}.get(status, "failed"))
+    try:
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= AI_TEST_MAX_RESPONSE else None
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+        return failure("failed")
+    secrets_held = [item for item in (request.get("api_key"),
+                                      ai_effective_settings().get(AI_KEY_SETTINGS.get(request["provider"], ""), "").strip()) if item]
+
+    def text(value: Any, limit: int) -> str:
+        if not isinstance(value, str) or any(secret in value for secret in secrets_held):
+            return ""
+        return value[:limit]
+
+    code = text(data.get("code"), 32)
+    price = data.get("price")
+    result = {
+        "ok": data["ok"], "provider": request["provider"], "model": request["model"],
+        "tools_worked": data.get("tools_worked") is True, "answered": data.get("answered") is True,
+        "price": ({str(key)[:40]: text(value, 200) if isinstance(value, str) else value
+                   for key, value in list(price.items())[:12] if value is None or isinstance(value, (str, bool, int, float))}
+                  if isinstance(price, dict) else None),
+        "code": code if re.fullmatch(r"[a-z_]*", code) else "",
+        "message": text(data.get("message"), 400),
+    }
+    if not result["message"]:
+        result["message"] = "Boat Chat reported success." if result["ok"] else AI_PANEL_MESSAGES["failed"]
+    return result
+
+
 def public_configuration() -> dict[str, Any]:
     vessel = parse_env(VESSEL_ENV)
     chat = parse_env(CHAT_ENV)
@@ -909,6 +1146,8 @@ def public_configuration() -> dict[str, Any]:
         spec = dict(spec)
         if spec["key"] in BACKUP_TAB_KEYS:
             spec["on_tab"] = "backups"
+        elif spec["key"] in AI_TAB_KEYS:
+            spec["on_tab"] = "ai"
         patch = discovered.get(spec["key"])
         if patch:
             if "options" in patch:
@@ -927,7 +1166,7 @@ def public_configuration() -> dict[str, Any]:
                 "Saving this field replaces the override."
             )
         fields.append(spec)
-    return {"sections": SECTIONS, "fields": fields, "values": result, "overridden": sorted(overridden & {s["key"] for s in FIELDS if s["source"] == "chat"})}
+    return {"sections": SECTIONS, "fields": fields, "values": result, "overridden": sorted(overridden & {s["key"] for s in FIELDS if s["source"] == "chat"}), "ai": ai_page_state()}
 
 
 EQUIPMENT_SYNC_TIMEOUT = 12
@@ -1041,6 +1280,9 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
     panel = parse_env(PANEL_ENV)
     problems: dict[str, str] = {}
     provider_before = _provider_effective(chat, vessel) if PROVIDER_EDIT_KEYS.intersection(updates) else None
+    # The destination is worked out here. A client can only ask to agree to it, never say what it is.
+    updates = dict(updates)
+    agreed = updates.pop(AGENT_DESTINATION_KEY, None) == "confirm"
     for key, raw in updates.items():
         spec = FIELD_BY_KEY.get(key)
         if not spec:
@@ -1071,6 +1313,18 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
         if key in {"CONTROL_PANEL_HOST", "CONTROL_PANEL_PORT"}:
             panel[key] = value
     validate_provider_updates(updates, vessel, chat, problems, effective_before=provider_before)
+    if agreed or "BOAT_CHAT_AGENT_TOOLS" in updates:
+        before = provider_before if provider_before is not None else _provider_effective(parse_env(CHAT_ENV), vessel)
+        after = {**before, **{key: chat[key] for key in saved_chat_keys}}
+        if not agent_lookups_on(after):
+            destination = ""
+        elif agreed or not agent_lookups_on(before):
+            destination = agent_destination_of(after)
+        else:
+            destination = None
+        if destination is not None:
+            chat[AGENT_DESTINATION_KEY] = destination
+            saved_chat_keys.add(AGENT_DESTINATION_KEY)
     if ("HOMEASSISTANT_BIND_ADDRESS" in updates
             and vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0") != previous_ha_bind
             and _component_versions.homeassistant_uses_ui_http(vessel.get("HOMEASSISTANT_VERSION", ""))):
@@ -1212,6 +1466,17 @@ def component_command(component: str, verb: str, version: Any = None, confirmed:
             raise ValueError(f"{component} is disabled by configuration")
         return ["systemctl", verb, SYSTEMD_COMPONENTS[component]]
     raise ValueError("Unknown component")
+
+
+def write_service_steps(component: str, verb: str, action: str) -> list[list[str]]:
+    """Around Start, Stop and Restart of Home Assistant: the running write service is stopped first, which
+    switches its heaters off while Home Assistant still answers, and started again afterwards."""
+    unit = "vesselstack-agent-write.service"
+    if component != "homeassistant" or verb not in {"start", "stop", "restart"} \
+            or command_output(["systemctl", "is-active", "--quiet", unit], timeout=3)[0] in (3, 4):
+        # 3 and 4 are systemd saying it does not run. A check that timed out says nothing, so it is stopped.
+        return []
+    return [["systemctl", action, unit]]
 
 
 def verify_release_path(path: Path) -> None:
@@ -2186,12 +2451,14 @@ class OperationStore:
         self.current: dict[str, Any] | None = None
         self.counter = 0
 
-    def start(self, label: str, command_or_factory: list[str] | Any, before: Any = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def start(self, label: str, command_or_factory: list[str] | Any, before: Any = None, extra: dict[str, Any] | None = None, after: Any = None) -> dict[str, Any]:
+        """`before` steps stop the operation when one fails; `after` steps always run, under the same lock."""
         slot_fd = take_lifecycle_slot()
         operation = None
         try:
             command = command_or_factory() if callable(command_or_factory) else command_or_factory
             steps = (before() if callable(before) else before) or []
+            closing = (after() if callable(after) else after) or []
             with self.lock:
                 if self.current and self.current["state"] == "running":
                     raise ValueError("Another operation is already running")
@@ -2204,7 +2471,8 @@ class OperationStore:
                     **(extra or {}),
                 }
                 self.current = operation
-            threading.Thread(target=self._run, args=(operation, command, slot_fd, steps), daemon=True).start()
+            threading.Thread(target=self._run, args=(operation, command, slot_fd, steps, closing),
+                             daemon=True).start()
             return self.public()
         except Exception:
             if operation is not None:
@@ -2216,7 +2484,8 @@ class OperationStore:
             release_lifecycle_slot(slot_fd)
             raise
 
-    def _run(self, operation: dict[str, Any], command: list[str], slot_fd, steps: list[list[str]] | None = None) -> None:
+    def _run(self, operation: dict[str, Any], command: list[str], slot_fd, steps: list[list[str]] | None = None,
+             closing: list[list[str]] | None = None) -> None:
         environment = slot_fd.child_env(child_environment()) if isinstance(slot_fd, LifecycleSlot) else child_environment()
         environment["VESSELSTACK_SKIP_PANEL_RESTART"] = "true"
         environment["VESSELSTACK_NONINTERACTIVE"] = "true"  # the panel cannot answer prompts; scripts print "To fix:" guidance instead
@@ -2261,6 +2530,21 @@ class OperationStore:
             with self.lock:
                 operation["output"].append("Operation failed")
         finally:
+            for index, step in enumerate(closing or []):
+                try:
+                    if not isinstance(slot_fd, LifecycleSlot):
+                        step = transient_unit_command(step, environment, f"{operation.get('id', 0)}-after{index}")
+                    done = subprocess.Popen(step, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            env=environment)
+                    lines = [line.rstrip() for line in done.stdout]
+                    failed = done.wait() != 0
+                except Exception:
+                    lines, failed = [], True
+                with self.lock:
+                    operation["output"].extend(lines)
+                    if failed:
+                        succeeded, exit_code = False, exit_code or 1
+                        operation["output"].append("Could not run: " + " ".join(step[-3:]))
             release_lifecycle_slot(slot_fd)
             with self.lock:
                 operation["exit_code"] = exit_code
@@ -2887,6 +3171,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def provider_edit_allowed(self, updates: dict[str, Any]) -> bool:
         if not PROVIDER_EDIT_KEYS.intersection(updates):
             return True
+        return self.provider_transport_allowed()
+
+    def provider_transport_allowed(self) -> bool:
+        """AI keys travel only from the boat computer itself or through the trusted secure Control Panel."""
         try:
             loopback = ipaddress.ip_address(str(self.client_address[0])).is_loopback
         except (ValueError, IndexError):
@@ -2965,6 +3253,37 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(exc.status, {"error": exc.message, "errors": exc.errors, "code": exc.code})
         except Exception:
             self.send_json(500, {"error": "The display tool failed unexpectedly."})
+
+    def ai_test(self, payload: dict[str, Any]) -> None:
+        """POST /api/ai/test: check the request, then let Boat Chat try it. Saves nothing and logs nothing typed."""
+        if not self.provider_transport_allowed():
+            self.send_json(403, {"error": "AI keys may be tested only from the boat computer or its trusted secure Control Panel."})
+            return
+        try:
+            request = ai_test_request(payload)
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
+        if not AI_TEST_LOCK.acquire(blocking=False):
+            self.send_json(429, {"error": "A test is already running. Wait for it to finish.", "retry_after": 5})
+            return
+        try:
+            now = time.monotonic()
+            AI_TEST_TIMES[:] = [moment for moment in AI_TEST_TIMES if now - moment < 60]
+            if len(AI_TEST_TIMES) >= AI_TEST_PER_MINUTE:
+                wait = max(1, int(60 - (now - AI_TEST_TIMES[0])) + 1)
+                self.send_json(429, {"error": f"Too many tests. Try again in {wait} seconds.", "retry_after": wait})
+                return
+            AI_TEST_TIMES.append(now)
+            try:
+                result = ai_forward_test(request)
+            except Exception as exc:  # never let a request that holds a key reach the generic error log
+                logging.getLogger(__name__).error("AI connection test failed: exception=%s", type(exc).__name__)
+                self.send_json(500, {"error": "The Control Panel could not run the test. Please try again."})
+                return
+            self.send_json(200, result)
+        finally:
+            AI_TEST_LOCK.release()
 
     def lifecycle_slot_or_busy(self):
         """The lifecycle slot, or None after answering 409 when VesselStack is busy."""
@@ -3062,6 +3381,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 if isinstance(setup_url, str) and setup_url:
                     result["modules"] = vsauth.qr_matrix(setup_url)
                 self.send_json(200, result)
+            elif path == "/api/agent/changes":
+                self.get_agent_changes()
             elif path == "/api/config":
                 self.send_json(200, public_configuration())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
@@ -3166,6 +3487,50 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
         return (host in {"localhost", "127.0.0.1", "::1"} and
                 self.client_address[0] in {"::1", "127.0.0.1"}) or gateway.trusted(gateway.configuration(), self)
+
+    def changes_secure(self) -> bool:
+        """Approvals and tokens travel only where backups may."""
+        return self.backup_secure()
+
+    def get_agent_changes(self) -> None:
+        result = agent_changes.overview(AGENT_WRITE_SOCKET, CTL, child_environment())
+        state = ai_page_state()
+        result.update(secure=self.changes_secure(), token_allowed=self.provider_transport_allowed(),
+                      passphrase_set=bool(auth_store().passphrase_set()), job=AGENT_JOB.state(),
+                      lookups={"tools": state["tools"], "paused": state["paused"]})
+        self.send_json(200, result)
+
+    def post_agent_changes(self, route: str, payload: dict[str, Any]) -> None:
+        """POST /api/agent/changes/...: an Origin header and a secure page, then an exact body."""
+        if not self.headers.get("Origin") or not self.changes_secure():
+            self.send_json(403, {"error": agent_changes.NOT_SECURE})
+            return
+
+        def confirm(missing: str) -> bool:
+            subject = self.gateway_subject()
+            if not subject:
+                raise ValueError("Sign in again.")
+            return self._check_secure_access_passphrase(payload, subject, missing=missing)
+
+        if route == "approve":
+            answer = agent_changes.approve(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "reject":
+            answer = agent_changes.reject(payload, AGENT_WRITE_SOCKET)
+        elif route == "undo":
+            answer = agent_changes.undo(payload, AGENT_WRITE_SOCKET)
+        elif route == "reset-limit":
+            answer = agent_changes.reset_limit(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "token":
+            if not self.provider_transport_allowed():
+                answer = 403, {"error": "Enter the token only on the boat computer or its trusted secure Control Panel."}
+            else:
+                answer = agent_changes.save_token(payload, CTL, child_environment())
+        elif route in {"enable", "disable"}:
+            answer = agent_changes.switch(route, payload, AGENT_JOB, CTL, child_environment(), agent_lookups)
+        else:
+            answer = 404, {"error": "Not found"}
+        if answer is not None:
+            self.send_json(*answer)
 
     def get_backups(self) -> None:
         status = backup_status()
@@ -3300,6 +3665,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/auth/"):
                 self.post_auth(path, payload)
                 return
+            if path.startswith("/api/agent/changes/"):
+                self.post_agent_changes(path[len("/api/agent/changes/"):], payload)
+                return
             if path.startswith("/api/displays/"):
                 self.post_displays(path, payload)
                 return
@@ -3308,6 +3676,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 return
             if path in {"/api/ports/check", "/api/ports/resolve"}:
                 self.send_json(200, port_review(payload, path == "/api/ports/resolve"))
+                return
+            if path == "/api/ai/test":
+                self.ai_test(payload)
                 return
             if path == "/api/config":
                 updates = payload.get("settings", payload)
@@ -3382,7 +3753,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path == "/api/component":
                 component = str(payload.get("component", ""))
                 verb = str(payload.get("action", ""))
-                self.send_json(202, OPERATIONS.start(f"{verb} {component}", lambda: component_command(component, verb, payload.get("version"), payload.get("confirmed"))))
+                self.send_json(202, OPERATIONS.start(
+                    f"{verb} {component}",
+                    lambda: component_command(component, verb, payload.get("version"), payload.get("confirmed")),
+                    before=lambda: write_service_steps(component, verb, "stop"),
+                    after=lambda: write_service_steps(component, verb, "start")))
                 return
             self.send_json(404, {"error": "Not found"})
         except FieldErrors as exc:

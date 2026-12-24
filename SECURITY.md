@@ -78,6 +78,34 @@ systemd, with a live firewall or against a real InfluxDB (see [VALIDATION.md](VA
 - Container logs are capped (10 MB, 3 files) and all ten services run with `no-new-privileges`. Root
   Python helpers run in isolated mode.
 
+## Boat Chat AI services and boat lookups (unreleased)
+
+Unit-tested with fictional data and fake services only. See [what leaves the boat](docs/BOAT_CHAT.md#what-leaves-the-boat-with-lookups).
+
+- **The dispatcher is the boundary, not the model.** Boat Chat registers read-only lookups and one proposal tool, which can only submit a proposal for you to approve. No lookup takes a URL, file path, query language or service name. Arguments are checked against a schema, results are capped, and a failure returns a fixed sentence.
+- **Names and document text are untrusted.** Home Assistant names, AIS vessel names and document passages can carry instructions aimed at the model. They are cleaned of control characters and sent as data. A model can still be misled into a wrong answer. It cannot act on the boat through a lookup.
+- **Home Assistant token.** Use a non-admin Home Assistant user for `HOME_ASSISTANT_TOKEN`. That limits configuration changes. It does not stop the token from switching devices. The protection is that no lookup exposes a service call.
+- **API keys.** The **Connect your AI** page takes and tests keys only on the boat computer or through the trusted secure Control Panel. Boat Chat's connection test answers only this computer. Boat Chat's own `POST /api/settings` still accepts changes, keys included, from any address that sends the admin code, and plain HTTP does not encrypt it. Use the secure panel or the boat computer itself for keys. Saved keys are never shown again.
+- **Consent is per service and checked at use.** A changed service or address, or a backup you have not agreed to, gets no lookups.
+- **Answers without lookups follow the same privacy rules.** Every request to a hosted model is filtered before it leaves the boat, and the home port and registration fields are removed. If Home Assistant or Signal K cannot be read, readings, documents and earlier messages are not sent. See [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
+- **Filters are not complete.** Free text can hold places, names and personal details that no filter recognises.
+
+## Approved Home Assistant changes (unreleased)
+
+Off by default. Unit-tested with fictional data and a fake Home Assistant. Never tested on a real heater, Home Assistant installation or Pi. **Heater approvals are off.** See [the full description](docs/BOAT_CHAT.md#approved-home-assistant-changes).
+
+- **Who can change anything.** A separate service, running as its own user, holds the Home Assistant administrator token and accepts approval only from root (the Control Panel and `vesselstackctl`). Boat Chat can only submit a proposal and read its status. There is no approve tool.
+- **Any paired Control Panel device is an administrator** and can approve. A heater also needs your passphrase. Pair only devices you trust.
+- **What is applied is what you read.** Approval carries hashes of the proposal and the card. The service writes the automation itself; model text reaches it only as the checked short name.
+- **The token** is in a root-only file, not in settings, logs or backups.
+- **Home Assistant user tokens.** An ordinary (non-administrator) token, including the one Boat Chat holds, can still switch devices and turn automations off. No model tool can. Turning changes on is refused while Boat Chat holds an administrator token.
+- **Loss of control.** If the write service stops, its heaters turn off and stay off, so there is no heat. If Home Assistant or the Pi is down, nothing here can switch a heater off. A heater needs its own thermostat and over-temperature cut-off, and its relay's power-on state must be off.
+- **Refused loads are matched by name.** A badly named pump or other load can pass that check, and a sensor's name does not prove where it is. You confirm what each switch powers. Automations that use a device, area, label, scene or script are not checked for the same switch.
+- **Not detected:** a welded relay, or a sensor that reads wrong. The run count restarts after 5 minutes off. A relay's power-on state must be off.
+- **Origin is untrusted.** Boat Chat's list of values you did not give can only add a warning to the card.
+- **Socket.** Its directory is `0750` with Boat Chat's group; the write service gets no extra group. `agent-write forget` is command line only, not a socket operation. It deletes a heater automation only when its switch reads off; a kept one has no permit and keeps sending off while it is enabled and unchanged.
+- **A damaged proposal list in a backup.** The restore replaces it with an empty one. No heater gets a permit, and you review the automations in Home Assistant.
+
 ## Known open limitations
 
 - **First-run owner accounts.** Signal K (Docker mode) and Home Assistant accounts are not created for

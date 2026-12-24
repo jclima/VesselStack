@@ -170,7 +170,9 @@ through a root-owned mirror (`--mirror-dir`, default
 `/var/lib/vesselstack/update-mirror` as root), never from inside the checkout.
 This requires a clean source checkout, pulls fast-forward only, checks public
 source and runs all unit tests. It lists changed tracked Python/static files
-without applying them. An advisory lock file is created in the live directory.
+(and, in the unreleased code, `boat-chat/model_catalog.json` and
+`boat-chat/knowledge/agent_tools.md`; the latter is skipped if the installation
+has no `knowledge` directory) without applying them. An advisory lock file is created in the live directory.
 
 Apply a reviewed preview explicitly:
 
@@ -789,3 +791,9 @@ when available. Do not edit the membership field in the Control Panel directly;
 use the Disable (⋯ menu) and Enable controls on the Home tab's component cards. CLI and Control Panel lifecycle operations should
 be run one at a time because external CLI requests are not cross-process
 serialized.
+
+## Approved changes tests (unreleased)
+
+`tests/test_agent_write_*.py` run the write service against the fake Home Assistant in `tests/fixtures/fake_ha_rest.py`. `tests/test_agent_write_end_to_end.py` runs it as its own process. macOS has no `SO_PEERCRED`, so those tests give the peer UID themselves; `sudo bash tests/test-agent-write-linux.sh` checks real users on Linux and is not in CI. `tests/check_package_contents.py`, run by `tests/test-build-package.sh`, checks that every local import and every file `install.sh` reads is in the release package.
+
+`python3 -B tests/live_agent_check.py --changes --dry-run --gateway anthropic` shows the heater request without contacting anyone. Without `--dry-run` it costs money and asks a real model, with a fake Home Assistant and fictional data. A model's `changes` flag in `boat-chat/model_catalog.json` stays `false` until such a run is recorded as passed. A dry run is not a pass.

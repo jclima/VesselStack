@@ -132,6 +132,22 @@ def note_response(response: Any) -> None:
         reported.append(tokens)
 
 
+def metering() -> bool:
+    """True between begin_call and end_call on this thread."""
+    return getattr(_LOCAL, "reported", None) is not None
+
+
+def in_flight() -> int:
+    """Tokens reported so far by the metered call on this thread, not yet recorded."""
+    return sum(getattr(_LOCAL, "reported", None) or [])
+
+
+def note_estimate(tokens: int) -> None:
+    """Add an estimate for one provider response that reported no usage."""
+    if metering() and tokens > 0:
+        _LOCAL.reported.append(int(tokens))
+
+
 def end_call() -> int | None:
     reported = getattr(_LOCAL, "reported", None)
     _LOCAL.reported = None

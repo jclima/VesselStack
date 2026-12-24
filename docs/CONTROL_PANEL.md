@@ -861,6 +861,24 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 
 For full backup settings and saved copies, choose **Backups**.
 
+## Connect your AI
+
+Unreleased. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. Keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
+
+- **Operational impact, verify and rollback:** see [Connect your AI](BOAT_CHAT.md#connect-your-ai) and [Boat lookups](BOAT_CHAT.md#boat-lookups).
+
+### Changes
+
+The **Changes** section of **Connect your AI** is where you approve, reject and remove automations that Boat Chat proposed, reset a heater's run limit, enter the Home Assistant administrator token and turn changes on or off. It is off by default. **Heater approvals are off** until you check them on your own Home Assistant.
+
+- Approve, remove, reset and the token need the secure panel or the boat computer itself. A heater approval and a run limit reset also need your passphrase. Any paired panel device is an administrator.
+- **Start**, **Stop** and **Restart** for Home Assistant stop the write service first and start it again, so its heaters are switched off while Home Assistant still answers. A heater can turn off when you use these buttons.
+- Each change shows the switch's own name beside the title that Boat Chat chose. Values Boat Chat reports you did not give are named in the card.
+- A heater that cannot be seen is shown in red: **VesselStack cannot see this heater. It was last on. Check it now.** It appears and clears without a reload. The card also says when a heater came back from a backup, or its automation was edited.
+- There is no button to give up on an automation. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
+- The list shows the most recent history only, and says so.
+- **Operational impact, verify and rollback:** see [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes).
+
 ## Backup & recovery
 
 Open **Backups** from Home or the **More** menu on your phone. The page works without internet. To use saved copies, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required.

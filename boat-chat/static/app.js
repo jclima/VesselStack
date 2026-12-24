@@ -51,6 +51,9 @@ const providerLabels = {
   google: "Google",
   ollama: "Ollama",
   openai_compatible: "OpenAI compatible",
+  anthropic: "Anthropic",
+  xai: "xAI",
+  openrouter: "OpenRouter",
 };
 const secretKeys = new Set([
   "BOAT_CHAT_SETTINGS_TOKEN",
@@ -68,6 +71,9 @@ const secretKeys = new Set([
   "GOOGLE_CLOUD_ACCESS_TOKEN",
   "GOOGLE_OAUTH_ACCESS_TOKEN",
   "BOAT_CHAT_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "XAI_API_KEY",
+  "OPENROUTER_API_KEY",
 ]);
 const CUSTOM_MODEL = "__custom__";
 const modelControls = {
@@ -152,7 +158,7 @@ function describeHttpError(status, data) {
 async function fetchJson(url, options = {}) {
   const response = await fetch(url, options);
   const data = await response.json().catch(() => null);
-  if (!response.ok) { const error = new Error(describeHttpError(response.status, data)); error.status = response.status; throw error; }
+  if (!response.ok) { const error = new Error(describeHttpError(response.status, data)); error.status = response.status; error.data = data; throw error; }
   if (data === null) throw new Error("The boat returned a response that could not be read.");
   return data;
 }
@@ -220,12 +226,13 @@ function boatTime(date, timeZone, reading = false) {
 }
 
 function updateReadingSummary(summary) {
-  const { answeredAt, timeZone, count, oldest, untimed, failed } = summary.dataset;
+  const { answeredAt, timeZone, count, oldest, untimed, failed, proposalReadAt } = summary.dataset;
   const date = new Date(answeredAt || "");
   const stamp = Number.isFinite(date.getTime())
     ? `${failed ? "Tried at" : "Answered"} ${boatTime(date, timeZone)}.`
     : "Answer time not reported.";
   let note = "No boat readings were used.";
+  if (proposalReadAt) note = `1 reading was used for the proposed change, read ${boatTime(new Date(proposalReadAt), timeZone, true)}.`;
   if (Number(count)) {
     note = `${count} ${count === "1" ? "reading" : "readings"}`;
     if (oldest) note += `, ${untimed ? "oldest timed reading" : "oldest"} ${readingAge(Date.now() / 1000 - Number(oldest))}`;
@@ -250,6 +257,8 @@ function addAnswerEvidence(item, experience, answeredAt, failed = false) {
   summary.dataset.timeZone = experience?.time_zone || "";
   if (failed) summary.dataset.failed = "true";
   summary.dataset.count = String(readings.length);
+  const proposed = (Array.isArray(experience?.proposals) ? experience.proposals : []).find(row => row.read_at);
+  if (proposed) summary.dataset.proposalReadAt = proposed.read_at;
   if (times.length) summary.dataset.oldest = String(Math.min(...times));
   if (readings.length > times.length) summary.dataset.untimed = String(readings.length - times.length);
   updateReadingSummary(summary);
@@ -278,10 +287,109 @@ function addAnswerEvidence(item, experience, answeredAt, failed = false) {
   });
   details.appendChild(list); item.appendChild(details);
 }
+const PROPOSAL_STATES = {
+  pending: "Waiting for approval", approved: "Approved, being applied", applied: "Applied", rejected: "Rejected",
+  expired: "Expired", failed: "Failed, not applied", cleaning: "Failed, being removed", undoing: "Being undone",
+  undone: "Undone"
+};
+const PROPOSAL_FINAL = ["rejected", "expired", "failed", "undone"];
+function proposalLine(parent, tag, text, className = "") {
+  const node = document.createElement(tag); node.textContent = text;
+  if (className) node.className = className;
+  parent.appendChild(node); return node;
+}
+// The status shown here comes from the change service, never from the answer text. There is no approve control.
+function proposalCard(proposal, timeZone = "") {
+  const card = document.createElement("section");
+  card.className = "proposal-card"; card.setAttribute("aria-label", "Proposed change");
+  if (proposal.outcome !== "sent") {
+    const refused = proposal.outcome === "refused";
+    card.dataset.state = refused ? "refused" : "unconfirmed";
+    proposalLine(card, "h3", refused ? "Proposal refused" : "Proposal not confirmed");
+    if (proposal.message) proposalLine(card, "p", proposal.message);
+    if (refused) proposalLine(card, "p", "Nothing was changed.");
+    else if (!proposal.message) proposalLine(card, "p", "Check the Control Panel.");
+    return card;
+  }
+  proposalLine(card, "h3", proposal.title ? `Proposed change: ${proposal.title}` : "An earlier proposed change");
+  const status = proposalLine(card, "p", "", "proposal-status");
+  status.setAttribute("role", "status");
+  const show = state => {
+    card.dataset.state = state;
+    let text = PROPOSAL_STATES[state] || "Status not known. Check the Control Panel.";
+    if (state === "pending" && Number.isFinite(proposal.expires_at)) {
+      text += `, expires ${boatTime(new Date(proposal.expires_at * 1000), timeZone)}`;
+    }
+    if (status.textContent !== text) status.textContent = text;
+  };
+  if (Array.isArray(proposal.lines) && proposal.lines.length) {
+    const list = document.createElement("ul");
+    proposal.lines.forEach(line => proposalLine(list, "li", line));
+    card.appendChild(list);
+    if (proposal.reading) proposalLine(card, "p", `Reading when proposed: ${proposal.reading}, read ${boatTime(new Date(proposal.read_at), timeZone, true)}`);
+    if (proposal.attestation) proposalLine(card, "p", `To approve, you confirm: ${proposal.attestation}`);
+    if (proposal.note) proposalLine(card, "p", proposal.note, "proposal-note");
+    if (proposal.notice) proposalLine(card, "p", proposal.notice, "proposal-notice");
+  }
+  proposalLine(card, "p", `Open the Control Panel, then Connect your AI, then Changes (${String(proposal.id).slice(0, 8)})`, "proposal-where");
+  if (proposal.saved) status.textContent = "Checking the status…";
+  else show(proposal.status);
+  watchProposal(card, proposal, show, status);
+  return card;
+}
+function proposalLost(card, lost) {
+  let alarm = card.querySelector(".proposal-lost");
+  if (lost && !alarm) {
+    alarm = proposalLine(card, "p", "VesselStack cannot see this heater. It was last on. Check it now.", "proposal-lost");
+    alarm.setAttribute("role", "alert");
+  } else if (!lost && alarm) alarm.remove();
+}
+function watchProposal(card, proposal, show, status) {
+  if (!/^[a-f0-9]{32}$/.test(proposal.id || "")) { status.textContent = "Status not known. Check the Control Panel."; return; }
+  if (!proposal.saved && PROPOSAL_FINAL.includes(proposal.status)) return;
+  let state = proposal.saved ? "" : proposal.status;
+  let failures = 0;
+  const later = delay => setTimeout(check, delay);
+  const usual = () => state === "applied" ? 30000 : 6000;
+  async function check() {
+    if (!card.isConnected) return;
+    // Nothing is asked for while the card is out of sight, so this can look again soon.
+    if (document.hidden || card.offsetParent === null) { later(1500); return; }
+    try {
+      const headers = {}; const token = accessCode();
+      if (token) headers["X-Boat-Chat-Token"] = token;
+      const data = await fetchJson(`/api/agent/proposals/${proposal.id}`, {headers});
+      state = String(data.status || "");
+      if (Number.isFinite(data.expires_at)) proposal.expires_at = data.expires_at;
+      proposal.status = state;
+      failures = 0;
+      show(state);
+      proposalLost(card, data.lost === true);
+    } catch (error) {
+      // 401: the sign-in was refused and asking again cannot help. 404: the service no longer has it.
+      if (error.status === 401 || error.status === 404) { status.textContent = "Status not known. Check the Control Panel."; return; }
+      status.textContent = "Status not checked just now. Check the Control Panel.";
+      failures += 1;
+    }
+    if (!PROPOSAL_FINAL.includes(state)) later(failures ? Math.min(30000, 6000 * 2 ** (failures - 1)) : usual());
+  }
+  later(proposal.saved ? 0 : usual());
+}
+function addProposals(item, experience) {
+  (Array.isArray(experience?.proposals) ? experience.proposals : []).forEach(row => item.appendChild(proposalCard(row, experience.time_zone)));
+}
+// A saved conversation keeps only which proposal it was, so an old card cannot come back looking live.
+function savedTurn(turn) {
+  const rows = turn.experience?.proposals;
+  if (!Array.isArray(rows)) return turn;
+  const proposals = rows.map(row => ({outcome:row.outcome, id:row.id, saved:true, ...(row.read_at ? {read_at:row.read_at} : {})}));
+  return {...turn, experience:{...turn.experience, proposals}};
+}
 function decorateAnswer(item, turn, question) {
   const verify = document.createElement("p");
   verify.textContent = "Verify before acting.";
   item.appendChild(verify);
+  addProposals(item, turn.experience);
   addAnswerEvidence(item, turn.experience, turn.answered_at);
   addMetricCards(item, turn.experience?.metrics);
   addCharts(item, turn.experience?.charts);
@@ -289,7 +397,7 @@ function decorateAnswer(item, turn, question) {
   addFeedbackControls(item, turn.request_id, question, turn.session_id || sessionId);
 }
 function persistConversation() {
-  try { sessionStorage.setItem("boatChatConversation", JSON.stringify(conversation)); return true; }
+  try { sessionStorage.setItem("boatChatConversation", JSON.stringify(conversation.map(savedTurn))); return true; }
   catch { return false; }
 }
 
@@ -736,9 +844,35 @@ function hubCard(title, wide = false) {
   const heading=document.createElement("h3"); heading.textContent=title; card.appendChild(heading); return card;
 }
 
+// Shown once after the Boat Hub reloads, so the owner sees what ticking a repeating task recorded.
+let maintenanceNotice = "";
+
+function recordedText(title, recorded) {
+  const hours=recorded.hours == null ? "" : ` at ${recorded.hours} engine hours`;
+  return `Recorded ${title} as done on ${recorded.date}${hours}. It stays open for the next service. Use Edit to correct this.`;
+}
+
 async function saveMaintenance(task) {
   const token=accessCode();
-  await fetchJson("/api/maintenance",{method:"POST",headers:{"Content-Type":"application/json","X-Boat-Chat-Token":token},body:JSON.stringify(task)});
+  const result=await fetchJson("/api/maintenance",{method:"POST",headers:{"Content-Type":"application/json","X-Boat-Chat-Token":token},body:JSON.stringify(task)});
+  if (result.recorded) maintenanceNotice=recordedText(result.task.title, result.recorded);
+  await loadInsights();
+}
+
+function completionHoursForm(task, onError) {
+  const form=document.createElement("form"); form.className="task-form";
+  const note=document.createElement("p"); note.className="empty-state"; note.textContent="Enter the engine hours at this service. The boat has no current reading to record.";
+  const hours=textControl("number",""); hours.required=true;
+  const save=document.createElement("button"); save.type="submit"; save.textContent="Record service";
+  const cancel=document.createElement("button"); cancel.type="button"; cancel.textContent="Cancel"; cancel.addEventListener("click",()=>form.remove());
+  form.addEventListener("submit",async(event)=>{event.preventDefault(); save.disabled=true; try { await saveMaintenance({...task,completed:true,completion_hours:hours.value}); } catch(error) { save.disabled=false; onError(error); }});
+  form.append(note,labelledControl("Engine hours at this service",hours),save,cancel);
+  return form;
+}
+
+async function saveEngineMeter(meter) {
+  const token=accessCode();
+  await fetchJson("/api/maintenance/meter",{method:"POST",headers:{"Content-Type":"application/json","X-Boat-Chat-Token":token},body:JSON.stringify(meter)});
   await loadInsights();
 }
 
@@ -781,6 +915,69 @@ function downloadTripReport(trip) {
 
 function dueLabel(status) { return status === "overdue" ? "Overdue" : status === "soon" ? "Due soon" : ""; }
 
+const scheduleInputs = [
+  ["interval_hours", "Service interval (engine hours)", "number"], ["interval_days", "Service interval (days)", "number"],
+  ["last_done_date", "Last done (date)", "date"], ["last_done_hours", "Last done (engine hours)", "number"],
+  ["due_hours", "Due at (engine hours)", "number"],
+];
+
+function labelledControl(text, control) {
+  const label=document.createElement("label"); const name=document.createElement("span"); name.textContent=text; label.append(name,control); return label;
+}
+
+function textControl(type, value) {
+  const input=document.createElement("input"); input.type=type; input.value=value ?? "";
+  if (type === "number") { input.min="0"; input.step="any"; input.inputMode="decimal"; }
+  return input;
+}
+
+// Engine, repeat and last-done controls shared by the add and edit forms. An empty control clears the stored value.
+function scheduleFields(engines, task = {}) {
+  const box=document.createElement("div"); box.className="schedule-fields";
+  const select=document.createElement("select");
+  const choices=[{id:"",label:"No engine chosen"},...engines];
+  if (task.engine && !choices.some((engine)=>engine.id===task.engine)) choices.push({id:task.engine,label:task.engine});
+  choices.forEach((engine)=>{const option=document.createElement("option"); option.value=engine.id; option.textContent=engine.label; select.appendChild(option);});
+  select.value=task.engine || ""; box.appendChild(labelledControl("Engine",select));
+  const controls={engine:select};
+  scheduleInputs.forEach(([key,text,type])=>{
+    const input=textControl(type,task[key]); if (key === "interval_days") { input.min="1"; input.step="1"; }
+    controls[key]=input; box.appendChild(labelledControl(text,input));
+  });
+  return { box, values: () => Object.fromEntries(Object.entries(controls).map(([key,control])=>[key,control.value])) };
+}
+
+function hoursText(task) {
+  const parts=[];
+  if (task.due_at_hours != null) parts.push(`Due at ${task.due_at_hours} h`);
+  if (task.hours_remaining != null) {
+    const about=task.hours_estimate ? "about " : "";
+    const amount=Math.round(Math.abs(task.hours_remaining)*10)/10;
+    parts.push(task.hours_remaining < 0 ? `overdue by ${about}${amount} h` : `${about}${amount} h remaining${task.hours_estimate ? " (estimate)" : ""}`);
+    parts.push(`hours read ${task.hours_read_label}`);
+    if (task.hours_ran_since && !task.hours_estimate) parts.push("the engine has run since");
+  } else if (task.due_at_hours != null) parts.push("no engine-hour reading");
+  return parts.join(" · ");
+}
+
+function meterForm(engine, onError) {
+  const form=document.createElement("form"); form.className="meter-form";
+  const heading=document.createElement("p"); heading.className="empty-state";
+  heading.textContent=engine.dropped_to != null && engine.source !== "meter"
+    ? `${engine.label}: keeping ${engine.hours} h, read on ${engine.read_label}. Signal K now reports ${engine.dropped_to} h, which is lower. If the engine or hour meter was replaced, enter the meter reading.`
+    : engine.source === "meter"
+    ? `${engine.label}: ${engine.estimate ? "about " : ""}${engine.hours} h${engine.estimate ? " (estimate)" : ""}, from your meter reading on ${engine.read_label}.`
+    : engine.source === "signalk_cached"
+      ? `${engine.label}: ${engine.hours} h, last read from Signal K on ${engine.read_label}. Enter its hour meter if it has moved on.`
+      : `${engine.label} does not report hours to Signal K. Enter its hour meter.`;
+  const hours=textControl("number",""); hours.required=true;
+  const today=new Date(); const read=textControl("date",`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`); read.required=true;
+  const save=document.createElement("button"); save.type="submit"; save.textContent="Save reading";
+  form.append(heading,labelledControl(`${engine.label} hour meter`,hours),labelledControl("Read on",read),save);
+  form.addEventListener("submit",async(event)=>{event.preventDefault(); save.disabled=true; try { await saveEngineMeter({engine:engine.id,hours:hours.value,read_date:read.value}); } catch(error) { save.disabled=false; onError(error); }});
+  return form;
+}
+
 async function loadInsights() {
   const token=accessCode();
   insightsContent.textContent="Loading Boat Hub…";
@@ -797,29 +994,40 @@ async function loadInsights() {
     const maintenance=hubCard(`Maintenance · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`,true); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
     const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; if (error.status === 401) addConnectButton(maintenanceError); };
+    const engines=data.engines || [];
     if (!data.maintenance.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
     data.maintenance.forEach((task)=>{
       const row=document.createElement("li"); row.className="maintenance-row"; row.dataset.due=task.due_status;
       const check=document.createElement("input"); check.type="checkbox"; check.checked=task.completed; check.setAttribute("aria-label",`Mark done: ${task.title}`);
-      check.addEventListener("change",async()=>{ maintenanceError.hidden=true; check.disabled=true; try { await saveMaintenance({...task,completed:check.checked}); } catch(error) { check.checked=!check.checked; check.disabled=false; showMaintenanceError(error); } });
+      check.addEventListener("change",async()=>{ maintenanceError.hidden=true; check.disabled=true; try { await saveMaintenance({...task,completed:check.checked}); } catch(error) { check.checked=!check.checked; check.disabled=false; if (error.data?.needs_hours) { row.querySelector(".task-form")?.remove(); const form=completionHoursForm(task,showMaintenanceError); row.appendChild(form); form.querySelector("input").focus(); } else showMaintenanceError(error); } });
       const copy=document.createElement("span"); copy.className="maintenance-copy"; const titleText=document.createElement("strong"); titleText.textContent=`${task.title}${task.due_date ? ` · due ${task.due_date}` : ""}`;
       if (dueLabel(task.due_status)) { const badge=document.createElement("span"); badge.className="due-badge"; badge.textContent=dueLabel(task.due_status); titleText.appendChild(badge); }
-      copy.appendChild(titleText); if(task.notes){const note=document.createElement("small"); note.textContent=task.notes; copy.appendChild(note);}
-      const edit=document.createElement("button"); edit.type="button"; edit.textContent="Notes"; edit.setAttribute("aria-label",`Edit notes: ${task.title}`);
+      copy.appendChild(titleText);
+      const hours=hoursText(task); if(hours){const detail=document.createElement("small"); detail.textContent=hours; copy.appendChild(detail);}
+      if(!task.completed && (task.interval_hours || task.interval_days)){const repeat=document.createElement("small"); repeat.textContent="Repeats. Ticking it records the service and keeps it open."; copy.appendChild(repeat);}
+      if(task.notes){const note=document.createElement("small"); note.textContent=task.notes; copy.appendChild(note);}
+      const edit=document.createElement("button"); edit.type="button"; edit.textContent="Edit"; edit.setAttribute("aria-label",`Edit task: ${task.title}`);
       edit.addEventListener("click",()=>{
-        if (copy.querySelector(".inline-form")) return;
-        const noteForm=document.createElement("form"); noteForm.className="inline-form";
-        const noteInput=document.createElement("input"); noteInput.value=task.notes || ""; noteInput.setAttribute("aria-label",`Maintenance notes for ${task.title}`);
-        const saveNote=document.createElement("button"); saveNote.type="submit"; saveNote.textContent="Save notes";
-        const cancelNote=document.createElement("button"); cancelNote.type="button"; cancelNote.textContent="Cancel"; cancelNote.addEventListener("click",()=>noteForm.remove());
-        noteForm.addEventListener("submit",async(event)=>{ event.preventDefault(); maintenanceError.hidden=true; saveNote.disabled=true; try { await saveMaintenance({...task,notes:noteInput.value}); } catch(error) { saveNote.disabled=false; showMaintenanceError(error); } });
-        noteForm.append(noteInput,saveNote,cancelNote); copy.appendChild(noteForm); noteInput.focus();
+        if (row.querySelector(".task-form")) return;
+        const editForm=document.createElement("form"); editForm.className="task-form";
+        const titleInput=textControl("text",task.title); titleInput.required=true;
+        const dueInput=textControl("date",task.due_date);
+        const noteInput=textControl("text",task.notes);
+        const schedule=scheduleFields(engines,task);
+        const save=document.createElement("button"); save.type="submit"; save.textContent="Save task";
+        const cancel=document.createElement("button"); cancel.type="button"; cancel.textContent="Cancel"; cancel.addEventListener("click",()=>editForm.remove());
+        editForm.addEventListener("submit",async(event)=>{ event.preventDefault(); maintenanceError.hidden=true; save.disabled=true; try { await saveMaintenance({...task,title:titleInput.value,due_date:dueInput.value,notes:noteInput.value,...schedule.values()}); } catch(error) { save.disabled=false; showMaintenanceError(error); } });
+        editForm.append(labelledControl("Task",titleInput),labelledControl("Due date",dueInput),labelledControl("Notes",noteInput),schedule.box,save,cancel); row.appendChild(editForm); titleInput.focus();
       });
       row.append(check,copy,edit); list.appendChild(row);
     });
-    const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task"; addForm.append(title,due,add);
-    addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
-    maintenance.append(list,addForm,maintenanceError);
+    const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task";
+    const more=document.createElement("details"); const summary=document.createElement("summary"); summary.textContent="Engine hours and service interval (optional)"; const addSchedule=scheduleFields(engines); more.append(summary,addSchedule.box); addForm.append(title,due,add,more);
+    addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value,...addSchedule.values()}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
+    if (maintenanceNotice) { const notice=document.createElement("p"); notice.className="empty-state"; notice.setAttribute("role","status"); notice.textContent=maintenanceNotice; maintenance.appendChild(notice); maintenanceNotice=""; }
+    maintenance.append(list,addForm);
+    engines.filter((engine)=>engine.source !== "signalk").forEach((engine)=>maintenance.appendChild(meterForm(engine,showMaintenanceError)));
+    maintenance.appendChild(maintenanceError);
     insightsContent.append(alerts,trip,position,ais,maintenance);
   } catch(error) { insightsContent.textContent=`Boat Hub unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
 }
@@ -949,6 +1157,7 @@ async function ask(message) {
       error instanceof TypeError ? "Could not reach Boat Chat. Check your boat Wi-Fi or remote connection." : error.message;
     renderAnswer(pending, explanation);
     if (error.experience) {
+      addProposals(pending, error.experience);
       addAnswerEvidence(pending, error.experience, error.answeredAt, true);
       const details = pending.querySelector(".message-evidence");
       if (details) details.open = true;
@@ -1245,6 +1454,11 @@ async function loadSettings() {
     item.textContent = data.secrets?.[key] ? "saved" : "";
   });
   document.querySelectorAll("#settings-form input[type=password]").forEach((field) => { if (field.name) field.value = ""; });
+  const paused = document.querySelector("#setting-agent-paused");
+  if (paused) {
+    paused.textContent = data.agent_lookups_paused || "";
+    paused.hidden = !data.agent_lookups_paused;
+  }
   initialSettings = currentSettingValues();
   settingsLoaded = true;
 }
