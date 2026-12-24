@@ -972,6 +972,21 @@ owner_data_restart() {
     return "$failed"
 }
 
+# A record an earlier, killed recover left: no compose services, and only units recover itself stops. Its
+# units are started again by this run (they are stopped now, so they would not be seen as running).
+owner_data_adopt_record() {
+    local rc=0 unit
+    local -a recorded=()
+    resume_record_read || rc=$?
+    [ "$rc" -eq 0 ] && [ "$RR_mode" = recorded ] && [ -z "$RR_services" ] && [ -n "$RR_units" ] || return 0
+    IFS=, read -ra recorded <<< "$RR_units"
+    for unit in "${recorded[@]}"; do
+        case " ${OWNER_DATA_RESTART[*]} " in *" $unit "*) ;; *) return 0 ;; esac
+    done
+    OD_UNITS=$(csv_union "$OD_UNITS" "$RR_units")
+    OD_OWN_RECORD=1
+}
+
 # The exit trap of recover. Its state is global: the trap runs without the function's locals.
 owner_data_cleanup() {
     local rc=$?
@@ -1012,11 +1027,16 @@ owner_data_recover() {
             active|activating|reloading) OD_UNITS=$(csv_union "$OD_UNITS" "$unit") ;;
         esac
     done
-    # Record what to bring back before stopping it, as backup does. A record that is already pending
-    # belongs to an earlier interruption: it is left as it is.
-    if [ -n "$OD_UNITS" ] && [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ]; then
-        resume_record_begin restart recorded "" "$OD_UNITS" || exit 1
-        OD_OWN_RECORD=1
+    owner_data_adopt_record
+    # Record what to bring back before stopping it, as backup does. Another operation's pending record
+    # is left as it is.
+    if [ -n "$OD_UNITS" ]; then
+        if [ "$OD_OWN_RECORD" -eq 1 ]; then
+            resume_record_save restart recorded "" "$OD_UNITS" "$RR_attempts" "$RR_last_error" || exit 1
+        elif [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ]; then
+            resume_record_begin restart recorded "" "$OD_UNITS" || exit 1
+            OD_OWN_RECORD=1
+        fi
     fi
     trap owner_data_cleanup EXIT
     for unit in "${OWNER_DATA_WRITERS[@]}"; do
