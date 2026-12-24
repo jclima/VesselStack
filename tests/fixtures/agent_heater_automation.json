@@ -1,0 +1,90 @@
+{
+ "id": "vesselstack_agent_3f9a1c2e0b7d",
+ "alias": "VesselStack: Cabin heater below 40",
+ "description": "Written by VesselStack. Do not edit. It needs the VesselStack write service to run.",
+ "mode": "parallel",
+ "max": 4,
+ "max_exceeded": "silent",
+ "triggers": [
+  {
+   "trigger": "time_pattern",
+   "minutes": "/1"
+  },
+  {
+   "trigger": "homeassistant",
+   "event": "start"
+  },
+  {
+   "trigger": "state",
+   "entity_id": [
+    "sensor.cabin_temperature",
+    "switch.cabin_heater",
+    "sensor.vesselstack_agent_permit_3f9a1c2e0b7d"
+   ]
+  }
+ ],
+ "conditions": [],
+ "actions": [
+  {
+   "variables": {
+    "permit_ok": "{% set v = states('sensor.vesselstack_agent_permit_3f9a1c2e0b7d') %}{{ v | is_number and now().timestamp() < v | float and v | float <= now().timestamp() + 240 }}",
+    "sensor_ok": "{% set s = states['sensor.cabin_temperature'] %}{{ s is not none and s.state | is_number and (now() - s.last_reported).total_seconds() <= 1800 }}",
+    "too_warm": "{{ states('sensor.cabin_temperature') | is_number and states('sensor.cabin_temperature') | float > 45 }}",
+    "cold_long": "{% set c = state_attr('sensor.vesselstack_agent_permit_3f9a1c2e0b7d', 'cold_since') %}{{ c is number and c > 0 and now().timestamp() - c >= 300 }}",
+    "rested": "{% set t = states['switch.cabin_heater'] %}{{ t is not none and t.state == 'off' and (now() - t.last_changed).total_seconds() >= 420 }}"
+   }
+  },
+  {
+   "choose": [
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ is_state('switch.cabin_heater', 'on') and not permit_ok }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_off",
+       "target": {
+        "entity_id": "switch.cabin_heater"
+       }
+      }
+     ]
+    },
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ is_state('switch.cabin_heater', 'on') and (not sensor_ok or too_warm) }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_off",
+       "target": {
+        "entity_id": "switch.cabin_heater"
+       }
+      }
+     ]
+    },
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ permit_ok and this.state == 'on' and sensor_ok and states('sensor.cabin_temperature') | float(999) < 40 and cold_long and rested }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_on",
+       "target": {
+        "entity_id": "switch.cabin_heater"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

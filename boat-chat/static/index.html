@@ -160,6 +160,27 @@
           </fieldset>
 
           <fieldset class="settings-section">
+            <legend>Boat lookups</legend>
+            <div class="setting-fields">
+              <label>
+                Boat lookups
+                <select name="BOAT_CHAT_AGENT_TOOLS" id="setting-agent-tools">
+                  <option value="">Not set (off)</option>
+                  <option value="off">Off</option>
+                  <option value="read">On, read only</option>
+                  <option value="propose">Propose changes (needs the change service)</option>
+                </select>
+                <small class="setting-help">Lets the answer model look up readings, history, maintenance and documents. What it looks up is sent to your provider. Answers that use lookups do not search the web. Propose changes also lets it propose a Home Assistant automation. Nothing changes until you approve it in the Control Panel.</small>
+              </label>
+              <p class="setting-help" id="setting-agent-paused" role="status" hidden></p>
+              <label>
+                Most steps in one answer (2 to 6, blank = 6)
+                <input name="BOAT_CHAT_AGENT_MAX_STEPS" id="setting-agent-max-steps" type="number" min="2" max="6" step="1" inputmode="numeric" placeholder="6" />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section">
             <legend>Budgets</legend>
             <div class="setting-fields">
               <label>
@@ -254,6 +275,39 @@
               <label>
                 Ollama host
                 <input name="OLLAMA_HOST" id="setting-ollama-host" autocomplete="off" />
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section" data-provider-config="anthropic claude_cli">
+            <legend>Anthropic</legend>
+            <div class="setting-fields">
+              <label>
+                Anthropic key
+                <input name="ANTHROPIC_API_KEY" id="setting-anthropic-key" type="password" autocomplete="off" />
+                <span class="secret-state" data-secret="ANTHROPIC_API_KEY"></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section" data-provider-config="xai">
+            <legend>xAI</legend>
+            <div class="setting-fields">
+              <label>
+                xAI key
+                <input name="XAI_API_KEY" id="setting-xai-key" type="password" autocomplete="off" />
+                <span class="secret-state" data-secret="XAI_API_KEY"></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="settings-section" data-provider-config="openrouter">
+            <legend>OpenRouter</legend>
+            <div class="setting-fields">
+              <label>
+                OpenRouter key
+                <input name="OPENROUTER_API_KEY" id="setting-openrouter-key" type="password" autocomplete="off" />
+                <span class="secret-state" data-secret="OPENROUTER_API_KEY"></span>
               </label>
             </div>
           </fieldset>

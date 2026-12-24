@@ -438,6 +438,8 @@ fi
 : "${NODE_EXPORTER_ENABLE:=false}"
 # Optional Node-RED (README "Node-RED (optional)"). Local-only by default: it does not follow the dashboards' address.
 : "${NODERED_ENABLE:=false}"
+: "${AGENT_WRITE_ENABLE:=false}"
+: "${AGENT_WRITE_LIMITED_LOADS:=off}"
 : "${NODERED_PORT:=1880}"
 : "${NODERED_BIND_ADDRESS:=127.0.0.1}"
 : "${NODERED_ADMIN_PASSWORD:=}"
@@ -695,12 +697,16 @@ if ! [[ "$VESSELSTACK_BACKUP_KEEP" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$VESSELSTACK_BA
     exit 1
 fi
 for key in SOCKETCAN_ENABLE VESSELSTACK_CAN_CREATE_VCAN AIS_ENABLE VESSELSTACK_FIREWALL_ENABLE VESSELSTACK_FIREWALL_STRICT \
-    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE SECURE_APP_ACCESS; do
+    TELEGRAM_ENABLE TELEMETRY_INDEXER_ENABLE DISPLAYS_ENABLE SIGNALK_VESSELTWIN_PRELOAD SIGNALK_DATAPATH_AUTOCONFIG NODE_EXPORTER_ENABLE NODERED_ENABLE SIGNALK_MARINE_BUNDLE VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK ALERTS_ENABLE REMOTE_PANEL_SERVE SECURE_APP_ACCESS AGENT_WRITE_ENABLE; do
     case "${!key}" in
         true|false) ;;
         *) echo "$key must be true or false" >&2; exit 1 ;;
     esac
 done
+case "$AGENT_WRITE_LIMITED_LOADS" in
+    on|off) ;;
+    *) echo "AGENT_WRITE_LIMITED_LOADS must be on or off" >&2; exit 1 ;;
+esac
 case "$BOAT_UNITS" in
     us_customary|metric) ;;
     *)
@@ -1249,6 +1255,8 @@ NODERED_ADMIN_PASSWORD_HASH
 NODERED_DASHBOARD_PASSWORD
 NODERED_DASHBOARD_PASSWORD_HASH
 NODERED_CREDENTIAL_SECRET
+AGENT_WRITE_ENABLE
+AGENT_WRITE_LIMITED_LOADS
 DISPLAYS_ENABLE
 DISPLAYS_BRIDGE_MQTT_USERNAME
 DISPLAYS_SIGNALK_TOKEN
@@ -1933,6 +1941,9 @@ telemetry_sample_was_active=0
 telemetry_indexer_was_active=0
 if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then telemetry_sample_was_active=1; fi
 if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then telemetry_indexer_was_active=1; fi
+# Recorded before anything can stop it (the ha-influx guard does), so a later failure starts it again.
+agent_write_was_active=0
+if systemctl is-active --quiet vesselstack-agent-write.service; then agent_write_was_active=1; fi
 restore_telemetry_on_exit() {
     local rc=$?
     if ! rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; then
@@ -1940,6 +1951,9 @@ restore_telemetry_on_exit() {
         if [ "$rc" -eq 0 ]; then rc=1; fi
     fi
     cleanup_env_temps
+    if [ "$rc" -ne 0 ] && [ "${agent_write_was_active:-0}" -eq 1 ]; then
+        systemctl start vesselstack-agent-write.service 2>/dev/null || true
+    fi
     if [ "$rc" -ne 0 ] || [ "$START" -eq 0 ]; then
         if [ "$telemetry_sample_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-sample.timer 2>/dev/null || true; fi
         if [ "$telemetry_indexer_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-indexer.timer 2>/dev/null || true; fi
@@ -1948,6 +1962,27 @@ restore_telemetry_on_exit() {
 }
 trap restore_telemetry_on_exit EXIT
 stop_telemetry_for_migration
+# The same stop and warning as `vesselstackctl` uses: a heater the service did not see off may still be on.
+agent_write_stop() {
+    local store="$SYSTEM_ROOT/var/lib/vesselstack-agent-write/proposals.sqlite" status='' heaters unconfirmed
+    if systemctl is-active --quiet vesselstack-agent-write.service; then
+        agent_write_was_active=1
+        systemctl stop vesselstack-agent-write.service
+        status=$(systemctl show --property=ExecMainStatus --value vesselstack-agent-write.service 2>/dev/null) || true
+    fi
+    [ -e "$store" ] || return 0
+    if ! heaters=$(python3 -I -B "$SCRIPT_DIR/agent-write/aw_admin.py" heaters --db "$store") \
+        || ! unconfirmed=$(python3 -I -B "$SCRIPT_DIR/agent-write/aw_admin.py" unconfirmed --db "$store"); then
+        echo "WARNING: it is not known whether a heater is off. Check every heater, and switch it off at the breaker." >&2
+        return 0
+    fi
+    [ -n "$heaters" ] || return 0
+    case "$status" in ""|0) [ -n "$unconfirmed" ] || return 0 ;; esac
+    [ -n "$unconfirmed" ] || unconfirmed=$heaters
+    echo "WARNING: these heaters did not confirm off. Switch them off at the breaker (id, switch):" >&2
+    printf '%s\n' "$unconfirmed" >&2
+}
+
 STAGING_VENV="$STAGING_DIR/venv"
 pip_args=(install --disable-pip-version-check --only-binary=:all: --require-hashes)
 if [ "$OFFLINE" = true ]; then
@@ -2277,11 +2312,17 @@ install -d -m 0755 "$VESSELSTACK_ROOT/ha-setup"
 tar -C "$SOURCE_ROOT/ha-setup" --exclude=__pycache__ --exclude="*.pyc" -cf - . \
     | tar --no-same-owner -C "$VESSELSTACK_ROOT/ha-setup" -xf -
 chmod -R u=rwX,go=rX "$VESSELSTACK_ROOT/ha-setup"
+# The write service (approved Home Assistant changes): root-owned code, read by its own user.
+rm -rf -- "$VESSELSTACK_ROOT/agent-write"
+install -d -m 0755 "$VESSELSTACK_ROOT/agent-write"
+for file in "$SOURCE_ROOT"/agent-write/*.py; do
+    install -m 0644 "$file" "$VESSELSTACK_ROOT/agent-write/${file##*/}"
+done
 # Keep a bundled, reviewed installer so the control panel can run preflight and
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel common displays ha-setup gateway \
+        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel agent-write common displays ha-setup gateway \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -2797,7 +2838,8 @@ for key in BOAT_NAME BOAT_TIMEZONE VESSELSTACK_VERSION BOAT_CHAT_SETTINGS_TOKEN 
     INFLUXDB_HOME_ASSISTANT_BUCKET INFLUXDB_AIS_BUCKET \
     ALERTS_ENABLE ALERT_TELEGRAM_CHAT_IDS ALERT_BATTERY_LOW_V ALERT_BILGE_ENTITY ALERT_SHORE_POWER_ENTITY \
     ALERT_HEARTBEAT_URL ALERT_REPEAT_MINUTES ALERT_STALE_DATA_MINUTES VESSELSTACK_BACKUP_SCHEDULE \
-    SIGNALK_MODE SIGNALK_DATAPATH_AUTOCONFIG SIGNALK_MARINE_BUNDLE VESSELSTACK_DISABLED_COMPONENTS SOCKETCAN_ENABLE DISPLAYS_ENABLE; do
+    SIGNALK_MODE SIGNALK_DATAPATH_AUTOCONFIG SIGNALK_MARINE_BUNDLE VESSELSTACK_DISABLED_COMPONENTS SOCKETCAN_ENABLE DISPLAYS_ENABLE \
+    AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS; do
     sed -i "/^${key}=/d" "$boat_chat_temp"
 done
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
@@ -3027,12 +3069,37 @@ for unit in vesselstack-signalk-token.service vesselstack-signalk-token.timer; d
     sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" "$SCRIPT_DIR/systemd/$unit.in" > "$SYSTEMD_DIR/$unit"
     chmod 0644 "$SYSTEMD_DIR/$unit"
 done
+# BEGIN agent-write unit
+# Its own account and a root-only token folder.  Nothing is enabled here unless the owner turned it on.
+if [ -z "$SYSTEM_ROOT" ] && ! id vesselstack-write >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin vesselstack-write
+fi
+install -d -m 0700 "$SYSTEM_ROOT/var/lib/vesselstack/agent-write"
+case "$HOME_ASSISTANT_URL" in
+    http://127.0.0.1:*|http://localhost:*|'http://[::1]:'*) agent_write_url=${HOME_ASSISTANT_URL%/} ;;
+    *) agent_write_url=http://127.0.0.1:8123 ;;
+esac
+sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
+    -e "s|@VESSELSTACK_DATA@|$VESSELSTACK_DATA|g" \
+    -e "s|@TOKEN_FILE@|/var/lib/vesselstack/agent-write/ha-token|g" \
+    -e "s|@HA_URL@|$agent_write_url|g" \
+    -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
+    -e "s|@CHAT_GROUP@|$(id -gn "$VESSELSTACK_USER")|g" \
+    -e "s|@LIMITED_LOADS@|$AGENT_WRITE_LIMITED_LOADS|g" \
+    "$SCRIPT_DIR/systemd/vesselstack-agent-write.service.in" > "$SYSTEMD_DIR/vesselstack-agent-write.service"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-write.service"
+# END agent-write unit
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-control-panel.service.in" \
     > "$SYSTEMD_DIR/vesselstack-control-panel.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-control-panel.service"
 systemctl daemon-reload
 systemctl enable vesselstack-control-panel.service
+if [ "$AGENT_WRITE_ENABLE" = true ]; then
+    systemctl enable vesselstack-agent-write.service
+else
+    systemctl disable vesselstack-agent-write.service 2>/dev/null || true
+fi
 if [ "$TELEGRAM_ENABLE" = true ]; then
     systemctl enable vesselstack-chat-telegram.service
 else
@@ -3389,6 +3456,8 @@ if [ "$START" -eq 1 ]; then
     [ "$NODE_EXPORTER_ENABLE" = true ] && selected_services+=(node-exporter)
     compose_up=(compose up -d)
     [ "$OFFLINE" != true ] || compose_up=(compose up -d --pull never)
+    # Stopped while Home Assistant can still answer, so that it turns heaters off before a restart.
+    agent_write_stop
     if [ "${#selected_services[@]}" -gt 0 ]; then
         "${compose_up[@]}" "${selected_services[@]}"
     fi
@@ -3471,6 +3540,11 @@ if [ "$START" -eq 1 ]; then
                 || echo "WARN: could not revoke Node-RED's InfluxDB token (is InfluxDB running?); rerun the installer once it is." >&2
         fi
     fi
+    if [ "$AGENT_WRITE_ENABLE" = true ]; then
+        systemctl restart vesselstack-agent-write.service ||
+            echo "WARN: could not start the write service; run: sudo vesselstackctl start" >&2
+    fi
+    agent_write_was_active=0
     systemctl restart vesselstack-chat.service
     if [ "$TELEGRAM_ENABLE" = true ]; then
         systemctl restart vesselstack-chat-telegram.service

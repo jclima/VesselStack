@@ -84,6 +84,7 @@
           <div class="tabs-more-menu">
             <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
             <button id="tab-displays" data-tab="displays" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Displays</span></button>
+            <button id="tab-ai" data-tab="ai" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v10H9l-4 4zM9 9h6M9 12h4"/></svg><span>Connect your AI</span></button>
             <button id="tab-settings" data-tab="settings" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19 12 2-1-1-3-2 .2a7 7 0 0 0-1.4-1.4L17 4l-3-1-1 2a7 7 0 0 0-2 0L10 3 7 4l.4 2.8A7 7 0 0 0 6 8.2L4 8l-1 3 2 1a7 7 0 0 0 0 2l-2 1 1 3 2-.2a7 7 0 0 0 1.4 1.4L7 20l3 1 1-2a7 7 0 0 0 2 0l1 2 3-1-.4-2.8a7 7 0 0 0 1.4-1.4L20 16l1-3-2-1a7 7 0 0 0 0-2z"/></svg><span>Settings</span></button>
             <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
             <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
@@ -203,6 +204,125 @@
           <p id="owner-setup-integrations-manual" class="small muted" hidden>Open Home Assistant, then choose Settings → Devices &amp; services → Add Integration. Search for Govee Bluetooth, Govee lights local, or Wyze.</p>
           </div>
         </details>
+      </section>
+
+      <section id="ai" class="tab-panel ai-connect" hidden>
+        <div class="pagehead"><h1 tabindex="-1">Connect your AI</h1></div>
+        <button type="button" id="ac-waiting" class="primary" hidden></button>
+        <p>Boat Chat answers on the boat without an AI service. Connect one for fuller answers. Your questions and boat data then go to that service.</p>
+        <p>You need an API key from the service. API use is billed separately from a Claude, ChatGPT or Grok subscription.</p>
+        <p id="ai-locked" class="app-alert" hidden>AI keys are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>
+        <form id="ai-form" class="card" novalidate>
+          <div class="field">
+            <label for="ai-gateway">1. AI service</label>
+            <select id="ai-gateway"></select>
+          </div>
+          <div class="field" id="ai-model-choice-row" hidden>
+            <label for="ai-model-choice">2. Model</label>
+            <select id="ai-model-choice" aria-describedby="ai-model-detail"></select>
+          </div>
+          <div class="field" id="ai-model-other-row" hidden>
+            <label for="ai-model-other">Model ID</label>
+            <input id="ai-model-other" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-model-detail">
+          </div>
+          <p id="ai-model-detail" class="small" hidden></p>
+          <div class="field" id="ai-address-row" hidden>
+            <label for="ai-base-url">Service address</label>
+            <input id="ai-base-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://provider.example/v1">
+          </div>
+          <div id="ai-ollama-note" hidden>
+            <p id="ai-ollama-address" class="small"></p>
+            <p class="small"><button type="button" class="linklike" data-tab-link="settings">Change the Ollama address in Settings</button></p>
+          </div>
+          <div class="field" id="ai-key-row" hidden>
+            <label id="ai-key-label" for="ai-key">3. API key</label>
+            <input id="ai-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-key-help">
+            <p id="ai-key-help" class="small"></p>
+            <p class="small"><a id="ai-key-link" target="_blank" rel="noopener noreferrer" hidden></a></p>
+          </div>
+          <p class="small">Test sends made-up boat data, never yours. It uses a few tokens on your account and saves nothing.</p>
+          <div class="row"><button type="submit" id="ai-test" disabled>Test connection</button></div>
+          <p id="ai-result" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p class="small">Saving makes this your main AI service and restarts Boat Chat. An answer in progress is interrupted.</p>
+          <p id="ai-save-lookups" class="small"></p>
+          <div class="row"><button type="button" id="ai-save" class="primary" disabled>Save and restart Boat Chat</button></div>
+          <p id="ai-need" class="small"></p>
+          <p id="ai-save-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div class="row"><button type="button" id="ai-restart" hidden>Restart Boat Chat</button></div>
+        </form>
+        <section class="card" aria-labelledby="ai-lookups-title">
+          <h2 id="ai-lookups-title" tabindex="-1">Boat lookups</h2>
+          <p id="ai-lookups-state"></p>
+          <div id="ai-lookups-explain" hidden>
+            <p>With boat lookups on, the AI service can ask Boat Chat for readings while it answers.</p>
+            <p>What can leave the boat:</p>
+            <ul>
+              <li>your question, earlier messages in the conversation, any answer Boat Chat worked out itself, and your time zone and local times</li>
+              <li>your boat's make, model, size and equipment list</li>
+              <li>instrument readings and their history, such as engine, fuel, battery, tank, depth and wind, and maintenance tasks</li>
+              <li>Home Assistant names, values and history</li>
+              <li>how many vessels AIS reports, how many are out of date, and how many are under 1, 1 to 5 and over 5 nautical miles away</li>
+              <li>system status and passages from your documents</li>
+            </ul>
+            <p>Boat Chat first removes the positions and coordinates it recognises, and Home Assistant and Signal K items for location, weather, sun times, time zone, network names and public IP addresses. It removes your boat's name, MMSI and call sign unless you chose to share them; a name that is an ordinary boat word, such as Port, is not removed. It withholds the earlier messages it recognises as being about other vessels, and the names and MMSI numbers of vessels AIS reports now.</p>
+            <p>No filter catches everything. Names, messages and document text can still hold places, vessel names and personal details.</p>
+            <p>The same filters apply without lookups: with lookups off or paused, or with a backup service you have not agreed to, the service gets a filtered summary of your boat's data. If Home Assistant or Signal K cannot be read, little more than your question and equipment list is sent.</p>
+            <p>Ollama on this boat computer keeps everything here, unfiltered, unless the model's tag ends in cloud. Ollama sends those to its own service, so they are treated like any other AI service.</p>
+          </div>
+          <div class="row">
+            <button type="button" id="ai-lookups-on" class="primary" aria-describedby="ai-lookups-state" hidden>Turn on boat lookups</button>
+            <button type="button" id="ai-lookups-later" hidden>Not now</button>
+            <button type="button" id="ai-lookups-off" hidden>Turn off boat lookups</button>
+          </div>
+          <p id="ai-lookups-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        </section>
+        <section class="card ac-section" aria-labelledby="ac-title">
+          <h2 id="ac-title" tabindex="-1">Changes</h2>
+          <p>Boat Chat can propose a Home Assistant automation. You read it and approve it here. Off by default, and separate from boat lookups.</p>
+          <p id="ac-state"></p>
+          <div id="ac-alerts" role="alert"></div>
+          <p id="ac-locked" class="app-alert" hidden>Approving, removing and the token are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>
+          <p id="ac-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p id="ac-lookups" class="small" hidden>Boat Chat cannot propose changes until boat lookups are on.</p>
+          <div id="ac-pending"></div>
+          <div id="ac-active"></div>
+          <p id="ac-empty" class="small muted" hidden>Nothing is waiting or running.</p>
+          <div id="ac-off" hidden>
+            <h3>Before you turn changes on</h3>
+            <ul>
+              <li>What can be changed: one automation for one switch, which turns it on below one sensor reading and off above another. Pumps, engine, navigation, safety and other listed loads are refused.</li>
+              <li>Nothing is written until you approve it here. Boat Chat and the AI service cannot approve.</li>
+              <li>Any device paired to this Control Panel is an administrator and can approve. A heater also needs your Control Panel passphrase.</li>
+              <li>If VesselStack's write service stops, a heater it runs turns off and stays off. Do not rely on it for frost protection.</li>
+              <li>A heater needs its own thermostat and over-temperature cut-off. If Home Assistant or the boat computer is down, nothing here can switch it off.</li>
+              <li>Heater approvals stay off until they are checked on this boat's Home Assistant (<code>AGENT_WRITE_LIMITED_LOADS</code> is off).</li>
+              <li>Home Assistant may rewrite <code>automations.yaml</code> when it saves, and drop your comments and layout. VesselStack keeps one copy, <code>automations.yaml.before-vesselstack</code>, made when you turn changes on.</li>
+            </ul>
+          </div>
+          <form id="ac-token-form" novalidate hidden>
+            <div class="field">
+              <label for="ac-token">Home Assistant administrator token</label>
+              <input id="ac-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ac-token-help">
+              <p id="ac-token-help" class="small">In Home Assistant, open your profile, then Security, then Long-lived access tokens. It is sent once, kept on the boat computer and never shown again.</p>
+            </div>
+            <div class="row"><button type="submit" id="ac-token-save">Save token</button></div>
+          </form>
+          <div class="row">
+            <button type="button" id="ac-enable" class="primary" hidden>Turn on changes</button>
+            <button type="button" id="ac-propose" class="primary" hidden>Let Boat Chat propose changes</button>
+            <button type="button" id="ac-disable" hidden>Turn off changes</button>
+            <button type="button" id="ac-restart" hidden>Restart Boat Chat</button>
+            <button type="button" id="ac-check">Check again</button>
+          </div>
+          <div id="ac-disable-confirm" hidden>
+            <p>Turning changes off switches off and removes every heater automation made here. If a heater does not confirm off, changes stay on.</p>
+            <div class="row"><button type="button" id="ac-disable-yes" class="primary">Switch off and turn off changes</button><button type="button" id="ac-disable-no">Keep changes on</button></div>
+          </div>
+          <div id="ac-history-block" hidden>
+            <h3>History</h3>
+            <ul id="ac-history"></ul>
+          </div>
+        </section>
       </section>
 
       <section id="settings" class="tab-panel" hidden>

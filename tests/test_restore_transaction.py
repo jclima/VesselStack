@@ -147,12 +147,16 @@ class RestoreTransactionTests(unittest.TestCase):
     def build_harness(self, body, real_rename=False):
         script = '''#!/bin/bash
 set -eu
+# The write service helpers have their own tests.
+agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }
 SYSTEM_ROOT=$1
 SYSTEMD_DIR="$SYSTEM_ROOT/etc/systemd/system"
 SBIN_DIR="$SYSTEM_ROOT/usr/local/sbin"
 LIBEXEC_DIR="$SYSTEM_ROOT/usr/local/libexec/vesselstack"
 ROOT="$SYSTEM_ROOT/opt/vesselstack"
 ENV_FILE="$ROOT/config/vesselstack.env"
+AGENT_UNIT=vesselstack-agent-write.service
+AGENT_STORE="$SYSTEM_ROOT/var/lib/vesselstack-agent-write/proposals.sqlite"
 # A running systemd (restore_unit_idle treats every unit as idle without it); a test can remove the folder again.
 mkdir -p "$SYSTEM_ROOT/run/systemd/system"
 # GNU "mv -T" is what production uses; BSD mv (macOS) lacks it, so emulate it there.
@@ -647,7 +651,7 @@ test ! -e "$SYSTEMD_DIR/vesselstack-new.service"
                     state[str(path)] = ("file", path.read_bytes(), path.stat().st_mode & 0o777)
         return state
 
-    def run_sync(self, archive="older", scripts="older", mode="success"):
+    def run_sync(self, archive="older", scripts="older", mode="success", extra="", agent=False):
         td = tempfile.TemporaryDirectory(); self.addCleanup(td.cleanup); base = Path(td.name)
         root = base / "root"; data = base / "data"
         (root / "old").mkdir(parents=True); (data / "old").mkdir(parents=True)
@@ -683,12 +687,19 @@ test ! -e "$SYSTEMD_DIR/vesselstack-new.service"
             put(sc / "lib/remediate.sh", "rem-old")
             if scripts == "same":
                 put(sc / "lib/record-backup-result", "rec-old", 0o755); put(sc / "vesselstack-alerts.py", "alerts-old", 0o755)
+        if agent:  # the write service: its live store and enable link, and the archive's older store
+            store = base / "var/lib/vesselstack-agent-write/proposals.sqlite"
+            put(store, "live store", 0o600); put(staged(store), "archived store", 0o600)
+            put(systemd / "vesselstack-agent-write.service", "current agent")
+            (systemd / "multi-user.target.wants/vesselstack-agent-write.service").symlink_to("../vesselstack-agent-write.service")
         journal = make_journal(base, root, data, stage)
         old = journal / "controller"; new = journal / "new-controller"
         log = base / "calls.log"; log.write_text("")
         active = base / "active"
-        active.write_text("vesselstack-alerts.timer\nvesselstack-alerts.service\nvesselstack-control-panel.service\n")
-        before = self.fs_state(base / "etc", base / "usr")
+        active.write_text("vesselstack-alerts.timer\nvesselstack-alerts.service\nvesselstack-control-panel.service\n"
+                          + ("vesselstack-agent-write.service\n" if agent else ""))
+        watched = [base / "etc", base / "usr"] + ([base / "var/lib/vesselstack-agent-write"] if agent else [])
+        before = self.fs_state(*watched)
         body = transaction_source() + """
 SYSTEMD_DIR="@SYSTEMD@"
 restore_run_controller() {
@@ -712,15 +723,17 @@ systemctl() {
         *) echo "systemctl $*" >> "@LOG@"; return 0 ;;
     esac
 }
+@EXTRA@
 restore_snapshot_externals "@JOURNAL@" "@STAGE@"
 restore_commit_transaction "@STAGE@" "@JOURNAL@" "@ROOT@" "@DATA@" 20260102T030405Z-1-1 "@OLD@" "@NEW@" 1 && rc=0 || rc=$?
 exit "$rc"
 """
         for key, value in {"@SYSTEMD@": systemd, "@NEW@": new, "@OLD@": old, "@MODE@": mode, "@LOG@": log, "@ACTIVE@": active,
-                           "@ROOT@": root, "@DATA@": data, "@STAGE@": stage, "@JOURNAL@": journal}.items():
+                           "@EXTRA@": extra, "@ROOT@": root, "@DATA@": data, "@STAGE@": stage, "@JOURNAL@": journal}.items():
             body = body.replace(key, str(value))
         result = self.run_harness(body, base)
-        return {"base": base, "result": result, "before": before, "journal": journal, "log": log.read_text().splitlines(),
+        return {"watched": watched, "data": data, "journal_old": old,
+                "base": base, "result": result, "before": before, "journal": journal, "log": log.read_text().splitlines(),
                 "systemd": systemd, "sbin": sbin, "libexec": libexec, "root": root}
 
     def test_older_release_removes_units_it_does_not_have_and_rebuilds_helpers(self):
@@ -766,6 +779,43 @@ exit "$rc"
         starts = [c for c in r["log"] if c.startswith("systemctl start vesselstack-alerts.timer")]
         self.assertEqual(starts, ["systemctl start vesselstack-alerts.timer unit-file=present"])
         self.assertTrue((r["root"] / "old").exists())
+
+    @staticmethod
+    def agent_helper(name):
+        """The real shell function, in place of the harness's stub."""
+        return controller_function_source("\n%s() {" % name, "\n}\n") + "\n}\n"
+
+    def test_a_store_that_cannot_be_copied_again_moves_nothing(self):
+        # A real failure: a folder stands where the new copy is to be written, so the rename over the copy fails.
+        extra = (self.agent_helper("agent_write_resnapshot")
+                 + 'agent_write_real=$(declare -f agent_write_resnapshot); eval "real_${agent_write_real}"\n'
+                 + 'agent_write_resnapshot() { mkdir -p "$1/files/${AGENT_STORE#/}.new"; real_agent_write_resnapshot "$1"; }\n')
+        extra += 'restore_run_controller() { echo "controller $2 $3" >> "$SYSTEM_ROOT/controller.log"; }\n'
+        r = self.run_sync(extra=extra, agent=True)
+        self.assertNotEqual(r["result"].returncode, 0)
+        self.assertIn("could not copy the proposal store; nothing was moved", r["result"].stderr)
+        self.assertEqual(self.fs_state(*r["watched"]), r["before"])
+        self.assertTrue((r["root"] / "old").exists()); self.assertTrue((r["data"] / "old").exists())
+        # The paused units come back directly. The write service comes back with the old stack, which the
+        # old release's controller starts.
+        self.assertTrue([c for c in r["log"] if c.startswith("systemctl start vesselstack-control-panel.service ")],
+                        r["log"])
+        controller = (r["base"] / "controller.log").read_text().splitlines()
+        self.assertEqual(controller[-1], "controller %s start" % (r["journal_old"]), controller)
+
+    def test_a_store_ownership_failure_after_publication_puts_store_and_link_back(self):
+        # chmod of the published store is made to fail; the function itself is the real one.
+        extra = (self.agent_helper("agent_write_restore_ownership")
+                 + 'chmod() { case "$*" in "0600 $AGENT_STORE") cat "$AGENT_STORE" > "$SYSTEM_ROOT/published"; return 1 ;; '
+                   'esac; command chmod "$@"; }\n')
+        r = self.run_sync(extra=extra, agent=True)
+        self.assertNotEqual(r["result"].returncode, 0)
+        self.assertIn("write service ownership", r["result"].stderr)
+        self.assertEqual((r["base"] / "published").read_text(), "archived store")  # it was published first
+        self.assertEqual(self.fs_state(*r["watched"]), r["before"])
+        self.assertEqual(os.readlink(r["systemd"] / "multi-user.target.wants/vesselstack-agent-write.service"),
+                         "../vesselstack-agent-write.service")
+        self.assertTrue((r["root"] / "old").exists()); self.assertTrue((r["data"] / "old").exists())
 
     def test_tree_without_installer_scripts_leaves_helpers_alone(self):
         r = self.run_sync(scripts="none")
@@ -1530,8 +1580,8 @@ check_restore_leftovers
 
     def test_the_known_units_the_writers_are_built_from_are_the_expected_ones(self):
         known = re.findall(r"vesselstack-[a-z-]+\.(?:service|timer)", helper_source().split("restore_known_units() {", 1)[1].split("}", 1)[0])
-        self.assertEqual(len(known), 18, known)
-        self.assertEqual(len(set(known)), 18)
+        self.assertEqual(len(known), 19, known)
+        self.assertEqual(len(set(known)), 19)
         self.assertIn("vesselstack-firewall-early.service", known)
         # named explicitly: the resume unit is a writer (it starts the stack, so it is stopped while a restore runs)
         for unit in ("vesselstack-homepage-refresh.service", "vesselstack-resume.service"):
@@ -1572,7 +1622,7 @@ restore_load_writer_units && echo "real:${#restore_writer_list[@]}"
 if restore_load_writer_units; then echo accepted; else echo "refused:${#restore_writer_list[@]}"; fi
 """
         real = self.run_harness(transaction_source() + script.replace("@BREAK@", ""), Path(tempfile.gettempdir()))
-        self.assertEqual(real.stdout.splitlines()[0], "real:15", real.stdout + real.stderr)
+        self.assertEqual(real.stdout.splitlines()[0], "real:16", real.stdout + real.stderr)
         for name, override in self.BROKEN_UNIT_LISTS.items():
             result = self.run_harness(transaction_source() + script.replace("@BREAK@", override), Path(tempfile.gettempdir()))
             self.assertEqual(result.stdout.splitlines()[-1], "refused:0", f"{name}: {result.stdout}{result.stderr}")
@@ -1587,7 +1637,7 @@ systemctl() {
 if restore_load_writer_units; then printf 'accepted:%s\n' "${restore_writer_list[*]}"; else echo refused; fi
 '''
         expected = [
-            "vesselstack-homepage-refresh.service", "vesselstack-resume.service",
+            "vesselstack-agent-write.service", "vesselstack-homepage-refresh.service", "vesselstack-resume.service",
             "vesselstack-chat.service", "vesselstack-chat-telegram.service",
             "vesselstack-telemetry-indexer.service", "vesselstack-telemetry-indexer.timer",
             "vesselstack-telemetry-sample.service", "vesselstack-telemetry-sample.timer",

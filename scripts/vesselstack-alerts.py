@@ -534,6 +534,8 @@ def component_plan(io: Io, settings: dict[str, str], probes: Probes) -> list[tup
         units += ["vesselstack-telemetry-sample.timer", "vesselstack-telemetry-indexer.timer"]
     if flag("DISPLAYS_ENABLE"):
         units.append("vesselstack-displays-bridge.service")
+    if flag("AGENT_WRITE_ENABLE"):
+        units.append("vesselstack-agent-write.service")
     if settings.get("SIGNALK_MODE") == "native":
         units.append("vesselstack-signalk.service")
     if flag("SOCKETCAN_ENABLE"):

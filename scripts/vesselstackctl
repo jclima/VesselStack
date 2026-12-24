@@ -38,6 +38,7 @@ RESTORE_CURRENT="$RESTORE_DIR/current"
 command_needs_lifecycle_lock() {
     case "${1:-}" in
         status|doctor|claim|urls|version|logs|verify-backup|alerts|restore-recover) return 1 ;;
+        agent-write) [ "${2:-}" = status ] && return 1 ;;
         restore)
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
@@ -408,6 +409,22 @@ Set up your accounts and sign in:
                                phone in without typing (--admin: Boat Chat admin rights)
   devices list|revoke ID|revoke-all [panel|chat]
                                Show or sign out devices remembered by the Control Panel or Boat Chat
+
+Approved Home Assistant changes (off by default):
+  agent-write status [--json]  Whether the write service is installed, on and has a token
+  agent-write token [--stdin]  Save a Home Assistant administrator token (hidden prompt or one
+                               line of input; never an argument). Exit 3 not an administrator
+                               token, 4 Home Assistant unreachable, 5 bad format
+  agent-write enable           Turn changes on after the safety checks. Exit 10 no token, 11
+                               Home Assistant not on this computer, 12 Boat Chat holds an
+                               administrator token, 13 Boat Chat user in docker/lxd/incus/disk,
+                               14 Home Assistant unreachable
+  agent-write disable          Remove heater automations (heater confirmed off), then turn
+                               changes off. Takes up to a few minutes. Exit 20 a heater did not
+                               confirm off, 21 Home Assistant unreachable
+  agent-write forget ID|--damaged-store [--statement TEXT]
+                               Only after the power is cut at the breaker: give up on an
+                               automation that cannot be removed. Asks you to type a sentence
 
 Set up your boat and displays:
   profile show|validate FILE|set FILE
@@ -830,6 +847,10 @@ component_change() {
     [ "$found" -eq 1 ] || { echo "Unknown core component: $component" >&2; exit 2; }
     local disabled=${VESSELSTACK_DISABLED_COMPONENTS:-}
     [ "$action" = remove ] || require_valid_component_versions || exit 1
+    if [ "$component" = homeassistant ]; then
+        [ "$action" != remove ] || agent_write_component_check || return 1
+        agent_write_pause || return 1  # before anything is changed
+    fi
     while [ -n "$disabled" ]; do
         case "$disabled" in *,*) item=${disabled%%,*}; disabled=${disabled#*,} ;; *) item=$disabled; disabled="" ;; esac
         [ -n "$item" ] && [ "$item" != "$component" ] && value="${value:+$value,}$item"
@@ -850,8 +871,9 @@ component_change() {
             "${COMPOSE[@]}" up -d "$component"
             "$VESSELSTACK_ROOT/installer/scripts/bootstrap-influx.sh" "$ENV_FILE"
         else
-            [ "$component" != homeassistant ] || ha_influx_stop_and_guard
+            [ "$component" != homeassistant ] || ha_influx_stop_and_guard || return 1
             "${COMPOSE[@]}" up -d "$component"
+            agent_write_resume
         fi
     fi
 }
@@ -937,6 +959,7 @@ wait_ha_history_ready() {
 start_stack() {
     local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
     require_valid_component_versions || return 1
+    agent_write_pause || return 1  # "up" may recreate Home Assistant
     ha_influx_stop_and_guard
     if [ -x "$installer_scripts/reconcile-lifecycle.sh" ]; then
         "$installer_scripts/reconcile-lifecycle.sh" "$ENV_FILE" apply || return 1
@@ -1030,6 +1053,10 @@ start_stack() {
     # Existing installs have no index until the first start after upgrading: build it
     # (cheap when nothing changed) before Boat Chat starts. Never blocks the start.
     ensure_memory_index || true
+    AGENT_PAUSED=0
+    if [ "${AGENT_WRITE_ENABLE:-false}" = true ]; then
+        systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; heater automations stay off" >&2
+    fi
     systemctl start vesselstack-chat.service
     if [ "${TELEGRAM_ENABLE:-false}" = true ]; then
         systemctl start vesselstack-chat-telegram.service
@@ -1061,6 +1088,252 @@ start_stack() {
     restore_boot_record_resolve
 }
 
+# BEGIN agent-write
+# --- the write service (approved Home Assistant changes) ------------------------------------
+# It must stop while Home Assistant can still answer, so that it turns heaters off (plan 3.6). Every stop
+# or recreation of Home Assistant pauses it first; if the step after that fails it stays stopped, and
+# heaters stay off.
+AGENT_UNIT=vesselstack-agent-write.service
+AGENT_TOKEN_FILE="$SYSTEM_ROOT/var/lib/vesselstack/agent-write/ha-token"
+AGENT_STORE="$SYSTEM_ROOT/var/lib/vesselstack-agent-write/proposals.sqlite"
+AGENT_SOCKET="$SYSTEM_ROOT/run/vesselstack-agent-write/agent-write.sock"
+AGENT_PAUSED=0
+
+agent_admin() { python3 -I -B "$ROOT/agent-write/aw_admin.py" "$@"; }
+
+# A heater the stopped service did not see off may still be on. Stopping goes on, with a warning.
+# $1 = the exit status of a service that was just stopped, else empty.
+agent_write_warn_unconfirmed() {
+    local status=${1:-} unconfirmed heaters
+    [ -e "$AGENT_STORE" ] || return 0
+    if ! heaters=$(agent_admin heaters --db "$AGENT_STORE") || ! unconfirmed=$(agent_admin unconfirmed --db "$AGENT_STORE"); then
+        echo "WARNING: it is not known whether a heater is off. Check every heater, and switch it off at the breaker." >&2
+        return 0
+    fi
+    [ -n "$heaters" ] || return 0
+    case "$status" in ""|0) [ -n "$unconfirmed" ] || return 0 ;; esac
+    [ -n "$unconfirmed" ] || unconfirmed=$heaters
+    echo "WARNING: these heaters did not confirm off. Switch them off at the breaker (id, switch):" >&2
+    printf '%s\n' "$unconfirmed" >&2
+}
+agent_write_pause() {
+    if ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
+        agent_write_warn_unconfirmed
+        return 0
+    fi
+    systemctl stop "$AGENT_UNIT" || return 1
+    AGENT_PAUSED=1
+    agent_write_warn_unconfirmed "$(systemctl show --property=ExecMainStatus --value "$AGENT_UNIT" 2>/dev/null)"
+}
+agent_write_resume() {
+    [ "$AGENT_PAUSED" -eq 1 ] || return 0
+    AGENT_PAUSED=0
+    systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; run: sudo systemctl start $AGENT_UNIT" >&2
+}
+
+# Said when a change is refused because of a heater, so that the owner has the id `forget` asks for.
+agent_write_list_heaters() {
+    local found
+    if ! found=$(agent_admin heaters --db "$AGENT_STORE"); then
+        echo "The heaters cannot be listed. If the store is damaged, run: sudo vesselstackctl agent-write forget --damaged-store" >&2
+    elif [ -n "$found" ]; then
+        echo "Heaters VesselStack guards (id, switch):" >&2
+        printf '%s\n' "$found" >&2
+    fi
+}
+
+# A release without the write service must not replace this one while a heater automation is installed:
+# nothing would be left to guard it. Silent for an owner who never turned changes on.
+agent_write_release_check() {
+    local tree=$1 found
+    [ ! -f "$tree/agent-write/server.py" ] || return 0
+    [ -e "$AGENT_STORE" ] || return 0
+    found=$(agent_admin installed --db "$AGENT_STORE") || return 1
+    case "$found" in "heaters=0 "*) return 0 ;; esac
+    echo "A heater automation that VesselStack guards is installed, and that release has no write service to guard it. First run: sudo vesselstackctl agent-write disable. If a heater cannot be removed, switch it off at the breaker and run: sudo vesselstackctl agent-write forget ID. Nothing was changed." >&2
+    agent_write_list_heaters
+    return 1
+}
+
+# Removing the Home Assistant container would leave a heater automation that nothing can switch or remove.
+agent_write_component_check() {
+    local found
+    [ -e "$AGENT_STORE" ] || return 0
+    found=$(agent_admin installed --db "$AGENT_STORE") || return 1
+    case "$found" in "heaters=0 "*) return 0 ;; esac
+    echo "A heater automation that VesselStack guards is installed, so Home Assistant cannot be removed. First run: sudo vesselstackctl agent-write disable. If a heater cannot be removed, switch it off at the breaker and run: sudo vesselstackctl agent-write forget ID. Nothing was changed." >&2
+    agent_write_list_heaters
+    return 1
+}
+
+# The owner has cut the power and gives up on a row. Offline: the service is stopped, and no socket request
+# and no web page can ask for this.
+agent_write_forget() {
+    local rc=0 which=()
+    case "${1:-}" in
+        --damaged-store) which=(--damaged-store) ;;
+        ""|-*) usage >&2; return 2 ;;
+        *) which=(--id "$1") ;;
+    esac
+    shift
+    if [ $# -ne 0 ]; then
+        [ $# -eq 2 ] && [ "$1" = --statement ] || { usage >&2; return 2; }
+        which+=(--statement "$2")
+    fi
+    require_root
+    agent_write_pause || return 1
+    agent_admin forget --db "$AGENT_STORE" --url "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" \
+        --token-file "$AGENT_TOKEN_FILE" "${which[@]}" || rc=$?
+    agent_write_restore_ownership || echo "WARN: could not restore the ownership of the proposal store" >&2
+    agent_write_resume
+    return "$rc"
+}
+
+# Removes every heater automation through the running service (plan 3.4). 20: a heater did not confirm
+# off. 21: Home Assistant or the service could not be reached. $1 = heaters: ignore unfinished saves of
+# other automations (uninstall leaves those).
+agent_write_remove() {
+    local scope=${1:-all} found i rc=0
+    [ -e "$AGENT_STORE" ] || return 0
+    found=$(agent_admin installed --db "$AGENT_STORE") || return 20
+    case "$scope:$found" in
+        "all:heaters=0 other=0 "*|"heaters:heaters=0 "*) return 0 ;;
+        "all:heaters=0 other="*" unfinished=0")  # nothing to remove, so Home Assistant is not needed
+            agent_admin stays --db "$AGENT_STORE" || return 20
+            return 0 ;;
+    esac
+    if ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
+        systemctl start "$AGENT_UNIT" || { agent_write_list_heaters; return 21; }
+        for i in $(seq 1 20); do [ -S "$AGENT_SOCKET" ] && break; sleep 1; done
+    fi
+    agent_admin remove --socket "$AGENT_SOCKET" || { rc=$?; agent_write_list_heaters; return "$rc"; }
+    systemctl stop "$AGENT_UNIT" || return 21
+    # An approval that arrived in between is not left behind.
+    found=$(agent_admin installed --db "$AGENT_STORE") || rc=20
+    case "$scope:$found" in "all:heaters=0 "*" unfinished=0"|"heaters:heaters=0 "*) ;; *) rc=20 ;; esac
+    if [ "$rc" -ne 0 ]; then
+        systemctl start "$AGENT_UNIT" || true
+        echo "A change was approved while the others were being removed. Try again." >&2
+        agent_write_list_heaters
+    fi
+    return "$rc"
+}
+
+# Home Assistant rewrites automations.yaml and drops hand-written comments. A copy, with the same owner and
+# mode, is kept beside it before the first write; an existing copy is never replaced.
+agent_write_copy_automations() {
+    local source="$VESSELSTACK_DATA/homeassistant/automations.yaml"
+    local copy="$source.before-vesselstack"
+    [ -f "$source" ] && [ ! -L "$source" ] || return 0
+    [ ! -e "$copy" ] && [ ! -L "$copy" ] || return 0
+    cp -p -- "$source" "$copy" || return 1
+    echo "Saved a copy of your automations: $copy"
+}
+
+agent_write_status() {
+    local installed=false enabled=false running=false token=missing
+    [ ! -f "$SYSTEMD_DIR/$AGENT_UNIT" ] || installed=true
+    ! systemctl is-enabled --quiet "$AGENT_UNIT" 2>/dev/null || enabled=true
+    ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null || running=true
+    [ ! -s "$AGENT_TOKEN_FILE" ] || token="set"
+    printf '{"installed":%s,"enabled":%s,"running":%s,"token":"%s"}\n' "$installed" "$enabled" "$running" "$token"
+}
+
+agent_write_token() {
+    local value=''
+    if [ "${1:-}" = --stdin ]; then
+        IFS= read -r value || true
+    else
+        read -r -s -p "Home Assistant administrator long-lived access token: " value || true
+        echo >&2
+    fi
+    # printf is a shell builtin: the token is never an argument of a process.
+    printf '%s\n' "$value" | agent_admin token --url "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" \
+        --token-file "$AGENT_TOKEN_FILE" || return $?
+    value=''
+    if [ "${AGENT_WRITE_ENABLE:-false}" = true ] || systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
+        systemctl restart "$AGENT_UNIT" || echo "WARN: the token was saved, but $AGENT_UNIT did not restart" >&2
+    fi
+    echo "Token saved."
+}
+
+agent_write_enable() {
+    local groups unit="$SYSTEMD_DIR/$AGENT_UNIT" limited=${AGENT_WRITE_LIMITED_LOADS:-off}
+    [ -f "$unit" ] || { echo "The write service is not installed; rerun the installer." >&2; return 1; }
+    groups=$(id -nG "$VESSELSTACK_USER") || { echo "Cannot read the groups of $VESSELSTACK_USER." >&2; return 13; }
+    agent_admin check-enable --url "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" --token-file "$AGENT_TOKEN_FILE" \
+        --groups "$groups" --env-file "$VESSELSTACK_ROOT/config/boat-chat.env" \
+        --env-file "$VESSELSTACK_DATA/boat-chat/boat-chat.env" --mcp "$VESSELSTACK_ROOT/.mcp.json" || return $?
+    agent_write_copy_automations || { echo "Could not copy automations.yaml aside; nothing was turned on." >&2; return 1; }
+    [ "$limited" = on ] || limited=off
+    sed -i.tmp "s|^Environment=AGENT_WRITE_LIMITED_LOADS=.*|Environment=AGENT_WRITE_LIMITED_LOADS=$limited|" "$unit" || return 1
+    # The address checked above is the address the service uses.
+    sed -i.tmp "s|^Environment=AGENT_WRITE_HA_URL=.*|Environment=AGENT_WRITE_HA_URL=${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}|" "$unit" || return 1
+    rm -f -- "$unit.tmp"
+    set_env_key "$ENV_FILE" AGENT_WRITE_ENABLE true || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable "$AGENT_UNIT" || return 1
+    systemctl restart "$AGENT_UNIT" || return 1
+    echo "Changes are turned on."
+}
+
+agent_write_revoke_note() {
+    [ -e "$AGENT_TOKEN_FILE" ] || return 0
+    echo "Now revoke the administrator token in Home Assistant: your profile, Security, Long-lived access tokens."
+}
+
+agent_write_disable() {
+    agent_write_remove all || return $?
+    if [ -f "$SYSTEMD_DIR/$AGENT_UNIT" ]; then
+        systemctl disable --now "$AGENT_UNIT" || return 1
+    fi
+    set_env_key "$ENV_FILE" AGENT_WRITE_ENABLE false || return 1
+    echo "Changes are turned off."
+    agent_write_revoke_note
+}
+
+agent_write_command() {
+    local action=${1:-}
+    [ $# -eq 0 ] || shift
+    case "$action" in
+        status) if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != --json ]; }; then usage; return 2; fi; agent_write_status ;;
+        token) if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != --stdin ]; }; then usage; return 2; fi; agent_write_token "$@" ;;
+        enable) [ $# -eq 0 ] || { usage; return 2; }; agent_write_enable ;;
+        disable) [ $# -eq 0 ] || { usage; return 2; }; agent_write_disable ;;
+        forget) agent_write_forget "$@" ;;
+        *) usage >&2; return 2 ;;
+    esac
+}
+
+# Restore. The staged backup never turns the service on by itself, and nothing in it can still be approved.
+agent_write_restore_prepare() {
+    local tree=$1 root=$2 staged
+    staged="$tree${AGENT_STORE}"
+    rm -f -- "$tree$SYSTEMD_DIR"/*.wants/"$AGENT_UNIT"
+    if grep -q '^AGENT_WRITE_ENABLE=' "$tree$root/config/vesselstack.env" 2>/dev/null; then
+        set_env_key "$tree$root/config/vesselstack.env" AGENT_WRITE_ENABLE false || return 1
+    fi
+    [ -f "$staged" ] && [ ! -L "$staged" ] || return 0
+    agent_admin restore-prepare --db "$staged"
+}
+agent_write_restore_ownership() {
+    local directory=${AGENT_STORE%/*}
+    [ -d "$directory" ] && [ ! -L "$directory" ] || return 0
+    chmod 0700 "$directory" || return 1
+    [ ! -f "$AGENT_STORE" ] || chmod 0600 "$AGENT_STORE" || return 1
+    [ -z "$SYSTEM_ROOT" ] && id vesselstack-write >/dev/null 2>&1 || return 0
+    chown -hR vesselstack-write:vesselstack-write "$directory"
+}
+# The snapshot of the system files is taken before anything stops, and the write service may commit until
+# it does: copy its store again once it has stopped, so a rollback does not lose a removal.
+agent_write_resnapshot() {
+    local copy="$1/files/${AGENT_STORE#/}"
+    [ -f "$copy" ] && [ -f "$AGENT_STORE" ] || return 0
+    cp -a -- "$AGENT_STORE" "$copy.new" && mv -- "$copy.new" "$copy"
+}
+
+# END agent-write
+
 stop_unit_if_present() {
     local unit=$1
     if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
@@ -1080,6 +1353,15 @@ stop_telemetry() {
 }
 
 stop_stack() {
+    local agent_was_active=0
+    ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null || agent_was_active=1
+    stop_unit_if_present "$AGENT_UNIT" || return 1  # first: heaters are turned off while Home Assistant answers
+    # The same warning as a pause. The unit is not marked as paused: how it starts again is unchanged.
+    if [ "$agent_was_active" -eq 1 ]; then
+        agent_write_warn_unconfirmed "$(systemctl show --property=ExecMainStatus --value "$AGENT_UNIT" 2>/dev/null)"
+    else
+        agent_write_warn_unconfirmed
+    fi
     if [ -d "$VESSELSTACK_DATA/apps" ]; then
         if [ -n "${VESSELSTACK_RESTORE_ID:-}" ]; then
             vs_addon_group remove || return 1
@@ -1108,7 +1390,7 @@ stop_stack() {
 # Plain key=value lines, one key per line. A repeated key, an unknown key or a value that fails its pattern
 # makes the record "damaged": nothing acts on it automatically and it is reported.
 RESUME_FILE="$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
-RESUME_ALLOWED_UNITS=(vesselstack-socketcan.service vesselstack-signalk.service vesselstack-chat.service
+RESUME_ALLOWED_UNITS=(vesselstack-socketcan.service vesselstack-signalk.service vesselstack-agent-write.service vesselstack-chat.service
                       vesselstack-chat-telegram.service vesselstack-displays-bridge.service
                       vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer)
 RR_PROBLEM='' RR_id='' RR_operation='' RR_mode='' RR_started='' RR_services='' RR_units='' RR_attempts=0 RR_last_error=''
@@ -1294,6 +1576,7 @@ backup_record_begin() {
     units=''
     [ "$socketcan_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-socketcan.service)
     [ "$signalk_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-signalk.service)
+    [ "${agent_active:-0}" -ne 1 ] || units=$(csv_union "$units" "$AGENT_UNIT")
     [ "$chat_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat.service)
     [ "$telegram_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat-telegram.service)
     [ "$displays_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-displays-bridge.service)
@@ -1342,6 +1625,7 @@ resume_filter_recorded() {
             vesselstack-signalk.service) [ "${SIGNALK_MODE:-existing}" = native ] || continue ;;
             vesselstack-chat-telegram.service) [ "${TELEGRAM_ENABLE:-false}" = true ] || continue ;;
             vesselstack-displays-bridge.service) [ "${DISPLAYS_ENABLE:-false}" = true ] || continue ;;
+            vesselstack-agent-write.service) [ "${AGENT_WRITE_ENABLE:-false}" = true ] || continue ;;
             vesselstack-telemetry-sample.timer|vesselstack-telemetry-indexer.timer) [ "${TELEMETRY_INDEXER_ENABLE:-true}" = true ] || continue ;;
         esac
         RF_UNITS="${RF_UNITS:+$RF_UNITS,}$unit"
@@ -1810,11 +2094,12 @@ component_update() {
     # including errexit and the Home Assistant guard, and clear the trap on success.
     python3 -I "$helper" --save-update-pin "$ENV_FILE" "$component" "$current" "$version"
     trap component_update_recovery EXIT
-    if [ "$component" = homeassistant ]; then ha_influx_stop_and_guard; fi
+    if [ "$component" = homeassistant ]; then agent_write_pause || return 1; ha_influx_stop_and_guard; fi
     if ! "${COMPOSE[@]}" up -d --no-deps --pull never "$component"; then
         echo "The requested image remains configured. Do not downgrade it over migrated data. Use the backup to go back." >&2
         return 1
     fi
+    agent_write_resume
     if ! cid=$("${COMPOSE[@]}" ps --status running --quiet "$component"); then
         echo "Could not find the updated container because Docker could not list running containers." >&2
         return 1
@@ -3914,6 +4199,7 @@ ha_influx_stop_and_guard() {
     local pkg="$VESSELSTACK_DATA/homeassistant/$HA_INFLUX_PKG"
     if [ -e "$pkg" ] || [ -L "$pkg" ]; then
         if ha_running; then
+            agent_write_pause || return 1
             "${COMPOSE[@]}" stop homeassistant >/dev/null </dev/null || echo "WARN: could not stop Home Assistant cleanly before checking its InfluxDB entry" >&2
         fi
     fi
@@ -3921,12 +4207,16 @@ ha_influx_stop_and_guard() {
 }
 
 ha_influx_restart_homeassistant() {
+    local rc=0
+    agent_write_pause || return 1
     ha_influx_stop_and_guard
     if ha_running; then   # nothing was stopped (no filters package): the plain, fast restart
         "${COMPOSE[@]}" restart homeassistant >/dev/null </dev/null
     else                  # stopped above so .storage was flushed before the guard judged it: now start it
         "${COMPOSE[@]}" start homeassistant >/dev/null </dev/null
-    fi
+    fi || rc=$?
+    agent_write_resume
+    return "$rc"
 }
 
 ha_influx_enable() {
@@ -4386,8 +4676,10 @@ EOF
         local services_text
         services_text=$(selected_services) || return 1
         while IFS= read -r service; do [ -z "$service" ] || lan_services+=("$service"); done <<< "$services_text"
+        agent_write_pause || return 1
         ha_influx_stop_and_guard
         [ "${#lan_services[@]}" -eq 0 ] || "${COMPOSE[@]}" up -d "${lan_services[@]}"
+        agent_write_resume
     else
         echo "The containers are not running; the new addresses apply at the next start."
     fi
@@ -4982,6 +5274,16 @@ check_power() {
 }
 
 # Alerts are opt-in; every problem here is a WARN, never a failure.
+check_agent_write() {
+    [ "${AGENT_WRITE_ENABLE:-false}" = true ] || return 0
+    if [ -s "$AGENT_TOKEN_FILE" ] && systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
+        echo "OK   approved changes: the write service is running"
+    else
+        echo "FAIL approved changes are on but the write service is not running or has no token; heater automations stay off. See: sudo vesselstackctl agent-write status" >&2
+        return 1
+    fi
+}
+
 check_alerts() {
     [ "${ALERTS_ENABLE:-false}" = true ] || return 0
     if ! systemctl is-active --quiet vesselstack-alerts.timer 2>/dev/null; then
@@ -5829,6 +6131,7 @@ doctor_stack() {
     check_watchdog
     check_journald
     check_backup_schedule || failed=1
+    check_agent_write || failed=1
     check_alerts
     check_nodered
     check_secure_app_access || failed=1
@@ -5856,7 +6159,8 @@ doctor_stack() {
 extra_backup_paths() {
     local path
     for path in "$SYSTEMD_DIR"/vesselstack-* "$SBIN_DIR/vesselstackctl" \
-        "$SBIN_DIR/vesselstack-firewall" "$SYSTEM_ROOT/etc/vesselstack/update.env"; do
+        "$SBIN_DIR/vesselstack-firewall" "$SYSTEM_ROOT/etc/vesselstack/update.env" \
+        "$AGENT_STORE"; do  # the proposal store, never the token
         if [ -f "$path" ] && [ ! -L "$path" ]; then printf '%s\n' "$path"; fi
     done
 }
@@ -6211,7 +6515,7 @@ backup_stack() {
     # function, bash runs the EXIT trap without the function's locals, and the stack must still restart.
     LAST_BACKUP_ARCHIVE=''
     archive_created=0 archive_verified=0 BK_ARCHIVE='' BK_MANIFEST=''
-    sample_timer_active=0 indexer_timer_active=0 chat_active=0 telegram_active=0 displays_active=0 signalk_active=0 socketcan_active=0
+    sample_timer_active=0 indexer_timer_active=0 chat_active=0 telegram_active=0 displays_active=0 signalk_active=0 socketcan_active=0 agent_active=0
     declare -ga was_compose_services=()
     local stamp archive manifest compose_running compose_restarting
     local -a extras
@@ -6250,6 +6554,7 @@ backup_stack() {
         exit 1
     fi
     mapfile -t was_compose_services < <(printf '%s\n%s\n' "$compose_running" "$compose_restarting" | awk 'NF && !seen[$0]++')
+    if systemctl is-active --quiet "$AGENT_UNIT"; then agent_active=1; fi
     if systemctl is-active --quiet vesselstack-chat.service; then chat_active=1; fi
     if systemctl is-active --quiet vesselstack-chat-telegram.service; then telegram_active=1; fi
     if systemctl is-active --quiet vesselstack-displays-bridge.service; then displays_active=1; fi
@@ -6421,12 +6726,12 @@ verify_backup() {
     actual=$(sha256sum "$archive" | awk '{print $1}')
     [ "$expected" = "$actual" ] || { echo "Backup checksum does not match requested archive" >&2; exit 1; }
     python3 -I - "$archive" "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$SYSTEMD_DIR" "$SBIN_DIR" \
-        "$SYSTEM_ROOT/etc/vesselstack/update.env" <<'PY'
+        "$SYSTEM_ROOT/etc/vesselstack/update.env" "$AGENT_STORE" <<'PY'
 import pathlib
 import sys
 import tarfile
 
-archive, root, data, systemd_dir, sbin_dir, update_env = sys.argv[1:]
+archive, root, data, systemd_dir, sbin_dir, update_env, agent_store = sys.argv[1:]
 prefix = pathlib.PurePosixPath("vesselstack-backup")
 trees = [prefix / root.lstrip("/"), prefix / data.lstrip("/")]
 systemd_base = prefix / systemd_dir.lstrip("/")
@@ -6437,6 +6742,8 @@ def contained(path):
     if any(path == base or base in path.parents for base in trees):
         return True
     if path in sbin_files or path == update_file:
+        return True
+    if path == prefix / agent_store.lstrip("/"):  # the write service's proposals; its token is not archived
         return True
     return path.parent == systemd_base and path.name.startswith("vesselstack-")
 
@@ -6520,6 +6827,7 @@ PY
             "vesselstack-backup/$systemd_path/vesselstack-"*|\
             "vesselstack-backup/$sbin_path/vesselstackctl"|\
             "vesselstack-backup/$sbin_path/vesselstack-firewall"|\
+            "vesselstack-backup/${AGENT_STORE#/}"|\
             "vesselstack-backup/$update_path") ;;
             *) invalid=1 ;;
         esac
@@ -6537,7 +6845,7 @@ PY
 # The unit names this CLI manages. Restore removes only these when the restored release
 # does not have them; any other vesselstack-* unit (for example one the owner made) is kept.
 restore_known_units() {
-    printf '%s\n' vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service \
+    printf '%s\n' vesselstack-agent-write.service vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service \
         vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.service \
         vesselstack-telemetry-indexer.timer vesselstack-telemetry-sample.service vesselstack-telemetry-sample.timer \
         vesselstack-signalk.service vesselstack-socketcan.service vesselstack-displays-bridge.service \
@@ -6569,7 +6877,7 @@ restore_external_candidates() {
         printf '%s\n' "$SYSTEMD_DIR/$unit"
     done <<< "$known"
     printf '%s\n' "$SYSTEMD_DIR/timers.target.wants/vesselstack-backup.timer" "$SYSTEMD_DIR/timers.target.wants/vesselstack-alerts.timer"
-    for unit in vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.timer \
+    for unit in vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service vesselstack-agent-write.service vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.timer \
         vesselstack-telemetry-sample.timer vesselstack-signalk.service vesselstack-socketcan.service \
         vesselstack-displays-bridge.service vesselstack-control-panel.service \
         vesselstack-bluetooth@0.service vesselstack-bluetooth@1000.service; do
@@ -6584,7 +6892,7 @@ restore_external_candidates() {
     done
     for p in "$SBIN_DIR/vesselstackctl" "$SBIN_DIR/vesselstack-firewall" "$SBIN_DIR/vesselstack-update" \
         "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" \
-        "$SYSTEM_ROOT/etc/vesselstack/update.env"; do
+        "$SYSTEM_ROOT/etc/vesselstack/update.env" "$AGENT_STORE"; do
         printf '%s\n' "$p"
     done
 }
@@ -6606,7 +6914,7 @@ restore_external_validate_path() {
 # True for a path the installer output allowlist covers: what the publish step may write.
 restore_external_allowed() {
     case "$1" in
-        "$SYSTEMD_DIR"/*|"$SBIN_DIR"/*|"$LIBEXEC_DIR"/*|"$SYSTEM_ROOT/etc/vesselstack/update.env") return 0 ;;
+        "$SYSTEMD_DIR"/*|"$SBIN_DIR"/*|"$LIBEXEC_DIR"/*|"$SYSTEM_ROOT/etc/vesselstack/update.env"|"$AGENT_STORE") return 0 ;;
     esac
     return 1
 }
@@ -6730,7 +7038,7 @@ restore_publish_externals() {
         rel=${src#"$stage/vesselstack-backup"}
         staged_target=$rel
         case "$staged_target" in
-            "$SYSTEMD_DIR"/*|"$SBIN_DIR"/*|"$LIBEXEC_DIR"/*|"$SYSTEM_ROOT/etc/vesselstack/update.env")
+            "$SYSTEMD_DIR"/*|"$SBIN_DIR"/*|"$LIBEXEC_DIR"/*|"$SYSTEM_ROOT/etc/vesselstack/update.env"|"$AGENT_STORE")
                 printf '%s\n' "$src" >> "$journal/publish-list" || return 1 ;;
         esac
     done < "$journal/staged-all"
@@ -6758,6 +7066,7 @@ restore_unit_label() {
         vesselstack-alerts.service) printf 'Telegram alerts job' ;;
         vesselstack-signalk-token.timer) printf 'Signal K token check' ;;
         vesselstack-signalk-token.service) printf 'Signal K token check job' ;;
+        vesselstack-agent-write.service) printf 'approved changes' ;;
         vesselstack-chat.service) printf 'Boat Chat' ;;
         vesselstack-chat-telegram.service) printf 'Boat Chat on Telegram' ;;
         vesselstack-displays-bridge.service) printf 'displays' ;;
@@ -6782,6 +7091,11 @@ restore_sync_system_files() {
     known=$(restore_known_units) || return 1
     helpers=$(restore_helper_map) || return 1
     : > "$journal/removed-units" || return 1
+    for link in "$SYSTEMD_DIR"/*.wants/vesselstack-agent-write.service; do
+        [ -L "$link" ] || continue
+        restore_journal_has_path "$journal" "$link" || return 1
+        rm -f -- "$link" || return 1
+    done
     # An archive with no managed unit at all is malformed or hand-built (real archives have
     # carried unit files since 0.6.4); removing every known unit because of it would be wrong.
     while IFS= read -r unit; do
@@ -8701,6 +9015,7 @@ restore_commit_transaction() {
         restore_abort "$journal" "$restore_verify_error; nothing was moved"
         return 1
     fi
+    agent_write_resnapshot "$journal" || { restore_abort "$journal" "could not copy the proposal store; nothing was moved"; return 1; }
     restore_enter "$journal" stopped || return 1
     if restore_shutdown_checkpoint "$journal"; then return 1; fi
     # A stop was requested without a shutdown (the checkpoint above handles that) and no folder has been moved yet:
@@ -8731,6 +9046,7 @@ restore_commit_transaction() {
     if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! restore_publish_externals "$journal" "$stage"; then restore_abort "$journal" "managed external publication"; return 1; fi
     if ! restore_sync_system_files "$journal" "$stage" "$root"; then restore_abort "$journal" "system file reconciliation"; return 1; fi
+    if ! agent_write_restore_ownership; then restore_abort "$journal" "write service ownership"; return 1; fi
     restore_enter "$journal" reloaded || return 1
     if restore_shutdown_checkpoint "$journal"; then return 1; fi
     if ! systemctl daemon-reload; then restore_abort "$journal" "daemon reload"; return 1; fi
@@ -9504,6 +9820,10 @@ PY
     restore_config_identity "$ENV_FILE" "$stage/vesselstack-backup/${root#/}/config/vesselstack.env" || {
         rm -rf -- "$stage"; echo "Restored config does not identify the live root/data trees; nothing was changed" >&2; exit 1;
     }
+    if ! agent_write_release_check "$stage/vesselstack-backup/${root#/}"; then rm -rf -- "$stage"; exit 1; fi
+    if ! agent_write_restore_prepare "$stage/vesselstack-backup" "$root"; then
+        rm -rf -- "$stage"; echo "The restored write service state could not be prepared; nothing was changed" >&2; exit 1
+    fi
     # The staged copy is flushed to disk before the journal exists: after this the first change can follow.
     if [ ! -r "$LIBEXEC_DIR/restore_journal.py" ]; then
         rm -rf -- "$stage"
@@ -9728,6 +10048,7 @@ update_stack() {
         echo "Refusing to update without the configured backup: VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false is set. Nothing was changed." >&2
         exit 1
     fi
+    agent_write_release_check "$source" || exit 1
     "$source/install.sh" "${install_args[@]}" --dry-run
     if [ -r "$source/VERSION" ]; then new_version=$(tr -d '[:space:]' < "$source/VERSION" || true); fi
     if [ -r "$ROOT/config/installed-version" ]; then previous_version=$(tr -d '[:space:]' < "$ROOT/config/installed-version" || true); fi
@@ -9814,6 +10135,20 @@ uninstall_stack() {
         esac
         uninstall_purge_guard /opt/vesselstack /opt/vesselstack-data "$SYSTEM_ROOT/var/lib/vesselstack" || exit 1
     fi
+    # Before anything is removed, while Home Assistant is up: no heater automation is left behind.
+    if ! agent_write_remove heaters; then
+        echo "Uninstall stopped: a heater automation could not be removed with its heater off. Nothing was removed." >&2
+        echo "If it cannot be removed, switch the heater off at the breaker and run: sudo vesselstackctl agent-write forget ID" >&2
+        exit 1
+    fi
+    if [ -e "$AGENT_STORE" ]; then
+        local agent_found
+        agent_found=$(agent_admin installed --db "$AGENT_STORE") || agent_found=''
+        case "$agent_found" in *"other=0 "*) ;; *)
+            echo "Automations that VesselStack added for other switches stay in Home Assistant; delete them there if you do not want them."
+            agent_admin stays --db "$AGENT_STORE" || true ;;
+        esac
+    fi
     if [ -e "$REMOTE_MARKER" ] || [ "${REMOTE_ACCESS:-off}" = tailscale ]; then
         if [ -e "$REMOTE_MARKER" ]; then remote_disable --purge --no-restart || true; else remote_disable --no-restart || true; fi
     fi
@@ -9823,6 +10158,12 @@ uninstall_stack() {
     fi
     # Uninstall must also work when Docker is already gone or broken.
     stop_stack || echo "WARNING: the stack could not be stopped completely (is Docker installed and running?); removing the services anyway" >&2
+    uninstall_disable --now vesselstack-agent-write.service
+    rm -f -- "$SYSTEMD_DIR/vesselstack-agent-write.service"
+    if [ -e "$AGENT_TOKEN_FILE" ]; then
+        agent_write_revoke_note
+        rm -f -- "$AGENT_TOKEN_FILE"
+    fi
     uninstall_disable vesselstack-chat.service
     uninstall_disable --now vesselstack-chat-telegram.service
     uninstall_disable --now vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
@@ -9891,7 +10232,10 @@ uninstall_stack() {
     systemctl reset-failed 'vesselstack-*' >/dev/null 2>&1 || true
     systemctl reset-failed boot-vesselstack-restore.service >/dev/null 2>&1 || true
     if [ "$purge" -eq 1 ]; then
-        rm -rf -- /opt/vesselstack /opt/vesselstack-data "$SYSTEM_ROOT/var/lib/vesselstack"
+        rm -rf -- /opt/vesselstack /opt/vesselstack-data "$SYSTEM_ROOT/var/lib/vesselstack" "${AGENT_STORE%/*}"
+        if [ -z "$SYSTEM_ROOT" ] && id vesselstack-write >/dev/null 2>&1; then
+            userdel vesselstack-write || echo "WARN: could not remove the vesselstack-write account" >&2
+        fi
         # The optional on-host firmware build keeps its toolchain cache (about
         # 2 GB) in a named Docker volume; remove it best-effort.
         if docker volume rm vesselstack-esphome-cache >/dev/null 2>&1; then
@@ -10011,6 +10355,7 @@ case "$command" in
     claim) claim_command "$@" ;;
     signalk-token) signalk_token_command "$@"; exit $? ;;
     alerts) alerts_command "$@" ;;
+    agent-write) agent_write_command "$@"; exit $? ;;
     remote) remote_command "$@" ;;
     urls) [ $# -eq 0 ] || { usage; exit 2; }; show_urls ;;
     version) [ $# -eq 0 ] || { usage; exit 2; }; show_version ;;

@@ -835,3 +835,29 @@ body:has(#app:not([hidden])) .quiet-footer{padding-left:220px}
   #app>.tabs .tabs-more>summary::after{content:none!important;display:none}
   body:has(#app:not([hidden])) .quiet-footer{padding-left:0}
 }
+
+/* Connect your AI */
+.ai-connect{max-width:46rem}
+.ai-connect .card{margin-bottom:1.25rem}
+.ai-connect .field{margin-bottom:1rem}
+.ai-connect .row{margin:.25rem 0 .75rem}
+.ai-connect .row:not(:has(>:not([hidden]))),.ai-connect #ai-need:empty,.ai-connect #ai-save-lookups:empty{display:none}
+.ai-connect p,.ai-connect li,.ai-connect label{overflow-wrap:anywhere}
+.ai-connect li{color:var(--muted)}
+.ai-connect .ai-status{margin:0 0 1rem;color:var(--ink)}
+.ai-connect .ai-status:empty{margin:0;padding:0;border:0}
+.ai-connect .ai-status.banner{display:block}
+@media(max-width:430px){.ai-connect .row>button{width:100%}}
+/* end Connect your AI */
+
+/* Connect your AI: Changes */
+.ai-connect .ac-card{margin:0 0 1.25rem;padding:1rem;border:1px solid var(--strong);border-radius:.75rem}
+.ai-connect .ac-card h3{margin:0 0 .5rem}
+.ai-connect .ac-lines{padding-left:1.1rem}
+.ai-connect .ac-attest{display:flex;align-items:flex-start;gap:.6rem;min-height:44px;margin:.75rem 0;font-weight:600}
+.ai-connect .ac-attest input{flex:0 0 auto;width:1.25rem;height:1.25rem;margin:.15rem 0 0;accent-color:var(--sea)}
+.ai-connect .ac-alarm{margin:0 0 1rem;padding:.75rem 1rem;color:var(--ink);background:var(--red-soft);border:2px solid var(--red);border-radius:.6rem;font-weight:700}
+.ai-connect .ac-problem,.ai-connect .ac-notice{margin:0 0 1rem;padding:.75rem 1rem;color:var(--ink);background:var(--amber-soft);border:1px solid var(--amber);border-radius:.6rem}
+.ai-connect .ac-section [hidden]{display:none}
+.ai-connect #ac-waiting{margin:0 0 1rem}
+.ai-connect .ac-section code{display:inline;padding:0;background:transparent;white-space:normal;overflow-wrap:anywhere}

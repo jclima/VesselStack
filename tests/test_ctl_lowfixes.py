@@ -32,6 +32,10 @@ def extract(*names):
         out.append(match.group(0))
     return "\n".join(out)
 
+# The write service's helpers have their own tests (test_agent_write_install.py).
+AGENT_STUBS = 'agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }\n'
+
+
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -44,7 +48,7 @@ class Base(unittest.TestCase):
     def bash(self, script, env=None):
         full_env = dict(os.environ, PATH=f"{self.fakebin}:{os.environ['PATH']}")
         full_env.update(env or {})
-        return subprocess.run(["bash", "-c", "set -u\n" + script], capture_output=True, text=True, env=full_env, timeout=60)
+        return subprocess.run(["bash", "-c", "set -u\n" + AGENT_STUBS + script], capture_output=True, text=True, env=full_env, timeout=60)
 
 
 class PruneOrderTests(Base):
@@ -209,7 +213,8 @@ class VerifyBackupLinkTests(Base):
         script = self.base / "check.py"
         script.write_text(self.checker())
         return subprocess.run(["python3", "-I", str(script), str(archive), "/opt/vesselstack", "/opt/vesselstack-data",
-                               "/etc/systemd/system", "/usr/local/sbin", "/etc/vesselstack/update.env"],
+                               "/etc/systemd/system", "/usr/local/sbin", "/etc/vesselstack/update.env",
+                               "/var/lib/vesselstack-agent-write/proposals.sqlite"],
                               capture_output=True, text=True, timeout=30)
 
     R = "vesselstack-backup/opt/vesselstack"
@@ -390,7 +395,7 @@ class WriterUnitsTests(Base):
         result = self.load()
         self.assertEqual(result.returncode, 0, result.stderr)
         units = result.stdout.split()
-        self.assertEqual(len(units), 16, units)
+        self.assertEqual(len(units), 17, units)
         self.assertEqual(units.count("vesselstack-owner-logger.service"), 1)
         self.assertEqual(units.count("vesselstack-chat.service"), 1)
         for absent in ("vesselstack-firewall.service", "vesselstack-socketcan.service", "vesselstack-bluetooth@0.service",
@@ -401,14 +406,14 @@ class WriterUnitsTests(Base):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\nexit 1\n")
         result = self.load()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(result.stdout.split()), 15)
+        self.assertEqual(len(result.stdout.split()), 16)
         self.assertNotIn("vesselstack-owner.service", result.stdout)
 
     def test_known_units_include_managed_proxies_and_exclude_owner_units(self):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\n")
         result = self.bash(extract("restore_known_units") + "\nrestore_known_units\n")
         self.assertNotIn("vesselstack-owner.service", result.stdout)
-        self.assertEqual(len(result.stdout.split()), 20)
+        self.assertEqual(len(result.stdout.split()), 21)
         self.assertIn("vesselstack-bluetooth@0.service", result.stdout)
         self.assertIn("vesselstack-bluetooth@1000.service", result.stdout)
 

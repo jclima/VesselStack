@@ -130,6 +130,8 @@ if { [ "${1:-}" = is-active ] || [ "${1:-}" = is-enabled ]; } && [[ " $* " == *"
 fi
 # The control panel counts as running (an installed, started system) only when a test says so; without it a
 # rerun behaves like a render-only first install.
+# The write service is off by default, so it never runs here: an installer that fails must not start it.
+if [ "${1:-}" = is-active ] && [[ " $* " == *" vesselstack-agent-write.service "* ]]; then exit 3; fi
 if [ "${1:-}" = is-active ] && [[ " $* " == *" vesselstack-control-panel.service "* ]]; then
     [ -n "${FAKE_CONTROL_PANEL_ACTIVE:-}" ] || exit 3
 fi
@@ -288,6 +290,18 @@ env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
 # Parents the installer had to create stay traversable for the service user (uutils install, the default on
 # Ubuntu 26.04, would otherwise make them root-only under the installer's umask 077).
 [ "$(stat -c %a "$TEST_ROOT/opt")" = 755 ] || { echo "FAIL: $TEST_ROOT/opt is not 0755 after the install" >&2; exit 1; }
+# The write service for approved changes is installed but stays off until the owner turns it on.
+check_agent_write_off() {
+    test -s "$APP_ROOT/agent-write/server.py" && test -s "$APP_ROOT/agent-write/aw_admin.py"
+    test -s "$SYSTEM_ROOT/etc/systemd/system/vesselstack-agent-write.service"
+    if grep -q '@[A-Z_]*@' "$SYSTEM_ROOT/etc/systemd/system/vesselstack-agent-write.service"; then echo 'unrendered write unit' >&2; exit 1; fi
+    test ! -L "$SYSTEM_ROOT/etc/systemd/system/multi-user.target.wants/vesselstack-agent-write.service"
+    if grep -Eq '^(enable|start|restart|enable --now) .*vesselstack-agent-write' "$FAKE_BIN/systemctl.log"; then
+        echo 'the installer turned the write service on' >&2; exit 1
+    fi
+    grep -qx 'AGENT_WRITE_ENABLE=false' "$APP_ROOT/config/vesselstack.env"
+}
+check_agent_write_off
 # Node-RED is optional and off by default: no environment file, no data directory, no secrets.
 grep -qx 'NODERED_ENABLE=false' "$APP_ROOT/config/vesselstack.env"
 test ! -e "$APP_ROOT/config/nodered.env"
@@ -615,6 +629,7 @@ rm -f -- "$SYSTEM_ROOT/dev/watchdog"
 # Restore the default installed state for the checks below.
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
     "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null
+check_agent_write_off
 # An unfinished restore blocks the installer; a finished one (committed, rolled back) does not, and the
 # restore's own run identifies itself with the journal's id.
 PENDING_DIR="$SYSTEM_ROOT/var/lib/vesselstack/restore/current"

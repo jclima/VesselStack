@@ -1,3 +1,4 @@
+import io
 import contextlib
 import importlib.util
 import json
@@ -120,6 +121,30 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'HEAD changed'):deploy.main()
         for name in self.names:self.assertEqual((self.target/name).read_text(),'old\n')
         self.assertFalse((self.target/'pre-change-backups').exists())
+
+    def test_catalogue_and_tool_rules_ship_without_widening_the_allowlist(self):
+        (self.source/'boat-chat/knowledge').mkdir()
+        (self.source/'boat-chat/knowledge/agent_tools.md').write_text('rules\n')
+        (self.source/'boat-chat/knowledge/answering.md').write_text('other\n')
+        (self.source/'boat-chat/model_catalog.json').write_text('{}\n')
+        self.assertEqual(deploy.deploy_files(self.source),
+                         sorted(['boat-chat/cruise_efficiency.py','boat-chat/knowledge/agent_tools.md',
+                                 'boat-chat/model_catalog.json'])+['boat-chat/app.py'])
+
+    def test_change_service_client_ships_with_boat_chat(self):
+        (self.source/'boat-chat/agent_write_client.py').write_text('client\n')
+        self.assertIn('boat-chat/agent_write_client.py',deploy.deploy_files(self.source))
+
+    def test_deploy_to_installation_without_knowledge_directory_skips_the_rules(self):
+        (self.source/'boat-chat/knowledge').mkdir()
+        (self.source/'boat-chat/knowledge/agent_tools.md').write_text('rules\n')
+        (self.source/'boat-chat/requirements.txt').write_text('same\n')
+        argv=['deploy','--source',str(self.source),'--target',str(self.target),'--apply','--restart-chat']
+        out=io.StringIO()
+        with self.main_mocks(argv),contextlib.redirect_stdout(out):deploy.main()
+        self.assertIn('SKIP boat-chat/knowledge/agent_tools.md',out.getvalue())
+        self.assertEqual((self.target/'boat-chat/app.py').read_text(),'new\n')
+        self.assertFalse((self.target/'boat-chat/knowledge').exists())
 
     def test_source_symlink_is_rejected(self):
         p=self.source/'boat-chat/app.py';p.unlink();p.symlink_to(self.source/'boat-chat/cruise_efficiency.py')

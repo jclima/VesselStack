@@ -284,7 +284,7 @@ h2 {
 .followups { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
 .followups button { min-height:44px; padding:6px 9px; font-size:12px; color:var(--accent-strong); white-space:normal; overflow-wrap:anywhere; }
 .capabilities-panel { min-width:min(700px,92vw); padding:18px; }
-.insights-panel { width:min(850px,92vw); max-height:86vh; overflow:auto; padding:18px; }
+.insights-panel { max-height:86vh; overflow:auto; padding:18px; }
 .insights-content { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; }
 .hub-card { border:1px solid var(--border); border-radius:10px; padding:14px; background:var(--panel-soft); }
 .hub-card h3 { margin:0 0 10px; }
@@ -311,6 +311,15 @@ h2 {
 .form-error { color:var(--danger); font-size:13px; margin-top:8px; }
 .maintenance-copy { display:grid; gap:2px; flex:1; }
 .maintenance-copy small { color:var(--muted); }
+.maintenance-row { flex-wrap:wrap; }
+.maintenance-copy { min-width:0; overflow-wrap:anywhere; }
+.task-form { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; color:var(--text); }
+.task-form > label, .task-form > .schedule-fields { flex-basis:100%; }
+.maintenance-form details { grid-column:1 / -1; min-width:0; }
+.schedule-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; align-items:end; }
+.schedule-fields label, .task-form label, .meter-form label { display:grid; gap:4px; min-width:0; font-size:13px; }
+.meter-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; align-items:end; margin-top:12px; }
+.meter-form p { grid-column:1 / -1; }
 .trip-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .empty-state { color:var(--muted); }
 .radar { width:100%; max-height:260px; color:var(--accent-strong); background:var(--panel); border:1px solid var(--border); border-radius:50%; }
@@ -405,6 +414,8 @@ dialog::backdrop {
   top: 0;
   border-bottom: 1px solid var(--border);
 }
+
+.dialog-header button { flex-shrink: 0; }
 
 .dialog-footer {
   bottom: 0;
@@ -884,3 +895,19 @@ input, select, textarea { font-size: 16px; }
   body[data-view="chat"] .composer { padding-block: 6px max(6px, env(safe-area-inset-bottom)); }
   body[data-view="chat"] textarea { max-height: 18dvh; }
 }
+
+/* A proposed change. It has no approve control: approval is in the Control Panel. */
+.proposal-card { white-space:normal; margin-top:12px; padding:12px; border:1px solid var(--border-strong); border-left:4px solid var(--warning); border-radius:8px; background:var(--panel); color:var(--text); overflow-wrap:anywhere; }
+.proposal-card h3 { margin:0 0 6px; font-family:var(--font-head); font-size:1rem; }
+.proposal-card p { margin:6px 0 0; }
+.proposal-card ul { margin:8px 0 0; padding-left:1.3em; }
+.proposal-status { display:inline-block; padding:2px 8px; border-radius:6px; background:var(--warning-soft); font-weight:600; }
+.proposal-notice { font-size:.85rem; color:var(--muted); }
+.proposal-card .proposal-lost { padding:6px 8px; border:2px solid var(--danger); border-radius:6px; background:var(--danger-soft); font-weight:700; }
+.proposal-where { font-weight:600; }
+.proposal-card[data-state="applied"] { border-left-color:var(--ok); }
+.proposal-card[data-state="applied"] .proposal-status { background:var(--ok-soft); }
+.proposal-card[data-state="refused"],.proposal-card[data-state="failed"],.proposal-card[data-state="unconfirmed"] { border-left-color:var(--danger); }
+.proposal-card[data-state="failed"] .proposal-status { background:var(--danger-soft); }
+.proposal-card[data-state="rejected"],.proposal-card[data-state="expired"],.proposal-card[data-state="undone"] { border-left-color:var(--border-strong); }
+.proposal-card[data-state="rejected"] .proposal-status,.proposal-card[data-state="expired"] .proposal-status,.proposal-card[data-state="undone"] .proposal-status { background:var(--panel-soft); }

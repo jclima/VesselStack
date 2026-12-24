@@ -42,6 +42,8 @@ VesselStack shows what is happening on your boat now. VesselTwin keeps your boat
 | Connect selected readings to VesselTwin | [Optional VesselTwin connection](VESSELTWIN.md) |
 | Develop, test, or cut a release | [Development](DEVELOPMENT.md) |
 | Design a new entity, store, setting or unit | [Ontology](ONTOLOGY.md) |
+| Review the approved Boat Chat AI agents design (lookups and approved changes are in the unreleased code; later steps are not built) | [Design](superpowers/specs/2026-12-23-boat-chat-ai-agents-design.md) |
+| Connect an AI service, turn on boat lookups and see what leaves the boat (unreleased) | [Boat Chat: AI services and boat lookups](BOAT_CHAT.md#ai-services-and-boat-lookups) |
 | Know how the installer and Control Panel share settings | [Development: Shared configuration contract](DEVELOPMENT.md#shared-configuration-contract) |
 | Read the complete technical reference | [Technical reference](REFERENCE.md) |
 | Pin a battery or generator-hours reading to the Homepage (Equipment tab) | [Control Panel: Equipment](CONTROL_PANEL.md#equipment) |

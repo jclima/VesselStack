@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import dataclasses
 import csv
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import io
 import ipaddress
 import json
@@ -14,12 +18,15 @@ import math
 import os
 import re
 import shlex
+import socket
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,7 +35,12 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+import agent_destination
+import agent_loop
+import agent_tools
+import agent_write_client
 import env_config
+import maintenance
 import chat_budget
 import memory_index
 import query_planner
@@ -107,6 +119,9 @@ DEFAULT_OLLAMA_MODEL = "llama3.2"
 DEFAULT_OLLAMA_FALLBACK_MODEL = "qwen2.5:3b"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_CODEX_MODEL = "gpt-5.4-mini"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-6"
+DEFAULT_XAI_MODEL = "grok-4.7"
+DEFAULT_OPENROUTER_MODEL = "anthropic/claude-sonnet-5.6"
 DEFAULT_CODEX_EFFORT = "low"
 DEFAULT_CLAUDE_EFFORT = "low"
 DEFAULT_CLI_TIMEOUT_SECONDS = 120
@@ -168,6 +183,13 @@ SETTING_KEYS = [
     "GOOGLE_OAUTH_ACCESS_TOKEN",
     "BOAT_CHAT_BASE_URL",
     "BOAT_CHAT_API_KEY",
+    "BOAT_CHAT_AGENT_TOOLS",
+    "BOAT_CHAT_AGENT_MAX_STEPS",
+    # Written by the server only: the AI service the owner agreed lookups with.
+    "BOAT_CHAT_AGENT_DESTINATION",
+    "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
 ]
 SECRET_SETTING_KEYS = {
     "TELEGRAM_ALLOWED_CHAT_IDS",
@@ -185,8 +207,11 @@ SECRET_SETTING_KEYS = {
     "GOOGLE_CLOUD_ACCESS_TOKEN",
     "GOOGLE_OAUTH_ACCESS_TOKEN",
     "BOAT_CHAT_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
 }
-PROVIDER_OPTIONS = ["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible"]
+PROVIDER_OPTIONS = ["local", "codex_cli", "claude_cli", "openai", "vercel", "bedrock", "google", "ollama", "openai_compatible", "anthropic", "xai", "openrouter"]
 CHAT_SEMAPHORE = threading.BoundedSemaphore(2)
 MAX_CONNECTIONS = 32  # concurrent connections (handler threads); more are refused with 503 instead of queued
 TELEGRAM_SESSION_PREFIX = "telegram:"
@@ -293,7 +318,14 @@ def position_row(row: dict[str, Any]) -> bool:
                for key, value in row.items())
 
 
-def redact_coordinates(text: str, known_values: set[str] | None = None) -> str:
+# Degrees and decimal minutes with no degree mark: "12 20.7 N 45 40.7 W".
+COORD_DEGREE_MINUTE_RE = re.compile(
+    r"(?i)(?<![\w.])(?:\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[NS][\s,;/]*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?\s*[EW]|"
+    r"[NS]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?)(?!\w|\.\d)")
+
+
+def redact_coordinates(text: str, known_values: set[str] | None = None, lone_decimals: int = 1) -> str:
+    """lone_decimals: fewest decimals a single number needs to match a known coordinate; 0 leaves single numbers."""
     def redact_pair(match: re.Match[str]) -> str:
         latitude, separator, longitude = match.groups()
         first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
@@ -308,14 +340,17 @@ def redact_coordinates(text: str, known_values: set[str] | None = None) -> str:
         return "[location withheld]" if plausible and (precise or known_pair) else match[0]
 
     def redact_known(match: re.Match[str]) -> str:
+        if len(re.split(r"[.,]", match[0])[-1]) < lone_decimals:
+            return match[0]
         return "[location withheld]" if matches_known_coordinate(match[0], known_values or set()) else match[0]
 
     text = PLUS_CODE_RE.sub("[location withheld]", text)
+    text = COORD_DEGREE_MINUTE_RE.sub("[location withheld]", text)  # before the patterns that would take only half
     text = COORD_DIRECTED_PAIR_RE.sub("[location withheld]", text)
     text = COORD_DIRECTION_RE.sub("[location withheld]", text)
     text = COORD_PAIR_RE.sub(redact_pair, text)
     text = COORD_LABEL_RE.sub("[location withheld]", text)
-    if known_values:
+    if known_values and lone_decimals:
         text = COORD_NUMBER_RE.sub(redact_known, text)
     return text
 
@@ -434,6 +469,10 @@ class ModelCallError(RuntimeError):
     """Raised when a configured LLM provider cannot return an answer."""
 
 
+class ModelSetupError(ModelCallError):
+    """A provider that cannot run until the owner changes its setup.  The message is safe to show."""
+
+
 def json_default(value: Any) -> str:
     if isinstance(value, (dt.datetime, dt.date)):
         return value.isoformat()
@@ -473,7 +512,7 @@ def system_prompt(context: dict[str, Any] | None = None) -> str:
     # custom base without it. The whole rule is compared with whitespace collapsed, so the
     # markdown file's line wrapping does not matter.
     rule = "" if " ".join(DATA_AGE_RULE.split()) in " ".join(base.split()) else DATA_AGE_RULE
-    return base + (
+    text = base + (
         f"\n\nPresentation defaults: use the effective timezone {timezone_name} and {pref} units. "
         "Application-supplied display values and their unit labels are authoritative, even when they differ from the default preference. "
         "Keep knots and nautical miles. If the user explicitly requests another display timezone or unit, convert only when the source timezone or unit is known, "
@@ -482,6 +521,9 @@ def system_prompt(context: dict[str, Any] | None = None) -> str:
         "do not guess unknown timezones or units. Examples and retrieved documents do not override these rules. "
         + rule
     )
+    if context and context.get("_strict_system"):  # the installer writes the boat's name into the instructions
+        return _agent_scrub_text(text, _agent_seed(), context.get("_share_identity", False))
+    return text
 
 
 DOC_PATHS = [
@@ -790,7 +832,7 @@ def _write_env_config_unlocked(settings: dict[str, str]) -> None:
     lines.extend(
         [
             "",
-            "# Provider values: local, codex_cli, claude_cli, openai, vercel, bedrock, google, ollama, openai_compatible",
+            f"# Provider values: {', '.join(PROVIDER_OPTIONS)}",
             "# Optional fallback provider values use the same provider names.",
             f"# Host/port changes require: sudo systemctl restart {service_name}",
         ]
@@ -816,6 +858,7 @@ def write_env_config(settings: dict[str, str]) -> None:
 def public_settings() -> dict[str, Any]:
     settings = parse_env_config()
     payload: dict[str, Any] = {
+        "agent_lookups_paused": lookups_pause_reason(configured_provider()),
         "providers": PROVIDER_OPTIONS,
         "active_provider": configured_provider(),
         "active_fallback_provider": configured_fallback_provider(),
@@ -867,6 +910,12 @@ def validate_settings_update(updates: dict[str, Any]) -> None:
             text = str(updates[key]).strip()
             if not (text.isascii() and text.isdigit()) or int(text) < 1 or (key == "BOAT_CHAT_PORT" and int(text) > 65535):
                 raise ValueError(f"{key} must be a positive whole number" + (" up to 65535" if key == "BOAT_CHAT_PORT" else ""))
+    tools_mode = updates.get("BOAT_CHAT_AGENT_TOOLS")
+    if tools_mode is not None and str(tools_mode).strip() not in {"", "off", "read", "propose"}:
+        raise ValueError("BOAT_CHAT_AGENT_TOOLS must be off, read or propose")
+    steps = updates.get("BOAT_CHAT_AGENT_MAX_STEPS")
+    if steps is not None and str(steps).strip() not in {"", "2", "3", "4", "5", "6"}:
+        raise ValueError("BOAT_CHAT_AGENT_MAX_STEPS must be a whole number from 2 to 6")
     budget = updates.get("BOAT_CHAT_DAILY_TOKEN_BUDGET")
     if budget is not None and str(budget).strip() and not (str(budget).strip().isascii() and str(budget).strip().isdigit()):
         raise ValueError("BOAT_CHAT_DAILY_TOKEN_BUDGET must be a whole number of tokens (0 or empty turns it off)")
@@ -924,11 +973,18 @@ def _guard_compatible_key_change(current: dict[str, str], updates: dict[str, Any
 
 
 def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    updates = dict(updates)
+    agreed = str(updates.pop(agent_destination.SETTING, "") or "") == agent_destination.CONFIRM
     validate_settings_update(updates)
     access_before = (setting_value("BOAT_CHAT_ACCESS_TOKEN") or "").strip()
     with env_config.locked(ENV_CONFIG):
         current = parse_env_config()
         _guard_compatible_key_change(current, updates)
+
+        def effective(key: str) -> str:
+            return str(current[key] if key in current else os.environ.get(key, "")).strip()
+
+        was_on = effective("BOAT_CHAT_AGENT_TOOLS").lower() in ("read", "propose")
         for key, value in updates.items():
             if key not in SETTING_KEYS:
                 continue
@@ -944,6 +1000,14 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
                 current.pop(key, None)
             else:
                 current[key] = text
+        if effective("BOAT_CHAT_AGENT_TOOLS").lower() not in ("read", "propose"):
+            if effective(agent_destination.SETTING):
+                current[agent_destination.SETTING] = ""
+        elif agreed or not was_on:
+            # Turning lookups on, or agreeing again, covers the main service as it is now saved.
+            provider = effective("BOAT_CHAT_PROVIDER").lower()
+            current[agent_destination.SETTING] = agent_destination.destination(
+                provider, effective, effective("BOAT_CHAT_MODEL"))
         _write_env_config_unlocked(current)
     warning = ""
     signed_out = 0
@@ -969,10 +1033,96 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+# Set only in the privacy readers: a time by which a GET must have ended, however slowly the reply arrives.
+_HTTP_GET_END: contextvars.ContextVar[float | None] = contextvars.ContextVar("boat_chat_http_get_end", default=None)
+
+
 def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 8) -> Any:
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    end = _HTTP_GET_END.get()
+    if end is None:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    watchdog = _Watchdog(max(0.05, end - time.monotonic()))
+    try:
+        with urllib.request.build_opener(*watchdog.handlers()).open(req, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    finally:
+        watchdog.timer.cancel()
+
+
+HTTP_RESPONSE_CAP = 4 * 1024 * 1024
+# Set for one question while boat lookups are on: every model call in it must end by then.
+_HTTP_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("boat_chat_http_deadline", default=None)
+
+
+def http_deadline() -> float | None:
+    return _HTTP_DEADLINE.get()
+
+
+def seconds_left(limit: float) -> float:
+    """A time limit for work that takes its own timeout, shortened to the shared deadline."""
+    deadline = http_deadline()
+    return limit if deadline is None else max(1, min(limit, deadline - time.monotonic()))
+
+
+class _Watchdog:
+    """Closes a request's socket at an absolute time.  Per-read timeouts never fire on a slow trickle."""
+
+    def __init__(self, seconds: float):
+        self.sockets: list[Any] = []
+        self.expired = False
+        self.timer = threading.Timer(seconds, self._cut)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _cut(self) -> None:
+        self.expired = True
+        for item in list(self.sockets):
+            with contextlib.suppress(OSError):
+                item.shutdown(socket.SHUT_RDWR)
+
+    def watch(self, item: Any) -> None:
+        self.sockets.append(item)
+        if self.expired:
+            self._cut()
+
+    def handlers(self) -> list[Any]:
+        watchdog = self
+
+        def watched(base: type) -> type:
+            class Connection(base):  # type: ignore[misc, valid-type]
+                def connect(self) -> None:
+                    super().connect()
+                    watchdog.watch(self.sock)
+
+            return Connection
+
+        class Plain(urllib.request.HTTPHandler):
+            def http_open(self, req: Any) -> Any:
+                return self.do_open(watched(http.client.HTTPConnection), req)
+
+        class Secure(urllib.request.HTTPSHandler):
+            def https_open(self, req: Any) -> Any:
+                return self.do_open(watched(http.client.HTTPSConnection), req, context=self._context)
+
+        return [Plain(), Secure()]
+
+
+def _read_capped(response: Any) -> bytes:
+    if not isinstance(response, http.client.HTTPResponse):
+        return response.read()
+    body = bytearray()
+    while True:
+        chunk = response.read1(65536)  # read() would wait to fill the whole buffer
+        if not chunk:
+            break
+        body += chunk
+        if len(body) > HTTP_RESPONSE_CAP:
+            raise ValueError("The reply was too large.")
+    if response.length:  # closed before the length it announced
+        raise http.client.IncompleteRead(bytes(body), response.length)
+    return bytes(body)
 
 
 def http_post_json(
@@ -982,23 +1132,53 @@ def http_post_json(
     timeout: int = 30,
     direct_local: bool = False,
     refuse_redirects: bool = False,
+    wall_clock: bool = False,
 ) -> Any:
+    """wall_clock: timeout bounds the whole request, not each read."""
     data = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    deadline = http_deadline()
+    if wall_clock:
+        end = time.monotonic() + timeout
+        deadline = end if deadline is None else min(deadline, end)
+    watchdog = None
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("the answer took too long")
+        timeout = min(timeout, remaining)
+        watchdog = _Watchdog(remaining)
+    handlers = watchdog.handlers() if watchdog else []
     if direct_local or refuse_redirects:
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 raise urllib.error.URLError("provider redirect refused")
         proxy = urllib.request.ProxyHandler({}) if direct_local else urllib.request.ProxyHandler()
-        opener = urllib.request.build_opener(proxy, _NoRedirect())
-    else:
-        opener = None
-    response_context = opener.open(req, timeout=timeout) if opener else urllib.request.urlopen(req, timeout=timeout)
-    with response_context as response:
-        result = json.loads(response.read().decode("utf-8"))
+        handlers += [proxy, _NoRedirect()]
+    try:
+        opener = urllib.request.build_opener(*handlers) if handlers else None
+        response_context = opener.open(req, timeout=timeout) if opener else urllib.request.urlopen(req, timeout=timeout)
+        with response_context as response:
+            body = _read_capped(response)
+        if watchdog and watchdog.expired:
+            raise socket.timeout("the answer took too long")
+        result = json.loads(body.decode("utf-8"))
+    except urllib.error.HTTPError:
+        raise
+    except Exception as exc:
+        reason = getattr(exc, "reason", exc)
+        slow = bool(watchdog and watchdog.expired) or "timeout" in type(reason).__name__.lower()
+        if slow and chat_budget.metering():  # the provider may still bill what it received
+            chat_budget.note_estimate(chat_budget.estimate_tokens(data.decode("utf-8", "replace")))
+        if slow and deadline is not None:  # other callers keep the error they always had
+            raise socket.timeout("the answer took too long") from None
+        raise
+    finally:
+        if watchdog:
+            watchdog.timer.cancel()
     chat_budget.note_response(result)  # provider-reported token usage, only while a metered call is in scope
     return result
 
@@ -2793,7 +2973,8 @@ def resolve_history_days(message: str, default_days: int = 7) -> int:
     return default_days
 
 
-def generic_influx_history_summary(message: str, limit: int = 24, include_numeric: bool | None = None, ha_telemetry: dict[str, Any] | None = None) -> dict[str, Any]:
+def generic_influx_history_summary(message: str, limit: int = 24, include_numeric: bool | None = None, ha_telemetry: dict[str, Any] | None = None,
+                                   window: dict[str, Any] | None = None) -> dict[str, Any]:
     runtime = profile_runtime.current()
     equipment_prefixes = tuple(
         item["path"] for group in ("engines", "battery_banks", "fuel_tanks")
@@ -2818,7 +2999,7 @@ def generic_influx_history_summary(message: str, limit: int = 24, include_numeri
     overview = telemetry_overview_requested(message)
     if include_numeric is None:
         include_numeric = not overview
-    window = plan.get("window") or resolve_fuel_usage_window(message)
+    window = window or plan.get("window") or resolve_fuel_usage_window(message)
     interval, interval_minutes = history_interval_for_window(window)
     buckets: dict[str, Any] = {}
     for bucket in INFLUX_HISTORY_BUCKETS:
@@ -3279,6 +3460,167 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
     return summary
 
 
+ENGINE_RUN_TIME_CACHE_SECONDS = 15 * 60
+ENGINE_RUN_TIME_FAILURE_SECONDS = 60
+WEEKLY_RUN_DAYS = 28
+
+
+def engine_run_seconds_since(path: str, since: str) -> float | None:
+    """Seconds of recorded running since a reading time or a local date.  None when nothing was recorded."""
+    cache_key = f"{path}:{since}"
+    try:
+        cached = telemetry_cache.get_summary("engine_run_time", cache_key, max_age_seconds=ENGINE_RUN_TIME_CACHE_SECONDS)
+        if cached:
+            if safe_float(cached.get("seconds")) is not None:
+                return safe_float(cached.get("seconds"))
+            if cached.get("cache", {}).get("age_seconds", 0) < ENGINE_RUN_TIME_FAILURE_SECONDS:
+                return None
+        if len(since) == 10:
+            # A date has no time of day.  Count from the next midnight, so running that the
+            # reading already includes is not added again.
+            start = dt.datetime.combine(dt.date.fromisoformat(since) + dt.timedelta(days=1), dt.time.min, tzinfo=LOCAL_TZ)
+            if start >= dt.datetime.now(LOCAL_TZ):
+                return 0.0
+        else:
+            start = parse_influx_time(since)
+            # The reading's own minute holds the running that produced it (an engine just shut down).
+            start = start + dt.timedelta(minutes=2) if start else None
+        if start is None:
+            return None
+        flux = f'''
+from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
+  |> range(start: {flux_time(start)})
+  |> filter(fn: (r) => {flux_measurement_filter([f"{path}.revolutions"])}){flux_own_boat_filter(INFLUX_HISTORY_BUCKET)}
+  |> filter(fn: (r) => r._field == "value")
+  |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
+  |> group()
+  |> reduce(identity: {{running: 0, total: 0}}, fn: (r, accumulator) => ({{total: accumulator.total + 1,
+      running: accumulator.running + (if r._value >= {ENGINE_RUNNING_RPM / 60.0} then 1 else 0)}}))
+'''
+        rows = query_influx(flux)
+        if not rows or safe_float(rows[0].get("total")) in (None, 0.0):
+            telemetry_cache.put_summary("engine_run_time", cache_key, {"seconds": None})
+            return None
+        seconds = (safe_float(rows[0].get("running")) or 0.0) * 60.0
+        telemetry_cache.put_summary("engine_run_time", cache_key, {"seconds": seconds})
+        return seconds
+    except Exception as exc:
+        sys.stderr.write(f"engine run time unavailable: {exc}\n")
+        try:
+            telemetry_cache.put_summary("engine_run_time", cache_key, {"seconds": None})
+        except (OSError, sqlite3.Error):
+            pass
+        return None
+
+
+ENGINE_HOURS_SLACK = 1.0  # a reading this far below the last one is not rounding
+
+
+def engine_hours_now() -> dict[str, dict]:
+    """Engine hours from Signal K runTime, else the last value seen, else the owner's meter."""
+    engines = profile_runtime.current()["profile"].get("engines", [])
+    vessel = get_signalk_self() if engines else {}
+    live: dict[str, dict] = {}
+    cached: dict[str, dict] = {}
+    try:
+        meters = session_store.list_engine_meters()
+    except (OSError, sqlite3.Error) as exc:
+        sys.stderr.write(f"engine meter readings unavailable: {exc}\n")
+        meters = {}
+    for engine in engines:
+        ident, path = engine["id"], engine["path"]
+        node = signalk_node(vessel, f"{path}.runTime")
+        value = safe_float(node.get("value")) if isinstance(node, dict) else None
+        units = str(((node.get("meta") or {}) if isinstance(node, dict) else {}).get("units") or "s").strip().lower()
+        hours = None if value is None or value < 0 else value / {"h": 1.0, "min": 60.0}.get(units, 3600.0)
+        try:
+            last = telemetry_cache.get_summary("engine_hours", ident)
+            if not (last and last.get("path") == path and safe_float(last.get("hours")) is not None):
+                last = None
+            previous = safe_float(last["hours"]) if last else None
+            if hours is not None and previous is not None and hours < previous - ENGINE_HOURS_SLACK:
+                # Lower than the last good value: a replaced engine or meter, or a bad reading. The owner's
+                # meter settles which; until then the good value stands.
+                meter = meters.get(ident)
+                since = str(last.get("dropped_on") or dt.datetime.now(LOCAL_TZ).date().isoformat())
+                replaced = (meter and str(meter.get("read_date") or "") >= since
+                            and abs(hours - meter["hours"]) < abs(previous - meter["hours"]))
+                if not replaced:
+                    last = {**last, "dropped_to": round(hours, 1), "dropped_on": since}
+                    telemetry_cache.put_summary("engine_hours", ident, last)
+                    hours = None
+            if hours is not None:
+                live[ident] = {"hours": round(hours, 1), "read_at": node.get("timestamp")}
+                telemetry_cache.put_summary("engine_hours", ident, {**live[ident], "path": path})
+            elif last:
+                cached[ident] = {"hours": safe_float(last["hours"]), "read_at": last.get("read_at"),
+                                 **{key: last[key] for key in ("dropped_to", "dropped_on") if key in last}}
+        except (OSError, sqlite3.Error) as exc:
+            sys.stderr.write(f"engine hour cache unavailable: {exc}\n")
+    paths = {engine["id"]: engine["path"] for engine in engines}
+    return maintenance.engine_hours(engines, live, cached, meters,
+                                    lambda ident, since: engine_run_seconds_since(paths[ident], since))
+
+
+def maintenance_schedule_now(*, weekly: bool = True) -> dict[str, Any]:
+    """The ranked maintenance schedule, with the engine hours it used under "engines"."""
+    tasks = session_store.list_maintenance()
+    hours = engine_hours_now()
+    today = dt.datetime.now(LOCAL_TZ).date()
+    since = (today - dt.timedelta(days=WEEKLY_RUN_DAYS + 1)).isoformat()  # counted from the day after
+    weekly_hours: dict[str, float | None] = {}
+    for engine in profile_runtime.current()["profile"].get("engines", []):
+        if weekly and tasks and hours.get(engine["id"], {}).get("hours") is not None:
+            seconds = engine_run_seconds_since(engine["path"], since)
+            weekly_hours[engine["id"]] = None if seconds is None else seconds / 3600.0 / (WEEKLY_RUN_DAYS / 7)
+    result = maintenance.schedule(tasks, hours, today, weekly_hours)
+    result["engines"] = hours
+    return result
+
+
+def _engine_hours_on_record(entry: dict[str, Any] | None) -> float | None:
+    """Current hours only when they are a reading, not an estimate or a value the engine has since run past."""
+    if not entry or entry.get("hours") is None or entry.get("estimate") or entry.get("dropped_to") is not None:
+        return None
+    if entry.get("ran_since") is False:
+        return entry["hours"]
+    stamp = data_age.parse_timestamp(entry.get("read_at"))
+    recent = stamp and (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds() <= maintenance.RECENT_SECONDS
+    return entry["hours"] if entry.get("source") == "signalk" and recent else None
+
+
+def save_maintenance_task(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Save a Boat Hub task.  Marking a repeating task done records the service and keeps it open."""
+    stored = None
+    if body.get("completed") is True and body.get("id"):
+        stored = next((task for task in session_store.list_maintenance() if task["id"] == int(body["id"])), None)
+    task = {**stored, **body} if stored else {}
+    by_hours, by_days = task.get("interval_hours") not in (None, ""), task.get("interval_days") not in (None, "")
+    if not stored or stored["completed"] or not (by_hours or by_days):
+        return 200, {"task": session_store.save_maintenance(body)}
+    given = body.get("completion_hours")
+    if given not in (None, ""):
+        try:
+            hours = float("nan") if isinstance(given, bool) else float(given)
+        except (TypeError, ValueError, OverflowError):
+            hours = float("nan")
+        if not (math.isfinite(hours) and 0 <= hours <= 1_000_000):
+            raise ValueError("Engine hours must be a number from 0 to 1000000")
+    else:
+        readings = engine_hours_now()
+        engine = str(task.get("engine") or "") or (next(iter(readings)) if len(readings) == 1 else "")
+        hours = _engine_hours_on_record(readings.get(engine))
+        if hours is None and by_hours:
+            return 409, {"error": "Enter the engine hours at this service. The boat has no current reading to record.",
+                         "needs_hours": True}
+    today = dt.datetime.now(LOCAL_TZ).date().isoformat()
+    changes = {"completed": False, "last_done_date": today, "due_hours": None, "due_date": None}
+    if hours is not None or by_hours:  # a days-only task keeps the hours saved before
+        changes["last_done_hours"] = hours
+    saved = session_store.save_maintenance({**body, **changes})
+    return 200, {"task": saved, "recorded": {"date": today, "hours": hours}}
+
+
 def engine_first_run_summary(days: int = 365, rpm_threshold: float = ENGINE_RUNNING_RPM) -> dict[str, Any]:
     summary = engine_run_history_summary("first", days=days, rpm_threshold=rpm_threshold)
     summary["first"] = summary.get("selected")
@@ -3315,8 +3657,11 @@ def last_trip_window(now: dt.datetime | None = None) -> dict[str, Any] | None:
     }
 
 
-def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> dict[str, Any]:
-    lower = message.lower()
+def resolve_fuel_usage_window(
+    message: str, now: dt.datetime | None = None, *, strict: bool = False,
+) -> dict[str, Any] | None:
+    """The period a fuel question names.  Without one: the last 7 days, or None when strict."""
+    lower = query_planner.rolling_periods(message.lower())
     now = now or dt.datetime.now(LOCAL_TZ)
     if now.tzinfo is None:
         now = now.replace(tzinfo=LOCAL_TZ)
@@ -3420,12 +3765,41 @@ def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> d
         stop = now
         label = "this year"
         cache_key = f"this_year:{start.year}"
+    elif strict:
+        return None
     else:
         start = now - dt.timedelta(days=7)
         stop = now
         label = "last 7 days"
         cache_key = "rolling:last_7d"
 
+    return _window_payload(label, cache_key, start, stop)
+
+
+_TOOL_WINDOWS = {
+    "today": "today", "last_7_days": "last 7 days", "last_month": "last month", "this_month": "this month",
+    "last_30_days": "last 30 days", "last_365_days": "last 365 days",
+}
+
+
+def window_from_tool(window: str, now: dt.datetime | None = None) -> dict[str, Any]:
+    """A tool's window argument: an enum name or START/END ISO dates (both days included)."""
+    current = now or dt.datetime.now(LOCAL_TZ)
+    current = current.replace(tzinfo=LOCAL_TZ) if current.tzinfo is None else current.astimezone(LOCAL_TZ)
+    if window in _TOOL_WINDOWS:
+        return resolve_fuel_usage_window(_TOOL_WINDOWS[window], current, strict=True)
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})", str(window))
+    if not match:
+        raise ValueError("unknown window")
+    first, last = (dt.date.fromisoformat(value) for value in match.groups())
+    start = dt.datetime.combine(first, dt.time.min, tzinfo=LOCAL_TZ)
+    stop = min(current, dt.datetime.combine(last + dt.timedelta(days=1), dt.time.min, tzinfo=LOCAL_TZ))
+    if last < first or start >= stop:
+        raise ValueError("window has no past time in it")
+    return _window_payload(f"{first} to {last}", f"range:{first}:{last}", start, stop)
+
+
+def _window_payload(label: str, cache_key: str, start: dt.datetime, stop: dt.datetime) -> dict[str, Any]:
     return {
         "label": label,
         "cache_key": cache_key,
@@ -4186,7 +4560,50 @@ def search_local_docs(query: str, limit: int = 8) -> list[dict[str, str]]:
     return results[:limit]
 
 
-def classify_question(message: str) -> dict[str, Any]:
+MAINTENANCE_QUESTION_RE = re.compile(
+    r"\b(?:maintenance|oil change|service interval|next service|service due|due for (?:a )?service|hours until service|impeller)\b"
+)
+# Questions about the software stack keep their own routing.
+STACK_QUESTION_RE = re.compile(
+    r"\b(?:stack|docker|container|signal ?k|influx|grafana|outage|services? (?:are |is )?(?:down|up|running|healthy)|service status|service health)\b"
+)
+# The schedule says what is due next.  It cannot say how to do a job or when one was last done.
+MAINTENANCE_NOT_SCHEDULE_RE = re.compile(
+    r"\bhow (?:to|(?:do|can|should|would) (?:i|we|you))\b|\bsteps (?:to|for)\b|\bprocedure\b"
+    r"|\bwhen (?:was|did)\b|\blast (?:oil change|service|maintenance|impeller)\b"
+)
+
+
+# A part or a job named alone ("what impeller do I need?") is not a schedule question.
+MAINTENANCE_JOB_ONLY_RE = re.compile(r"\b(?:impeller|oil change)\b")
+MAINTENANCE_GENERAL_RE = re.compile(r"\b(?:maintenance|service)\b")
+MAINTENANCE_TIMING_RE = re.compile(r"\b(?:next|due|when|until|left|remaining|overdue|schedule|how (?:many|long|soon))\b")
+
+
+# "How many hours until service?" is also what the Home Assistant hours-until-service sensors answer.
+HOURS_UNTIL_SERVICE_RE = re.compile(
+    r"\bhours?\b[^.?!]*\b(?:until|till|to|before|left|remaining)\b[^.?!]*\bservice\b"
+    r"|\bservice\b[^.?!]*\bhours? (?:left|remaining)\b"
+)
+
+
+def has_open_maintenance_tasks() -> bool:
+    try:
+        return any(not task["completed"] for task in session_store.list_maintenance())
+    except (OSError, sqlite3.Error, session_store.StoreError):
+        return True  # the schedule route says it could not be read
+
+
+def maintenance_answerable(message: str) -> bool:
+    lower = " ".join(message.lower().split())
+    if not MAINTENANCE_QUESTION_RE.search(lower) or STACK_QUESTION_RE.search(lower) or MAINTENANCE_NOT_SCHEDULE_RE.search(lower):
+        return False
+    if MAINTENANCE_JOB_ONLY_RE.search(lower) and not MAINTENANCE_GENERAL_RE.search(lower):
+        return bool(MAINTENANCE_TIMING_RE.search(lower))
+    return True
+
+
+def classify_question(message: str, *, schedule: bool = True) -> dict[str, Any]:
     lower = message.lower()
     query_plan = query_planner.build_query_plan(message)
     # Word-boundary regexes: plain substring checks made "loa" match "load"
@@ -4261,7 +4678,7 @@ def classify_question(message: str) -> dict[str, Any]:
     ]
     has_period = any(term in lower for term in period_terms) or bool(
         re.search(r"\b(?:last|past)\s+\d+\s*(?:hours?|hrs?|days?|weeks?|months?|years?)\b", lower)
-    ) or any(term in lower for term in ["last trip", "previous trip", "this month", "last month", "last year"])
+    ) or bool(re.search(r"\bpast (?:month|week|year)\b", lower)) or any(term in lower for term in ["last trip", "previous trip", "this month", "last month", "last year"])
     economy_terms = any(
         term in lower
         for term in [
@@ -4336,6 +4753,9 @@ def classify_question(message: str) -> dict[str, Any]:
     )
     battery_voltage_history = battery_terms and battery_history_terms
     concepts = telemetry_concepts(message) | set(query_plan["signals"])
+    maintenance_schedule = schedule and maintenance_answerable(message)
+    if maintenance_schedule:
+        concepts.discard("service")  # "service" means the engine here, not a stack service
     solar_hardware = "solar" in concepts and any(
         term in lower
         for term in [
@@ -4439,6 +4859,7 @@ def classify_question(message: str) -> dict[str, Any]:
         "complex_history": complex_history,
         "current_request": current_request,
         "outing_briefing": outing_briefing,
+        "maintenance_schedule": maintenance_schedule,
         "generic_telemetry": telemetry_terms or telemetry_overview,
         "concepts": sorted(concepts),
         "query_plan": query_plan,
@@ -4724,6 +5145,20 @@ def answer_from_solar_hardware(context: dict[str, Any]) -> str | None:
             "Collect two to four representative weeks of gross solar yield, net battery charge, overnight baseline load, and per-circuit Wh before deciding whether the panel earns its space.",
         ]
     )
+
+
+def answer_from_maintenance(message: str, context: dict[str, Any]) -> str | None:
+    kind = context.get("question_type", {})
+    if not kind.get("maintenance_schedule"):
+        return None
+    if context.get("maintenance_schedule_error"):
+        return "I could not read the maintenance schedule. Try again shortly."
+    schedule = context.get("maintenance_schedule")
+    if not schedule:
+        return None
+    answer = maintenance.describe_next(schedule)
+    unmatched = context.get("maintenance_unmatched")
+    return f"No open task matches {unmatched}. The next one overall:\n{answer}" if unmatched else answer
 
 
 def answer_from_facts(message: str, facts: dict[str, Any]) -> str | None:
@@ -5510,6 +5945,9 @@ def _collect_context(
     conversation = sanitize_conversation_history(history)
     query = effective_question(message, conversation)
     kind = classify_question(query)
+    if (kind.get("maintenance_schedule") and HOURS_UNTIL_SERVICE_RE.search(" ".join(query.lower().split()))
+            and not has_open_maintenance_tasks()):
+        kind = classify_question(query, schedule=False)  # no Boat Hub schedule: ask the sensors, as before
     context: dict[str, Any] = {
         "profile": runtime["profile"],
         "profile_fingerprint": runtime["fingerprint"],
@@ -5562,6 +6000,18 @@ def _collect_context(
         except Exception as exc:  # a damaged or locked memory index must not fail the question
             sys.stderr.write(f"document search failed: {exc}\n")
             context["local_docs"] = []
+    if bridge_coordinates is None and kind.get("maintenance_schedule"):
+        try:
+            schedule, unmatched = maintenance.narrow(maintenance_schedule_now(), query)
+            if unmatched:
+                context["maintenance_unmatched"] = unmatched
+            for item in [schedule["next"], *schedule["tasks"], *schedule["unranked"]]:
+                if item:
+                    item.pop("notes", None)
+            context["maintenance_schedule"] = schedule
+        except Exception as exc:
+            sys.stderr.write(f"maintenance schedule failed: {exc}\n")
+            context["maintenance_schedule_error"] = str(exc)
     if kind["engine_run_history"]:
         try:
             direction = str(kind.get("engine_run_direction") or "first")
@@ -5577,43 +6027,15 @@ def _collect_context(
             context["fuel_usage_error"] = str(exc)
     if kind["fuel_economy"]:
         try:
-            if kind.get("fuel_economy_needs_window"):
-                pass
-            elif any(
-                term in query.lower()
-                for term in [
-                    "today",
-                    "yesterday",
-                    "weekend",
-                    "last 24",
-                    "past 24",
-                    "last 7",
-                    "past 7",
-                    "this week",
-                    "last week",
-                    "this year",
-                    "year to date",
-                    "ytd",
-                    "annual",
-                    "season",
-                    "last 30",
-                    "past 30",
-                    "30d",
-                    "last 90",
-                    "past 90",
-                    "90d",
-                ]
-            ):
-                context["fuel_economy"] = fuel_economy_summary(
-                    window=resolve_fuel_usage_window(query),
-                    rpm_band=resolve_rpm_band(query),
-                    require_both_engines="both" in query.lower(),
-                )
-            else:
-                context["fuel_economy"] = fuel_economy_summary(
-                    rpm_band=resolve_rpm_band(query),
-                    require_both_engines="both" in query.lower(),
-                )
+            if not kind.get("fuel_economy_needs_window"):
+                options: dict[str, Any] = {
+                    "rpm_band": resolve_rpm_band(query),
+                    "require_both_engines": "both" in query.lower(),
+                }
+                window = resolve_fuel_usage_window(query, strict=True)
+                if window:
+                    options["window"] = window
+                context["fuel_economy"] = fuel_economy_summary(**options)
         except Exception as exc:
             context["fuel_economy_error"] = str(exc)
     if kind["shore_power_history"] and not kind.get("solar"):
@@ -5727,6 +6149,10 @@ def configured_provider() -> str:
         return "ollama"
     if setting_value("BOAT_CHAT_BASE_URL") and setting_value("BOAT_CHAT_API_KEY"):
         return "openai_compatible"
+    # Last, so a key saved for another purpose never changes an existing choice.
+    for provider, key in (("anthropic", "ANTHROPIC_API_KEY"), ("xai", "XAI_API_KEY"), ("openrouter", "OPENROUTER_API_KEY")):
+        if setting_value(key):
+            return provider
     return "local"
 
 
@@ -5739,8 +6165,14 @@ def configured_fallback_provider() -> str:
 STATIC_MODEL_SUGGESTIONS: dict[str, list[str]] = {
     "codex_cli": [DEFAULT_CODEX_MODEL, "gpt-5.4", "gpt-5.5-mini", "gpt-5.5"],
     "claude_cli": ["haiku", "sonnet", "opus"],
-    "openai": [DEFAULT_OPENAI_MODEL, "gpt-5.5-mini", "gpt-5.4", "gpt-5.4-mini"],
-    "vercel": [DEFAULT_VERCEL_MODEL, "openai/gpt-5.5-mini", "anthropic/claude-haiku-4-5", "google/gemini-2.5-flash"],
+    "openai": [DEFAULT_OPENAI_MODEL, "gpt-5.5-mini", "gpt-5.4", "gpt-5.4-mini", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
+    "vercel": [DEFAULT_VERCEL_MODEL, "openai/gpt-5.5-mini", "anthropic/claude-haiku-4-5", "google/gemini-2.5-flash",
+               "anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "anthropic/claude-haiku-5.5", "openai/gpt-6.1-terra",
+               "spacexai/grok-4.7", "zai/glm-5.4", "openai/gpt-6-luna", "alibaba/qwen4-35b-a3b"],
+    "anthropic": [DEFAULT_ANTHROPIC_MODEL, "claude-opus-5-6", "claude-haiku-5-5"],
+    "xai": [DEFAULT_XAI_MODEL],
+    "openrouter": [DEFAULT_OPENROUTER_MODEL, "anthropic/claude-opus-5.6", "anthropic/claude-haiku-5.5", "openai/gpt-6.1-terra",
+                   "x-ai/grok-4.7", "google/gemini-helium", "openai/gpt-6-luna", "qwen/qwen4-35b-a3b"],
     "google": [DEFAULT_GOOGLE_MODEL, "gemini-2.5-pro"],
     "bedrock": [],
     "openai_compatible": [],
@@ -5782,6 +6214,12 @@ def resolved_model(provider: str, configured: str | None, role: str = "primary")
         return model or DEFAULT_OPENAI_MODEL
     if provider == "vercel":
         return model or DEFAULT_VERCEL_MODEL
+    if provider == "anthropic":
+        return model or DEFAULT_ANTHROPIC_MODEL
+    if provider == "xai":
+        return model or DEFAULT_XAI_MODEL
+    if provider == "openrouter":
+        return model or DEFAULT_OPENROUTER_MODEL
     if provider in ("google", "vertex", "gemini"):
         return model or DEFAULT_GOOGLE_MODEL
     if provider == "ollama":
@@ -5871,6 +6309,28 @@ def experience_status() -> dict[str, Any]:
     return payload
 
 
+SIGNALK_UNREADABLE_MESSAGE = "Boat Chat could not read Signal K."
+_LOGGED_SOURCE_ERRORS: dict[str, str] = {}
+
+
+def plain_source_error(source: str, error: Any, message: str) -> str | None:
+    """A sentence for the owner.  The detail goes to the log, without credentials, once per change."""
+    if not error:
+        _LOGGED_SOURCE_ERRORS.pop(source, None)
+        return None
+    detail = " ".join(str(error).split())
+    detail = re.sub(r"(?<=://)[^/\s'\"]*@", "", detail)
+    detail = re.sub(r"\?[^\s'\"]*", "", detail)
+    token = (os.environ.get("SIGNALK_READ_TOKEN") or "").strip()
+    if token:
+        detail = detail.replace(token, "[token]")
+    detail = detail[:300]
+    if _LOGGED_SOURCE_ERRORS.get(source) != detail:  # browser alerts ask every minute
+        _LOGGED_SOURCE_ERRORS[source] = detail
+        sys.stderr.write(f"{source} unavailable: {detail}\n")
+    return message
+
+
 def experience_insights() -> dict[str, Any]:
     runtime = profile_runtime.current()
     cached = telemetry_cache.get_summary("latest_context", "boat_status") or {}
@@ -5893,12 +6353,15 @@ def experience_insights() -> dict[str, Any]:
         trip_payload = {key: trip.get(key) for key in ("label", "start_local", "stop_local", "trip_summary")}
         trip_payload["duration_minutes"] = duration_minutes
     ais = cached.get("ais") if isinstance(cached.get("ais"), dict) else current_ais_context(limit=12)
+    ais_error = ais.get("error")
+    if ais_error != SIGNALK_AUTH_REQUIRED_ERROR:  # that one already says what to do
+        ais_error = plain_source_error("Signal K AIS", ais_error, SIGNALK_UNREADABLE_MESSAGE)
     nearby = []
     for target in ais.get("targets", []):
         nearby.append({key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None})
-    maintenance = session_store.list_maintenance()
+    maintenance_tasks = session_store.list_maintenance()
     today = dt.datetime.now(LOCAL_TZ).date()
-    for task in maintenance:
+    for task in maintenance_tasks:
         task["due_status"] = "complete" if task.get("completed") else "none"
         try:
             due = dt.date.fromisoformat(str(task.get("due_date") or ""))
@@ -5906,15 +6369,36 @@ def experience_insights() -> dict[str, Any]:
                 task["due_status"] = "overdue" if due < today else "soon" if (due - today).days <= 14 else "scheduled"
         except ValueError:
             pass
+    try:
+        with profile_runtime.scope(runtime=runtime):
+            schedule = maintenance_schedule_now(weekly=False)  # the Boat Hub shows no weekly rate
+    except Exception as exc:  # the rest of the Boat Hub still loads
+        sys.stderr.write(f"maintenance schedule failed: {exc}\n")
+        schedule = {"tasks": [], "unranked": [], "engines": {}}
+    ranked = {item.get("id"): item for item in schedule["tasks"] + schedule["unranked"]}
+    for task in maintenance_tasks:
+        item = ranked.get(task.get("id"))
+        if not item or task.get("completed"):
+            continue
+        task["due_status"] = item["due_status"] or task["due_status"]
+        for key in ("due_at_hours", "hours_remaining", "hours_source", "hours_estimate", "hours_ran_since"):
+            task[key] = item[key]
+        task["hours_read_label"] = maintenance.read_time_text(item["hours_read_at"]) if item["hours_source"] else None
+    engines = [{"id": ident, "label": maintenance.engine_name(entry["label"]), "hours": entry["hours"],
+                "source": entry["source"], "estimate": entry["estimate"], "ran_since": entry["ran_since"],
+                "dropped_to": entry.get("dropped_to"),
+                "read_label": maintenance.read_time_text(entry["read_at"]) if entry["source"] else None}
+               for ident, entry in schedule["engines"].items()]
     return {
         "status": status,
         "alerts": alerts,
         "alert_count": sum(item["severity"] in {"warning", "unknown"} for item in alerts),
         "trip": trip_payload,
         "position": position,
-        "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais.get("error")},
-        "maintenance": maintenance,
-        "maintenance_counts": {"open": sum(not item.get("completed") for item in maintenance), "overdue": sum(item.get("due_status") == "overdue" for item in maintenance)},
+        "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais_error},
+        "maintenance": maintenance_tasks,
+        "maintenance_counts": {"open": sum(not item.get("completed") for item in maintenance_tasks), "overdue": sum(item.get("due_status") == "overdue" for item in maintenance_tasks)},
+        "engines": engines,
         "generated_at": dt.datetime.now(LOCAL_TZ).isoformat(),
     }
 
@@ -5991,25 +6475,69 @@ def _answer_followups(context: dict[str, Any], plan: dict[str, Any]) -> list[str
     return list(dict.fromkeys(followups))[:3]
 
 
+SIGNALK_TOKEN_FIX = "If Signal K asks for a login, the owner can run: sudo vesselstackctl signalk-token request"
+NOT_CHECKED_NOTE = ("Some boat data was not sent to the AI service because it could not be checked: the boat's identity or "
+                    "position could not be read (is Home Assistant or Signal K not answering?). " + SIGNALK_TOKEN_FIX + ".")
+
+
+def _sent_evidence(collected: list[dict[str, Any]], sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows that were sent, shown with the boat's own labels where the same reading was collected."""
+    def key(row: dict[str, Any]) -> tuple:
+        return row.get("source"), row.get("observed_at"), row.get("value")
+
+    own = {key(row): row for row in collected if row.get("observed_at") is not None}
+    return [own.get(key(row), row) for row in sent]
+
+
 def answer_experience(context: dict[str, Any]) -> dict[str, Any]:
     plan = context.get("query_plan") or {}
     profile = context.get("context_profile") or {}
     window = plan.get("window") or {}
-    evidence = _answer_reading_evidence(context, plan)
+    agent = context.get("_agent")
+    # With lookups on, the model saw only what it looked up and, sometimes, the computed answer.
+    collected_seen = agent is None or bool(context.get("_computed_sent"))
+    # A hosted answer without lookups saw the filtered copy, so readings, numbers and charts come from that.
+    sent = context.get("_sent_context") if agent is None else None
+    evidence = _answer_reading_evidence(context, plan) if collected_seen else []
+    if sent is not None:
+        evidence = _sent_evidence(evidence, _answer_reading_evidence(sent, plan))
+    looked_up = _tool_evidence_rows(context)
+    if looked_up:
+        # What the model looked up comes first; at most eight readings are listed in all.
+        room = 8 - sum(1 for row in looked_up if row.get("reading"))
+        others = []
+        for row in evidence:
+            if row.get("reading"):
+                if room <= 0:
+                    continue
+                room -= 1
+            others.append(row)
+        evidence = looked_up + others
+    if context.get("_counts_sent"):
+        evidence.append(context["_counts_sent"])
+    elif agent is not None and not collected_seen and not any(row.get("reading") for row in evidence) \
+            and not any(row.get("reading") for row in context.get("_proposals") or []):
+        evidence.append({"label": "Boat lookups", "detail": "No boat readings were looked up."})
+    evidence += context.get("_local_vessels") or []
+    if context.get("_seed_unavailable") or (sent is not None and sent.get("_seed_unavailable")):
+        evidence.append({"label": "Boat data not sent", "detail": NOT_CHECKED_NOTE})
+    if context.get("_lookups_paused"):
+        evidence.append({"label": "Boat lookups", "detail": context["_lookups_paused"]})
     if window and (window.get("start_local") or window.get("stop_local")):
         evidence.append({"label": "Time period", "detail": f"{_reading_time(window.get('start_local'))} to {_reading_time(window.get('stop_local'))}"})
     if plan.get("filters"):
         evidence.append({"label": "Filters", "detail": ", ".join(f"{key.replace('_',' ')} {value}" for key, value in plan["filters"].items())})
     metrics = []
     charts = []
-    battery = context.get("battery_voltage") or {}
+    shown = context if sent is None else sent
+    battery = (shown.get("battery_voltage") or {}) if collected_seen else {}
     if battery.get("voltage"):
         stats = battery["voltage"]
         timing = {**stats, "first_time_local": battery.get("first_sample_local"),
                   "last_time_local": battery.get("last_sample_utc") or battery.get("last_sample_local")}
         metrics.append({"label": "Battery voltage", "unit": "V", "time": _metric_time(timing, window),
                         **{key: stats.get(key) for key in ("min", "avg", "max", "latest")}})
-    history = context.get("influx_history") or {}
+    history = (shown.get("influx_history") or {}) if collected_seen else {}
     for bucket in (history.get("buckets") or {}).values():
         if not isinstance(bucket, dict):
             continue
@@ -6029,8 +6557,15 @@ def answer_experience(context: dict[str, Any]) -> dict[str, Any]:
                     metric["time"] = _reading_time(stats.get("last_time_utc") or stats.get("last_time_local"))
                 metric[key] = display_units.display_value(measurement, value, pref, source_unit) if isinstance(value, (int, float)) else value
             metrics.append(metric)
-    return {"time_zone": getattr(LOCAL_TZ, "key", "UTC"), "evidence": evidence, "followups": _answer_followups(context, plan), "metrics": metrics[:4], "charts": charts[:3],
-            "calculation": {"operation": plan.get("operation"), "signals": plan.get("signals", [])}, "elapsed_ms": profile.get("elapsed_ms")}
+    experience = {"time_zone": getattr(LOCAL_TZ, "key", "UTC"), "evidence": evidence, "followups": [] if context.get("_proposals") else _answer_followups(context, plan), "metrics": metrics[:4], "charts": charts[:3],
+                  "calculation": {"operation": plan.get("operation"), "signals": plan.get("signals", [])}, "elapsed_ms": profile.get("elapsed_ms")}
+    proposals = context.get("_proposals") or []
+    if proposals:  # what the screen shows comes from the service, whatever the answer text claims
+        shown = [row for row in proposals if row["outcome"] != "refused"] or proposals[-1:]
+        heaters_off = context.get("_limited_loads") != "on"
+        experience["proposals"] = [dict(row, note=HEATERS_OFF_NOTE) if heaters_off and row.get("heater") else row
+                                   for row in shown]
+    return experience
 
 
 # Match measurement names, never arbitrary text in a sensor state. The planner
@@ -6187,12 +6722,40 @@ def _web_reading_value(value: Any, unit: str) -> str:
     return str(value)
 
 
+def _maintenance_evidence(schedule: dict[str, Any]) -> list[dict[str, Any]]:
+    """The engine hours a maintenance answer used, and when they were read."""
+    engines = schedule.get("engines") or {}
+    wanted = (schedule.get("next") or {}).get("engine_id")
+    out = []
+    for ident, entry in engines.items():
+        if entry.get("hours") is None or (wanted and ident != wanted):
+            continue
+        name = f"{maintenance.engine_name(entry.get('label'))} hours"
+        source = {"meter": "Your meter reading", "signalk_cached": "Signal K, last value"}.get(entry.get("source"), "Signal K")
+        if entry.get("estimate"):
+            source = "Estimate from your meter reading and recorded running"
+        shown = maintenance.hours_text(entry['hours'])
+        read = maintenance.read_time_text(entry.get("read_at"))
+        stamp = _reading_stamp(entry.get("read_at")) if len(str(entry.get("read_at") or "")) > 10 else None
+        out.append({"label": name, "detail": f"{shown} · {source} · {read}", "value": shown, "source": source,
+                    "title": f"{name} · {read}", "reading": f"{name}: {shown}, {read}",
+                    "observed_at": stamp.timestamp() if stamp else None})
+    if not out:
+        now = dt.datetime.now(LOCAL_TZ)
+        out.append({"label": "Maintenance tasks", "detail": f"Boat Hub tasks, checked {now.day} {now:%b %Y %H:%M}"})
+    return out
+
+
 def _answer_reading_evidence(
     context: dict[str, Any], plan: dict[str, Any], *,
     bridge_row: Callable[[str, Any, str, Any], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Keep source times separate from the answer time, including untimed readings."""
+    if bridge_row is None and context.get("maintenance_schedule"):
+        return _maintenance_evidence(context["maintenance_schedule"])
     signals = set(plan.get("signals") or [])
+    if bridge_row is None and (context.get("fuel_economy") or context.get("fuel_usage")):
+        signals.add("fuel_rate")
     # The bridge may be asked for a reading before the planner has identified a
     # signal.  Its callback still performs the closed-schema validation, so it
     # is safe to omit only the concept-term filter in that case.  Keep the web
@@ -6528,12 +7091,44 @@ def fallback_answer(message: str, context: dict[str, Any], reason: str | None = 
     return "I gathered the available boat data, but no answer model is configured."
 
 
+NO_AI_AUTOMATION = ("Boat Chat cannot make an automation without an AI service. Nothing was changed. Create it in "
+                    "Home Assistant, or choose an AI service in Settings.")
+_AUTOMATION_RE = re.compile(
+    r"\b(?:add|create|set ?up|make|write|build|propose|want|need)\b[^.?!]{0,80}\bautomation\b", re.I)
+# These read as a request only when the message is not asking about what happened or why.
+_AUTOMATION_RULE_RE = re.compile(
+    r"\bturn (?:on|off)\b[^.?!]{0,80}\b(?:if|when|whenever)\b|\bautomatically\b[^.?!]{0,80}\b(?:if|when)\b", re.I)
+_QUESTION_RE = re.compile(r"\s*(?:did|does|do|has|have|had|was|were|is|are|when|why|what|how|which|where|who)\b", re.I)
+
+
+def _automation_request(message: str, context: dict[str, Any]) -> bool:
+    """A request for a new automation, or the reply to a question about one."""
+    def asks(text: str) -> bool:
+        return bool(_AUTOMATION_RE.search(text)
+                    or (not _QUESTION_RE.match(text) and _AUTOMATION_RULE_RE.search(text)))
+
+    if asks(message):
+        return True
+    if _QUESTION_RE.match(message):
+        return False
+    turns = [turn for turn in context.get("conversation") or [] if isinstance(turn, dict)]
+    asked = bool(turns) and turns[-1].get("role") == "assistant" and "?" in str(turns[-1].get("content") or "")
+    return asked and any(asks(str(turn.get("content") or "")) for turn in turns[-5:] if turn.get("role") == "user")
+
+
 def _generate_answer(message: str, context: dict[str, Any]) -> str:
     """Keep exact calculations while honoring requests for richer answers."""
     if context.get("_bridge"):
         return call_model(message, context)
     if context.get("profile_diagnostic"):
         return str(context["profile_diagnostic"])
+    if agent_tools_mode() == "propose" and _automation_request(message, context):
+        # A computed reading would answer a different question from the one asked.
+        provider = configured_provider()
+        if provider == "local":
+            return NO_AI_AUTOMATION
+        if agent_loop_applies(provider, context):
+            return call_model(message, context)
     if context.get("question_type", {}).get("fuel_balance_complex") and not profile_runtime.legacy_pair(context.get("profile") or profile_runtime.current()["profile"]):
         return "Paired fuel-balance analysis is unsupported for this equipment profile; no legacy comparison was used."
     clarification = answer_from_clarification(context)
@@ -6544,6 +7139,7 @@ def _generate_answer(message: str, context: dict[str, Any]) -> str:
         or answer_from_ais_freshness(context)
         or answer_from_freshness(context)
         or answer_from_facts(message, context.get("boat_facts", {}))
+        or answer_from_maintenance(message, context)
         or answer_from_briefing(message, context)
         or answer_from_health_state(message, context)
         or answer_from_engine_history(context)
@@ -6846,8 +7442,8 @@ def call_openai_compatible(
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = base_url.rstrip("/") + "/chat/completions"
-    try:
-        response = http_post_json(
+    def send() -> Any:
+        return http_post_json(
             url,
             payload,
             headers=headers,
@@ -6855,6 +7451,16 @@ def call_openai_compatible(
             direct_local=urllib.parse.urlsplit(base_url).scheme == "http",
             refuse_redirects=True,
         )
+
+    try:
+        try:
+            response = send()
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            exc.close()
+            del payload["temperature"]  # some current models refuse it
+            response = send()
         return extract_chat_completion_text(response)
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -6980,7 +7586,7 @@ def call_bedrock(
     try:
         headers = sign_aws_v4("POST", url, body, region)
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=90) as response:
+        with urllib.request.urlopen(req, timeout=seconds_left(90)) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body_text = exc.read().decode("utf-8", errors="ignore")
@@ -7092,7 +7698,7 @@ def call_ollama(
 ) -> str:
     model = model or setting_value("BOAT_CHAT_MODEL", DEFAULT_OLLAMA_MODEL) or DEFAULT_OLLAMA_MODEL
     base_url, direct = endpoint or ollama_endpoint()
-    if endpoint is None and not direct:
+    if endpoint is None and (not direct or agent_destination.ollama_cloud_model(model)):
         message = redact_coordinates(message, position_values(context))
         context = minimized_context(message, context, share_identity=share_identity_enabled())
     payload = {
@@ -7198,7 +7804,7 @@ def call_codex_cli(
                 capture_output=True,
                 text=True,
                 cwd=tmpdir,
-                timeout=timeout,
+                timeout=seconds_left(timeout),
                 check=False,
             )
             final = ""
@@ -7218,6 +7824,33 @@ def call_codex_cli(
         return model_call_error(message, context, f"Codex CLI call failed: {exc}", raise_on_error)
 
 
+CLAUDE_CLI_SETUP_MESSAGE = ("Claude on this boat needs an Anthropic API key (ANTHROPIC_API_KEY), or Claude Code set up "
+                            "for Amazon Bedrock or Google Cloud in the service environment.")
+CLAUDE_CLI_BARE_MESSAGE = "The installed Claude CLI does not support --bare. Update Claude Code. Boat Chat does not run it without --bare."
+CLAUDE_BARE_REJECTED_RE = re.compile(
+    r"(?i)(?:unknown|unrecognized|unexpected|invalid) (?:option|argument|flag)[^\n]*--bare\b|--bare\b[^\n]*(?:unknown|unrecognized|not recognized)"
+)
+
+
+def claude_cli_setup() -> str | None:
+    """"cloud", "api_key" or None.  Only the service's own environment turns a cloud on."""
+    for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        if (os.environ.get(name) or "").strip().lower() not in {"", "0", "false", "no", "off"}:
+            return "cloud"
+    return "api_key" if (setting_value("ANTHROPIC_API_KEY") or "").strip() else None
+
+
+def claude_cli_environment(setup: str, config_dir: str) -> dict[str, str]:
+    """The CLI's environment, with nothing that could carry a Claude subscription login."""
+    env = dict(os.environ)
+    env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    if setup == "api_key":
+        env.pop("ANTHROPIC_AUTH_TOKEN", None)
+        env["ANTHROPIC_API_KEY"] = (setting_value("ANTHROPIC_API_KEY") or "").strip()
+        env["CLAUDE_CONFIG_DIR"] = config_dir  # an empty directory: no stored login to find
+    return env
+
+
 def call_claude_cli(
     message: str,
     context: dict[str, Any],
@@ -7233,10 +7866,14 @@ def call_claude_cli(
         effort = DEFAULT_CLAUDE_EFFORT
     timeout = int(setting_value("BOAT_CHAT_CLI_TIMEOUT", str(DEFAULT_CLI_TIMEOUT_SECONDS)) or str(DEFAULT_CLI_TIMEOUT_SECONDS))
     max_budget = (setting_value("BOAT_CHAT_CLAUDE_MAX_BUDGET_USD", "") or "").strip()
+    setup = claude_cli_setup()
+    if setup is None:
+        raise ModelSetupError(CLAUDE_CLI_SETUP_MESSAGE)
     prompt = build_cli_prompt(message, context)
 
     cmd = [
         claude_bin,
+        "--bare",
         "-p",
         "--output-format",
         "json",
@@ -7260,10 +7897,13 @@ def call_claude_cli(
                 capture_output=True,
                 text=True,
                 cwd=tmpdir,
-                timeout=timeout,
+                env=claude_cli_environment(setup, tmpdir),
+                timeout=seconds_left(timeout),
                 check=False,
             )
         if result.returncode != 0:
+            if CLAUDE_BARE_REJECTED_RE.search(f"{result.stderr}\n{result.stdout}"):
+                raise ModelSetupError(CLAUDE_CLI_BARE_MESSAGE)
             error = (result.stderr or result.stdout or "").strip()[-2000:]
             return model_call_error(message, context, f"Claude CLI failed: {error}", raise_on_error)
         try:
@@ -7274,12 +7914,90 @@ def call_claude_cli(
         if isinstance(answer, str) and answer.strip():
             return answer.strip()
         return result.stdout.strip() or "(Claude CLI returned no final answer.)"
+    except ModelCallError:
+        raise
     except FileNotFoundError:
         return model_call_error(message, context, f"Claude CLI binary not found: {claude_bin}", raise_on_error)
     except subprocess.TimeoutExpired:
         return model_call_error(message, context, f"Claude CLI timed out after {timeout} seconds.", raise_on_error)
     except Exception as exc:
         return model_call_error(message, context, f"Claude CLI call failed: {exc}", raise_on_error)
+
+
+MODEL_CATALOG = ROOT / "model_catalog.json"
+# Providers with a tool adapter.  The model catalogue's gateway entry wins; this is the fallback.
+AGENT_ADAPTERS = {"anthropic": "anthropic", "openai": "openai_responses", "xai": "openai_chat", "openrouter": "openai_chat",
+                  "vercel": "openai_chat", "ollama": "openai_chat", "openai_compatible": "openai_chat"}
+_AGENT_KEYS = {"anthropic": ("ANTHROPIC_API_KEY",), "openai": ("OPENAI_API_KEY",), "xai": ("XAI_API_KEY",),
+               "openrouter": ("OPENROUTER_API_KEY",), "vercel": ("AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"),
+               "openai_compatible": ("BOAT_CHAT_API_KEY",)}
+# Thinking counts against the output limit on current models.
+AGENT_MIN_OUTPUT_TOKENS = 4096
+
+
+def agent_target(provider: str, model: str | None, *, api_key: str | None = None,
+                 base_url: str | None = None) -> agent_loop.Target | None:
+    """Where the tool loop sends its requests, or None when the provider is not set up for it."""
+    provider = provider.strip().lower()
+    if provider not in AGENT_ADAPTERS:
+        return None
+    model = (model or setting_value("BOAT_CHAT_MODEL") or "").strip() or resolved_model(provider, None)
+    if api_key is None:
+        api_key = "ollama" if provider == "ollama" else next(
+            (value for value in (setting_value(name) for name in _AGENT_KEYS[provider]) if value), "")
+    direct_local = False
+    if provider == "ollama":
+        url, direct_local = ollama_endpoint()
+        url = url.rstrip("/") + "/v1"
+    elif provider == "openai_compatible":
+        try:
+            url = validate_compatible_base_url(base_url or setting_value("BOAT_CHAT_BASE_URL") or "")
+        except ValueError:
+            return None
+        direct_local = urllib.parse.urlsplit(url).scheme == "http"
+    else:
+        url = agent_loop.FIXED_BASE_URLS[provider]
+    if not model or not api_key:
+        return None
+    catalog = agent_loop.load_catalog(MODEL_CATALOG)
+    adapter = (catalog.get("gateways", {}).get(provider) or {}).get("adapter")
+    if adapter not in agent_loop.ADAPTERS:
+        adapter = AGENT_ADAPTERS[provider]
+    entry = agent_loop.catalog_entry(catalog, provider, model) or {}
+    token_param = entry.get("token_param")
+    limit = chat_budget.parse_budget(setting_value("BOAT_CHAT_MAX_TOKENS", "1200"))
+    return agent_loop.Target(
+        provider=provider, adapter=adapter, base_url=url, api_key=api_key, model=model,
+        max_tokens=max(limit, AGENT_MIN_OUTPUT_TOKENS), send_temperature=entry.get("temperature") is True,
+        token_param=token_param if token_param in ("max_tokens", "max_completion_tokens") else "max_tokens",
+        direct_local=direct_local,
+    )
+
+
+def _agent_post(url: str, payload: dict, headers: dict, timeout: int, direct_local: bool) -> Any:
+    return http_post_json(url, payload, headers=headers, timeout=timeout, direct_local=direct_local, refuse_redirects=True,
+                          wall_clock=True)
+
+
+def call_anthropic(
+    message: str,
+    context: dict[str, Any],
+    *,
+    model: str | None = None,
+    raise_on_error: bool = False,
+) -> str:
+    target = agent_target("anthropic", model)
+    if target is None:
+        return model_call_error(message, context, "Anthropic is selected but ANTHROPIC_API_KEY is not set.", raise_on_error)
+    try:
+        result = agent_loop.run(
+            target, system=system_prompt(context), user=build_prompt(message, context), schemas=[],
+            dispatch=lambda name, arguments: agent_tools.refusal("That lookup does not exist."),
+            post=_agent_post, budget_ok=lambda: True, max_steps=1, call_timeout=90, deadline_seconds=90,
+        )
+    except agent_loop.LoopError:
+        return model_call_error(message, context, "Anthropic request failed.", raise_on_error)
+    return result.text
 
 
 def daily_token_budget() -> int:
@@ -7317,6 +8035,10 @@ def call_provider(
     fallback: bool = False,
 ) -> str:
     """Call one provider; with BOAT_CHAT_DAILY_TOKEN_BUDGET set, refuse when the day's budget is spent and meter the call."""
+    # Lookups belong to the attempt that made them: a failed or earlier provider's must never be shown.
+    for key in ("_tool_evidence", "_agent", "_computed_sent", "_counts_sent", "_local_vessels", "_lookups_paused",
+                "_sent_context"):
+        context.pop(key, None)
     if provider.strip().lower() == "local":
         return _call_provider_unmetered(provider, message, context, model=model, raise_on_error=raise_on_error, fallback=fallback)
     spent = daily_budget_exhausted()
@@ -7325,38 +8047,68 @@ def call_provider(
             raise ModelCallError(budget_exhausted_message(spent))
         return budget_exhausted_message(spent)
     provider = provider.strip().lower()
+    original = context
+    used = attempt_model(provider, model, fallback)
+    use_tools = agent_loop_applies(provider, original, used)
+    paused = "" if original.get("_bridge") else lookups_pause_reason(provider, used)
+    if paused:
+        original["_lookups_paused"] = paused
     endpoint = ollama_endpoint() if provider == "ollama" else None
-    prepared = context_for_provider(provider, message, context, local_ollama=bool(endpoint and endpoint[1]))
+    local_model = bool(endpoint and endpoint[1]) and not agent_destination.ollama_cloud_model(used)
+    prepared = context_for_provider(provider, message, context, local_ollama=local_model)
+    question = message
     if prepared is not context:
         message = redact_coordinates(message, position_values(context))
     context = prepared
+    sent: list[tuple[str, dict]] = []  # what an answer-only request really carried, for the budget estimate
 
     def run_attempt() -> str:
-        answer = _call_provider_unmetered(provider, message, context, model=model, raise_on_error=raise_on_error, fallback=fallback, endpoint=endpoint)
+        def answer_only() -> str:
+            """One answer request without lookups.  Every request that leaves the boat is filtered here, once."""
+            asked, seen, seed = message, context, None
+            if prepared is not original:  # hosted: the same strict rules as with lookups
+                # OpenAI web search never gets the boat's identity, whatever is shared.
+                web_search = provider == "openai" and setting_enabled("BOAT_CHAT_WEB_SEARCH", False)
+                seed = _agent_seed()
+                asked, seen = _hosted_answer_input(message, context, seed,
+                                                   not web_search and share_identity_enabled())
+            sent.append((asked, seen))
+            answer = _call_provider_unmetered(provider, asked, seen, model=model, raise_on_error=raise_on_error, fallback=fallback, endpoint=endpoint)
+            if seed is not None and not seen.get("_bridge") and not isinstance(answer, ModelUnavailable):
+                _note_hosted_sources(original, seen, seed)
+            return answer
+
+        if use_tools:
+            answer = _answer_with_tools(provider, question, message, original, context, answer_only,
+                                        model=model, raise_on_error=raise_on_error, fallback=fallback)
+        else:
+            answer = answer_only()
         if context.get("_location_withheld") and POSITION_WITHHELD not in answer:
             return f"{answer.rstrip()}\n\n{POSITION_WITHHELD}"
         return answer
 
-    if not daily_token_budget():
-        return run_attempt()
-    chat_budget.begin_call()
-    answer: str | None = None
-    try:
-        answer = run_attempt()
-        return answer
-    finally:
-        reported = chat_budget.end_call()
-        tokens = reported or 0
-        if reported is None and answer is not None:  # CLIs and responses without usage: ~4 characters per token
-            try:
-                tokens = chat_budget.estimate_tokens(system_prompt(context), build_prompt(message, context), answer)
-            except Exception:
-                tokens = chat_budget.estimate_tokens(message, answer)
-        if tokens:
-            try:
-                chat_budget.record(tokens, LOCAL_TZ)
-            except OSError as exc:
-                print(f"Boat Chat: could not record daily token usage ({exc}).", file=sys.stderr)
+    with _agent_seed_scope():  # one privacy read for the attempt, its instructions and its estimate
+        if not daily_token_budget():
+            return run_attempt()
+        chat_budget.begin_call()
+        answer: str | None = None
+        try:
+            answer = run_attempt()
+            return answer
+        finally:
+            reported = chat_budget.end_call()
+            tokens = reported or 0
+            if not reported and answer is not None:  # CLIs and responses without usage: ~4 characters per token
+                asked, seen = sent[-1] if sent else (message, context)
+                try:
+                    tokens = chat_budget.estimate_tokens(system_prompt(seen), build_prompt(asked, seen), answer)
+                except Exception:
+                    tokens = chat_budget.estimate_tokens(asked, answer)
+            if tokens:
+                try:
+                    chat_budget.record(tokens, LOCAL_TZ)
+                except OSError as exc:
+                    print(f"Boat Chat: could not record daily token usage ({exc}).", file=sys.stderr)
 
 
 def _call_provider_unmetered(
@@ -7416,6 +8168,24 @@ def _call_provider_unmetered(
             model=model,
             raise_on_error=raise_on_error,
         )
+    if provider in ("xai", "openrouter"):
+        label, key_name = ("xAI", "XAI_API_KEY") if provider == "xai" else ("OpenRouter", "OPENROUTER_API_KEY")
+        api_key = setting_value(key_name)
+        if not api_key:
+            return model_call_error(message, context, f"{label} is selected but {key_name} is not set.", raise_on_error)
+        return call_openai_compatible(
+            message,
+            context,
+            provider_name=label,
+            base_url=agent_loop.FIXED_BASE_URLS[provider],
+            api_key=api_key,
+            model=model or (None if fallback else setting_value("BOAT_CHAT_MODEL")) or resolved_model(provider, None),
+            raise_on_error=raise_on_error,
+        )
+    if provider == "anthropic":
+        if fallback and not model:
+            model = DEFAULT_ANTHROPIC_MODEL
+        return call_anthropic(message, context, model=model, raise_on_error=raise_on_error)
     if provider == "bedrock":
         return call_bedrock(message, context, model=model, raise_on_error=raise_on_error)
     if provider in ("google", "vertex", "gemini"):
@@ -7428,7 +8198,21 @@ def _call_provider_unmetered(
     return model_call_error(message, context, f"Unsupported BOAT_CHAT_PROVIDER={provider!r}.", raise_on_error)
 
 
+AGENT_DEADLINE_SECONDS = 120
+
+
 def call_model(message: str, context: dict[str, Any]) -> str:
+    """With lookups on, the main service, its lookups and the backup share one time limit."""
+    if agent_tools_mode() == "off" or context.get("_bridge"):
+        return _call_model(message, context)
+    token = _HTTP_DEADLINE.set(time.monotonic() + AGENT_DEADLINE_SECONDS)
+    try:
+        return _call_model(message, context)
+    finally:
+        _HTTP_DEADLINE.reset(token)
+
+
+def _call_model(message: str, context: dict[str, Any]) -> str:
     provider = configured_provider()
     spent = daily_budget_exhausted() if provider != "local" else 0
     if spent:
@@ -7456,18 +8240,1559 @@ def call_model(message: str, context: dict[str, Any]) -> str:
                     raise_on_error=True,
                     fallback=True,
                 )
+                # A setup message is our own fixed text and tells the owner what to add.
+                missing = (f" ({str(primary_error).rstrip('.')})"
+                           if isinstance(primary_error, ModelSetupError) else "")
                 note = "A backup answer service was used." if context.get("_bridge") else (
-                    f"Provider note: primary {provider} failed, so this answer used fallback "
+                    f"Provider note: primary {provider} failed{missing}, so this answer used fallback "
                     f"{fallback_provider}/{setting_value('BOAT_CHAT_FALLBACK_MODEL', DEFAULT_OLLAMA_FALLBACK_MODEL) or DEFAULT_OLLAMA_FALLBACK_MODEL}."
                 )
                 return f"{answer}\n\n{note}"
             except ModelCallError as fallback_error:
+                if isinstance(primary_error, ModelSetupError):
+                    return ModelUnavailable(str(primary_error))
                 return fallback_answer(
                     message,
                     context,
                     f"Primary provider {provider} failed: {primary_error}. Fallback provider {fallback_provider} failed: {fallback_error}.",
                 )
+        if isinstance(primary_error, ModelSetupError):
+            return ModelUnavailable(str(primary_error))
         return fallback_answer(message, context, f"Primary provider {provider} failed: {primary_error}.")
+
+
+# The tool loop for one provider attempt.
+
+_AGENT_TOOLS_UNSUPPORTED = "tools_unsupported"
+
+
+def agent_tools_mode() -> str:
+    """"off", "read" or "propose".  "propose" reads only until the write service answers."""
+    value = (setting_value("BOAT_CHAT_AGENT_TOOLS") or "").strip().lower()
+    return value if value in ("read", "propose") else "off"
+
+
+LOOKUPS_PAUSED_CHANGED = ("Boat lookups are paused because they were agreed for a different AI service. To turn them on "
+                          "for this one, choose Off and save, then choose On again and save.")
+LOOKUPS_PAUSED_NEVER = ("Boat lookups are paused because no AI service has been agreed for them. To turn them on, "
+                        "choose Off and save, then choose On again and save.")
+
+
+def attempt_model(provider: str, model: str | None, fallback: bool = False) -> str:
+    """The model one provider attempt will really use."""
+    provider = provider.strip().lower()
+    if (model or "").strip():
+        return str(model).strip()
+    if fallback and provider == "ollama":
+        return setting_value("BOAT_CHAT_FALLBACK_MODEL", DEFAULT_OLLAMA_FALLBACK_MODEL) or DEFAULT_OLLAMA_FALLBACK_MODEL
+    saved = (setting_value("BOAT_CHAT_MODEL") or "").strip()
+    if fallback and provider != "openai_compatible":  # BOAT_CHAT_MODEL names the primary's model
+        saved = ""
+    return saved or resolved_model(provider, None)
+
+
+def lookups_pause_reason(provider: str, model: str | None = None) -> str:
+    """Why lookups are on but not used for this provider: it is not the destination the owner agreed to."""
+    provider = provider.strip().lower()
+    if agent_tools_mode() == "off" or provider not in AGENT_ADAPTERS:
+        return ""
+    current = agent_destination.destination(provider, setting_value, model or attempt_model(provider, None))
+    agreed = (setting_value(agent_destination.SETTING) or "").strip()
+    if current and current == agreed:
+        return ""
+    return LOOKUPS_PAUSED_CHANGED if agreed else LOOKUPS_PAUSED_NEVER
+
+
+def agent_loop_applies(provider: str, context: dict[str, Any], model: str | None = None) -> bool:
+    return (provider.strip().lower() in AGENT_ADAPTERS and not context.get("_bridge")
+            and agent_tools_mode() != "off" and not lookups_pause_reason(provider, model))
+
+
+def agent_max_steps() -> int:
+    value = chat_budget.parse_budget(setting_value("BOAT_CHAT_AGENT_MAX_STEPS"))
+    return max(2, min(6, value)) if value else 6  # one step would leave no room for a lookup
+
+
+def _agent_budget_ok() -> bool:
+    budget = daily_token_budget()
+    if not budget:
+        return True
+    try:
+        return chat_budget.used_today(LOCAL_TZ) + chat_budget.in_flight() < budget
+    except OSError as exc:
+        print(f"Boat Chat: daily token budget state unreadable ({exc}); not blocking this call.", file=sys.stderr)
+        return True
+
+
+def agent_digest(message: str, context: dict[str, Any]) -> str:
+    """What the model is told before it looks anything up.  At most 8,000 characters."""
+    plan = context.get("query_plan") if isinstance(context.get("query_plan"), dict) else {}
+    window = plan.get("window") if isinstance(plan.get("window"), dict) else {}
+    profile = context.get("profile") if isinstance(context.get("profile"), dict) else {}
+    digest: dict[str, Any] = {
+        "request_time": request_time_line(context),
+        "interpreted_question": context.get("interpreted_question"),
+        "window": {key: window[key] for key in ("label", "start_local", "stop_local") if window.get(key)},
+        "equipment": {group: [item.get("label") or item.get("id") for item in profile.get(group, []) if isinstance(item, dict)]
+                      for group in ("engines", "battery_banks", "fuel_tanks") if profile.get(group)},
+        "computed_answer": context.get("computed_answer"),
+        "response_mode": context.get("answer_mode", "concise"),
+        "location_withheld": bool(context.get("_location_withheld")) or None,
+        "conversation": list(context.get("conversation") or []),
+    }
+    digest = {key: value for key, value in digest.items() if value}
+
+    def encoded() -> str:
+        return json.dumps(digest, default=json_default, ensure_ascii=False, separators=(",", ":"))
+
+    while len(encoded()) > agent_tools.DIGEST_CHAR_CAP and digest.get("conversation"):
+        digest["conversation"].pop(0)
+    return encoded()[:agent_tools.DIGEST_CHAR_CAP]
+
+
+def _answer_with_tools(
+    provider: str,
+    question: str,
+    message: str,
+    original: dict[str, Any],
+    context: dict[str, Any],
+    answer_only: Callable[[], str],
+    *,
+    model: str | None,
+    raise_on_error: bool,
+    fallback: bool,
+) -> str:
+    """Run the tool loop.  "context" is what this provider may see; "original" receives the evidence."""
+    if fallback:
+        model = attempt_model(provider, model, True)
+    target = agent_target(provider, model)
+    if target is None:  # not set up: the answer-only path says what is missing
+        return answer_only()
+    caller = agent_caller(provider, question, model=target.model)
+    asked_to_propose = agent_tools_mode() == "propose" and not original.get("_bridge")
+    health = _agent_write_health() if asked_to_propose else None
+    mode, suffix, proposals = "m1", "", None
+    if health is not None:
+        caller = dataclasses.replace(caller, propose=True, request_id=str(original.get("_request_id") or ""))
+        mode = "m1_propose"
+        # Kept on the answer, not the attempt: a failure or a fallback after a submit keeps it.
+        proposals = original.setdefault("_proposals", [])
+        original["_limited_loads"] = health.get("limited_loads")
+        # Taken before anything is scrubbed: only what the owner typed, never the model's words.
+        owner_texts = [str(turn.get("content") or "") for turn in original.get("conversation") or []
+                       if isinstance(turn, dict) and turn.get("role") == "user"] + [message]
+    elif asked_to_propose:
+        suffix = CHANGES_OFF + " You cannot propose one."
+    unchecked = False
+    with _agent_seed_scope():
+        system = system_prompt(context)
+        computed_sent = bool(context.get("computed_answer"))
+        counts_sent: dict[str, Any] | None = None
+        sent_at = ""
+        local_rows: list[dict[str, Any]] = []
+        if caller.cloud:
+            seed = _agent_seed()
+            seen = context
+            unchecked = not seed["ok"]
+            if not seed["ok"]:  # free text cannot be checked, so none of it goes into the digest
+                seen = {key: context[key] for key in ("query_plan", "profile", "now_utc", "_location_withheld")
+                        if key in context}
+            checked = _agent_hide_vessels(seen, seed)
+            computed_sent = bool(checked.get("computed_answer"))
+            if seen.get("computed_answer") and checked.get("computed_answer") != seen.get("computed_answer"):
+                if "ais" in set((context.get("question_type") or {}).get("concepts") or []):
+                    counts_sent = _agent_vessel_counts(seed["targets"])
+                    sent_at = dt.datetime.now(LOCAL_TZ).strftime("%b %d %H:%M %Z")
+                local_rows = _agent_vessel_rows(seed["targets"])
+            # Scrub the values first: once JSON encoded, a newline reads as the letter n and hides a name.
+            for key in ("computed_answer", "conversation", "interpreted_question", "profile", "query_plan"):
+                if key in checked:
+                    checked[key] = _agent_scrub(checked[key], seed, caller.share_identity, [])
+            digest = _agent_scrub_text(agent_digest(question, checked), seed, caller.share_identity)
+            system = _agent_scrub_text(system, seed, caller.share_identity)
+            message = _agent_scrub_text(message, seed, caller.share_identity)
+        else:
+            digest = agent_digest(question, context)
+        looked_up_vessels: list[dict[str, Any]] = []
+        token = _AGENT_LOCAL_ROWS.set(looked_up_vessels)
+        proposing = _AGENT_PROPOSALS.set(proposals)
+        stated = _AGENT_OWNER_TEXTS.set(owner_texts if proposals is not None else [])
+        try:
+            result = agent_loop.run(
+                target,
+                system=agent_tools.instructions(mode, base=system, suffix=suffix),
+                user=agent_tools.user_message(message, digest),
+                schemas=agent_tools.tool_schemas("anthropic" if target.adapter == "anthropic" else "openai",
+                                                 propose=caller.propose),
+                dispatch=lambda name, arguments: agent_tools.dispatch(name, arguments, caller),
+                post=_agent_post,
+                budget_ok=_agent_budget_ok,
+                max_steps=agent_max_steps(),
+                clock=time.monotonic,
+                deadline=http_deadline(),
+            )
+        except agent_loop.LoopError as exc:
+            if exc.code == _AGENT_TOOLS_UNSUPPORTED:
+                return answer_only()
+            return model_call_error(question, context, f"{provider} tool request failed.", raise_on_error)
+        finally:
+            _AGENT_LOCAL_ROWS.reset(token)
+            _AGENT_PROPOSALS.reset(proposing)
+            _AGENT_OWNER_TEXTS.reset(stated)
+        evidence = [_agent_unalias(row) for row in result.evidence]
+        text = _agent_unalias(result.text)
+    if result.stopped == "budget":
+        return budget_exhausted_message(daily_token_budget())
+    original["_tool_evidence"] = evidence
+    original["_agent"] = {"steps": result.steps, "tools": [call["name"] for call in result.tool_calls]}
+    original["_computed_sent"] = computed_sent
+    if unchecked:
+        original["_seed_unavailable"] = True
+    original["_local_vessels"] = looked_up_vessels or local_rows
+    if counts_sent:  # the model saw counts, not the collected rows
+        original["_computed_sent"] = False
+        original["_counts_sent"] = {
+            "label": "Nearby vessel counts sent",
+            "detail": f"{counts_sent['vessel_count']} vessels, {counts_sent['stale_count']} out of date, at {sent_at}"}
+    return text
+
+
+def _tool_evidence_rows(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """The readings the answer model looked up, shaped like the other rows under Sources and reading times."""
+    rows: list[dict[str, Any]] = []
+    for item in context.get("_tool_evidence") or []:
+        name, value = str(item.get("label") or "Reading"), item.get("value")
+        if value in (None, ""):
+            continue
+        source = str(item.get("source") or "Boat lookup")
+        unit = str(item.get("unit") or "")
+        shown = f"{name}: {_web_reading_value(value, unit)} {unit}".strip()
+        stamp = _reading_stamp(item.get("time"))
+        time_text = f"{stamp:%b} {stamp.day}, {stamp:%H:%M}" if stamp else "time not reported"
+        row = {"label": "Boat lookup reading", "detail": f"{shown} · {source} · {time_text}", "value": shown,
+               "source": source, "title": f"{item.get('tool')} · {time_text}",
+               "reading": f"{shown}, {time_text}", "observed_at": stamp.timestamp() if stamp else None}
+        if row not in rows:
+            rows.append(row)
+    if rows:
+        return rows[:8]
+    tools = list(dict.fromkeys((context.get("_agent") or {}).get("tools") or []))
+    return [{"label": "Boat lookups used", "detail": ", ".join(tools)}] if tools else []
+
+
+# Settings "Test" button: one fictional round trip with a candidate provider, model and key.
+
+AGENT_TEST_MESSAGES = {
+    "": "Connected. The model used a boat lookup and answered.",
+    "no_tool_call": "The model answered but did not use a boat lookup.",
+    "not_configured": "Add a key and a model for this provider first.",
+    "budget": "Today's model token budget is used up, so nothing was sent.",
+    "auth": "The AI provider refused the key.",
+    "model": "The AI provider does not offer that model to this key.",
+    "tools_unsupported": "That model cannot use boat lookups.",
+    "bad_request": "The AI provider refused the request.",
+    "rate_limit": "The AI provider is limiting requests. Try again shortly.",
+    "server": "The AI provider returned an error or an unreadable reply.",
+    "network": "The AI provider could not be reached.",
+    "timeout": "The AI provider took too long.",
+    "deadline": "The test took too long.",
+    "truncated": "The model ran out of room before it finished.",
+    "refused": "The model declined to answer.",
+    "empty": "The model returned no answer.",
+}
+
+
+def agent_price(provider: str, model: str) -> dict[str, Any] | None:
+    catalog = agent_loop.load_catalog(MODEL_CATALOG)
+    entry = agent_loop.catalog_entry(catalog, provider, model)
+    if not entry:
+        return None
+    price = {key: entry.get(key) for key in ("input_price", "output_price", "price_verified", "price_note")}
+    price["prices_as_of"] = catalog.get("prices_as_of")
+    return price
+
+
+def agent_connection_test(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate a test request and run it.  Saves nothing.  Raises ValueError for a bad request."""
+    def text(key: str) -> str:
+        value = payload.get(key)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be text")
+        return value.strip()
+
+    provider = text("provider").lower()
+    if provider not in AGENT_ADAPTERS:
+        raise ValueError("This provider cannot be tested. Choose one that can use boat lookups.")
+    model = text("model")
+    if model and not re.fullmatch(r"[A-Za-z0-9._:/\-]{1,120}", model):
+        raise ValueError("That model name is not valid.")
+    api_key = text("api_key")
+    api_key = re.sub(r"^Bearer\s+", "", api_key, flags=re.IGNORECASE)
+    if len(api_key) > 512 or any(not 32 < ord(char) < 127 for char in api_key):
+        raise ValueError("That key is not valid. Paste it again without spaces or line breaks.")
+    base_url = text("base_url")
+    if base_url:
+        if provider != "openai_compatible":
+            raise ValueError("Only the OpenAI-compatible provider takes an address.")
+        base_url = validate_compatible_base_url(base_url)
+        # A saved key is only ever sent to the address it was saved with.
+        if base_url.rstrip("/") != (setting_value("BOAT_CHAT_BASE_URL") or "").strip().rstrip("/") and not api_key:
+            raise ValueError("Enter the key for this address.")
+    # BOAT_CHAT_MODEL belongs to the configured provider only.
+    if not model and provider != "openai_compatible" and provider != configured_provider():
+        model = resolved_model(provider, None)
+    target = agent_target(provider, model or None, api_key=api_key or None, base_url=base_url or None)
+    resolved = target.model if target else model
+
+    def reply(code: str, *, tools_worked: bool = False, answered: bool = False) -> dict[str, Any]:
+        return {"ok": not code, "provider": provider, "model": resolved, "tools_worked": tools_worked,
+                "answered": answered, "price": agent_price(provider, resolved), "code": code,
+                "message": AGENT_TEST_MESSAGES[code]}
+
+    if target is None:
+        return reply("not_configured")
+    if daily_budget_exhausted():
+        return reply("budget")
+    metered = bool(daily_token_budget())
+    if metered:
+        chat_budget.begin_call()
+    try:
+        outcome = agent_loop.connection_test(target, post=_agent_post)
+    except Exception:
+        outcome = {"ok": False, "tools_worked": False, "answered": False, "code": "server"}
+    finally:
+        tokens = chat_budget.end_call() if metered else None
+        if tokens:
+            try:
+                chat_budget.record(tokens, LOCAL_TZ)
+            except OSError as exc:
+                print(f"Boat Chat: could not record daily token usage ({exc}).", file=sys.stderr)
+    code = str(outcome.get("code") or "")
+    if not outcome.get("ok") and code not in AGENT_TEST_MESSAGES or (not outcome.get("ok") and not code):
+        code = "server"
+    return reply(code, tools_worked=bool(outcome.get("tools_worked")), answered=bool(outcome.get("answered")))
+
+
+# Boat tools for the answer model.  agent_tools holds the registry and dispatcher; this section
+# supplies the eleven read-only handlers and the privacy filter for hosted providers.
+
+_AGENT_SEED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("boat_chat_agent_seed", default=None)
+_AGENT_SEED_UNAVAILABLE = ("This lookup is paused because the boat's identity or position could not be read, "
+                           "so it cannot be checked before it is sent to a hosted model. " + SIGNALK_TOKEN_FIX + ".")
+_AGENT_GENERIC_NAMES = {"", "vesselstack", "boat", "myboat", "motorvessel", "vessel", "unset", "unknown", "none"}
+# A boat named after one of these cannot be told apart from the equipment, so the word is left alone.
+_AGENT_BOAT_WORDS = {"port", "starboard", "engine", "engines", "battery", "house", "anchor", "bow", "stern", "helm",
+                     "galley", "deck", "cabin", "fuel", "water", "tank", "pump", "light", "wind", "sea", "bilge",
+                     "shore", "power", "solar", "sail", "home", "way", "sun", "depth", "heading", "speed"}
+_AGENT_NAME_PREFIX = re.compile(r"(?i)^\s*(?:m[/.]?v|s[/.]?v|m[/.]?y|s[/.]?y)\.?\s+")
+# Domains that exist to say where somebody or something is, or give it away: sun times fix a position.
+_AGENT_LOCATION_DOMAINS = {"device_tracker", "person", "zone", "sun", "weather"}
+_AGENT_PLACE_RE = re.compile(r"(?<![a-z])(?:sun|sunrise|sunset|sunlight|solar[ _.]?noon|dawn|dusk|moonrise|moonset|"
+                             r"moon[ _.]?(?:times?|rise|set)|geocoded|address(?:es)?|nearest|time[ _.]?zone|tides?|destination|"
+                             # Network names, access point addresses and public IPs place a boat too.
+                             r"ssid|bssid|(?:public|external|wan)[ _.]?ip(?:v[46])?|myip|access[ _.]?point|"
+                             r"wi[ _.\-]?fi[ _.]?(?:connection|network|name)|(?:network|connection)[ _.]?name)(?![a-z])")
+_AGENT_AIS_RE = re.compile(r"(?<![a-z])(?:ais|closest|nearby|mmsi|cpa)(?![a-z])")
+_AGENT_VESSEL_ROW_RE = re.compile(r"(?<![a-z])(?:nearby|vessels?|boats)(?![a-z])", re.IGNORECASE)
+_AGENT_TIMEZONE_RE = re.compile(r"^(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[\w+\-/]+$")
+_AGENT_VESSEL_TALK_RE = re.compile(
+    r"(?i)\b(?:ais|mmsi|vessels?|ships?|ferry|bearing|nearby|closest|nearest|targets?|other boats?)\b|"
+    r"\bboats? (?:near|around)|\b(?:near|around) (?:us|me)\b|\bwho(?:'s| is)? (?:near|around|close)|"
+    r"\b\d+(?:\.\d+)?\s*(?:nm|nmi|nautical miles?)\s*(?:away|off\b|to the|north|south|east|west|[ns][ew]\b)")
+_AGENT_VESSEL_PLACEHOLDER = "[vessel details withheld]"
+# For answers without lookups, which carry free text the lookups never send.
+_AGENT_PRIVATE_KEY_RE = re.compile(r"(?i)^(?:home_?port|hailing_?port|registration(?:_number)?)$")
+_AGENT_PLACE_NAME_RE = re.compile(r"(?<![a-z])(?:geocoded|address|nearest|destination)(?![a-z])")
+_AGENT_PLACE_STATES = {"home", "away", "not_home", "unknown", "unavailable", "none", "idle", "true", "false"}
+# "Nm" is torque in a manual, so it counts as a distance only with "away" or a compass word after it.
+_AGENT_MILES = (r"(?:(?-i:nm|NM|nmi|NMI)|nautical miles?|(?-i:Nm)(?=\s*(?:away\b|to the\s+(?:north|south|east|west)|"
+                r"north|south|east|west|[NS][EW]\b)))(?![a-z])")
+_AGENT_DISTANCE_RE = re.compile(r"(?i)(?<![\w.])\d+(?:\.\d+)?\s*" + _AGENT_MILES)
+# A bearing has to look like an angle, so that "main bearing 2" is left alone.
+_AGENT_ANGLE = r"(?:\d{3}(?:\.\d+)?|\d{1,3}\.\d+|\d{1,3}(?=\s*\u00b0))"
+_AGENT_BEARING_RE = re.compile(r"(?i)\b(?:bearing|brg)\b[^\d\n]{0,4}" + _AGENT_ANGLE + r"(?!\d)(?!(?:\.\d+)?\s*(?-i:Nm))\s*\u00b0?")
+_AGENT_RELATIVE_RE = re.compile(
+    r"(?i)\d\s*" + _AGENT_MILES + r"\s*(?:away|off\b|to the|bearing|north|south|east|west|[ns][ew]\b)|" + _AGENT_BEARING_RE.pattern[4:])
+_AGENT_SUN_RE = re.compile(r"(?i)sunrise|sunset|sunlight|solar[ _.]?noon|moonrise|moonset|moon[ _.]?(?:times?|rise|set)|(?<![a-z])(?:dawn|dusk|sun_next)")
+_AGENT_CLOCK_RE = re.compile(r"(?i)(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?")
+_AGENT_ZONE_TEXT_RE = re.compile(
+    r"\b(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Z][\w+\-/]*")
+_AGENT_WATTS_RE = re.compile(r"(?<![\w.,])(\d{1,3},\d{3}(?:\.\d+)?)( ?W)(?!\w)")
+_AGENT_ANGLE_UNITS = ("", "deg", "degrees", "rad", "\u00b0")
+# Free text keys: a row's unit says nothing about the numbers in these.
+_AGENT_TEXT_KEYS = ("label", "summary", "friendly_name", "name", "title", "detail", "reason", "engine_label", "attributes")
+# Per provider attempt: short ids standing in for redacted ones, and vessel rows shown here but never sent.
+_AGENT_ALIASES: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("boat_chat_agent_aliases", default=None)
+_AGENT_LOCAL_ROWS: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
+    "boat_chat_agent_local_rows", default=None)
+
+
+@contextlib.contextmanager
+def _agent_seed_scope() -> Any:
+    """Read the privacy seed once for one provider attempt.  An inner scope reuses the outer one."""
+    if _AGENT_SEED.get() is not None:
+        yield
+        return
+    token = _AGENT_SEED.set({})
+    aliases = _AGENT_ALIASES.set({})
+    try:
+        yield
+    finally:
+        _AGENT_ALIASES.reset(aliases)
+        _AGENT_SEED.reset(token)
+
+
+def _collect_coordinates(node: Any, found: set[str]) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if str(key).lower() in ("latitude", "longitude"):
+                raw = value.get("value") if isinstance(value, dict) else value
+                number = safe_float(raw)
+                # Zero is the usual "no fix"; matching it would blank every zero reading.
+                if number is not None and math.isfinite(number) and 0.01 <= abs(number) <= 180:
+                    found.add(str(number))
+            _collect_coordinates(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_coordinates(value, found)
+
+
+# The privacy read asks Signal K and Home Assistant at the same time, under one limit.
+AGENT_SEED_SECONDS = 8
+AGENT_SEED_PAUSE_SECONDS = 60  # a source that timed out is not asked again for this long
+_AGENT_SEED_MAX_READS = 8  # per source, running at once
+_AGENT_SEED_LOCK = threading.Lock()
+# Only timeouts are remembered.  Nothing read from a source is ever kept between questions.
+_AGENT_SEED_TIMED_OUT: dict[tuple[str, str], float] = {}
+_AGENT_SEED_READERS: dict[tuple[str, str], list[tuple[threading.Thread, float]]] = {}
+
+
+def _agent_seed_forget() -> None:
+    with _AGENT_SEED_LOCK:
+        _AGENT_SEED_TIMED_OUT.clear()
+        _AGENT_SEED_READERS.clear()
+
+
+def _agent_seed_reads(reads: dict[tuple[str, str], Any]) -> dict[str, Any]:
+    """What answered in time, by source name.  A source that is missing has failed.
+
+    Each reader writes only to its own box, which is looked at once, so a late one changes nothing.
+    """
+    limit = seconds_left(AGENT_SEED_SECONDS)
+    started = time.monotonic()
+    end = started + limit
+    slow = AGENT_SEED_SECONDS * 0.6  # a shorter wait says little about the source
+    running: list[tuple[tuple[str, str], threading.Thread, list]] = []
+
+    def work(read: Any, box: list) -> None:
+        _HTTP_GET_END.set(end + 0.5)  # a reply still trickling in after that is cut off
+        try:
+            value = read()
+            error = value.get("error") if isinstance(value, dict) else None
+        except Exception as exc:
+            value, error = None, str(exc) or type(exc).__name__
+        box.append((value, error))
+
+    with _AGENT_SEED_LOCK:
+        for key, read in reads.items():
+            alive = [item for item in _AGENT_SEED_READERS.get(key, []) if item[0].is_alive()]
+            _AGENT_SEED_READERS[key] = alive
+            paused = started - _AGENT_SEED_TIMED_OUT.get(key, float("-inf")) < AGENT_SEED_PAUSE_SECONDS
+            # A reader that outlived its limit is not joined by another one.
+            if paused or len(alive) >= _AGENT_SEED_MAX_READS or any(started > due for _, due in alive):
+                continue
+            box: list = []
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(work, read, box),
+                                      name=f"privacy-read-{key[0]}", daemon=True)
+            alive.append((thread, end))
+            running.append((key, thread, box))
+            thread.start()
+    answered: dict[str, Any] = {}
+    for key, thread, box in running:
+        thread.join(max(0.0, end - time.monotonic()))
+        value, error = box[0] if box else (None, "no answer")
+        if box and error is None:
+            answered[key[0]] = value
+        # Remember timeouts only: the source said so, or it gave nothing in a full-length wait.
+        elif "timed out" in str(error).lower() or not box and limit >= slow:
+            with _AGENT_SEED_LOCK:
+                _AGENT_SEED_TIMED_OUT[key] = time.monotonic()
+    return answered
+
+
+def _agent_seed_states() -> list[dict[str, Any]]:
+    states = get_ha_all_states()
+    if not states:
+        raise ValueError("Home Assistant returned no states")
+    return states
+
+
+def _build_agent_seed() -> dict[str, Any]:
+    """Everything the cloud filter must recognise, read from the full sources."""
+    available = True
+    names: set[str] = {str(BOAT_NAME)}
+    identities: set[str] = set()
+    coordinates: set[str] = set()
+    facts = load_boat_facts()
+    try:
+        if BOAT_FACTS.exists():
+            json.loads(BOAT_FACTS.read_text())
+    except (OSError, ValueError):
+        available = False
+    profile = profile_runtime.current()["profile"]
+    vessel = facts.get("vessel") if isinstance(facts, dict) and isinstance(facts.get("vessel"), dict) else {}
+    signalk_url = service_url("SIGNALK_URL", "http://127.0.0.1:3000")
+    reads = {("self", signalk_url): get_signalk_self,
+             ("vessels", signalk_url): lambda: current_ais_context(limit=10_000)}
+    use_ha = bool(load_auth_headers("ha").get("Authorization"))
+    if use_ha:
+        reads[("ha", service_url("HOME_ASSISTANT_URL", "http://127.0.0.1:8123"))] = _agent_seed_states
+    answered = _agent_seed_reads(reads)
+    signalk = answered.get("self")
+    if not isinstance(signalk, dict):
+        available = False
+        signalk = {}
+    communication = signalk.get("communication") if isinstance(signalk.get("communication"), dict) else {}
+    for source in (vessel, profile if isinstance(profile, dict) else {}, signalk, communication):
+        names.add(str(source.get("name") or ""))
+        for key in ("mmsi", "callsign", "call_sign", "callsignVhf", "callsignHf"):
+            value = source.get(key)
+            value = value.get("value") if isinstance(value, dict) else value
+            identities.add(str(value or "").strip())
+    _collect_coordinates(facts, coordinates)
+    _collect_coordinates(signalk, coordinates)
+    try:
+        _collect_coordinates(telemetry_cache.get_summary("latest_context", "boat_status") or {}, coordinates)
+    except (OSError, sqlite3.Error):
+        available = False
+    places: set[str] = set()
+    for source in (vessel, profile if isinstance(profile, dict) else {}):
+        for key in ("home_port", "hailing_port", "registration", "registration_number"):
+            value = str(source.get(key) or "")
+            places.update(_agent_place_parts(value) if key.endswith("port") else [value.strip()])
+    if use_ha:
+        try:
+            states = answered["ha"]
+            for state in states:
+                places.update(_agent_state_places(state))
+                _collect_coordinates(state.get("attributes"), coordinates)
+                entity_id = str(state.get("entity_id") or "")
+                number = safe_float(state.get("state"))
+                if position_label(entity_id) and number is not None and not re.search(r"accuracy|age", entity_id) \
+                        and 0.01 <= abs(number) <= 180:
+                    coordinates.add(str(number))
+        except Exception:
+            available = False
+    nearby = answered.get("vessels")
+    if nearby is None:
+        available, nearby = False, {}
+    targets = [target for target in nearby.get("targets") or [] if isinstance(target, dict)]
+    return {
+        "ok": available,
+        "targets": targets,
+        "vessel_patterns": [_agent_name_pattern(name) for name in sorted(
+            {str(target.get("name") or "").strip() for target in targets}, key=len, reverse=True)
+            if _agent_usable_name(name)],
+        "boat_facts": {"vessel": {key: vessel.get(key) for key in ("mmsi", "callsign", "call_sign")}},
+        "profile": profile,
+        "names": {name.strip() for name in names
+                  if len(re.sub(r"[\W_]", "", name)) >= 3
+                  and re.sub(r"[\W_]", "", name).lower() not in _AGENT_GENERIC_NAMES},
+        "identities": {value for value in identities
+                       if len(value) >= 4 and value.upper() != "UNSET" and value.strip("0")},
+        "coordinates": coordinates,
+        # Never the boat's own: without it in the boat facts, AIS can report this boat as a target.
+        "vessel_mmsis": {value for value in (str(target.get("mmsi") or "").strip() for target in targets)
+                         if re.fullmatch(r"\d{9}", value) and value.strip("0")} - identities,
+        "place_patterns": [_agent_name_pattern(name) for name in sorted(places, key=len, reverse=True)
+                           if _agent_usable_name(name) and name.upper() != "UNSET"],
+    }
+
+
+# Parts of a place name that are ordinary words on their own.
+_AGENT_PLACE_WORDS = {"north", "south", "east", "west", "marina", "harbor", "harbour", "dock", "slip", "berth",
+                      "yacht club", "boatyard", "basin", "mooring", "pier", "road", "street", "island"}
+
+
+def _agent_place_parts(value: str) -> list[str]:
+    """A place value and each of its parts, so "Exampletown, FL" also hides "Exampletown"."""
+    parts = [value.strip()]
+    for part in re.split(r"[,;/()\r\n]", value):  # phone apps report an address over several lines
+        part = re.sub(r"^\s*\d+[A-Za-z]?\s+", "", part)  # a house number
+        part = re.sub(r"(?:\s+[A-Z]{2})?\s+\d{4,6}(?:-\d{4})?\s*$", "", part).strip()  # a state and postcode
+        if len(part) >= 4 and part != parts[0] and any(char.isalpha() for char in part) \
+                and part.lower() not in _AGENT_PLACE_WORDS:
+            parts.append(part)
+    return parts
+
+
+def _agent_state_places(state: dict[str, Any]) -> list[str]:
+    """Proper names a Home Assistant state gives to places, so they can be found again in free text."""
+    entity_id = str(state.get("entity_id") or "")
+    domain = entity_id.split(".", 1)[0]
+    if domain not in ("zone", "device_tracker", "person") and not _AGENT_PLACE_NAME_RE.search(entity_id):
+        return []
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    values = [state.get("state"), attributes.get("friendly_name") if domain == "zone" else None]
+    return [part for value in values if isinstance(value, str) and not _AGENT_TIMEZONE_RE.match(value)
+            for part in _agent_place_parts(value)
+            if len(part) >= 4 and part[0].isupper() and not any(char.isdigit() for char in part)
+            and part.lower() not in _AGENT_PLACE_STATES]
+
+
+def _agent_seed() -> dict[str, Any]:
+    holder = _AGENT_SEED.get()
+    if holder is None:
+        return _build_agent_seed()
+    if not holder:
+        holder.update(_build_agent_seed())
+    return holder
+
+
+def _agent_fold(text: str) -> str:
+    """Accents and curly apostrophes flattened, one character for one, so match positions carry over."""
+    if text.isascii():
+        return text
+    out = []
+    for char in text:
+        if not char.isascii():
+            base = "'" if char in "\u2018\u2019" else unicodedata.normalize("NFKD", char)[0]
+            char = base if base.isascii() else char
+        out.append(char)
+    return "".join(out)
+
+
+def _agent_usable_name(name: str) -> bool:
+    compact = re.sub(r"[\W_]", "", _agent_fold(name)).lower()
+    return len(compact) >= 3 and compact not in _AGENT_GENERIC_NAMES | _AGENT_BOAT_WORDS | {"unknown"}
+
+
+# The first word of each name pattern, so text that cannot match is not run through hundreds of expressions.
+_AGENT_NEEDLES: dict[str, str] = {}
+
+
+def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
+    # Matches "Example's Lantern" in Home Assistant's slug forms too: example_s_lantern, examples_lantern.
+    parts = [word for word in re.split(r"[\s_.\-'/]+", _agent_fold(unicodedata.normalize("NFC", name))) if word]
+    words = [re.escape(word) for word in parts]
+    # joined: a long name of several words is still recognised with a plural or a short suffix, as in "...5G".
+    # Shorter and single-word names are not, because they turn up inside ordinary words.
+    tail = r"s?(?:\d+[A-Za-z]{0,2})?" if joined and len(parts) > 1 and len("".join(parts)) >= 10 else ""
+    pattern = re.compile(r"(?<![A-Za-z0-9])" + r"[\s_.\-']*".join(words) + tail + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    if parts and parts[0].isascii():
+        if len(_AGENT_NEEDLES) > 10_000:
+            _AGENT_NEEDLES.clear()
+        _AGENT_NEEDLES[pattern.pattern] = parts[0].lower()
+    return pattern
+
+
+def _agent_identity_patterns(seed: dict[str, Any]) -> list[re.Pattern[str]]:
+    names = set(seed["names"]) | {_AGENT_NAME_PREFIX.sub("", name) for name in seed["names"]}
+    patterns = [_agent_name_pattern(name, joined=True) for name in sorted(names, key=len, reverse=True)
+                if _agent_usable_name(name)]
+    for value in sorted(seed["identities"], key=len, reverse=True):
+        characters = [re.escape(char) for char in value if char.isalnum()]
+        patterns.append(re.compile(r"(?<![A-Za-z0-9])" + r"[ ._\-]?".join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE))
+    return patterns
+
+
+def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
+    text = unicodedata.normalize("NFC", text)
+    folded = _agent_fold(text)
+    lowered = folded.lower() if folded.isascii() else None
+    for pattern in patterns:
+        if lowered is not None and _AGENT_NEEDLES.get(pattern.pattern, "") not in lowered:
+            continue
+        spans = [match.span() for match in pattern.finditer(folded)]
+        for start, end in reversed(spans):
+            text = text[:start] + "[withheld]" + text[end:]
+        if spans:
+            folded = _agent_fold(text)
+            lowered = folded.lower() if folded.isascii() else None
+    return text
+
+
+_AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
+
+
+def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
+    """Free text (a question, a digest, a result string) with seeded position and identity removed.
+
+    A single number is only taken for a coordinate when it has two or more decimals and no unit
+    other than an angle, so that "25.8" volts stays a voltage.  Pairs are matched as everywhere else.
+    """
+    text = _agent_replace(text, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
+    text = _agent_replace(text, seed.get("place_patterns") or [])
+    others = seed.get("vessel_mmsis")
+    if others:
+        text = _AGENT_MMSI_DIGITS_RE.sub(
+            lambda match: "[withheld]" if re.sub(r"\D", "", match[0]) in others else match[0], text)
+    if not share_identity:
+        patterns = seed.get("_identity_patterns")
+        if patterns is None:
+            patterns = seed["_identity_patterns"] = _agent_identity_patterns(seed)
+        text = _agent_replace(text, patterns)
+        text = MMSI_TEXT_RE.sub(r"\1[withheld]", text)
+    watts: list[str] = []
+    text = _agent_shield_watts(text, seed, watts)
+    text = redact_coordinates(text, seed["coordinates"],
+                              lone_decimals=2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0)
+    return _agent_unshield_watts(text, watts)
+
+
+def _agent_shield_watts(node: Any, seed: dict[str, Any], held: list[str]) -> Any:
+    """Set "1,250 W" aside: it is power, but reads as a westward longitude to the pair patterns."""
+    if isinstance(node, dict):
+        return {key: _agent_shield_watts(value, seed, held) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_agent_shield_watts(value, seed, held) for value in node]
+    if not isinstance(node, str):
+        return node
+
+    def keep(match: re.Match[str]) -> str:
+        if matches_known_coordinate(match[1], seed["coordinates"]):
+            return match[0]
+        held.append(match[0])
+        return f"\x01{len(held) - 1}\x02"
+
+    return _AGENT_WATTS_RE.sub(keep, node)
+
+
+def _agent_unshield_watts(node: Any, held: list[str]) -> Any:
+    if isinstance(node, dict):
+        return {key: _agent_unshield_watts(value, held) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_agent_unshield_watts(value, held) for value in node]
+    if not held or not isinstance(node, str):
+        return node
+    return re.sub("\x01(\\d+)\x02", lambda match: held[int(match[1])] if int(match[1]) < len(held) else match[0], node)
+
+
+def _agent_scrub(node: Any, seed: dict[str, Any], share_identity: bool, found: list[bool], unit: str = "") -> Any:
+    if isinstance(node, dict):
+        unit = str(node.get("unit") or unit)
+        return {_agent_scrub(str(key), seed, share_identity, found):
+                _agent_scrub(value, seed, share_identity, found, "" if key in _AGENT_TEXT_KEYS else unit)
+                for key, value in node.items()}
+    if isinstance(node, list):
+        return [_agent_scrub(value, seed, share_identity, found, unit) for value in node]
+    if isinstance(node, str):
+        clean = _agent_strict_text(_agent_scrub_text(node, seed, share_identity, unit))
+        if clean.count("[location withheld]") > node.count("[location withheld]"):
+            found.append(True)
+        return clean
+    if isinstance(node, bool) or not isinstance(node, (int, float)):
+        return node
+    if isinstance(node, int) and (str(node) in seed.get("vessel_mmsis", ())
+                                  or not share_identity and str(node) in seed["identities"]):
+        return "[withheld]"
+    # A number with a unit that is not an angle is a reading, not a coordinate.
+    if isinstance(node, float) and unit.strip().lower() in _AGENT_ANGLE_UNITS \
+            and len(repr(node).partition(".")[2]) >= 2 and matches_known_coordinate(node, seed["coordinates"]):
+        found.append(True)
+        return "[location withheld]"
+    return node
+
+
+def _agent_cloud_filter(message: str, payload: dict, share_identity: bool) -> dict:
+    """Make one tool result safe for a hosted model.  agent_tools calls this for every cloud caller."""
+    seed = _agent_seed()
+    # The seeded coordinates are applied by _agent_scrub, which knows each value's unit.
+    watts: list[str] = []
+    context = {"boat_facts": seed["boat_facts"], "profile": seed["profile"],
+               "payload": _agent_shield_watts(payload, seed, watts)}
+    minimized = minimized_context(message, context, share_identity=share_identity)
+    found: list[bool] = []
+    clean = _agent_scrub(_agent_unshield_watts(minimized.get("payload") or {}, watts), seed, share_identity, found)
+    return {"summary": clean.get("summary", ""), "data": clean.get("data"), "readings": clean.get("readings") or [],
+            "_location_withheld": bool(minimized.get("_location_withheld")) or bool(found)}
+
+
+def _agent_place_label(text: Any) -> bool:
+    """A name, id or path whose value says where the boat is, or names another vessel's feed."""
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(text)).lower()
+    return bool(position_label(text) or _AGENT_PLACE_RE.search(words) or _AGENT_AIS_RE.search(words))
+
+
+def _agent_alias(entity_id: str, caller: agent_tools.Caller) -> str:
+    """A short id the model can ask about, for one that would be redacted."""
+    aliases = _AGENT_ALIASES.get()
+    if aliases is None or not caller.cloud or _agent_scrub_text(entity_id, _agent_seed(), caller.share_identity) == entity_id:
+        return entity_id
+    for alias, real in aliases.items():
+        if real == entity_id:
+            return alias
+    alias = f"{entity_id.split('.', 1)[0]}.boat_alias_{len(aliases) + 1}"
+    aliases[alias] = entity_id
+    return alias
+
+
+def _agent_unalias(node: Any) -> Any:
+    """Real ids again, for what stays on the boat: the answer on screen and its sources."""
+    if isinstance(node, dict):
+        return {key: _agent_unalias(value) for key, value in node.items()}
+    if isinstance(node, str):
+        for alias, real in (_AGENT_ALIASES.get() or {}).items():
+            node = re.sub(re.escape(alias) + r"(?![0-9])", lambda match, real=real: real, node)
+    return node
+
+
+def _agent_vessel_rows(targets: list[dict]) -> list[dict[str, Any]]:
+    """Names and distances for the owner's screen.  These rows are never sent to a model."""
+    rows = []
+    for target in targets[:8]:
+        distance = target.get("distance_nm")
+        shown = f"{float(distance):.2f} NM" if isinstance(distance, (int, float)) else "distance unknown"
+        rows.append({"label": "Nearby vessel, shown here only",
+                     "detail": f"{target.get('name') or 'Unnamed vessel'} \u00b7 {shown} \u00b7 not sent to the AI service"})
+    return rows
+
+
+def _agent_vessel_counts(targets: list[dict], count: int | None = None) -> dict[str, Any]:
+    distances = [target.get("distance_nm") for target in targets]
+    known = [value for value in distances if isinstance(value, (int, float))]
+    return {"vessel_count": len(targets) if count is None else count,
+            "stale_count": sum(target.get("position_stale") is True for target in targets),
+            "distance_bands": {"under_1_nm": sum(value < 1 for value in known),
+                               "from_1_to_5_nm": sum(1 <= value <= 5 for value in known),
+                               "over_5_nm": sum(value > 5 for value in known)}}
+
+
+def _agent_talks_of_vessels(text: str, seed: dict[str, Any]) -> bool:
+    folded = _agent_fold(unicodedata.normalize("NFC", text))
+    return bool(_AGENT_VESSEL_TALK_RE.search(folded)) or any(p.search(folded) for p in seed["vessel_patterns"])
+
+
+def _agent_hide_vessels(context: dict[str, Any], seed: dict[str, Any]) -> dict[str, Any]:
+    """A copy whose earlier turns and computed answer carry no vessel names, distances or bearings.
+
+    Old turns can name vessels that AIS no longer reports, so a whole exchange about vessels is replaced.
+    """
+    out = dict(context)
+    turns = [dict(turn) for turn in context.get("conversation") or [] if isinstance(turn, dict)]
+    flagged = {index for index, turn in enumerate(turns) if _agent_talks_of_vessels(str(turn.get("content") or ""), seed)}
+    for index in list(flagged):
+        other = index + 1 if turns[index].get("role") == "user" else index - 1
+        if 0 <= other < len(turns) and turns[other].get("role") != turns[index].get("role"):
+            flagged.add(other)
+    for index in flagged:
+        turns[index]["content"] = _AGENT_VESSEL_PLACEHOLDER
+    if turns:
+        out["conversation"] = turns
+    if _agent_talks_of_vessels(str(out.get("interpreted_question") or ""), seed):
+        out.pop("interpreted_question", None)
+    computed = out.get("computed_answer")
+    if computed:
+        about_ais = "ais" in set((context.get("question_type") or {}).get("concepts") or [])
+        if about_ais:
+            counts = _agent_vessel_counts(seed["targets"])
+            out["computed_answer"] = (f"{counts['vessel_count']} AIS vessel(s) known, {counts['stale_count']} stale. "
+                                      f"By distance: {counts['distance_bands']}.")
+        else:
+            lines = str(computed).split("\n")
+            kept = [line for line in lines if not _agent_talks_of_vessels(line, seed)]
+            if len(kept) != len(lines):
+                out["computed_answer"] = "\n".join(kept)
+    return out
+
+
+def _agent_strict_line(line: str) -> str:
+    """What names alone do not catch in free text: a vessel's distance and bearing, sun times, a time zone."""
+    if _AGENT_RELATIVE_RE.search(line) or "[withheld]" in line:
+        line = _AGENT_BEARING_RE.sub("[withheld]", _AGENT_DISTANCE_RE.sub("[withheld]", line))
+    if _AGENT_SUN_RE.search(line):
+        line = _AGENT_CLOCK_RE.sub("[withheld]", line)
+    return _AGENT_ZONE_TEXT_RE.sub("[withheld]", line)
+
+
+def _agent_strict_text(text: str) -> str:
+    return "\n".join(_agent_strict_line(line) for line in text.split("\n"))
+
+
+def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool) -> tuple[str, dict]:
+    """The question and context of an answer without lookups, made safe for a hosted model.
+
+    "context" is already the minimised copy.  The boat's own screen keeps using the original.
+    """
+    message = _agent_scrub_text(message, seed, share)
+    if context.get("_bridge"):  # a closed schema of fixed labels and numbers: only the question is free text
+        return message, context
+    marks: dict[str, Any] = {"_strict_system": True, "_share_identity": share}
+    if not seed["ok"]:  # free text cannot be checked: the question goes, as it does with lookups, and little else
+        context = {key: context[key] for key in ("query_plan", "question_type", "profile", "now_utc", "answer_mode",
+                                                 "_location_withheld") if key in context}
+        marks["_seed_unavailable"] = True
+
+    def place_row(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if node.get("entity_id") and _agent_location_entity(node):
+            return True
+        keys = ["entity_id", "path", "measurement", "_measurement", "signal"]
+        if any(key in node for key in ("value", "_value", "state", "latest", "min")):  # a reading, not a task
+            keys += ["id", "label", "name", "friendly_name"]
+        values = [str(node[key]) for key in keys if node.get(key)]
+        return any(_agent_place_label(value) or value.split(".", 1)[0] in _AGENT_LOCATION_DOMAINS for value in values)
+
+    def hidden_key(name: str, value: Any) -> bool:
+        if name == INFLUX_AIS_BUCKET or _AGENT_PRIVATE_KEY_RE.search(name) or name in _AGENT_LOCATION_DOMAINS:
+            return True
+        if _agent_place_label(name) or place_row(value):
+            return True
+        if "." not in name:
+            return False
+        row = value if isinstance(value, dict) else {"state": value}
+        return name.split(".", 1)[0] in _AGENT_LOCATION_DOMAINS or _agent_location_entity({
+            "entity_id": name, "state": row.get("state"), "attributes": {"friendly_name": row.get("friendly_name")}})
+
+    def walk(node: Any, unit: str = "") -> Any:
+        if isinstance(node, dict):
+            unit = str(node.get("unit") or unit)
+            out = {}
+            for key, value in node.items():
+                name = str(key)
+                if name == "ais" and isinstance(value, dict):
+                    out[name] = _agent_vessel_counts(seed["targets"])
+                    marks["_vessel_counts"] = True
+                elif not hidden_key(name, value):
+                    out[_agent_scrub_text(name, seed, share)] = walk(value, "" if name in _AGENT_TEXT_KEYS else unit)
+            return out
+        if isinstance(node, list):
+            return [walk(item, unit) for item in node if not place_row(item)]
+        if isinstance(node, str):
+            return _agent_strict_text(_agent_scrub_text(node, seed, share, unit))
+        if isinstance(node, bool):
+            return node
+        if isinstance(node, int) and (str(node) in seed.get("vessel_mmsis", ())
+                                      or not share and str(node) in seed["identities"]):
+            return "[withheld]"
+        # A number with no unit is only taken for a coordinate when it is as precise as a position fix.
+        if isinstance(node, float) and len(repr(node).partition(".")[2]) >= 4 \
+                and any(abs(abs(node) - abs(float(known))) < 0.001 for known in seed["coordinates"]):
+            return "[location withheld]"
+        return node
+
+    hidden = _agent_hide_vessels(context, seed)
+    if hidden.get("computed_answer") != context.get("computed_answer") \
+            and "ais" in set((context.get("question_type") or {}).get("concepts") or []):
+        marks["_vessel_counts"] = True
+    clean = {key: (value if key.startswith("_") else walk(value)) for key, value in hidden.items()}
+    return message, {**clean, **marks}  # system_prompt() builds the instructions again, so it scrubs them too
+
+
+def _note_hosted_sources(original: dict[str, Any], seen: dict[str, Any], seed: dict[str, Any]) -> None:
+    """Record for the boat's screen what a hosted model was given, and the vessels it was not given."""
+    original["_sent_context"] = seen
+    about_vessels = "ais" in set((original.get("question_type") or {}).get("concepts") or [])
+    if about_vessels or seen.get("_vessel_counts"):
+        original["_local_vessels"] = _agent_vessel_rows(seed["targets"])
+    if seen.get("_vessel_counts"):
+        counts = _agent_vessel_counts(seed["targets"])
+        original["_counts_sent"] = {
+            "label": "Nearby vessel counts sent",
+            "detail": f"{counts['vessel_count']} vessels, {counts['stale_count']} out of date, "
+                      f"at {dt.datetime.now(LOCAL_TZ):%b %d %H:%M %Z}"}
+
+
+def agent_caller(provider: str, message: str, *, mode: str = "m1", model: str | None = None) -> agent_tools.Caller:
+    """Who is asking: the provider actually being called decides what it may see."""
+    provider = provider.strip().lower()
+    local = provider == "local" or (provider == "ollama" and ollama_endpoint()[1]
+                                    and not agent_destination.ollama_cloud_model(attempt_model(provider, model)))
+    return agent_tools.Caller(mode=mode, cloud=not local, share_identity=share_identity_enabled(), message=message)
+
+
+def _agent_phrase(signal: str) -> str:
+    return query_planner.SIGNAL_TERMS[signal][0]
+
+
+def _agent_window(name: str) -> dict[str, Any]:
+    try:
+        return window_from_tool(name)
+    except ValueError:
+        raise agent_tools.ToolUnavailable("That period is not valid.") from None
+
+
+def _agent_source(label: str, read: Any) -> Any:
+    try:
+        return read()
+    except agent_tools.ToolUnavailable:
+        raise
+    except Exception:
+        raise agent_tools.ToolUnavailable(f"{label} could not be reached.") from None
+
+
+def _agent_row(label: str, value: Any, unit: str = "", time: Any = None, source: str = "") -> dict[str, Any]:
+    return {"label": label, "value": value, "unit": unit, "time": time, "source": source}
+
+
+def _tool_boat_overview(args: dict, caller: agent_tools.Caller) -> dict:
+    runtime = profile_runtime.current()["profile"]
+    vessel = load_boat_facts().get("vessel") or {}
+    data = {"vessel": {key: vessel[key] for key in ("name", "type", "make", "model", "year", "loa_m", "beam_m",
+                                                    "mmsi", "callsign") if vessel.get(key)}}
+    for group in ("engines", "battery_banks", "fuel_tanks"):
+        data[group] = [{key: item[key] for key in ("id", "label", "path", "capacity_l", "fuel_type") if key in item}
+                       for item in runtime.get(group, [])]
+    return {"summary": f"Boat profile: {len(data['engines'])} engine(s), {len(data['battery_banks'])} battery bank(s), "
+                       f"{len(data['fuel_tanks'])} fuel tank(s).", "data": data}
+
+
+def _tool_current_readings(args: dict, caller: agent_tools.Caller) -> dict:
+    message = " ".join(_agent_phrase(topic) for topic in args.get("topics") or [] if topic != "ais")
+    snapshot = _agent_source("Signal K", lambda: current_telemetry_snapshot(message, include_status=True))
+    if snapshot.get("signalk_error"):
+        raise agent_tools.ToolUnavailable(
+            "Signal K needs a read token." if snapshot.get("signalk_error_kind") == "signalk_auth_required"
+            else "Signal K could not be reached.")
+    preference = display_units.preference(setting_value)
+    units = snapshot.get("units") or {}
+    readings, withheld = [], []
+    for path, value in (snapshot.get("values") or {}).items():
+        if caller.cloud and _agent_place_label(path):
+            withheld = ["position"]
+            continue
+        unit = units.get(path, "")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            shown = round(display_units.display_value(path, value, preference, unit), 3)
+            unit = display_units.unit_for_measurement(path, preference, unit)
+        else:
+            shown = value
+        state = (snapshot.get("freshness") or {}).get(path, "missing")
+        readings.append(_agent_row(display_measurement_name(path), shown, unit, (snapshot.get("timestamps") or {}).get(path),
+                                   "Signal K" if state == "fresh" else "Signal K (not current)"))
+    readings.sort(key=lambda row: row["source"] != "Signal K")
+    return {"summary": f"{len(readings)} reading(s) from Signal K. {snapshot.get('alarm_summary') or ''}".strip(),
+            "data": {"observed_at_utc": snapshot.get("observed_at_utc"), "clock_status": snapshot.get("clock_status")},
+            "readings": readings, "withheld": withheld,
+            "untrusted": ["readings[].label", "readings[].value", "readings[].unit"]}
+
+
+def _tool_history_summary(args: dict, caller: agent_tools.Caller) -> dict:
+    signal = args["signal"]
+    name = args.get("window") or "last_7_days"
+    window = _agent_window(name)
+    if signal == "ais" and caller.cloud:
+        return {"ok": False, "summary": "AIS history is not shared with a hosted model. nearby_vessels gives counts.",
+                "withheld": ["position"]}
+    if signal == "shore_power" and (name in ("today", "last_7_days", "last_30_days", "last_365_days")):
+        return _tool_shore_power_history(window)
+    history = _agent_source("InfluxDB", lambda: generic_influx_history_summary(
+        f"{_agent_phrase(signal)} history", limit=8, include_numeric=True, window=window))
+    buckets = history.get("buckets") or {}
+    if buckets and all("error" in bucket for bucket in buckets.values()):
+        raise agent_tools.ToolUnavailable("InfluxDB could not be reached.")
+    preference = display_units.preference(setting_value)
+    series, readings, failed, withheld = [], [], False, []
+    for bucket_name, bucket in buckets.items():
+        failed = failed or "summary_error" in bucket or "error" in bucket
+        if caller.cloud and bucket_name == INFLUX_AIS_BUCKET:
+            continue
+        for measurement, stats in (bucket.get("numeric_summary") or {}).items():
+            if caller.cloud and _agent_place_label(measurement):
+                withheld = ["position"]
+                continue
+            source_unit = (bucket.get("units") or {}).get(measurement, "")
+            unit = display_units.unit_for_measurement(measurement, preference, source_unit)
+            row: dict[str, Any] = {"measurement": display_measurement_name(measurement), "unit": unit}
+            for key in ("count", "min", "max", "avg", "first", "last"):
+                value = stats.get(key)
+                if key != "count" and isinstance(value, (int, float)):
+                    value = round(display_units.display_value(measurement, value, preference, source_unit), 3)
+                row[key] = value
+            row["last_time"] = stats.get("last_time_local")
+            series.append(row)
+            readings.append(_agent_row(
+                row["measurement"], f"min {row['min']}, max {row['max']}, last {row['last']}", unit,
+                stats.get("last_time_local"), "InfluxDB"))
+    data = {"period": {"label": window["label"], "start_local": window["start_local"], "stop_local": window["stop_local"]},
+            "series": series, "incomplete": failed}
+    summary = f"{len(series)} recorded measurement(s) for {window['label']}." if series else \
+        f"No recorded readings were found for {window['label']}."
+    return {"summary": summary, "data": data, "readings": readings, "withheld": withheld,
+            "untrusted": ["data.series[].measurement", "data.series[].unit", "readings[].label", "readings[].unit"]}
+
+
+def _tool_shore_power_history(window: dict[str, Any]) -> dict:
+    """Shore power is an on/off sensor, so its numbers-only InfluxDB history says nothing."""
+    days = max(1, math.ceil((dt.datetime.now(LOCAL_TZ) - window["start"]).total_seconds() / 86400))
+    result = _agent_source("Home Assistant", lambda: shore_power_history_summary("shore power", days))
+    change = result.get("latest_matching_change") or {}
+    readings = []
+    if result.get("current_state") is not None:
+        readings.append(_agent_row("Shore power now", result["current_state"], "",
+                                   result.get("current_last_changed_utc"), "Home Assistant"))
+    if change:
+        readings.append(_agent_row("Shore power last change", change.get("state"), "",
+                                   change.get("last_changed_utc"), "Home Assistant"))
+    data = {key: result.get(key) for key in ("entity_id", "lookback_days", "current_state", "latest_matching_change",
+                                             "history_events_returned", "notes")}
+    return {"summary": f"Shore power records for {window['label']}: {result.get('history_events_returned', 0)} state(s).",
+            "data": data, "readings": readings, "untrusted": ["readings[].value"]}
+
+
+def _tool_fuel_report(args: dict, caller: agent_tools.Caller) -> dict:
+    window = _agent_window(args.get("window") or "last_30_days")
+    economy = args["kind"] == "economy"
+    result = _agent_source("InfluxDB", lambda: fuel_economy_summary(window=window) if economy
+                           else fuel_usage_summary(window))
+    metric = display_units.preference(setting_value) == "metric"
+    totals = result.get("totals") or {}
+    when = result.get("last_running_sample_utc")
+    fuel_unit = "L" if metric else "gal"
+    fuel = totals.get("fuel_liters" if metric else "fuel_gallons") if economy else \
+        totals.get("total_liters" if metric else "total_gallons")
+    readings = []
+    if fuel is not None:
+        readings.append(_agent_row(f"Fuel used, {window['label']}", fuel, fuel_unit, when, "InfluxDB"))
+    if economy:
+        if totals.get("distance_nm") is not None:
+            readings.append(_agent_row(f"Distance, {window['label']}", totals["distance_nm"], "nm", when, "InfluxDB"))
+        per_gallon = (result.get("economy") or {}).get("nm_per_gallon")
+        if per_gallon is not None:
+            readings.append(_agent_row(f"Fuel economy, {window['label']}",
+                                       round(per_gallon / 3.785411784, 3) if metric else per_gallon,
+                                       "nm per L" if metric else "nm per gal", when, "InfluxDB"))
+    data = {key: value for key, value in result.items() if key not in ("profile_fingerprint", "calculation_version")}
+    summary = f"Fuel {args['kind']} for {window['label']} ({window['start_local']} to {window['stop_local']})."
+    if result.get("diagnostic"):
+        summary += f" {result['diagnostic']}"
+    elif not readings:
+        summary += " No total is available for this period."
+    return {"summary": summary, "data": data, "readings": readings}
+
+
+def _tool_engine_runs(args: dict, caller: agent_tools.Caller) -> dict:
+    window = _agent_window(args.get("window") or "last_365_days")
+    days = max(1, min(365, math.ceil((dt.datetime.now(LOCAL_TZ) - window["start"]).total_seconds() / 86400)))
+    result = _agent_source("InfluxDB", lambda: engine_run_history_summary("last", days))
+    if result.get("diagnostic"):
+        return {"summary": result["diagnostic"]}
+    selected = result.get("selected") or {}
+    found = parse_influx_time(selected.get("time_utc"))
+    later = bool(found and found >= window["stop"])
+    if found and found < window["start"]:
+        selected = {}
+    readings = [_agent_row(f"{selected.get('engine_label')} engine last recorded running", selected.get("rpm"), "rpm",
+                           selected.get("time_utc"), "InfluxDB")] if selected else []
+    summary = f"Engine running records for the last {days} day(s), filtered to {window['label']}. "
+    if later:
+        summary += (f"The latest recorded running was at {selected.get('time_local') or selected.get('time_utc')}, after "
+                    "that period. This lookup cannot tell whether the engines also ran within it.")
+    elif selected:
+        summary += f"The latest recorded running was at {selected.get('time_local') or selected.get('time_utc')}."
+    else:
+        summary += "No running was found for that period."
+    return {"summary": summary, "data": {"days_searched": days, "latest": selected}, "readings": readings}
+
+
+def _tool_maintenance_schedule(args: dict, caller: agent_tools.Caller) -> dict:
+    schedule = _agent_source("The maintenance schedule", maintenance_schedule_now)
+
+    def shown(item: dict | None) -> dict | None:
+        return None if item is None else {key: value for key, value in item.items() if key not in ("notes", "id")}
+
+    tasks = [shown(item) for item in schedule.get("tasks") or []]
+    unranked = [shown(item) for item in schedule.get("unranked") or []]
+    engines = []
+    readings = []
+    for entry in (schedule.get("engines") or {}).values():
+        engines.append(entry)
+        if entry.get("hours") is not None:
+            source = {"meter": "Your meter reading", "signalk_cached": "Signal K (last read)"}.get(entry.get("source"), "Signal K")
+            readings.append(_agent_row(f"{maintenance.engine_name(entry.get('label'))} hours", entry["hours"], "h",
+                                       entry.get("read_at"), source + (" (estimate)" if entry.get("estimate") else "")))
+    split = [(label, schedule.get(key)) for label, key in (("by engine hours", "next_by_hours"), ("by date", "next_by_date"))
+             if schedule.get(key)]
+    firsts = [(f"Next maintenance {label}", item) for label, item in split] or [("Next maintenance", item) for item in tasks[:1]]
+    for index, (heading, first) in enumerate(firsts):
+        due = [f"{first['due_at_hours']} h" if first.get("due_at_hours") is not None else "",
+               str(first.get("due_on") or "")]
+        readings.insert(index, _agent_row(f"{heading}: {first.get('title')}",
+                                          "due " + " or ".join(item for item in due if item), "", None, "Boat Hub"))
+    if not schedule.get("has_schedule"):
+        summary = maintenance.NO_SCHEDULE
+    else:
+        overdue = sum(item.get("due_status") == "overdue" for item in tasks)
+        summary = (f"{len(tasks)} ranked open task(s), {overdue} overdue, {len(unranked)} that cannot be ranked. "
+                   + ("No recent running rate, so give both next_by_hours and next_by_date."
+                      if split else "The first entry in tasks is next."))
+    data = {"tasks": tasks, "unranked": unranked, "engines": engines}
+    for key in ("next_by_hours", "next_by_date"):
+        if schedule.get(key):
+            data[key] = shown(schedule[key])
+    return {"summary": summary, "data": data, "readings": readings,
+            "untrusted": ["data.tasks[].title", "data.tasks[].engine_label", "data.unranked[].title",
+                          "data.unranked[].engine_label", "data.engines[].label", "data.next_by_hours.title",
+                          "data.next_by_date.title", "readings[].label"]}
+
+
+def _agent_location_entity(state: dict[str, Any]) -> bool:
+    entity_id = str(state.get("entity_id") or "")
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    return (entity_id.split(".", 1)[0] in _AGENT_LOCATION_DOMAINS or _agent_place_label(entity_id)
+            or _agent_place_label(attributes.get("friendly_name") or "") or "latitude" in attributes
+            or bool(_AGENT_TIMEZONE_RE.match(str(state.get("state") or ""))))
+
+
+def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
+    states = _agent_source("Home Assistant", get_ha_all_states)
+    domain = args.get("domain")
+    words = str(args.get("search") or "").lower().split()
+    matched, withheld = [], []
+    seed = _agent_seed() if caller.cloud else None
+    for state in sorted(states, key=lambda item: str(item.get("entity_id"))):
+        entity_id = str(state.get("entity_id") or "")
+        compact = compact_ha_state(state)
+        if domain and entity_id.split(".", 1)[0] != domain:
+            continue
+        # Said whatever was searched for, so a search cannot test a guess about a place entity.
+        if caller.cloud and _agent_location_entity(state):
+            withheld = ["position"]
+            continue
+        shown = [entity_id, str(compact.get("friendly_name", ""))]
+        if seed is not None:  # likewise for hidden names: match only the text a hosted model may read
+            shown = [_agent_strict_text(_agent_scrub_text(text, seed, caller.share_identity)) for text in shown]
+        searchable = " ".join(shown).lower()
+        if not all(word in searchable for word in words):
+            continue
+        row = {key: compact[key] for key in ("entity_id", "state", "unit", "friendly_name", "device_class", "attributes")
+               if key in compact}
+        row["last_updated"] = state.get("last_updated")
+        row["entity_id"] = _agent_alias(entity_id, caller)
+        matched.append(row)
+    readings = [_agent_row(row["entity_id"], row.get("state"), row.get("unit") or "", row.get("last_updated"), "Home Assistant")
+                for row in matched[:8]]
+    return {"summary": f"{len(matched)} Home Assistant entities matched; {min(50, len(matched))} listed.",
+            "data": {"matched_count": len(matched), "entities": matched[:50]}, "readings": readings, "withheld": withheld,
+            "untrusted": ["data.entities[].friendly_name", "data.entities[].state", "data.entities[].unit",
+                          "data.entities[].device_class", "data.entities[].attributes", "readings[].value",
+                          "readings[].unit", "readings[].label"]}
+
+
+def _tool_ha_entity_history(args: dict, caller: agent_tools.Caller) -> dict:
+    entity_id = (_AGENT_ALIASES.get() or {}).get(args["entity_id"], args["entity_id"])
+    days = args.get("days") or 1
+    shown_id = _agent_alias(entity_id, caller)
+    if caller.cloud:
+        states = _agent_source("Home Assistant", get_ha_all_states)
+        state = next((item for item in states if item.get("entity_id") == entity_id), None)
+        # An entity that is not listed now cannot be checked for place data.
+        if state is None:
+            return {"ok": False, "summary": "That entity is not in Home Assistant now, so its history is not read."}
+        if _agent_location_entity(state):
+            return {"ok": False, "summary": "Location history is not shared with a hosted model.", "withheld": ["position"]}
+    history = _agent_source("Home Assistant", lambda: ha_state_history(entity_id, days))
+    points = [{"time": item.get("last_changed") or item.get("last_updated"), "value": item.get("state")}
+              for item in reversed(history)]
+    numbers = [value for value in (safe_float(point["value"]) for point in points) if value is not None and math.isfinite(value)]
+    unit = next((str(item["attributes"]["unit_of_measurement"]) for item in history
+                 if isinstance(item.get("attributes"), dict) and item["attributes"].get("unit_of_measurement")), "")
+    readings = []
+    if points:
+        readings.append(_agent_row(f"{shown_id} latest", points[0]["value"], unit, points[0]["time"], "Home Assistant"))
+    if numbers:
+        readings.append(_agent_row(f"{shown_id} range over {days} day(s)", f"{min(numbers):g} to {max(numbers):g}", unit,
+                                   points[0]["time"], "Home Assistant"))
+    return {"summary": f"{len(points)} recorded state(s) over {days} day(s), newest first.",
+            "data": {"entity_id": shown_id, "unit": unit, "points": points[:200]}, "readings": readings,
+            "untrusted": ["data.points[].value", "data.unit", "readings[].value", "readings[].unit", "readings[].label"]}
+
+
+def _tool_nearby_vessels(args: dict, caller: agent_tools.Caller) -> dict:
+    result = _agent_source("Signal K", lambda: current_ais_context(limit=10_000 if caller.cloud else 20))
+    if result.get("error"):
+        raise agent_tools.ToolUnavailable("Signal K could not be reached.")
+    if caller.cloud:
+        # A hosted model gets counts only: a vessel's name with a distance or bearing gives the boat away.
+        targets = result.get("targets") or []
+        holder = _AGENT_LOCAL_ROWS.get()
+        if holder is not None:
+            holder[:] = _agent_vessel_rows(targets)
+        counts = _agent_vessel_counts(targets, result.get("target_count"))
+        now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        return {"summary": f"{counts['vessel_count']} AIS vessel(s) known. Only counts are shared with a hosted model; "
+                           "the owner sees names and distances under Sources and reading times.",
+                "data": counts, "readings": [_agent_row("Nearby vessels on AIS", counts["vessel_count"], "", now, "Signal K AIS")],
+                "withheld": ["position"]}
+    # "position_..." names would be dropped with the position itself, so ages get their own names.
+    renamed = {"position_timestamp_utc": "seen_at", "position_age_minutes": "age_minutes", "position_stale": "stale"}
+    targets = [{renamed.get(key, key): value for key, value in target.items() if key != "id"}
+               for target in result.get("targets") or []]
+    readings = [_agent_row("Nearby vessel distance", target["distance_nm"], "nm", target.get("seen_at"), "Signal K AIS")
+                for target in targets[:8] if target.get("distance_nm") is not None]
+    return {"summary": f"{result.get('target_count', len(targets))} AIS vessel(s) known.",
+            "data": {"targets": targets}, "readings": readings,
+            "untrusted": ["data.targets[].name", "data.targets[].navigation_state", "data.targets[].ship_type"]}
+
+
+def _tool_system_status(args: dict, caller: agent_tools.Caller) -> dict:
+    status = _agent_source("The status summary", experience_status)
+
+    withheld: list[str] = []
+
+    def rows(name: str) -> list[dict]:
+        kept = []
+        for item in status.get(name) or []:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "")
+            if caller.cloud and (_agent_place_label(label) or _AGENT_VESSEL_ROW_RE.search(label)):
+                withheld[:] = ["position"]
+                continue
+            kept.append({key: item.get(key) for key in ("label", "value", "tone", "severity", "reason") if item.get(key) is not None})
+        return kept
+
+    data = {key: status.get(key) for key in ("condition", "freshness", "observed_at", "warning_count", "unavailable_count")}
+    data.update(cards=rows("cards"), attention=rows("attention"))
+    readings = [_agent_row(str(item.get("label")), item.get("value"), "", status.get("observed_at"), "Cached boat observations")
+                for item in data["cards"][:8]]
+    return {"summary": f"Status: {status.get('condition')}; data is {status.get('freshness')}.", "data": data,
+            "readings": readings, "withheld": withheld,
+            "untrusted": ["data.cards[].label", "data.cards[].value", "data.attention[].label", "data.attention[].value",
+                          "data.attention[].reason", "readings[].label", "readings[].value"]}
+
+
+def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
+    found = _agent_source("The document index", lambda: search_local_docs(args["query"], limit=5))
+    results = [{"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "title": item.get("title") or "",
+                "excerpt": str(item.get("excerpt") or "")} for item in found]
+    return {"summary": f"{len(results)} matching passage(s) in the boat's documents.", "data": {"results": results},
+            "untrusted": ["data.results[].excerpt", "data.results[].title", "data.results[].file"]}
+
+
+# Proposals.  The model is told an id, a status and an expiry.  The card goes to the owner's screen only.
+
+CHANGES_OFF = "Changes are not turned on on this boat."
+PROPOSED = "Proposed. It changes nothing until the owner approves it in the Control Panel."
+PROPOSAL_UNCONFIRMED = "Boat Chat could not confirm the proposal. Check the Control Panel."
+HEATERS_OFF_NOTE = ("Heater automations are not turned on yet on this boat, so this proposal cannot be approved "
+                    "until they are.")
+_ONE_PROPOSAL = "Only one proposal can be made in an answer. Tell the owner about the one already sent."
+_UNUSABLE_ENTITY = "That sensor or switch cannot be used. Use an entity id that ha_entities gave you."
+MAX_REFUSED_PROPOSALS = 3
+_AGENT_PROPOSALS: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar(
+    "boat_chat_agent_proposals", default=None)
+_AGENT_OWNER_TEXTS: contextvars.ContextVar[list[str]] = contextvars.ContextVar(
+    "boat_chat_agent_owner_texts", default=[])
+
+
+def agent_write() -> agent_write_client.Client:
+    return agent_write_client.Client()
+
+
+def _agent_write_health() -> dict | None:
+    """What the write service says about itself, or None when a proposal could not be made."""
+    try:
+        health = agent_write().health()
+    except Exception:
+        return None
+    return health if health.get("token") == "ok" and health.get("store", "ok") == "ok" else None
+
+
+def _proposal_row(result: dict) -> dict[str, Any]:
+    """The service's card, cut to what the chat shows."""
+    card = result.get("card") if isinstance(result.get("card"), dict) else {}
+    fixed, live = (card.get(key) if isinstance(card.get(key), dict) else {} for key in ("fixed", "live"))
+    text = agent_write_client.one_line
+    return {"outcome": "sent", "id": str(result.get("id") or ""), "status": str(result.get("status") or ""),
+            "expires_at": result.get("expires_at"), "title": text(fixed.get("title") or "", 80),
+            "lines": [text(line, 1500) for line in list(fixed.get("lines") or [])[:30]],
+            "attestation": text(fixed.get("attestation") or "", 600), "notice": text(fixed.get("notice") or "", 600),
+            "reading": text(live.get("reading") or "", 60), "read_at": text(live.get("read_at") or "", 40),
+            "heater": fixed.get("target_kind") == "heater"}
+
+
+def _proposal_entities(payload: dict, caller: agent_tools.Caller) -> None:
+    """Put real ids back for aliases, and keep a hosted model from probing what it may not see."""
+    states = None
+    for key in ("sensor_entity", "target_entity"):
+        real = (_AGENT_ALIASES.get() or {}).get(payload[key], payload[key])
+        if ".boat_alias_" in real:
+            raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
+        if caller.cloud:
+            states = states if states is not None else _agent_source("Home Assistant", get_ha_all_states)
+            state = next((item for item in states if item.get("entity_id") == real), None)
+            if state is None or _agent_location_entity(state):
+                raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
+        payload[key] = real
+
+
+def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
+    proposals = _AGENT_PROPOSALS.get()
+    if proposals is None:
+        raise agent_tools.ToolUnavailable(CHANGES_OFF)
+    if any(row["outcome"] != "refused" for row in proposals):
+        raise agent_tools.ToolUnavailable(_ONE_PROPOSAL)
+    if len(proposals) >= MAX_REFUSED_PROPOSALS:
+        raise agent_tools.ToolUnavailable("Too many refused proposals. Tell the owner why and stop.")
+    # Checked before anything is sent: afterwards it would be too late to say it failed.
+    if caller.cloud and not _agent_seed()["ok"]:
+        raise agent_tools.ToolUnavailable(_AGENT_SEED_UNAVAILABLE)
+    payload = dict(args)
+    _proposal_entities(payload, caller)
+    label = f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat"
+
+    def failed(outcome: str, message: str) -> Exception:
+        proposals.append({"outcome": outcome, "message": message})
+        return agent_tools.ToolUnavailable(message)
+
+    try:
+        unstated = [field for field, _ in agent_tools.unstated_values(payload, _AGENT_OWNER_TEXTS.get())]
+    except Exception:  # it cannot be told what the owner gave, so the card says none of the values were
+        unstated = [field for field in ("on_below", "off_above", "for_minutes", "max_on_minutes")
+                    if field != "max_on_minutes" or payload.get("target_kind") == "heater"]
+    try:
+        result = agent_write().submit(payload, label, unstated)
+    except agent_write_client.NotSent:
+        raise failed("refused", CHANGES_OFF) from None
+    except agent_write_client.Refused as exc:
+        raise failed("refused", str(exc)) from None
+    except Exception:  # it may have arrived, so it is never sent again
+        raise failed("unconfirmed", PROPOSAL_UNCONFIRMED) from None
+    proposals.append(_proposal_row(result))
+    return {"summary": PROPOSED, "data": {key: result.get(key) for key in ("id", "status", "expires_at")}}
+
+
+LOST_HEATER = "VesselStack cannot see this heater. It was last on. Check it now."
+
+
+def _guard_note(record: dict) -> str:
+    guard = record.get("guard") if isinstance(record.get("guard"), dict) else {}
+    return str(guard.get("guard_note") or "")
+
+
+def _tool_proposal_status(args: dict, caller: agent_tools.Caller) -> dict:
+    try:
+        record = agent_write().get(args["id"])
+    except agent_write_client.Refused as exc:
+        raise agent_tools.ToolUnavailable(str(exc)) from None
+    except Exception:
+        raise agent_tools.ToolUnavailable("The proposal could not be checked. Check the Control Panel.") from None
+    data = {key: record.get(key) for key in ("id", "status", "expires_at")}
+    summary = f"The proposal is {agent_write_client.one_line(data['status'], 20)}."
+    if _guard_note(record) == "lost":
+        summary = f"{LOST_HEATER} {summary}"
+    return {"summary": summary, "data": data}
+
+
+def _register_proposal_tools() -> None:
+    entity = {"type": "string", "maxLength": 200}
+    number = {"type": "number", "minimum": -10000, "maximum": 10000}
+    agent_tools.register(agent_tools.Tool(
+        "propose_automation",
+        "Propose one Home Assistant automation that turns a switch on when a sensor reading drops below a value "
+        "and off when it rises above a higher one. Nothing changes until the owner approves it in the Control "
+        "Panel. You cannot approve it, and must not say it is applied. Find the exact entity ids with ha_entities, "
+        "and ask if more than one could be meant. Never invent off_above or max_on_minutes: ask the owner. At most "
+        "one proposal in an answer.",
+        {"type": "object", "properties": {
+            "name": {"type": "string", "maxLength": 60, "pattern": r"^[A-Za-z0-9][A-Za-z0-9 .,'()-]*$",
+                     "description": "A short name, for example Cabin heater below 40."},
+            "sensor_entity": dict(entity, pattern=r"^sensor\.[a-z0-9_]+$"),
+            "target_entity": dict(entity, pattern=r"^switch\.[a-z0-9_]+$"),
+            "on_below": dict(number, description="Turn on when the reading drops below this."),
+            "off_above": dict(number, description="Turn off when the reading rises above this. Must be higher than "
+                                                  "on_below. Never invent it: ask the owner."),
+            "unit": {"type": "string", "maxLength": 16,
+                     "description": "The unit of both temperatures or values. It must be the sensor's own unit, "
+                                    "such as °F. Nothing is converted."},
+            "for_minutes": {"type": "integer", "minimum": 0, "maximum": 120,
+                            "description": "How long the reading must stay below first. 5 if not said."},
+            "target_kind": {"type": "string", "enum": ["heater", "other"],
+                            "description": "heater for anything that makes heat."},
+            "when_sensor_unavailable": {"type": "string", "enum": ["turn_off", "leave", "notify"],
+                                        "description": "A heater is always turn_off."},
+            "max_on_minutes": {"type": "integer", "minimum": 1, "maximum": 1440,
+                               "description": "Required for a heater, not allowed otherwise: the longest run before "
+                                              "it stays off. Never invent it: ask the owner."},
+        }, "required": ["name", "sensor_entity", "target_entity", "on_below", "off_above", "unit",
+                        "when_sensor_unavailable", "target_kind"]},
+        _tool_propose_automation, read_only=False))
+    agent_tools.register(agent_tools.Tool(
+        "proposal_status", "Whether an earlier proposal is still waiting, applied, rejected or expired.",
+        {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+         "required": ["id"]},
+        _tool_proposal_status, propose_only=True))
+
+
+# Status reads are one at a time and briefly kept: the service allows Boat Chat only two connections.
+_agent_status_lock = threading.Lock()
+_agent_status_cache: dict[str, tuple[float, int, dict]] = {}
+
+
+def proposal_status_response(ident: str) -> tuple[int, dict]:
+    with _agent_status_lock:
+        now = time.monotonic()
+        kept = _agent_status_cache.get(ident)
+        if kept and now - kept[0] < 2:
+            return kept[1], kept[2]
+        try:
+            record = agent_write().get(ident)
+            status, body = 200, {key: record.get(key) for key in ("id", "status", "expires_at", "applied_at")}
+            body["lost"] = _guard_note(record) == "lost"
+        except agent_write_client.Refused as exc:
+            status, body = (404 if exc.code == "not_found" else 503), {"error": str(exc)}
+        except Exception:
+            status, body = 503, {"error": "The proposal could not be checked. Check the Control Panel."}
+        if len(_agent_status_cache) > 64:
+            _agent_status_cache.clear()
+        _agent_status_cache[ident] = (now, status, body)
+        return status, body
+
+
+def register_agent_tools() -> None:
+    """Register the tools and the cloud filter.  Safe to call again."""
+    signals = sorted(query_planner.SIGNAL_TERMS)
+    window = {"type": "string", "pattern": agent_tools.WINDOW_PATTERN,
+              "description": "One of " + ", ".join(agent_tools.WINDOW_ENUM) + ", or YYYY-MM-DD/YYYY-MM-DD."}
+
+    def add(name: str, description: str, handler: Any, properties: dict | None = None, required: tuple = (),
+            numbers_only: bool = False) -> None:
+        def guarded(args: dict, caller: agent_tools.Caller) -> dict:
+            # The handler runs first so that "Home Assistant could not be reached" is what the model hears.
+            result = handler(args, caller)
+            if caller.cloud and not numbers_only and not _agent_seed()["ok"]:
+                raise agent_tools.ToolUnavailable(_AGENT_SEED_UNAVAILABLE)
+            return result
+
+        agent_tools.register(agent_tools.Tool(
+            name, description, {"type": "object", "properties": properties or {}, "required": list(required)}, guarded))
+
+    add("boat_overview", "The boat's profile: engines, battery banks and fuel tanks.", _tool_boat_overview)
+    add("current_readings", "Latest readings from Signal K with their times.", _tool_current_readings,
+        {"topics": {"type": "array", "maxItems": 6, "items": {"type": "string", "enum": signals}}})
+    add("history_summary", "Minimum, maximum and latest recorded values for one signal over a period.",
+        _tool_history_summary, {"signal": {"type": "string", "enum": signals}, "window": window}, ("signal",))
+    add("fuel_report", "Fuel used (usage) or distance per unit of fuel (economy) over a period. "
+        "\"This past month\" is last_30_days; last_month is the previous calendar month.",
+        _tool_fuel_report, {"kind": {"type": "string", "enum": ["usage", "economy"]}, "window": window}, ("kind",),
+        numbers_only=True)
+    add("engine_runs", "When the engines were last recorded running.", _tool_engine_runs, {"window": window},
+        numbers_only=True)
+    add("maintenance_schedule", "Open maintenance tasks in due order, with engine hours.", _tool_maintenance_schedule)
+    add("ha_entities", "Home Assistant entities and their current states, at most 50.", _tool_ha_entities,
+        {"domain": {"type": "string", "pattern": "^[a-z_]{1,32}$"}, "search": {"type": "string", "maxLength": 60}})
+    add("ha_entity_history", "Recorded states of one Home Assistant entity.", _tool_ha_entity_history,
+        {"entity_id": {"type": "string", "pattern": "^[a-z_]+\\.[a-z0-9_]+$", "maxLength": 200},
+         "days": {"type": "integer", "minimum": 1, "maximum": 30}}, ("entity_id",))
+    add("nearby_vessels", "Other vessels received on AIS.", _tool_nearby_vessels)
+    add("system_status", "The boat system's current condition and anything needing attention.", _tool_system_status)
+    add("search_docs", "Search the boat's manuals and notes.", _tool_search_docs,
+        {"query": {"type": "string", "maxLength": 200}}, ("query",))
+    _register_proposal_tools()
+    agent_tools.configure(agent_tools.Policy(cloud_filter=_agent_cloud_filter))
+
+
+def _plain_address(value: Any) -> str:
+    """An IP address in one form, with IPv4-mapped IPv6 shown as IPv4.  "" when it is not an address."""
+    try:
+        address = ipaddress.ip_address(str(value).split("%", 1)[0])
+    except ValueError:
+        return ""
+    return str(getattr(address, "ipv4_mapped", None) or address)
 
 
 class BoatChatHandler(BaseHTTPRequestHandler):
@@ -7895,7 +10220,8 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                     "provider": configured_provider(),
                     "fallback_provider": configured_fallback_provider(),
                     "models": active_models(),
-                    "ollama_local": ollama_endpoint()[1] if "ollama" in (configured_provider(), configured_fallback_provider()) else False,
+                    "ollama_local": (ollama_endpoint()[1] and not agent_destination.ollama_cloud_model(attempt_model("ollama", None)))
+                    if "ollama" in (configured_provider(), configured_fallback_provider()) else False,
                     "settings_token_required": bool((setting_value("BOAT_CHAT_SETTINGS_TOKEN") or "").strip()),
                     "access_token_required": access_token_required(),
                     "memory": memory_index.status() if self.access_allowed() else {"available": memory_index.db_path().exists()},
@@ -7922,6 +10248,13 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             if not self.sensitive_access_allowed():
                 self.send_json(401, {"error":"insights require BOAT_CHAT_ACCESS_TOKEN"}); return
             self.send_json(200, experience_insights()); return
+        elif path.startswith("/api/agent/proposals/"):
+            if self.bridge_request() or not self.sensitive_access_allowed():
+                self.send_json(401, {"error": "invalid or missing X-Boat-Chat-Token header"}); return
+            found = re.fullmatch(r"/api/agent/proposals/([a-f0-9]{32})", path)
+            if not found:
+                self.send_json(404, {"error": "There is no such proposal."}); return
+            self.send_json(*proposal_status_response(found[1])); return
         elif path == "/api/capabilities":
             runtime = profile_runtime.current() if self.access_allowed() else {}
             self.send_json(200, capabilities_payload(None if runtime.get("legacy") else runtime.get("profile")))
@@ -7938,6 +10271,47 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_static(self.static_target(path), include_body=False)
+
+    def post_agent_test(self) -> None:
+        if not self.settings_read_allowed():
+            self.send_json(401, {"error": "invalid or missing X-Boat-Chat-Token header"})
+            return
+        peer = _plain_address(self.client_address[0])
+        connection = getattr(self, "connection", None)
+        # Only this computer can normally connect from the very address it is listening on.
+        own = bool(peer) and connection is not None and peer == _plain_address(connection.getsockname()[0])
+        this_computer = own or bool(peer and ipaddress.ip_address(peer).is_loopback)
+        if this_computer and not ipaddress.ip_address(peer).is_loopback \
+                and not (setting_value("BOAT_CHAT_SETTINGS_TOKEN") or "").strip():
+            self.send_json(403, {"error": "Set a Boat Chat admin code first: without one, a connection can only be "
+                                          "tested when Boat Chat listens on this computer's own address (127.0.0.1).",
+                                 "code": "no_admin_code"})
+            return
+        allowed, reason = self.settings_write_allowed()
+        if not allowed:
+            self.send_json(403, {"error": reason})
+            return
+        # A proxy on this machine would make every remote caller look like this computer.
+        if not this_computer or any(self.headers.get(name) for name in ("X-Forwarded-For", "Forwarded", "X-Real-IP")):
+            self.send_json(403, {"error": "A connection can only be tested from the boat computer."})
+            return
+        try:
+            payload = self.read_json_body()
+        except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
+            self.send_json(400, {"error": "The test request was not valid JSON."})
+            return
+        if not CHAT_SEMAPHORE.acquire(blocking=False):
+            self.send_json(429, {"error": "Boat Chat is busy. Try again shortly."})
+            return
+        try:
+            self.send_json(200, agent_connection_test(payload))
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self.log_message("connection test failed: %s", type(exc).__name__)
+            self.send_json(500, {"error": "The test could not be run."})
+        finally:
+            CHAT_SEMAPHORE.release()
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
@@ -7963,6 +10337,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/auth/"):
             self.post_auth(path)
             return
+        if path == "/api/agent/test":
+            self.post_agent_test()
+            return
         if path == "/api/settings":
             try:
                 # Same access check as GET /api/settings, then the admin (write) check.
@@ -7984,7 +10361,7 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.send_json(500, {"error": str(exc)})
             return
-        if path == "/api/maintenance":
+        if path in {"/api/maintenance", "/api/maintenance/meter"}:
             if not self.sensitive_access_allowed():
                 self.send_json(401, {"error":"maintenance requires BOAT_CHAT_ACCESS_TOKEN"}); return
             if not self.rate_limit_allowed():
@@ -7993,7 +10370,13 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 body = self.read_json_body()
                 if not isinstance(body, dict):
                     raise ValueError("maintenance request must be a JSON object")
-                self.send_json(200, {"task": session_store.save_maintenance(body)})
+                if path == "/api/maintenance/meter":
+                    engines = {engine["id"] for engine in profile_runtime.current()["profile"].get("engines", [])}
+                    if body.get("engine") not in engines:
+                        raise ValueError("engine must be an engine id from the boat profile")
+                    self.send_json(200, {"meter": session_store.save_engine_meter(body)})
+                else:
+                    self.send_json(*save_maintenance_task(body))
             except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 self.send_json(400, {"error": str(exc)})
             except (session_store.StoreError, OSError) as exc:
@@ -8061,6 +10444,7 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 context = collect_context(message, history=history, prior_query_plan=stored.get("query_plan"))
                 answer_mode = str(payload.get("answer_mode", "concise")).lower()
                 context["answer_mode"] = answer_mode if answer_mode in {"concise","explain","diagnose","checklist"} else "concise"
+                context["_request_id"] = request_id
                 answer = generate_answer(message, context)
                 answered_at = dt.datetime.now(LOCAL_TZ)
                 failed = isinstance(answer, ModelUnavailable)
@@ -8127,6 +10511,8 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         finally:
             self._connection_slots.release()
 
+
+register_agent_tools()
 
 def main() -> None:
     host = setting_value("BOAT_CHAT_HOST", DEFAULT_HOST) or DEFAULT_HOST
