@@ -1,6 +1,7 @@
 import importlib.util
 import contextlib
 import io
+import os
 import pathlib
 import sys
 import tempfile
@@ -17,6 +18,18 @@ def load_indexer():
     assert spec and spec.loader
     spec.loader.exec_module(module)
     return module
+
+
+def setUpModule():
+    # main() imports owner data first: keep that, and every store path, out of the real state directory.
+    state = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(state.cleanup)
+    base = pathlib.Path(state.name)
+    patcher = mock.patch.dict(os.environ, {"BOAT_CHAT_MEMORY_DB": str(base / "legacy.sqlite"),
+                                           "BOAT_CHAT_OWNER_DB": str(base / "owner.sqlite"),
+                                           "BOAT_CHAT_POWER_DB": str(base / "power.sqlite")})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class TelemetryIndexerTests(unittest.TestCase):

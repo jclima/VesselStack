@@ -5,11 +5,13 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "boat-chat"))
 import session_store
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_fixtures
 
 class SessionStoreTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
-        self.path = Path(self.tempdir.name) / "sessions.sqlite"
+        self.path = owner_fixtures.publish(Path(self.tempdir.name) / "sessions.sqlite")
 
     def tearDown(self): self.tempdir.cleanup()
 

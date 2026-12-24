@@ -12,14 +12,15 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "boat-chat"))
 import app
 import session_store
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_fixtures
 
 class ApiIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.original_env_config = app.ENV_CONFIG
         app.ENV_CONFIG = Path(self.tempdir.name) / "missing.env"
-        self.original_memory_db = os.environ.get("BOAT_CHAT_MEMORY_DB")
-        os.environ["BOAT_CHAT_MEMORY_DB"] = str(Path(self.tempdir.name) / "test.sqlite")
+        owner_fixtures.isolate(self, self.tempdir.name)
         os.environ["BOAT_CHAT_PROVIDER"] = "local"
         os.environ["BOAT_CHAT_ACCESS_TOKEN"] = "flow-test-token"
         app.RATE_LIMIT_REQUESTS.clear()
@@ -30,8 +31,6 @@ class ApiIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=2)
         app.ENV_CONFIG = self.original_env_config
-        if self.original_memory_db is None: os.environ.pop("BOAT_CHAT_MEMORY_DB", None)
-        else: os.environ["BOAT_CHAT_MEMORY_DB"] = self.original_memory_db
         os.environ.pop("BOAT_CHAT_PROVIDER", None)
         os.environ.pop("BOAT_CHAT_ACCESS_TOKEN", None)
         self.tempdir.cleanup()

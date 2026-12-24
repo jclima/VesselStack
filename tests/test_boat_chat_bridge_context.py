@@ -66,6 +66,9 @@ def rich_fictional_context(history=None):
             "friendly_name": "Exampleton pedestal", "current_state": "Example Cove", "transitions": []}}},
     }
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_fixtures  # noqa: E402
+
 
 class BoatChatBridgeContextProof(unittest.TestCase):
     questions = (
@@ -80,8 +83,8 @@ class BoatChatBridgeContextProof(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        owner_fixtures.isolate(self, temp.name)
         settings = {
-            "BOAT_CHAT_MEMORY_DB": str(Path(temp.name) / "example.sqlite"),
             "BOAT_CHAT_STATE_DIR": temp.name, "BOAT_CHAT_ALLOW_OPEN": "false",
             "BOAT_CHAT_ACCESS_TOKEN": "fictional-token", "BOAT_CHAT_DAILY_TOKEN_BUDGET": "0",
             "OLLAMA_HOST": "http://127.0.0.1:11434", "OPENAI_API_KEY": "fictional-key",

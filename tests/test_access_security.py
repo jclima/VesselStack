@@ -16,6 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "boat-chat"))
 import app
+sys.path.insert(0, str(ROOT / "tests"))
+import owner_fixtures
 import env_config
 import telegram_bot
 
@@ -59,6 +61,7 @@ class ServerCase(unittest.TestCase):
             os.environ.pop(key, None)
         os.environ["BOAT_CHAT_STATE_DIR"] = self.tmp.name
         os.environ["BOAT_CHAT_MEMORY_DB"] = str(Path(self.tmp.name) / "m.sqlite")
+        os.environ["BOAT_CHAT_OWNER_DB"] = str(owner_fixtures.publish(Path(self.tmp.name) / "owner.sqlite"))
         os.environ["BOAT_CHAT_PROVIDER"] = "local"
         self.env_file = Path(self.tmp.name) / "boat-chat.env"
         patcher = mock.patch.object(app, "ENV_CONFIG", self.env_file)
