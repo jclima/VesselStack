@@ -5,17 +5,24 @@ This is the only module that opens it.  The file is never silently replaced:
 only the import below publishes it, and a normal open never creates, renames,
 truncates or recreates it.  The older ``boat_memory.sqlite`` ("legacy") holds
 rebuildable caches and, until a later release, a copy of the earlier owner rows.
+
+It also takes the daily snapshots beside that file and, only when the owner asks
+through ``vesselstackctl owner-data recover``, puts one back.
 """
 
 from __future__ import annotations
 
+import argparse
+import calendar
 import contextlib
 import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -28,6 +35,15 @@ import memory_index
 SCHEMA_VERSION = 1
 BUSY_TIMEOUT_SECONDS = 10
 IMPORT_LOCK_WAIT_SECONDS = 60
+SNAPSHOT_KEEP = 7
+SNAPSHOT_INTERVAL_SECONDS = 20 * 3600
+SNAPSHOT_STALE_SECONDS = 48 * 3600
+# Sequence number first: a boat computer's clock can be wrong, so order never depends on the time.
+SNAPSHOT_NAME = re.compile(r"owner-([0-9]{6,18})-([0-9]{8}T[0-9]{6}Z)\.sqlite")
+SNAPSHOT_TEMPORARY = ".snapshot-tmp-"
+# SQLite applies any of these to the database beside them, so they travel with it.
+SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
+RECOVER_STEPS = "docs/BOAT_CHAT.md, Recover a damaged owner data file"
 
 SCHEMA = """
     create table if not exists chat_sessions (
@@ -309,7 +325,7 @@ def _write_sidecar(target: Path) -> None:
 def _check_free_space(target: Path, source: Path) -> None:
     size = sum(item.stat().st_size for item in (source, _side(source, "-wal")) if item.exists())
     if shutil.disk_usage(target.parent).free < 2 * size:
-        raise OwnerStoreUnavailable(f"not enough free space to import ({2 * size} bytes needed)")
+        raise OwnerStoreUnavailable(f"not enough free space ({2 * size} bytes needed)")
 
 
 def _true_flags(payload: str) -> dict[str, bool]:
@@ -588,3 +604,359 @@ def _carry_forward(target: Path, source: Path) -> None:
         _write_marker(source, generation, found["inode"])
     if changes:
         _log(f"brought forward {changes} maintenance change(s) from the older file")
+
+
+# --- snapshots --------------------------------------------------------------
+
+def snapshot_dir(path: Path | None = None) -> Path:
+    return owner_path(path).parent / "snapshots"
+
+
+def _snapshot_files(folder: Path) -> list[tuple[int, float, Path]]:
+    """Every file with a snapshot name, newest sequence number first."""
+    if folder.is_symlink():
+        raise OwnerStoreUnavailable("the snapshots folder is a symbolic link; it is not used")
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        match = SNAPSHOT_NAME.fullmatch(name)
+        if match:
+            try:
+                taken = calendar.timegm(time.strptime(match[2], "%Y%m%dT%H%M%SZ"))
+            except ValueError:
+                continue
+            found.append((int(match[1]), float(taken), folder / name))
+    return sorted(found, reverse=True)
+
+
+def _snapshot_tasks(snapshot: Path) -> int | None:
+    """The number of maintenance tasks in a snapshot that passes every check, else None."""
+    try:
+        if not stat.S_ISREG(os.lstat(snapshot).st_mode) or snapshot.stat().st_size == 0:
+            return None
+        with contextlib.closing(sqlite3.connect(_uri(snapshot, "ro") + "&immutable=1", uri=True)) as conn:
+            if conn.execute("pragma user_version").fetchone()[0] != SCHEMA_VERSION:
+                return None
+            if [row[0] for row in conn.execute("pragma integrity_check")] != ["ok"]:
+                return None
+            tables = {row[0] for row in conn.execute("select name from sqlite_master where type = 'table'")}
+            if not set(REQUIRED_TABLES) <= tables:
+                return None
+            return int(conn.execute("select count(*) from maintenance_tasks").fetchone()[0])
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def _newest_usable(files: list[tuple[int, float, Path]]) -> tuple[int, float, Path] | None:
+    return next((item for item in files if _snapshot_tasks(item[2]) is not None), None)
+
+
+def _discard(temporary: Path) -> None:
+    for leftover in (temporary, *(_side(temporary, suffix) for suffix in SIDE_SUFFIXES)):
+        leftover.unlink(missing_ok=True)
+
+
+def _prune_snapshots(folder: Path) -> None:
+    """Keep the newest ones and the one with the most tasks.  A file that fails a
+    check (damaged, or written by another release) is never removed or counted."""
+    usable = []
+    for sequence, _taken, snapshot in _snapshot_files(folder):
+        tasks = _snapshot_tasks(snapshot)
+        if tasks is not None:
+            usable.append((sequence, tasks, snapshot))
+    if len(usable) <= SNAPSHOT_KEEP:
+        return
+    most = max(usable, key=lambda item: (item[1], item[0]))  # tasks are never deleted: a drop means loss
+    for item in usable[SNAPSHOT_KEEP:]:
+        if item != most:
+            item[2].unlink()
+    _fsync(folder)
+
+
+def take_snapshot(path: Path | None = None, now: float | None = None) -> dict[str, Any]:
+    """Copy the owner file into ``snapshots/`` when a copy is due.  A source that
+    fails its check is neither copied nor a reason to remove anything."""
+    target = owner_path(path)
+    folder = snapshot_dir(target)
+    now = time.time() if now is None else now
+    _stat(target)  # before the lock: a damaged or missing store creates nothing here
+    with _import_lock(target):
+        files = _snapshot_files(folder)
+        newest = _newest_usable(files)
+        if newest and abs(now - newest[1]) < SNAPSHOT_INTERVAL_SECONDS:
+            return {"taken": None}
+        try:
+            _stat(target)
+            _validate(target)
+        except (sqlite3.Error, OSError) as exc:
+            raise _translate(exc) from exc
+        folder.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(folder, 0o700)
+        _fsync(folder.parent)
+        for leftover in folder.glob(SNAPSHOT_TEMPORARY + "*"):
+            leftover.unlink()  # a snapshot that did not finish; we hold the lock
+        _check_free_space(folder / "snapshot", target)
+        temporary = folder / (SNAPSHOT_TEMPORARY + uuid.uuid4().hex)
+        try:
+            os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            with connection(target) as source, contextlib.closing(sqlite3.connect(temporary)) as copy:
+                source.backup(copy)
+                # One file with no -wal beside it, so it can be copied and renamed on its own.
+                if copy.execute("pragma journal_mode=delete").fetchone()[0] != "delete":
+                    raise OwnerStoreUnavailable("the snapshot could not be made a single file")
+            tasks = _snapshot_tasks(temporary)
+            if tasks is None:
+                raise OwnerStoreUnavailable("the snapshot failed its check")
+            _fsync(temporary)
+            sequence = files[0][0] + 1 if files else 1
+            name = f"owner-{sequence:06d}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now))}.sqlite"
+            os.rename(temporary, folder / name)
+            _fsync(folder)
+        finally:
+            _discard(temporary)
+        _prune_snapshots(folder)
+    return {"taken": name, "tasks": tasks}
+
+
+# --- status and recovery, for vesselstackctl --------------------------------
+
+def inspect_state(path: Path | None = None) -> str:
+    """ok, not_imported, damaged, missing, locked, newer_release or unavailable."""
+    target = owner_path(path)
+    try:
+        _stat(target)
+        _validate(target)
+    except OwnerStoreNotImported:
+        return "not_imported"
+    except OwnerStoreDamaged:
+        return "damaged" if target.exists() else "missing"
+    except OwnerStoreUnavailable:
+        return "newer_release"  # the only reason _validate gives for this
+    except sqlite3.Error as exc:
+        if is_damage(exc):
+            return "damaged"
+        return "locked" if "locked" in str(exc) or "busy" in str(exc) else "unavailable"
+    except OSError:
+        return "unavailable"
+    return "ok"
+
+
+def _iso(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def report(path: Path | None = None) -> dict[str, Any]:
+    """State, import result and snapshots.  Counts only, never record contents."""
+    state_now = inspect_state(path)
+    import_result = None
+    if state_now == "ok":
+        with contextlib.suppress(StoreError, ValueError):
+            import_result = import_report(path).get("import_result")
+    snapshots = []
+    try:
+        for _sequence, taken, snapshot in _snapshot_files(snapshot_dir(path)):
+            tasks = _snapshot_tasks(snapshot)
+            snapshots.append({"name": snapshot.name, "taken_at": _iso(taken), "tasks": tasks,
+                              "usable": tasks is not None})
+    except (StoreError, OSError):
+        snapshots = None
+    return {"state": state_now, "import_result": import_result, "snapshots": snapshots}
+
+
+def check_lines(path: Path | None = None, now: float | None = None) -> list[str]:
+    """Lines for doctor.  FAIL only for a damaged or missing owner file."""
+    found = report(path)
+    state_now = found["state"]
+    if state_now in ("damaged", "missing"):
+        return [f"FAIL owner data file is {state_now}: tasks and chats cannot be read or saved.",
+                "     Fix: sudo vesselstackctl owner-data recover"]
+    if state_now != "ok":
+        reason = {"not_imported": "has not been created yet (see the Boat Chat log)",
+                  "locked": "is locked, so it was not checked",
+                  "newer_release": "was written by a newer release, so it was not checked",
+                  "unavailable": "cannot be read, so it was not checked"}[state_now]
+        return [f"WARN owner data file {reason}"]
+    lines = ["OK   owner data file passes its check"]
+    if found["import_result"] in ("partial", "possible_earlier_loss"):
+        lines.append(f"WARN owner data import result is {found['import_result']}: earlier records may be missing. "
+                     "Keep the older files")
+    hint = "The history indexer takes one a day; none is taken while TELEMETRY_INDEXER_ENABLE=false"
+    try:
+        newest = _newest_usable(_snapshot_files(snapshot_dir(path)))
+    except (StoreError, OSError):
+        newest = None
+    if newest is None:
+        lines.append(f"WARN no usable owner data snapshot yet. {hint}")
+    elif abs((time.time() if now is None else now) - newest[1]) > SNAPSHOT_STALE_SECONDS:
+        lines.append(f"WARN the newest owner data snapshot is dated {_iso(newest[1])}. {hint}")
+    else:
+        lines.append(f"OK   newest owner data snapshot: {_iso(newest[1])}")
+    return lines
+
+
+class RecoveryRefused(StoreError):
+    """Recovery did not run.  Nothing was changed."""
+
+
+def _choose_snapshot(target: Path, name: str | None) -> tuple[float, Path, int, int]:
+    """The snapshot to put back: (taken, path, tasks, most tasks in any usable one)."""
+    state_now = inspect_state(target)
+    if state_now not in ("damaged", "missing"):
+        raise RecoveryRefused({
+            "ok": "the owner data file passes its check; there is nothing to recover",
+            "not_imported": "no owner data file was ever created here; see the Boat Chat log",
+            "locked": "the owner data file is locked; try again shortly",
+            "newer_release": "the owner data file was written by a newer release; update VesselStack instead",
+        }.get(state_now, "the owner data file cannot be read, and it is not known to be damaged"))
+    if target.is_symlink() or any(_side(target, suffix).is_symlink() for suffix in SIDE_SUFFIXES):
+        raise RecoveryRefused(f"the owner data file is a symbolic link; recover it by hand ({RECOVER_STEPS})")
+    folder = snapshot_dir(target)
+    files = _snapshot_files(folder)
+    usable = []
+    for _sequence, taken, snapshot in files:
+        tasks = _snapshot_tasks(snapshot)
+        if tasks is not None:
+            usable.append((taken, snapshot, tasks))
+    if name is not None:
+        if not SNAPSHOT_NAME.fullmatch(name):
+            raise RecoveryRefused("give the plain name of a snapshot, as owner-data status lists it")
+        chosen = next((item for item in usable if item[1].name == name), None)
+        if chosen is None:
+            raise RecoveryRefused("that snapshot does not exist or does not pass its check")
+    elif usable:
+        chosen = usable[0]
+    else:
+        raise RecoveryRefused(f"there is no usable snapshot. Restore from a backup instead: {RECOVER_STEPS}")
+    return (*chosen, max(item[2] for item in usable))
+
+
+def recovery_plan(path: Path | None = None, name: str | None = None, now: float | None = None) -> list[str]:
+    """What recover would do.  Changes nothing."""
+    target = owner_path(path)
+    taken, snapshot, tasks, most = _choose_snapshot(target, name)
+    hours = ((time.time() if now is None else now) - taken) / 3600
+    age = (f"about {hours / 24:.0f} days old" if hours >= 48 else f"about {hours:.0f} hours old" if hours >= 0
+           else "dated later than this computer's clock")
+    lines = [f"The owner data file is {inspect_state(target)}.",
+             f"Snapshot: {snapshot.name}",
+             f"Taken: {_iso(taken)}, {age}. Maintenance tasks in it: {tasks}.",
+             "Everything added or changed after that time will be missing, and chats cleared since then return.",
+             "The damaged file and its -wal and -shm files are kept in a damaged-* folder beside it."]
+    if most > tasks:
+        lines.append(f"WARNING: another snapshot holds more tasks ({most}). "
+                     "List them with: sudo vesselstackctl owner-data status")
+    return lines
+
+
+def _set_aside(target: Path) -> Path | None:
+    """Move the damaged file and its side files into a new folder that is kept.
+
+    All are linked into the folder before any is removed, so the folder holds the
+    whole set.  The main file goes first: alone, it could pass as a healthy file
+    with its newest rows missing."""
+    present = [item for item in (target, *(_side(target, suffix) for suffix in SIDE_SUFFIXES)) if item.exists()]
+    if not present:
+        return None
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    number = 1
+    while True:
+        folder = target.parent / (f"damaged-{stamp}" + ("" if number == 1 else f"-{number}"))
+        try:
+            folder.mkdir(mode=0o700)
+            break
+        except FileExistsError:
+            number += 1
+    for item in present:
+        os.link(item, folder / item.name)
+    _fsync(folder)
+    _fsync(target.parent)
+    for item in present:
+        item.unlink()
+        _fsync(target.parent)
+    return folder
+
+
+def recover(path: Path | None = None, name: str | None = None) -> dict[str, Any]:
+    """Put a snapshot in place of a damaged or missing owner file.  The caller has
+    stopped every writer.  Safe to run again after an interruption."""
+    target = owner_path(path)
+    temporary = target.with_name(target.name + ".recover-tmp")
+    with _import_lock(target):
+        _taken, snapshot, _tasks, _most = _choose_snapshot(target, name)
+        _discard(temporary)  # an attempt that did not finish; we hold the lock
+        try:
+            _check_free_space(temporary, snapshot)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out, open(snapshot, "rb") as source:
+                shutil.copyfileobj(source, out)
+                out.flush()
+                os.fsync(out.fileno())
+            tasks = _snapshot_tasks(temporary)
+            if tasks is None:
+                raise RecoveryRefused("the copy of the snapshot failed its check; nothing was moved")
+            # First, so an interruption reads as "went missing" and never as "not imported yet".
+            if not sidecar_path(target).exists():
+                _write_sidecar(target)
+            kept = _set_aside(target)
+            if any(_side(target, suffix).exists() for suffix in ("", *SIDE_SUFFIXES)):
+                raise RecoveryRefused("a file appeared beside the owner data file; is something still writing?")
+            os.rename(temporary, target)
+            _fsync(target.parent)
+        finally:
+            _discard(temporary)
+        _checked.clear()
+        _validate(target)
+    return {"snapshot": snapshot.name, "tasks": tasks, "kept": kept.name if kept else None}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run by scripts/owner-data.sh, as the service user."""
+    parser = argparse.ArgumentParser(description="Owner data status and recovery")
+    parser.add_argument("action", choices=("status", "check", "plan", "recover"))
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--snapshot")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "check":
+            print("\n".join(check_lines()))
+        elif args.action == "plan":
+            print("\n".join(recovery_plan(name=args.snapshot)))
+        elif args.action == "recover":
+            done = recover(name=args.snapshot)
+            print(f"Restored {done['snapshot']} ({done['tasks']} maintenance tasks).")
+            if done["kept"]:
+                print(f"The damaged files are kept in {done['kept']}.")
+        else:
+            found = report()
+            if args.json:
+                print(json.dumps(found, indent=2, sort_keys=True))
+                return 0
+            print(f"State: {found['state']}")
+            print(f"Import result: {found['import_result'] or 'not available'}")
+            if found["snapshots"] is None:
+                print("Snapshots: cannot be listed")
+            elif not found["snapshots"]:
+                print("Snapshots: none")
+            else:
+                print("Snapshots, newest first:")
+                for item in found["snapshots"]:
+                    detail = f"{item['tasks']} tasks" if item["usable"] else "not usable"
+                    print(f"  {item['name']}  {item['taken_at']}  {detail}")
+    except RecoveryRefused as exc:
+        print(f"Not recovered: {exc}. Nothing was changed.", file=sys.stderr)
+        return 1
+    except StoreError as exc:
+        print(f"owner data: {exc}", file=sys.stderr)
+        return 1
+    except (sqlite3.Error, OSError) as exc:  # the type only: a message can quote a record
+        print(f"owner data: {args.action} failed ({type(exc).__name__}"
+              + (f": {exc.strerror}" if isinstance(exc, OSError) else "") + ")", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

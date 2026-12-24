@@ -38,6 +38,7 @@ RESTORE_CURRENT="$RESTORE_DIR/current"
 command_needs_lifecycle_lock() {
     case "${1:-}" in
         status|doctor|claim|urls|version|logs|verify-backup|alerts|restore-recover) return 1 ;;
+        owner-data) [ "${2:-}" = status ] && return 1 ;;
         restore)
             [ "${2:-}" = --status ] && [ "$#" -eq 2 ] && return 1
             [ "${2:-}" = --status ] && [ "${3:-}" = --follow ] && [ "$#" -eq 3 ] && return 1 ;;
@@ -482,6 +483,13 @@ Start, stop and maintain services:
   component remove ID          Disable one core component and remove its container (data preserved)
   reindex                      Rebuild Boat Chat's memory index as the service user
                                (fixes "memory ... not ready" and a failing doctor check)
+  owner-data status [--json]   Check the owner data file (tasks, chats, feedback) and list
+                               its daily snapshots; shows counts, never records
+  owner-data recover [--snapshot NAME] [--yes]
+                               Put a snapshot in place of a damaged or missing owner data
+                               file (the newest good one unless named). Without --yes it
+                               only shows the plan. Stops Boat Chat and the history
+                               indexer briefly and keeps the damaged files
 
 Back up and restore:
   backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]
@@ -904,6 +912,130 @@ ensure_memory_index() {
         echo "WARN: the Boat Chat memory index could not be built; Boat Chat will report 'not ready'. Fix: sudo vesselstackctl reindex" >&2
         return 1
     fi
+}
+
+# ---- owner data -------------------------------------------------------------------------------------
+# Run the bundled owner-data helper (all database work as the service user).
+owner_data_helper() {
+    local helper="$VESSELSTACK_ROOT/installer/scripts/owner-data.sh"
+    [ -x "$helper" ] || { echo "Missing bundled owner data helper: $helper (rerun the installer)" >&2; return 1; }
+    "$helper" "$ENV_FILE" "$@"
+}
+
+# Doctor: FAIL only for a damaged or missing owner data file. Anything that cannot be checked is a WARN.
+check_owner_data() {
+    local output line failed=0
+    if ! output=$(owner_data_helper check); then
+        printf 'WARN the owner data file could not be checked\n' >&2
+        return 0
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            'OK   '*) printf '%s\n' "$line" ;;
+            FAIL*) printf '%s\n' "$line" >&2; failed=1 ;;
+            *) printf '%s\n' "$line" >&2 ;;
+        esac
+    done <<<"$output"
+    return "$failed"
+}
+
+# A backup still runs when the owner data check fails (it may be the only copy of the damaged file), but
+# the owner has to know: older good archives must not be pruned by hand in favour of this one. Prints to
+# stderr only (stdout carries the archive path) and never fails.
+owner_data_backup_warning() {
+    if ! check_owner_data >/dev/null 2>&1; then
+        echo "WARNING: the owner data file is damaged or missing, so this backup does not hold a good copy of it. Keep your older backups. See: sudo vesselstackctl owner-data status" >&2
+    fi
+    return 0
+}
+
+# The units that write owner data, and Telegram, which stops with Boat Chat. Timers come first so nothing
+# starts an indexer run while recovery works; the services they start are stopped but never started here.
+OWNER_DATA_WRITERS=(vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer
+                    vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service
+                    vesselstack-chat-telegram.service vesselstack-chat.service)
+OWNER_DATA_RESTART=(vesselstack-chat.service vesselstack-chat-telegram.service
+                    vesselstack-telemetry-sample.timer vesselstack-telemetry-indexer.timer)
+
+# Starts what owner-data recover stopped. The pending restart record stays when a start fails or when it
+# was there before, so `resume` or the next boot finishes the job.
+owner_data_restart() {
+    local unit failed=0
+    for unit in "${OWNER_DATA_RESTART[@]}"; do
+        case ",${OD_UNITS:-}," in *,"$unit",*) systemctl start "$unit" || failed=1 ;; esac
+    done
+    if [ "$failed" -ne 0 ]; then
+        echo "WARNING: not every service started again. Run: sudo vesselstackctl resume" >&2
+    elif [ "${OD_OWN_RECORD:-0}" -eq 1 ]; then
+        resume_record_clear || echo "WARNING: the services are running, but $RESUME_FILE could not be removed" >&2
+    fi
+    return "$failed"
+}
+
+# The exit trap of recover. Its state is global: the trap runs without the function's locals.
+owner_data_cleanup() {
+    local rc=$?
+    trap - EXIT
+    owner_data_restart || rc=1
+    exit "$rc"
+}
+
+owner_data_recover() {
+    local yes=0 name='' unit state rc=0
+    local -a pick=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes) yes=1 ;;
+            --snapshot) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; name=$2; shift ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        shift
+    done
+    [ -z "$name" ] || pick=("--snapshot=$name")
+    # Every refusal happens here, before anything is stopped or changed.
+    if ! owner_data_helper plan ${pick[@]+"${pick[@]}"}; then
+        # An earlier run that was killed after it finished leaves only its record: finish the restart.
+        resume_record_read || rc=$?
+        if [ "$yes" -eq 1 ] && [ "$rc" -eq 0 ]; then
+            echo "Services from an interrupted run are still stopped. Run: sudo vesselstackctl resume" >&2
+        fi
+        exit 1
+    fi
+    if [ "$yes" -ne 1 ]; then
+        echo "Nothing was changed. To do this, run the same command with --yes."
+        return 0
+    fi
+    OD_UNITS='' OD_OWN_RECORD=0
+    for unit in "${OWNER_DATA_RESTART[@]}"; do
+        state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)
+        case "$state" in
+            active|activating|reloading) OD_UNITS=$(csv_union "$OD_UNITS" "$unit") ;;
+        esac
+    done
+    # Record what to bring back before stopping it, as backup does. A record that is already pending
+    # belongs to an earlier interruption: it is left as it is.
+    if [ -n "$OD_UNITS" ] && [ ! -e "$RESUME_FILE" ] && [ ! -L "$RESUME_FILE" ]; then
+        resume_record_begin restart recorded "" "$OD_UNITS" || exit 1
+        OD_OWN_RECORD=1
+    fi
+    trap owner_data_cleanup EXIT
+    for unit in "${OWNER_DATA_WRITERS[@]}"; do
+        stop_unit_if_present "$unit" || { echo "Could not stop $unit; the owner data file was not touched" >&2; exit 1; }
+    done
+    owner_data_helper recover ${pick[@]+"${pick[@]}"} || exit 1
+    trap - EXIT
+    owner_data_restart || exit 1
+}
+
+owner_data_command() {
+    case "${1:-}" in
+        status)
+            shift
+            { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --json ]; }; } || { usage >&2; exit 2; }
+            owner_data_helper status "$@" ;;
+        recover) shift; owner_data_recover "$@" ;;
+        *) usage >&2; exit 2 ;;
+    esac
 }
 
 # wait_ha_history_ready: before the telemetry timers start, wait (bounded) until Home Assistant's history API
@@ -5826,6 +5958,7 @@ doctor_stack() {
     check_homeassistant_bluetooth_recovery
     case ",${VESSELSTACK_DISABLED_COMPONENTS:-}," in *,prometheus,*) ;; *) check_prometheus_data_dir || failed=1 ;; esac
     check_memory_index || failed=1
+    check_owner_data || failed=1
     check_watchdog
     check_journald
     check_backup_schedule || failed=1
@@ -6221,6 +6354,7 @@ backup_stack() {
         destination=$BACKUP_REDIRECT
         check_backup_tree_overlap "$destination"
     fi
+    owner_data_backup_warning
     mapfile -t extras < <(extra_backup_paths)
     stamp=$(date -u +%Y%m%dT%H%M%S%NZ)-$$
     # Never reuse rollback names, even when two restores start in one second.
@@ -10022,6 +10156,7 @@ case "$command" in
     ha-influx) ha_influx_command "$@" ;;
     homepage) homepage_command "$@" ;;
     reindex) [ $# -eq 0 ] || { usage; exit 2; }; memory_index_helper rebuild ;;
+    owner-data) owner_data_command "$@" ;;
     start) [ $# -eq 0 ] || { usage; exit 2; }; start_stack
         resume_record_clear || echo "WARNING: could not remove the pending restart record $RESUME_FILE" >&2 ;;
     stop) [ $# -eq 0 ] || { usage; exit 2; }; resume_record_clear_before_stop || exit 1; stop_stack ;;
