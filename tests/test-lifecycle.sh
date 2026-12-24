@@ -1418,10 +1418,14 @@ env PYTHONPATH="$APP_ROOT/boat-chat" BOAT_CHAT_STATE_DIR="$DATA_ROOT/boat-chat" 
     python3 -B -c 'import owner_store; owner_store.take_snapshot()'
 owner_status=$(run_ctl owner-data status)
 grep -qx 'State: ok' <<<"$owner_status"
+# Another owner while the backup runs, so the restore further down shows that numeric ownership comes back.
+if [ "$(id -u)" -eq 0 ]; then chown -R 1234:1234 "$DATA_ROOT/boat-chat/data"; fi
+owner_ids="$(stat -c %u "$owner_db")/$(stat -c %g "$owner_db")"
 owner_archive=$(run_ctl backup "$TEST_ROOT/owner-backups" | tail -n 1)
+if [ "$(id -u)" -eq 0 ]; then chown -R "$(id -u):$(id -g)" "$DATA_ROOT/boat-chat/data"; fi
 owner_listing=$(tar --numeric-owner -tvzf "$owner_archive")
 for owner_member in 'boat_owner\.sqlite' 'boat_owner\.created' 'snapshots/owner-000001-[0-9TZ]*\.sqlite'; do
-    grep -Eq -- "^-rw------- +$(id -u)/$(id -g) .*vesselstack-backup/${DATA_ROOT#/}/boat-chat/data/$owner_member\$" <<<"$owner_listing"
+    grep -Eq -- "^-rw------- +$owner_ids .*vesselstack-backup/${DATA_ROOT#/}/boat-chat/data/$owner_member\$" <<<"$owner_listing"
 done
 printf 'damaged' > "$owner_db"
 rm -f -- "$owner_db-wal" "$owner_db-shm"
@@ -2574,6 +2578,15 @@ if run_ctl verify-backup "$legacy_bad" >/dev/null 2>&1; then
     exit 1
 fi
 rm -f -- "$legacy_archive" "$legacy_archive.sha256" "$legacy_bad" "$legacy_bad.sha256"
+
+# A restore brings the owner data file, its marker and the snapshots back with their owner and mode. The
+# restore right after this one puts the earlier backup back.
+run_ctl restore "$owner_archive" --yes --skip-installer >/dev/null 2>&1
+for owner_entry in '600 boat_owner.sqlite' '600 boat_owner.created' '700 snapshots'; do
+    [ "$(stat -c '%a %u/%g' "$DATA_ROOT/boat-chat/data/${owner_entry#* }")" = "${owner_entry%% *} $owner_ids" ]
+done
+[ "$(stat -c '%a %u/%g' "$DATA_ROOT"/boat-chat/data/snapshots/owner-000001-*.sqlite)" = "600 $owner_ids" ]
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
 
 # --skip-installer succeeds and says how to finish: the Python environments are not in a backup.
 skip_output=$(run_ctl restore "$archive" --yes --skip-installer 2>&1)

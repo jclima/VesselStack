@@ -901,10 +901,17 @@ def recover(path: Path | None = None, name: str | None = None) -> dict[str, Any]
             if not sidecar_path(target).exists():
                 _write_sidecar(target)
             kept = _set_aside(target)
+            # Files may have moved now, so a failure here must not read as "nothing was changed".
+            moved = f"The damaged files are kept in {kept.name}. " if kept else ""
             if any(_side(target, suffix).exists() for suffix in ("", *SIDE_SUFFIXES)):
-                raise RecoveryRefused("a file appeared beside the owner data file; is something still writing?")
-            os.rename(temporary, target)
-            _fsync(target.parent)
+                raise OwnerStoreUnavailable("a file appeared beside the owner data file, so the snapshot was not "
+                                            f"put in place. {moved}Check that nothing is writing, then run recover again")
+            try:
+                os.rename(temporary, target)
+                _fsync(target.parent)
+            except OSError as exc:
+                raise OwnerStoreUnavailable(f"the snapshot could not be put in place ({exc.strerror}). "
+                                            f"{moved}Run recover again") from exc
         finally:
             _discard(temporary)
         _checked.clear()

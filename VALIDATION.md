@@ -6,7 +6,10 @@ Python tests on macOS cover snapshot content during a write, the daily limit and
 clock jumps, retention, a damaged source, low disk space, failures at each step,
 every recovery refusal, interruption at each recovery step followed by a second
 run, the restart of services, the `doctor` and backup results, and undated
-tasks. The shell functions run there with stand-ins for `systemctl`. Not run: a
+tasks. The shell functions run there with stand-ins for `systemctl`.
+`tests/test-lifecycle.sh`, which runs `owner-data recover`, a backup and a
+restore of the owner files, and `tests/test-build-package.sh` passed in a local
+Ubuntu 24.04 container with stand-ins for Docker and `systemctl`. Not run: a
 snapshot, recovery, backup or restore on a Raspberry Pi, and real power loss.
 
 ## Unreleased: owner data file

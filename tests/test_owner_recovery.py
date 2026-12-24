@@ -486,6 +486,25 @@ class RecoverTests(Base):
                 self.recover()
         self.assertEqual(before, self.files())
 
+    def test_a_failure_after_the_files_moved_says_where_they_are(self):
+        real = owner_store._set_aside
+
+        def writer_returns(target):
+            kept = real(target)
+            Path(f"{target}-wal").write_bytes(b"late writer")
+            return kept
+
+        for patcher in (mock.patch.object(owner_store, "_set_aside", side_effect=writer_returns),
+                        mock.patch.object(owner_store.os, "rename", side_effect=OSError(28, "No space left"))):
+            self.damage()
+            err = io.StringIO()
+            with patcher, contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(1, owner_store.main(["recover"]))
+            self.assertNotIn("Nothing was changed", err.getvalue())
+            self.assertIn(self.kept()[-1].name, err.getvalue())
+            self.recover()
+            self.assert_recovered()
+
     def test_command_line(self):
         self.damage()
         out, err = io.StringIO(), io.StringIO()
