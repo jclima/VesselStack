@@ -649,12 +649,12 @@ a backup. These commands use the default paths.
      vesselstack-chat.service
    ```
 
-2. Move the file with its `-wal` and `-shm` files together. Keep them. Leave
+2. Move the file with its `-wal`, `-shm` and `-journal` files together. Keep them. Leave
    `boat_owner.created` where it is.
 
    ```bash
    sudo sh -c 'cd /opt/vesselstack-data/boat-chat/data && mkdir owner-damaged &&
-     for f in boat_owner.sqlite boat_owner.sqlite-wal boat_owner.sqlite-shm; do
+     for f in boat_owner.sqlite boat_owner.sqlite-wal boat_owner.sqlite-shm boat_owner.sqlite-journal; do
        if [ -e "$f" ]; then mv -- "$f" owner-damaged/; fi; done'
    ```
 

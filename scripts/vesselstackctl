@@ -944,7 +944,7 @@ check_owner_data() {
 # stderr only (stdout carries the archive path) and never fails.
 owner_data_backup_warning() {
     if ! check_owner_data >/dev/null 2>&1; then
-        echo "WARNING: the owner data file is damaged or missing, so this backup does not hold a good copy of it. Keep your older backups. See: sudo vesselstackctl owner-data status" >&2
+        echo "WARNING: the owner data file is damaged or missing, so this backup does not hold a current good copy of it. Keep your older backups. See: sudo vesselstackctl owner-data status" >&2
     fi
     return 0
 }
