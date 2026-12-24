@@ -247,6 +247,48 @@ class ImportTests(Base):
         self.assertEqual("possible_earlier_loss", self.meta()["import_result"])
         self.assertFalse(self.legacy.exists())
 
+    def test_an_emptied_or_missing_legacy_file_with_a_wal_is_damage(self):
+        for kind in ("zero-length", "zero-length with wal", "only a wal"):
+            with self.subTest(kind=kind):
+                for item in self.dir.iterdir():
+                    item.unlink()
+                wal = Path(str(self.legacy) + "-wal")
+                if kind != "only a wal":
+                    self.legacy.write_bytes(b"")
+                if kind != "zero-length":
+                    wal.write_bytes(b"rows" * 1000)
+                self.run_import()
+                self.run_import()
+                self.assertEqual("partial", self.meta()["import_result"])
+                if kind != "only a wal":
+                    self.assertEqual(0, self.legacy.stat().st_size, "not marked")
+                else:
+                    self.assertFalse(self.legacy.exists())
+                if kind != "zero-length":
+                    self.assertEqual(b"rows" * 1000, wal.read_bytes())
+
+    def test_a_readable_but_damaged_legacy_file_is_never_marked_or_duplicated(self):
+        make_legacy(self.legacy, filler=50)
+        data = bytearray(self.legacy.read_bytes())
+        page = int.from_bytes(data[16:18], "big")
+        root = sql(self.legacy, "select rootpage from sqlite_master where name='sqlite_autoindex_telemetry_summaries_1'")[0][0]
+        data[(root - 1) * page: root * page] = b"\xff" * page
+        self.legacy.write_bytes(bytes(data))
+        self.run_import()
+        self.assertEqual("damaged", self.meta()["legacy_check"])
+        self.add_legacy_task_readable()
+        self.run_import()
+        rows = owner_rows(self.owner, "legacy_map")
+        self.run_import()
+        self.run_import()
+        self.assertEqual(rows, owner_rows(self.owner, "legacy_map"))
+        self.assertEqual(3, len(self.tasks()))
+        self.assertEqual([], sql(self.legacy, "select name from sqlite_master where name='owner_store_marker'"))
+
+    def add_legacy_task_readable(self):
+        sql(self.legacy, "insert into maintenance_tasks(title,due_date,notes,completed,updated_at) "
+                         "values('later',null,'',0,2000)")
+
     def test_fresh_install_creates_an_empty_store_and_no_legacy_file(self):
         self.run_import()
         self.assertEqual("fresh", self.meta()["import_result"])
@@ -365,6 +407,14 @@ class DamagedOwnerTests(Base):
         root = sql(self.owner, "select rootpage from sqlite_master where name='maintenance_tasks'")[0][0]
         self.overwrite(lambda data, page: data[: (root - 1) * page] + b"\xff" * page + data[root * page:])
         self.assert_refused_and_untouched()
+
+    def test_zero_length_with_a_wal_leaves_both_alone(self):
+        self.owner.write_bytes(b"")
+        wal = Path(str(self.owner) + "-wal")
+        wal.write_bytes(b"committed rows may be in here" * 100)
+        before = wal.read_bytes()
+        self.assert_refused_and_untouched()
+        self.assertEqual(before, wal.read_bytes())
 
     def test_zero_length(self):
         self.owner.write_bytes(b"")
@@ -704,7 +754,7 @@ class SnapshotTests(Base):
         owner_store._checked.clear()
         fingerprint = app.profile_runtime.current()["fingerprint"]
         self.assertIsNone(telemetry_cache.status_history(fingerprint))
-        self.assertEqual({"now": True, "seeded": True}, self.refresh())
+        self.assertEqual({"now": True}, self.refresh(), "nothing is seeded from an unreadable history")
         self.owner.write_bytes(good)
         owner_store._checked.clear()
         self.assertEqual({}, telemetry_cache.status_history(fingerprint))

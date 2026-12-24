@@ -326,8 +326,13 @@ def _read_legacy(source: Path, names: tuple[str, ...]) -> dict[str, Any] | None:
     A table is returned whole or listed in ``failed``.  Only damage does that; any
     other error (locked, unreadable, I/O) is raised so nothing is published.
     """
-    if not source.exists():
-        return None
+    wal = _side(source, "-wal")
+    exists = source.exists()
+    if not exists or source.stat().st_size == 0:
+        if not exists and not wal.exists():
+            return None
+        # Emptied, or only a -wal is left.  Opening it could delete the -wal, which may hold the only rows.
+        return {"tables": {}, "failed": list(names), "marker": None, "inode": None, "check": "damaged"}
     conn = sqlite3.connect(_uri(source, "ro"), uri=True, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
     try:
         result: dict[str, Any] = {"tables": {}, "failed": [], "marker": None, "inode": os.stat(source).st_ino,
@@ -452,7 +457,7 @@ def _first_import(target: Path, source: Path) -> None:
     _build(temporary, tables, meta, generation)
     _publish(temporary, target)
     _write_sidecar(target)
-    if found:
+    if found and found["check"] == "ok":
         _write_marker(source, generation, found["inode"])
     counts = ", ".join(f"{name} {len(rows)}" for name, rows in tables.items())
     _log(f"created ({result}){': ' + counts if counts else ''}")
@@ -569,14 +574,17 @@ def _carry_forward(target: Path, source: Path) -> None:
         conn.execute("begin immediate")
         known = bool(marker) and conn.execute("select 1 from owner_meta where key = ?",
                                               (f"generation:{marker}",)).fetchone() is not None
-        generation = marker if known else uuid.uuid4().hex
         rows = found["tables"].get("maintenance_tasks", [])
+        # A damaged file is never marked, so name its generation after its rows: repeats then add nothing.
+        mark = not known and found["check"] == "ok"
+        generation = marker if known else uuid.uuid4().hex if mark else "damaged-" + _digest(rows)[1]
         changes = (_merge_known if known else _merge_unknown)(conn, generation, rows)
         _merge_status(conn, found["tables"].get("status_history", []))
-        conn.execute("insert or ignore into owner_meta values(?,?)",
-                     (f"generation:{generation}", json.dumps(int(time.time()))))
+        if known or mark:
+            conn.execute("insert or ignore into owner_meta values(?,?)",
+                         (f"generation:{generation}", json.dumps(int(time.time()))))
         conn.execute("commit")
-    if not known:  # after the owner side is committed; a crash here only repeats the matching
+    if mark:  # after the owner side is committed; a crash here only repeats the matching
         _write_marker(source, generation, found["inode"])
     if changes:
         _log(f"brought forward {changes} maintenance change(s) from the older file")

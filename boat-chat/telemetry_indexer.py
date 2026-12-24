@@ -389,7 +389,7 @@ def _record_status_history(runtime: dict[str, Any], telemetry: dict[str, Any], h
         telemetry, ha_states, runtime["profile"], app.setting_value("ALERT_BILGE_ENTITY", "")
     )
     retained = telemetry_cache.status_history(runtime["fingerprint"])
-    if not retained:
+    if retained == {}:
         # Seed the first refresh after upgrade from the previous usable snapshot.
         current.update(app.previous_equipment(runtime))
     if retained is not None:

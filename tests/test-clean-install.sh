@@ -776,6 +776,9 @@ index_chunks() {
 }
 test -s "$memory_db"
 [ "$(index_chunks "$memory_db")" -gt 0 ] || { echo "Fresh install did not build the memory index" >&2; exit 1; }
+# The same run creates the owner data file, before anything opens the database above.
+test -s "$DATA_ROOT/boat-chat/data/boat_owner.sqlite"
+test -e "$DATA_ROOT/boat-chat/data/boat_owner.created"
 grep -q -- "^-u $SVC_USER -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 BOAT_CHAT_STATE_DIR=$DATA_ROOT/boat-chat BOAT_CHAT_ENV=$DATA_ROOT/boat-chat/boat-chat.env $APP_ROOT/boat-chat/.venv/bin/python $APP_ROOT/boat-chat/memory_index.py ensure\$" "$TEST_ROOT/runuser.log"
 # Idempotent: nothing changed, nothing rebuilt (and nothing printed as a warning).
 rerun_output=$(env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
@@ -917,6 +920,8 @@ if [ "$(id -u)" -eq 0 ] && command -v useradd >/dev/null; then
     test -s "$DATA2/boat-chat/memory/boat_memory.sqlite"
     test "$(stat -c '%U' "$DATA2/boat-chat/memory/boat_memory.sqlite")" = "$svc"
     test -z "$(find "$DATA2/boat-chat/memory" -not -user "$svc" -print -quit)"
+    test "$(stat -c '%U:%a' "$DATA2/boat-chat/data/boat_owner.sqlite")" = "$svc:600"
+    test -z "$(find "$DATA2/boat-chat/data" -name 'boat_owner*' -not -user "$svc" -print -quit)"
     grep -q -- "^-u $svc -- env -i " "$TEST_ROOT/runuser.log"
     test "$(stat -c '%u' "$DATA2/homeassistant")" = 0
     # Native SignalK keeps its service-user-owned state directory (not 1000:1000).

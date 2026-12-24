@@ -107,6 +107,7 @@ class TelemetryTests(unittest.TestCase):
     def test_sample_skip_exits_zero_and_logs(self):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(telemetry_indexer, "ModeLock", lambda _mode: contextlib.nullcontext()), \
+                mock.patch.object(telemetry_indexer.owner_store, "startup"), \
                 mock.patch.object(telemetry_indexer.profile_runtime, "scope", lambda *a, **k: contextlib.nullcontext()), \
                 mock.patch.object(telemetry_indexer, "refresh_latest_context", return_value=self.AUTH), \
                 mock.patch.object(sys, "argv", ["telemetry_indexer", "sample", "--quiet"]), \
