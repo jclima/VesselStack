@@ -6708,6 +6708,9 @@ restore_helper_map() {
         deploy-chat.py "$LIBEXEC_DIR/deploy-chat.py" 0755 \
         lib/remediate.sh "$LIBEXEC_DIR/remediate.sh" 0644 \
         lib/record-backup-result "$LIBEXEC_DIR/record-backup-result" 0755 \
+        lib/env-load.sh "$LIBEXEC_DIR/env-load.sh" 0644 \
+        ../common/env_file.py "$LIBEXEC_DIR/env_file.py" 0644 \
+        lib/restore_journal.py "$LIBEXEC_DIR/restore_journal.py" 0755 \
         vesselstack-alerts.py "$LIBEXEC_DIR/vesselstack-alerts.py" 0755
 }
 
@@ -6738,6 +6741,7 @@ restore_external_candidates() {
     done
     for p in "$SBIN_DIR/vesselstackctl" "$SBIN_DIR/vesselstack-firewall" "$SBIN_DIR/vesselstack-update" \
         "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" \
+        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/restore_journal.py" \
         "$SYSTEM_ROOT/etc/vesselstack/update.env"; do
         printf '%s\n' "$p"
     done
@@ -6982,7 +6986,19 @@ restore_sync_system_files() {
     scripts="$root/installer/scripts"
     [ -d "$scripts" ] || return 0
     if [ "$(id -u)" -eq 0 ]; then owner=(-o root -g root); fi
+    # The settings loader and its parser only work as a pair, so they are replaced together or not at all.
+    local loader_pair=1
+    [ -e "$scripts/lib/env-load.sh" ] && [ -e "$scripts/../common/env_file.py" ] || loader_pair=0
     while IFS=$'\t' read -r source target mode; do
+        # These three were not in the inventory of a journal from 0.19.0 or older: a file the snapshot
+        # does not hold is left alone, since a rollback could not put it back. A release without its own
+        # copy keeps the installed one: the commands that load settings or restore cannot run without it.
+        case "${target##*/}" in
+            env-load.sh|env_file.py)
+                restore_journal_has_path "$journal" "$target" && [ "$loader_pair" -eq 1 ] || continue ;;
+            restore_journal.py)
+                restore_journal_has_path "$journal" "$target" && [ -e "$scripts/$source" ] || continue ;;
+        esac
         restore_journal_has_path "$journal" "$target" || return 1
         restore_external_validate_path "$target" || return 1
         if [ -e "$scripts/$source" ] || [ -L "$scripts/$source" ]; then
