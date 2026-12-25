@@ -674,8 +674,9 @@ Requirements and limits:
   restarts the bridge; there is nothing else to do and no change to `displays.json`.
   The firmware part (link limit, banner refresh, clock) needs `display build ID` and
   `display flash ID` for each display. Display firmware you do not reflash keeps working
-  with the new bridge. To roll the bridge back, install the previous VesselStack version:
-  an older bridge ignores the new `state.json` key, and a crash while an alarm is live
+  with the new bridge. To roll the bridge back, restore the backup taken before the
+  update ([Rollback](UPDATING.md#rollback)); the installer refuses downgrades. An
+  older bridge ignores the new `state.json` key, and a crash while an alarm is live
   is then forgotten again, as before.
 - **Rollback.** `flash ID ... --previous` re-sends the previous build, subject
   to the same credential check (a rollback build that predates a `rotate` or

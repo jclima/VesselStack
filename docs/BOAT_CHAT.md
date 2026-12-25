@@ -463,8 +463,10 @@ The tests for rendering and then starting services run with
 After updating an existing installation, rerun the reviewed installer to apply
 the service and dashboard templates, then start the telemetry services. These
 changes do not remove existing journal entries or rewrite retained telemetry.
-To roll back, install the previous reviewed release; it restores the earlier
-presentation, CLI behavior, and templates without a telemetry database migration.
+The installer refuses downgrades. To roll back, restore the backup taken before
+the update ([Rollback](UPDATING.md#rollback)); it brings back the earlier
+presentation, CLI behavior and templates. Records added after that backup are not
+in the restored version; they stay in `*.pre-restore-STAMP` and are not merged.
 When rolling back to a release without applied-configuration tracking, remove
 `/opt/vesselstack/config/.prometheus-conf.sha256` (adjust for a custom install
 root) so a later upgrade checks application again instead of reusing that stamp.
@@ -578,7 +580,7 @@ Chats, feedback, maintenance tasks and equipment reporting history are kept in
 can bring back a damaged or missing owner file: Boat Chat never renames,
 recreates or empties it.
 
-The first start after an upgrade copies the older records once. It needs free
+The upgrade copies the older records once. It needs free
 space of at least twice the size of `boat_memory.sqlite`. Damaged tables in the
 older file are not copied; the log names them. `.corrupt-*` files are never
 imported. Keep them: they may hold earlier records.

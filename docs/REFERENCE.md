@@ -473,7 +473,9 @@ With a saved configuration from an earlier run, `--yes` and `--defaults` reuse i
 
 Re-running is safe: finished steps are reported
 and skipped, an already installed version reports "nothing to do", and an installation or update that did not finish is continued from where it stopped (see [An installation or update did not finish](#an-installation-or-update-did-not-finish)). The bootstrap also finds an installation at a custom root by reading the installed `vesselstackctl` (`sudo` does not pass `VESSELSTACK_ROOT`). Rollback of this
-installer change: use the previous release's `get-vesselstack.sh`; nothing else changed.
+installer change: use the previous release's `get-vesselstack.sh`; nothing else changed. On an
+installed system, add `--version` with the installed release or a newer one, because downgrades
+are refused.
 
 **What `curl | sudo bash` trusts.** It runs a script downloaded from GitHub as
 root. You are trusting GitHub, TLS (the script enforces HTTPS with TLS 1.2+ for the
