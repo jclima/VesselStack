@@ -392,6 +392,57 @@ class BoatStatusMappingTests(unittest.TestCase):
         self.assertEqual(answer["state"], "attention")
         self.assertEqual(set(answer), {"state", "items", "reporting_count", "age_seconds", "unavailable_reason"})
 
+    def test_notices_pass_through_and_sort_last_before_the_cut(self) -> None:
+        entries = ([item("notice", "Maintenance")] + [item("unknown", f"Tank {n}") for n in range(9)]
+                   + [item("warning", "Bilge")])
+        answer = panel.boat_status.map_status(chat_payload(attention=entries))
+        self.assertEqual([entry["severity"] for entry in answer["items"]], ["warning"] + ["unknown"] * 9)
+        answer = panel.boat_status.map_status(chat_payload(attention=entries[:2] + entries[-1:]))
+        self.assertEqual([entry["severity"] for entry in answer["items"]], ["warning", "unknown", "notice"])
+        for severity, expected in ((None, "unknown"), (["notice"], "unknown"), ("alarm", "warning")):
+            answer = panel.boat_status.map_status(chat_payload(attention=[item(severity)]))
+            self.assertEqual(answer["items"][0]["severity"], expected, severity)
+        answer = panel.boat_status.map_status(chat_payload(condition="Needs attention", attention=[item("notice")]))
+        self.assertEqual(answer["state"], "attention")
+        self.assertNotEqual(self.state(attention=[item("notice")]), "clear")
+
+    def test_real_boat_chat_status_maps_to_each_panel_state(self) -> None:
+        sys.path.insert(0, str(ROOT / "boat-chat"))
+        self.addCleanup(sys.path.remove, str(ROOT / "boat-chat"))
+        import status_model
+        profile = {"engines": [], "battery_banks": [], "fuel_tanks": [], "primary_battery_bank": None}
+        bilge = "binary_sensor.sample_bilge"
+        states = {"sensor.boat_health_summary": "ok", "sensor.boat_watch_summary": "clear",
+                  "sensor.engine_alarm_status": "all clear", "sensor.weather_risk_level": "low",
+                  "binary_sensor.boat_ok": "on", "binary_sensor.shore_power_connected": "on"}
+
+        def snapshot(age=5, bilge_state="off", overdue=0):
+            ha = {key: {"state": value} for key, value in {**states, bilge: bilge_state}.items()}
+            return {"cache": {"age_seconds": age}, "ha_states": ha, "bilge_entity": bilge,
+                    "current_telemetry": {"values": {}, "timestamps": {}, "active_notifications": {}},
+                    "maintenance": {"available": True, "overdue": overdue}}
+
+        nothing = {"cache": {"age_seconds": 5}, "ha_states": {},
+                   "source_availability": {"home_assistant_configured": False},
+                   "current_telemetry": {"values": {}, "active_notifications": {}}}
+        cases = (
+            ("clear", snapshot(), "clear", []),
+            ("warning", snapshot(bilge_state="on"), "attention", ["warning"]),
+            ("overdue job only", snapshot(overdue=2), "attention", ["notice"]),
+            ("unknown source", snapshot(bilge_state="unavailable"), "incomplete", ["unknown"]),
+            ("nothing set up", nothing, "not_set_up", []),
+        )
+        for name, cached, state, severities in cases:
+            with self.subTest(name):
+                # A JSON round trip, as between the two services.
+                payload = json.loads(json.dumps(status_model.normalize(cached, profile)))
+                answer = panel.boat_status.map_status(payload)
+                self.assertEqual((answer["state"], [entry["severity"] for entry in answer["items"]]), (state, severities))
+        payload = json.loads(json.dumps(status_model.normalize(snapshot(age=3600, overdue=1), profile)))
+        answer = panel.boat_status.map_status(payload)
+        severities = [entry["severity"] for entry in answer["items"]]
+        self.assertEqual((answer["state"], severities[-1], set(severities[:-1])), ("incomplete", "notice", {"unknown"}))
+
     def test_private_text_is_replaced(self) -> None:
         private = ["example-access-token-123", "Example Vessel", "XX0000"]
         for text in ("At 12.345678, -45.678901", "At 12° 34.5' N", "N 12 34.567", "heading 12.5 W", "MMSI 000000000",

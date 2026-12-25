@@ -19,6 +19,7 @@ TIMEOUT_SECONDS = 3.0
 MAX_BYTES = 256 * 1024
 MAX_AGE_SECONDS = 600  # boat-chat/data_age.py FRESH_SECONDS; a test keeps them equal
 MAX_ITEMS = 10
+SEVERITY_ORDER = {"warning": 0, "unknown": 1, "notice": 2}  # boat-chat/status_model.py order
 CLEAR_CONDITION = "No reported issues"           # boat-chat/status_model.py condition strings;
 ATTENTION_CONDITION = "Needs attention"          # a test keeps them equal
 NO_CHECKS_CONDITION = "Nothing is being checked yet"
@@ -74,10 +75,13 @@ def map_status(payload: Any, private: Iterable[str] = ()) -> dict[str, Any]:
         label = clean_text(entry.get("label"), 60, GENERIC_LABEL, private)
         reason = (PROFILE_REASON if label == PROFILE_LABEL
                   else clean_text(entry.get("reason"), 160, GENERIC_REASON, private))
-        # Any severity other than "unknown" that reached the attention list is something to look at.
-        items.append({"label": label, "reason": reason,
-                      "severity": "unknown" if not isinstance(severity, str) or severity == "unknown" else "warning"})
-    items.sort(key=lambda item: item["severity"] != "warning")  # before the cut, so no warning is dropped
+        # Any other string that reached the attention list is something to look at.
+        if not isinstance(severity, str):
+            severity = "unknown"
+        elif severity not in SEVERITY_ORDER:
+            severity = "warning"
+        items.append({"label": label, "reason": reason, "severity": severity})
+    items.sort(key=lambda item: SEVERITY_ORDER[item["severity"]])  # before the cut, so no warning is dropped
 
     age = payload.get("age_seconds")
     if isinstance(age, bool) or not isinstance(age, (int, float)) or not math.isfinite(age) or age < 0:

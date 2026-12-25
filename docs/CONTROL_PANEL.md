@@ -232,12 +232,13 @@ alarm. The answer is kept for 5 s. Example, with fictional data:
 | `state` | Meaning |
 |---|---|
 | `clear` | Boat Chat reports no issues, its readings are at most 10 minutes old and at least one item is reporting |
-| `attention` | At least one warning |
+| `attention` | At least one warning, or Boat Chat reports that something needs attention, such as an overdue maintenance job |
 | `incomplete` | Something is missing, unknown or old. This includes a Boat Chat that does not send `reporting_count` |
 | `not_set_up` | No status checks are set up |
 | `unavailable` | No usable answer. See `unavailable_reason` |
 
-`items` holds at most 10, warnings first; `severity` is `warning` or `unknown`.
+`items` holds at most 10: warnings first, then unknowns, then notices. `severity` is `warning`,
+`unknown` or `notice` (overdue maintenance).
 `unavailable_reason` is `disabled` (the Boat Chat service is turned off), `unreachable`,
 `refused` (Boat Chat did not accept the access token), `timeout` (no answer in 3 s) or
 `invalid`. The panel reaches Boat Chat on loopback only, so a `BOAT_CHAT_HOST` set to one
