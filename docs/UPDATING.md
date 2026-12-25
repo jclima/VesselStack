@@ -787,8 +787,8 @@ VesselStack does not look for new component versions or install security updates
 
 Read the component’s official release notes first. For Home Assistant, choose a
 [Home Assistant Core release](https://github.com/home-assistant/core/releases) and
-check the breaking changes since your current version. In **Control Panel → Home → Systems**,
-choose **Update version…** on the running component’s card. Check the configured
+check the breaking changes since your current version. In **Control Panel → Apps**,
+choose **Update version…** on the running component’s card (under **Other services** if it has no app entry). Check the configured
 version, enter the exact newer stable version and choose **Back up & update**.
 
 Over SSH, run `sudo vesselstackctl component versions` first. Replace `VERSION` with

@@ -106,7 +106,7 @@ If a check fails, stop and use a bundle for the same release and processor. Keep
 
 ### Existing Signal K in the Control Panel
 
-If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
+If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Apps → Installed**, find it under **Other services** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
 
 ## Backup & recovery
 
@@ -122,7 +122,7 @@ Recovery continues while the Control Panel restarts. Reconnect and open **Backup
 
 The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automatically when that controller was included in the verified backup. The owner-installed `vesselstack-lab-cpu-limit.service` remains running throughout recovery, so its cooling limit does not depend on a manual repair.
 
-If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service in Maintenance. You don’t need to repeat the restore.
+If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service under **Apps**. You don’t need to repeat the restore.
 
 ## Current release
 
@@ -155,7 +155,7 @@ service user can write, without spaces.
   history indexer has run, one snapshot.
 - `sudo vesselstackctl doctor` passes. It may warn that there is no snapshot yet
   until the first one is taken.
-- **Trips & maintenance** lists the same tasks as before.
+- **Trips & jobs** lists the same tasks as before.
 
 **Rollback:** the installer refuses downgrades, so you cannot reinstall 0.19.x
 over 0.20.0. Restore the backup taken before the upgrade, as described under
@@ -309,7 +309,7 @@ Read the [release notes](CHANGELOG.md#0190---2026-12-22),
 [validation results](VALIDATION.md#0190-release-validation). The
 [0.18.0 notes](CHANGELOG.md#0180---2026-12-20) cover the previous release.
 
-In **Home → Systems**, Alerts shows **Disabled** when
+Under **Apps → Installed → Other services**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the

@@ -442,7 +442,7 @@ Threshold regressions run with `python3 -m unittest tests.test_metric_presentati
 the mocked CLI lifecycle regressions run with `sudo tests/test-lifecycle.sh` on
 Linux and do not control host services.
 
-The installer enables the schedules for boot; **Reinstall & start** (Control Panel → Maintenance → Setup & repair) or
+The installer enables the schedules for boot; **Reinstall & start** (Control Panel → Repair → Setup & repair) or
 `vesselstackctl start` starts them immediately. Render-only installation keeps
 previously active schedules active. Backup, restore, and installation stop the
 timers and running jobs before touching their state. Inspect or run them with:
@@ -462,7 +462,7 @@ while missing optional entities remain unknown.
 ## Optional host metrics
 
 Enable **Host metrics** in the Control Panel's Prometheus settings (Settings → Advanced), **Save only**, and
-use **Reinstall & start** on the Maintenance tab. Equivalently, set `NODE_EXPORTER_ENABLE=true` in the
+use **Reinstall & start** under **Repair**. Equivalently, set `NODE_EXPORTER_ENABLE=true` in the
 installed vessel configuration and apply it with the reviewed installer.
 The pinned exporter runs on the private Compose network without publishing
 port 9100. Its read-only host mounts support CPU, memory, disk, filesystem,

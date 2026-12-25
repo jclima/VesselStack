@@ -2084,7 +2084,7 @@ passphrase and pairing. Each step, its limits, rollback and verification are in 
 [when the panel cannot connect](CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
 
-On a phone, open **More** for **Displays**, **Updates**, and **Maintenance**.
+On a phone, open **More** for **Displays**, **Updates**, and **Repair**.
 Choose **Save and apply** to put your edits into effect. This can restart or
 recreate affected services. **Save only** writes your changes to disk. When
 you are ready, choose **Apply saved settings** in **Settings**, even from

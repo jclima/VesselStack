@@ -1,8 +1,8 @@
 # Manage your apps
 
-Open **Apps** in the [Control Panel](CONTROL_PANEL.md). On a phone, find Settings, Displays, Updates and Maintenance under **More**.
+Open **Apps** in the [Control Panel](CONTROL_PANEL.md). On a phone, find Settings, Displays, Updates and Repair under **More**.
 
-**Installed** shows what you use now. Apps that need attention appear first. Choose **Open** to use an app, or **Details** to see how to reach it, what it stores and what you can change. If you use a private connection to the Control Panel, other apps may need their own connection. **Home → Systems** still includes the background services.
+**Installed** shows what you use now. Apps that need attention appear first. Choose **Open** to use an app, or **Details** to see how to reach it, what it stores and what you can change. If you use a private connection to the Control Panel, other apps may need their own connection. Background services without an app card are listed under **Other services** on the same page.
 
 **App Store** works without internet. Search by name or task, such as “charts” or “automations”. The catalog comes with your copy of VesselStack. Browsing it does not download software. Enabling an app may require internet.
 
@@ -57,7 +57,7 @@ For guided offline activation and recovery, see the [Control Panel instructions]
 
 - Enabling or disabling a built-in service uses the existing VesselStack settings. Disabling InfluxDB can leave gaps in recorded history. Check the effect on automations before stopping Home Assistant or Mosquitto.
 - Node-RED is off by default. **Enable** makes a verified backup that pauses managed services, then runs the installer with the saved settings. This can restart other services and needs internet. Do this dockside. The editor can run code. Leave it private. See [Node-RED setup](REFERENCE.md#node-red-optional) for credentials and access. Disabling it also uses the backup and installer.
-- **Details** samples resource use on demand. Missing values stay blank. Recent events summarize recognized problems from up to 80 log lines in the last 10 minutes, limited to 64 KiB. They never show the original log lines. A restart count covers the current container only. Check **Home → Systems** and **Maintenance** if a service still fails.
+- **Details** samples resource use on demand. Missing values stay blank. Recent events summarize recognized problems from up to 80 log lines in the last 10 minutes, limited to 64 KiB. They never show the original log lines. A restart count covers the current container only. Check the service under **Apps** and use **Repair** if it still fails.
 - The safest way to update is through **Updates**. [Updating one component](UPDATING.md#update-one-component-experimental) is experimental. Do not roll an older image over data a newer version has converted.
 
 **Verify**

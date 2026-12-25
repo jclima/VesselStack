@@ -76,7 +76,7 @@ class StatusTruthTests(unittest.TestCase):
                 self.assertEqual("Needs attention", result["condition"])
                 self.assertFalse(result["all_clear"])
                 self.assertEqual("warning", result["cards"][0]["tone"])
-                self.assertIn("warning", [a["severity"] for a in result["alerts"]])  # Boat Hub rows
+                self.assertIn("warning", [a["severity"] for a in result["alerts"]])  # Trips & jobs rows
                 answer = app.answer_from_health_state("Is the boat OK?", self.context("Is the boat OK?", **case))
                 self.assertTrue(answer.startswith("Needs attention."), answer)
                 briefing = app.answer_from_briefing("Give me a briefing", self.context("Give me a briefing", **case))

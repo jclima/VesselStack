@@ -212,7 +212,7 @@ def _features(settings: dict[str, str], state: dict[str, Any]) -> list[dict[str,
         {
             "id": "backup", "label": "Scheduled backups",
             "status": "enabled" if settings.get("VESSELSTACK_BACKUP_SCHEDULE") in ("daily", "weekly") else "optional",
-            "detail": "Choose mounted backup media and a schedule. Use Maintenance to check the last run or retry a backup.",
+            "detail": "Choose mounted backup media and a schedule. Use Repair to check the last run or retry a backup.",
             "action": "Backup settings", "tab": "backups",
         },
         {

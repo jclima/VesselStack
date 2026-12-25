@@ -405,7 +405,7 @@ FIELDS = [
     field("VESSELSTACK_WEB_BIND_ADDRESS", "Web pages visible to", SEC_NETWORK, description="Who can open Grafana, Homepage and AIS-catcher. Choose this computer only (127.0.0.1), or every network connection (0.0.0.0) only if you trust those networks and your firewall is on."),
     field("VESSELSTACK_DATA_BIND_ADDRESS", "Data services visible to", SEC_NETWORK, description="Who can reach the data services (InfluxDB, Prometheus and MQTT). Keep this computer only (127.0.0.1) unless another device must connect over a network you trust."),
     field("HOMEASSISTANT_BIND_ADDRESS", "Home Assistant visible to", SEC_NETWORK, description="Use 127.0.0.1 for this computer only, or 0.0.0.0 for every device on the boat network. Choose Save and apply and VesselStack updates Home Assistant's own web settings for you, or run sudo vesselstackctl lan on the boat computer. Signal K has no such setting."),
-    field("CONTROL_PANEL_HOST", "Control Panel address", SEC_NETWORK, description="Keep 127.0.0.1 to reach the panel through an SSH tunnel only. After changing this address, choose Save only, then open Maintenance and choose Restart Control Panel. To open it to a trusted network instead, run sudo vesselstackctl panel-access lan on the boat computer; that exposes unencrypted HTTP on every interface and a strict firewall may still block it. Undo it with sudo vesselstackctl panel-access local."),
+    field("CONTROL_PANEL_HOST", "Control Panel address", SEC_NETWORK, description="Keep 127.0.0.1 to reach the panel through an SSH tunnel only. After changing this address, choose Save only, then open Repair and choose Restart Control Panel. To open it to a trusted network instead, run sudo vesselstackctl panel-access lan on the boat computer; that exposes unencrypted HTTP on every interface and a strict firewall may still block it. Undo it with sudo vesselstackctl panel-access local."),
     field("CONTROL_PANEL_PORT", "Control Panel port", SEC_NETWORK, kind="port", description="The port the panel listens on. Restart the Control Panel after changing it."),
     field("VESSELSTACK_FIREWALL_ENABLE", "Protect the boat network with a firewall", SEC_NETWORK, kind="boolean", description="Blocks incoming connections on the interface named below. Strict mode allows only the ports you list, so keep another way in."),
     field("VESSELSTACK_UNTRUSTED_INTERFACE", "Untrusted network interface", SEC_NETWORK, description="The interface facing the marina or shore Wi-Fi, for example wlan0."),
@@ -536,7 +536,7 @@ COMPONENT_INFO = {
     "signalk-existing": ("Signal K", "An existing Signal K server discovered at the address you configured. VesselStack only reads its discovery document.", SEC_SIGNALK),
     "socketcan": ("SocketCAN", "Connects to the NMEA 2000 network through a CAN adapter.", SEC_SIGNALK),
     "firewall": ("Network firewall", "Blocks unwanted connections on the marina-facing network.", SEC_NETWORK),
-    "control-panel": ("Control Panel", "This page. Restart it from the Maintenance tab.", ""),
+    "control-panel": ("Control Panel", "This page. Restart it from Repair.", ""),
 }
 RUNNING_STATES = {"running", "active", "activating", "reloading", "restarting"}
 LIFECYCLE_LOCK = threading.Lock()
@@ -1282,7 +1282,7 @@ def component_command(component: str, verb: str, version: Any = None, confirmed:
         return compose_base() + [verb, service]
     if component in SYSTEMD_COMPONENTS:
         if component == "control-panel":
-            raise ValueError("To restart the Control Panel, open Maintenance and choose Restart Control Panel.")
+            raise ValueError("To restart the Control Panel, open Repair and choose Restart Control Panel.")
         settings = parse_env(VESSEL_ENV)
         enabled = {
             "telegram": settings.get("TELEGRAM_ENABLE", "false") == "true",
@@ -1395,7 +1395,7 @@ def command_output(command: list[str], timeout: int = 8) -> tuple[int, str]:
 
 COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening."
 COMPONENT_MISSING_ERROR = "This system is not installed."
-COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Maintenance for the details."
+COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Repair for the details."
 _SAFE_COMPONENT_DETAILS = {"failed", COMPONENT_MANAGER_ERROR, COMPONENT_MISSING_ERROR, COMPONENT_PROBLEM_ERROR}
 _SAFE_COMPONENT_STATES = RUNNING_STATES | {"paused", "exited", "inactive", "dead", "stopped", "failed", "unknown"}
 
@@ -2344,7 +2344,7 @@ class OperationStore:
             succeeded = exit_code == 0
             with self.lock:
                 if succeeded and operation["label"] in {"apply", "install", "update"} and restart_needed():
-                    operation["output"].append("A newer Control Panel is installed than the one running. Use Restart Control Panel on the Maintenance tab.")
+                    operation["output"].append("A newer Control Panel is installed than the one running. Open Repair and choose Restart Control Panel.")
         except Exception as exc:
             with self.lock:
                 operation["output"].append("Operation failed")
@@ -2423,7 +2423,7 @@ def normalize_token(text: str) -> str:
 # The update state is read only from a folder tree that only root can write to (browser_updates._require_trusted_path).
 # When a parent folder is writable by others the read is refused; say so plainly instead of dropping the connection.
 UPDATE_STATE_UNSAFE = {"error": "VesselStack cannot read its update status because the folder it is installed in can be changed by other users on this computer. Ask whoever set up the boat computer to make the VesselStack folder and the folders above it owned by the administrator (root) only. Then reload this page.", "code": "untrusted_state_path"}
-UPDATE_STATE_UNREADABLE = {"error": "The Control Panel could not read its update status. Reload this page. If this stays, open Maintenance and choose Check setup.", "code": "update_state_unreadable"}
+UPDATE_STATE_UNREADABLE = {"error": "The Control Panel could not read its update status. Reload this page. If this stays, open Repair and choose Check setup.", "code": "update_state_unreadable"}
 
 
 def update_state_error(exc: ValueError) -> dict[str, str]:
@@ -3455,7 +3455,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     return
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
-                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Maintenance and choose Restart Control Panel."})
+                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Repair and choose Restart Control Panel."})
                 return
             if path in {"/api/owner-setup/draft", "/api/owner-setup/clear"}:
                 self.post_owner_setup(path, payload)
