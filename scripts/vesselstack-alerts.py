@@ -38,6 +38,8 @@ DISCLAIMER = "VesselStack alerts are a convenience, not a sole alarm system."
 BATTERY_HOLD_S = 120
 BILGE_HOLD_S = 0          # a bilge-on reading is announced on the first poll (cycles can be shorter than a minute)
 SHORE_HOLD_S = 60
+BILGE_OFF_HOLD_S = 300             # "off again" only after the bilge has read off for this long without a break
+BILGE_CYCLING_OFF_HOLD_S = 1800    # ... and this long when it came on again within half an hour of the last "off again"
 NOT_REPORTING_HOLD_S = 300
 DOWN_HOLD_S = 180
 RUN_DEADLINE_S = 90
@@ -737,10 +739,10 @@ class Guard:
 
 class Cond:
     """keep=True means "cannot tell": an existing entry is left unchanged (and still repeats), never cleared."""
-    __slots__ = ("active", "text", "clear", "hold", "keep")
+    __slots__ = ("active", "text", "clear", "hold", "keep", "clear_hold")
 
-    def __init__(self, active: bool, text: str, clear: str, hold: int = 0, keep: bool = False):
-        self.active, self.text, self.clear, self.hold, self.keep = active, text, clear, hold, keep
+    def __init__(self, active: bool, text: str, clear: str, hold: int = 0, keep: bool = False, clear_hold: int = 0):
+        self.active, self.text, self.clear, self.hold, self.keep, self.clear_hold = active, text, clear, hold, keep, clear_hold
 
 
 def battery_short(key: str) -> str:
@@ -881,7 +883,10 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 conds[key] = Cond(True, bad_text.format(e=entity), bad_clear.format(e=entity), bad_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             elif current == good:
-                conds[key] = Cond(False, "", bad_clear.format(e=entity))
+                off_hold = 0
+                if key == "bilge":
+                    off_hold = BILGE_CYCLING_OFF_HOLD_S if alerts_state.get(key, {}).get("cycling") else BILGE_OFF_HOLD_S
+                conds[key] = Cond(False, "", bad_clear.format(e=entity), clear_hold=off_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             else:                              # unavailable, unknown, empty, missing: this is NOT an all-clear
                 keep(key)
@@ -1063,6 +1068,8 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
 
     for key, cond in sorted(conds.items()):
         entry = state["alerts"].get(key)
+        if entry is not None and (cond.keep or cond.active):
+            entry.pop("off_up", None)   # not read as off: the off hold starts again
         if cond.keep:
             if entry is None:
                 continue
@@ -1072,6 +1079,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         elif cond.active:
             if entry is None:
                 entry = state["alerts"][key] = {"first_seen": iso(now), "last_sent": "", "message": cond.text}
+                if key == "bilge":
+                    cleared_for = clock.age(state, "bilge_cleared_up")
+                    entry["cycling"] = cleared_for is not None and cleared_for < BILGE_CYCLING_OFF_HOLD_S
             elif entry.pop("clearing", False):   # re-activated after a failed clear: start over
                 entry["first_seen"], entry["last_sent"] = iso(now), ""
                 for name in ("delivered", "attempted_at", "first_up", "last_up"):
@@ -1096,7 +1106,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                     continue
             else:
                 prior = parse_iso(state["announced"].get(key))
-                if prior is not None:
+                if prior is not None and key != "bilge":   # a bilge that came on again is always announced at once
                     since_announced = clock.age(state["announced_up"], key)
                     if (now - prior if since_announced is None else since_announced) < MIN_REANNOUNCE_S:
                         continue     # a cycling condition: announced moments ago, wait before announcing it again
@@ -1110,8 +1120,17 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                 persist()
         elif entry is not None:
             if announced_to_owner(entry):
+                if cond.clear_hold:
+                    off_for = clock.age(entry, "off_up")
+                    if off_for is None:
+                        clock.mark(entry, "off_up")
+                        continue
+                    if off_for < cond.clear_hold:
+                        continue
                 entry["clearing"] = True
                 if deliver(cond.clear):
+                    if key == "bilge":
+                        clock.mark(state, "bilge_cleared_up")
                     del state["alerts"][key]
                     persist()
             else:

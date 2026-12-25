@@ -319,6 +319,8 @@ class AlertTests(unittest.TestCase):
         self.assertIn("Shore power lost", h.texts()[1])
         h.io.ha = {"binary_sensor.bilge": "off", "binary_sensor.shore": "on"}
         h.run(60)
+        self.assertEqual(len(h.texts()), 3)                  # shore is back; bilge "off" must first stay off
+        h.run(alerts.BILGE_OFF_HOLD_S)
         self.assertEqual(len(h.texts()), 4)
 
     def test_component_down_is_held_down_and_cleared(self):
@@ -442,22 +444,26 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(h.state()["queued"], {})
 
     def test_cycling_alert_is_not_reannounced_within_thirty_minutes(self):
-        h = Harness(self, ALERT_BILGE_ENTITY="binary_sensor.bilge", HOME_ASSISTANT_TOKEN="t-12345")
-        h.io.ha = {"binary_sensor.bilge": "on"}
+        # Shore power, not the bilge: suppressing a renewed bilge alarm left "off again" as the owner's last
+        # message while it was on, so the bilge is now exempt (see BilgeCyclingTests).
+        h = Harness(self, ALERT_SHORE_POWER_ENTITY="binary_sensor.shore", HOME_ASSISTANT_TOKEN="t-12345")
+        h.io.ha = {"binary_sensor.shore": "off"}
         h.run()
+        h.run(60)                                             # shore power has a 60 s hold
         self.assertEqual(len(h.texts()), 1)
-        h.io.ha = {"binary_sensor.bilge": "off"}
+        h.io.ha = {"binary_sensor.shore": "on"}
         h.run(60)
         self.assertEqual(len(h.texts()), 2)
-        h.io.ha = {"binary_sensor.bilge": "on"}
+        h.io.ha = {"binary_sensor.shore": "off"}
         h.run(60)
         self.assertEqual(len(h.texts()), 2)
-        h.io.ha = {"binary_sensor.bilge": "off"}
+        h.io.ha = {"binary_sensor.shore": "on"}
         h.run(60)
         self.assertEqual(len(h.texts()), 2)
         self.assertEqual(h.state()["queued"], {})
-        h.io.ha = {"binary_sensor.bilge": "on"}
+        h.io.ha = {"binary_sensor.shore": "off"}
         h.run(1900)
+        h.run(60)
         self.assertEqual(len(h.texts()), 3)
 
     def test_per_chat_failures_are_recorded_and_offline_logs_one_line(self):
@@ -628,6 +634,8 @@ class AlertTests(unittest.TestCase):
         self.assertIn("bilge", h.state()["alerts"])
         h.io.ha = {"binary_sensor.bilge": "off"}
         h.run(60)
+        self.assertFalse(any("off again" in t for t in h.texts()))   # one off reading is not yet an all-clear
+        h.run(alerts.BILGE_OFF_HOLD_S)
         self.assertNotIn("bilge", h.state()["alerts"])
         self.assertTrue(any("off again" in t for t in h.texts()))
 
@@ -710,6 +718,7 @@ class AlertTests(unittest.TestCase):
         h.io.ha_status = None
         h.io.ha = {"binary_sensor.bilge": "off"}
         h.run(60)
+        h.run(alerts.BILGE_OFF_HOLD_S)                        # "off again" needs the bilge to stay off
         self.assertEqual(h.state()["alerts"], {})
         self.assertTrue(any("Bilge alert is working again: binary_sensor.bilge can be read." in t for t in h.texts()))
         self.assertTrue(any("off again" in t for t in h.texts()))
@@ -1215,3 +1224,51 @@ class StorageFailureTests(unittest.TestCase):
         unit = (ROOT / "systemd" / "vesselstack-alerts.service.in").read_text()
         self.assertIn("RuntimeDirectory=vesselstack-alerts\n", unit)
         self.assertIn("RuntimeDirectoryPreserve=yes\n", unit)
+
+
+class BilgeCyclingTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness(self, ALERT_BILGE_ENTITY="binary_sensor.bilge", HOME_ASSISTANT_TOKEN="t-12345")
+
+    def read(self, state, advance=60):
+        self.h.io.ha = {"binary_sensor.bilge": state}
+        self.h.run(advance)
+
+    def kinds(self):
+        return ["on" if "Bilge alarm" in t else "off" if "off again" in t else t for t in self.h.texts()]
+
+    def test_brief_off_then_on_never_leaves_off_as_the_last_message(self):
+        self.read("on", 0)
+        self.read("off")
+        for _ in range(45):
+            self.read("on")
+        self.assertEqual(self.kinds(), ["on"])
+
+    def test_on_again_after_an_off_message_is_announced_at_once(self):
+        self.read("on", 0)
+        self.read("off")
+        self.read("off", 300)
+        self.read("on")
+        self.assertEqual(self.kinds(), ["on", "off", "on"])
+
+    def test_pump_cycling_does_not_spam(self):
+        self.read("on", 0)
+        for _ in range(12):                                    # two hours: on 1 minute in every 10
+            for _ in range(9):
+                self.read("off")
+            self.read("on")
+        self.assertEqual(self.kinds(), ["on", "off", "on", "on"])   # the last one is the hourly reminder
+        for _ in range(32):
+            self.read("off")
+        self.assertEqual(self.kinds(), ["on", "off", "on", "on", "off"])
+
+    def test_off_must_be_continuous(self):
+        self.read("on", 0)
+        self.read("off")
+        self.read("off", 200)
+        self.read("unavailable")
+        self.read("off", 200)
+        self.read("off", 200)
+        self.assertEqual(self.kinds(), ["on"])
+        self.read("off", 100)
+        self.assertEqual(self.kinds(), ["on", "off"])
