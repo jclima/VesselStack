@@ -432,27 +432,40 @@ function knownAt() {
   if (age == null) return "";
   return `Showing what we knew at ${boatTime(new Date(lastStatusReceived - age * 1000))}.`;
 }
+const NO_CHECKS = "Nothing is being checked yet"; // the server's fixed wording
+let announcedHeadline = "";
+function headlineFor(data, stale) {
+  if (statusError) return [statusError === "unreachable" ? "Can't reach your boat" : "Boat checks are unavailable", "neutral"];
+  if (!data) return ["Checking your boat…", "neutral"];
+  // Green is only ever the server's all_clear, on data no older than 10 minutes.
+  if (data.all_clear === true && !stale) return ["Nothing needs attention", "clear"];
+  const has = severity => data.attention.some(item => item.severity === severity);
+  const tone = ["warning", "unknown", "notice"].find(has) || "neutral";
+  if (data.condition === NO_CHECKS) return [NO_CHECKS, tone];
+  const count = data.attention.length;
+  if (data.condition === "Needs attention") return [count === 1 ? "1 thing needs attention" : `${count} things need attention`, tone];
+  return ["Some checks are not reporting", tone];
+}
 function renderHeadline() {
   const seconds = statusSeconds();
   const stale = seconds != null && seconds > STALE_SECONDS;
-  const output = document.querySelector("#observation-age");
-  let headline = lastBoatStatus?.condition || "";
-  if (lastBoatStatus?.all_clear === true && !stale) headline = "Nothing needs attention";
-  if (stale && !lastBoatStatus.setup_guidance) headline = "Status needs refreshing";
-  if (statusError) headline = statusError === "unreachable" ? "Can't reach your boat" : "Boat checks are unavailable";
+  const [headline, tone] = headlineFor(lastBoatStatus, stale);
   document.querySelector("#boat-condition").textContent = headline;
+  document.querySelector("#overview-headline").dataset.tone = tone;
   const overview = document.querySelector("#owner-overview");
   overview.dataset.current = String(!statusError && !stale);
   document.querySelector("#refresh-status").textContent = statusError ? "Retry now" : "Refresh";
-  if (statusError) {
-    output.textContent = knownAt() || "Check that you are on the boat Wi-Fi or connected through your remote-access VPN.";
-  } else if (stale) {
-    output.textContent = knownAt();
-  } else {
-    output.textContent = seconds == null ? "Update time unavailable." : seconds < 60 ? "Updated just now." : `Updated ${readingAge(seconds)}.`;
+  let note = "";
+  if (statusError) note = knownAt() || (statusError === "unreachable" ? "Check that you are on the boat Wi-Fi or connected through your remote-access VPN." : "");
+  else if (stale) note = knownAt();
+  else if (lastBoatStatus) {
+    note = seconds == null ? "Update time unavailable." : seconds < 60 ? "Updated just now." : `Updated ${readingAge(seconds)}.`;
+    const checks = lastBoatStatus.reporting_count;
+    if (tone === "clear") note = `Based on ${checks} ${checks === 1 ? "check" : "checks"}. ${note}`;
   }
-  const detail = document.querySelector("#condition-detail");
-  detail.hidden = !detail.textContent || Boolean(statusError) || (stale && !lastBoatStatus.setup_guidance);
+  document.querySelector("#observation-age").textContent = note;
+  // Say the headline once when it changes, not on every refresh.
+  if ((lastBoatStatus || statusError) && headline !== announcedHeadline) { announce(headline); announcedHeadline = headline; }
 }
 function ageText() {
   if (!lastBoatStatus) return;
@@ -549,8 +562,7 @@ function renderSetupReadings(cards) {
 
 function renderStatusAttention(attention, data) {
   attention.replaceChildren();
-  const heading = document.querySelector("#owner-attention-heading");
-  heading.hidden = attention.hidden = !data.attention.length;
+  attention.hidden = !data.attention.length;
   if (!data.attention.length) return;
   const homeAssistant = homeAssistantDestination(data.home_assistant);
   let showHomeAssistantHelp = false;
@@ -559,18 +571,28 @@ function renderStatusAttention(attention, data) {
     const row = document.createElement("div");
     row.className = "owner-issue";
     row.dataset.severity = item.severity;
-    const text = document.createElement("p");
-    text.textContent = `${item.label}: ${item.reason}`;
+    const copy = document.createElement("div");
+    const label = document.createElement("strong");
+    label.textContent = item.label;
+    const reason = document.createElement("p");
+    reason.textContent = item.reason; // may quote Signal K text
     const lastKnown = document.createElement("span");
     lastKnown.className = "last-known";
     lastKnown.textContent = "Last known";
-    text.appendChild(lastKnown);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Explain";
-    button.dataset.statusFocus = JSON.stringify(["explain", key]);
-    button.addEventListener("click", () => ask(item.prompt || `Explain this boat status: ${item.label}: ${item.reason}`));
-    row.append(text, button);
+    copy.append(label, reason, lastKnown);
+    row.appendChild(copy);
+    const action = (name, description, focus, run) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.setAttribute("aria-label", description);
+      button.dataset.statusFocus = JSON.stringify([focus, key]);
+      button.addEventListener("click", run);
+      row.appendChild(button);
+    };
+    if (item.prompt) action("Explain", `Explain ${item.label}`, "explain", () => ask(item.prompt));
+    // An overdue job is the one notice about maintenance; it opens the job list.
+    if (item.label === "Maintenance" && item.severity === "notice") action("Open jobs", "Open maintenance jobs", "jobs", openInsights);
     if (HOME_ASSISTANT_PATHS.includes(item.path)) {
       if (homeAssistant.url) {
         const link = document.createElement("a");
@@ -605,13 +627,9 @@ function renderBoatStatus(data) {
   overview.dataset.connection = "connected";
   document.querySelector("#signed-out-card").hidden = true;
   const cards = Array.isArray(data.cards) ? data.cards : [];
-  // The Boat card already represents the Boat health alert.
-  const reportingCount = cards.filter(card => ["normal", "ok"].includes(card.tone)).length
-    + (data.alerts || []).filter(alert => alert.label !== "Boat health" && alert.severity === "ok").length;
-  const clear = data.all_clear === true;
   const detail = document.querySelector("#condition-detail");
-  detail.textContent = data.setup_guidance || (clear
-    ? `Based on ${reportingCount} reading${reportingCount === 1 ? "" : "s"}. Boat Chat only knows about what is set up.` : "");
+  detail.textContent = data.setup_guidance || "";
+  detail.hidden = !detail.textContent;
   if (JSON.stringify(previous?.cards) !== JSON.stringify(data.cards)) {
     renderSetupReadings(cards);
     renderStatusCards(cards);
@@ -648,16 +666,16 @@ function clearDeviceStatus(message) {
   const signedOut = connectionState === "disconnected";
   overview.dataset.connection = signedOut ? "disconnected" : "offline";
   document.querySelector("#signed-out-card").hidden = !signedOut;
-  const unreachable = statusError === "unreachable";
-  document.querySelector("#boat-condition").textContent = signedOut ? "Connect to your boat" : unreachable ? "Can't reach your boat" : "Boat checks are unavailable";
-  document.querySelector("#observation-age").textContent = signedOut ? message
-    : "Check that you are on the boat Wi-Fi or connected through your remote-access VPN.";
-  document.querySelector("#refresh-status").textContent = signedOut ? "Refresh" : "Retry now";
-  overview.dataset.current = "false";
+  if (signedOut) {
+    announcedHeadline = "";
+    document.querySelector("#boat-condition").textContent = "Connect to your boat";
+    document.querySelector("#observation-age").textContent = message;
+    document.querySelector("#refresh-status").textContent = "Refresh";
+    overview.dataset.current = "false";
+  } else renderHeadline();
   if (connectionState === "disconnected") {
     clearRoute();
   }
-  document.querySelector("#owner-attention-heading").hidden = true;
   document.querySelector("#condition-detail").hidden = true;
   document.querySelector("#condition-detail").textContent = "";
   document.querySelector("#setup-readings").hidden = true;
@@ -1498,8 +1516,9 @@ document.querySelector("#capabilities-open").addEventListener("click", async () 
 document.querySelector("#capabilities-close").addEventListener("click",()=>capabilitiesDialog.close());
 document.querySelector("#about-open").addEventListener("click",()=>aboutDialog.showModal());
 document.querySelector("#about-close").addEventListener("click",()=>aboutDialog.close());
-document.querySelector("#insights-open").addEventListener("click",()=>{insightsDialog.showModal();loadInsights();});
-document.querySelector("#maintenance-open").addEventListener("click",()=>{insightsDialog.showModal();loadInsights();});
+function openInsights() { insightsDialog.showModal(); loadInsights(); }
+document.querySelector("#insights-open").addEventListener("click", openInsights);
+document.querySelector("#maintenance-open").addEventListener("click", openInsights);
 document.querySelector("#insights-close").addEventListener("click",()=>insightsDialog.close());
 
 setInterval(async()=>{if(localStorage.getItem("boatChatBrowserAlerts")!=="on") return; const token=accessCode(); if(accessTokenRequired && !hasAccess()) return; try {const response=await fetch("/api/insights",{headers:{"X-Boat-Chat-Token":token}}); if(response.ok) processProactiveAlerts(await response.json());} catch(error) { /* Retry on the next interval. */ }},60000);

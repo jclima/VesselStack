@@ -19,7 +19,7 @@
             <p>Ask questions about your boat, answered from its own recorded data.</p></div>
           </div>
           <div class="header-actions">
-            <div class="status-stack" aria-live="polite" aria-label="Connection status">
+            <div class="status-stack" aria-label="Connection status">
               <div id="status" class="status" hidden>Starting</div>
             </div>
             <div class="view-toggle" role="group" aria-label="View">
@@ -48,17 +48,17 @@
           <button data-prompt="What can you help me with?">What can I ask?</button>
         </div>
 
-        <section id="owner-overview" class="owner-overview" data-connection="disconnected" aria-label="Boat overview">
-          <div id="signed-out-card" class="signed-out-card"><p>Connect to see your boat.</p><button id="owner-connect" type="button">Connect</button></div>
-          <div class="overview-heading"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Connect to your boat</h2></div></div>
+        <section id="owner-overview" class="owner-overview" data-connection="loading" aria-label="Boat overview">
+          <div id="signed-out-card" class="signed-out-card" hidden><p>Connect to see your boat.</p><button id="owner-connect" type="button">Connect</button></div>
+          <div id="overview-headline" class="overview-heading" data-tone="neutral"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Checking your boat…</h2></div></div>
           <p id="condition-detail" class="condition-detail" hidden></p>
           <div class="overview-meta">
-            <p id="observation-age" role="status">Connect this device to see your boat’s readings.</p>
+            <p id="observation-age"></p>
             <div class="overview-controls"><button id="refresh-status" type="button">Refresh</button></div>
           </div>
+          <div id="owner-attention" role="group" aria-label="Needs attention" hidden></div>
           <section id="boat-status-strip" class="boat-status-strip" aria-label="Boat observations" hidden></section>
           <details id="setup-readings" class="setup-readings" hidden><summary id="setup-readings-summary"></summary><ul id="setup-readings-list"></ul><p>Open Boat data in the Control Panel.</p></details>
-          <h3 id="owner-attention-heading" hidden>Needs attention</h3><div id="owner-attention" hidden></div>
           <h3>What would you like to do?</h3>
           <div class="owner-actions">
             <button data-prompt="Give me a full departure readiness briefing for today">Prepare for an outing</button>

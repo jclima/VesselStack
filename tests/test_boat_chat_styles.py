@@ -59,7 +59,6 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
     def test_setup_guidance_replaces_empty_attention_copy(self) -> None:
         self.assertIn("data.setup_guidance", APP)
         self.assertIn("detail.textContent = data.setup_guidance", APP)
-        self.assertIn("heading.hidden = attention.hidden = !data.attention.length", APP)
 
     def test_safety_statement_is_available_in_about(self) -> None:
         statement = "VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data."
@@ -99,9 +98,7 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
         self.assertIn('Open Boat data in the Control Panel', INDEX)
 
     def test_overview_attention_and_condition_copy_are_scoped(self) -> None:
-        self.assertIn('heading.hidden = attention.hidden = !data.attention.length', APP)
         self.assertIn('Nothing needs attention', APP)
-        self.assertIn('Boat Chat only knows about what is set up.', APP)
         self.assertIn('Updated just now.', APP)
         self.assertIn('Individual sensors may report less often.', INDEX)
 

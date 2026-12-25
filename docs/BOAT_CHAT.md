@@ -154,15 +154,24 @@ If the boat cannot be reached, Overview says **Can't reach your boat**, shows wh
 when, marks readings **Last known** and offers **Retry now**. Nothing is shown in green. A reading
 set older than 10 minutes is also marked **Last known**.
 
-- **Nothing needs attention** tells you what the check covered. For example,
-  with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
-- A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`,
-  always shows **Needs attention**. So do overdue maintenance jobs, listed after boat faults.
-- **Status incomplete** means something could not be read (including Signal K notifications, the
-  bilge check or the maintenance list), readings are old, or no check is reporting.
-- **Nothing is being checked yet** means you need to set up checks first.
-- **Not reporting** means equipment sent readings before and has gone quiet.
-  **Needs attention** appears only when there is something to check.
+Overview has one headline, with the list of what needs attention above the reading cards.
+
+| Headline | Meaning |
+|---|---|
+| **Nothing needs attention** | The only green state: the server reports `all_clear` and the data is no older than 10 minutes. For example, with fictional data, “Based on 8 checks. Updated just now.” |
+| **2 things need attention** | Every item in the list is counted, as the Control Panel counts them |
+| **Some checks are not reporting** | Something could not be read, readings are old, or no check is reporting |
+| **Nothing is being checked yet** | Set up checks first. The server says how |
+| **Checking your boat…** | The first check is still running |
+| **Boat checks are unavailable** | The server answered with an error |
+| **Can't reach your boat** | No answer from the server |
+
+Each row shows what it is and why. **Explain** asks about it when the server supplies a question.
+An overdue-job row has **Open jobs**. The colour follows the most severe item: a boat fault
+(`warning`) is amber, a notice such as an overdue job is not, and unconfirmed items are neutral.
+A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`, always
+needs attention. **Not reporting** means equipment sent readings before and has gone quiet. Screen
+readers hear the headline when it changes, not at every refresh.
 
 #### Status fields (`GET /api/status`)
 
