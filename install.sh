@@ -1933,6 +1933,16 @@ telemetry_sample_was_active=0
 telemetry_indexer_was_active=0
 if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then telemetry_sample_was_active=1; fi
 if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then telemetry_indexer_was_active=1; fi
+# Boat Chat and Telegram are stopped for the owner data import further down; the same trap brings back
+# what was running when the run fails or does not start the services.
+chat_was_active=0
+telegram_was_active=0
+case "$(systemctl show -p ActiveState --value vesselstack-chat.service 2>/dev/null || true)" in
+    active|activating|reloading) chat_was_active=1 ;;
+esac
+case "$(systemctl show -p ActiveState --value vesselstack-chat-telegram.service 2>/dev/null || true)" in
+    active|activating|reloading) telegram_was_active=1 ;;
+esac
 restore_telemetry_on_exit() {
     local rc=$?
     if ! rm -rf -- "$STAGING_DIR" ${PLUGIN_STAGE:+"$PLUGIN_STAGE"}; then
@@ -1943,6 +1953,8 @@ restore_telemetry_on_exit() {
     if [ "$rc" -ne 0 ] || [ "$START" -eq 0 ]; then
         if [ "$telemetry_sample_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-sample.timer 2>/dev/null || true; fi
         if [ "$telemetry_indexer_was_active" -eq 1 ]; then systemctl start vesselstack-telemetry-indexer.timer 2>/dev/null || true; fi
+        if [ "$chat_was_active" -eq 1 ]; then systemctl start vesselstack-chat.service 2>/dev/null || true; fi
+        if [ "$telegram_was_active" -eq 1 ]; then systemctl start vesselstack-chat-telegram.service 2>/dev/null || true; fi
     fi
     return "$rc"
 }
@@ -2019,6 +2031,9 @@ install_marker_finish() {
     fi
 }
 install_marker_begin
+# A first installation, also one resumed after a failure, and never one run by a restore.
+install_fresh=0
+if grep -qx 'from=none' "$INSTALL_MARKER" && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then install_fresh=1; fi
 
 if [ "$START" -eq 1 ]; then
     # Reconcile before managed data ownership repair or native installation can
@@ -3037,6 +3052,7 @@ if [ "$TELEGRAM_ENABLE" = true ]; then
     systemctl enable vesselstack-chat-telegram.service
 else
     systemctl disable vesselstack-chat-telegram.service 2>/dev/null || true
+    telegram_was_active=0
 fi
 if [ "$TELEMETRY_INDEXER_ENABLE" = true ]; then
     systemctl enable vesselstack-telemetry-indexer.timer
@@ -3336,6 +3352,15 @@ env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/conf
 # state directory exists, as the service user (see scripts/memory-index.sh). `ensure` is
 # idempotent, so a re-run or an upgrade only rebuilds when the bundled knowledge changed.
 # A failure is loud but never aborts the installation (doctor reports it too).
+# "ensure" also imports chats and other owner data from the older file. The running Boat Chat and Telegram
+# are of the previous release and would keep writing there, so they are stopped first. They start again
+# below with --start, and from the EXIT trap otherwise.
+for unit in vesselstack-chat-telegram.service vesselstack-chat.service; do
+    if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
+        continue
+    fi
+    systemctl stop "$unit"
+done
 if ! "$SCRIPT_DIR/scripts/memory-index.sh" "$VESSELSTACK_ROOT/config/vesselstack.env" ensure; then
     echo "WARN: the Boat Chat memory index could not be built, so Boat Chat will report 'not ready' (and 'vesselstackctl doctor' will fail)." >&2
     echo "WARN: build it manually with: sudo vesselstackctl reindex" >&2
@@ -3753,10 +3778,68 @@ ha_influx_installer_check() {
 }
 ha_influx_installer_check || true
 
+# BEGIN account-setup
+# Home Assistant and managed Signal K give the owner account to whoever opens them first. On a first
+# installation with someone at the keyboard, the installer's last question waits for those accounts, with a
+# way to carry on without them. Every other run (unattended, update, restore) only warns. It asks
+# `vesselstackctl claim`, never creates anything and never fails the installation.
+# Argument: 1 for a first installation.
+account_setup_step() {
+    local fresh=${1:-0} ctl=${VESSELSTACK_CTL:-${SYSTEM_ROOT:-}/usr/local/sbin/vesselstackctl}
+    local attempts=${VESSELSTACK_FIRSTRUN_ATTEMPTS:-12} delay=${VESSELSTACK_FIRSTRUN_DELAY:-5}
+    local exposed=0 ask=0 rc=0 i=0 answer report
+    # Only services that others on the network can reach are worth stopping for.
+    [ "$SECURE_APP_ACCESS" != true ] || return 0
+    case "$SIGNALK_MODE" in docker|native) exposed=1 ;; esac
+    if ! component_disabled homeassistant; then
+        case "$HOMEASSISTANT_BIND_ADDRESS" in 127.*|localhost|::1) ;; *) exposed=1 ;; esac
+    fi
+    [ "$exposed" -eq 1 ] && [ -x "$ctl" ] || return 0
+    account_claim() {
+        rc=0
+        report=$(env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+            VESSELSTACK_SYSTEM_ROOT="${SYSTEM_ROOT:-}" "$ctl" claim 2>&1) || rc=$?
+    }
+    account_claim
+    if [ "$fresh" -eq 1 ] && vs_prompt_open; then ask=1; fi
+    if [ "$ask" -eq 1 ]; then
+        # 2 = no answer yet: Home Assistant can take a while on its first start.
+        while [ "$rc" -eq 2 ] && [ "$i" -lt "$attempts" ]; do
+            i=$((i + 1))
+            sleep "$delay"
+            account_claim
+        done
+        i=0
+        while [ "$rc" -ne 0 ] && [ "$i" -lt 20 ]; do
+            i=$((i + 1))
+            printf '\nLast step: create the owner accounts\n%s\n' "$report"
+            printf 'Create them now from a phone or computer on this network, then press Enter to check again.\n'
+            printf 'To finish without them, type continue: '
+            # End of input or no answer in time carries on; the warning below still says what is open.
+            answer=
+            IFS= read -r -t "${VESSELSTACK_PROMPT_TIMEOUT:-300}" -u "$VS_PROMPT_FD" answer || { echo; break; }
+            [ "${answer%$'\r'}" != continue ] || break
+            account_claim
+        done
+        vs_prompt_close
+    fi
+    case "$rc" in
+        0) [ "$ask" -eq 0 ] || printf '%s\n' "$report" ;;
+        1)
+            printf '\n!!! WARNING: OWNER ACCOUNTS ARE MISSING !!!\n%s\n' "$report" >&2
+            printf 'Anyone on this network can take control of these services. Create the accounts now; check with: sudo vesselstackctl claim\n' >&2 ;;
+        *)
+            [ "$fresh" -eq 0 ] || printf '\nWARNING: could not confirm that the owner accounts exist. Check with: sudo vesselstackctl claim\n' >&2 ;;
+    esac
+    return 0
+}
+# END account-setup
+
 if [ "$START" -eq 1 ]; then
     firstrun_ha_enabled=true
     component_disabled homeassistant && firstrun_ha_enabled=false
     firstrun_account_check "$SIGNALK_MODE" "$SIGNALK_URL" "$firstrun_ha_enabled" "$HOME_ASSISTANT_URL" "${VESSELSTACK_DATA:-}" || true
+    account_setup_step "$install_fresh"
     signalk_token_kickoff "$SIGNALK_MODE" "$SIGNALK_URL" "${SIGNALK_READ_TOKEN:+set}" || true
     if [ "$firstrun_ha_enabled" = true ]; then
         echo "Optional: ready-made Home Assistant sensors and a dashboard for this boat: sudo vesselstackctl ha-setup plan (then apply). Never run automatically."
