@@ -5,9 +5,12 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
 
+// A promise that never settles would end the run early with status 0, so require reaching the end.
+let finished = false;
+process.on('exit', (code) => { if (!finished && !code) { console.error('UI checks stopped before the end'); process.exitCode = 1; } });
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
 class FakeEl {
@@ -20,13 +23,15 @@ class FakeEl {
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   append(...items) { items.forEach((item) => this.children.push(item)); }
   appendChild(item) { this.children.push(item); return item; }
-  replaceChildren(...items) { this.children = items; }
+  // Like the DOM: anything that is not a node becomes text, so a stray null reads "null".
+  replaceChildren(...items) { this.children = items.map((item) => (item && item.nodeType ? item : new FakeText(item))); }
   replaceWith() {}
   closest() { return null; }
   find(predicate, out = []) { if (predicate(this)) out.push(this); this.children.forEach((child) => child.find && child.find(predicate, out)); return out; }
 }
 class FakeText { constructor(text) { this.nodeType = 3; this.data = String(text); } get textContent() { return this.data; } }
 const allText = (element) => element.textContent;
+const serviceText = () => node('#service-line').children.map((part) => part.textContent).join('|');
 const makeNode = () => ({
   value: '', checked: false, disabled: false, textContent: '', hidden: false, className: '', innerHTML: '', dataset: {}, open: false,
   classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
@@ -99,15 +104,28 @@ assert.equal((html.match(/id="sb-apply"/g) || []).length, 1, 'exactly one Apply 
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
+['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Repair'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
+// The phone dock is Home, Boat data, Apps, More; every old tab id stays, so links and hashes keep working.
+assert.deepEqual([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/data-tab="([a-z]+)"/g)].map((match) => match[1]), ["home", "setup", "apps"]);
+for (const id of ["home", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
+assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S]*<section id="maintenance"/, "restore commands live with Backups");
+assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
-assert.match(html, /id="home-measurement"[\s\S]*id="band"[\s\S]*<details id="systems">/);
+assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"[\s\S]*id="band"/);
+assert.doesNotMatch(html.slice(html.indexOf('<section id="home"'), html.indexOf('<section id="apps"')), /component-grid|id="systems"/, 'Home has no service grid');
+assert.match(html.slice(html.indexOf('<section id="apps"')), /id="other-services"[\s\S]*id="component-grid"/);
+// The fake page answers any selector, so check here that every id the scripts look up really exists.
+{
+  const scripts = appSource + fs.readFileSync('control-panel/static/owner-setup.js', 'utf8') + fs.readFileSync('control-panel/static/first-run.js', 'utf8');
+  const looked = new Set([...scripts.matchAll(/\$\("#([A-Za-z][\w-]*)/g)].map((match) => match[1]));
+  const missing = [...looked].filter((id) => !id.startsWith("setting-") && !new RegExp(`id(="|: ")${id}"`).test(html + scripts) && !scripts.includes(`.id = "${id}"`));
+  assert.deepEqual(missing, [], 'no script looks up an id that nothing creates');
+}
 assert.match(html, /id="home-title"[^>]*>Home<\/h1>/);
 assert.doesNotMatch(html, /home-apps-shortcut/);
 assert.match(appSource, /#home-title"\)\.textContent = data\.boat_name \|\| "Home"/);
 assert.match(appSource, /class="band-icon"/);
-assert.match(appSource, /data-systems-open/);
 assert.doesNotMatch(html + appSource, /component-search|data-component-filter|component-note|lan all|—/);
 assert.match(html, /Sign out and forget this device/);
 assert.match(html, /<p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account./);
@@ -131,7 +149,7 @@ assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom ret
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
-assert.match(appSource, /restorable = item\.restorable === true/);
+assert.match(appSource, /item\.restorable === true/);
 assert.match(appSource, /\["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
@@ -662,6 +680,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     { id: 'ais-catcher', label: 'AIS-catcher', description: 'AIS', section: 'AIS receiver', manageable: false, enabled: true, state: 'unknown', status: 'unknown' },
     { id: 'control-panel', label: 'Control Panel', status: 'running' },
   ];
+  const appsBefore = ui.state.apps.items; ui.state.apps.items = [];
   ui.renderComponents(comps, true);
   const grid = node('#component-grid').innerHTML;
   assert.match(grid, /<h3>AIS-catcher<\/h3>/); assert.match(grid, /<h3>Telegram chat bot<\/h3>/); assert.match(grid, /<h3>SocketCAN<\/h3>/);
@@ -674,12 +693,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.doesNotMatch(grid, /data-verb="remove"[^>]*>Remove/, 'no Remove button, only the menu');
   assert.match(grid, /aria-label="More actions for Grafana"/);
   assert.doesNotMatch(grid, /aria-label="More actions for (Telegram|SocketCAN|AIS)/, 'only core services can be disabled');
-  assert.equal(node('#systems').open, true);
-  assert.equal(node('#systems-summary').textContent, 'Check your systems');
-  node('#systems').open = false;
+  assert.equal(node('#service-line').className, 'service-line warn');
   ui.renderComponents(comps);
-  assert.equal(node('#systems').open, false, 'polling respects a manual collapse');
-  assert.match(node('#band').innerHTML, /1 of 3 stopped/);
+  assert.match(serviceText(), /is stopped/);
   ui.state.menuOpen = 'grafana'; ui.renderComponents(comps, true);
   assert.match(node('#component-grid').innerHTML, /removes its container and marks it disabled/, 'the menu explains what Disable does');
   ui.state.menuOpen = null;
@@ -690,12 +706,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.renderComponents([{ id: 'socketcan', label: 'SocketCAN', manageable: false, enabled: true, state: 'active', status: 'running' }], true);
   assert.doesNotMatch(node('#component-grid').innerHTML, /Add component|Remove|Retry removal|data-verb="add"/, 'hardware never offers membership actions');
   ui.renderComponents([{ id: 'a', label: 'A', status: 'running' }, { id: 'b', label: 'B', status: 'running' }], true);
-  assert.equal(node('#systems-summary').textContent, 'All systems running');
-  assert.equal(node('#systems').open, false);
-  assert.match(node('#band').innerHTML, /2 running/);
-  node('#systems').open = true;
+  assert.equal(node('#service-line').className, 'service-line good');
+  assert.match(serviceText(), /All 2 services are running/);
   ui.renderComponents(ui.state.components);
-  assert.equal(node('#systems').open, true, 'polling respects a manual expansion');
 
   // Existing Signal K is an external, read-only component. Its status is
   // intentionally distinct from managed service actions and labels.
@@ -710,13 +723,28 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(external, /Alerts[\s\S]*Turn on in Settings/);
   assert.match(external, /data-configure-section="Configure"/);
   assert.doesNotMatch(external, /data-verb="(?:start|stop|restart|add|remove|update)"|data-more=/);
-  assert.equal(node('#systems-summary').textContent, 'All systems running');
-  assert.doesNotMatch(node('#band').innerHTML, /stopped/);
+  assert.equal(node('#service-line').className, 'service-line good');
+  assert.doesNotMatch(serviceText(), /stopped/);
   ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'unknown', description: 'Signal K could not be verified.', section: 'Configure' }], true);
   external = node('#component-grid').innerHTML;
   assert.match(external, /status unknown">Not verified/);
   assert.match(external, /data-configure-section="Configure"/);
-  assert.equal(node('#systems-summary').textContent, 'Check your systems');
+  assert.equal(node('#service-line').className, 'service-line warn');
+
+  // Apps carries the services that have an app entry; the rest, and any without a Start there, keep a card.
+  Object.assign(ui.state.apps, { view: 'installed', selected: null, loading: false });
+  ui.state.apps.items = [{ id: 'grafana', status: 'stopped' }, { id: 'signalk', status: 'external' }, { id: 'influxdb', status: 'unknown' }];
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped' }, { id: 'signalk', label: 'Signal K (Docker)', status: 'running' },
+    { id: 'influxdb', label: 'InfluxDB', status: 'unknown' }, { id: 'firewall', label: 'Network firewall', status: 'running' }], true);
+  const others = node('#component-grid').innerHTML;
+  assert.doesNotMatch(others, /<h3>Grafana<\/h3>/);
+  assert.match(others, /<h3>Signal K \(Docker\)<\/h3>[\s\S]*<h3>InfluxDB<\/h3>[\s\S]*<h3>Network firewall<\/h3>/);
+  assert.equal(node('#other-services').hidden, false);
+  // A crash-looping service is "starting" in Apps, with no actions there, so its card keeps Stop.
+  ui.state.apps.items = [{ id: 'grafana', status: 'starting' }];
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'running', manageable: true }], true);
+  assert.match(node('#component-grid').innerHTML, /<h3>Grafana<\/h3>[\s\S]*data-verb="stop"/);
+  ui.state.apps.items = [];
 
   // Rendered diagnostics never expose raw systemctl text, regardless of which
   // server field supplied it; deliberate safe messages remain unchanged.
@@ -731,6 +759,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#component-grid').innerHTML, /VesselStack could not check this system/);
   ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped', detail: 'This system is not installed.' }], true);
   assert.match(node('#component-grid').innerHTML, /This system is not installed\./);
+  ui.state.apps.items = appsBefore;
 
   // ---- result banner -----------------------------------------------------------
   ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }];
@@ -853,7 +882,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(node('#toast-close').hidden, false, 'error toast offers a dismiss button');
   ui.toast('Fine'); assert.equal(node('#toast-close').hidden, true);
   assert.match(css, /#toast button\{min-height:44px/, 'toast Dismiss is a 44px target');
-  assert.match(css, /#systems>summary\{[^}]*min-height:56px/, "Systems summary has a large touch target");
 
   // ---- updates --------------------------------------------------------------
   ui.state.busy = false; ui.state.installedVersion = '0.6.0'; ui.state.releaseChecked = false; ui.state.releases = [];
@@ -987,7 +1015,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(ui.state.notices.offline.text, /Still trying every 15 seconds; press Retry now/);
   assert.doesNotMatch(appSource, /reconnectAttempts <= 5/, 'no hard stop after five attempts');
   assert.match(appSource, /window\.addEventListener\("online", reconnectNow\)/, 'regaining the network reconnects at once');
-  assert.match(appSource, /visibilitychange", \(\) => \{ if \(!document\.hidden\) reconnectNow\(\)/, 'waking the page reconnects even while busy');
+  assert.match(appSource, /visibilitychange", \(\) => \{\s*if \(!document\.hidden\) \{[^}]*reconnectNow\(\)/, 'waking the page reconnects even while busy');
   assert.match(ui.state.notices.offline.text, /Can't reach the boat computer/); assert.doesNotMatch(JSON.stringify(ui.state.notices), /Unlock button|Use Unlock/);
   ui.state.bootId = null;
   fetchImpl = () => Promise.resolve(ok({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, installed_version: '0.6.0', running_version: '0.6.0', boot_id: 'b1', boat_name: 'Example Vessel', backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) }, restart_needed: false }));
@@ -1741,11 +1769,25 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(requests.length, 0, 'a malformed code is not sent');
     // The QR renders as one SVG path built by DOM calls only.
     const host = node('#pair-result');
+    const hostText = () => host.children.map((child) => child.textContent).join(' ');
     ui.renderPairing({ url: 'http://boat.local:8780/#pair=ABCDEFGHJK', code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1, 0], [0, 1]], for: 'panel', admin: false, tunnel: false });
     const svg = host.children.find((child) => child.tagName === 'svg');
     assert.equal(svg.getAttribute('viewBox'), '-2 -2 6 6');
     assert.equal(svg.children[1].getAttribute('d'), 'M0 0h1v1h-1zM1 1h1v1h-1z');
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
+    assert.doesNotMatch(hostText(), /null|undefined/);
+    const link = { code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1]], for: 'panel', admin: false };
+    for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: true, url: 'http://boat.local:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
+      ui.renderPairing(local);
+      assert.equal(host.children.some((child) => child.tagName === 'svg'), false, 'no QR code for an address a phone cannot open');
+      assert.doesNotMatch(hostText(), /127\.0\.0\.1|null/);
+      assert.match(hostText(), /A phone can't open this yet/);
+      assert.match(hostText(), local.for === 'chat' ? /Change the Boat Chat address/ : /Set up secure access/);
+    }
+    ui.state.signin = { devices: [], passphraseSet: true, via: 'token' };
+    node('#signin-root').replaceChildren = function replaceChildren(...items) { FakeEl.prototype.replaceChildren.apply(this, items); };
+    ui.renderSignIn();
+    assert.equal(node('#signin-root').children.map((child) => child.textContent).join(''), 'No devices are signed in with a passphrase.');
     ui.lock(true);
   }
   // A copy can only be recovered after verification on a protected connection.
@@ -1774,20 +1816,93 @@ ui.state.configApply = null; ui.updateConfigStatus();
     listing.restore_state = 'succeeded';
     await ui.loadBackups();
     assert.match(node('#backup-protection-status').innerHTML, /Last recovery completed/);
+    const history = () => node('#backup-history').innerHTML;
+    assert.match(history(), /data-backup-action="restore-open"[^>]*>Restore…/);
+    assert.match(history(), /<summary>More<\/summary>[\s\S]*data-backup-action="verify"[\s\S]*"download"[\s\S]*"delete"/);
     await ui.backupAction('restore', row.id);
-    assert.equal(requests.length, 0);
-    await ui.backupAction('verify', row.id);
+    assert.equal(requests.length, 0, 'no restore without the flow');
+    node('#toast-text').textContent = '';
+    await ui.backupAction('restore-open', row.id);
+    assert.equal(node('#toast-text').textContent, '', 'no toast over the next step of a restore');
     assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
-    assert.match(node('#backup-history').innerHTML, /Automatic copy/);
-    assert.match(node('#backup-history').innerHTML, /data-backup-action="restore"/);
+    assert.match(history(), /data-backup-action="restore-backup"/);
+    assert.doesNotMatch(history(), /data-backup-action="restore"/, 'a fresh backup comes before the restore');
+    // Not awaited: without the gate this would sit in the typed confirmation.
+    const realCreate = context.document.createElement;
+    let asked = 0;
+    context.document.createElement = (tag) => { if (tag === 'dialog') asked += 1; return realCreate(tag); };
+    ui.backupAction('restore', row.id); await tick(); await tick();
+    context.document.createElement = realCreate;
+    assert.equal(asked, 0, 'a verified copy still needs the fresh backup before RESTORE is asked for');
+    // The fresh backup: only a finished, successful one moves on.
+    for (const [state, expected] of [['failed', /restore-backup[\s\S]*/], ['succeeded', /data-backup-action="restore"/]]) {
+      const pending = { baselineId: 7, operationId: 8, label: 'backup' };
+      Object.assign(ui.state.backups.restore, { step: 'backing', pending });
+      ui.state.pendingOperation = pending;
+      ui.renderOperation({ id: 8, label: 'backup', state: 'running' });
+      assert.equal(ui.state.backups.restore.step, 'backing');
+      ui.renderOperation({ id: 8, label: 'backup', state, exit_code: state === 'succeeded' ? 0 : 1, verified: state === 'succeeded', phase: 'complete' });
+      await tick(); await tick();
+      assert.match(history(), expected);
+      assert.equal(ui.state.backups.restore.step, state === 'succeeded' ? 'confirm' : 'backup');
+      ui.state.busy = false; ui.state.operationRunning = false;
+    }
+    // Focus: the step's button, never the flow around it, and a redraw of the same step leaves it alone.
+    {
+      const box = node('#backup-history'), was = context.document.activeElement, focused = [];
+      const target = (name) => ({ focus: (options) => focused.push([name, options?.preventScroll]) });
+      // Like a browser, a selector list answers with the first in the page: the flow, not its button.
+      box.querySelector = (selector) => target(!selector.includes(', ') && selector.includes('restore-actions') ? 'action' : 'flow');
+      context.document.activeElement = null;
+      ui.renderBackups();
+      assert.deepEqual(focused, [], 'the same step takes no focus from elsewhere on the page');
+      ui.state.backups.restore.drawn = 'backing';
+      ui.renderBackups();
+      assert.deepEqual(focused, [['action', true]], 'a new step focuses its button without scrolling');
+      // A reload blanks the list; focus that was in the flow comes back with it.
+      box.contains = () => true;
+      ui.state.backups.loading = true; ui.renderBackups();
+      box.contains = () => false; ui.state.backups.loading = false; focused.length = 0; ui.renderBackups();
+      assert.deepEqual(focused, [['action', false]], 'and is scrolled to, clear of the dock');
+      delete box.querySelector; delete box.contains;
+      context.document.activeElement = was;
+    }
+    // A refused backup gives the server's reason inside the flow, with no toast over the button.
+    {
+      const flow = ui.state.backups.restore, realFetch = fetchImpl, dialog = node('#confirm-dialog'), realShow = dialog.showModal, realValue = dialog.returnValue;
+      Object.assign(flow, { step: 'backup', error: '' });
+      fetchImpl = async (path) => (path === '/api/action' ? { ok: false, status: 409, json: async () => ({ error: 'Another job is running.' }) } : ok({ default_ok: true }));
+      dialog.showModal = () => { dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
+      node('#toast-text').textContent = '';
+      await ui.backupAction('restore-backup', row.id); await tick(); await tick();
+      assert.equal(flow.step, 'backup');
+      assert.equal(flow.error, 'Another job is running.');
+      assert.equal(node('#toast-text').textContent, '');
+      fetchImpl = realFetch; ui.state.busy = false; ui.state.operationRunning = false;
+      dialog.showModal = realShow; dialog.returnValue = realValue;
+    }
+    // A lost reply reconciles with whatever job ran next; only a backup unlocks Restore.
+    const lost = { baselineId: 8, operationId: null, label: 'backup' };
+    Object.assign(ui.state.backups.restore, { step: 'backing', pending: lost });
+    ui.state.pendingOperation = lost;
+    ui.renderOperation({ id: 9, label: 'apply', state: 'succeeded', exit_code: 0, phase: 'complete' });
+    await tick(); await tick();
+    assert.equal(ui.state.backups.restore.step, 'backup');
+    ui.state.busy = false; ui.state.operationRunning = false;
+    await ui.backupAction('restore-cancel', row.id);
+    assert.doesNotMatch(history(), /restore-flow/);
     listing.secure = false;
     await ui.loadBackups();
-    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action/);
+    assert.doesNotMatch(history(), /data-backup-action="(?:verify|download|delete|restore)"/);
+    await ui.backupAction('restore-open', row.id);
+    assert.match(history(), /not protected[\s\S]*data-anchor="secure-app-access"/);
+    assert.equal(requests.length, 1, 'nothing is sent from an unprotected connection');
+    await ui.backupAction('restore-cancel', row.id);
     listing.secure = true;
     row.restorable = false;
     await ui.loadBackups();
-    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action="restore"/);
-    assert.match(node('#backup-history').innerHTML, /boat computer/);
+    assert.doesNotMatch(history(), /data-backup-action="restore/);
+    assert.match(history(), /boat computer/);
   }
 
   // ---- choice pickers: ready-made answers in front of the real text input ----
@@ -2141,5 +2256,151 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(address.value, '0.0.0.0', 'a saved real value is written as chosen');
     ui.state.config = null;
   }
+
+  // ---- Home: offline truth, one request at a time, no polling while hidden ---
+  {
+    ui.lock(true); await tick();
+    const marks = new Set();
+    node('#app').classList = { toggle(name, on) { if (on) marks.add(name); else marks.delete(name); }, add() {}, remove() {}, contains: (name) => marks.has(name) };
+    node('#app').hidden = false; node('#home').hidden = false; context.document.hidden = false;
+    ui.state.token = 'home-token'; ui.state.bootId = null;
+    const status = (name) => ({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, boot_id: 'b1', boat_name: name, backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) } });
+
+    const pending = [];
+    fetchImpl = (url) => new Promise((resolve) => pending.push({ url, resolve }));
+    const statusCalls = () => pending.filter((call) => call.url === '/api/status');
+    const first = ui.refreshStatus(); const second = ui.refreshStatus(); ui.refreshStatus();
+    assert.equal(statusCalls().length, 1, 'status requests never overlap');
+    statusCalls()[0].resolve(ok(status('One'))); await tick(); await tick();
+    assert.equal(statusCalls().length, 2, 'calls made meanwhile run once more, together');
+    statusCalls()[1].resolve(ok(status('Two'))); await first; await second;
+    assert.equal(node('#boat-name').textContent, 'Two');
+
+    const slow = ui.refreshStatus();
+    const retried = ui.retryNow();
+    const [older, newer] = statusCalls().slice(-2);
+    newer.resolve(ok(status('Newer'))); await retried;
+    older.resolve(ok(status('Older'))); await slow; await tick();
+    assert.equal(node('#boat-name').textContent, 'Newer', 'a slow older reply never overwrites a newer one');
+
+    fetchImpl = async () => ok({ state: 'attention', items: [{ label: 'Boat watch', reason: 'Anchor: drift 41 ft', severity: 'warning' }], age_seconds: 5 });
+    await ui.loadBoatStatus(true);
+    fetchImpl = async () => { throw new TypeError('offline'); };
+    await ui.refreshStatus();
+    assert.equal(node('#headline').hidden, false);
+    assert.equal(node('#headline-title').textContent, "Can't reach your boat");
+    assert.deepEqual(node('#headline-rows').children.map((row) => row.textContent), ['Last known: Boat watchAnchor: drift 41 ft'], 'a warning does not vanish with the link');
+    assert.match(node('#headline-detail').textContent, /^Showing what we knew at \d{1,2}:\d{2}.*\.$/);
+    assert.ok(marks.has('offline'), 'Home is marked offline');
+    assert.match(node('#band').innerHTML, />Last backup: [^<]+ \(last known\)</);
+    assert.match(node('#band').innerHTML, />Version [^<]+ \(last known\)</);
+    assert.doesNotMatch(node('#band').innerHTML, /Last known: |unknown \(last known\)/);
+    assert.doesNotMatch(node('#band').innerHTML, /class="v good"/, 'nothing is green while the boat cannot be reached');
+    assert.match(css, /#app\.offline \.status,[^{]*\{color:var\(--muted\)/);
+    assert.match(css, /#app\.offline \.backup-status \.status-dot\{background:var\(--muted\)\}/);
+
+    const timers = [];
+    const realTimeout = context.setTimeout;
+    context.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+    context.document.hidden = true;
+    ui.scheduleHomePoll();
+    assert.equal(timers.length, 0, 'nothing is scheduled while the page is hidden');
+    context.document.hidden = false;
+    ui.scheduleHomePoll();
+    assert.deepEqual(timers.map((timer) => timer.delay), [60000]);
+    let reads = 0;
+    context.loadOwnerSetup = () => { reads += 1; };
+    ui.refreshHome(true); ui.refreshHome(); ui.refreshHome();
+    assert.equal(reads, 1, 'the costly readings are not read again within five minutes');
+    ui.homePoll.readingsAt = Date.now() - 6 * 60 * 1000; ui.refreshHome();
+    assert.equal(reads, 2);
+    context.document.hidden = true; ui.refreshHome(true);
+    assert.equal(reads, 2, 'hidden pages read nothing');
+    context.document.hidden = false; delete context.loadOwnerSetup; context.setTimeout = realTimeout;
+    ui.lock(true); await tick();
+  }
+
+  // ---- Home: one answer about the boat ----------------------------------------
+  {
+    node('#app').hidden = false; node('#home').hidden = false; context.document.hidden = false;
+    ui.state.token = 'boat-token'; ui.state.connection = 'connected';
+    const reply = (state, extra = {}) => ({ state, items: [], reporting_count: 8, age_seconds: 5, unavailable_reason: null, ...extra });
+    const answer = async (payload) => { fetchImpl = async () => ok(payload); await ui.loadBoatStatus(true); return ui.headlineView(); };
+    const title = () => node('#headline-title').textContent;
+    const rows = () => node('#headline-rows').children.map((row) => row.textContent);
+    const item = (label, severity) => ({ label, severity, reason: `${label} reason` });
+
+    assert.equal(ui.headlineView().title, 'Checking your boat…');
+    let view = await answer(reply('clear'));
+    assert.equal(title(), 'Nothing needs attention');
+    assert.equal(node('#headline-detail').textContent, 'Based on 8 checks. Updated just now.');
+    assert.equal(node('#headline').className, 'card headline clear');
+    assert.equal((await answer(reply('clear', { reporting_count: 1 }))).detail, 'Based on 1 check. Updated just now.');
+    assert.equal(ui.headlineView(Date.now() + 11 * 60 * 1000).tone, 'unknown', 'a clear answer stops being green after ten minutes');
+    assert.notEqual((await answer(reply('clear', { age_seconds: 601 }))).tone, 'clear');
+    assert.notEqual((await answer(reply('clear', { age_seconds: null }))).tone, 'clear');
+
+    await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
+    assert.equal(title(), '4 things need attention');
+    assert.deepEqual(rows(), ['BilgeBilge reason', 'FuelFuel reason', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
+    assert.equal(node('#headline-more').textContent, 'and 1 more');
+    assert.equal(node('#headline').className, 'card headline warning');
+    assert.equal(node('#headline-action').textContent, 'Open Boat Chat');
+    await answer(reply('attention', { items: [item('Oil change', 'notice')] }));
+    assert.equal(title(), '1 thing needs attention');
+    assert.equal(node('#headline').className, 'card headline notice', 'an overdue job does not look like a boat fault');
+    await answer(reply('attention', { items: Array.from({ length: 10 }, (_, i) => item(`Check ${i}`, 'warning')) }));
+    assert.equal(title(), '10 or more things need attention'); assert.equal(node('#headline-more').textContent, 'and 7 or more');
+    await answer(reply('attention'));
+    assert.equal(title(), 'Something needs attention');
+
+    await answer(reply('incomplete'));
+    assert.equal(title(), 'Some checks are not reporting'); assert.deepEqual(rows(), []);
+    await answer(reply('incomplete', { items: [item('Depth', 'unknown')] }));
+    assert.deepEqual(rows(), ['DepthDepth reason']);
+    view = await answer(reply('not_set_up', { reporting_count: null, age_seconds: null }));
+    assert.equal(title(), 'Nothing is being checked yet'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');
+    const seen = new Set();
+    for (const code of ['disabled', 'unreachable', 'refused', 'timeout', 'invalid']) {
+      view = await answer(reply('unavailable', { unavailable_reason: code }));
+      assert.equal(view.title, 'Boat checks are unavailable'); assert.ok(view.action, code);
+      assert.notEqual(view.tone, 'clear'); seen.add(view.detail);
+    }
+    assert.equal(seen.size, 5, 'each reason has its own next step');
+    assert.equal((await answer({ unexpected: true })).title, 'Boat checks are unavailable');
+    fetchImpl = async () => ({ ok: false, status: 404, json: async () => ({ error: 'Not found' }) }); await ui.loadBoatStatus(true);
+    assert.equal(title(), 'Boat checks are unavailable');
+    assert.doesNotMatch(appSource + html, /Your boat is OK|All is well/);
+
+    await answer(reply('clear'));
+    const announced = node('#headline-announce').textContent;
+    node('#headline-announce').textContent = 'untouched';
+    await answer(reply('clear', { age_seconds: 200 }));
+    assert.equal(node('#headline-announce').textContent, 'untouched', 'a refresh with the same answer is not announced again');
+    assert.equal(announced, 'Nothing needs attention');
+
+    const pending = [];
+    fetchImpl = () => new Promise((resolve) => pending.push(resolve));
+    const older = ui.loadBoatStatus(true); ui.loadBoatStatus(); assert.equal(pending.length, 1, 'one boat request at a time');
+    const newer = ui.loadBoatStatus(true);
+    pending[1](ok(reply('attention'))); await newer;
+    pending[0](ok(reply('clear'))); await older;
+    assert.equal(title(), 'Something needs attention', 'a late reply does not turn Home green again');
+
+    ui.state.status = { boat_name: 'Example' };
+    const line = () => node('#service-line').textContent || node('#service-line').children.map((part) => part.textContent).join('|');
+    ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }, { id: 'influxdb', label: 'InfluxDB', status: 'running' }, { id: 'telegram', label: 'Telegram', status: 'disabled' }];
+    ui.renderServiceLine(); assert.equal(line(), 'All 2 services are runningApps →');
+    ui.state.components[0].status = 'stopped'; ui.renderServiceLine(); assert.equal(line(), 'Grafana is stoppedApps →');
+    assert.equal(node('#service-line').className, 'service-line warn');
+    ui.state.status = { install_incomplete: {}, restart_needed: false, backup: { schedule: 'daily', last_scheduled: { result: 'failed' } } };
+    ui.renderServiceLine();
+    assert.match(line(), /An installation did not finishUpdates →\|Grafana is stoppedApps →\|The last automatic backup failedBackups →/);
+    ui.state.connection = 'disconnected'; ui.renderServiceLine();
+    assert.match(line(), /^Last known: /); assert.equal(node('#service-line').className, 'service-line plain');
+    ui.lock(true); await tick();
+    assert.equal(ui.headlineView().title, 'Checking your boat…', 'signing out forgets the last answer');
+  }
+  finished = true;
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

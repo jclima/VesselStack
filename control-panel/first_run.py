@@ -297,7 +297,7 @@ def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, 
         token_action = _link("settings", "Choose the Signal K address in Settings")
     else:
         token_state, token_detail = UNKNOWN, "Could not reach Signal K to check. It may still be starting."
-        token_action = _instruction("Wait a minute and reload. If this stays, open Maintenance and choose Check setup.")
+        token_action = _instruction("Wait a minute and reload. If this stays, open Repair and choose Check setup.")
     steps.append(_step("signalk", "Approve VesselStack's read access in Signal K", token_state, token_detail, token_action))
 
     status = guarded(backup, None)

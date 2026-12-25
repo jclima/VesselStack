@@ -17,7 +17,6 @@ const state = {
   poller: null,
   components: [],
   status: null,
-  systemsNeedAttention: null,
   menuOpen: null,
   componentSignature: "",
   busy: false,
@@ -54,6 +53,11 @@ const state = {
 };
 
 const IDLE_POLL_MS = 15000;
+const HOME_POLL_MS = 60000;
+const READING_REFRESH_MS = 5 * 60 * 1000;
+const STATUS_TIMEOUT_MS = 20000;
+const BOAT_TIMEOUT_MS = 10000;
+const FRESH_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const BUSY_POLL_MS = 1200;
 const RECENT_RESULT_SECONDS = 900;
 
@@ -87,7 +91,18 @@ function connectionHelp() {
     : "Check your connection to the boat network.";
 }
 
-async function api(path, options = {}) {
+const newController = () => (typeof AbortController === "function" ? new AbortController() : null);
+
+// `timeout` (ms) or `controller` let a poll give up, so one hung request cannot block every later one.
+async function api(path, request = {}) {
+  const { timeout = 0, controller: given = null, ...options } = request;
+  const controller = given || (timeout ? newController() : null);
+  const timer = timeout && controller ? setTimeout(() => controller.abort(), timeout) : 0;
+  try { return await send(path, controller ? { ...options, signal: controller.signal } : options); }
+  finally { if (timer) clearTimeout(timer); }
+}
+
+async function send(path, options) {
   const headers = { ...(state.token ? { "X-VesselStack-Token": state.token } : {}), ...(state.device ? { "X-VesselStack-Device": state.device } : {}), ...(options.headers || {}) };
   if (options.body) headers["Content-Type"] = "application/json";
   let response;
@@ -174,7 +189,9 @@ function setNotice(id, text, kind = "info", action = null) {
   else delete state.notices[id];
   const host = $("#notice");
   const link = (item) => item.action?.tab ? ` <button type="button" class="linklike" data-tab-link="${escapeHtml(item.action.tab)}">${escapeHtml(item.action.label)}</button>` : "";
-  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}${link(item)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  const html = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}" data-notice="${escapeHtml(key)}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}${link(item)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  // #notice is a live region: rewriting the same text on every poll would announce it again.
+  if (html !== state.noticeHtml) { state.noticeHtml = html; host.innerHTML = html; }
 }
 
 function installIncompleteText(marker) {
@@ -191,6 +208,7 @@ function setConnection(mode) {
   $("#connection-dot").className = mode === "connected" ? "dot online" : mode === "disconnected" ? "dot offline" : "dot";
   $("#connection-label").textContent = mode === "connected" ? "Connected" : mode === "disconnected" ? "Disconnected" : "Locked";
   $("#retry").hidden = mode !== "disconnected";
+  renderHome();
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -488,6 +506,7 @@ function lock(force = false) {
   state.releases = [];
   state.releaseChecked = false;
   state.releaseError = "";
+  resetHome();
   state.busy = false;
   state.operationRunning = false;
   state.pendingOperation = null;
@@ -499,7 +518,6 @@ function lock(force = false) {
   state.bootId = null;
   state.rollbackPath = "";
   state.componentSignature = "";
-  state.systemsNeedAttention = null;
   $("#home-measurement").textContent = "Checking…";
   $("#home-measurement-title").textContent = "Latest boat reading";
   $("#owner-setup-measurement-title").textContent = "Latest boat reading";
@@ -570,8 +588,11 @@ async function unlock() {
     const requestedTab = new URLSearchParams(location.search).get("tab");
     if (["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"].includes(requestedTab)) selectTab(requestedTab);
     else {
-      if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+      if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
+      renderHome();
+      if (!$("#home").hidden) loadBoatStatus();
+      scheduleHomePoll();
     }
     if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => {
       const secure = $("#secure-app-access");
@@ -594,6 +615,7 @@ async function unlock() {
 }
 
 function requireReauth(message) {
+  resetHome();
   state.secureAccess.data = null;
   $("#secure-access-root")?.replaceChildren();
   state.reauthDirty = isConfigDirty();
@@ -714,11 +736,13 @@ function renderSignIn() {
       device.current ? h("span", { class: "chip", text: "this device" }) : null,
       h("span", { class: "small muted", text: `Signed in ${formatEpoch(device.created)} · last seen ${formatEpoch(device.last_seen)} · expires ${formatEpoch(device.expires)}` })),
     h("button", { type: "button", "data-revoke-device": device.id, text: device.current ? "Sign out" : "Revoke" })));
-  root.replaceChildren(
+  // replaceChildren turns a null into the text "null", so empty parts are dropped first.
+  root.replaceChildren(...[
     info.error ? h("p", { class: "field-err", text: `Signed-in devices are unavailable: ${info.error}` }) : null,
     info.devices && !rows.length ? h("p", { class: "small muted", text: "No devices are signed in with a passphrase." }) : null,
     rows.length ? h("ul", { class: "device-list" }, rows) : null,
-    rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null);
+    rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null,
+  ].filter(Boolean));
   $("#signin-current-row").hidden = !info.passphraseSet || info.via === "token";
   $("#passphrase-save").textContent = info.passphraseSet ? "Change passphrase" : "Set passphrase";
   $("#signin-state").textContent = info.passphraseSet
@@ -802,9 +826,36 @@ async function redeemPairing(raw) {
 
 const pairing = { timer: null, expires: 0 };
 
+// An address on the boat computer itself would open the phone's own loopback, so it is never shown as a QR code.
+function localOnlyLink(result) {
+  if (result.tunnel) return true;
+  try { return isLoopback(new URL(result.url).hostname); } catch (_error) { return false; }
+}
+
+function localOnlyHelp(result) {
+  const chat = result.for === "chat";
+  const next = chat
+    ? h("button", { type: "button", class: "primary", text: "Change the Boat Chat address" })
+    : h("button", { type: "button", class: "primary", "data-tab-link": "settings", "data-anchor": "secure-app-access", text: "Set up secure access" });
+  if (chat) next.addEventListener?.("click", () => ownerSetting("BOAT_CHAT_HOST"));
+  return [
+    h("h3", { text: "A phone can't open this yet" }),
+    h("p", { text: `${chat ? "Boat Chat" : "The Control Panel"} only answers on the boat computer, so its address would not work on a phone.` }),
+    h("p", { text: chat ? "Set its address to your boat network, save and apply, then make a new code."
+      : "Set up secure access. Then open the secure Control Panel on boat Wi-Fi and add the phone from there." }),
+    h("p", {}, next),
+    chat ? null : h("p", { class: "small muted" }, "Adding a computer that has its own SSH tunnel? Type this code on its sign-in screen: ",
+      h("strong", { class: "mono", text: result.code })),
+  ];
+}
+
 function renderPairing(result) {
   const root = $("#pair-result");
   clearTimeout(pairing.timer);
+  if (localOnlyLink(result)) {
+    root.replaceChildren(...localOnlyHelp(result).filter(Boolean));
+    return;
+  }
   pairing.expires = result.expires_at;
   const size = result.modules.length;
   let path = "";
@@ -813,18 +864,18 @@ function renderPairing(result) {
     const left = Math.max(0, Math.round(pairing.expires - Date.now() / 1000));
     const clock = $("#pair-countdown");
     if (clock) clock.textContent = left > 0 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}. Works once.` : "Expired.";
-    if (left > 0) pairing.timer = setTimeout(tick, 1000); else root.replaceChildren();
+    if (left > 0) pairing.timer = setTimeout(tick, 1000);
+    else root.replaceChildren(h("p", { text: "That code has expired. Make a new one above." }));
   };
   const target = result.for === "chat" ? "Boat Chat" : "the Control Panel";
   root.replaceChildren(
-    h("p", { class: "small", text: `Scan with the phone camera to sign it in to ${target}${result.admin ? " with admin rights" : ""}.` }),
+    h("p", { text: `Scan with the phone camera to sign it in to ${target}${result.admin ? " with admin rights" : ""}.` }),
     sv("svg", { class: "qr", viewBox: `-2 -2 ${size + 4} ${size + 4}`, role: "img", "aria-label": "Pairing QR code", "shape-rendering": "crispEdges" },
       sv("rect", { x: -2, y: -2, width: size + 4, height: size + 4, fill: "#fff" }),
       sv("path", { d: path, fill: "#000" })),
     h("p", {}, h("a", { href: result.url, class: "mono", text: result.url })),
     h("p", {}, "Or type this code on the sign-in screen: ", h("strong", { class: "mono", text: result.code })),
     h("p", { id: "pair-countdown", class: "small muted" }),
-    result.tunnel ? h("p", { class: "small", text: "This service only listens on this computer. A phone cannot reach it directly: open an SSH tunnel, or run sudo vesselstackctl panel-access lan on the boat computer (Boat Chat: set BOAT_CHAT_HOST)." }) : null,
     h("p", { class: "small muted", text: result.url.startsWith("https:") ? "Set up trust on the new device first. Anyone who scans this code before it expires can sign in." : "Anyone who scans this before it expires gets a signed-in device. The link is plain HTTP on your boat network." }));
   tick();
 }
@@ -832,10 +883,13 @@ function renderPairing(result) {
 async function createPairing(target) {
   const error = $("#pair-error");
   error.textContent = "";
+  clearTimeout(pairing.timer);
+  $("#pair-result").replaceChildren(h("p", { class: "muted", text: "Making a code…" }));
   try {
     const result = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ for: target, admin: target === "chat" && Boolean($("#pair-admin").checked), label: "" }) });
     renderPairing(result);
   } catch (failure) {
+    $("#pair-result").replaceChildren();
     if (failure.status === 401) requireReauth("Your session ended.");
     else error.textContent = failure.message;
   }
@@ -896,7 +950,9 @@ function selectTab(name, options = {}) {
     if (state.apps.selected) loadAppDetails(state.apps.selected);
   }
   if (name === "backups") loadBackups();
-  if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
+  if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
+  if (name === "home") { renderHome(); loadBoatStatus(); }
+  scheduleHomePoll();
   if (name === "home" && typeof loadFirstRun === "function") loadFirstRun();
 }
 
@@ -947,6 +1003,8 @@ function renderBackups() {
   const capacity = $("#backup-capacity");
   const history = $("#backup-history");
   if (!status || !history) return;
+  // Loading and error text replace the flow; if it had focus, give it back when the flow returns.
+  if ((state.backups.loading || state.backups.error) && state.backups.restore && history.contains?.(document.activeElement)) Object.assign(state.backups.restore, { drawn: "", held: true });
   if (state.backups.loading) {
     status.textContent = "Checking backup storage…";
     history.innerHTML = "<p class=\"muted\">Loading saved copies…</p>";
@@ -968,7 +1026,7 @@ function renderBackups() {
   const title = failed ? "Last automatic backup failed" : ready ? "External drive connected"
     : s.mount === "system_disk" ? "Copies are on the boot disk" : s.message || "Check your backup drive";
   const recovery = { running: "Recovery in progress. Reconnect after services restart.",
-    attention: "Data restored. Homepage needs attention. Check services in Maintenance before using your dashboards.",
+    attention: "Data restored. Homepage needs attention. Check services in Apps before using your dashboards.",
     failed: "Recovery needs attention. Check the boat computer before trying again.",
     succeeded: "Last recovery completed. Check your apps and readings." };
   const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
@@ -995,22 +1053,81 @@ function renderBackups() {
     history.innerHTML = "<p class=\"muted\">No copies available here. Check your drive or make a new backup.</p>";
     return;
   }
+  // A fresh backup can prune the copy that was chosen, so the flow only lives as long as its row.
+  const flow = state.backups.restore;
+  const gone = flow && !archives.some((item) => String(item.id) === flow.id);
+  if (gone) state.backups.restore = null;
+  const hadFocus = Boolean(history.contains?.(document.activeElement));
   history.innerHTML = archives.map((item) => {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
-    const restorable = item.restorable === true && data.secure;
     const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
-    return `<article class="backup-row"><div><strong>${label}</strong>
+    return `<article class="backup-row" data-copy="${id}"><div><strong>${label}</strong>
       <span class="small muted">${escapeHtml(backupDate(item.created_at))} · ${escapeHtml(backupBytes(item.size_bytes))} · ${item.location === "drive" ? "External drive" : "This computer"}</span>
       ${verified ? '<span class="backup-verified">✓ Verified</span>' : ""}</div>
-      ${data.secure ? `<div class="backup-row-actions">
-        ${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}
-        ${verified && restorable ? button("restore", "Restore") : ""}${button("delete", "Delete")}</div>` : ""}
+      <div class="backup-row-actions">
+        ${item.restorable === true ? `<button type="button" data-backup-action="restore-open" data-backup-id="${id}">Restore…</button>` : ""}
+        ${data.secure ? `<details class="backup-more"><summary>More</summary><div>${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}${button("delete", "Delete")}</div></details>` : ""}</div>
+      ${state.backups.restore?.id === String(item.id) ? restoreFlow(state.backups.restore, data.secure) : ""}
       ${!item.restorable ? '<span class="small muted">Restore this copy from the boat computer.</span>' : ""}</article>`;
   }).join("");
+  const open = state.backups.restore;
+  // Other redraws leave focus alone; a new step takes it without scrolling someone who is reading elsewhere.
+  if (open && (hadFocus || open.drawn !== open.step)) focusRestore(undefined, { preventScroll: !hadFocus && !open.held });
+  if (open) Object.assign(open, { drawn: open.step, held: false });
+  if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
+}
+
+// One way to restore: check the copy, make a fresh backup, type RESTORE. The server checks the copy again.
+function restoreFlow(flow, secure) {
+  const id = escapeHtml(flow.id);
+  const button = (action, text, kind = "") => `<button type="button" class="${kind}" data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
+  const steps = {
+    check: ["Checking this copy…", ""],
+    failed: ["This copy could not be checked, or did not pass. Keep your other copies.", button("restore-open", "Check again", "primary")],
+    backup: ["This copy passed its check. Next, back up the boat as it is now.", button("restore-backup", "Back up now", "primary")],
+    backing: ["Making a fresh backup. Services pause while it runs.", ""],
+    confirm: ["Fresh backup made. Restoring replaces newer settings, passwords and readings.", button("restore", "Restore this copy", "danger solid")],
+  };
+  const [text, action] = secure ? steps[flow.step] || steps.check
+    : ["Restore is not available on this connection, because it is not protected. Open the secure Control Panel on boat Wi-Fi.",
+      '<button type="button" class="primary" data-tab-link="settings" data-anchor="secure-app-access">Set up secure access</button>'];
+  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}<p>${text}</p>
+    <p class="restore-actions">${action}${button("restore-cancel", "Cancel")}</p></div>`;
+}
+
+// Redrawing the list drops keyboard focus; give it back to the flow unless the person has moved elsewhere.
+function focusRestore(selectors = [".restore-flow .restore-actions button:not([data-backup-action=\"restore-cancel\"])", ".restore-flow"], options) {
+  const history = $("#backup-history");
+  const active = document.activeElement;
+  if (active && active !== document.body && !history.contains?.(active)) return;
+  // One query each: a selector list would return the flow itself, which comes before its button.
+  for (const selector of selectors) {
+    const target = history.querySelector?.(selector);
+    if (!target) continue;
+    target.focus?.(options);
+    // focus() can leave the button under the phone dock, or an earlier smooth scroll can carry it there. A new
+    // scroll to the middle replaces that one.
+    if (!options?.preventScroll) target.scrollIntoView?.({ block: "center" });
+    return;
+  }
+}
+
+async function openRestore(id) {
+  const item = state.backups.data?.archives?.find((entry) => String(entry.id) === id);
+  if (!item?.restorable) return;
+  const flow = { id, step: "check", error: "", pending: null };
+  state.backups.restore = flow;
+  state.backups.verified.delete(id);
+  renderBackups();
+  if (!state.backups.data.secure) return;
+  await performBackupAction("verify", id);
+  if (state.backups.restore !== flow) return;
+  flow.step = state.backups.verified.has(id) ? "backup" : "failed";
+  renderBackups();
 }
 
 async function loadBackups() {
@@ -1084,6 +1201,13 @@ async function backupDownload(id) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 async function backupAction(action, id = "") {
+  if (action === "restore-cancel") {
+    const chosen = state.backups.restore?.id;
+    state.backups.restore = null;
+    renderBackups();
+    if (chosen) focusRestore([`[data-backup-action="restore-open"][data-backup-id="${chosen}"]`]);
+    return;
+  }
   if (state.backups.working || state.busy || state.saving) return;
   const session = state.session;
   state.backups.working = true;
@@ -1091,7 +1215,16 @@ async function backupAction(action, id = "") {
   const progress = { verify: "Checking your backup…", download: "Preparing a private copy…", restore: "Preparing recovery…", delete: "Checking the selected copy…" };
   if (note) note.textContent = progress[action] || "";
   try {
-    await performBackupAction(action, id);
+    if (action === "restore-open") await openRestore(String(id));
+    else if (action === "restore-backup") {
+      const flow = state.backups.restore;
+      if (flow?.step !== "backup" || flow.id !== String(id)) return;
+      await performBackupAction("now", "", {
+        onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); },
+        // A refused backup says why in the flow; a toast would stay over "Back up now".
+        onRejected: (message) => { Object.assign(flow, { step: "backup", error: message, pending: null }); renderBackups(); },
+      });
+    } else await performBackupAction(action, id);
   } finally {
     if (session === state.session) {
       state.backups.working = false;
@@ -1100,7 +1233,7 @@ async function backupAction(action, id = "") {
   }
 }
 
-async function performBackupAction(action, id) {
+async function performBackupAction(action, id, route = null) {
   const session = state.session;
   if (action === "refresh") return loadBackups();
   if (action === "discard") {
@@ -1112,12 +1245,14 @@ async function performBackupAction(action, id) {
   }
   if (action === "now") {
     if (state.backups.dirty && $("#backup-setting-folder").value.trim() !== state.backups.data?.status?.path) {
-      toast("Save the new folder before backing up, or restore the saved plan.", true);
+      const message = "Save the new folder before backing up, or restore the saved plan.";
+      if (route?.onRejected) route.onRejected(message);
+      else toast(message, true);
       return;
     }
     const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
     if (!decision.proceed || session !== state.session || !signedIn()) return;
-    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) });
+    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) }, route);
   }
   if (action === "save-settings") {
     if (isConfigDirty()) {
@@ -1160,12 +1295,13 @@ async function performBackupAction(action, id) {
   }
   const item = state.backups.data?.archives?.find((entry) => entry.id === id);
   if (!item || !state.backups.data.secure) return;
-  if (action === "restore" && (!item.restorable || !state.backups.verified.has(id))) return;
+  const flow = state.backups.restore;
+  if (action === "restore" && (!item.restorable || !state.backups.verified.has(id) || flow?.id !== id || flow.step !== "confirm")) return;
   try {
     if (action === "download") return await backupDownload(id);
     const copyDescription = `${backupDate(item.created_at)} · ${backupBytes(item.size_bytes)} · ${item.location === "drive" ? "external drive" : "this computer"}`;
     const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
-      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart. Make a fresh backup first.`
+      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.`
       : action === "delete" ? `Delete the copy from ${copyDescription}? This cannot be undone.` : "Verify this backup before relying on it.");
     if (session !== state.session || (action !== "verify" && !confirmation)) return;
     if (action === "verify") state.backups.verified.delete(id);
@@ -1173,8 +1309,10 @@ async function performBackupAction(action, id) {
     if (session !== state.session) return;
     if (action === "verify") {
       state.backups.verified.add(String(id));
-      toast(result.message || "Backup verified.");
+      // The restore flow says the result itself; a toast would cover its next button.
+      if (state.backups.restore?.id !== id) toast(result.message || "Backup verified.");
     } else if (action === "restore") {
+      state.backups.restore = null;
       toast(result.message || "Restore started. The Control Panel will reconnect when it is ready.");
     } else {
       toast(result.message || "Backup deleted.");
@@ -1182,6 +1320,7 @@ async function performBackupAction(action, id) {
     await loadBackups();
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
+    else if ((action === "verify" || action === "restore") && state.backups.restore?.id === id) { state.backups.restore.error = error.message; renderBackups(); }
     else { renderBackups(); toast(error.message, true); }
   }
 }
@@ -1491,6 +1630,7 @@ function renderApps() {
   grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
   renderDockgeSetupNext();
   renderAppDetail();
+  renderOtherServices();
 }
 
 function renderAppDetail() {
@@ -1513,7 +1653,8 @@ function renderAppDetail() {
     facts.push(["Boat dashboard", "If you set up the optional Signal K dashboard, open Home Assistant and choose your boat’s name in the sidebar."]);
   }
   facts.push(["Backups",item.backup]);
-  const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
+  const section = item.id === "boat-chat" ? "AI provider" : item.section;
+  const settings = section ? `<button type="button" data-app-settings="${escapeHtml(section)}">Settings</button>` : "";
   const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
   root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>
     <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}${version}</p>
@@ -1829,6 +1970,9 @@ function readingValue(sample) {
   return Number.isFinite(sample.value) ? sample.value.toFixed(sample.unit === "V" ? 2 : 1) : sample.value;
 }
 
+// The server still marks a candidate fresh for 15 minutes; the shared rule here is 10.
+const currentReading = (item) => Boolean(item?.fresh) && !(Date.now() - Date.parse(item.observed_at) >= FRESH_MS);
+
 function renderEquipmentList() {
   const rows = [...state.equipment.rows].sort((a, b) => {
     const aPinned = a.pinned && !a.replaced_at ? 0 : 1;
@@ -1907,13 +2051,13 @@ async function discoverEquipment() {
     host.innerHTML = state.equipment.candidates.map((candidate) => `
       <article class="comp">
         <div class="top"><h3>${escapeHtml(candidate.source)} · ${escapeHtml(candidate.label)}</h3>
-          <span class="status ${candidate.fresh ? "running" : "stopped"}">${candidate.fresh ? "Fresh" : "Last known"}</span></div>
+          <span class="status ${currentReading(candidate) ? "running" : "stopped"}">${currentReading(candidate) ? "Fresh" : "Last known"}</span></div>
         <p><strong>${escapeHtml(readingValue(candidate))} ${escapeHtml(candidate.unit)}</strong><br>
           <span class="small muted">${escapeHtml(candidate.source_path)}<br>
             Observed ${escapeHtml(equipmentTime(candidate.observed_at))}</span></p>
-        <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${candidate.fresh ? "" : "disabled"}>Use this reading</button>
+        <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${currentReading(candidate) ? "" : "disabled"}>Use this reading</button>
       </article>`).join("");
-    if (result.state !== "ready") {
+    if (result.state !== "ready" || !(result.candidates || []).some(currentReading)) {
       equipmentNotice("No fresh reading yet. Try again when the device is awake, or save your setup for later.");
     } else {
       equipmentNotice("Choose the reading that belongs to this equipment.");
@@ -1928,7 +2072,7 @@ async function discoverEquipment() {
 
 function selectEquipmentReading(button) {
   const candidate = state.equipment?.candidates.find((item) => item.id === button.dataset.equipmentPin);
-  if (!candidate?.fresh) return;
+  if (!currentReading(candidate)) return;
   state.equipment.selected = candidate;
   $$("#equipment-candidates button").forEach((other) => {
     other.setAttribute("aria-pressed", String(other === button));
@@ -2079,23 +2223,18 @@ function softwareSummary() {
 }
 
 function renderBand() {
-  const enabled = visibleComponents().filter((item) => item.status !== "disabled");
-  const stopped = enabled.filter((item) => item.status === "stopped");
-  const unknown = enabled.filter((item) => !["running", "stopped"].includes(item.status));
-  const leftovers = visibleComponents().filter((item) => item.still_running);
-  let services;
-  if (!state.components.length) services = { tone: "plain", value: "Loading…", sub: "" };
-  else if (stopped.length) services = { tone: "warn", value: `${stopped.length} of ${enabled.length} stopped`, sub: stopped.map((item) => item.label).join(", ") + (unknown.length ? ` · status unknown for ${unknown.map((item) => item.label).join(", ")}` : "") };
-  else if (unknown.length) services = { tone: "warn", value: "Status unknown", sub: unknown.map((item) => item.label).join(", ") };
-  else if (leftovers.length) services = { tone: "warn", value: "Still running after you turned them off", sub: leftovers.map((item) => item.label).join(", ") };
-  else services = { tone: enabled.length ? "good" : "plain", value: enabled.length ? `${enabled.length} running` : "None enabled", sub: "" };
-  const backup = backupSummary();
-  const software = softwareSummary();
-  const icons = { services: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01M10 7.5h7M10 16.5h7"/></svg>', backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
-  const actions = { services: '<button type="button" class="linklike" data-systems-open>Details <span aria-hidden="true">→</span></button>', backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
+  let backup = backupSummary();
+  let software = softwareSummary();
+  if (state.connection === "disconnected") {
+    // An unknown value was never known, so it is not labelled as last known.
+    const lastKnown = (item) => ({ ...item, tone: "plain", value: /\bunknown$/.test(item.value) ? item.value : `${item.value} (last known)` });
+    [backup, software] = [backup, software].map(lastKnown);
+  }
+  const icons = { backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
+  const actions = { backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
   const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${icons[id] || ""}<span>${key}</span></span><span class="band-detail"><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${escapeHtml(item.sub || "")}</span></span>${actions[id] || ""}</div>`;
   const band = $("#band");
-  const desired = `${cell("services", "Systems", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
+  const desired = `${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
   const updateCell = (selector, item) => {
     const current = band.querySelector?.(selector);
     if (!current) return false;
@@ -2113,11 +2252,9 @@ function renderBand() {
   const existing = band.querySelector?.("[data-band-cell]");
   if (!existing) band.innerHTML = desired;
   else {
-    updateCell('[data-band-cell="services"]', services);
     updateCell('[data-band-cell="backup"]', backup);
     updateCell('[data-band-cell="software"]', software);
   }
-  $("#maint-backup-last").textContent = backup.value;
   if (state.busy) setBusy(true);
 }
 
@@ -2149,7 +2286,7 @@ function componentCard(component) {
 
 const COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.";
 const COMPONENT_MISSING_ERROR = "This system is not installed.";
-const COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Maintenance for the details.";
+const COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Repair for the details.";
 function safeComponentDetail(value) {
   if (!value) return "";
   const text = String(value).trim();
@@ -2164,22 +2301,26 @@ function renderComponents(components, force = false) {
   state.components = components || [];
   const list = visibleComponents();
   const signature = JSON.stringify([list, state.menuOpen]);
-  const needsAttention = list.some((item) => item.still_running || !["running", "disabled"].includes(item.status));
-  if (needsAttention !== state.systemsNeedAttention) {
-    $("#systems").open = needsAttention;
-    state.systemsNeedAttention = needsAttention;
-  }
-  $("#systems-summary").textContent = needsAttention ? "Check your systems"
-    : list.some((item) => item.status === "running") ? "All systems running" : "Systems";
+  renderServiceLine();
   renderBand();
   if (signature === state.componentSignature && !force) return;
   state.componentSignature = signature;
   const active = document.activeElement?.dataset?.fk;
-  $("#component-grid").innerHTML = list.map(componentCard).join("");
+  renderOtherServices();
   const focusKey = state.pendingFocus || active;
   state.pendingFocus = null;
   if (focusKey) $(`[data-fk="${focusKey}"]`)?.focus();
   if (state.busy) setBusy(true);
+}
+
+// Services keep their card under Apps when they have no app entry, or their entry has no actions (unknown or starting).
+function renderOtherServices() {
+  const { items, view, selected, loading } = state.apps;
+  const covered = new Set(items.filter((item) => !["external", "starting"].includes(item.status)).map((item) => item.id));
+  const others = visibleComponents().filter((item) => !covered.has(item.id) || item.status === "unknown");
+  $("#other-services").hidden = !others.length || Boolean(selected) || view !== "installed" || (loading && !items.length);
+  $("#component-grid").innerHTML = others.map(componentCard).join("");
+  if (state.busy) $$("#component-grid button").forEach((button) => { button.disabled = true; });
 }
 
 function jumpToConfiguration(sectionName) {
@@ -2358,6 +2499,13 @@ function renderOperation(operation) {
   }
   const terminalForPending = matchesPending && ["succeeded", "failed"].includes(current.state);
   if (terminalForPending) state.pendingOperation = null;
+  const restore = state.backups.restore;
+  if (restore?.step === "backing" && !state.pendingOperation) {
+    // Another device's job can answer for a lost reply, so only a backup counts.
+    const made = pending === restore.pending && terminalForPending && verified && current.label === "backup";
+    Object.assign(restore, { step: made ? "confirm" : "backup", error: made ? "" : "The backup did not finish. Try again." });
+    renderBackups();
+  }
   const label = current.state === "succeeded" && !verified ? "verification-required" : (current.state || "idle");
   const active = Boolean(state.pendingOperation || label === "running" || label === "verification-required" || (label !== "succeeded" && label !== "failed" && current.phase && current.phase !== "complete"));
   setBusy(active);
@@ -2409,6 +2557,7 @@ async function startOperation(payload, route = null) {
   if (label === "apply") state.configApply = { revision: state.configRevision, status: "running" };
   const pending = { baselineId: state.lastOperationId, operationId: null, label };
   state.pendingOperation = pending;
+  route?.onPending?.(pending);
   setBusy(true);
   renderBanner(state.operation, { active: true, uncertain: false });
   try {
@@ -2432,7 +2581,8 @@ async function startOperation(payload, route = null) {
       setBusy(false);
       updateConfigStatus();
       renderBanner(state.operation, { active: false, uncertain: false });
-      toast(error.message, true);
+      if (route?.onRejected) route.onRejected(error.message);
+      else toast(error.message, true);
       refreshStatus();
       return;
     }
@@ -2464,13 +2614,35 @@ function schedulePoll(delay) {
   state.poller = setTimeout(refreshStatus, delay);
 }
 
-async function refreshStatus() {
-  const session = state.session;
-  if (!signedIn()) return;
-  if (typeof document.hidden === "boolean" && document.hidden && !state.operationRunning) { schedulePoll(IDLE_POLL_MS); return; }
+const statusPoll = { flight: null, controller: null, seq: 0, session: 0, again: false };
+
+// One status request at a time. A call made while one is out runs again when it answers; `restart` (Retry now)
+// gives up on the old one, whose late reply is then ignored.
+function refreshStatus(restart = false) {
+  if (!signedIn()) return Promise.resolve();
+  if (statusPoll.flight && statusPoll.session === state.session && restart !== true) {
+    statusPoll.again = true;
+    return statusPoll.flight;
+  }
+  if (typeof document.hidden === "boolean" && document.hidden && !state.operationRunning) { schedulePoll(IDLE_POLL_MS); return Promise.resolve(); }
+  statusPoll.controller?.abort();
+  statusPoll.controller = newController();
+  statusPoll.session = state.session;
+  statusPoll.again = false;
+  const seq = ++statusPoll.seq;
+  const flight = readStatus(seq, state.session, statusPoll.controller).then((answered) => {
+    if (seq !== statusPoll.seq) return undefined;
+    statusPoll.flight = null;
+    return answered && statusPoll.again ? refreshStatus() : undefined;
+  });
+  statusPoll.flight = flight;
+  return flight;
+}
+
+async function readStatus(seq, session, controller) {
   try {
-    const data = await api("/api/status");
-    if (session !== state.session || !signedIn()) return;
+    const data = await api("/api/status", { timeout: STATUS_TIMEOUT_MS, controller });
+    if (seq !== statusPoll.seq || session !== state.session || !signedIn()) return false;
     if (state.bootId && data.boot_id && state.bootId !== data.boot_id) {
       if (isConfigDirty()) {
         setNotice("restarted", "The Control Panel restarted. Your unsaved edits are kept. Save or discard them, then reload this page.");
@@ -2493,17 +2665,22 @@ async function refreshStatus() {
     $("#boat-name").textContent = data.boat_name || "";
     $("#home-title").textContent = data.boat_name || "Home";
     setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
-    setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Maintenance tab to use the new version." : "");
+    setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Repair page to use the new version." : "");
     renderRemote(data.remote);
     renderUpdates();
+    const wasOffline = state.connection === "disconnected";
+    state.knownAt = Date.now();
+    state.connection = "connected";
     renderComponents(data.components);
-    if (state.connection === "disconnected" && !$("#apps").hidden) loadApps();
+    if (wasOffline && !$("#apps").hidden) loadApps();
     setConnection("connected");
+    if (wasOffline) { boat.data = null; boat.failed = false; refreshHome(true); scheduleHomePoll(); }
     renderOperation(data.operation);
     if (!state.operationRunning) schedulePoll(IDLE_POLL_MS);
+    return true;
   } catch (error) {
-    if (session !== state.session || !signedIn()) return;
-    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    if (seq !== statusPoll.seq || session !== state.session || !signedIn()) return false;
+    if (error.status === 401) { requireReauth("Your session ended."); return false; }
     setConnection("disconnected");
     setBusy(true);
     state.reconnectAttempts += 1;
@@ -2511,7 +2688,233 @@ async function refreshStatus() {
     setNotice("offline", `Can't reach the boat computer. ${connectionHelp()} Controls are paused until it answers. Retrying…${slow ? " Still trying every 15 seconds; press Retry now to try immediately." : ""}`);
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = setTimeout(refreshStatus, slow ? 15000 : 2000 * state.reconnectAttempts);
+    return false;
   }
+}
+
+function retryNow() {
+  state.reconnectAttempts = 0;
+  clearTimeout(state.reconnectTimer);
+  return refreshStatus(true);
+}
+
+// ---------------------------------------------------------------- Home: what is current
+
+// Readings cost the boat computer far more than a status check (Signal K, Home Assistant, InfluxDB), so they are
+// read again on opening Home, on returning to the page, and at most every five minutes while Home stays open.
+const homePoll = { timer: 0, readingsAt: 0 };
+const homeShown = () => signedIn() && !$("#app").hidden && !$("#home").hidden && !document.hidden;
+
+function refreshHome(now = false) {
+  if (!homeShown()) return;
+  loadBoatStatus(now);
+  if (now || Date.now() - homePoll.readingsAt >= READING_REFRESH_MS) {
+    homePoll.readingsAt = Date.now();
+    if (typeof loadOwnerSetup === "function") loadOwnerSetup(true);
+  }
+}
+
+function scheduleHomePoll() {
+  clearTimeout(homePoll.timer);
+  homePoll.timer = 0;
+  if (!homeShown()) return;
+  homePoll.timer = setTimeout(() => { refreshHome(); renderHome(); scheduleHomePoll(); }, HOME_POLL_MS);
+}
+
+function resetHome() {
+  clearTimeout(homePoll.timer);
+  homePoll.timer = 0;
+  homePoll.readingsAt = 0;
+  boat.controller?.abort();
+  Object.assign(boat, { data: null, receivedAt: 0, failed: false, flight: null, seq: boat.seq + 1, announced: "", signature: "" });
+  $("#headline-announce").textContent = "";
+  $("#service-line").replaceChildren();
+  state.serviceSignature = "";
+  state.status = null;
+  state.knownAt = 0;
+  state.noticeHtml = "";
+  statusPoll.controller?.abort();
+  statusPoll.seq += 1;
+  statusPoll.flight = null;
+}
+
+// ---------------------------------------------------------------- Home: boat checks
+
+const boat = { data: null, receivedAt: 0, failed: false, flight: null, controller: null, seq: 0, announced: "", signature: "" };
+
+function loadBoatStatus(restart = false) {
+  if (!signedIn()) return Promise.resolve();
+  if (boat.flight && !restart) return boat.flight;
+  boat.controller?.abort();
+  boat.controller = newController();
+  const seq = ++boat.seq;
+  const session = state.session;
+  const flight = api("/api/boat-status", { timeout: BOAT_TIMEOUT_MS, controller: boat.controller }).then((data) => {
+    if (seq !== boat.seq || session !== state.session) return;
+    Object.assign(boat, { data, receivedAt: Date.now(), failed: false, flight: null });
+    renderHome();
+  }, (error) => {
+    if (seq !== boat.seq || session !== state.session) return;
+    boat.flight = null;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    boat.failed = true;
+    renderHome();
+    // No reply at all: the status poll decides whether the boat itself is out of reach.
+    if (!error.status && state.connection === "connected") refreshStatus();
+  });
+  boat.flight = flight;
+  return flight;
+}
+
+const openChat = { label: "Open Boat Chat", app: "boat-chat" };
+const UNAVAILABLE = {
+  disabled: ["Boat Chat is turned off. Turn it on to see boat checks.", openChat],
+  unreachable: ["Boat Chat is not answering. Check that it is running.", openChat],
+  refused: ["Boat Chat did not accept the request. Check its access code in Settings.", { label: "Open Settings", tab: "settings" }],
+  timeout: ["Boat Chat took too long to answer. Try again in a minute.", { label: "Check again", check: true }],
+  invalid: ["The reply could not be read. Restart Boat Chat, then check again.", openChat],
+  request: ["The Control Panel could not run the checks. Try again.", { label: "Check again", check: true }],
+};
+const SEVERITY_RANK = { warning: 0, unknown: 1, notice: 2 };
+const updatedAgo = (seconds) => (seconds < 60 ? "just now" : `${Math.floor(seconds / 60)} min ago`);
+
+const boatItems = (data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => item && typeof item === "object")
+  .map((item) => ({ label: String(item.label || "Boat check"), reason: String(item.reason || ""),
+    severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
+  .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+
+// The one answer at the top of Home. Only a current "clear" reply is ever shown as clear.
+function headlineView(now = Date.now()) {
+  if (state.connection === "disconnected") {
+    const rows = boatItems(boat.data).slice(0, 3).map((item) => ({ ...item, label: `Last known: ${item.label}`, severity: "unknown" }));
+    return { tone: "offline", title: "Can't reach your boat", retry: true, help: connectionHelp(), rows,
+      detail: state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "" };
+  }
+  const unavailable = (code) => {
+    const [detail, action] = UNAVAILABLE[code] || UNAVAILABLE.invalid;
+    return { tone: "unknown", title: "Boat checks are unavailable", detail, action };
+  };
+  if (boat.failed) return unavailable("request");
+  const data = boat.data;
+  if (!data) return { tone: "loading", title: "Checking your boat…" };
+  if (data.state === "unavailable") return unavailable(data.unavailable_reason);
+  if (data.state === "not_set_up") {
+    return { tone: "unknown", title: "Nothing is being checked yet", detail: "Connect a source of boat data to start.", action: { label: "Set up boat data", tab: "setup" } };
+  }
+  if (!["clear", "attention", "incomplete"].includes(data.state)) return unavailable("invalid");
+
+  const elapsed = Math.max(0, (now - boat.receivedAt) / 1000);
+  const known = Number.isFinite(data.age_seconds) && data.age_seconds >= 0;
+  const age = (known ? data.age_seconds : 0) + elapsed;
+  const current = age * 1000 < FRESH_MS;
+  const items = boatItems(data);
+  const updated = current ? `Updated ${updatedAgo(age)}.` : `Last known, checked ${updatedAgo(age)}.`;
+
+  if (data.state === "clear" && !items.length && known && current) {
+    const count = data.reporting_count;
+    const checks = Number.isInteger(count) && count > 0 ? `Based on ${count} ${count === 1 ? "check" : "checks"}. ` : "";
+    return { tone: "clear", title: "Nothing needs attention", detail: `${checks}${updated}` };
+  }
+  // The server sends at most ten items, so ten means ten or more.
+  const capped = items.length >= 10;
+  const view = { rows: items.slice(0, 3), detail: updated, action: openChat,
+    more: items.length > 3 ? `and ${items.length - 3}${capped ? " or" : ""} more` : "" };
+  if (data.state === "attention") {
+    const title = !items.length ? "Something needs attention" : capped ? "10 or more things need attention"
+      : items.length === 1 ? "1 thing needs attention" : `${items.length} things need attention`;
+    return { ...view, title, tone: items[0]?.severity || "warning" };
+  }
+  return { ...view, title: "Some checks are not reporting", tone: "unknown" };
+}
+
+function renderHeadline() {
+  const view = headlineView();
+  const signature = JSON.stringify(view);
+  if (signature === boat.signature) return;
+  boat.signature = signature;
+  $("#headline").className = `card headline ${view.tone}`;
+  $("#headline-title").textContent = view.title;
+  $("#headline-detail").textContent = view.detail || "";
+  $("#headline-rows").replaceChildren(...(view.rows || []).map((row) => h("li", { class: row.severity },
+    h("strong", { text: row.label }), h("span", { text: row.reason }))));
+  $("#headline-more").textContent = view.more || view.help || "";
+  $("#headline-retry").hidden = !view.retry;
+  const action = $("#headline-action");
+  action.hidden = !view.action;
+  if (view.action) {
+    action.textContent = view.action.label;
+    action.dataset.app = view.action.app || "";
+    action.dataset.tab = view.action.tab ? view.action.tab : "";
+  }
+  // Screen readers hear a change in the answer, not each refresh of its age.
+  const spoken = view.tone === "loading" ? "" : [view.title, ...(view.rows || []).map((row) => row.label)].join(". ");
+  if (spoken && spoken !== boat.announced) { boat.announced = spoken; $("#headline-announce").textContent = spoken; }
+}
+
+function openBoatChat() {
+  state.apps.view = "installed";
+  state.apps.selected = "boat-chat";
+  state.apps.details = null;
+  selectTab("apps", { focus: true });
+}
+
+function headlineAction() {
+  const view = headlineView().action;
+  if (!view) return;
+  if (view.app) openBoatChat();
+  else if (view.tab) selectTab(view.tab, { focus: true });
+  else loadBoatStatus(true);
+}
+
+// ---------------------------------------------------------------- Home: services
+
+const listOf = (items) => items.map((item) => item.label).join(", ");
+
+// Software problems on this computer, kept apart from the boat checks above.
+function serviceProblems() {
+  const enabled = visibleComponents().filter((item) => item.status !== "disabled");
+  const stopped = enabled.filter((item) => item.status === "stopped");
+  const unknown = enabled.filter((item) => !["running", "stopped"].includes(item.status));
+  const leftovers = visibleComponents().filter((item) => item.still_running);
+  const backup = state.status?.backup;
+  const problems = [];
+  const add = (text, tab, link) => problems.push({ text, tab, link });
+  if (state.status?.install_incomplete) add("An installation did not finish", "updates", "Updates");
+  if (stopped.length) add(stopped.length === 1 ? `${stopped[0].label} is stopped` : `${stopped.length} services are stopped: ${listOf(stopped)}`, "apps", "Apps");
+  if (unknown.length) add(`Status unknown for ${listOf(unknown)}`, "apps", "Apps");
+  if (leftovers.length) add(`Still running after you turned them off: ${listOf(leftovers)}`, "apps", "Apps");
+  if (state.status?.restart_needed && !state.status.install_incomplete) add("The Control Panel needs a restart", "maintenance", "Repair");
+  if (backup?.schedule !== "off" && backup?.last_scheduled?.result === "failed") add("The last automatic backup failed", "backups", "Backups");
+  return { problems, running: enabled.length };
+}
+
+function renderServiceLine() {
+  const node = $("#service-line");
+  const { problems, running } = serviceProblems();
+  const offline = state.connection === "disconnected";
+  let lines = problems;
+  if (!lines.length) {
+    const text = !state.components.length ? "Checking services…" : !running ? "No services are turned on"
+      : running === 1 ? "1 service is running" : `All ${running} services are running`;
+    lines = [{ text, tab: "apps", link: "Apps" }];
+  }
+  if (offline) lines = lines.map((line) => ({ ...line, text: `Last known: ${line.text}` }));
+  const tone = offline || !state.components.length ? "plain" : problems.length ? "warn" : running ? "good" : "plain";
+  const signature = JSON.stringify([lines, tone]);
+  node.hidden = !state.status;
+  if (signature === state.serviceSignature) return;
+  state.serviceSignature = signature;
+  node.className = `service-line ${tone}`;
+  node.replaceChildren(...lines.map((line) => h("p", {}, h("span", { text: line.text }),
+    h("button", { type: "button", class: "linklike", "data-tab-link": line.tab, text: `${line.link} →` }))));
+}
+
+function renderHome() {
+  $("#app").classList.toggle("offline", state.connection === "disconnected");
+  renderHeadline();
+  renderServiceLine();
+  if (state.status) renderBand();
+  if (typeof rerenderOwnerReading === "function") rerenderOwnerReading();
 }
 
 function renderRemote(remote) {
@@ -4829,12 +5232,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-$("#systems")?.addEventListener("toggle", () => {
-  const systems = $("#systems");
-  if (!systems?.open && document.activeElement === $("#systems-summary")) {
-    setTimeout(() => $("[data-systems-open]")?.focus(), 0);
-  }
-});
 $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydown", (event) => {
   if (compactTabs?.matches) return;
   const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -4847,18 +5244,13 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], [data-systems-open], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
   if (!target) return;
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
-  else if (target.hasAttribute("data-systems-open")) {
-    $("#systems").open = true;
-    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    $("#systems").scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
-    $("#systems-summary").focus({ preventScroll: true });
-  }
   else if (target.dataset.tabLink) {
+    if (compactTabs?.matches && tabsMore) tabsMore.open = false;
     selectTab(target.dataset.tabLink, { focus: true });
     if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);
   }
@@ -4960,7 +5352,9 @@ $("#displays").addEventListener("change", onDisplaysInput);
 $("#history-panel").addEventListener("toggle", (event) => { if (event.target.open && signedIn()) loadHistory(); });
 $("#catalog-search").addEventListener("input", (event) => { state.displays.query = event.target.value; renderDataBrowser(); });
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });
-$("#retry").addEventListener("click", () => { state.reconnectAttempts = 0; clearTimeout(state.reconnectTimer); refreshStatus(); });
+$("#retry").addEventListener("click", retryNow);
+$("#headline-retry").addEventListener("click", retryNow);
+$("#headline-action").addEventListener("click", headlineAction);
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);
 $("#sb-discard").addEventListener("click", discardEdits);
@@ -4983,7 +5377,10 @@ function reconnectNow() {
   if (state.connection === "disconnected") { clearTimeout(state.reconnectTimer); refreshStatus(); }
   else if (!state.busy) refreshStatus();
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) reconnectNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { if (signedIn()) renderHome(); reconnectNow(); refreshHome(true); }
+  scheduleHomePoll();
+});
 window.addEventListener("online", reconnectNow);
 
 window.addEventListener("beforeunload", (event) => { if (isConfigDirty() || displaysDirty()) { event.preventDefault(); event.returnValue = ""; } });

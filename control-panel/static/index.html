@@ -41,7 +41,7 @@
       <details id="pair-disclosure" class="disc">
         <summary>Have a pairing code?</summary>
         <form id="pair-form" novalidate>
-          <p class="small muted">Get a code from Settings, Sign-in on a device you already use, or see On the boat computer below.</p>
+          <p class="small muted">Get a code with Add a phone on a device you already use, or see On the boat computer below.</p>
           <label for="pair-code">Pairing code</label>
           <div class="tokrow"><input id="pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="login-error" placeholder="ABCDE-FGHJK"><button class="primary" type="submit">Pair this device</button></div>
         </form>
@@ -76,18 +76,19 @@
       <nav class="tabs" aria-label="Control Panel sections">
         <div class="nav-group nav-group-primary" aria-label="Main">
           <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9H4zM9 20v-6h6v6"/></svg><span>Home</span></button>
+          <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
           <button id="tab-apps" data-tab="apps" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg><span>Apps</span></button>
-          <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
         </div>
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></summary>
           <div class="tabs-more-menu">
-            <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
+            <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
             <button id="tab-displays" data-tab="displays" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Displays</span></button>
             <button id="tab-settings" data-tab="settings" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19 12 2-1-1-3-2 .2a7 7 0 0 0-1.4-1.4L17 4l-3-1-1 2a7 7 0 0 0-2 0L10 3 7 4l.4 2.8A7 7 0 0 0 6 8.2L4 8l-1 3 2 1a7 7 0 0 0 0 2l-2 1 1 3 2-.2a7 7 0 0 0 1.4 1.4L7 20l3 1 1-2a7 7 0 0 0 2 0l1 2 3-1-.4-2.8a7 7 0 0 0 1.4-1.4L20 16l1-3-2-1a7 7 0 0 0 0-2z"/></svg><span>Settings</span></button>
             <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
             <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
-            <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Maintenance</span></button>
+            <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Repair</span></button>
+            <button id="nav-add-phone" type="button" data-tab-link="settings" data-anchor="add-phone-card"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M12 8v6M9 11h6"/></svg><span>Add a phone</span></button>
           </div>
         </details>
       </nav>
@@ -97,6 +98,15 @@
 
       <section id="home" class="tab-panel">
         <div class="pagehead"><h1 id="home-title" tabindex="-1">Home</h1></div>
+        <section id="headline" class="card headline loading" aria-labelledby="headline-title">
+          <h2 id="headline-title">Checking your boat…</h2>
+          <p id="headline-detail"></p>
+          <ul id="headline-rows"></ul>
+          <p id="headline-more" class="small"></p>
+          <p class="headline-actions"><button type="button" id="headline-action" class="primary" hidden></button><button type="button" id="headline-retry" class="primary" hidden>Retry now</button></p>
+        </section>
+        <p id="headline-announce" class="sr" aria-live="polite"></p>
+        <div id="service-line" class="service-line" hidden></div>
         <p id="remote-note" class="small" hidden></p>
         <section id="first-run" class="card first-run-card" aria-labelledby="first-run-title" hidden>
           <h2 id="first-run-title">Finish setup</h2>
@@ -105,13 +115,9 @@
         </section>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
           <div class="measurement-head"><h2 id="home-measurement-title">Latest boat reading</h2><button type="button" class="quiet" data-tab-link="setup">Boat data <span aria-hidden="true">→</span></button></div>
-          <div id="home-measurement" aria-live="polite"><p class="muted">Checking…</p></div>
+          <div id="home-measurement"><p class="muted">Checking…</p></div>
         </section>
         <section id="band" class="band" aria-label="Status"></section>
-        <details id="systems">
-          <summary id="systems-summary">Systems</summary>
-          <div id="component-grid" class="grid"></div>
-        </details>
       </section>
 
       <section id="apps" class="tab-panel" hidden>
@@ -132,6 +138,10 @@
         <div id="dockge-setup-next" class="banner ok dockge-next" hidden role="status"></div>
         <div id="apps-grid" class="apps-grid" aria-live="polite"><p class="muted">Checking apps…</p></div>
         <section id="app-detail" class="card app-detail" hidden aria-labelledby="app-detail-title"></section>
+        <section id="other-services" aria-labelledby="other-services-title" hidden>
+          <h2 id="other-services-title">Other services</h2>
+          <div id="component-grid" class="grid"></div>
+        </section>
       </section>
 
       <section id="equipment" class="tab-panel" hidden>
@@ -223,6 +233,16 @@
           <p id="vesseltwin-admin-note" class="small" hidden>This link works on the boat computer itself, so from another computer, open Signal K at the boat computer's address.</p>
           </div>
         </details>
+        <details id="add-phone-card" class="card flat settings-secondary" aria-labelledby="add-phone-h">
+          <summary><h2 id="add-phone-h">Add a phone</h2></summary>
+          <div class="settings-secondary-body">
+          <p>Connect the phone to your boat Wi-Fi. Make a code here, then scan it with the phone camera to sign in without typing.</p>
+          <div class="pair-actions"><button type="button" id="pair-panel" class="primary">Add to the Control Panel</button><button type="button" id="pair-chat">Add to Boat Chat</button></div>
+          <label class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
+          <p id="pair-error" class="field-err" role="alert"></p>
+          <div id="pair-result" aria-live="polite"></div>
+          </div>
+        </details>
         <details id="signin-card" class="card flat settings-secondary" aria-labelledby="signin-h" hidden>
           <summary><h2 id="signin-h">Sign-in</h2></summary>
           <div class="settings-secondary-body">
@@ -234,12 +254,6 @@
             <p id="signin-error" class="field-err" role="alert"></p>
             <button type="submit" class="primary" id="passphrase-save">Set passphrase</button>
           </form>
-          <h3>Pair a phone</h3>
-          <p class="small muted">Make a single-use link and QR code (valid 10 minutes) so a phone signs in without typing. Pairing the Control Panel from a phone needs <span class="mono">sudo vesselstackctl panel-access lan</span> on the boat computer when the panel only listens on this computer.</p>
-          <div class="pair-actions"><button type="button" id="pair-panel">Pair a device to the Control Panel</button><button type="button" id="pair-chat">Pair a phone to Boat Chat</button></div>
-          <label class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
-          <p id="pair-error" class="field-err" role="alert"></p>
-          <div id="pair-result" aria-live="polite"></div>
           <h3>Signed-in devices</h3>
           <p class="small muted">Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
           <div id="signin-root" aria-live="polite"></div>
@@ -337,29 +351,23 @@ sudo vesselstackctl display wifi</code>
             <div class="backup-save-row"><button type="button" class="primary" data-backup-action="save-settings">Save backup plan</button><button id="backup-discard" type="button" class="quiet" data-backup-action="discard" hidden>Discard changes</button><span id="backup-settings-note" class="small muted"></span></div>
           </section>
           <section class="card" aria-labelledby="backup-history-title">
-            <div class="section-head"><div><p class="eyebrow" id="backup-history-title">Saved copies</p><p class="small muted">Verify a copy before you rely on it. Manual and pre-update copies are never removed by the retention limit.</p></div><button type="button" class="quiet" data-backup-action="refresh">Refresh</button></div>
+            <div class="section-head"><div><p class="eyebrow" id="backup-history-title">Saved copies</p><p class="small muted">Restore checks the copy and makes a fresh backup first. Manual and pre-update copies are never removed by the retention limit.</p></div><button type="button" class="quiet" data-backup-action="refresh">Refresh</button></div>
             <div id="backup-history" class="backup-history"><p class="muted">Loading saved copies…</p></div>
           </section>
           <section class="card" aria-labelledby="backup-recovery-title">
             <p class="eyebrow" id="backup-recovery-title">Recovery</p>
-            <p>Make a fresh backup before you roll back. Verify the copy you want, then choose Restore. You’ll lose settings and readings saved after that copy. Services restart and you may need your old sign-in.</p>
+            <p>Choose Restore… on the copy you want. It checks the copy and makes a fresh backup first. You’ll lose settings and readings saved after that copy. Services restart and you may need your old sign-in.</p>
             <p class="small muted">Recovery controls are available only over the protected Control Panel connection or on the boat computer itself.</p>
-            <div id="backup-recovery-help" class="small muted">For older copies, see Maintenance for recovery commands.</div>
+            <div id="backup-recovery-help" class="small muted"><p>For older copies, use the boat computer and check the file first.</p>
+<code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
+sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
           </section>
         </div>
       </section>
 
       <section id="maintenance" class="tab-panel" hidden>
-        <div class="pagehead"><h1>Maintenance</h1><p>Occasional jobs. Each one says what it will do before it does it.</p></div>
+        <div class="pagehead"><h1>Repair</h1><p>Fix the software on this boat computer. Each job says what it will do before it does it.</p></div>
         <div class="stack wide">
-          <section class="group" aria-labelledby="g-backup"><h2 id="g-backup">Backup</h2>
-            <div class="actions">
-              <div class="action"><div class="d"><strong>Back up now</strong><span>Saves your settings and data to the backup folder. Services pause while the copy is made, so this can take a few minutes.</span><span id="maint-backup-last" class="last-backup"></span></div><div class="b"><button type="button" class="primary" data-action="backup">Back up now</button></div></div>
-              <div class="maintenance-help card small flat"><strong>Restoring from a backup</strong><p>Open <button type="button" class="quiet" data-tab-link="backups">Backup &amp; recovery</button> to verify a copy and see your recovery options. For older copies, use the boat computer and check the file first.</p>
-<code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
-sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
-            </div>
-          </section>
           <section class="group" aria-labelledby="g-power"><h2 id="g-power">Start &amp; stop</h2>
             <div class="actions">
               <div class="action"><div class="d"><strong>Start all</strong><span>Starts every enabled service that is stopped.</span></div><div class="b"><button type="button" data-action="start">Start all</button></div></div>
