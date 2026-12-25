@@ -29,10 +29,12 @@ PROFILE_REASON = "Finish or review your boat profile."
 # Deliberately broad: a false match only swaps a sentence for GENERIC_REASON.
 PRIVATE_TEXT = re.compile(
     r"-?\d{1,3}\.\d{4,}"                                   # decimal degrees
+    r"|-?\d{1,3}\.\d+\s*[,;/ ]\s*-?\d{1,3}\.\d+"            # a shorter latitude, longitude pair
+    r"|(?i:\b(?:lat|lon|lng)\b)"
     r"|\d\s*[°º]\s*(?:\d|[NSEW]\b)"                        # degrees and minutes
     r"|\b[NSEW]\s?\d{1,3}[°º ]\s?\d{1,2}\.\d+"             # N 12 34.5
     r"|\b\d{1,3}(?:\.\d+)?\s?['′]?\s?[NSEW]\b"             # 12.5 N
-    r"|(?<!\d)\d{9}(?!\d)"                                 # MMSI
+    r"|(?<!\d)\d{3}[ -]?\d{3}[ -]?\d{3}(?!\d)"                # MMSI, also grouped
     r"|(?i:mmsi|call\s?sign|latitude|longitude|position|urn:|vessels\.|traceback|errno|exception|error:|://|/[\w.-]+/)"
 )
 

@@ -397,6 +397,7 @@ class BoatStatusMappingTests(unittest.TestCase):
         for text in ("At 12.345678, -45.678901", "At 12° 34.5' N", "N 12 34.567", "heading 12.5 W", "MMSI 000000000",
                      "Target 000000000 is close", "vessels.urn:mrn:imo:mmsi:x", "Traceback (most recent call last)",
                      "[Errno 111] refused", "see http://192.0.2.1/x", "/opt/vesselstack/config", "Call sign ABC",
+                     "38.71, -9.14", "12.345 -45.678", "lat 38.7 lon -9.1", "000 000 000", "000-000-000",
                      "Token example-access-token-123", "example vessel is dragging", "xx0000 calling", "", 7, None):
             for field in ("label", "reason"):
                 answer = panel.boat_status.map_status(chat_payload(attention=[{**item(), field: text}]), private)
