@@ -244,6 +244,8 @@ A damaged `boat_memory.sqlite` is renamed as a whole (`memory_index.quarantine_c
 
 **Fact.** Boat Chat and `scripts/cruise-efficiency.py` read only your own boat from the raw and history buckets (`boat-chat/app.py` `flux_own_boat_filter`). A point is kept when it has the tag `self` = `true`, which the Signal K InfluxDB plugin adds to own-vessel points, or when its measurement is `navigation.attitude.pitch`, `.roll` or `.yaw`, which the plugin never tags. The limit of that exception: if another vessel's attitude were recorded, it would pass. AIS does not normally send attitude. The `homeassistant` bucket has no `self` tag and is not filtered.
 
+**Fact.** Boat Chat fuel summaries report `recorded_from` only when the first engine sample in the period is more than a day after its start and the history bucket holds no sample of a configured engine's `revolutions` or `fuel.rate` before the period (`boat-chat/app.py` `records_start`). Engines that send only with the ignition on are otherwise not treated as missing records. A failed check sets `records_note` and no date. Samples older than the bucket's retention are gone, so they cannot count.
+
 ### 8.2 Flow and cadence
 
 **Fact.** Timers marked "after" count from the end of the previous run, so they are not fixed rates.

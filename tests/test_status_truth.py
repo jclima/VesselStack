@@ -210,15 +210,20 @@ class FuelPeriodTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def summaries(self, first):
+    def summaries(self, first, older=(), questions=1):
+        """older: rows of the oldest-record query, or the exception it raises."""
         row = {"_time": first.isoformat(), "navigation.speedOverGround": 5.0}
         for side in ("port", "starboard"):
             row[f"propulsion.{side}.revolutions"] = 20.0
             row[f"propulsion.{side}.fuel.rate"] = 0.00001
         window = app.resolve_fuel_usage_window("fuel used in the last 30 days", now=self.NOW)
-        with mock.patch.object(app, "stream_history_chunks", side_effect=lambda *a: iter([row])):
-            return (app.fuel_usage_summary(window, use_cache=False),
-                    app.fuel_economy_summary(window=window, use_cache=False))
+        oldest = {"side_effect": older} if isinstance(older, Exception) else {"return_value": list(older)}
+        with mock.patch.object(app, "stream_history_chunks", side_effect=lambda *a: iter([row])), \
+                mock.patch.object(app, "query_influx", **oldest) as self.oldest_query:
+            for _ in range(questions):
+                built = (app.fuel_usage_summary(window, use_cache=False),
+                         app.fuel_economy_summary(window=window, use_cache=False))
+            return built
 
     def test_late_records_are_dated_and_not_called_complete(self):
         for summary in self.summaries(self.NOW - dt.timedelta(days=10)):
@@ -227,6 +232,35 @@ class FuelPeriodTests(unittest.TestCase):
         for summary in self.summaries(self.NOW - dt.timedelta(days=30) + dt.timedelta(hours=20)):
             self.assertIsNone(summary["recorded_from"])
             self.assertNotIn("recorded from", summary["label"])
+        self.oldest_query.assert_not_called()
+
+    def test_engines_off_at_the_start_with_older_records_make_no_claim(self):
+        older = [{"_time": (self.NOW - dt.timedelta(days=200)).isoformat()},
+                 {"_time": (self.NOW - dt.timedelta(days=10)).isoformat()}]
+        for summary in self.summaries(self.NOW - dt.timedelta(days=10), older):
+            self.assertIsNone(summary["recorded_from"])
+            self.assertIsNone(summary["records_note"])
+            self.assertNotIn("recorded from", summary["label"])
+        flux = self.oldest_query.call_args.args[0]
+        for part in ("range(start: 0)", app.FLUX_OWN_BOAT_RULE, "propulsion.port.revolutions",
+                     "propulsion.starboard.fuel.rate", "first()"):
+            self.assertIn(part, flux)
+
+    def test_a_failed_check_claims_nothing_and_says_so(self):
+        usage, economy = self.summaries(self.NOW - dt.timedelta(days=10), OSError("sample"))
+        for summary in (usage, economy):
+            self.assertIsNone(summary["recorded_from"])
+            self.assertNotIn("recorded from", summary["label"])
+            self.assertIn(app.RECORDS_START_UNCONFIRMED, summary["notes"])
+        for answer in (app.answer_from_fuel_usage({"question_type": {"fuel_usage": True}, "fuel_usage": usage}),
+                       app.answer_from_fuel_economy({"question_type": {"fuel_economy": True},
+                                                     "fuel_economy": economy})):
+            self.assertIn(app.RECORDS_START_UNCONFIRMED, answer)
+
+    def test_one_shared_lookup_serves_every_period(self):
+        with app.shared_first_engine_record_reads():
+            self.summaries(self.NOW - dt.timedelta(days=10), questions=3)
+            self.assertEqual(1, self.oldest_query.call_count)
 
     def test_a_period_cut_to_365_days_says_so(self):
         for question in ("last 2 years", "last 500 days", "last 60 weeks", "last 13 months", "last 9000 hours"):
