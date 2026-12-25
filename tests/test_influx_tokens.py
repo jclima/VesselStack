@@ -324,8 +324,12 @@ class InstallerTextTests(unittest.TestCase):
         self.assertNotIn("|| INFLUXDB_READ_TOKEN=$INFLUXDB_TOKEN", INSTALL)
 
     def test_grafana_is_recreated_after_minting(self):
-        mint = INSTALL.index('bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"\n        configure_influx_read_token')
+        bootstrap = INSTALL.index('bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env" || influx_failed=1\n')
+        # The guard together with the call: minting only after a successful bootstrap (not the function definition).
+        mint = INSTALL.index('if [ "$influx_failed" -eq 0 ] && ! component_disabled influxdb; then\n'
+                             '        configure_influx_read_token\n')
         recreate = INSTALL.index('"${compose_up[@]}" grafana')
+        self.assertLess(bootstrap, mint)
         self.assertLess(mint, recreate)
         self.assertLess(recreate, INSTALL.index("systemctl restart vesselstack-chat.service", recreate))
 

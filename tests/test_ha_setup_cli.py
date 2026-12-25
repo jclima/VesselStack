@@ -1,5 +1,6 @@
 """`vesselstackctl ha-setup`: the Python tool (plan, stage, commit, rollback, remove-files, sync-secret, status)."""
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -377,7 +378,15 @@ class StageTests(Base):
         code, out, err, values = self.stage()
         self.assertEqual((code, values["CHANGED"], values["CHECK"]), (0, "0", "0"))
         self.run_tool("commit")
-        self.assertEqual(world(self.base), before)
+        after = world(self.base)
+        # Commit records the state anew, so its "generated_at" moves when the clock crosses a second between
+        # the applies. It must still be a time; every other byte and mode must match.
+        for snap in (before, after):
+            kind, mode, data = snap["root/config/ha-setup.json"]
+            stamp = json.loads(data)["generated_at"]
+            datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+            snap["root/config/ha-setup.json"] = (kind, mode, data.replace(f'"{stamp}"'.encode(), b'"<time>"'))
+        self.assertEqual(after, before)
 
     def test_rollback_restores_every_file_and_directory(self):
         before = world(self.base)
