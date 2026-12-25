@@ -439,7 +439,7 @@ eval "$(declare -f restore_commit_transaction | sed 1s/restore_commit_transactio
     REFRESH = "systemctl start --no-block vesselstack-telemetry-indexer.service"
     REFRESH_LINE = "The reading index is being refreshed; `doctor` may report it as old for a few minutes."
 
-    def run_refresh(self, mode="success", setting="TELEMETRY_INDEXER_ENABLE=true\n", venv=True, timer=True, pre="", post=""):
+    def run_refresh(self, mode="success", setting="TELEMETRY_INDEXER_ENABLE=true", venv=True, timer=True, pre="", post=""):
         # The restored installer or controller brings the timer back; the stubbed one does it while publishing.
         hook = 'if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then echo vesselstack-telemetry-indexer.timer >> "@ACTIVE@"; fi' if timer else ""
         seed = ('mkdir -p "@STAGE@/vesselstack-backup${root}/config" "@STAGE@/vesselstack-backup${root}/boat-chat/.venv/bin"\n'
@@ -461,7 +461,7 @@ eval "$(declare -f restore_commit_transaction | sed 1s/restore_commit_transactio
         self.assertEqual(result.stdout.count(self.REFRESH_LINE), 1, result.stdout)
 
     def test_no_indexer_start_after_a_failed_restore_or_when_it_cannot_run(self):
-        for kwargs in ({"mode": "new_start_fail"}, {"setting": "TELEMETRY_INDEXER_ENABLE=false\n"}, {"timer": False}, {"venv": False}):
+        for kwargs in ({"mode": "new_start_fail"}, {"setting": "TELEMETRY_INDEXER_ENABLE=false"}, {"timer": False}, {"venv": False}):
             result, calls = self.run_refresh(**kwargs)
             self.assertNotIn(self.REFRESH, calls, kwargs)
             self.assertNotIn(self.REFRESH_LINE, result.stdout, kwargs)

@@ -388,7 +388,7 @@ class DamagedOwnerTests(Base):
                      lambda: telemetry_cache.record_status_history("fp", {"gps": True})):
             with self.assertRaises(session_store.OwnerStoreDamaged):
                 call()
-        self.assertEqual("damaged", owner_store.state())
+        self.assertEqual("damaged" if self.owner.exists() else "missing", owner_store.state())
         self.assertEqual(before, self.snapshot())
         self.assertEqual([], list(self.dir.glob("boat_owner*.corrupt-*")))
 

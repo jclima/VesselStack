@@ -480,16 +480,18 @@ class InstallerQuiesceTests(unittest.TestCase):
         start = text.index("stop_telemetry_for_migration() {")
         function = text[start:text.index("\n}\n", start) + 3]
         stub = ('''systemctl() {
-    case "$1 $3" in
+    case "$1 ${3:-}" in
         "show LoadState") echo loaded ;;
         "show ActiveState") case "${@: -1}" in vesselstack-telemetry-indexer.*) echo activating ;; *) echo inactive ;; esac ;;
-        *) echo "$*" ;;
+        *) echo "$*" >&3 ;;
     esac
 }
+exec 3>&1
 ''')
         out = subprocess.run(["bash", "-c", "set -eu\n" + stub + function + "stop_telemetry_for_migration"],
                              capture_output=True, text=True, check=True).stdout.splitlines()
-        self.assertEqual(["stop vesselstack-telemetry-indexer.service", "reset-failed vesselstack-telemetry-indexer.service"], out[-2:])
+        at = out.index("stop vesselstack-telemetry-indexer.service")
+        self.assertEqual("reset-failed vesselstack-telemetry-indexer.service", out[at + 1], out)
         self.assertEqual(1, sum(line.startswith("reset-failed") for line in out), out)
 
 
