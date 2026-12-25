@@ -1,0 +1,328 @@
+"""Boat Chat never reports more than it read; the history indexer keeps what it finished. Fictional data."""
+import datetime as dt
+import io
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "boat-chat"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import app
+import status_model
+import telemetry_cache
+import telemetry_indexer
+
+PROFILE = {"engines": [], "battery_banks": [], "fuel_tanks": [], "primary_battery_bank": None}
+RUNTIME = {"profile": PROFILE, "fingerprint": "f" * 64, "diagnostic": None, "legacy": False}
+BILGE = "binary_sensor.sample_bilge"
+HA = {"sensor.boat_health_summary": {"state": "ok"}, "sensor.boat_watch_summary": {"state": "clear"},
+      "sensor.engine_alarm_status": {"state": "all clear"}, "sensor.weather_risk_level": {"state": "low"},
+      "binary_sensor.boat_ok": {"state": "on"}, "binary_sensor.shore_power_connected": {"state": "on"},
+      "input_select.boat_watch_mode": {"state": "dock"}, "input_boolean.underway_mode": {"state": "off"}}
+NO_JOBS = {"available": True, "overdue": 0}
+
+
+def snapshot(notifications=None, bilge="off", age=5, **extra):
+    telemetry = {"values": {}, "timestamps": {},
+                 "active_notifications": {} if notifications is None else notifications}
+    return {"cache": {"age_seconds": age}, "ha_states": {**HA, BILGE: {"state": bilge}}, "bilge_entity": BILGE,
+            "current_telemetry": telemetry, **extra}
+
+
+def alarm(state):
+    return {"notifications.propulsion.port.oilPressure": {"state": state, "message": "Sample low oil pressure"}}
+
+
+class StatusTruthTests(unittest.TestCase):
+    def setUp(self):
+        for patcher in (mock.patch.object(app.profile_runtime, "current", return_value=RUNTIME),
+                        mock.patch.object(app, "maintenance_state", return_value=NO_JOBS),
+                        mock.patch.object(app, "setting_value", side_effect=lambda key, default="": default),
+                        mock.patch.object(app.telemetry_cache, "status_history", return_value={})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def context(self, message, **kwargs):
+        return {**snapshot(**kwargs), "question_type": app.classify_question(message),
+                "now_utc": dt.datetime.now(dt.timezone.utc).isoformat()}
+
+    def test_all_quiet_is_clear_and_counts_what_reports(self):
+        result = status_model.normalize(snapshot(), PROFILE)
+        self.assertEqual("No reported issues", result["condition"])
+        self.assertTrue(result["all_clear"])
+        self.assertEqual(6, result["reporting_count"])  # Boat, mode and charging cards; 3 more Home Assistant checks
+
+    def test_alarm_notifications_and_bilge_need_attention_everywhere(self):
+        cases = [{"notifications": alarm(state)} for state in ("warn", "alarm", "emergency")] + [{"bilge": "on"}]
+        for case in cases:
+            with self.subTest(case=case):
+                result = status_model.normalize(snapshot(**case), PROFILE)
+                self.assertEqual("Needs attention", result["condition"])
+                self.assertFalse(result["all_clear"])
+                self.assertEqual("warning", result["cards"][0]["tone"])
+                self.assertIn("warning", [a["severity"] for a in result["alerts"]])  # Boat Hub rows
+                answer = app.answer_from_health_state("Is the boat OK?", self.context("Is the boat OK?", **case))
+                self.assertTrue(answer.startswith("Needs attention."), answer)
+                briefing = app.answer_from_briefing("Give me a briefing", self.context("Give me a briefing", **case))
+                self.assertTrue(briefing.startswith("Boat briefing: Needs attention."), briefing)
+                bridge = app._bridge_status(self.context("Is the boat OK?", **case))
+                self.assertTrue(bridge.startswith("Needs attention."), bridge)
+                self.assertNotRegex(bridge, r"(?i)oil|signal k alarm|bilge")
+
+    def test_boat_hub_and_status_endpoint_show_the_alarm(self):
+        cached = snapshot(notifications=alarm("emergency"), profile_fingerprint=RUNTIME["fingerprint"])
+        with mock.patch.object(app.telemetry_cache, "get_summary", return_value=cached), \
+                mock.patch.object(app, "last_trip_window", return_value=None), \
+                mock.patch.object(app.session_store, "list_maintenance", return_value=[]), \
+                mock.patch.object(app, "home_assistant_status", return_value=None):
+            hub = app.experience_insights()
+            status = app.experience_status()
+        self.assertEqual(1, hub["alert_count"])
+        self.assertEqual("Signal K alarm", status["attention"][0]["label"])
+        self.assertEqual("warning", status["attention"][0]["severity"])
+
+    def test_unread_sources_are_unknown_never_clear(self):
+        unread = snapshot()
+        unread["current_telemetry"] = {"values": {}, "signalk_error": "timed out", "active_notifications": {}}
+        missing = snapshot()
+        del missing["current_telemetry"]
+        for name, cached in (("error", unread), ("missing", missing), ("bilge", snapshot(bilge="unavailable"))):
+            with self.subTest(name=name):
+                result = status_model.normalize(cached, PROFILE)
+                self.assertEqual("Status incomplete", result["condition"])
+                self.assertFalse(result["all_clear"])
+
+    def test_stale_data_and_zero_checks_are_never_clear(self):
+        self.assertFalse(status_model.normalize(snapshot(age=3600), PROFILE)["all_clear"])
+        nothing = {"cache": {"age_seconds": 5}, "ha_states": {},
+                   "current_telemetry": {"values": {}, "active_notifications": {}},
+                   "source_availability": {"home_assistant_configured": False}}
+        result = status_model.normalize(nothing, PROFILE)
+        self.assertEqual(0, result["reporting_count"])
+        self.assertFalse(result["all_clear"])
+        self.assertNotEqual("No reported issues", result["condition"])
+
+    def test_overdue_job_is_a_lower_severity_item_and_store_failure_is_unknown(self):
+        result = status_model.normalize(snapshot(maintenance={"available": True, "overdue": 1},
+                                                 notifications=alarm("alarm")), PROFILE)
+        self.assertEqual(["warning", "notice"], [a["severity"] for a in result["attention"]])
+        self.assertEqual("1 job is overdue", result["attention"][1]["reason"])
+        only = status_model.normalize(snapshot(maintenance={"available": True, "overdue": 2}), PROFILE)
+        self.assertEqual(("Needs attention", 0, 1, False),
+                         (only["condition"], only["warning_count"], only["notice_count"], only["all_clear"]))
+        broken = status_model.normalize(snapshot(maintenance={"available": False}), PROFILE)
+        self.assertEqual("Status incomplete", broken["condition"])
+
+    def test_maintenance_state_reports_an_unavailable_owner_store(self):
+        mock.patch.stopall()
+        with mock.patch.object(app.session_store, "list_maintenance",
+                               side_effect=app.session_store.StoreError("sample")):
+            self.assertEqual({"available": False}, app.maintenance_state())
+        tasks = [{"due_date": "2000-01-01", "completed": False}, {"due_date": "2000-01-01", "completed": True}]
+        with mock.patch.object(app.session_store, "list_maintenance", return_value=tasks):
+            self.assertEqual({"available": True, "overdue": 1}, app.maintenance_state())
+
+    def test_ais_ages_include_the_age_of_the_snapshot(self):
+        target = {"id": "sample", "distance_nm": 0.4, "position_age_minutes": 0.5, "position_stale": False}
+        cached = snapshot(age=6 * 3600, profile_fingerprint=RUNTIME["fingerprint"],
+                          ais={"targets": [target], "target_count": 1})
+        with mock.patch.object(app.telemetry_cache, "get_summary", return_value=cached), \
+                mock.patch.object(app, "last_trip_window", return_value=None), \
+                mock.patch.object(app.session_store, "list_maintenance", return_value=[]):
+            shown = app.experience_insights()["ais"]["targets"][0]
+        self.assertEqual(360.5, shown["position_age_minutes"])
+        self.assertTrue(shown["position_stale"])
+        self.assertEqual(0.5, target["position_age_minutes"])  # the cached snapshot is not changed
+
+
+def rows(*states):
+    return [{"state": state, "last_changed": f"2026-03-{day:02d}T10:00:00+00:00"}
+            for day, state in enumerate(states, 1)]
+
+
+class ShorePowerTests(unittest.TestCase):
+    def ask(self, question, history):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(app.memory_index, "db_path", return_value=Path(directory) / "memory.sqlite"), \
+                mock.patch.object(app, "get_ha_states", return_value={
+                    "binary_sensor.shore_power_connected": {"state": "on", "last_changed": "2026-03-09T10:00:00+00:00"}}), \
+                mock.patch.object(app, "ha_state_history", return_value=history):
+            summary = app.shore_power_history_summary(question, use_cache=False)
+            answer = app.answer_from_shore_power_history(
+                {"question_type": {"shore_power_history": True}, "shore_power_history": summary})
+        return summary, answer
+
+    def test_whole_words_choose_the_direction(self):
+        for question, target in (("When did shore power disconnect?", "off"),
+                                 ("How often does shore power disconnects happen", "off"),
+                                 ("When was shore power lost?", "off"),
+                                 ("When did shore power reconnect?", "on"),
+                                 ("When did shore power turn on?", "on"),
+                                 ("What is the shore power condition?", None)):
+            with self.subTest(question=question):
+                self.assertEqual(target, self.ask(question, rows("on"))[0]["target_state"])
+
+    def test_only_real_changes_are_reported(self):
+        history = rows("off", "on", "unavailable", "on", "unknown", "on")
+        self.assertIn("2026-03-02", self.ask("When did shore power turn on?", history)[0]
+                      ["latest_matching_change"]["last_changed_utc"])
+        for quiet in (rows("on"), rows("on", "unavailable", "on")):
+            for question in ("When did shore power turn on?", "What is shore power status?"):
+                summary, answer = self.ask(question, quiet)
+                self.assertIsNone(summary["latest_matching_change"])
+                self.assertIn("I did not find a recorded", answer)
+                self.assertNotIn("2026-03-09", answer)  # a restart time is not a change
+
+    def test_older_cached_summaries_are_not_reused(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(app.memory_index, "db_path", return_value=Path(directory) / "memory.sqlite"):
+            runtime = app.profile_runtime.current()
+            telemetry_cache.put_summary("shore_power_history", app.shore_power_cache_key("on", 30, runtime),
+                                        {"profile_fingerprint": runtime["fingerprint"], "marker": "old"})
+            with mock.patch.object(app, "get_ha_states", return_value={}), \
+                    mock.patch.object(app, "ha_state_history", return_value=[]):
+                self.assertNotIn("marker", app.shore_power_history_summary("When did shore power turn on?"))
+
+
+class FuelPeriodTests(unittest.TestCase):
+    NOW = dt.datetime(2026, 6, 30, 12, 0, tzinfo=dt.timezone.utc)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(app.memory_index, "db_path", return_value=Path(tmp.name) / "memory.sqlite")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def summaries(self, first):
+        row = {"_time": first.isoformat(), "navigation.speedOverGround": 5.0}
+        for side in ("port", "starboard"):
+            row[f"propulsion.{side}.revolutions"] = 20.0
+            row[f"propulsion.{side}.fuel.rate"] = 0.00001
+        window = app.resolve_fuel_usage_window("fuel used in the last 30 days", now=self.NOW)
+        with mock.patch.object(app, "stream_history_chunks", side_effect=lambda *a: iter([row])):
+            return (app.fuel_usage_summary(window, use_cache=False),
+                    app.fuel_economy_summary(window=window, use_cache=False))
+
+    def test_late_records_are_dated_and_not_called_complete(self):
+        for summary in self.summaries(self.NOW - dt.timedelta(days=10)):
+            self.assertIn("recorded from 2026-06-20", summary["label"])
+            self.assertFalse(summary["period_complete"])
+        for summary in self.summaries(self.NOW - dt.timedelta(days=30) + dt.timedelta(hours=20)):
+            self.assertNotIn("recorded from", summary["label"])
+            self.assertTrue(summary["period_complete"])
+
+    def test_a_period_cut_to_365_days_says_so(self):
+        for question in ("last 2 years", "last 500 days", "last 60 weeks", "last 13 months", "last 9000 hours"):
+            window = app.resolve_fuel_usage_window(question, now=self.NOW)
+            self.assertIn("last 365 days", window["label"], question)
+            self.assertIn(":cut:", window["cache_key"])
+        for question in ("last 1 year", "last 365 days", "last 12 months"):
+            self.assertNotIn(":cut:", app.resolve_fuel_usage_window(question, now=self.NOW)["cache_key"])
+
+    def test_last_n_hours_are_elapsed_hours_across_clock_changes(self):
+        zone = ZoneInfo("America/New_York")
+        for now in (dt.datetime(2027, 3, 14, 12, 0, tzinfo=zone), dt.datetime(2027, 11, 7, 12, 0, tzinfo=zone)):
+            for question in ("fuel used in the last 24 hours", "fuel used past 24h"):
+                window = app.resolve_fuel_usage_window(question, now=now)
+                elapsed = window["stop"].astimezone(dt.timezone.utc) - window["start"].astimezone(dt.timezone.utc)
+                self.assertEqual(dt.timedelta(hours=24), elapsed, (now, question))
+
+
+class Killed(BaseException):
+    """Stands for systemd stopping the unit: not an Exception, so no item handler catches it."""
+
+
+class IndexerOrderTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(app.memory_index, "db_path", return_value=Path(tmp.name) / "memory.sqlite")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def patched(self, economy):
+        def stored(category):
+            def write(*args, **kwargs):
+                telemetry_cache.put_summary(category, f"sample-{time.monotonic_ns()}", {})
+                return {}
+            return write
+
+        return [mock.patch.object(app, "battery_voltage_summary", side_effect=stored("battery_voltage")),
+                mock.patch.object(app, "fuel_usage_summary", side_effect=stored("fuel_usage")),
+                mock.patch.object(app, "engine_run_history_summary", return_value={}),
+                mock.patch.object(app, "fuel_economy_summary", side_effect=economy),
+                mock.patch.object(app, "shore_power_history_summary", return_value={}),
+                mock.patch.object(telemetry_indexer, "refresh_latest_context", return_value={}),
+                mock.patch.object(telemetry_indexer.memory_index, "ensure", return_value={}),
+                mock.patch.object(telemetry_indexer.owner_store, "take_snapshot", return_value={}),
+                mock.patch.object(telemetry_indexer.session_store, "prune", return_value={})]
+
+    def test_interrupted_run_keeps_cheap_results_and_leaves_last_run_alone(self):
+        def slow(*args, **kwargs):
+            if kwargs.get("days") == 365:
+                raise Killed
+            return {}
+
+        telemetry_cache.put_summary("indexer", "last_run", {"marker": "previous"})
+        for patcher in self.patched(slow):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with self.assertRaises(Killed):
+            telemetry_indexer.refresh_all()
+        self.assertEqual("previous", telemetry_cache.get_summary("indexer", "last_run")["marker"])
+        categories = {item["category"] for item in telemetry_cache.list_summaries()}
+        self.assertLessEqual({"battery_voltage", "fuel_usage"}, categories)
+        done = [item["category"] for item in telemetry_cache.get_summary("indexer", "progress")["items"]]
+        self.assertEqual(["memory_index", "owner_data", "session_store", "battery_voltage"], done[:4])
+        self.assertLess(done.index("latest_context"), done.index("fuel_usage"))
+        self.assertIn("engine_run_history", done)
+
+    def test_shore_power_is_read_from_home_assistant_once_per_run(self):
+        patchers = [p for p in self.patched(lambda *a, **k: {}) if p.attribute != "shore_power_history_summary"]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with mock.patch.object(app, "get_ha_states", return_value={}), \
+                mock.patch.object(app, "ha_state_history", return_value=[]) as history:
+            telemetry_indexer.refresh_all()
+        self.assertEqual(1, history.call_count)
+
+    def test_unit_allows_ten_minutes(self):
+        unit = (ROOT / "systemd/vesselstack-telemetry-indexer.service.in").read_text()
+        self.assertIn("TimeoutStartSec=600s", unit)
+
+
+class LimitTests(unittest.TestCase):
+    def test_new_codes_need_16_characters_and_saved_short_ones_stay(self):
+        saved = {"BOAT_CHAT_ACCESS_TOKEN": "short-one", "BOAT_CHAT_SETTINGS_TOKEN": "admin-one"}
+        with mock.patch.object(app, "setting_value", side_effect=lambda key, default="": saved.get(key, default)):
+            for key in saved:
+                with self.assertRaisesRegex(ValueError, "at least 16 characters"):
+                    app.validate_settings_update({key: "x" * 15})
+                app.validate_settings_update({key: "x" * 16})
+                app.validate_settings_update({key: saved[key]})
+                app.validate_settings_update({"BOAT_CHAT_SETTINGS_TOKEN": "", "BOAT_CHAT_MODEL": "sample-model"})
+            app.validate_settings_update({"BOAT_CHAT_MODEL": "sample-model"})
+
+    def test_oversized_responses_are_refused_without_the_path(self):
+        class Response(io.BytesIO):
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch.object(app, "MAX_JSON_RESPONSE_BYTES", 8), \
+                mock.patch.object(app.urllib.request, "urlopen", side_effect=lambda *a, **k: Response(b'"123456789"')):
+            with self.assertRaisesRegex(ValueError, "boat.invalid:8123 is larger than") as caught:
+                app.http_get_json("http://boat.invalid:8123/api/states/sensor.sample")
+        self.assertNotIn("sensor.sample", str(caught.exception))
+        with mock.patch.object(app.urllib.request, "urlopen", return_value=Response(b'{"ok": true}')):
+            self.assertEqual({"ok": True}, app.http_get_json("http://boat.invalid/x"))
+
+
+if __name__ == "__main__":
+    unittest.main()

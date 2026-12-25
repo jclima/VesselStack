@@ -147,9 +147,27 @@ the Control Panel to set them up. Choose **Refresh** for a new check.
 
 - **Nothing needs attention** tells you what the check covered. For example,
   with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
+- A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`,
+  always shows **Needs attention**. So do overdue maintenance jobs, listed after boat faults.
+- **Status incomplete** means something could not be read (including Signal K notifications, the
+  bilge check or the maintenance list), readings are old, or no check is reporting.
 - **Nothing is being checked yet** means you need to set up checks first.
 - **Not reporting** means equipment sent readings before and has gone quiet.
   **Needs attention** appears only when there is something to check.
+
+#### Status fields (`GET /api/status`)
+
+| Field | Meaning |
+|---|---|
+| `all_clear` | True only when the data is current, `reporting_count` is above 0 and `attention` is empty. Show a clear headline only when this is true |
+| `condition` | Fixed headline text: `No reported issues`, `Needs attention`, `Status incomplete` or `Nothing is being checked yet` |
+| `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance) |
+| `reporting_count` | Checks actually reporting: cards whose `tone` is `ok`, `normal` or `warning`, plus `ok` or `warning` alerts after the first (the first is the **Boat** card). Readable notifications with nothing active are not counted |
+| `warning_count`, `unavailable_count`, `notice_count` | Number of `attention` items of each severity |
+| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot (`null` if there is none); `current`, `outdated` or `unavailable` |
+
+`reason` can quote a Signal K notification message, so treat it as text, not markup. The Telegram
+answer carries only the headline and never the reasons.
 
 Open **System status** for details. The checks include **Boat health**,
 **Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**
@@ -286,7 +304,9 @@ addresses are not trusted). The access code goes in `X-Boat-Chat-Token`, or, whe
 differs from the admin code, in the optional `X-Boat-Chat-Access-Token` header while
 `X-Boat-Chat-Token` carries the admin code; `GET`, `HEAD` and `POST` all accept that header.
 The access code cannot be cleared through the API (blank or `null` returns 400) unless
-`BOAT_CHAT_ALLOW_OPEN=true`; set a new one instead. A save that blanks
+`BOAT_CHAT_ALLOW_OPEN=true`; set a new one instead. A new access code or admin code saved
+through Settings or the API must have at least 16 characters; a shorter code that is already
+saved keeps working, and saving other settings is unaffected. A save that blanks
 `BOAT_CHAT_PROVIDER`, `BOAT_CHAT_MODEL`, `BOAT_CHAT_MAX_TOKENS`, `BOAT_CHAT_CONTEXT_CHARS`,
 `BOAT_CHAT_HOST` or `BOAT_CHAT_PORT`, or gives an invalid number, returns 400. The
 Settings page only opens once the current values have loaded and saves only the fields
@@ -374,6 +394,10 @@ The jobs have independent overlap locks, preserve the existing AIS and memory
 index context, and use the installed service account and private state paths.
 Their journal output contains counts and error classifications rather than
 vessel readings or credentials.
+The history run refreshes battery voltage, the current status and recent fuel use first and the
+year-long summaries last. It stores each summary as it goes and records progress as
+`indexer/progress`; `indexer/last_run`, which readiness reads, is written only when a run
+finishes. The history unit is stopped after 10 minutes, and what it finished stays stored.
 Both installed services explicitly request quiet output, including history
 refresh failures; manual indexer commands without `--quiet` still show detailed
 results and should be treated as private telemetry.
@@ -702,11 +726,17 @@ picked up by the existing telemetry index refresh path.
 
 Boat Chat fuel totals require finite, non-negative values and complete channel coverage within the returned running observation minutes; missing RPM or rates are never treated as zero. Gaps or unreturned minutes in the requested window are not known zero. Incomplete windows report labeled observed partial consumption instead of an authoritative total. Power/solar integration retains source-timestamp provenance, excludes legacy or unverified observations, rejects stale/future/repeated/out-of-order samples, and does not bridge rejected gaps. Status cards and briefings use a 600-second source-age limit with 60 seconds of future tolerance. Legacy power history remains visible but cannot be retroactively verified without source timestamps.
 
+Fuel use and fuel economy say **recorded from DATE** when engine and fuel records begin more than a
+day after the start you asked for (the engine gateway may simply have been off), and do not call that
+period complete. A request longer than 365 days is answered for 365 days and says so. "Last N hours"
+means N elapsed hours, including across clock changes. Shore-power history reports only changes
+between on and off; restarts and unavailable readings are not changes.
+
 ## Limits, history and min and max
 
 History from the Signal K buckets counts only your own boat: points marked `self` = `true`, plus pitch, roll and yaw, which the Signal K plugin never marks. Home Assistant history has no such mark and is read as it is.
 
-- **Limits.** A chat message may be 4,000 characters at most. The server closes a socket that stalls for
+- **Limits.** A JSON response from Signal K, Home Assistant or Ollama over 16 MiB is not used. A chat message may be 4,000 characters at most. The server closes a socket that stalls for
   15 s and reads the request body before it takes the chat slot. `/api/models` needs access and caches the
   Ollama list for 60 s; `/health` gives only limited detail without access. The Claude CLI gets its prompt
   on stdin from a temporary directory. Conversation turns are capped at 4,000 characters each and the
