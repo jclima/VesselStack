@@ -41,7 +41,7 @@ def alarm(state):
 class StatusTruthTests(unittest.TestCase):
     def setUp(self):
         for patcher in (mock.patch.object(app.profile_runtime, "current", return_value=RUNTIME),
-                        mock.patch.object(app, "maintenance_state", return_value=NO_JOBS),
+                        mock.patch.object(app, "maintenance_state", return_value=NO_JOBS, create=True),
                         mock.patch.object(app, "setting_value", side_effect=lambda key, default="": default),
                         mock.patch.object(app.telemetry_cache, "status_history", return_value={})):
             patcher.start()
