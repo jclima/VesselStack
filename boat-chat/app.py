@@ -3382,7 +3382,7 @@ def hours_before(moment: dt.datetime, delta: dt.timedelta) -> dt.datetime:
 
 
 def recorded_late(first: dt.datetime | None, start: dt.datetime) -> str | None:
-    """The local date records begin, when that is more than a day after the requested start."""
+    """The local date of the first engine data, when more than a day after the requested start."""
     if first is None or first - start.astimezone(dt.timezone.utc) <= dt.timedelta(days=1):
         return None
     return first.astimezone(LOCAL_TZ).date().isoformat()
@@ -3392,62 +3392,6 @@ def engine_sample_time(row: dict[str, Any], engines: list[dict[str, Any]]) -> dt
     if all(safe_float(row.get(f"{e['path']}.{suffix}")) is None for e in engines for suffix in ("revolutions", "fuel.rate")):
         return None
     return data_age.parse_timestamp(row.get("_time"))
-
-
-RECORDS_START_UNCONFIRMED = "I could not confirm when engine and fuel records begin."
-_FIRST_ENGINE_RECORD_READS: contextvars.ContextVar[dict[str, tuple[bool, dt.datetime | None]] | None] = (
-    contextvars.ContextVar("first_engine_record_reads", default=None))
-
-
-@contextlib.contextmanager
-def shared_first_engine_record_reads():
-    """Summaries built inside look up the oldest engine record once."""
-    token = _FIRST_ENGINE_RECORD_READS.set({})
-    try:
-        yield
-    finally:
-        _FIRST_ENGINE_RECORD_READS.reset(token)
-
-
-def first_engine_record(engines: list[dict[str, Any]]) -> tuple[bool, dt.datetime | None]:
-    """(read, time of the oldest engine sample in the history bucket, or None when it holds none)."""
-    paths = [f'{e["path"]}.{suffix}' for e in engines for suffix in ("fuel.rate", "revolutions")]
-    flux = f'''
-from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
-  |> range(start: 0)
-  |> filter(fn: (r) => {flux_measurement_filter(paths)}){flux_own_boat_filter(INFLUX_HISTORY_BUCKET)}
-  |> filter(fn: (r) => r._field == "value")
-  |> first()
-  |> keep(columns: ["_time"])
-'''
-    reads = _FIRST_ENGINE_RECORD_READS.get()
-    if reads is not None and flux in reads:
-        return reads[flux]
-    try:
-        stamps = [data_age.parse_timestamp(row.get("_time")) for row in query_influx(flux)]
-        if None in stamps:
-            raise ValueError("unreadable InfluxDB answer")
-        found = (True, min(stamps, default=None))
-    except Exception as exc:  # an unread history must not decide either way
-        print(f"first engine record was not read: {type(exc).__name__}", file=sys.stderr)
-        found = (False, None)
-    if reads is not None:
-        reads[flux] = found
-    return found
-
-
-def records_start(first: dt.datetime | None, start: dt.datetime, engines: list[dict[str, Any]]) -> tuple[str | None, str | None]:
-    """(date records begin inside the period, note when that could not be checked).
-
-    Engines often send data only with the ignition on, so a late first sample is not enough:
-    nothing older than the period may exist either."""
-    recorded_from = recorded_late(first, start)
-    if recorded_from is None:
-        return None, None
-    read, oldest = first_engine_record(engines)
-    if not read:
-        return None, RECORDS_START_UNCONFIRMED
-    return (None, None) if oldest is not None and oldest < start else (recorded_from, None)
 
 
 def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> dict[str, Any]:
@@ -3592,12 +3536,12 @@ def fuel_usage_summary(
         window_closed = isinstance(stop, dt.datetime) and stop < now - dt.timedelta(minutes=5)
         max_age = TELEMETRY_CACHE_STATIC_SECONDS if window_closed else TELEMETRY_CACHE_INDEXED_SECONDS
         cached = telemetry_cache.get_summary("fuel_usage", cache_key, max_age_seconds=max_age)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 6:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 7:
             return cached
     profile = runtime["profile"]
     engines = [e for e in profile.get("engines", []) if e.get("fuel_rate_supported")]
     if not engines:
-        result = {"calculation_version": 6, "label": window["label"], "available": False,
+        result = {"calculation_version": 7, "label": window["label"], "available": False,
                   "diagnostic": "Fuel usage is unavailable: no configured engine supports fuel rate.",
                   "profile_fingerprint": runtime["fingerprint"]}
         telemetry_cache.put_summary("fuel_usage", cache_key, result)
@@ -3668,13 +3612,12 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
     running_hours = len(running) / 60.0
     complete_coverage = bool(running) and rpm_invalid_minutes == 0 and all(running_samples[e["id"]] == fuel_samples[e["id"]] for e in engines)
     total_liters = sum(liters_by_engine.values()) if complete_coverage else None
-    recorded_from, records_note = records_start(first_recorded, start, profile["engines"])
-    label = f"{window['label']} (recorded from {recorded_from}, not the whole period)" if recorded_from else window["label"]
+    first_data = recorded_late(first_recorded, start)
+    label = f"{window['label']} (first engine data in this period: {first_data})" if first_data else window["label"]
     summary = {
-        "calculation_version": 6,
+        "calculation_version": 7,
         "label": label,
-        "recorded_from": recorded_from,
-        "records_note": records_note,
+        "first_engine_data": first_data,
         "source_bucket": INFLUX_HISTORY_BUCKET,
         "rpm_threshold": rpm_threshold,
         "start_local": window["start_local"],
@@ -3718,8 +3661,7 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
             "Fuel totals integrate 1-minute average fuel-rate samples while any configured engine RPM exceeds threshold.",
             "Completeness applies to returned running observation minutes; gaps or unreturned minutes in the requested window are not known zero.",
             "Fuel rate is integrated by minute and reported in US gallons (gal, gal/h).",
-            *([f"Engine and fuel data are recorded from {recorded_from}; do not call this period complete."] if recorded_from else []),
-            *([records_note] if records_note else []),
+            *([f"The first engine data in this period is from {first_data}. Before that the engines may have been off or not recorded; do not claim either."] if first_data else []),
         ],
         "profile_fingerprint": runtime["fingerprint"],
     }
@@ -3757,7 +3699,7 @@ def fuel_economy_summary(
         cache_key += ":both"
     if use_cache:
         cached = telemetry_cache.get_summary("fuel_economy", cache_key, max_age_seconds=TELEMETRY_CACHE_INDEXED_SECONDS)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 5:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 6:
             return cached
     bucket = INFLUX_HISTORY_BUCKET
     if window:
@@ -3817,15 +3759,14 @@ from(bucket: "{flux_string(bucket)}")
 
     fuel_gallons = fuel_liters * US_GALLONS_PER_LITER
     running_hours = matched_minutes / 60.0
-    recorded_from, records_note = records_start(first_recorded, range_start, runtime["profile"]["engines"])
-    if recorded_from:
-        label = f"{label} (recorded from {recorded_from}, not the whole period)"
+    first_data = recorded_late(first_recorded, range_start)
+    if first_data:
+        label = f"{label} (first engine data in this period: {first_data})"
     summary = {
-        "calculation_version": 5,
+        "calculation_version": 6,
         "profile_fingerprint": runtime["fingerprint"],
         "label": label,
-        "recorded_from": recorded_from,
-        "records_note": records_note,
+        "first_engine_data": first_data,
         "source_bucket": bucket,
         "rpm_threshold": rpm_threshold,
         "rpm_filter": {
@@ -3863,8 +3804,7 @@ from(bucket: "{flux_string(bucket)}")
         "notes": [
             "Fuel economy uses only aligned minutes with finite, nonnegative speed, both RPMs and both fuel rates; either engine must meet the RPM threshold.",
             "Distance is estimated from navigation.speedOverGround, so current/tide and GPS noise can affect the result.",
-            *([f"Engine and fuel data are recorded from {recorded_from}; do not call this period complete."] if recorded_from else []),
-            *([records_note] if records_note else []),
+            *([f"The first engine data in this period is from {first_data}. Before that the engines may have been off or not recorded; do not claim either."] if first_data else []),
         ],
     }
     telemetry_cache.put_summary("fuel_economy", cache_key, summary)
@@ -5179,20 +5119,29 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
     runtime_profile = profile_runtime.current()["profile"]
     shown = display_units.normalize_context(summary, display_units.preference(setting_value))
     running_minutes = int(summary.get("running_minutes") or 0)
-    records_note = f" {summary['records_note']}" if summary.get("records_note") else ""
     if running_minutes <= 0:
         observed = (summary.get("sample_counts") or {}).get("observed_minutes")
         window_text = f"{summary.get('label', 'the requested period')} ({summary.get('start_local')} to {summary.get('stop_local')})"
+        # The dated label already ends in parentheses, so the range follows without another pair.
+        dated_window = f"{summary.get('label', 'the requested period')} from {summary.get('start_local')} to {summary.get('stop_local')}"
+        if observed == 0 and summary.get("first_engine_data"):
+            return f"No engine RPM was recorded for {dated_window}, so fuel use cannot be determined."
         if observed == 0:
             return (
                 f"No engine or fuel data was recorded for {window_text} "
                 "(telemetry may not have been logging), so fuel use cannot be determined."
             )
         if isinstance(observed, int) and observed > 0:
+            threshold = summary.get("rpm_threshold", ENGINE_RUNNING_RPM)
+            if summary.get("first_engine_data"):
+                # Nothing is known about the engines before their first data.
+                return (
+                    f"Engines were not running in any of the {observed} minutes of engine data recorded for "
+                    f"{dated_window}; RPM stayed below {threshold}."
+                )
             return (
                 f"Engines were not running during {window_text} "
-                f"({observed} minutes of engine data recorded; RPM below {summary.get('rpm_threshold', ENGINE_RUNNING_RPM)})."
-                + records_note
+                f"({observed} minutes of engine data recorded; RPM below {threshold})."
             )
         return (
             f"I found no engine-running fuel samples for {summary.get('label', 'the requested period')} "
@@ -5221,7 +5170,6 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
             f"Observed partial consumption across {running_minutes} sampled running minutes is {partial_text}; "
             "I cannot report an authoritative total."
             + gap_note
-            + records_note
         )
     per_engine = []
     for engine in profile_runtime.engines(runtime_profile):
@@ -5231,7 +5179,7 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
     breakdown = "; ".join(per_engine)
     return (
         f"Observed fuel consumption for {summary.get('label', 'the requested period')} "
-        f"({summary.get('start_local')} to {summary.get('stop_local')}): "
+        f"from {summary.get('start_local')} to {summary.get('stop_local')}: "
         f"{format_stat_value(totals.get(total_key))} {volume_unit} across {running_minutes} sampled running minutes. "
         f"{breakdown}. "
         f"Running time: {running_minutes} minutes, from {summary.get('first_running_sample_local')} "
@@ -5239,7 +5187,6 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
         f"Average burn while running: {format_stat_value(averages.get(rate_key))} {rate_unit} total. "
         "This is a computed telemetry answer from retained 1-minute InfluxDB history."
         + gap_note
-        + records_note
     )
 
 
@@ -5260,14 +5207,12 @@ def answer_from_fuel_economy(context: dict[str, Any]) -> str | None:
     running_minutes = int(summary.get("running_minutes") or 0)
     totals = shown.get("totals", {})
     economy = shown.get("economy", {})
-    records_note = f" {summary['records_note']}" if summary.get("records_note") else ""
     economy_key = "nm_per_liter" if metric else "nm_per_gallon"
     reverse_key = "liters_per_nm" if metric else "gallons_per_nm"
     if running_minutes <= 0 or not economy.get(economy_key):
         return (
             f"I do not have enough retained running fuel/speed samples to compute fuel economy for "
             f"{summary.get('label', 'the requested period')}."
-            + records_note
         )
     matched_minutes = summary.get("sample_counts", {}).get("matched_minutes", running_minutes)
     coverage_text = f" Matched fuel/speed coverage: {matched_minutes} of {running_minutes} retained running minutes."
@@ -5287,7 +5232,6 @@ def answer_from_fuel_economy(context: dict[str, Any]) -> str | None:
         f"{format_stat_value(totals.get('distance_nm'))} NM, and {format_stat_value(totals.get('fuel_liters' if metric else 'fuel_gallons'))} {'L' if metric else 'gal'} from "
         f"{summary.get('first_running_sample_local')} to {summary.get('last_running_sample_local')}."
         f"{coverage_text}"
-        + records_note
     )
 
 

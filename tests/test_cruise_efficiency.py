@@ -96,7 +96,7 @@ class EconomyCoverageTests(unittest.TestCase):
         with patch.object(app.telemetry_cache, 'get_summary', return_value={'economy': {'nm_per_gallon':99}}), patch.object(app, 'stream_influx', side_effect=once([row()])) as query, patch.object(app.telemetry_cache, 'put_summary'):
             s = app.fuel_economy_summary()
         query.assert_called()
-        self.assertEqual(s['calculation_version'], 5)
+        self.assertEqual(s['calculation_version'], 6)
         self.assertAlmostEqual(s['economy']['nm_per_gallon'],1)
 
 

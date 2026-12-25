@@ -210,59 +210,51 @@ class FuelPeriodTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def summaries(self, first, older=(), questions=1):
-        """older: rows of the oldest-record query, or the exception it raises."""
+    def summaries(self, first, rpm=20.0):
         row = {"_time": first.isoformat(), "navigation.speedOverGround": 5.0}
         for side in ("port", "starboard"):
-            row[f"propulsion.{side}.revolutions"] = 20.0
+            if rpm is not None:
+                row[f"propulsion.{side}.revolutions"] = rpm
             row[f"propulsion.{side}.fuel.rate"] = 0.00001
         window = app.resolve_fuel_usage_window("fuel used in the last 30 days", now=self.NOW)
-        oldest = {"side_effect": older} if isinstance(older, Exception) else {"return_value": list(older)}
         with mock.patch.object(app, "stream_history_chunks", side_effect=lambda *a: iter([row])), \
-                mock.patch.object(app, "query_influx", **oldest) as self.oldest_query:
-            for _ in range(questions):
-                built = (app.fuel_usage_summary(window, use_cache=False),
-                         app.fuel_economy_summary(window=window, use_cache=False))
-            return built
+                mock.patch.object(app, "query_influx") as extra_query:
+            built = (app.fuel_usage_summary(window, use_cache=False),
+                     app.fuel_economy_summary(window=window, use_cache=False))
+        extra_query.assert_not_called()
+        return built
 
-    def test_late_records_are_dated_and_not_called_complete(self):
-        first = self.NOW - dt.timedelta(days=10)
-        # On a new installation the oldest record is the first sample of the period itself.
-        for summary in self.summaries(first, older=[{"_time": first.isoformat()}]):
-            self.assertEqual("2026-06-20", summary["recorded_from"])
-            self.assertIn("recorded from 2026-06-20", summary["label"])
+    def answers(self, usage, economy):
+        return (app.answer_from_fuel_usage({"question_type": {"fuel_usage": True}, "fuel_usage": usage}),
+                app.answer_from_fuel_economy({"question_type": {"fuel_economy": True}, "fuel_economy": economy}))
+
+    def test_late_first_engine_data_is_dated_without_a_claim_about_what_came_before(self):
+        note = ("The first engine data in this period is from 2026-06-20. "
+                "Before that the engines may have been off or not recorded; do not claim either.")
+        usage, economy = self.summaries(self.NOW - dt.timedelta(days=10))
+        for summary, answer in zip((usage, economy), self.answers(usage, economy)):
+            self.assertEqual("2026-06-20", summary["first_engine_data"])
+            self.assertTrue(summary["label"].endswith(" (first engine data in this period: 2026-06-20)"))
+            self.assertIn(note, summary["notes"])
+            self.assertIn(summary["label"], answer)
+            for claim in ("whole period", "complete", "recorded from"):
+                self.assertNotIn(claim, answer)
+
+    def test_first_engine_data_within_a_day_of_the_start_is_not_mentioned(self):
         for summary in self.summaries(self.NOW - dt.timedelta(days=30) + dt.timedelta(hours=20)):
-            self.assertIsNone(summary["recorded_from"])
-            self.assertNotIn("recorded from", summary["label"])
-        self.oldest_query.assert_not_called()
+            self.assertIsNone(summary["first_engine_data"])
+            self.assertNotIn("first engine data", summary["label"])
+            self.assertFalse([note for note in summary["notes"] if "first engine data" in note])
 
-    def test_engines_off_at_the_start_with_older_records_make_no_claim(self):
-        older = [{"_time": (self.NOW - dt.timedelta(days=200)).isoformat()},
-                 {"_time": (self.NOW - dt.timedelta(days=10)).isoformat()}]
-        for summary in self.summaries(self.NOW - dt.timedelta(days=10), older):
-            self.assertIsNone(summary["recorded_from"])
-            self.assertIsNone(summary["records_note"])
-            self.assertNotIn("recorded from", summary["label"])
-        flux = self.oldest_query.call_args.args[0]
-        for part in ("range(start: 0)", app.FLUX_OWN_BOAT_RULE, "propulsion.port.revolutions",
-                     "propulsion.starboard.fuel.rate", "first()"):
-            self.assertIn(part, flux)
-
-    def test_a_failed_check_claims_nothing_and_says_so(self):
-        usage, economy = self.summaries(self.NOW - dt.timedelta(days=10), OSError("sample"))
-        for summary in (usage, economy):
-            self.assertIsNone(summary["recorded_from"])
-            self.assertNotIn("recorded from", summary["label"])
-            self.assertIn(app.RECORDS_START_UNCONFIRMED, summary["notes"])
-        for answer in (app.answer_from_fuel_usage({"question_type": {"fuel_usage": True}, "fuel_usage": usage}),
-                       app.answer_from_fuel_economy({"question_type": {"fuel_economy": True},
-                                                     "fuel_economy": economy})):
-            self.assertIn(app.RECORDS_START_UNCONFIRMED, answer)
-
-    def test_one_shared_lookup_serves_every_period(self):
-        with app.shared_first_engine_record_reads():
-            self.summaries(self.NOW - dt.timedelta(days=10), questions=3)
-            self.assertEqual(1, self.oldest_query.call_count)
+    def test_no_running_time_is_limited_to_the_recorded_minutes(self):
+        usage = self.answers(*self.summaries(self.NOW - dt.timedelta(days=10), rpm=0.0))[0]
+        self.assertIn("Engines were not running in any of the 1 minutes of engine data recorded for", usage)
+        self.assertIn("(first engine data in this period: 2026-06-20) from 2026-05-31", usage)
+        self.assertNotIn(") (", usage)
+        usage = self.answers(*self.summaries(self.NOW - dt.timedelta(days=10), rpm=None))[0]
+        self.assertIn("No engine RPM was recorded for", usage)
+        self.assertNotIn("No engine or fuel data", usage)
+        self.assertNotIn(") (", usage)
 
     def test_a_period_cut_to_365_days_says_so(self):
         for question in ("last 2 years", "last 500 days", "last 60 weeks", "last 13 months", "last 9000 hours"):

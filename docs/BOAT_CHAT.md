@@ -728,13 +728,10 @@ picked up by the existing telemetry index refresh path.
 
 Boat Chat fuel totals require finite, non-negative values and complete channel coverage within the returned running observation minutes; missing RPM or rates are never treated as zero. Gaps or unreturned minutes in the requested window are not known zero. Incomplete windows report labeled observed partial consumption instead of an authoritative total. Power/solar integration retains source-timestamp provenance, excludes legacy or unverified observations, rejects stale/future/repeated/out-of-order samples, and does not bridge rejected gaps. Status cards and briefings use a 600-second source-age limit with 60 seconds of future tolerance. Legacy power history remains visible but cannot be retroactively verified without source timestamps.
 
-Fuel use and fuel economy say **recorded from DATE** when the first engine or fuel sample in the
-period is more than a day after its start and the history bucket holds no engine or fuel sample from
-before the period. They then do not call that period complete. Older samples mean the engines were
-simply not sending, so no such claim is made. If that check fails, the answer says it could not confirm
-when records begin. The history bucket keeps 365 days, so for a period that starts about a year ago or
-earlier, older samples may already be gone and the date can appear although you recorded before it. A
-request longer than 365 days is answered for 365 days and says so. "Last N hours"
+Fuel use and fuel economy add **first engine data in this period: DATE** when the first engine or fuel
+sample in the period is more than a day after its start. Before that date the engines may have been off
+or not recorded, and Boat Chat claims neither. A request longer than 365 days is
+answered for 365 days and says so. "Last N hours"
 means N elapsed hours, including across clock changes. Shore-power history reports only changes
 between on and off; restarts and unavailable readings are not changes.
 

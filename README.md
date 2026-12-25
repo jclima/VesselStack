@@ -211,18 +211,16 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
 - It no longer says all is well during a Signal K `warn`, `alarm` or
   `emergency`, while the configured bilge check is on, when a source cannot be
   read, or when nothing reports. Overdue jobs appear in status.
-- Shore power history reports real changes only. Fuel answers say when records
-  really begin partway through the period, and when a request is capped at 365
-  days. "Last N hours" is correct across clock changes. AIS ages include the age
-  of the snapshot.
+- Shore power history reports real changes only. Fuel answers give the date of
+  the first engine data when it is more than a day into the period, and say when
+  a request is capped at 365 days. "Last N hours" is correct across clock
+  changes. AIS ages include the age of the snapshot.
 - The history indexer does the cheap items first, keeps partial results and may
   run for up to 10 minutes.
 - A new access or admin code needs at least 16 characters; codes you already have
   keep working. Responses over 16 MiB are not used.
 
-**Verify:** compare Boat Chat's status with your instruments. **Limit:** history
-is kept for 365 days, so for a period that starts about a year ago or earlier, a
-"recorded from" date can appear although you recorded before it.
+**Verify:** compare Boat Chat's status with your instruments.
 
 **Control Panel**
 

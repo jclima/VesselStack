@@ -222,7 +222,6 @@ def fuel_window_messages() -> list[str]:
     ]
 
 
-@app.shared_first_engine_record_reads()
 def refresh_all() -> dict[str, Any]:
     """Refresh every history summary, cheap and often-needed ones first, year-long ones last.
 
