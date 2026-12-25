@@ -1107,7 +1107,12 @@ function focusRestore(selectors = [".restore-flow .restore-actions button:not([d
   // One query each: a selector list would return the flow itself, which comes before its button.
   for (const selector of selectors) {
     const target = history.querySelector?.(selector);
-    if (target) return target.focus?.(options);
+    if (!target) continue;
+    target.focus?.(options);
+    // focus() can leave the button under the phone dock, or an earlier smooth scroll can carry it there. A new
+    // scroll to the middle replaces that one.
+    if (!options?.preventScroll) target.scrollIntoView?.({ block: "center" });
+    return;
   }
 }
 
