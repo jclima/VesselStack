@@ -34,8 +34,9 @@ No unreleased changes.
   **Add a phone** is its own task under **More**.
   - **Verify:** open **Apps**, then **More → Add a phone**.
 - **Repair and one Restore flow.** The **Maintenance** page is now **Repair**;
-  `?tab=maintenance` still works. **Restore** on a saved copy checks it, makes a
-  fresh backup, asks you to type `RESTORE` and then starts.
+  `?tab=maintenance` still works, and its backup jobs are now under **Backups**.
+  **Restore** on a saved copy checks it, makes a fresh backup, asks you to type
+  `RESTORE` and then starts.
   - **Operational impact:** restoring from the browser needs the protected
     connection. Backups pause services for several minutes.
   - **Verify:** open **Backups**, choose **Restore…** on a copy and then

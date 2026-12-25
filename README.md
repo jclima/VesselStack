@@ -242,7 +242,8 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
   every 5 minutes and the checks every minute.
 - Services moved from Home to **Apps**. On phones the bar is **Home**, **Boat
   data**, **Apps** and **More**, and **Add a phone** is under **More**.
-- **Maintenance** is now **Repair**. **Restore** checks the copy, makes a fresh
+- **Maintenance** is now **Repair**, and backup jobs are under **Backups**.
+  **Restore** checks the copy, makes a fresh
   backup and asks you to type `RESTORE`. It needs the protected connection.
 - One Secure app access visitor's wrong passphrases no longer make everyone wait.
   The shared limits remain.
