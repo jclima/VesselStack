@@ -7,6 +7,7 @@ Functions are extracted from scripts/vesselstackctl and run on their own under t
 on macOS is enough). GNU-only commands (stat -c, mountpoint) are replaced by shell functions. Uninstall
 as a whole needs Linux with systemd and is checked at source level here.
 """
+import hashlib
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLLER = ROOT / "scripts/vesselstackctl"
 JOURNAL_HELPER = ROOT / "scripts/lib/restore_journal.py"
+GNU_TAR = "GNU tar" in subprocess.run(["tar", "--version"], capture_output=True, text=True).stdout
 
 
 def extract(*names):
@@ -318,19 +320,46 @@ class VerifyBackupLinkTests(Base):
         self.refused([(f"{self.R}/twice", "sym", self.L + self.L + "../../../../etc")])
 
 
-class BackupTransformTests(unittest.TestCase):
+class BackupTransformTests(Base):
     """The backup prefixes member names and hard link targets but never symbolic link targets; the restore strips
-    the legacy prefix from symbolic link targets only. Behaviour is checked with GNU tar in tests/test-lifecycle.sh."""
+    the legacy prefix from symbolic link targets only. The restore side is run here when GNU tar is available;
+    the backup side is checked with GNU tar in tests/test-lifecycle.sh."""
 
     def test_create_leaves_symbolic_link_targets_alone(self):
         body = extract("backup_stack")
         self.assertIn("--transform 's,^,vesselstack-backup/,S'", body)
         self.assertNotIn("--transform 's,^,vesselstack-backup/,'", body)
 
+    def test_restore_extraction_asks_tar_for_the_symbolic_link_only_transform(self):
+        body = extract("restore_extract")
+        self.assertIn('"--preserve-permissions", "--transform", "s,^vesselstack-backup/,,RHs"]', body)
+
+    @unittest.skipUnless(shutil.which("gtar") or GNU_TAR, "needs GNU tar")
     def test_restore_strips_the_legacy_prefix_from_symbolic_link_targets_only(self):
-        text = CONTROLLER.read_text()
-        self.assertEqual(text.count("--transform 's,^vesselstack-backup/,,RHs'"), 1)
-        self.assertIn("--preserve-permissions \\\n        --transform 's,^vesselstack-backup/,,RHs'", text)
+        if not GNU_TAR:
+            (self.fakebin / "tar").symlink_to(shutil.which("gtar"))
+        prefix = "vesselstack-backup/"
+        archive = self.base / "backup.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, kind, target in (("file", tarfile.REGTYPE, ""),
+                                       ("legacy", tarfile.SYMTYPE, prefix + "file"),
+                                       ("plain", tarfile.SYMTYPE, "other/file"),
+                                       ("hard", tarfile.LNKTYPE, prefix + "file")):
+                info = tarfile.TarInfo(prefix + name)
+                info.type, info.linkname = kind, target
+                # restore_extract passes --same-owner, so a normal user can only unpack its own files.
+                info.uid, info.gid = os.geteuid(), os.getegid()
+                tar.addfile(info)
+        stage = self.base / "stage"
+        stage.mkdir()
+        result = self.bash(extract("restore_extract") + f'\nrestore_extract "{archive}" "{stage}"\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")
+        out = stage / "vesselstack-backup"
+        self.assertEqual(sorted(path.name for path in out.iterdir()), ["file", "hard", "legacy", "plain"])
+        self.assertEqual(os.readlink(out / "legacy"), "file")
+        self.assertEqual(os.readlink(out / "plain"), "other/file")
+        self.assertTrue((out / "hard").samefile(out / "file"))
 
 
 class DurableRenameTests(Base):

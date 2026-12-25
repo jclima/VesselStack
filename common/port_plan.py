@@ -59,13 +59,18 @@ def endpoints(settings: dict[str, str], app: str = "") -> list[dict]:
     return sorted(result, key=lambda row: (row["service"] == app, bool(row["key"])))
 
 
-def check(settings: dict[str, str], root: Path, app: str = "") -> list[dict]:
+def check(settings: dict[str, str], root: Path, app: str = "", warnings: list | None = None) -> list[dict]:
+    """The conflicts that must stop the work. Those that only deserve a warning
+    (another copy on another port) are added to ``warnings`` when it is given."""
     cfg = settings.copy()
     chat = config_registry.load_effective_chat_endpoint(root, data=settings.get("VESSELSTACK_DATA"))
     cfg.setdefault("BOAT_CHAT_PORT", str(chat["port"]))
     cfg.setdefault("BOAT_CHAT_HOST", chat["host"])
     rows = port_probe.inspect_ports(endpoints(cfg, app), root)
-    return [row for row in rows if not app or row["service"] == app]
+    rows = [row for row in rows if not app or row["service"] == app]
+    if warnings is not None:
+        warnings.extend(row for row in rows if row.get("kind") == "copy")
+    return [row for row in rows if row.get("kind") != "copy"]
 
 
 def main() -> int:
@@ -76,11 +81,15 @@ def main() -> int:
     args = parser.parse_args()
     try:
         settings = {row.key: row.value for row in env_file.load(args.env_file)}
-        conflicts = check(settings, args.root, args.app)
+        warnings = []
+        conflicts = check(settings, args.root, args.app, warnings)
     except (OSError, env_file.EnvFileError):
         parser.error("Could not read the settings to check ports.")
     except ValueError as exc:
         parser.error(str(exc))
+    for row in warnings:
+        print(f"WARNING: {row['label']}: another copy seems to be installed on a different port. "
+              "VesselStack keeps using its own; check which one you need.", file=sys.stderr)
     for row in conflicts:
         if row["kind"] == "duplicate":
             message = "Another copy may already be installed. Check which copy to keep before continuing."

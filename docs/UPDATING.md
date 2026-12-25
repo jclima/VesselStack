@@ -27,7 +27,9 @@ If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned
 ## Rollback
 
 Downgrades are refused. Rolling back a completed or half-finished upgrade is a restore of
-the pre-update backup that `vesselstackctl update` takes automatically:
+the pre-update backup that `vesselstackctl update` takes automatically. Records added after
+that backup are not in the restored version. They stay in the `*.pre-restore-STAMP` folders
+and are not merged back.
 
 ```bash
 sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
@@ -110,7 +112,7 @@ unmounted mount folder empty.
 ### Upgrading to 0.20.0
 
 0.20.0 moves chats, feedback, maintenance tasks and equipment reporting history
-from `boat_memory.sqlite` to their own file, `boat_owner.sqlite`. The first start
+from `boat_memory.sqlite` to their own file, `boat_owner.sqlite`. The installer
 copies them once and leaves the older copy in place. An update from 0.19.0 or
 earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
 
@@ -128,17 +130,45 @@ earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
   Snapshots are on the same disk and do not replace backups.
 - **If the copy does not finish.** `/health` shows `not_imported`, Boat Chat
   answers without history, and maintenance is shown as unavailable. Check the
-  Boat Chat log and free space. It tries again at the next start.
+  Boat Chat log and free space. Boat Chat tries again at its next start.
 - **Rollback.** The installer refuses downgrades. [Restore the pre-update
   backup](#rollback). The restored system does not show anything added or changed
   after that backup, and chats are not moved between releases. The replaced
   folders are kept as `*.pre-restore-STAMP`; nothing merges them back. A later
   upgrade copies the restored records again.
-- **Validation status.** The upgrade, rollback, snapshots and recovery have not
-  been run on a Raspberry Pi. See the
-  [validation record](../VALIDATION.md#0200-release-validation).
+- **Validation status.** The upgrade, rollback, snapshots, recovery and the
+  install, start and restore changes below have not been run on a Raspberry Pi.
+  See the [validation record](../VALIDATION.md#0200-release-validation).
 
 See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
+
+**Install, start and restore**
+
+- **InfluxDB failure.** If InfluxDB fails, `install.sh --start` and
+  `vesselstackctl start` still start everything that does not need it, then exit
+  with an error. The installation stays unfinished until a run succeeds. Restore
+  rolls back as before.
+- **Port check.** Once VesselStack's own container for a service exists, a second
+  copy on another port is a warning. The same port is still refused, and so is a
+  second copy before that container exists. A restore removes the containers
+  before it runs the installer, so it keeps the refusal. Containers of this
+  installation that were created but never started are ignored.
+- **Boat Chat pauses** while the installer copies owner data. It and Telegram
+  start again, even after a failure.
+- **Restore checks the backup record.** A command-line restore refuses an archive
+  that differs from this computer's record of it. `--ignore-backup-record`
+  overrides that. An archive with no record gives a warning. Restore also checks
+  the bytes it unpacks. See [Restore](REFERENCE.md#backups).
+- **Restore rebuilds** the settings loader, its parser and the restore journal
+  helper from the restored release, and keeps the installed ones when that
+  release has none.
+- **Owner accounts.** On a first installation at a terminal, the installer ends
+  by waiting for the Home Assistant and Signal K owner accounts. Type `continue`
+  to skip. Updates and unattended runs only warn.
+- **NMEA 2000 start fix.** `vesselstack-socketcan.service` no longer fails when
+  the CAN interface is already up. CAN traffic pauses briefly when the unit
+  starts.
+
 
 ### Upgrading to 0.19.1
 
@@ -183,8 +213,8 @@ Home Assistant before restarting it. The installer does not run it.
   offline-upgrade checks remain pending. See the
   [validation record](../VALIDATION.md#0190-release-validation). Keep a
   verified backup and independent instruments available.
-- **Rollback.** Reinstall the previous release or restore the pre-update
-  backup. For the optional starter, use `sudo vesselstackctl ha-setup remove`
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). For the optional starter, use `sudo vesselstackctl ha-setup remove`
   for managed content. Owner-edited files and Home Assistant entities require
   the documented manual cleanup.
 
@@ -212,8 +242,8 @@ promoted to this release; rebuild and checksum them for 0.18.0.
   install and boat validation are still pending; see the
   [validation record](../VALIDATION.md#0180-release-validation). Take a
   verified backup first and compare readings with your instruments afterwards.
-- **Rollback.** The normal one: reinstall the previous release or restore the
-  pre-update backup. Stored settings are unaffected.
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). Stored settings keep the same format.
 
 ### Upgrading to 0.17.0
 
@@ -632,9 +662,8 @@ devices issued under the old value. The Control Panel and Boat Chat use plain HT
 passphrase or pairing link can be seen by anyone who can watch that network: use a trusted LAN only.
 Older versions ignore the sign-in store files.
 
-Rollback: reinstall 0.6.2 with its pinned installer (Homepage is replaced by Heimdall only on that
-reinstall), or restore the backup of the previous release. Before downgrading below 0.6.2, run
-`sudo vesselstackctl display set-theme ID classic` for every themed display.
+Rollback: downgrades are refused, so [restore the pre-update backup](#rollback). Before going back
+below 0.6.2, run `sudo vesselstackctl display set-theme ID classic` for every themed display.
 
 ### Updating to 0.6.3 can end with a shell error (known issue)
 

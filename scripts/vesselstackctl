@@ -514,13 +514,16 @@ Back up and restore:
                                Mount the backup folder's drive (from /etc/fstab, or the
                                listed drive with that UUID); never edits /etc/fstab
   verify-backup ARCHIVE        Verify an archive and its checksum
-  restore ARCHIVE --yes [--skip-installer] [--foreground]
+  restore ARCHIVE --yes [--skip-installer] [--foreground] [--ignore-backup-record]
                                Stage and verify a backup, then swap it in; the
                                previous trees are kept as *.pre-restore-STAMP.
                                The swap runs in the background when systemd is
                                running, so it goes on if this terminal closes
                                (Ctrl-C only stops following it; there is no abort).
                                --foreground runs it in this terminal instead.
+                               An archive that differs from this computer's record
+                               of it is refused; --ignore-backup-record restores it
+                               anyway (owner only).
                                A journal in /var/lib/vesselstack/restore/current
                                records progress, so an interrupted restore can be
                                undone (restore-recover below)
@@ -1086,8 +1089,10 @@ wait_ha_history_ready() {
     return 0
 }
 
+# A failing InfluxDB does not keep the rest of the boat dark: everything that does not need it is still
+# started, and the start then fails, so the pending restart record stays and callers treat it as a failure.
 start_stack() {
-    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
+    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts" influx_failed=0
     require_valid_component_versions || return 1
     ha_influx_stop_and_guard
     if [ -x "$installer_scripts/reconcile-lifecycle.sh" ]; then
@@ -1141,8 +1146,13 @@ start_stack() {
     services_text=$(selected_services) || return 1
     while IFS= read -r service; do [ -z "$service" ] || services+=("$service"); done <<< "$services_text"
     ha_influx_stop_and_guard
-    if [ "${#services[@]}" -gt 0 ]; then
-        "${COMPOSE[@]}" up -d "${services[@]}"
+    if [ "${#services[@]}" -gt 0 ] && ! "${COMPOSE[@]}" up -d "${services[@]}"; then
+        # Start the others without InfluxDB. A failure that is not InfluxDB's ends the start here.
+        local -a without_influx=()
+        for service in "${services[@]}"; do [ "$service" = influxdb ] || without_influx+=("$service"); done
+        [ "${#without_influx[@]}" -lt "${#services[@]}" ] || return 1
+        [ "${#without_influx[@]}" -eq 0 ] || "${COMPOSE[@]}" up -d "${without_influx[@]}" || return 1
+        "${COMPOSE[@]}" up -d influxdb || influx_failed=1
     fi
     # Older MQTT reloads could leave containers marked as manually stopped (no autostart at boot): clear it.
     repair_manual_stop_flags
@@ -1167,14 +1177,15 @@ start_stack() {
             *) printf '%s\n' "$conf_hash" > "$stamp" ;;
         esac
     fi
-    if [[ ",${VESSELSTACK_DISABLED_COMPONENTS:-}," != *,influxdb,* ]]; then
-      [ -x "$installer_scripts/bootstrap-influx.sh" ] || {
-        echo "Missing bundled InfluxDB provisioner: $installer_scripts/bootstrap-influx.sh" >&2
-        return 1
-      }
-    # bootstrap-influx.sh first waits (bounded) for InfluxDB /health, so start,
-    # restart and the backup restart trap never provision against a booting server.
-      "$installer_scripts/bootstrap-influx.sh" "$ENV_FILE"
+    if [ "$influx_failed" -eq 0 ] && [[ ",${VESSELSTACK_DISABLED_COMPONENTS:-}," != *,influxdb,* ]]; then
+        if [ ! -x "$installer_scripts/bootstrap-influx.sh" ]; then
+            echo "Missing bundled InfluxDB provisioner: $installer_scripts/bootstrap-influx.sh" >&2
+            influx_failed=1
+        # bootstrap-influx.sh first waits (bounded) for InfluxDB /health, so start,
+        # restart and the backup restart trap never provision against a booting server.
+        elif ! "$installer_scripts/bootstrap-influx.sh" "$ENV_FILE"; then
+            influx_failed=1
+        fi
     fi
     if [ "${SIGNALK_MODE:-existing}" = native ]; then
         systemctl start vesselstack-signalk.service
@@ -1209,6 +1220,10 @@ start_stack() {
     fi
     if [ -d "$VESSELSTACK_DATA/apps" ] && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then
         vs_addon_group start || return 1
+    fi
+    if [ "$influx_failed" -ne 0 ]; then
+        echo "ERROR: InfluxDB did not start or could not be set up, so history is not being recorded. Everything that does not need it was started. Check: sudo vesselstackctl logs containers, then run: sudo vesselstackctl start" >&2
+        return 1
     fi
     restore_boot_record_resolve
 }
@@ -6708,6 +6723,9 @@ restore_helper_map() {
         deploy-chat.py "$LIBEXEC_DIR/deploy-chat.py" 0755 \
         lib/remediate.sh "$LIBEXEC_DIR/remediate.sh" 0644 \
         lib/record-backup-result "$LIBEXEC_DIR/record-backup-result" 0755 \
+        lib/env-load.sh "$LIBEXEC_DIR/env-load.sh" 0644 \
+        ../common/env_file.py "$LIBEXEC_DIR/env_file.py" 0644 \
+        lib/restore_journal.py "$LIBEXEC_DIR/restore_journal.py" 0755 \
         vesselstack-alerts.py "$LIBEXEC_DIR/vesselstack-alerts.py" 0755
 }
 
@@ -6738,6 +6756,7 @@ restore_external_candidates() {
     done
     for p in "$SBIN_DIR/vesselstackctl" "$SBIN_DIR/vesselstack-firewall" "$SBIN_DIR/vesselstack-update" \
         "$LIBEXEC_DIR/deploy-chat.py" "$LIBEXEC_DIR/remediate.sh" "$LIBEXEC_DIR/record-backup-result" "$LIBEXEC_DIR/vesselstack-alerts.py" \
+        "$LIBEXEC_DIR/env-load.sh" "$LIBEXEC_DIR/env_file.py" "$LIBEXEC_DIR/restore_journal.py" \
         "$SYSTEM_ROOT/etc/vesselstack/update.env"; do
         printf '%s\n' "$p"
     done
@@ -6982,7 +7001,19 @@ restore_sync_system_files() {
     scripts="$root/installer/scripts"
     [ -d "$scripts" ] || return 0
     if [ "$(id -u)" -eq 0 ]; then owner=(-o root -g root); fi
+    # The settings loader and its parser only work as a pair, so they are replaced together or not at all.
+    local loader_pair=1
+    [ -e "$scripts/lib/env-load.sh" ] && [ -e "$scripts/../common/env_file.py" ] || loader_pair=0
     while IFS=$'\t' read -r source target mode; do
+        # These three were not in the inventory of a journal from 0.19.0 or older: a file the snapshot
+        # does not hold is left alone, since a rollback could not put it back. A release without its own
+        # copy keeps the installed one: the commands that load settings or restore cannot run without it.
+        case "${target##*/}" in
+            env-load.sh|env_file.py)
+                restore_journal_has_path "$journal" "$target" && [ "$loader_pair" -eq 1 ] || continue ;;
+            restore_journal.py)
+                restore_journal_has_path "$journal" "$target" && [ -e "$scripts/$source" ] || continue ;;
+        esac
         restore_journal_has_path "$journal" "$target" || return 1
         restore_external_validate_path "$target" || return 1
         if [ -e "$scripts/$source" ] || [ -L "$scripts/$source" ]; then
@@ -9534,8 +9565,94 @@ restore_early_signal() {
     exit "$1"
 }
 
+# restore_extract ARCHIVE STAGE: unpacks ARCHIVE into STAGE and prints the SHA-256 of the bytes that were
+# unpacked: one read feeds both, so a drive that changes in between cannot slip another archive past the
+# checks. The transform touches only symbolic link targets (RHs): it strips the "vesselstack-backup/" prefix
+# that 0.9.1 and earlier wrote in front of every link target, exactly as verify_backup checked it. The
+# archive itself is never rewritten, so its checksum still matches.
+restore_extract() {
+    python3 -I - "$1" "$2" <<'PY'
+import hashlib, subprocess, sys
+archive, stage = sys.argv[1:]
+digest = hashlib.sha256()
+with open(archive, "rb") as source:
+    tar = subprocess.Popen(["tar", "-xzf", "-", "-C", stage, "--numeric-owner", "--same-owner",
+                            "--preserve-permissions", "--transform", "s,^vesselstack-backup/,,RHs"],
+                           stdin=subprocess.PIPE, stdout=sys.stderr)
+    feeding = True
+    # Read to the end even when tar stops early, so the digest covers the whole file.
+    for chunk in iter(lambda: source.read(1 << 20), b""):
+        digest.update(chunk)
+        if feeding:
+            try:
+                tar.stdin.write(chunk)
+            except BrokenPipeError:
+                feeding = False
+    try:
+        tar.stdin.close()
+    except BrokenPipeError:
+        pass
+    if tar.wait() != 0:
+        sys.exit(1)
+print(digest.hexdigest())
+PY
+}
+
+# restore_receipt NAME: the digest this computer recorded when it wrote the backup called NAME, "none" when
+# it has no record, or "unusable" when the record cannot be trusted. The same rule as
+# control-panel/backup_recovery.py: the folders and the file belong to this user, nobody else can write them,
+# none is a link, and the file holds one SHA-256.
+restore_receipt() {
+    python3 -I - "$SYSTEM_ROOT/var/lib/vesselstack" "$1" <<'PY'
+import os, re, stat, sys
+state, name = sys.argv[1:]
+folder = os.path.join(state, "backup-receipts")
+path = os.path.join(folder, name)
+try:
+    for item in (state, folder, path):
+        info = os.lstat(item)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+            raise ValueError
+    if not stat.S_ISREG(info.st_mode) or info.st_size != 65:
+        raise ValueError
+    with open(path, encoding="ascii") as handle:
+        digest = handle.read().strip()
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError
+    print(digest)
+except FileNotFoundError:
+    print("none")
+except (OSError, ValueError):
+    print("unusable")
+PY
+}
+
+# restore_check_receipt ARCHIVE DIGEST IGNORE: refuses (returns 1) an archive that differs from this
+# computer's record of it, unless IGNORE is 1. Without a usable record it warns and carries on, so that a
+# backup can be restored onto a new computer.
+restore_check_receipt() {
+    local name=${1##*/} digest=$2 ignore=$3 recorded shown
+    shown=${name//[![:print:]]/?}
+    recorded=$(restore_receipt "$name") || recorded=unusable
+    case "$recorded" in
+        "$digest") echo "Backup matches this computer's record of $shown" ;;
+        none)
+            echo "WARNING: this computer has no record of $shown (another computer wrote it, or it was copied under another name), so only the checksum beside it was checked." >&2 ;;
+        unusable)
+            echo "WARNING: this computer's record of $shown cannot be read or trusted, so only the checksum beside the archive was checked." >&2 ;;
+        *)
+            if [ "$ignore" -eq 1 ]; then
+                echo "WARNING: $shown does not match this computer's record of it; restoring it anyway (--ignore-backup-record)." >&2
+                return 0
+            fi
+            echo "Refusing to restore: $shown does not match the record this computer made when it wrote that backup, so it was changed or replaced since. Nothing was changed." >&2
+            echo "Choose another backup. Only if you know why it differs: run the same command with --ignore-backup-record." >&2
+            return 1 ;;
+    esac
+}
+
 restore_stack() {
-    local archive='' confirmation='' skip_installer=0 argument pending_phase
+    local archive='' confirmation='' skip_installer=0 ignore_record=0 argument pending_phase verified_digest restored_digest
     restore_exit_status=1
     restore_foreground=0
     for argument in "$@"; do
@@ -9543,6 +9660,7 @@ restore_stack() {
             --yes) confirmation=--yes ;;
             --skip-installer) skip_installer=1 ;;
             --foreground) restore_foreground=1 ;;
+            --ignore-backup-record) ignore_record=1 ;;
             -*) echo "Unknown restore option: $argument" >&2; exit 2 ;;
             *) [ -z "$archive" ] || { echo "restore takes one archive" >&2; exit 2; }
                archive=$argument ;;
@@ -9576,6 +9694,8 @@ restore_stack() {
     fi
     restore_timeout=$((10#$restore_timeout))
     verify_backup "$archive"
+    verified_digest=$actual
+    restore_check_receipt "$archive" "$verified_digest" "$ignore_record" || exit 1
     for path in "$root" "$data"; do
         if mountpoint -q "$path" 2>/dev/null; then
             echo "Refusing to restore: $path is a mount point and cannot be swapped by rename. Restore manually (see docs/UPDATING.md)." >&2
@@ -9633,13 +9753,15 @@ PY
     done
     # Extract as root with recorded numeric owners (InfluxDB/Grafana/service user data must
     # keep their uid/gid); setuid/setgid/sticky members were already rejected above.
-    # The transform touches only symbolic link targets (RHs): it strips the "vesselstack-backup/" prefix that
-    # 0.9.1 and earlier wrote in front of every link target, exactly as verify_backup checked it. The archive
-    # itself is never rewritten, so its checksum still matches.
-    if ! tar -xzf "$archive" -C "$stage" --numeric-owner --same-owner --preserve-permissions \
-        --transform 's,^vesselstack-backup/,,RHs'; then
+    if ! restored_digest=$(restore_extract "$archive" "$stage"); then
         rm -rf -- "$stage"
         echo "Extraction failed; nothing was changed" >&2
+        exit 1
+    fi
+    # What was unpacked must be exactly what was checked above.
+    if [ "$restored_digest" != "$verified_digest" ]; then
+        rm -rf -- "$stage"
+        echo "Refusing to restore: the archive changed while it was being read. Nothing was changed." >&2
         exit 1
     fi
     for path in "$root" "$data"; do

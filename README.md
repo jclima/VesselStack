@@ -143,9 +143,9 @@ The new file is never silently replaced.
    the new file.
 3. Open **Trips & maintenance** and note your tasks.
 
-**Operational impact:** the first start after the upgrade copies your records
-once and leaves the older copy in place. If it cannot finish, Boat Chat still
-answers, shows maintenance as unavailable and tries again at the next start. A
+**Operational impact:** the installer copies your records once and leaves the
+older copy in place. If the copy cannot finish, Boat Chat still answers, shows
+maintenance as unavailable and tries again at its next start. A
 new optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
 service user can write, without spaces.
 
@@ -233,8 +233,32 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
   [Boat status](docs/CONTROL_PANEL.md#boat-status-for-the-home-screen).
 - The installer rebuilds the secure gateway.
 
-The upgrade, rollback, snapshots, recovery and the alert, Boat Chat and Control
-Panel changes above have not been tested on a Raspberry Pi or a boat. Keep independent instruments and alarms available during maintenance.
+**Install, start and restore**
+
+- If InfluxDB fails, everything that does not need it still starts. The command
+  exits with an error and the installation stays unfinished until a run succeeds.
+- A command-line restore refuses an archive that differs from this computer's
+  record of it. `--ignore-backup-record` overrides that, and an archive with no
+  record gives a warning. Restore checks the bytes it unpacks.
+- Restore rebuilds the settings loader, its parser and the restore journal helper
+  from the restored release.
+- Boat Chat and Telegram pause while the installer copies owner data, and start
+  again even after a failure.
+- A first installation at a terminal ends by waiting for the Home Assistant and
+  Signal K owner accounts (`continue` skips). Updates and unattended runs only
+  warn.
+- Once VesselStack runs its own copy of a service, a second copy on another port
+  is a warning.
+- NMEA 2000 (SocketCAN) no longer fails to start when the CAN interface is
+  already up. CAN traffic pauses briefly when the unit starts.
+
+**Verify:** `sudo vesselstackctl doctor`, `sudo vesselstackctl claim` and, with
+NMEA 2000, `systemctl status vesselstack-socketcan`. **Rollback:** restore the
+pre-update backup, as above.
+
+The upgrade, rollback, snapshots, recovery and the alert, Boat Chat, Control
+Panel, install, start and restore changes above have not been tested on a
+Raspberry Pi or a boat. Keep independent instruments and alarms available during maintenance.
 Rebuild offline bundles for this version.
 
 Read the [release notes](CHANGELOG.md#0200---2026-12-24),

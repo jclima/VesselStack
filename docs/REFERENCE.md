@@ -900,7 +900,7 @@ nano vesselstack.env
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
 | `SOCKETCAN_ENABLE` | Opt in only after the CAN interface is present |
-| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel |
+| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel. When `vesselstack-socketcan.service` starts, it first takes the interface down (ignoring a missing or already-down interface) and then brings it up, so an interface that was already up is reconfigured with the configured bitrate and CAN traffic pauses briefly |
 | `VESSELSTACK_CAN_CREATE_VCAN` | `true` creates a missing `vcan*` interface at boot (home-lab replay only; default `false`) |
 | `AIS_ENABLE` | Opt in to the AIS-catcher Compose profile |
 | `AIS_DEVICE` | USB bus or receiver device mapped into AIS-catcher. Must be a path under `/dev/bus/usb` or `/dev/serial/by-id/` |
@@ -1004,6 +1004,10 @@ components before Docker or systemd encounters a harder-to-diagnose bind error:
 ```bash
 sudo ./install.sh --config vesselstack.env --dry-run
 ```
+
+It also looks for running services. A second copy of a managed service stops the
+run. When VesselStack's own container for that service already exists, a copy on
+another port only prints a warning; a copy on the same port still stops the run.
 
 The dry run also validates the upgrade path from the installed version (so an
 unsupported upgrade or a downgrade is reported before anything is overwritten)
@@ -2956,6 +2960,15 @@ member (a legitimate backup never contains one) before anything is extracted:
 ```bash
 sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 ```
+
+Restore also compares the archive with the record this computer made when it
+wrote it (`/var/lib/vesselstack/backup-receipts`). It compares the bytes it
+unpacks, so a file that changes after the check is refused too. An archive that
+differs from the record is refused and nothing changes. If you know why it
+differs, the owner can add `--ignore-backup-record`; the checksum beside the
+archive and the other checks still apply. With no usable record (a new computer,
+a renamed copy, or a backup made before records were kept) restore warns and
+carries on.
 
 From step (4) on, the restore runs in the background when systemd is running, so it goes on if your
 SSH session drops or your terminal closes. Your terminal follows it and prints the same lines. Ctrl-C

@@ -14,7 +14,7 @@ No unreleased changes.
   `boat_owner.sqlite` (`BOAT_CHAT_OWNER_DB`). The cache database can still be
   renamed and recreated when damaged; the owner file never is. Clearing a chat
   and the 180-day prune apply to both files. `/health` reports `owner_store`.
-  - **Operational impact:** a one-time copy at the first start, needing free
+  - **Operational impact:** a one-time copy during the upgrade, needing free
     space of at least twice the size of `boat_memory.sqlite`. The older rows
     stay for now. While the owner file is unavailable, chat answers without
     history and maintenance cannot be saved. Take a backup before upgrading and
@@ -93,6 +93,25 @@ No unreleased changes.
   to 2.5 s. The installer rebuilds the secure gateway.
 - **Boat status endpoint.** A new signed-in `GET /api/boat-status` returns a
   state, short reasons, a count and an age. It is a summary, not an alarm.
+- **InfluxDB failure.** If InfluxDB fails, `install.sh --start` and
+  `vesselstackctl start` still start everything that does not need it, then exit
+  with an error. The installation stays unfinished until a run succeeds.
+- **Restore checks.** Restore from the command line refuses an archive that
+  differs from this computer's record of it. `--ignore-backup-record` overrides
+  that, and an archive with no record gives a warning. Restore checks the bytes
+  it unpacks.
+- **Restore helpers.** Restore rebuilds the settings loader, its parser and the
+  restore journal helper from the restored release.
+- **Owner data copy.** Boat Chat and Telegram pause while the installer copies
+  owner data, and start again even after a failure.
+- **Owner accounts.** A first installation at a terminal ends by waiting for the
+  Home Assistant and Signal K owner accounts (`continue` skips). Updates and
+  unattended runs only warn.
+- **Port check.** Once VesselStack runs its own copy of a service, a second copy
+  on another port is a warning.
+- **NMEA 2000 start fix.** `vesselstack-socketcan.service` no longer fails when
+  the CAN interface is already up. CAN traffic pauses briefly when the unit
+  starts.
 - **Upgrade and rollback.** The upgrade copies your records once, as described
   above. The other changes need no action. The installer refuses downgrades, so
   you cannot reinstall 0.19.x over 0.20.0. To go back, restore the backup taken
@@ -101,8 +120,9 @@ No unreleased changes.
   restore keeps the replaced folders as `*.pre-restore-STAMP` and does not merge
   them back. See the
   [upgrade guide](docs/UPDATING.md#upgrading-to-0200).
-- **Validation status.** Automated checks only. The upgrade, rollback, snapshot
-  and recovery have not been run on a Raspberry Pi. See
+- **Validation status.** Automated checks only. The upgrade, rollback, snapshot,
+  recovery and the install, start and restore changes have not been run on a
+  Raspberry Pi. See
   [validation](VALIDATION.md#0200-release-validation).
 
 ## 0.19.1 - 2026-12-23
