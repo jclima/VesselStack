@@ -9,6 +9,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "install.sh").read_text()
+
+
+def prompt_support_missing():
+    """Why vs_prompt_open cannot read scripted answers here, or None."""
+    probe = 'exec {fd}</dev/null && stat -c %u -- /'
+    if subprocess.run(["bash", "-c", probe], capture_output=True).returncode == 0:
+        return None
+    return "scripted installer prompts need GNU stat -c and bash 4.1 or newer"
+
+
+PROMPTS_MISSING = prompt_support_missing()
 STEP = SOURCE[SOURCE.index("# BEGIN account-setup"):SOURCE.index("# END account-setup")]
 
 
@@ -30,6 +41,8 @@ class AccountStepTests(unittest.TestCase):
         self.ctl.chmod(0o700)
 
     def run_step(self, codes="1", answers=None, fresh=1, secure="false", signalk="docker", ha_bind="0.0.0.0"):
+        if answers is not None and PROMPTS_MISSING:
+            self.skipTest(PROMPTS_MISSING)
         (self.dir / "codes").write_text(codes + "\n")
         env = {"PATH": os.environ["PATH"], "VESSELSTACK_CTL": str(self.ctl), "VESSELSTACK_ROOT": str(self.dir),
                "VESSELSTACK_FIRSTRUN_ATTEMPTS": "2", "VESSELSTACK_FIRSTRUN_DELAY": "0"}
@@ -72,12 +85,17 @@ class AccountStepTests(unittest.TestCase):
         self.assertIn("Last step", output)
         self.assertIn("could not confirm", output)
 
-    def test_unattended_and_updates_only_warn(self):
-        for kwargs in ({"answers": None}, {"answers": "\n", "fresh": 0}):
-            output, calls = self.run_step(**kwargs)
-            self.assertNotIn("Last step", output)
-            self.assertEqual(calls, 1)
-            self.assertIn("OWNER ACCOUNTS ARE MISSING", output)
+    def assert_only_warns(self, **kwargs):
+        output, calls = self.run_step(**kwargs)
+        self.assertNotIn("Last step", output)
+        self.assertEqual(calls, 1)
+        self.assertIn("OWNER ACCOUNTS ARE MISSING", output)
+
+    def test_unattended_runs_only_warn(self):
+        self.assert_only_warns(answers=None)
+
+    def test_updates_only_warn(self):
+        self.assert_only_warns(answers="\n", fresh=0)
 
     def test_claimed_system_is_not_asked(self):
         output, _ = self.run_step(codes="0", answers="\n")
