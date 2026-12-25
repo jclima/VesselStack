@@ -38,6 +38,7 @@ class FakeIo(alerts.Io):
         self.mono = 0.0
         self.up = 1_000_000.0        # seconds since boot; Harness.run() advances it with the clock, a clock step does not
         self.http_cost = 0.0
+        self.runtime_dir = None      # Harness.runtime() makes one; never the real /run
         self.uid = 1000
         self.ha_error = False
         self.ha_status = None        # forced HTTP status for every Home Assistant state read
@@ -1114,3 +1115,103 @@ class ClockAndRebootTests(unittest.TestCase):
         h.run(600)
         self.assertFalse(any("could not be delivered" in t for t in h.texts()), h.texts())
         self.assertTrue(any("recovered" in t for t in h.texts()), h.texts())
+
+
+class StorageFailureTests(unittest.TestCase):
+    def harness(self, runtime=True, **extra):
+        extra.setdefault("ALERT_HEARTBEAT_URL", HEARTBEAT)
+        h = Harness(self, **extra)
+        if runtime:
+            (h.dir / "run").mkdir(mode=0o700)
+            h.io.runtime_dir = str(h.dir / "run")
+        return h
+
+    @contextlib.contextmanager
+    def full_disk(self):
+        with mock.patch.object(alerts, "save_state", side_effect=OSError(28, "No space left on device")):
+            yield
+
+    def pings(self, h):
+        return [u for m, u in h.io.requests if u.startswith("https://hc.example.org")]
+
+    def count(self, h, text):
+        return sum(text in t for t in h.texts())
+
+    def test_failed_save_keeps_hold_timers_and_does_not_repeat(self):
+        h = self.harness(ALERT_BATTERY_LOW_V="12.0")
+        h.run()                                               # a good primary state to fall back from
+        h.io.voltage = 11.0
+        with self.full_disk():
+            for _ in range(30):
+                self.assertEqual(h.run(60), 0)
+                self.assertEqual(self.pings(h)[-1], HEARTBEAT + "/fail")
+        self.assertEqual(self.count(h, "is low"), 1)
+        self.assertEqual(self.count(h, "Alert storage is failing"), 1)
+        self.assertEqual(len(h.texts()), 2)
+        mode = (h.dir / "run" / "state.json").stat().st_mode
+        self.assertEqual(mode & 0o777, 0o600)
+        h.run(60)                                             # saving works again
+        self.assertEqual(len(h.texts()), 2)
+        self.assertFalse((h.dir / "run" / "state.json").exists())
+        h.run(300)
+        self.assertEqual(self.count(h, "Alert storage is working again"), 1)
+        self.assertEqual(self.count(h, "is low"), 1)
+        self.assertEqual(self.pings(h)[-1], HEARTBEAT)
+
+    def test_fallback_is_chosen_by_what_it_replaced_not_by_the_clock(self):
+        h = self.harness()
+        h.run()
+        old = alerts.load_state(h.state_path)
+        old["marker"] = "fallback"
+        self.assertTrue(alerts.save_fallback(h.state_path, old, h.io.runtime_dir))
+        self.assertEqual(alerts.load_state(h.state_path, runtime=h.io.runtime_dir)["marker"], "fallback")
+        newer = dict(old, marker="primary", last_run_at=alerts.iso(T0 - 86400 * 365))
+        alerts.save_state(h.state_path, newer)                # a later write, with an earlier clock
+        self.assertEqual(alerts.load_state(h.state_path, runtime=h.io.runtime_dir)["marker"], "primary")
+
+    def test_symlinked_or_shared_runtime_directory_is_refused(self):
+        h = self.harness()
+        target = h.dir / "elsewhere"
+        target.write_text("keep")
+        (h.dir / "run" / "state.json.tmp").symlink_to(target)
+        self.assertFalse(alerts.save_fallback(h.state_path, alerts.empty_state(), h.io.runtime_dir))
+        self.assertEqual(target.read_text(), "keep")
+        (h.dir / "link").symlink_to(h.dir / "run")
+        self.assertIsNone(alerts.open_runtime_dir(str(h.dir / "link")))
+        (h.dir / "run").chmod(0o777)
+        self.assertIsNone(alerts.open_runtime_dir(h.io.runtime_dir))
+
+    def test_both_locations_failing_still_alerts_without_a_message_every_minute(self):
+        h = self.harness(runtime=False, ALERT_BATTERY_LOW_V="12.0", ALERT_BILGE_ENTITY="binary_sensor.bilge",
+                         HOME_ASSISTANT_TOKEN="t-12345")
+        h.run()
+        h.io.voltage, h.io.ha = 11.0, {"binary_sensor.bilge": "on"}
+        h.io.up = 900 * 100 + 100
+        with self.full_disk():
+            for _ in range(30):
+                h.run(60)
+        self.assertEqual(self.count(h, "Bilge alarm"), 30)    # the one alert that is never throttled
+        self.assertEqual(self.count(h, "is low"), 2)
+        self.assertEqual(self.count(h, "Alert storage is failing"), 2)
+        self.assertEqual(self.pings(h)[-1], HEARTBEAT + "/fail")
+
+    def test_main_evaluates_alerts_on_a_read_only_disk(self):
+        h = self.harness(ALERT_BATTERY_LOW_V="12.0")
+        h.run()
+        h.io.voltage = 11.0
+        real_open = alerts.os.open
+
+        def read_only(path, flags, *args, **kwargs):
+            if flags & alerts.os.O_WRONLY and str(path).endswith("state.lock"):
+                raise OSError(30, "Read-only file system")
+            return real_open(path, flags, *args, **kwargs)
+
+        env = {**settings(**h.extra), "VESSELSTACK_DATA": str(h.dir)}
+        with self.full_disk(), mock.patch.object(alerts.os, "open", read_only), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(alerts.main(["run"], env, h.io), 0)
+        self.assertEqual(self.count(h, "Alert storage is failing"), 1)
+
+    def test_unit_keeps_the_runtime_directory(self):
+        unit = (ROOT / "systemd" / "vesselstack-alerts.service.in").read_text()
+        self.assertIn("RuntimeDirectory=vesselstack-alerts\n", unit)
+        self.assertIn("RuntimeDirectoryPreserve=yes\n", unit)

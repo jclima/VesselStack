@@ -14,8 +14,10 @@ refuses to run as root.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
+import errno
 import fcntl
 import http.client
 import io
@@ -42,6 +44,16 @@ RUN_DEADLINE_S = 90
 STALE_RANGE_CAP_MIN = 60
 ENTITY_RE = re.compile(r"[a-z_]+\.[A-Za-z0-9_]+")
 HA_UNAUTHORIZED = object()   # ha_state(): token missing or rejected (401/403); an object, so it can never equal a real HA state string
+# Where the state goes while the data disk cannot be written: the unit's RuntimeDirectory, kept in memory until a reboot.
+RUNTIME_DIR = "/run/vesselstack-alerts"
+FALLBACK_NAME = "state.json"
+STORAGE_OK_HOLD_S = 300   # saves must work for this long before "storage is working again"
+BLIND_SLOT_S, BLIND_WINDOW_S = 900, 70   # with nowhere to remember what was sent: one run in each quarter hour
+STORAGE_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records on the data disk. Alerts are still "
+                "checked. Run: sudo vesselstackctl doctor")
+STORAGE_BLIND_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records anywhere, so alerts may be late "
+                      "or repeated. Run: sudo vesselstackctl doctor")
+STORAGE_OK_TEXT = "Alert storage is working again."
 MIN_REANNOUNCE_S = 1800   # a fresh alert with the same key is not announced again within 30 minutes of the last announcement
 BACKUP_LAST_FILE = "/var/lib/vesselstack/backup-last.json"
 RESUME_PENDING_FILE = "/var/lib/vesselstack/resume-pending"   # written by vesselstackctl before it stops the stack; main() prefixes $SYSTEM_ROOT
@@ -135,6 +147,7 @@ def backup_state_is_running(active_state: str) -> bool:
 
 class Io:
     resume_file = RESUME_PENDING_FILE
+    runtime_dir: str | None = RUNTIME_DIR
 
     def now(self) -> float:
         return time.time()
@@ -251,50 +264,140 @@ def read_text_nofollow(path: Path) -> str:
         return handle.read(8 << 20)
 
 
-def load_state(path: Path, repair: bool = True) -> dict[str, Any]:
-    """repair=False is read-only (status/doctor, which do not hold the lock): a corrupt file is ignored, not renamed."""
+def parse_state(data: Any) -> dict[str, Any] | None:
+    if not (isinstance(data, dict) and isinstance(data.get("alerts"), dict)):
+        return None
+    base = empty_state()
+    base.update(data)
+    for name in ("events", "queued", "announced"):
+        if not isinstance(base.get(name), dict):
+            base[name] = {}
+    # A malformed alert entry is treated as absent (and is therefore dropped on the next save).
+    base["alerts"] = {key: entry for key, entry in base["alerts"].items() if isinstance(entry, dict)}
+    return base
+
+
+def open_runtime_dir(runtime: str | None) -> int | None:
+    """A descriptor for the fallback directory, only when it is a real directory that this user alone can write.
+    It is never created here: systemd makes it."""
+    if not runtime:
+        return None
     try:
-        data = json.loads(read_text_nofollow(path))
-        if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
-            base = empty_state()
-            base.update(data)
-            for name in ("events", "queued", "announced"):
-                if not isinstance(base.get(name), dict):
-                    base[name] = {}
-            # A malformed alert entry is treated as absent (and is therefore dropped on the next save).
-            base["alerts"] = {key: entry for key, entry in base["alerts"].items() if isinstance(entry, dict)}
-            return base
+        fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        os.close(fd)
+        return None
+    return fd
+
+
+def file_identity(path: Path) -> list[int] | None:
+    """Changes whenever the file is replaced; compared for equality only, so the clock does not matter."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return [info.st_ino, info.st_mtime_ns, info.st_size]
+
+
+def load_fallback(runtime: str | None) -> tuple[dict[str, Any], Any] | None:
+    """(state, identity of the primary file it was written over), or None."""
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return None
+    try:
+        fd = os.open(FALLBACK_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            data = json.loads(handle.read(8 << 20))
+        state = parse_state(data.get("state")) if isinstance(data, dict) else None
+        return None if state is None else (state, data.get("primary"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(dir_fd)
+
+
+def load_state(path: Path, repair: bool = True, runtime: str | None = None) -> dict[str, Any]:
+    """repair=False is read-only (status/doctor, which do not hold the lock): a corrupt file is ignored, not renamed.
+    The fallback copy is newer exactly when the primary file has not been replaced since the copy was written over it
+    (or cannot be read at all)."""
+    primary = None
+    try:
+        primary = parse_state(json.loads(read_text_nofollow(path)))
     except (OSError, ValueError):
         pass
-    if repair and os.path.lexists(path):
+    fallback = load_fallback(runtime)
+    if primary is None and repair and os.path.lexists(path):
         try:
             os.replace(path, path.with_name(path.name + ".corrupt"))
         except OSError:
             pass
-    return empty_state()
+    if fallback is not None and (primary is None or fallback[1] == file_identity(path)):
+        return fallback[0]
+    return primary if primary is not None else empty_state()
 
 
-def open_lock(state_path: Path):
-    """Opens (creating) state.lock inside the alerts directory without following symlinks."""
+def open_lock(state_path: Path, runtime: str | None = None):
+    """Opens (creating) state.lock inside the alerts directory without following symlinks.  A full or read-only disk
+    must not stop the alerts, so it then locks the existing file read-only or one in the runtime directory, and as a
+    last resort returns None (the timer does not overlap its own runs).  A symlink is still refused."""
     directory = state_path.parent
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+        return os.fdopen(fd, "w")
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise
+    try:
+        return os.fdopen(os.open(directory / "state.lock", os.O_RDONLY | os.O_NOFOLLOW), "r")
+    except OSError:
+        pass
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return None
+    try:
+        return os.fdopen(os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd), "w")
+    except OSError:
+        return None
     finally:
         os.close(dir_fd)
-    return os.fdopen(fd, "w")
+
+
+@contextlib.contextmanager
+def locked(state_path: Path, runtime: str | None):
+    lock = open_lock(state_path, runtime)
+    try:
+        if lock is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(state, handle, sort_keys=True, indent=1)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, sort_keys=True, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)     # give the space back
+        except OSError:
+            pass
+        raise
     try:
         dir_fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -303,6 +406,40 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
             os.close(dir_fd)
     except OSError:
         pass
+
+
+def save_fallback(path: Path, state: dict[str, Any], runtime: str | None) -> bool:
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return False
+    tmp = FALLBACK_NAME + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"primary": file_identity(path), "state": state}, handle, sort_keys=True)
+        os.replace(tmp, FALLBACK_NAME, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(dir_fd)
+
+
+def store_state(path: Path, state: dict[str, Any], runtime: str | None) -> str:
+    """Saves without ever raising for a storage fault: "primary", "fallback" or "none" says where the state went."""
+    try:
+        save_state(path, state)
+    except OSError:
+        return "fallback" if save_fallback(path, state, runtime) else "none"
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is not None:
+        try:
+            os.unlink(FALLBACK_NAME, dir_fd=dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
+    return "primary"
 
 
 def clamp_state(state: dict[str, Any], now: float) -> None:
@@ -836,7 +973,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     scrub = Scrubber(settings)
     if settings.get("ALERTS_ENABLE", "false") != "true":
         return 0
-    state = load_state(state_path)
+    state = load_state(state_path, runtime=io.runtime_dir)
     now = io.now()
     clamp_state(state, now)
     clock = Clock(io)
@@ -852,9 +989,23 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     sends = failures = skipped_sends = 0
     first_errors: list[str] = []
     held_down = held_auth = False
+    stored, saved = "primary", ""
 
-    def deliver(text: str) -> bool:
+    def persist() -> None:
+        nonlocal stored, saved
+        stored = store_state(state_path, state, io.runtime_dir)
+        saved = json.dumps(state, sort_keys=True)
+
+    # Save before anything is sent: it shows whether this run can remember what it sends.
+    state.update({"last_run_at": iso(now), "last_run_ok": not probes.faults,
+                  "last_error_class": probes.faults[0][1] if probes.faults else "", "last_run_skipped": probes.skipped})
+    persist()
+    blind = stored == "none"   # holds cannot be timed and sent messages are forgotten
+
+    def deliver(text: str, urgent: bool = False) -> bool:
         nonlocal sends, failures, skipped_sends
+        if blind and not urgent and clock.up % BLIND_SLOT_S >= BLIND_WINDOW_S:
+            return False
         if io.monotonic() > deadline:
             skipped_sends += 1       # not a failure: it stays pending and goes out next run
             return False
@@ -874,7 +1025,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             elif deliver(state["queued"][qkey]):
                 done[qkey] = iso(now)
                 del state["queued"][qkey]
-                save_state(state_path, state)
+                persist()
 
     # Events first: a reboot clears last_sent so that still-active alerts are announced again.
     done = state["events"]
@@ -890,7 +1041,24 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                         entry["delivered"] = True
                     entry["last_sent"] = ""
                 state["announced"] = {}     # a reboot re-announces active alerts at once
-            save_state(state_path, state)
+            persist()
+
+    # One message while the data disk cannot be written, one when it can again.
+    storage = state.get("storage_alert")
+    if stored != "primary":
+        if not isinstance(storage, dict):
+            storage = state["storage_alert"] = {"sent": False}
+        storage.pop("ok_up", None)
+        if not storage.get("sent") and deliver(STORAGE_BLIND_TEXT if blind else STORAGE_TEXT):
+            storage["sent"] = True
+            persist()
+    elif isinstance(storage, dict):
+        ok_for = clock.age(storage, "ok_up")
+        if ok_for is None:
+            clock.mark(storage, "ok_up")
+        elif ok_for >= STORAGE_OK_HOLD_S and (not storage.get("sent") or deliver(STORAGE_OK_TEXT)):
+            del state["storage_alert"]
+            persist()
     flush_queued()
 
     for key, cond in sorted(conds.items()):
@@ -914,7 +1082,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             if held_for is None:
                 clock.mark(entry, "first_up")
                 held_for = 0.0
-            ready = announced_to_owner(entry) or bool(entry.get("attempted_at")) or held_for >= cond.hold
+            ready = blind or announced_to_owner(entry) or bool(entry.get("attempted_at")) or held_for >= cond.hold
             if not ready:
                 continue
             if key.startswith("down:"):
@@ -933,19 +1101,19 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                     if (now - prior if since_announced is None else since_announced) < MIN_REANNOUNCE_S:
                         continue     # a cycling condition: announced moments ago, wait before announcing it again
             entry["attempted_at"] = entry.get("attempted_at") or iso(now)
-            if deliver(cond.text):
+            if deliver(cond.text, urgent=key == "bilge"):
                 entry["last_sent"], entry["delivered"] = iso(now), True
                 clock.mark(entry, "last_up")
                 if last is None:
                     state["announced"][key] = iso(now)
                     clock.mark(state["announced_up"], key)
-                save_state(state_path, state)
+                persist()
         elif entry is not None:
             if announced_to_owner(entry):
                 entry["clearing"] = True
                 if deliver(cond.clear):
                     del state["alerts"][key]
-                    save_state(state_path, state)
+                    persist()
             else:
                 if entry.get("attempted_at"):
                     # Held long enough to be announced, but never delivered (offline): say so once instead of discarding it.
@@ -974,15 +1142,16 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         state["boot_id"] = state.get("boot_id") or boot
 
     skipped = probes.skipped + skipped_sends
-    state.update({"last_run_at": iso(now), "last_run_ok": not probes.faults,
-                  "last_error_class": probes.faults[0][1] if probes.faults else "", "last_run_skipped": skipped})
-    save_state(state_path, state)
+    state["last_run_skipped"] = skipped
+    if json.dumps(state, sort_keys=True) != saved:
+        persist()
 
     url = settings.get("ALERT_HEARTBEAT_URL", "").strip()
     if url.startswith("https://"):
         # /fail only for a real problem: a held component-down, credentials-rejected or InfluxDB-query-unusable alert, a check that
-        # raised unexpectedly, a failed Telegram delivery this run, or alerts switched on with nowhere to send them.  A running backup is not a problem.
-        problem = held_down or held_auth or failures > 0 or bool(telegram.ready()) or bool(probes.faults)
+        # raised unexpectedly, a failed Telegram delivery this run, alerts switched on with nowhere to send them, or a
+        # data disk that cannot be written.  A running backup is not a problem.
+        problem = stored != "primary" or held_down or held_auth or failures > 0 or bool(telegram.ready()) or bool(probes.faults)
         parts = urllib.parse.urlsplit(url)
         path = parts.path.rstrip("/") + ("/fail" if problem else "")
         target = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
@@ -992,6 +1161,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             log(scrub(f"heartbeat request failed ({exc})"))
     if failures:
         log(f"{failures} of {sends} alert message(s) could not be sent; will retry ({first_errors[0] or 'no reason given'})")
+    if stored != "primary":
+        log("the alert state could not be saved on the data disk; "
+            + ("using the temporary copy" if stored == "fallback" else "no temporary copy either"))
     if skipped:
         log(f"run deadline reached: {skipped} check(s) or message(s) skipped until the next run")
     return 0
@@ -1000,9 +1172,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
 def record_failure(state_path: Path, io: Io, exc: Exception) -> None:
     """Best effort, called while holding the lock: lets `doctor` see that the dispatcher itself is failing."""
     try:
-        state = load_state(state_path)
+        state = load_state(state_path, runtime=io.runtime_dir)
         state.update({"last_run_at": iso(io.now()), "last_run_ok": False, "last_error_class": type(exc).__name__})
-        save_state(state_path, state)
+        store_state(state_path, state, io.runtime_dir)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1010,20 +1182,16 @@ def record_failure(state_path: Path, io: Io, exc: Exception) -> None:
 def cmd_test(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     scrub = Scrubber(settings)
     ok, error = Telegram(io, settings, scrub, log).send("VesselStack test alert: Telegram alerts are working.")
-    lock = open_lock(state_path)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = load_state(state_path)
+    with locked(state_path, io.runtime_dir):
+        state = load_state(state_path, runtime=io.runtime_dir)
         state["last_send"] = {"ok": ok, "at": iso(io.now()), "error": "" if ok else error, "test": True}
-        save_state(state_path, state)
-    finally:
-        lock.close()
+        store_state(state_path, state, io.runtime_dir)
     out("Test alert sent." if ok else f"Test alert FAILED: {error}")
     return 0 if ok else 1
 
 
 def cmd_status(settings: dict[str, str], io: Io, state_path: Path, out) -> int:
-    state = load_state(state_path, repair=False)
+    state = load_state(state_path, repair=False, runtime=io.runtime_dir)
     enabled = settings.get("ALERTS_ENABLE", "false") == "true"
     out(f"Alerts: {'enabled' if enabled else 'disabled (ALERTS_ENABLE=false)'}")
     out(f"Telegram chats configured: {len(chat_ids(settings))}")
@@ -1059,7 +1227,10 @@ def cmd_doctor(settings: dict[str, str], io: Io, state_path: Path, out) -> int:
             out(f"WARN {key} is not a valid Home Assistant entity id and is ignored")
         elif entity and not settings.get("HOME_ASSISTANT_TOKEN", "").strip():
             out(f"WARN {key} is set but HOME_ASSISTANT_TOKEN is empty, so that sensor is never checked. Fix: add the Home Assistant token in Boat Chat Settings")
-    state = load_state(state_path, repair=False)
+    state = load_state(state_path, repair=False, runtime=io.runtime_dir)
+    if state.get("storage_alert"):
+        out("WARN alert storage is failing: the alerts cannot save their records on the data disk. Check free space and "
+            "that the disk is not read-only: df -h and journalctl -u vesselstack-alerts.service")
     for key, missing in sorted((state.get("entity_404") or {}).items()):
         if missing:
             out(f"WARN the {key} entity was not found in Home Assistant (entity not found). Fix: check ALERT_{'BILGE' if key == 'bilge' else 'SHORE_POWER'}_ENTITY")
@@ -1090,6 +1261,11 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None, i
     system_root = environ.get("SYSTEM_ROOT", "").rstrip("/")
     if system_root and isinstance(io, Io):
         io.resume_file = system_root + RESUME_PENDING_FILE
+    # systemd names the unit's RuntimeDirectory; `vesselstackctl alerts` runs outside the unit and uses the same path.
+    if environ.get("RUNTIME_DIRECTORY"):
+        io.runtime_dir = environ["RUNTIME_DIRECTORY"].split(":")[0]
+    elif system_root:
+        io.runtime_dir = system_root + RUNTIME_DIR
     scrub = Scrubber(settings)
 
     def log(message: str) -> None:
@@ -1109,17 +1285,13 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None, i
             return cmd_doctor(settings, io, state_path, out)
         if args.command == "test":
             return cmd_test(settings, io, state_path, log, out)
-        lock = open_lock(state_path)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with locked(state_path, io.runtime_dir):
             try:
                 return run(settings, io, state_path, log, out)
             except Exception as exc:  # never crash-loop the timer, but make the failure visible to doctor
                 log(f"unexpected {type(exc).__name__}; will retry next run")
                 record_failure(state_path, io, exc)
                 return 0
-        finally:
-            lock.close()
     except Exception as exc:
         log(f"unexpected {type(exc).__name__}" + ("" if strict else "; will retry next run"))
         return 1 if strict else 0
