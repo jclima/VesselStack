@@ -467,9 +467,7 @@ The installer refuses downgrades. To roll back, restore the backup taken before
 the update ([Rollback](UPDATING.md#rollback)); it brings back the earlier
 presentation, CLI behavior and templates. Records added after that backup are not
 in the restored version; they stay in `*.pre-restore-STAMP` and are not merged.
-When rolling back to a release without applied-configuration tracking, remove
-`/opt/vesselstack/config/.prometheus-conf.sha256` (adjust for a custom install
-root) so a later upgrade checks application again instead of reusing that stamp.
+
 Focused regressions can be run from the repository root with:
 
 ```bash
@@ -586,9 +584,10 @@ older file are not copied; the log names them. `.corrupt-*` files are never
 imported. Keep them: they may hold earlier records.
 
 `BOAT_CHAT_OWNER_DB` in `config/boat-chat.env` moves the file. Use a plain path
-without spaces that the service user can write. Set it before the first start,
-or move the file, `boat_owner.created` and any `-wal` and `-shm` files yourself
-with the services stopped.
+without spaces that the service user can write. Set it before you upgrade,
+because the upgrade makes the copy. Once the file exists, move it,
+`boat_owner.created` and any `-wal` and `-shm` files yourself with the services
+stopped.
 
 `/health` reports `owner_store.state`: `ok`, `not_imported` (the copy has not
 finished; see the service log), `damaged` or `unavailable` (locked, unreadable

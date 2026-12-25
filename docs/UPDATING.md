@@ -169,7 +169,6 @@ See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
   the CAN interface is already up. CAN traffic pauses briefly when the unit
   starts.
 
-
 ### Upgrading to 0.19.1
 
 0.19.1 checks host TCP ports before an install, update, component update or app

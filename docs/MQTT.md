@@ -192,14 +192,10 @@ Operational notes:
   `mosquitto_passwd` would store a different password; change it in the
   Control Panel first.
 - Rollback: set `DISPLAYS_ENABLE=false` and run `sudo ./install.sh --config
-  ... --start`; the ACL returns to administrator-only. Downgrading to a release
-  without this feature: this release never modifies the legacy
-  `config/mosquitto.conf`, so the older release finds it as it left it; its
-  Mosquitto configuration points at the legacy
-  `$VESSELSTACK_DATA/mosquitto/passwords` path and its installer recreates the
-  files there, so the broker works again after the downgrade; the
-  `config/mosquitto/`, `config/mosquitto-auth/` directories and
-  `displays.secrets.json` are left in place. `vesselstackctl restore` extracts with `--numeric-owner` so the
+  ... --start`; the ACL returns to administrator-only. The installer refuses
+  downgrades, so to return to a release without this feature, restore the backup
+  taken before the update ([Rollback](UPDATING.md#rollback)).
+  `vesselstackctl restore` extracts with `--numeric-owner` so the
   `root:1883` and `1883:1883` ownership survives a restore.
 - Troubleshooting: if the broker log contains "owner is not mosquitto",
   "world readable" or "permission denied" for `/mosquitto/auth/...`, re-run
