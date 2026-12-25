@@ -1129,6 +1129,20 @@ class ClockAndRebootTests(unittest.TestCase):
         self.assertFalse(any("could not be delivered" in t for t in h.texts()), h.texts())
         self.assertTrue(any("recovered" in t for t in h.texts()), h.texts())
 
+    def test_alert_sent_before_an_upgrade_and_reboot_is_not_called_undelivered(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.io.voltage = 11.0
+        h.run()
+        h.run(120)
+        state = h.state()
+        for entry in state["alerts"].values():
+            del entry["delivered"]                            # as 0.19.0 wrote it
+        h.state_path.write_text(json.dumps(state))
+        h.io.boot, h.io.up, h.io.voltage = "boot-2", 130.0, 13.0
+        h.run(600)
+        self.assertFalse(any("could not be delivered" in t for t in h.texts()), h.texts())
+        self.assertTrue(any("recovered" in t for t in h.texts()), h.texts())
+
 
 class StorageFailureTests(unittest.TestCase):
     def harness(self, runtime=True, **extra):

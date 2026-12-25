@@ -55,7 +55,7 @@ HA_UNAUTHORIZED = object()   # ha_state(): token missing or rejected (401/403); 
 RUNTIME_DIR = "/run/vesselstack-alerts"
 FALLBACK_NAME = "state.json"
 STORAGE_OK_HOLD_S = 300   # saves must work for this long before "storage is working again"
-BLIND_SLOT_S, BLIND_WINDOW_S = 900, 70   # with nowhere to remember what was sent: one run in each quarter hour
+BLIND_SLOT_S, BLIND_WINDOW_S = 900, 90   # with nowhere to remember what was sent: one run in each quarter hour
 STORAGE_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records on the data disk. Alerts are still "
                 "checked. Run: sudo vesselstackctl doctor")
 STORAGE_BLIND_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records anywhere, so alerts may be late "
