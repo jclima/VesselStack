@@ -54,6 +54,10 @@ const state = {
 };
 
 const IDLE_POLL_MS = 15000;
+const HOME_POLL_MS = 60000;
+const READING_REFRESH_MS = 5 * 60 * 1000;
+const STATUS_TIMEOUT_MS = 20000;
+const FRESH_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const BUSY_POLL_MS = 1200;
 const RECENT_RESULT_SECONDS = 900;
 
@@ -87,7 +91,18 @@ function connectionHelp() {
     : "Check your connection to the boat network.";
 }
 
-async function api(path, options = {}) {
+const newController = () => (typeof AbortController === "function" ? new AbortController() : null);
+
+// `timeout` (ms) or `controller` let a poll give up, so one hung request cannot block every later one.
+async function api(path, request = {}) {
+  const { timeout = 0, controller: given = null, ...options } = request;
+  const controller = given || (timeout ? newController() : null);
+  const timer = timeout && controller ? setTimeout(() => controller.abort(), timeout) : 0;
+  try { return await send(path, controller ? { ...options, signal: controller.signal } : options); }
+  finally { if (timer) clearTimeout(timer); }
+}
+
+async function send(path, options) {
   const headers = { ...(state.token ? { "X-VesselStack-Token": state.token } : {}), ...(state.device ? { "X-VesselStack-Device": state.device } : {}), ...(options.headers || {}) };
   if (options.body) headers["Content-Type"] = "application/json";
   let response;
@@ -174,7 +189,9 @@ function setNotice(id, text, kind = "info", action = null) {
   else delete state.notices[id];
   const host = $("#notice");
   const link = (item) => item.action?.tab ? ` <button type="button" class="linklike" data-tab-link="${escapeHtml(item.action.tab)}">${escapeHtml(item.action.label)}</button>` : "";
-  host.innerHTML = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}${link(item)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  const html = Object.entries(state.notices).map(([key, item]) => `<div class="banner ${item.kind}" data-notice="${escapeHtml(key)}"><span class="icon" aria-hidden="true">i</span><div class="msg">${escapeHtml(item.text)}${link(item)}</div><button type="button" class="x" data-dismiss-notice="${escapeHtml(key)}" aria-label="Dismiss message">&#10005;</button></div>`).join("");
+  // #notice is a live region: rewriting the same text on every poll would announce it again.
+  if (html !== state.noticeHtml) { state.noticeHtml = html; host.innerHTML = html; }
 }
 
 function installIncompleteText(marker) {
@@ -191,6 +208,7 @@ function setConnection(mode) {
   $("#connection-dot").className = mode === "connected" ? "dot online" : mode === "disconnected" ? "dot offline" : "dot";
   $("#connection-label").textContent = mode === "connected" ? "Connected" : mode === "disconnected" ? "Disconnected" : "Locked";
   $("#retry").hidden = mode !== "disconnected";
+  renderHome();
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -488,6 +506,7 @@ function lock(force = false) {
   state.releases = [];
   state.releaseChecked = false;
   state.releaseError = "";
+  resetHome();
   state.busy = false;
   state.operationRunning = false;
   state.pendingOperation = null;
@@ -570,8 +589,9 @@ async function unlock() {
     const requestedTab = new URLSearchParams(location.search).get("tab");
     if (["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"].includes(requestedTab)) selectTab(requestedTab);
     else {
-      if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") loadOwnerSetup();
+      if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
+      scheduleHomePoll();
     }
     if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => {
       const secure = $("#secure-app-access");
@@ -594,6 +614,7 @@ async function unlock() {
 }
 
 function requireReauth(message) {
+  resetHome();
   state.secureAccess.data = null;
   $("#secure-access-root")?.replaceChildren();
   state.reauthDirty = isConfigDirty();
@@ -896,7 +917,9 @@ function selectTab(name, options = {}) {
     if (state.apps.selected) loadAppDetails(state.apps.selected);
   }
   if (name === "backups") loadBackups();
-  if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") loadOwnerSetup();
+  if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
+  if (name === "home") renderHome();
+  scheduleHomePoll();
   if (name === "home" && typeof loadFirstRun === "function") loadFirstRun();
 }
 
@@ -1829,6 +1852,9 @@ function readingValue(sample) {
   return Number.isFinite(sample.value) ? sample.value.toFixed(sample.unit === "V" ? 2 : 1) : sample.value;
 }
 
+// The server still marks a candidate fresh for 15 minutes; the shared rule here is 10.
+const currentReading = (item) => Boolean(item?.fresh) && !(Date.now() - Date.parse(item.observed_at) >= FRESH_MS);
+
 function renderEquipmentList() {
   const rows = [...state.equipment.rows].sort((a, b) => {
     const aPinned = a.pinned && !a.replaced_at ? 0 : 1;
@@ -1907,13 +1933,13 @@ async function discoverEquipment() {
     host.innerHTML = state.equipment.candidates.map((candidate) => `
       <article class="comp">
         <div class="top"><h3>${escapeHtml(candidate.source)} · ${escapeHtml(candidate.label)}</h3>
-          <span class="status ${candidate.fresh ? "running" : "stopped"}">${candidate.fresh ? "Fresh" : "Last known"}</span></div>
+          <span class="status ${currentReading(candidate) ? "running" : "stopped"}">${currentReading(candidate) ? "Fresh" : "Last known"}</span></div>
         <p><strong>${escapeHtml(readingValue(candidate))} ${escapeHtml(candidate.unit)}</strong><br>
           <span class="small muted">${escapeHtml(candidate.source_path)}<br>
             Observed ${escapeHtml(equipmentTime(candidate.observed_at))}</span></p>
-        <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${candidate.fresh ? "" : "disabled"}>Use this reading</button>
+        <button type="button" aria-pressed="false" data-equipment-pin="${escapeHtml(candidate.id)}" ${currentReading(candidate) ? "" : "disabled"}>Use this reading</button>
       </article>`).join("");
-    if (result.state !== "ready") {
+    if (result.state !== "ready" || !(result.candidates || []).some(currentReading)) {
       equipmentNotice("No fresh reading yet. Try again when the device is awake, or save your setup for later.");
     } else {
       equipmentNotice("Choose the reading that belongs to this equipment.");
@@ -1928,7 +1954,7 @@ async function discoverEquipment() {
 
 function selectEquipmentReading(button) {
   const candidate = state.equipment?.candidates.find((item) => item.id === button.dataset.equipmentPin);
-  if (!candidate?.fresh) return;
+  if (!currentReading(candidate)) return;
   state.equipment.selected = candidate;
   $$("#equipment-candidates button").forEach((other) => {
     other.setAttribute("aria-pressed", String(other === button));
@@ -2089,8 +2115,12 @@ function renderBand() {
   else if (unknown.length) services = { tone: "warn", value: "Status unknown", sub: unknown.map((item) => item.label).join(", ") };
   else if (leftovers.length) services = { tone: "warn", value: "Still running after you turned them off", sub: leftovers.map((item) => item.label).join(", ") };
   else services = { tone: enabled.length ? "good" : "plain", value: enabled.length ? `${enabled.length} running` : "None enabled", sub: "" };
-  const backup = backupSummary();
-  const software = softwareSummary();
+  let backup = backupSummary();
+  let software = softwareSummary();
+  if (state.connection === "disconnected") {
+    const lastKnown = (item) => ({ ...item, tone: "plain", value: `Last known: ${item.value}` });
+    [services, backup, software] = [services, backup, software].map(lastKnown);
+  }
   const icons = { services: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01M10 7.5h7M10 16.5h7"/></svg>', backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
   const actions = { services: '<button type="button" class="linklike" data-systems-open>Details <span aria-hidden="true">→</span></button>', backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
   const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${icons[id] || ""}<span>${key}</span></span><span class="band-detail"><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${escapeHtml(item.sub || "")}</span></span>${actions[id] || ""}</div>`;
@@ -2464,13 +2494,35 @@ function schedulePoll(delay) {
   state.poller = setTimeout(refreshStatus, delay);
 }
 
-async function refreshStatus() {
-  const session = state.session;
-  if (!signedIn()) return;
-  if (typeof document.hidden === "boolean" && document.hidden && !state.operationRunning) { schedulePoll(IDLE_POLL_MS); return; }
+const statusPoll = { flight: null, controller: null, seq: 0, session: 0, again: false };
+
+// One status request at a time. A call made while one is out runs again when it answers; `restart` (Retry now)
+// gives up on the old one, whose late reply is then ignored.
+function refreshStatus(restart = false) {
+  if (!signedIn()) return Promise.resolve();
+  if (statusPoll.flight && statusPoll.session === state.session && restart !== true) {
+    statusPoll.again = true;
+    return statusPoll.flight;
+  }
+  if (typeof document.hidden === "boolean" && document.hidden && !state.operationRunning) { schedulePoll(IDLE_POLL_MS); return Promise.resolve(); }
+  statusPoll.controller?.abort();
+  statusPoll.controller = newController();
+  statusPoll.session = state.session;
+  statusPoll.again = false;
+  const seq = ++statusPoll.seq;
+  const flight = readStatus(seq, state.session, statusPoll.controller).then((answered) => {
+    if (seq !== statusPoll.seq) return undefined;
+    statusPoll.flight = null;
+    return answered && statusPoll.again ? refreshStatus() : undefined;
+  });
+  statusPoll.flight = flight;
+  return flight;
+}
+
+async function readStatus(seq, session, controller) {
   try {
-    const data = await api("/api/status");
-    if (session !== state.session || !signedIn()) return;
+    const data = await api("/api/status", { timeout: STATUS_TIMEOUT_MS, controller });
+    if (seq !== statusPoll.seq || session !== state.session || !signedIn()) return false;
     if (state.bootId && data.boot_id && state.bootId !== data.boot_id) {
       if (isConfigDirty()) {
         setNotice("restarted", "The Control Panel restarted. Your unsaved edits are kept. Save or discard them, then reload this page.");
@@ -2496,14 +2548,19 @@ async function refreshStatus() {
     setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Maintenance tab to use the new version." : "");
     renderRemote(data.remote);
     renderUpdates();
+    const wasOffline = state.connection === "disconnected";
+    state.knownAt = Date.now();
+    state.connection = "connected";
     renderComponents(data.components);
-    if (state.connection === "disconnected" && !$("#apps").hidden) loadApps();
+    if (wasOffline && !$("#apps").hidden) loadApps();
     setConnection("connected");
+    if (wasOffline) { refreshHome(true); scheduleHomePoll(); }
     renderOperation(data.operation);
     if (!state.operationRunning) schedulePoll(IDLE_POLL_MS);
+    return true;
   } catch (error) {
-    if (session !== state.session || !signedIn()) return;
-    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    if (seq !== statusPoll.seq || session !== state.session || !signedIn()) return false;
+    if (error.status === 401) { requireReauth("Your session ended."); return false; }
     setConnection("disconnected");
     setBusy(true);
     state.reconnectAttempts += 1;
@@ -2511,7 +2568,59 @@ async function refreshStatus() {
     setNotice("offline", `Can't reach the boat computer. ${connectionHelp()} Controls are paused until it answers. Retrying…${slow ? " Still trying every 15 seconds; press Retry now to try immediately." : ""}`);
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = setTimeout(refreshStatus, slow ? 15000 : 2000 * state.reconnectAttempts);
+    return false;
   }
+}
+
+function retryNow() {
+  state.reconnectAttempts = 0;
+  clearTimeout(state.reconnectTimer);
+  return refreshStatus(true);
+}
+
+// ---------------------------------------------------------------- Home: what is current
+
+// Readings cost the boat computer far more than a status check (Signal K, Home Assistant, InfluxDB), so they are
+// read again on opening Home, on returning to the page, and at most every five minutes while Home stays open.
+const homePoll = { timer: 0, readingsAt: 0 };
+const homeShown = () => signedIn() && !$("#app").hidden && !$("#home").hidden && !document.hidden;
+
+function refreshHome(now = false) {
+  if (!homeShown()) return;
+  if (now || Date.now() - homePoll.readingsAt >= READING_REFRESH_MS) {
+    homePoll.readingsAt = Date.now();
+    if (typeof loadOwnerSetup === "function") loadOwnerSetup(true);
+  }
+}
+
+function scheduleHomePoll() {
+  clearTimeout(homePoll.timer);
+  homePoll.timer = 0;
+  if (!homeShown()) return;
+  homePoll.timer = setTimeout(() => { refreshHome(); renderHome(); scheduleHomePoll(); }, HOME_POLL_MS);
+}
+
+function resetHome() {
+  clearTimeout(homePoll.timer);
+  homePoll.timer = 0;
+  homePoll.readingsAt = 0;
+  state.knownAt = 0;
+  state.noticeHtml = "";
+  statusPoll.controller?.abort();
+  statusPoll.seq += 1;
+  statusPoll.flight = null;
+}
+
+function renderHome() {
+  const offline = state.connection === "disconnected";
+  $("#home").classList.toggle("offline", offline);
+  const headline = $("#headline");
+  headline.hidden = !offline;
+  $("#headline-title").textContent = offline ? "Can't reach your boat" : "";
+  $("#headline-detail").textContent = !offline ? "" : state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "";
+  $("#headline-more").textContent = offline ? connectionHelp() : "";
+  if (state.status) renderBand();
+  if (typeof rerenderOwnerReading === "function") rerenderOwnerReading();
 }
 
 function renderRemote(remote) {
@@ -4960,7 +5069,8 @@ $("#displays").addEventListener("change", onDisplaysInput);
 $("#history-panel").addEventListener("toggle", (event) => { if (event.target.open && signedIn()) loadHistory(); });
 $("#catalog-search").addEventListener("input", (event) => { state.displays.query = event.target.value; renderDataBrowser(); });
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });
-$("#retry").addEventListener("click", () => { state.reconnectAttempts = 0; clearTimeout(state.reconnectTimer); refreshStatus(); });
+$("#retry").addEventListener("click", retryNow);
+$("#headline-retry").addEventListener("click", retryNow);
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);
 $("#sb-discard").addEventListener("click", discardEdits);
@@ -4983,7 +5093,10 @@ function reconnectNow() {
   if (state.connection === "disconnected") { clearTimeout(state.reconnectTimer); refreshStatus(); }
   else if (!state.busy) refreshStatus();
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) reconnectNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { if (signedIn()) renderHome(); reconnectNow(); refreshHome(true); }
+  scheduleHomePoll();
+});
 window.addEventListener("online", reconnectNow);
 
 window.addEventListener("beforeunload", (event) => { if (isConfigDirty() || displaysDirty()) { event.preventDefault(); event.returnValue = ""; } });

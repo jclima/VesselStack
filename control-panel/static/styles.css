@@ -147,6 +147,13 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 .first-run-more>summary{min-height:44px;display:flex;align-items:center;padding:.35rem .7rem;color:var(--sea);cursor:pointer}
 .first-run-more ol{margin:.2rem 0 0;padding:0;list-style:none}
 .measurement-card{margin-bottom:1.25rem}
+.headline{margin-bottom:1rem;box-shadow:none}
+.headline h2{margin:0;font-size:1.35rem}
+.headline p{margin:.35rem 0 0;color:var(--ink)}
+.headline .headline-actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.8rem}
+.headline .headline-actions:not(:has(button:not([hidden]))){display:none}
+#app:has(#home:not([hidden])) [data-notice="offline"],body:has(#app:not([hidden]) #home:not([hidden])) #retry{display:none}
+#home.offline .status,#home.offline .first-run-step .status{color:var(--muted)}
 #home .measurement-card{background:var(--ink);color:var(--panel)}
 #home .measurement-card h2{font-size:1.05rem;color:var(--panel);font-family:var(--font-body);font-weight:650;text-transform:none;letter-spacing:0}
 #home .measurement-card .quiet{color:var(--panel);border-color:transparent;font-weight:650;white-space:nowrap}

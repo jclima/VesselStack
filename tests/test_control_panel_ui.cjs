@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
 
 const documentListeners = {};
@@ -987,7 +987,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(ui.state.notices.offline.text, /Still trying every 15 seconds; press Retry now/);
   assert.doesNotMatch(appSource, /reconnectAttempts <= 5/, 'no hard stop after five attempts');
   assert.match(appSource, /window\.addEventListener\("online", reconnectNow\)/, 'regaining the network reconnects at once');
-  assert.match(appSource, /visibilitychange", \(\) => \{ if \(!document\.hidden\) reconnectNow\(\)/, 'waking the page reconnects even while busy');
+  assert.match(appSource, /visibilitychange", \(\) => \{\s*if \(!document\.hidden\) \{[^}]*reconnectNow\(\)/, 'waking the page reconnects even while busy');
   assert.match(ui.state.notices.offline.text, /Can't reach the boat computer/); assert.doesNotMatch(JSON.stringify(ui.state.notices), /Unlock button|Use Unlock/);
   ui.state.bootId = null;
   fetchImpl = () => Promise.resolve(ok({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, installed_version: '0.6.0', running_version: '0.6.0', boot_id: 'b1', boat_name: 'Example Vessel', backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) }, restart_needed: false }));
@@ -2140,6 +2140,63 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.syncBindChoice('HOMEASSISTANT_BIND_ADDRESS', { name: 'bind-HOMEASSISTANT_BIND_ADDRESS', value: '0.0.0.0' });
     assert.equal(address.value, '0.0.0.0', 'a saved real value is written as chosen');
     ui.state.config = null;
+  }
+
+  // ---- Home: offline truth, one request at a time, no polling while hidden ---
+  {
+    ui.lock(true); await tick();
+    const marks = new Set();
+    node('#home').classList = { toggle(name, on) { if (on) marks.add(name); else marks.delete(name); }, add() {}, remove() {}, contains: (name) => marks.has(name) };
+    node('#app').hidden = false; node('#home').hidden = false; context.document.hidden = false;
+    ui.state.token = 'home-token'; ui.state.bootId = null;
+    const status = (name) => ({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, boot_id: 'b1', boat_name: name, backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) } });
+
+    const pending = [];
+    fetchImpl = (url) => new Promise((resolve) => pending.push({ url, resolve }));
+    const statusCalls = () => pending.filter((call) => call.url === '/api/status');
+    const first = ui.refreshStatus(); const second = ui.refreshStatus(); ui.refreshStatus();
+    assert.equal(statusCalls().length, 1, 'status requests never overlap');
+    statusCalls()[0].resolve(ok(status('One'))); await tick(); await tick();
+    assert.equal(statusCalls().length, 2, 'calls made meanwhile run once more, together');
+    statusCalls()[1].resolve(ok(status('Two'))); await first; await second;
+    assert.equal(node('#boat-name').textContent, 'Two');
+
+    const slow = ui.refreshStatus();
+    const retried = ui.retryNow();
+    const [older, newer] = statusCalls().slice(-2);
+    newer.resolve(ok(status('Newer'))); await retried;
+    older.resolve(ok(status('Older'))); await slow; await tick();
+    assert.equal(node('#boat-name').textContent, 'Newer', 'a slow older reply never overwrites a newer one');
+
+    fetchImpl = async () => { throw new TypeError('offline'); };
+    await ui.refreshStatus();
+    assert.equal(node('#headline').hidden, false);
+    assert.equal(node('#headline-title').textContent, "Can't reach your boat");
+    assert.match(node('#headline-detail').textContent, /^Showing what we knew at \d{1,2}:\d{2}.*\.$/);
+    assert.ok(marks.has('offline'), 'Home is marked offline');
+    assert.match(node('#band').innerHTML, /Last known: Last backup/);
+    assert.doesNotMatch(node('#band').innerHTML, /class="v good"/, 'nothing is green while the boat cannot be reached');
+    assert.match(css, /#home\.offline \.status[^{]*\{color:var\(--muted\)\}/);
+
+    const timers = [];
+    const realTimeout = context.setTimeout;
+    context.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+    context.document.hidden = true;
+    ui.scheduleHomePoll();
+    assert.equal(timers.length, 0, 'nothing is scheduled while the page is hidden');
+    context.document.hidden = false;
+    ui.scheduleHomePoll();
+    assert.deepEqual(timers.map((timer) => timer.delay), [60000]);
+    let reads = 0;
+    context.loadOwnerSetup = () => { reads += 1; };
+    ui.refreshHome(true); ui.refreshHome(); ui.refreshHome();
+    assert.equal(reads, 1, 'the costly readings are not read again within five minutes');
+    ui.homePoll.readingsAt = Date.now() - 6 * 60 * 1000; ui.refreshHome();
+    assert.equal(reads, 2);
+    context.document.hidden = true; ui.refreshHome(true);
+    assert.equal(reads, 2, 'hidden pages read nothing');
+    context.document.hidden = false; delete context.loadOwnerSetup; context.setTimeout = realTimeout;
+    ui.lock(true); await tick();
   }
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

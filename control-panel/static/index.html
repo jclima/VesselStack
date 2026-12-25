@@ -97,6 +97,12 @@
 
       <section id="home" class="tab-panel">
         <div class="pagehead"><h1 id="home-title" tabindex="-1">Home</h1></div>
+        <section id="headline" class="card headline" aria-labelledby="headline-title" hidden>
+          <h2 id="headline-title"></h2>
+          <p id="headline-detail"></p>
+          <p id="headline-more" class="small"></p>
+          <p class="headline-actions"><button type="button" id="headline-retry" class="primary">Retry now</button></p>
+        </section>
         <p id="remote-note" class="small" hidden></p>
         <section id="first-run" class="card first-run-card" aria-labelledby="first-run-title" hidden>
           <h2 id="first-run-title">Finish setup</h2>
@@ -105,7 +111,7 @@
         </section>
         <section class="card measurement-card" aria-labelledby="home-measurement-title">
           <div class="measurement-head"><h2 id="home-measurement-title">Latest boat reading</h2><button type="button" class="quiet" data-tab-link="setup">Boat data <span aria-hidden="true">→</span></button></div>
-          <div id="home-measurement" aria-live="polite"><p class="muted">Checking…</p></div>
+          <div id="home-measurement"><p class="muted">Checking…</p></div>
         </section>
         <section id="band" class="band" aria-label="Status"></section>
         <details id="systems">
