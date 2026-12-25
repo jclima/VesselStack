@@ -146,7 +146,7 @@ assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom ret
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
-assert.match(appSource, /restorable = item\.restorable === true/);
+assert.match(appSource, /item\.restorable === true/);
 assert.match(appSource, /\["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
@@ -1809,20 +1809,44 @@ ui.state.configApply = null; ui.updateConfigStatus();
     listing.restore_state = 'succeeded';
     await ui.loadBackups();
     assert.match(node('#backup-protection-status').innerHTML, /Last recovery completed/);
+    const history = () => node('#backup-history').innerHTML;
+    assert.match(history(), /data-backup-action="restore-open"[^>]*>Restore…/);
+    assert.match(history(), /<summary>More<\/summary>[\s\S]*data-backup-action="verify"[\s\S]*"download"[\s\S]*"delete"/);
     await ui.backupAction('restore', row.id);
-    assert.equal(requests.length, 0);
-    await ui.backupAction('verify', row.id);
+    assert.equal(requests.length, 0, 'no restore without the flow');
+    await ui.backupAction('restore-open', row.id);
     assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
-    assert.match(node('#backup-history').innerHTML, /Automatic copy/);
-    assert.match(node('#backup-history').innerHTML, /data-backup-action="restore"/);
+    assert.match(history(), /data-backup-action="restore-backup"/);
+    assert.doesNotMatch(history(), /data-backup-action="restore"/, 'a fresh backup comes before the restore');
+    await ui.backupAction('restore', row.id);
+    assert.equal(requests.length, 1, 'a verified copy still needs the fresh backup');
+    // The fresh backup: only a finished, successful one moves on.
+    for (const [state, expected] of [['failed', /restore-backup[\s\S]*/], ['succeeded', /data-backup-action="restore"/]]) {
+      const pending = { baselineId: 7, operationId: 8, label: 'backup' };
+      Object.assign(ui.state.backups.restore, { step: 'backing', pending });
+      ui.state.pendingOperation = pending;
+      ui.renderOperation({ id: 8, label: 'backup', state: 'running' });
+      assert.equal(ui.state.backups.restore.step, 'backing');
+      ui.renderOperation({ id: 8, label: 'backup', state, exit_code: state === 'succeeded' ? 0 : 1, verified: state === 'succeeded', phase: 'complete' });
+      await tick(); await tick();
+      assert.match(history(), expected);
+      assert.equal(ui.state.backups.restore.step, state === 'succeeded' ? 'confirm' : 'backup');
+      ui.state.busy = false; ui.state.operationRunning = false;
+    }
+    await ui.backupAction('restore-cancel', row.id);
+    assert.doesNotMatch(history(), /restore-flow/);
     listing.secure = false;
     await ui.loadBackups();
-    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action/);
+    assert.doesNotMatch(history(), /data-backup-action="(?:verify|download|delete|restore)"/);
+    await ui.backupAction('restore-open', row.id);
+    assert.match(history(), /not protected[\s\S]*data-anchor="secure-app-access"/);
+    assert.equal(requests.length, 1, 'nothing is sent from an unprotected connection');
+    await ui.backupAction('restore-cancel', row.id);
     listing.secure = true;
     row.restorable = false;
     await ui.loadBackups();
-    assert.doesNotMatch(node('#backup-history').innerHTML, /data-backup-action="restore"/);
-    assert.match(node('#backup-history').innerHTML, /boat computer/);
+    assert.doesNotMatch(history(), /data-backup-action="restore/);
+    assert.match(history(), /boat computer/);
   }
 
   // ---- choice pickers: ready-made answers in front of the real text input ----

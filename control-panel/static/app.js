@@ -1051,22 +1051,59 @@ function renderBackups() {
     history.innerHTML = "<p class=\"muted\">No copies available here. Check your drive or make a new backup.</p>";
     return;
   }
+  // A fresh backup can prune the copy that was chosen, so the flow only lives as long as its row.
+  const flow = state.backups.restore;
+  const gone = flow && !archives.some((item) => String(item.id) === flow.id);
+  if (gone) state.backups.restore = null;
   history.innerHTML = archives.map((item) => {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
-    const restorable = item.restorable === true && data.secure;
     const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
     return `<article class="backup-row"><div><strong>${label}</strong>
       <span class="small muted">${escapeHtml(backupDate(item.created_at))} · ${escapeHtml(backupBytes(item.size_bytes))} · ${item.location === "drive" ? "External drive" : "This computer"}</span>
       ${verified ? '<span class="backup-verified">✓ Verified</span>' : ""}</div>
-      ${data.secure ? `<div class="backup-row-actions">
-        ${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}
-        ${verified && restorable ? button("restore", "Restore") : ""}${button("delete", "Delete")}</div>` : ""}
+      <div class="backup-row-actions">
+        ${item.restorable === true ? button("restore-open", "Restore…") : ""}
+        ${data.secure ? `<details class="backup-more"><summary>More</summary><div>${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}${button("delete", "Delete")}</div></details>` : ""}</div>
+      ${state.backups.restore?.id === String(item.id) ? restoreFlow(state.backups.restore, data.secure) : ""}
       ${!item.restorable ? '<span class="small muted">Restore this copy from the boat computer.</span>' : ""}</article>`;
   }).join("");
+  if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
+}
+
+// One way to restore: check the copy, make a fresh backup, type RESTORE. The server checks the copy again.
+function restoreFlow(flow, secure) {
+  const id = escapeHtml(flow.id);
+  const button = (action, text, kind = "") => `<button type="button" class="${kind}" data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
+  const steps = {
+    check: ["Checking this copy…", ""],
+    failed: ["The check did not finish. Keep your other copies.", button("restore-open", "Check again", "primary")],
+    backup: ["This copy passed its check. Next, back up the boat as it is now.", button("restore-backup", "Back up now", "primary")],
+    backing: ["Making a fresh backup. Services pause while it runs.", ""],
+    confirm: ["Fresh backup made. Restoring replaces newer settings, passwords and readings.", button("restore", "Restore this copy", "danger solid")],
+  };
+  const [text, action] = secure ? steps[flow.step] || steps.check
+    : ["Restore is not available on this connection, because it is not protected. Open the secure Control Panel on boat Wi-Fi.",
+      '<button type="button" class="primary" data-tab-link="settings" data-anchor="secure-app-access">Set up secure access</button>'];
+  return `<div class="restore-flow" role="status">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}<p>${text}</p>
+    <p class="restore-actions">${action}${button("restore-cancel", "Cancel")}</p></div>`;
+}
+
+async function openRestore(id) {
+  const item = state.backups.data?.archives?.find((entry) => String(entry.id) === id);
+  if (!item?.restorable) return;
+  const flow = { id, step: "check", error: "", pending: null };
+  state.backups.restore = flow;
+  state.backups.verified.delete(id);
+  renderBackups();
+  if (!state.backups.data.secure) return;
+  await performBackupAction("verify", id);
+  if (state.backups.restore !== flow) return;
+  flow.step = state.backups.verified.has(id) ? "backup" : "failed";
+  renderBackups();
 }
 
 async function loadBackups() {
@@ -1140,6 +1177,11 @@ async function backupDownload(id) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 async function backupAction(action, id = "") {
+  if (action === "restore-cancel") {
+    state.backups.restore = null;
+    renderBackups();
+    return;
+  }
   if (state.backups.working || state.busy || state.saving) return;
   const session = state.session;
   state.backups.working = true;
@@ -1147,7 +1189,12 @@ async function backupAction(action, id = "") {
   const progress = { verify: "Checking your backup…", download: "Preparing a private copy…", restore: "Preparing recovery…", delete: "Checking the selected copy…" };
   if (note) note.textContent = progress[action] || "";
   try {
-    await performBackupAction(action, id);
+    if (action === "restore-open") await openRestore(String(id));
+    else if (action === "restore-backup") {
+      const flow = state.backups.restore;
+      if (flow?.step !== "backup" || flow.id !== String(id)) return;
+      await performBackupAction("now", "", { onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); } });
+    } else await performBackupAction(action, id);
   } finally {
     if (session === state.session) {
       state.backups.working = false;
@@ -1156,7 +1203,7 @@ async function backupAction(action, id = "") {
   }
 }
 
-async function performBackupAction(action, id) {
+async function performBackupAction(action, id, route = null) {
   const session = state.session;
   if (action === "refresh") return loadBackups();
   if (action === "discard") {
@@ -1173,7 +1220,7 @@ async function performBackupAction(action, id) {
     }
     const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
     if (!decision.proceed || session !== state.session || !signedIn()) return;
-    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) });
+    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) }, route);
   }
   if (action === "save-settings") {
     if (isConfigDirty()) {
@@ -1216,12 +1263,13 @@ async function performBackupAction(action, id) {
   }
   const item = state.backups.data?.archives?.find((entry) => entry.id === id);
   if (!item || !state.backups.data.secure) return;
-  if (action === "restore" && (!item.restorable || !state.backups.verified.has(id))) return;
+  const flow = state.backups.restore;
+  if (action === "restore" && (!item.restorable || !state.backups.verified.has(id) || flow?.id !== id || flow.step !== "confirm")) return;
   try {
     if (action === "download") return await backupDownload(id);
     const copyDescription = `${backupDate(item.created_at)} · ${backupBytes(item.size_bytes)} · ${item.location === "drive" ? "external drive" : "this computer"}`;
     const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
-      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart. Make a fresh backup first.`
+      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.`
       : action === "delete" ? `Delete the copy from ${copyDescription}? This cannot be undone.` : "Verify this backup before relying on it.");
     if (session !== state.session || (action !== "verify" && !confirmation)) return;
     if (action === "verify") state.backups.verified.delete(id);
@@ -1231,6 +1279,7 @@ async function performBackupAction(action, id) {
       state.backups.verified.add(String(id));
       toast(result.message || "Backup verified.");
     } else if (action === "restore") {
+      state.backups.restore = null;
       toast(result.message || "Restore started. The Control Panel will reconnect when it is ready.");
     } else {
       toast(result.message || "Backup deleted.");
@@ -2415,6 +2464,12 @@ function renderOperation(operation) {
   }
   const terminalForPending = matchesPending && ["succeeded", "failed"].includes(current.state);
   if (terminalForPending) state.pendingOperation = null;
+  const restore = state.backups.restore;
+  if (restore?.step === "backing" && !state.pendingOperation) {
+    const made = pending === restore.pending && terminalForPending && verified;
+    Object.assign(restore, { step: made ? "confirm" : "backup", error: made ? "" : "The backup did not finish. Try again." });
+    renderBackups();
+  }
   const label = current.state === "succeeded" && !verified ? "verification-required" : (current.state || "idle");
   const active = Boolean(state.pendingOperation || label === "running" || label === "verification-required" || (label !== "succeeded" && label !== "failed" && current.phase && current.phase !== "complete"));
   setBusy(active);
@@ -2466,6 +2521,7 @@ async function startOperation(payload, route = null) {
   if (label === "apply") state.configApply = { revision: state.configRevision, status: "running" };
   const pending = { baselineId: state.lastOperationId, operationId: null, label };
   state.pendingOperation = pending;
+  route?.onPending?.(pending);
   setBusy(true);
   renderBanner(state.operation, { active: true, uncertain: false });
   try {
