@@ -819,7 +819,10 @@ async function loadInsights() {
     });
     const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task"; addForm.append(title,due,add);
     addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
-    maintenance.append(list,addForm,maintenanceError);
+    if (data.maintenance_available === false) {
+      maintenance.querySelector("h3")?.replaceChildren("Maintenance · unavailable");
+      const unavailable=document.createElement("p"); unavailable.className="form-error"; unavailable.setAttribute("role","alert"); unavailable.textContent="Maintenance records cannot be opened right now, so tasks are not shown and cannot be saved. See Boat Chat's recovery steps."; maintenance.appendChild(unavailable);
+    } else maintenance.append(list,addForm,maintenanceError);
     insightsContent.append(alerts,trip,position,ais,maintenance);
   } catch(error) { insightsContent.textContent=`Boat Hub unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
 }

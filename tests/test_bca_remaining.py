@@ -16,6 +16,8 @@ import display_units
 import memory_index
 import query_planner
 import session_store
+sys.path.insert(0, str(ROOT / "tests"))
+import owner_fixtures
 import status_model
 import telemetry_cache
 import telemetry_indexer
@@ -70,13 +72,21 @@ class PlannerWindowTests(unittest.TestCase):
 class StoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "chat.sqlite"
+        self.path = owner_fixtures.publish(Path(self.tmp.name) / "chat.sqlite")
 
-    def test_damaged_file_is_quarantined_and_recreated(self):
-        self.path.write_bytes(b"this is not a sqlite database" * 100)
-        session_store.append_exchange("web:a", "q", "a", {}, self.path)
-        self.assertEqual(2, len(session_store.get_session("web:a", self.path)["turns"]))
-        self.assertEqual(1, len(list(Path(self.tmp.name).glob("chat.sqlite.corrupt-*"))))
+    def test_damaged_cache_is_quarantined_and_recreated(self):
+        cache = Path(self.tmp.name) / "cache.sqlite"
+        cache.write_bytes(b"this is not a sqlite database" * 100)
+        memory_index.connect(cache).close()
+        self.assertEqual(1, len(list(Path(self.tmp.name).glob("cache.sqlite.corrupt-*"))))
+
+    def test_damaged_owner_file_is_refused_and_left_alone(self):
+        damaged = b"this is not a sqlite database" * 100
+        self.path.write_bytes(damaged)
+        with self.assertRaises(session_store.OwnerStoreDamaged):
+            session_store.append_exchange("web:a", "q", "a", {}, self.path)
+        self.assertEqual(damaged, self.path.read_bytes())
+        self.assertEqual([], list(Path(self.tmp.name).glob("*.corrupt-*")))
 
     def test_locked_database_is_not_quarantined(self):
         session_store.status(self.path)
@@ -86,7 +96,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([], list(Path(self.tmp.name).glob("*.corrupt-*")))
 
     def test_write_failure_raises_store_error_which_is_a_sqlite_error(self):
-        with mock.patch.object(session_store, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+        with mock.patch.object(session_store.owner_store, "connect", side_effect=sqlite3.OperationalError("database is locked")):
             with self.assertRaises(session_store.StoreError) as ctx:
                 session_store.record_request("r", "web:a", "h", {}, {}, 1, "ok", self.path)
         self.assertIsInstance(ctx.exception, sqlite3.Error)
@@ -106,9 +116,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(1, len(session_store.list_maintenance(self.path)))
 
     def test_search_runs_no_ddl(self):
-        sqlite3.connect(self.path).close()
-        self.assertEqual([], memory_index.search("battery", path=self.path))
-        conn = sqlite3.connect(self.path)
+        cache = Path(self.tmp.name) / "cache.sqlite"
+        sqlite3.connect(cache).close()
+        self.assertEqual([], memory_index.search("battery", path=cache))
+        conn = sqlite3.connect(cache)
         self.assertEqual([], conn.execute("select name from sqlite_master").fetchall())
         conn.close()
 

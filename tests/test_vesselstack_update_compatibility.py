@@ -38,13 +38,13 @@ class UpdateCompatibilityTests(unittest.TestCase):
             self.assertNotIn('/tmp/evil',text)
 
     def test_runtime_paths_follow_state_directory_override(self):
-        code=('import sys;sys.path.insert(0,"boat-chat");import memory_index,telemetry_cache,app,telegram_bot;'
-              'print(memory_index.db_path());print(telemetry_cache.power_db_path());print(app.ENV_CONFIG);print(telegram_bot.STATE_DIR);print(telegram_bot.ENV_CONFIG)')
+        code=('import sys;sys.path.insert(0,"boat-chat");import memory_index,telemetry_cache,app,telegram_bot,owner_store;'
+              'print(memory_index.db_path());print(telemetry_cache.power_db_path());print(app.ENV_CONFIG);print(telegram_bot.STATE_DIR);print(telegram_bot.ENV_CONFIG);print(owner_store.owner_path())')
         root=Path(__file__).resolve().parents[1]
-        env={k:v for k,v in os.environ.items() if k not in ('BOAT_CHAT_MEMORY_DB','BOAT_CHAT_POWER_DB')}
+        env={k:v for k,v in os.environ.items() if k not in ('BOAT_CHAT_MEMORY_DB','BOAT_CHAT_POWER_DB','BOAT_CHAT_OWNER_DB')}
         env['BOAT_CHAT_STATE_DIR']='/var/state/boat'
         out=subprocess.run(['python3','-c',code],cwd=root,env=env,text=True,capture_output=True,check=True).stdout.split()
-        self.assertEqual(out,['/var/state/boat/memory/boat_memory.sqlite','/var/state/boat/data/power_tracking.sqlite','/var/state/boat/boat-chat.env','/var/state/boat/memory','/var/state/boat/boat-chat.env'])
+        self.assertEqual(out,['/var/state/boat/memory/boat_memory.sqlite','/var/state/boat/data/power_tracking.sqlite','/var/state/boat/boat-chat.env','/var/state/boat/memory','/var/state/boat/boat-chat.env','/var/state/boat/data/boat_owner.sqlite'])
 
     def test_economy_query_uses_configured_bucket(self):
         with mock.patch.object(app,'INFLUX_HISTORY_BUCKET','fixture_history'),mock.patch.object(app,'stream_influx',side_effect=lambda flux: iter([])) as query,mock.patch.object(app.telemetry_cache,'put_summary'):

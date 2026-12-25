@@ -15,9 +15,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "boat-chat"))
 import app
+sys.path.insert(0, str(ROOT / "tests"))
+import owner_fixtures
 
 MANAGED = ("BOAT_CHAT_ACCESS_TOKEN", "BOAT_CHAT_ALLOW_OPEN", "BOAT_CHAT_SETTINGS_TOKEN", "BOAT_CHAT_ENV",
-           "BOAT_CHAT_STATE_DIR", "BOAT_CHAT_ALLOWED_HOSTS", "BOAT_CHAT_MEMORY_DB", "BOAT_CHAT_PROVIDER")
+           "BOAT_CHAT_STATE_DIR", "BOAT_CHAT_ALLOWED_HOSTS", "BOAT_CHAT_MEMORY_DB", "BOAT_CHAT_OWNER_DB",
+           "BOAT_CHAT_PROVIDER")
 CODE = "access-code-for-tests"
 ADMIN = "admin-code-for-tests"
 CREW = "crew passphrase"
@@ -29,6 +32,7 @@ class SignInCase(unittest.TestCase):
         self.saved = {key: os.environ.pop(key, None) for key in MANAGED}
         os.environ["BOAT_CHAT_STATE_DIR"] = self.tmp.name
         os.environ["BOAT_CHAT_MEMORY_DB"] = str(Path(self.tmp.name) / "m.sqlite")
+        os.environ["BOAT_CHAT_OWNER_DB"] = str(owner_fixtures.publish(Path(self.tmp.name) / "owner.sqlite"))
         os.environ["BOAT_CHAT_PROVIDER"] = "local"
         os.environ["BOAT_CHAT_ACCESS_TOKEN"] = CODE
         os.environ["BOAT_CHAT_SETTINGS_TOKEN"] = ADMIN

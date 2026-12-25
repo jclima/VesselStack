@@ -58,7 +58,7 @@ printf 'firmware with embedded credentials\n' > "$APP_ROOT/build/displays/helm/f
 ln -s /usr/bin/python3 "$APP_ROOT/boat-chat/.venv/bin/python"
 # The memory index code and knowledge files, and the state directory it writes to.
 install -d "$APP_ROOT/boat-chat/knowledge" "$DATA_ROOT/boat-chat"
-cp "$REPO_ROOT/boat-chat/memory_index.py" "$APP_ROOT/boat-chat/"
+cp "$REPO_ROOT/boat-chat/memory_index.py" "$REPO_ROOT/boat-chat/owner_store.py" "$APP_ROOT/boat-chat/"
 cp "$REPO_ROOT"/boat-chat/knowledge/*.md "$APP_ROOT/boat-chat/knowledge/"
 cp "$REPO_ROOT/scripts/memory-index.sh" "$APP_ROOT/installer/scripts/memory-index.sh"
 cp "$REPO_ROOT/scripts/reconcile-lifecycle.sh" "$APP_ROOT/installer/scripts/reconcile-lifecycle.sh"
@@ -1395,6 +1395,7 @@ fi
 reindex_output=$(run_ctl reindex)
 grep -Eq 'memory index: indexed \([1-9][0-9]* chunks\)' <<<"$reindex_output"
 test -s "$DATA_ROOT/boat-chat/memory/boat_memory.sqlite"
+test -s "$DATA_ROOT/boat-chat/data/boat_owner.sqlite"
 grep -q -- "^-u $(id -un) -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 BOAT_CHAT_STATE_DIR=$DATA_ROOT/boat-chat .*/memory_index.py rebuild\$" "$TEST_ROOT/runuser.log"
 ensure_output=$("$APP_ROOT/installer/scripts/memory-index.sh" "$APP_ROOT/config/vesselstack.env" ensure)
 grep -Eq 'memory index: unchanged \([1-9][0-9]* chunks\)' <<<"$ensure_output"

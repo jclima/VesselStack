@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import memory_index
+import owner_store
 from data_age import FUTURE_TOLERANCE_SECONDS
 try:
     import profile_runtime
@@ -510,36 +511,35 @@ def record_status_history(
     *,
     path: Path | None = None,
 ) -> dict[str, bool]:
-    """Keep prior reporting evidence when the sample and full index jobs overlap."""
-    with contextlib.closing(connect(path)) as conn, conn:
+    """Keep prior reporting evidence when the sample and full index jobs overlap.
+
+    ``path`` is the owner file.  Raises ``owner_store.StoreError`` when it is unavailable.
+    """
+    with owner_store.connection(path) as conn, conn:
         conn.execute("begin immediate")
-        row = conn.execute("select payload from telemetry_summaries where category = ? and key = ?",
-                           ("status_history", profile_fingerprint)).fetchone()
-        previous = json.loads(row[0]).get("seen", {}) if row else {}
+        row = conn.execute("select seen from status_history where profile_fingerprint = ?",
+                           (profile_fingerprint,)).fetchone()
+        previous = json.loads(row[0]) if row else {}
         merged = {**previous, **{key: True for key, value in seen.items() if value}}
         if merged != previous:
-            conn.execute(
-                """insert or replace into telemetry_summaries (category, key, payload, source, updated_at)
-                   values (?, ?, ?, ?, ?)""",
-                ("status_history", profile_fingerprint, json.dumps({"seen": merged}), "telemetry_indexer", int(time.time())),
-            )
+            conn.execute("insert or replace into status_history values (?, ?, ?)",
+                         (profile_fingerprint, json.dumps(merged), int(time.time())))
     return merged
 
 
-def status_history(profile_fingerprint: str, *, path: Path | None = None) -> dict[str, bool]:
-    """Return retained reporting evidence for one equipment profile."""
-    target = path or memory_index.db_path()
-    if not target.exists():
-        return {}
+def status_history(profile_fingerprint: str, *, path: Path | None = None) -> dict[str, bool] | None:
+    """Return retained reporting evidence for one equipment profile.
+
+    ``None`` means the history cannot be read, which is not the same as none recorded.
+    """
     try:
-        uri = target.resolve().as_uri() + "?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
-            row = conn.execute("select payload from telemetry_summaries where category = ? and key = ?",
-                               ("status_history", str(profile_fingerprint))).fetchone()
-            payload = json.loads(row[0]) if row else {}
-            return {str(name): bool(value) for name, value in (payload.get("seen") or {}).items()}
-    except (OSError, sqlite3.Error, ValueError, TypeError):
-        return {}
+        with owner_store.connection(path) as conn:
+            row = conn.execute("select seen from status_history where profile_fingerprint = ?",
+                               (str(profile_fingerprint),)).fetchone()
+        seen = json.loads(row[0]) if row else {}
+        return {str(name): bool(value) for name, value in seen.items()}
+    except (owner_store.StoreError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def put_summary(

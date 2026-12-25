@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "boat-chat"))
 sys.path.insert(0, str(ROOT / "common"))
+sys.path.insert(0, str(ROOT / "tests"))
+import owner_fixtures
 import app
 import chat_budget
 import config_registry
@@ -174,8 +176,8 @@ class MaintenanceErrorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"BOAT_CHAT_MEMORY_DB": str(Path(self.tmp.name) / "t.sqlite"),
-                                           "BOAT_CHAT_PROVIDER": "local", "BOAT_CHAT_ACCESS_TOKEN": "tok"})
+        owner_fixtures.isolate(self, self.tmp.name)
+        env = mock.patch.dict(os.environ, {"BOAT_CHAT_PROVIDER": "local", "BOAT_CHAT_ACCESS_TOKEN": "tok"})
         env.start()
         self.addCleanup(env.stop)
         original = app.ENV_CONFIG
@@ -204,7 +206,7 @@ class MaintenanceErrorTests(unittest.TestCase):
             self.assertIn("error", body)
 
     def test_store_failure_is_503_json(self):
-        with mock.patch.object(session_store, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+        with mock.patch.object(session_store.owner_store, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
             status, body = self.post({"title": "Inspect belts"})
         self.assertEqual(503, status)
         self.assertIn("could not be saved", body["error"])

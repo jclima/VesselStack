@@ -8,6 +8,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "boat-chat"))
 import status_model
 import telemetry_cache
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_fixtures
 
 
 class BoatChatOverviewTests(unittest.TestCase):
@@ -339,6 +341,7 @@ class BoatChatOverviewTests(unittest.TestCase):
         }}
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.object(telemetry_cache.memory_index, "db_path", return_value=Path(directory) / "sample.sqlite"):
+            owner_fixtures.isolate(self, directory)
             telemetry_cache.put_summary("latest_context", "boat_status", previous)
             live = app.status_snapshot({"question_type": {"health": True}}, runtime)
             self.assertTrue(live["status_history_seen"]["fuel:tanks.fuel.0.currentLevel"])
@@ -374,6 +377,7 @@ class BoatChatOverviewTests(unittest.TestCase):
         }}
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "status.sqlite"
+            owner_fixtures.isolate(self, directory)
             with mock.patch.object(telemetry_cache.memory_index, "db_path", return_value=db), \
                  mock.patch.object(telemetry_indexer.app, "setting_value", return_value="binary_sensor.bilge"), \
                  mock.patch.object(app.profile_runtime, "current", return_value=runtime):

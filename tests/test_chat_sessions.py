@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "boat-chat"))
 import app
 import session_store
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_fixtures
 
 MANAGED = ("BOAT_CHAT_ACCESS_TOKEN", "BOAT_CHAT_ALLOW_OPEN", "BOAT_CHAT_SETTINGS_TOKEN", "BOAT_CHAT_ENV", "BOAT_CHAT_STATE_DIR")
 CONTEXT = {"query_plan": {"signals": []}, "context_profile": {}, "secret_detail": "full"}
@@ -31,7 +33,7 @@ class SessionCase(unittest.TestCase):
         for key in MANAGED:
             os.environ.pop(key, None)
         os.environ["BOAT_CHAT_STATE_DIR"] = self.tmp.name
-        os.environ["BOAT_CHAT_MEMORY_DB"] = str(Path(self.tmp.name) / "m.sqlite")
+        owner_fixtures.isolate(self, self.tmp.name)
         os.environ["BOAT_CHAT_ACCESS_TOKEN"] = "crew-code"
         os.environ["BOAT_CHAT_SETTINGS_TOKEN"] = "admin-code"
         patcher = mock.patch.object(app, "ENV_CONFIG", Path(self.tmp.name) / "boat-chat.env")

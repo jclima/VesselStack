@@ -1,5 +1,14 @@
 # Validation
 
+## Unreleased: owner data file
+
+Python tests on macOS cover the one-time copy, failures at each step, two
+processes copying at once, low disk space, damaged and missing files, rows
+written by an older release, and the degraded service. Not run: a Raspberry Pi
+upgrade, rollback or recovery, and the Linux clean-install and lifecycle shell
+suites outside CI. The recovery commands in `docs/BOAT_CHAT.md` were checked
+against the code and a test, not typed on a Pi.
+
 ## 0.19.1 release validation
 
 The port preflight has focused coverage for configured collisions, Docker
