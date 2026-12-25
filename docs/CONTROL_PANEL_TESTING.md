@@ -253,5 +253,6 @@ disk. Wi-Fi (OTA) updates are not yet verified on hardware: record what actually
    with a new address and no `confirm_new_target` returns 400.
 8. Lifecycle slot: while an Apply runs, start a backup or an update from Maintenance and Updates and expect
    them to be refused as busy; try Save and Restore too (409).
-9. Downgrade note: before installing an older VesselStack run `sudo vesselstackctl display set-theme helm classic`
-   for every themed display (older versions reject the `theme` key and the bridge exits).
+9. Downgrade note: the installer refuses downgrades, so going back means restoring a backup made before the
+   update. Older versions reject the `theme` key and the bridge exits, so check that no themed display setting
+   is carried over by hand.
