@@ -418,17 +418,53 @@ Verification checks both SHA-256 files and compares the archive contents and
 pinned installer with the signed tag. CI creates a draft release only; do not
 promote it until the release checks in [Development](docs/DEVELOPMENT.md) pass.
 
-Preview delivery to an existing older Pi without connecting to it:
+Preview delivery to an existing older Pi without connecting to it. With no
+action flag, the helper verifies the stable release and makes no SSH connection:
 
 ```bash
 ./scripts/deliver.py deploy vX.Y.Z HOST
 ```
 
-Only an explicit `--apply` uses strict, non-interactive SSH and `sudo -n` on an
-existing older Pi. Use a pre-trusted SSH key and host alias, and remember that
-`sudo -n` grants the helper root privileges on that host. The helper makes a
-verified backup, pauses VesselStack services while files and containers are
-updated, then checks the installed version and `vesselstackctl doctor --wait 180`.
+For the 0.15.0 replacement path, the signed stable target is commit
+`0461383b5c9dbf6fd7cf26dc6a0755505363a29b` and the only accepted known
+candidate is commit `ab4397468bfd8bd51aebaa1ba79ef816ce2e6e5b`. Use a
+pre-trusted SSH key and host alias. A candidate preview still makes no SSH
+connection:
+
+```bash
+./scripts/deliver.py deploy v0.15.0 PI_ALIAS --replace-candidate ab4397468bfd8bd51aebaa1ba79ef816ce2e6e5b
+```
+
+Use `--check-host` for an explicit, read-only host check. It uses one strict
+non-interactive SSH invocation with host-key checking and `sudo -n`; it does not
+change the Pi. The guard checks the installed candidate's bundled files, active
+`vesselstackctl` controller and Control Panel, and refuses unknown file drift,
+a no-op, or a downgrade. It accepts the candidate controller or the one exact
+watchdog-patched controller hash `97b4674775d0efbfdb18185f8bb87f48cf26a69af369ef25263389e54cb9bf7d`, approved for this transition. It also requires
+`VESSELSTACK_BACKUP` to be a mounted `/media/NAME` or `/mnt/NAME` directory on a
+different filesystem. An unmounted or system-disk fallback is refused.
+
+```bash
+./scripts/deliver.py deploy v0.15.0 PI_ALIAS --replace-candidate ab4397468bfd8bd51aebaa1ba79ef816ce2e6e5b --check-host
+```
+
+Only after explicit authorization, substitute `--apply` for `--check-host`,
+retaining `--replace-candidate` and the full candidate SHA. The same checks run again
+under the lifecycle lock. The existing updater then makes and verifies its
+automatic backup on the mounted external filesystem before replacing files;
+VesselStack services and readings are unavailable during the maintenance
+window. It verifies the installed version, health with
+`sudo vesselstackctl doctor --wait 180`, and the post-update files. If it fails,
+stop, keep the named staging and prior verified backup, and follow
+[Updates and rollback](docs/UPDATING.md) to restore that backup; do not retry
+blindly. There is no generic force flag.
+
+```bash
+./scripts/deliver.py deploy v0.15.0 PI_ALIAS --replace-candidate ab4397468bfd8bd51aebaa1ba79ef816ce2e6e5b --apply
+```
+
+For the older stable-update flow, omit `--replace-candidate`; this remains the
+explicitly authorized mutation path:
 
 ```bash
 ./scripts/deliver.py deploy vX.Y.Z PI_ALIAS --apply
