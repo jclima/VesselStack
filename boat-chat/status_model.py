@@ -10,6 +10,10 @@ except ImportError:  # direct module loading in older tests
 
 FRESH_SECONDS = data_age.FRESH_SECONDS
 NO_CHECKS = 'Nothing is being checked yet'
+# Signal K notification states that need the owner; most urgent first.
+ALARM_STATES = ('emergency', 'alarm', 'warn')
+# Attention order: a boat fault, then data that cannot be trusted, then maintenance.
+SEVERITY_ORDER = {'warning': 0, 'unknown': 1, 'notice': 2}
 SETUP_GUIDANCE = ('No status checks are set up, so Boat Chat cannot tell you whether anything needs attention. '
                   'Open Boat data in the Control Panel to get started.')
 SOURCES = [
@@ -38,6 +42,22 @@ def classify(label, value):
     if label == 'Boat watch' and re.fullmatch(r'(dock|away|anchor): clear(?:, (?:dock|drift) [\d.]+ ft)?', text):
         return 'ok'
     return 'warning'
+
+
+def active_alarms(telemetry):
+    """(state, text) for each warn, alarm or emergency notification; None when they could not be read."""
+    notifications = telemetry.get('active_notifications')
+    if (not isinstance(notifications, dict) or telemetry.get('signalk_error')
+            or telemetry.get('available_path_count') == 0):
+        return None
+    found = []
+    for path, value in notifications.items():
+        item = value if isinstance(value, dict) else {'state': value}
+        state = str(item.get('state')).strip().lower()
+        if state in ALARM_STATES:
+            text = ' '.join(str(item.get('message') or '').split())
+            found.append((state, (text or path.removeprefix('notifications.'))[:120]))
+    return sorted(found, key=lambda alarm: ALARM_STATES.index(alarm[0]))
 
 
 def reported_equipment(telemetry, ha, profile, bilge_entity):
@@ -261,6 +281,34 @@ def normalize(cached, profile=None):
                 c['tone'] = 'unknown'
                 if c['id'] == 'engines' and engines_off:
                     c['value'] = 'Not reporting' if all(v is None for _, v in engine_values) else 'Last reading: ' + c['value']
+    # Signal K notifications and the bilge check are listed only when they are not clear,
+    # so "nothing active" never counts as a reporting check.
+    faults = []
+    def fault(label, value, severity, reason, source, prompt):
+        faults.append(dict(label=label, value=value, severity=severity, reason=reason,
+                           source=source, path='', prompt=prompt))
+    last_seen = '' if fresh else ' This was so at the last update, which is not current.'
+    alarms = active_alarms(cached.get('current_telemetry') or {})
+    if alarms is None:
+        fault('Signal K alarms', 'Unavailable', 'unknown', 'Signal K notifications could not be read.',
+              'Signal K', 'Show active warnings')
+    elif alarms:
+        more = f' and {len(alarms) - 1} more' if len(alarms) > 1 else ''
+        fault('Signal K alarm', f'{len(alarms)} active', 'warning',
+              f'{alarms[0][0].capitalize()}: {alarms[0][1]}{more}.{last_seen}', 'Signal K', 'Show active warnings')
+    bilge_entity = cached.get('bilge_entity')
+    if bilge_entity:
+        item = ha.get(str(bilge_entity))
+        bilge = str(item.get('state', '')).lower() if isinstance(item, dict) else ''
+        if bilge == 'on':
+            fault('Bilge', 'On', 'warning', f'The bilge check is on.{last_seen}', 'Home Assistant',
+                  'Did the bilge pump run?')
+        elif bilge != 'off':
+            fault('Bilge', 'Not reporting', 'unknown', 'The configured bilge check is not reporting.',
+                  'Home Assistant', 'Did the bilge pump run?')
+    alerts.extend(faults)
+    if any(item['severity'] == 'warning' for item in faults):
+        cards[0].update(value='Needs attention', tone='warning')
     attention = [a for a in alerts if a['severity'] not in {'ok', 'neutral'}]
     if runtime.get('diagnostic'):
         attention.append(dict(label='Boat profile', value='Unavailable', severity='unknown', reason=runtime['diagnostic'], prompt='How is the boat profile configured?'))
@@ -273,12 +321,6 @@ def normalize(cached, profile=None):
         elif c['tone'] == 'warning':
             reason = 'Battery charge is below 20 %' if c['id'] == 'battery' else 'Review this boat status'
             attention.append(dict(label=c['label'], value=c['value'], severity='warning', reason=reason, prompt=c['prompt']))
-    bilge_entity = cached.get('bilge_entity')
-    bilge_state = (cached.get('ha_states') or {}).get(str(bilge_entity), {}) if bilge_entity else {}
-    active_bilge_seen = bilge_entity and status_history_seen.get(f'bilge:{bilge_entity}')
-    if active_bilge_seen and not (isinstance(bilge_state, dict) and bilge_state.get('state') not in (None, '', 'unknown', 'unavailable')):
-        attention.append(dict(label='Bilge', value='Not reporting', severity='unknown',
-                              reason='The configured bilge check is not reporting.', prompt='Did the bilge pump run?'))
     for key, seen in status_history_seen.items():
         if not key.startswith('tank:') or not seen:
             continue
@@ -291,13 +333,31 @@ def normalize(cached, profile=None):
                 label += f' {int(instance) + 1}'
             attention.append(dict(label=label, value='Not reporting', severity='unknown',
                                   reason='This reading is missing or old. Check the sensor.', prompt='What tank readings are available?'))
-    warnings = sum(a['severity']=='warning' for a in attention)
-    unknown = sum(a['severity']=='unknown' for a in attention)
+    # Decided before maintenance is added: an overdue job does not mean the boat is being checked.
     no_checks = (not attention and all(a['severity'] == 'neutral' for a in alerts)
                  and all(c['tone'] == 'neutral' for c in cards))
+    maintenance = cached.get('maintenance') or {}
+    overdue = int(maintenance.get('overdue') or 0)
+    if maintenance.get('available') is False:
+        attention.append(dict(label='Maintenance', value='Unavailable', severity='unknown',
+                              reason='The maintenance list could not be read.', prompt='What maintenance is overdue?'))
+    elif overdue:
+        text = '1 job is overdue' if overdue == 1 else f'{overdue} jobs are overdue'
+        attention.append(dict(label='Maintenance', value=text, severity='notice', reason=text,
+                              prompt='What maintenance is overdue?'))
+    attention.sort(key=lambda item: SEVERITY_ORDER.get(item['severity'], 1))
+    warnings = sum(a['severity']=='warning' for a in attention)
+    unknown = sum(a['severity']=='unknown' for a in attention)
+    notices = sum(a['severity']=='notice' for a in attention)
+    # Checks that are actually reporting. The first card stands for the first alert.
+    reporting_count = (sum(c['tone'] in {'ok', 'normal', 'warning'} for c in cards)
+                       + sum(a['severity'] in {'ok', 'warning'} for a in alerts[1:]))
+    all_clear = fresh and reporting_count > 0 and not attention
     condition = ('Needs attention' if warnings else 'Status incomplete' if unknown
-                 else NO_CHECKS if no_checks else 'No reported issues')
+                 else NO_CHECKS if no_checks else 'Needs attention' if notices
+                 else 'No reported issues' if all_clear else 'Status incomplete')
     result = dict(cards=cards, alerts=alerts, attention=attention, warning_count=warnings, unavailable_count=unknown,
+                notice_count=notices, reporting_count=reporting_count, all_clear=all_clear,
                 condition=condition,
                 watch_summary=alerts[1]['value'], age_seconds=age, observed_at=cache.get('updated_at'),
                 freshness='current' if fresh else 'outdated' if age is not None else 'unavailable',

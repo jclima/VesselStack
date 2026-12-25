@@ -112,9 +112,10 @@ class BridgeTests(unittest.TestCase):
         for watch, safe in (("dock: clear, dock 12 ft", "Boat watch: clear."),
                             ("anchor: DRAGGING, drift 250 ft", "Boat watch needs attention. Details are in Boat Chat on the boat.")):
             for message in ("Is the boat OK?", "Give me a current boat status briefing"):
-                with self.subTest(message=message, watch=watch), mock.patch.object(app.telemetry_cache, "status_history", return_value={}):
+                with self.subTest(message=message, watch=watch), mock.patch.object(app.telemetry_cache, "status_history", return_value={}), \
+                        mock.patch.object(app, "maintenance_state", return_value={"available": True, "overdue": 0}):
                     context = {"_profile_runtime": runtime, "question_type": app.classify_question(message),
-                               "current_telemetry": {"values": {}}, "ha_states": {
+                               "current_telemetry": {"values": {}, "active_notifications": {}}, "ha_states": {
                                    "sensor.boat_health_summary": {"state": "OK"},
                                    "sensor.boat_watch_summary": {"state": watch}}}
                     answer = app.generate_answer(message, context)

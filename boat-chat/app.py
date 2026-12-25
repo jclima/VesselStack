@@ -686,6 +686,7 @@ LOCAL_TZ = _local_timezone(os.environ.get("BOAT_TIMEZONE", "UTC") or "UTC")
 ENGINE_RUNNING_RPM = 200.0
 US_GALLONS_PER_LITER = 0.2641720524
 TELEMETRY_CACHE_FRESH_SECONDS = 15 * 60
+AIS_STALE_MINUTES = 15  # an AIS position older than this is stale
 # Readiness limit for the history indexer's last run. The indexer timer runs OnUnitInactiveSec=30min after the
 # previous run ends, so a healthy index is up to about 30 min old; 45 min leaves room for a slow run and
 # still reports not ready about 15 min after a run is missed (tests/test_chat_readiness.py checks the timer).
@@ -1288,7 +1289,7 @@ def current_ais_context(limit: int = 20) -> dict[str, Any]:
             "ship_type": signalk_node_value(vessel, "design.aisShipType"),
             "position_timestamp_utc": position_timestamp,
             "position_age_minutes": round(age_minutes, 1) if age_minutes is not None else None,
-            "position_stale": age_minutes > 15 if age_minutes is not None else None,
+            "position_stale": age_minutes > AIS_STALE_MINUTES if age_minutes is not None else None,
         }
         targets.append({key: value for key, value in target.items() if value not in (None, "")})
     targets.sort(key=lambda item: (item.get("distance_nm") is None, item.get("distance_nm", float("inf")), str(item.get("name", ""))))
@@ -4779,14 +4780,19 @@ def answer_from_health_state(message: str, context: dict[str, Any]) -> str | Non
     if not kind.get("health") or kind.get("fuel_balance") or not _health_question(message):
         return None
     normalized = _live_status(context)
-    issues = normalized["attention"]
-    if issues:
-        details = "; ".join(f"{item['label']}: {item['reason']}" for item in issues[:3])
-        return f"{normalized['condition']}. {details}."
+    if normalized["attention"]:
+        return f"{normalized['condition']}. {_attention_details(normalized)}"
     if normalized.get("setup_guidance"):
         return f"{normalized['condition']}. {normalized['setup_guidance']}"
+    if not normalized["all_clear"]:
+        return f"{normalized['condition']}. No status check has a current reading, so this is not an all clear."
     watch = normalized["watch_summary"]
     return "No issues reported by the current status checks." + (f" {watch}." if watch != "Not set up" else "")
+
+
+def _attention_details(status: dict[str, Any]) -> str:
+    """The most urgent attention items; for on-board answers only, never the bridge."""
+    return "; ".join(f"{item['label']}: {item['reason'].rstrip('.')}" for item in status["attention"][:3]) + "."
 
 
 def _bridge_status(context: dict[str, Any]) -> str:
@@ -4836,8 +4842,13 @@ def answer_from_briefing(message: str, context: dict[str, Any], *, bridge: bool 
     runtime = profile_runtime.current()
     profile = runtime["profile"]
     primary = next((b for b in profile.get("battery_banks", []) if b.get("id") == profile.get("primary_battery_bank")), None)
-    lines = [_bridge_status(context) if bridge else
-             f"Boat briefing: {state('sensor.boat_health_summary','health unknown')}; {state('sensor.boat_watch_summary','watch state unavailable')}."]
+    if bridge:
+        lines = [_bridge_status(context)]
+    else:
+        status = _live_status(context)
+        details = f" {_attention_details(status)}" if status["attention"] else ""
+        lines = [f"Boat briefing: {status['condition']}.{details}",
+                 f"Boat health: {state('sensor.boat_health_summary','unknown')}; watch: {state('sensor.boat_watch_summary','unavailable')}."]
     if runtime.get("diagnostic"):
         if not bridge:
             lines.append(runtime["diagnostic"] + ".")
@@ -5845,9 +5856,33 @@ def previous_equipment(runtime: dict[str, Any]) -> dict[str, bool]:
     )
 
 
+def maintenance_due_status(task: dict[str, Any], today: dt.date) -> str:
+    if task.get("completed"):
+        return "complete"
+    try:
+        due = dt.date.fromisoformat(str(task.get("due_date") or ""))
+    except ValueError:
+        return "none"
+    return "overdue" if due < today else "soon" if (due - today).days <= 14 else "scheduled"
+
+
+def maintenance_state() -> dict[str, Any]:
+    """How many jobs are overdue, or that the owner store could not say."""
+    try:
+        tasks = session_store.list_maintenance()
+    except session_store.StoreError as exc:
+        print(f"maintenance is unavailable: {type(exc).__name__}", file=sys.stderr)
+        return {"available": False}
+    today = dt.datetime.now(LOCAL_TZ).date()
+    return {"available": True, "overdue": sum(maintenance_due_status(task, today) == "overdue" for task in tasks)}
+
+
 def status_snapshot(cached: dict[str, Any] | None, runtime: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add read-only profile-scoped reporting evidence before normalization."""
     snapshot = dict(cached or {})
+    # A configured bilge check that the snapshot did not read must show as unread.
+    snapshot["bilge_entity"] = snapshot.get("bilge_entity") or setting_value("ALERT_BILGE_ENTITY", "") or None
+    snapshot["maintenance"] = maintenance_state()
     runtime = runtime or profile_runtime.current()
     retained = telemetry_cache.status_history(runtime["fingerprint"])
     if not retained and "question_type" in snapshot:
@@ -5879,7 +5914,8 @@ def experience_status() -> dict[str, Any]:
         with profile_runtime.scope(runtime=runtime):
             payload = status_model.normalize(status_snapshot(cached, runtime))
     else:
-        payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable"}
+        payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable",
+                   "warning_count": 0, "unavailable_count": 1, "notice_count": 0, "reporting_count": 0, "all_clear": False, "age_seconds": None}
     destination = home_assistant_status()
     if destination:
         payload["home_assistant"] = destination
@@ -5907,10 +5943,25 @@ def experience_insights() -> dict[str, Any]:
         duration_minutes = int((trip["stop"] - trip["start"]).total_seconds() / 60) if isinstance(trip.get("start"), dt.datetime) and isinstance(trip.get("stop"), dt.datetime) else None
         trip_payload = {key: trip.get(key) for key in ("label", "start_local", "stop_local", "trip_summary")}
         trip_payload["duration_minutes"] = duration_minutes
-    ais = cached.get("ais") if isinstance(cached.get("ais"), dict) else current_ais_context(limit=12)
+    snapshot_ais = isinstance(cached.get("ais"), dict)
+    ais = cached["ais"] if snapshot_ais else current_ais_context(limit=12)
+    # Target ages in a stored snapshot were measured when it was taken.
+    snapshot_age = safe_float((cached.get("cache") or {}).get("age_seconds")) if snapshot_ais else 0.0
     nearby = []
     for target in ais.get("targets", []):
-        nearby.append({key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None})
+        row = {key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None}
+        if snapshot_ais:
+            older = None if snapshot_age is None else max(0.0, snapshot_age) / 60.0
+            age = safe_float(row.get("position_age_minutes"))
+            if older is None:
+                row.pop("position_age_minutes", None)
+                row["position_stale"] = True
+            elif age is not None:
+                row["position_age_minutes"] = round(age + older, 1)
+                row["position_stale"] = age + older > AIS_STALE_MINUTES
+            elif older > AIS_STALE_MINUTES:
+                row["position_stale"] = True
+        nearby.append(row)
     maintenance_available = True
     try:
         maintenance = session_store.list_maintenance()
@@ -5919,13 +5970,7 @@ def experience_insights() -> dict[str, Any]:
         maintenance, maintenance_available = [], False
     today = dt.datetime.now(LOCAL_TZ).date()
     for task in maintenance:
-        task["due_status"] = "complete" if task.get("completed") else "none"
-        try:
-            due = dt.date.fromisoformat(str(task.get("due_date") or ""))
-            if not task.get("completed"):
-                task["due_status"] = "overdue" if due < today else "soon" if (due - today).days <= 14 else "scheduled"
-        except ValueError:
-            pass
+        task["due_status"] = maintenance_due_status(task, today)
     return {
         "status": status,
         "alerts": alerts,
