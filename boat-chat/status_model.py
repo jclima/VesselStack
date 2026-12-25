@@ -340,19 +340,21 @@ def normalize(cached, profile=None):
     overdue = int(maintenance.get('overdue') or 0)
     if maintenance.get('available') is False:
         attention.append(dict(label='Maintenance', value='Unavailable', severity='unknown',
-                              reason='The maintenance list could not be read.', prompt='What maintenance is overdue?'))
+                              reason='The maintenance list could not be read.'))
     elif overdue:
         text = '1 job is overdue' if overdue == 1 else f'{overdue} jobs are overdue'
-        attention.append(dict(label='Maintenance', value=text, severity='notice', reason=text,
-                              prompt='What maintenance is overdue?'))
+        # No prompt: the chat context does not hold the job list.
+        attention.append(dict(label='Maintenance', value=text, severity='notice', reason=text))
     attention.sort(key=lambda item: SEVERITY_ORDER.get(item['severity'], 1))
     warnings = sum(a['severity']=='warning' for a in attention)
     unknown = sum(a['severity']=='unknown' for a in attention)
     notices = sum(a['severity']=='notice' for a in attention)
-    # Checks that are actually reporting. The first card stands for the first alert.
-    reporting_count = (sum(c['tone'] in {'ok', 'normal', 'warning'} for c in cards)
-                       + sum(a['severity'] in {'ok', 'warning'} for a in alerts[1:]))
-    all_clear = fresh and reporting_count > 0 and not attention
+    # Checks that are actually reporting current data. The Boat card stands for the first alert,
+    # which is counted here; watch mode is a setting the owner chooses, not a check.
+    reporting_count = 0 if not fresh else (
+        sum(a['severity'] in {'ok', 'warning'} for a in alerts)
+        + sum(c['tone'] in {'ok', 'normal', 'warning'} for c in cards if c['id'] not in {'health', 'mode'}))
+    all_clear = reporting_count > 0 and not attention
     condition = ('Needs attention' if warnings else 'Status incomplete' if unknown
                  else NO_CHECKS if no_checks else 'Needs attention' if notices
                  else 'No reported issues' if all_clear else 'Status incomplete')

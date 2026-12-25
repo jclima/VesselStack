@@ -162,12 +162,13 @@ the Control Panel to set them up. Choose **Refresh** for a new check.
 | `all_clear` | True only when the data is current, `reporting_count` is above 0 and `attention` is empty. Show a clear headline only when this is true |
 | `condition` | Fixed headline text: `No reported issues`, `Needs attention`, `Status incomplete` or `Nothing is being checked yet` |
 | `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance) |
-| `reporting_count` | Checks actually reporting: cards whose `tone` is `ok`, `normal` or `warning`, plus `ok` or `warning` alerts after the first (the first is the **Boat** card). Readable notifications with nothing active are not counted |
+| `reporting_count` | Checks reporting current data: `ok` or `warning` alerts, plus cards whose `tone` is `ok`, `normal` or `warning` other than **Boat** (already an alert) and **Watch mode** (a setting, not a check). 0 when the data is not current. Readable notifications with nothing active are not counted |
 | `warning_count`, `unavailable_count`, `notice_count` | Number of `attention` items of each severity |
 | `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot (`null` if there is none); `current`, `outdated` or `unavailable` |
 
 `reason` can quote a Signal K notification message, so treat it as text, not markup. The Telegram
-answer carries only the headline and never the reasons.
+answer carries only the headline and never the reasons. An alarm or bilge `on` from an outdated
+snapshot stays `warning`, and its reason says it was so at the last update.
 
 Open **System status** for details. The checks include **Boat health**,
 **Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**

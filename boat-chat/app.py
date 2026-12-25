@@ -3618,7 +3618,6 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
         "calculation_version": 5,
         "label": label,
         "recorded_from": recorded_from,
-        "period_complete": first_recorded is not None and not recorded_from,
         "source_bucket": INFLUX_HISTORY_BUCKET,
         "rpm_threshold": rpm_threshold,
         "start_local": window["start_local"],
@@ -3768,7 +3767,6 @@ from(bucket: "{flux_string(bucket)}")
         "profile_fingerprint": runtime["fingerprint"],
         "label": label,
         "recorded_from": recorded_from,
-        "period_complete": first_recorded is not None and not recorded_from,
         "source_bucket": bucket,
         "rpm_threshold": rpm_threshold,
         "rpm_filter": {

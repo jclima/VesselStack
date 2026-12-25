@@ -55,7 +55,18 @@ class StatusTruthTests(unittest.TestCase):
         result = status_model.normalize(snapshot(), PROFILE)
         self.assertEqual("No reported issues", result["condition"])
         self.assertTrue(result["all_clear"])
-        self.assertEqual(6, result["reporting_count"])  # Boat, mode and charging cards; 3 more Home Assistant checks
+        self.assertEqual(5, result["reporting_count"])  # 4 Home Assistant checks and charging; not watch mode
+
+    def test_watch_mode_is_not_a_check_and_stale_data_reports_nothing(self):
+        mode_only = {"cache": {"age_seconds": 5}, "ha_states": {"input_select.boat_watch_mode": {"state": "dock"}},
+                     "current_telemetry": {"values": {}, "active_notifications": {}}}
+        result = status_model.normalize(mode_only, PROFILE)
+        self.assertEqual(0, result["reporting_count"])
+        self.assertFalse(result["all_clear"])
+        stale = status_model.normalize(snapshot(age=3600, notifications=alarm("alarm")), PROFILE)
+        self.assertEqual(0, stale["reporting_count"])
+        self.assertEqual("Needs attention", stale["condition"])
+        self.assertIn("at the last update", stale["attention"][0]["reason"])
 
     def test_alarm_notifications_and_bilge_need_attention_everywhere(self):
         cases = [{"notifications": alarm(state)} for state in ("warn", "alarm", "emergency")] + [{"bilge": "on"}]
@@ -211,11 +222,11 @@ class FuelPeriodTests(unittest.TestCase):
 
     def test_late_records_are_dated_and_not_called_complete(self):
         for summary in self.summaries(self.NOW - dt.timedelta(days=10)):
+            self.assertEqual("2026-06-20", summary["recorded_from"])
             self.assertIn("recorded from 2026-06-20", summary["label"])
-            self.assertFalse(summary["period_complete"])
         for summary in self.summaries(self.NOW - dt.timedelta(days=30) + dt.timedelta(hours=20)):
+            self.assertIsNone(summary["recorded_from"])
             self.assertNotIn("recorded from", summary["label"])
-            self.assertTrue(summary["period_complete"])
 
     def test_a_period_cut_to_365_days_says_so(self):
         for question in ("last 2 years", "last 500 days", "last 60 weeks", "last 13 months", "last 9000 hours"):
