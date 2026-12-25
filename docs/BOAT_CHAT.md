@@ -193,15 +193,16 @@ Open **System status** for details. The checks include **Boat health**,
 you can choose **Prepare for an outing**, **Review my last trip** or **Trips & maintenance**.
 
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
-  Explain, Diagnose and Checklist. **Ask** sends, **Cancel** stops a running request (requests
-  time out after 3 minutes), and **Clear** is a two-step action that confirms before it clears
-  the conversation.
+  Explain, Diagnose and Checklist. **Ask** sends and **Cancel** stops a running request (requests
+  time out after 3 minutes). **More**, beside **Ask**, holds **Answer style** and **Clear**, which
+  asks before it clears the conversation. When an answer arrives, the page shows its beginning,
+  unless you have scrolled elsewhere while waiting.
 
 - **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
   **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
   trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
-  do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form.
+  do. Under each answer, **Helpful** records feedback. **Not right** asks
+  whether something is missing or wrong, with an optional note.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
   your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in

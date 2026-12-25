@@ -364,8 +364,16 @@ let statusApplied = 0; // replies numbered at or below this are too old to show
 const STALE_SECONDS = 600;
 let accessTokenRequired = false;
 const connectDialog = document.querySelector("#connect-dialog");
+// An answer is read from the top. It is aligned only if the owner was still at the end when it arrived.
+let answerToShow = null;
+function nearEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
+function showAnswerTop(item) {
+  if (document.body.dataset.view !== "chat") { answerToShow = item; return; }
+  messages.scrollTop += item.getBoundingClientRect().top - messages.getBoundingClientRect().top - 8;
+}
 function showView(view) {
   document.body.dataset.view = view;
+  if (view === "chat" && answerToShow) { const item = answerToShow; answerToShow = null; showAnswerTop(item); }
   [["overview", "#overview-open"], ["chat", "#chat-open"]].forEach(([name, selector]) => {
     const button = document.querySelector(selector);
     button.setAttribute("aria-pressed", String(view === name));
@@ -907,12 +915,19 @@ function addFeedbackControls(messageElement, requestId, question, feedbackSessio
   const controls = document.createElement("div");
   controls.className = "feedback-controls";
   const noteForm = document.createElement("form"); noteForm.className = "inline-form"; noteForm.hidden = true;
+  const kind = document.createElement("fieldset"); kind.className = "feedback-kind";
+  const legend = document.createElement("legend"); legend.textContent = "What was not right?"; kind.appendChild(legend);
+  const choices = [["incomplete", "Something is missing"], ["wrong", "Something is wrong"]].map(([value, text]) => {
+    const label = document.createElement("label");
+    const radio = document.createElement("input"); radio.type = "radio"; radio.name = `rating-${requestId}`; radio.value = value; radio.required = true;
+    label.append(radio, document.createTextNode(text)); kind.appendChild(label);
+    return radio;
+  });
   const noteInput = document.createElement("input"); noteInput.placeholder = "What could be improved? (optional)"; noteInput.setAttribute("aria-label", "What could be improved? (optional)");
   const noteSend = document.createElement("button"); noteSend.type = "submit"; noteSend.textContent = "Send feedback";
   const noteCancel = document.createElement("button"); noteCancel.type = "button"; noteCancel.textContent = "Cancel";
   const noteError = document.createElement("p"); noteError.className = "form-error"; noteError.setAttribute("role", "alert"); noteError.hidden = true;
-  noteForm.append(noteInput, noteSend, noteCancel);
-  let pendingRating = "";
+  noteForm.append(kind, noteInput, noteSend, noteCancel);
   async function sendFeedback(rating, note, button) {
     const token = accessCode();
     const headers = {"Content-Type":"application/json"};
@@ -926,17 +941,17 @@ function addFeedbackControls(messageElement, requestId, question, feedbackSessio
       button.disabled = false; noteError.textContent = "Feedback could not be saved. Try again."; noteError.hidden = false;
     }
   }
-  noteForm.addEventListener("submit", (event) => { event.preventDefault(); sendFeedback(pendingRating, noteInput.value.trim(), noteSend); });
-  noteCancel.addEventListener("click", () => { noteForm.hidden = true; noteError.hidden = true; });
-  [["Helpful", "helpful"], ["Incomplete", "incomplete"], ["Wrong", "wrong"]].forEach(([label, rating]) => {
-    const button = document.createElement("button");
-    button.type = "button"; button.textContent = label;
-    button.addEventListener("click", () => {
-      if (rating === "helpful") { sendFeedback(rating, "", button); return; }
-      pendingRating = rating; noteForm.hidden = false; noteInput.focus();
-    });
-    controls.appendChild(button);
+  noteForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const chosen = choices.find(radio => radio.checked);
+    if (chosen) sendFeedback(chosen.value, noteInput.value.trim(), noteSend);
   });
+  noteCancel.addEventListener("click", () => { noteForm.hidden = true; noteError.hidden = true; });
+  const helpful = document.createElement("button"); helpful.type = "button"; helpful.textContent = "Helpful";
+  helpful.addEventListener("click", () => sendFeedback("helpful", "", helpful));
+  const notRight = document.createElement("button"); notRight.type = "button"; notRight.textContent = "Not right";
+  notRight.addEventListener("click", () => { noteForm.hidden = false; choices[0].focus(); });
+  controls.append(helpful, notRight);
   const save=document.createElement("button"); save.type="button"; save.textContent="Save question"; save.addEventListener("click",()=>{saveQuestion(question); save.textContent="Saved";}); controls.appendChild(save);
   messageElement.append(controls, noteForm, noteError);
 }
@@ -1011,6 +1026,7 @@ async function ask(message) {
     }
     if (!data || typeof data.answer !== "string" || !data.answer.trim()) throw new Error("The boat returned an empty answer.");
     clearInterval(progressTimer);
+    const follow = document.body.dataset.view !== "chat" || nearEnd();
     pending.classList.remove("is-pending"); pending.replaceChildren(); renderAnswer(pending, data.answer);
     const turn = {role:"assistant", content:data.answer, experience:data.experience || {}, request_id:data.request_id,
       answered_at:data.answered_at || new Date().toISOString(), session_id:requestSession};
@@ -1018,9 +1034,11 @@ async function ask(message) {
     conversation.push({role:"user", content:message}, turn); conversation = conversation.slice(-8);
     const saved = persistConversation();
     announce(saved ? "Answer ready" : "Answer ready. History could not be saved in this browser.");
-    messages.scrollTop = messages.scrollHeight;
+    if (follow) showAnswerTop(pending);
   } catch (error) {
-    clearInterval(progressTimer); pending.classList.remove("is-pending"); pending.replaceChildren();
+    clearInterval(progressTimer);
+    const follow = document.body.dataset.view !== "chat" || nearEnd();
+    pending.classList.remove("is-pending"); pending.replaceChildren();
     const cancelled = error.name === "AbortError" && !timedOut;
     const explanation = timedOut ? "The boat did not answer within 3 minutes. Try again or ask a shorter question." :
       cancelled ? "Stopped waiting. The boat may still finish processing your question." :
@@ -1041,7 +1059,7 @@ async function ask(message) {
     if (error.status === 401) addConnectButton(actions);
     const retry=document.createElement("button"); retry.type="button"; retry.textContent="Retry question"; retry.addEventListener("click",()=>{ if (input.value.trim() === message) { input.value = ""; resizeInput(); } ask(message); });
     actions.appendChild(retry); pending.appendChild(actions);
-    messages.scrollTop = messages.scrollHeight;
+    if (follow) showAnswerTop(pending);
     statusIsError = !cancelled;
     setStatus(timedOut ? "Timed out" : cancelled ? "Stopped waiting" : error.status === 401 ? "Sign-in needed" : "Try again", cancelled ? "ready" : "error");
   } finally {
@@ -1453,9 +1471,9 @@ form.addEventListener("submit", (event) => {
 
 input.addEventListener("input", resizeInput);
 input.addEventListener("focus", () => {
-  window.setTimeout(() => {
-    messages.scrollTop = messages.scrollHeight;
-  }, 150);
+  // Keep the end in view when a phone keyboard opens, unless the owner is reading further up.
+  if (!nearEnd()) return;
+  window.setTimeout(() => { messages.scrollTop = messages.scrollHeight; }, 150);
 });
 
 input.addEventListener("keydown", (event) => {
@@ -1478,22 +1496,14 @@ document.querySelectorAll("[data-prompt]").forEach((button) => {
   });
 });
 
-let clearArmTimer = null;
-function disarmClear() {
-  clearTimeout(clearArmTimer); clearArmTimer = null;
-  clearButton.textContent = "Clear";
-  clearButton.removeAttribute("aria-label");
-}
+const chatMore = document.querySelector("#chat-more");
+chatMore.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { chatMore.open = false; chatMore.querySelector("summary").focus(); }
+});
+document.addEventListener("pointerdown", (event) => { if (chatMore.open && !chatMore.contains(event.target)) chatMore.open = false; });
 clearButton.addEventListener("click", () => {
-  if (conversation.length && !clearArmTimer) {
-    // Two-step confirmation: the second press within 5 seconds clears.
-    clearButton.textContent = "Confirm clear";
-    clearButton.setAttribute("aria-label", "Confirm: clear this conversation");
-    announce("Press Clear again to confirm clearing this conversation.");
-    clearArmTimer = setTimeout(disarmClear, 5000);
-    return;
-  }
-  disarmClear();
+  if (conversation.length && !window.confirm("Clear this conversation?")) return;
+  chatMore.open = false;
   const clearedSession = sessionId;
   sessionId = createSessionId();
   sessionStorage.setItem("boatChatSessionId", sessionId);

@@ -82,8 +82,13 @@
             spellcheck="true"
           ></textarea>
           <div class="composer-actions">
-            <label class="mode-control">Answer style<select id="answer-mode"><option value="concise">Concise</option><option value="explain">Explain</option><option value="diagnose">Diagnose</option><option value="checklist">Checklist</option></select></label>
-            <button id="clear-chat" class="secondary-button" type="button">Clear</button>
+            <details id="chat-more" class="chat-more">
+              <summary aria-label="More chat options">More</summary>
+              <div class="chat-more-items">
+                <label class="mode-control">Answer style<select id="answer-mode"><option value="concise">Concise</option><option value="explain">Explain</option><option value="diagnose">Diagnose</option><option value="checklist">Checklist</option></select></label>
+                <button id="clear-chat" class="secondary-button" type="button">Clear</button>
+              </div>
+            </details>
             <button id="cancel-button" class="secondary-button" type="button" hidden>Cancel</button>
             <button id="send-button" type="submit">Ask</button>
           </div>
