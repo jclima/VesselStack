@@ -514,13 +514,16 @@ Back up and restore:
                                Mount the backup folder's drive (from /etc/fstab, or the
                                listed drive with that UUID); never edits /etc/fstab
   verify-backup ARCHIVE        Verify an archive and its checksum
-  restore ARCHIVE --yes [--skip-installer] [--foreground]
+  restore ARCHIVE --yes [--skip-installer] [--foreground] [--ignore-backup-record]
                                Stage and verify a backup, then swap it in; the
                                previous trees are kept as *.pre-restore-STAMP.
                                The swap runs in the background when systemd is
                                running, so it goes on if this terminal closes
                                (Ctrl-C only stops following it; there is no abort).
                                --foreground runs it in this terminal instead.
+                               An archive that differs from this computer's record
+                               of it is refused; --ignore-backup-record restores it
+                               anyway (owner only).
                                A journal in /var/lib/vesselstack/restore/current
                                records progress, so an interrupted restore can be
                                undone (restore-recover below)
@@ -9550,8 +9553,94 @@ restore_early_signal() {
     exit "$1"
 }
 
+# restore_extract ARCHIVE STAGE: unpacks ARCHIVE into STAGE and prints the SHA-256 of the bytes that were
+# unpacked: one read feeds both, so a drive that changes in between cannot slip another archive past the
+# checks. The transform touches only symbolic link targets (RHs): it strips the "vesselstack-backup/" prefix
+# that 0.9.1 and earlier wrote in front of every link target, exactly as verify_backup checked it. The
+# archive itself is never rewritten, so its checksum still matches.
+restore_extract() {
+    python3 -I - "$1" "$2" <<'PY'
+import hashlib, subprocess, sys
+archive, stage = sys.argv[1:]
+digest = hashlib.sha256()
+with open(archive, "rb") as source:
+    tar = subprocess.Popen(["tar", "-xzf", "-", "-C", stage, "--numeric-owner", "--same-owner",
+                            "--preserve-permissions", "--transform", "s,^vesselstack-backup/,,RHs"],
+                           stdin=subprocess.PIPE, stdout=sys.stderr)
+    feeding = True
+    # Read to the end even when tar stops early, so the digest covers the whole file.
+    for chunk in iter(lambda: source.read(1 << 20), b""):
+        digest.update(chunk)
+        if feeding:
+            try:
+                tar.stdin.write(chunk)
+            except BrokenPipeError:
+                feeding = False
+    try:
+        tar.stdin.close()
+    except BrokenPipeError:
+        pass
+    if tar.wait() != 0:
+        sys.exit(1)
+print(digest.hexdigest())
+PY
+}
+
+# restore_receipt NAME: the digest this computer recorded when it wrote the backup called NAME, "none" when
+# it has no record, or "unusable" when the record cannot be trusted. The same rule as
+# control-panel/backup_recovery.py: the folders and the file belong to this user, nobody else can write them,
+# none is a link, and the file holds one SHA-256.
+restore_receipt() {
+    python3 -I - "$SYSTEM_ROOT/var/lib/vesselstack" "$1" <<'PY'
+import os, re, stat, sys
+state, name = sys.argv[1:]
+folder = os.path.join(state, "backup-receipts")
+path = os.path.join(folder, name)
+try:
+    for item in (state, folder, path):
+        info = os.lstat(item)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+            raise ValueError
+    if not stat.S_ISREG(info.st_mode) or info.st_size != 65:
+        raise ValueError
+    with open(path, encoding="ascii") as handle:
+        digest = handle.read().strip()
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError
+    print(digest)
+except FileNotFoundError:
+    print("none")
+except (OSError, ValueError):
+    print("unusable")
+PY
+}
+
+# restore_check_receipt ARCHIVE DIGEST IGNORE: refuses (returns 1) an archive that differs from this
+# computer's record of it, unless IGNORE is 1. Without a usable record it warns and carries on, so that a
+# backup can be restored onto a new computer.
+restore_check_receipt() {
+    local name=${1##*/} digest=$2 ignore=$3 recorded shown
+    shown=${name//[![:print:]]/?}
+    recorded=$(restore_receipt "$name") || recorded=unusable
+    case "$recorded" in
+        "$digest") echo "Backup matches this computer's record of $shown" ;;
+        none)
+            echo "WARNING: this computer has no record of $shown (another computer wrote it, or it was copied under another name), so only the checksum beside it was checked." >&2 ;;
+        unusable)
+            echo "WARNING: this computer's record of $shown cannot be read or trusted, so only the checksum beside the archive was checked." >&2 ;;
+        *)
+            if [ "$ignore" -eq 1 ]; then
+                echo "WARNING: $shown does not match this computer's record of it; restoring it anyway (--ignore-backup-record)." >&2
+                return 0
+            fi
+            echo "Refusing to restore: $shown does not match the record this computer made when it wrote that backup, so it was changed or replaced since. Nothing was changed." >&2
+            echo "Choose another backup. Only if you know why it differs: run the same command with --ignore-backup-record." >&2
+            return 1 ;;
+    esac
+}
+
 restore_stack() {
-    local archive='' confirmation='' skip_installer=0 argument pending_phase
+    local archive='' confirmation='' skip_installer=0 ignore_record=0 argument pending_phase verified_digest restored_digest
     restore_exit_status=1
     restore_foreground=0
     for argument in "$@"; do
@@ -9559,6 +9648,7 @@ restore_stack() {
             --yes) confirmation=--yes ;;
             --skip-installer) skip_installer=1 ;;
             --foreground) restore_foreground=1 ;;
+            --ignore-backup-record) ignore_record=1 ;;
             -*) echo "Unknown restore option: $argument" >&2; exit 2 ;;
             *) [ -z "$archive" ] || { echo "restore takes one archive" >&2; exit 2; }
                archive=$argument ;;
@@ -9592,6 +9682,8 @@ restore_stack() {
     fi
     restore_timeout=$((10#$restore_timeout))
     verify_backup "$archive"
+    verified_digest=$actual
+    restore_check_receipt "$archive" "$verified_digest" "$ignore_record" || exit 1
     for path in "$root" "$data"; do
         if mountpoint -q "$path" 2>/dev/null; then
             echo "Refusing to restore: $path is a mount point and cannot be swapped by rename. Restore manually (see docs/UPDATING.md)." >&2
@@ -9649,13 +9741,15 @@ PY
     done
     # Extract as root with recorded numeric owners (InfluxDB/Grafana/service user data must
     # keep their uid/gid); setuid/setgid/sticky members were already rejected above.
-    # The transform touches only symbolic link targets (RHs): it strips the "vesselstack-backup/" prefix that
-    # 0.9.1 and earlier wrote in front of every link target, exactly as verify_backup checked it. The archive
-    # itself is never rewritten, so its checksum still matches.
-    if ! tar -xzf "$archive" -C "$stage" --numeric-owner --same-owner --preserve-permissions \
-        --transform 's,^vesselstack-backup/,,RHs'; then
+    if ! restored_digest=$(restore_extract "$archive" "$stage"); then
         rm -rf -- "$stage"
         echo "Extraction failed; nothing was changed" >&2
+        exit 1
+    fi
+    # What was unpacked must be exactly what was checked above.
+    if [ "$restored_digest" != "$verified_digest" ]; then
+        rm -rf -- "$stage"
+        echo "Refusing to restore: the archive changed while it was being read. Nothing was changed." >&2
         exit 1
     fi
     for path in "$root" "$data"; do

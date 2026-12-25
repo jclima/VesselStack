@@ -310,6 +310,7 @@ EOF
 cat > "$FAKE_BIN/df" <<EOF
 #!/bin/bash
 echo "df \$*" >> "$TEST_ROOT/df.log"
+[ -z "\${FAKE_DF_HOOK:-}" ] || eval "\$FAKE_DF_HOOK"
 if [ -n "\${FAKE_DF_FREE:-}" ]; then
     printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1000 0 %s 0%% /\n' "\$FAKE_DF_FREE"
     exit 0
@@ -2555,6 +2556,7 @@ legacy_sum=$(cat "$legacy_archive.sha256")
 run_ctl verify-backup "$legacy_archive" | grep -q 'Backup verified'
 ln -sfn ../nowhere "$LINK_NM/.bin/js-yaml"
 legacy_output=$(run_ctl restore "$legacy_archive" --yes --skip-installer 2>&1)
+grep -q 'has no record of' <<<"$legacy_output"
 grep -q 'Restore completed' <<<"$legacy_output"
 check_restored_links 'legacy restore'
 if [ "$(cat "$legacy_archive.sha256")" != "$legacy_sum" ] || \
@@ -2578,6 +2580,60 @@ if run_ctl verify-backup "$legacy_bad" >/dev/null 2>&1; then
     exit 1
 fi
 rm -f -- "$legacy_archive" "$legacy_archive.sha256" "$legacy_bad" "$legacy_bad.sha256"
+
+# The command line holds an archive to the record this computer made when it wrote it. A copy under the same name
+# with other bytes (here recompressed, with a new .sha256 beside it) is refused before anything is touched.
+install -d "$TEST_ROOT/altered"
+altered="$TEST_ROOT/altered/$(basename "$archive")"
+gzip -dc "$archive" | gzip -1 -n > "$altered"
+(cd "$TEST_ROOT/altered" && sha256sum "$(basename "$altered")" > "$(basename "$altered").sha256")
+run_ctl verify-backup "$altered" >/dev/null
+printf 'kept by a refused restore\n' > "$DATA_ROOT/refused-marker"
+: > "$FAKE_BIN/calls.log"
+if run_ctl restore "$altered" --yes --skip-installer >"$TEST_ROOT/altered.out" 2>&1; then
+    echo 'restore accepted an archive that differs from the record of it' >&2
+    exit 1
+fi
+grep -q 'does not match the record this computer made' "$TEST_ROOT/altered.out"
+[ -e "$DATA_ROOT/refused-marker" ]
+if grep -Eq 'docker compose.* (down|stop|rm)( |$)|^systemctl stop' "$FAKE_BIN/calls.log"; then
+    echo 'A refused restore stopped something' >&2
+    exit 1
+fi
+[ -z "$(find "$TEST_ROOT/opt" -maxdepth 1 -name '.vesselstack-restore.*')" ]
+altered_output=$(run_ctl restore "$altered" --yes --skip-installer --ignore-backup-record 2>&1)
+grep -q 'restoring it anyway' <<<"$altered_output"
+grep -q 'Restore completed' <<<"$altered_output"
+[ ! -e "$DATA_ROOT/refused-marker" ]
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+# Without a record (a new computer) or with one that others could have written, it warns and carries on.
+receipt="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts/$(basename "$archive")"
+cp -p "$receipt" "$TEST_ROOT/receipt.saved"
+rm -- "$receipt"
+missing_output=$(run_ctl restore "$altered" --yes --skip-installer 2>&1)
+grep -q 'has no record of' <<<"$missing_output"
+grep -q 'Restore completed' <<<"$missing_output"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+cp -p "$TEST_ROOT/receipt.saved" "$receipt"
+chmod 0666 "$receipt"
+unsafe_output=$(run_ctl restore "$altered" --yes --skip-installer 2>&1)
+grep -q 'cannot be read or trusted' <<<"$unsafe_output"
+grep -q 'Restore completed' <<<"$unsafe_output"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+cp "$TEST_ROOT/receipt.saved" "$receipt"
+chmod 0600 "$receipt"
+# The bytes that are unpacked must be the ones that were checked: the drive swaps the file after the checks.
+cp "$archive" "$TEST_ROOT/swap.saved"
+printf 'kept by a refused restore\n' > "$DATA_ROOT/refused-marker"
+if FAKE_DF_HOOK="cp -- '$altered' '$archive'" run_ctl restore "$archive" --yes --skip-installer >"$TEST_ROOT/swap.out" 2>&1; then
+    echo 'restore accepted an archive that changed after it was checked' >&2
+    exit 1
+fi
+grep -q 'changed while it was being read' "$TEST_ROOT/swap.out"
+[ -e "$DATA_ROOT/refused-marker" ]
+[ -z "$(find "$TEST_ROOT/opt" -maxdepth 1 -name '.vesselstack-restore.*')" ]
+cp -- "$TEST_ROOT/swap.saved" "$archive"
+rm -rf -- "$TEST_ROOT/altered" "$TEST_ROOT/swap.saved" "$TEST_ROOT/receipt.saved" "$DATA_ROOT/refused-marker"
 
 # A restore brings the owner data file, its marker and the snapshots back with their owner and mode. The
 # restore right after this one puts the earlier backup back.
