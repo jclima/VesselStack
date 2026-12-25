@@ -203,13 +203,15 @@ def normalize(cached, profile=None):
     soc = measured(f'{battery_prefix}.capacity.stateOfCharge') if battery_prefix else None
     stale_values = (cached.get('current_telemetry') or {}).get('stale_values') or {}
     def path_state(path):
-        """'fresh' by the path's own time, 'never' when no sender has ever supplied it, otherwise 'old'."""
+        """'fresh' by the path's own time, 'never' when no sender has ever supplied it, otherwise 'old'.
+
+        A sender supplying something unusable (not a number, below zero) is 'old', not 'never'."""
         value = number(values.get(path))
         stamp = data_age.parse_timestamp(timestamps.get(path))
         if (value is not None and value >= 0 and stamp is not None
                 and -data_age.FUTURE_TOLERANCE_SECONDS <= (now - stamp).total_seconds() <= FRESH_SECONDS):
             return 'fresh'
-        if path not in seen_paths and value is None and number(stale_values.get(path)) is None:
+        if path not in seen_paths and values.get(path) is None and stale_values.get(path) is None:
             return 'never'
         return 'old'
     # Missing or old: seen before and not current now, or never seen on a bank with nothing current.
