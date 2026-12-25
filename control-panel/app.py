@@ -2705,7 +2705,20 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"operation": operation, **ticket})
 
     def client_ip(self) -> str:
-        return str(self.client_address[0])
+        """The key for the sign-in throttle. Never use it to decide what a client may do.
+
+        Every secure-gateway connection arrives from 127.0.0.1, so the trusted gateway names the real client in
+        X-VesselStack-Client. IPv6 clients are grouped by /64, which one device can rotate through at will."""
+        peer = str(self.client_address[0])
+        if not gateway.trusted(gateway.configuration(), self):
+            return peer
+        try:
+            client = ipaddress.ip_address(str(self.headers.get("X-VesselStack-Client") or "").split("%", 1)[0])
+        except ValueError:
+            return peer
+        if client.version == 6 and client.ipv4_mapped:
+            client = client.ipv4_mapped
+        return str(client) if client.version == 4 else str(ipaddress.ip_network((client, 64), strict=False))
 
     def current_device_id(self) -> str | None:
         context = self.auth_context()
