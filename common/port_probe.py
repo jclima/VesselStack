@@ -49,8 +49,6 @@ def _docker_list():
             ident, name, image, ports, state, project, service, directory = json.loads(line)
         except ValueError:
             raise ValueError("Could not identify the installed containers. Check Docker and try again.") from None
-        if state in ("exited", "dead"):
-            continue
         bindings = []
         if state == "running":
             for item in ports.split(", "):
@@ -58,7 +56,7 @@ def _docker_list():
                 if match:
                     host, start, end = match.groups()
                     bindings.append((host, range(int(start), int(end or start) + 1)))
-        rows.append(dict(id=ident, name=name, image=image.split("@")[0].split("/")[-1].split(":")[0],
+        rows.append(dict(id=ident, name=name, image=image.split("@")[0].split("/")[-1].split(":")[0], state=state,
                          project=project, service=service, directory=directory, bindings=bindings))
     return rows
 
@@ -122,11 +120,27 @@ def _overlap(host, address):
     return host == "0.0.0.0" or address in (host, "0.0.0.0", "*", "[::]")
 
 
+def _ours(row, root):
+    return ((row["project"] == "vesselstack" and row["directory"] == str(root))
+            or row["project"] == "vesselstack-addon-uptime-kuma")
+
+
 def _owners(endpoint, root, containers, listeners):
     host, port, service = endpoint["host"], endpoint["port"], endpoint["service"]
+    # A container Compose created but never started (left by an interrupted
+    # recreate) is not a second copy when it belongs to this installation.
+    rows = [row for row in containers if not (row["state"] == "created" and _ours(row, root))]
+    # A stopped container of ours still shows that the service is installed.
+    installed = any(_identity(row, service, root) == "own" for row in rows)
+    containers = [row for row in rows if row["state"] not in ("exited", "dead")]
     identities = {row["id"]: _identity(row, service, root) for row in containers}
-    if "duplicate" in identities.values() or list(identities.values()).count("own") > 1:
+    # With our own container in place, another copy elsewhere is only worth a
+    # warning. One that holds our port is still refused below.
+    elsewhere = "copy" if installed else "duplicate"
+    if list(identities.values()).count("own") > 1:
         yield "duplicate"
+    if "duplicate" in identities.values():
+        yield elsewhere
     published = set()
     for row in containers:
         for address, ports in row["bindings"]:
@@ -140,9 +154,12 @@ def _owners(endpoint, root, containers, listeners):
             # installation-specific working directories.
             expected = root / "signalk-server" if service == "signalk" else root
             owner = "own" if service == "gateway" or cwd == str(expected) else "duplicate"
-        if owner == "duplicate" or (not owner and name in ALIASES.get(service, set())):
-            yield "duplicate"
-        if number != port or not _overlap(host, address):
+        clash = number == port and _overlap(host, address)
+        other = owner == "duplicate" or (not owner and name in ALIASES.get(service, set()))
+        if other:
+            # The port check below may skip this listener, so decide here.
+            yield "duplicate" if clash and not (address in ("*", "[::]") and _available(host, port)) else elsewhere
+        if not clash:
             continue
         if address in ("*", "[::]") and _available(host, port):
             continue
@@ -166,13 +183,13 @@ def inspect_ports(endpoints: list[dict], root: Path) -> list[dict]:
     for endpoint in endpoints:
         host, port = endpoint["host"], endpoint["port"]
         owners = set(_owners(endpoint, root, containers, listeners))
-        if not owners and not _available(host, port):
+        if owners <= {"copy"} and not _available(host, port):
             owners.add("unknown")
         # The installer requires distinct port numbers even on different addresses.
         if port in seen:
             owners.add("configured")
         seen.add(port)
-        kind = next((k for k in ("duplicate", "unknown", "configured", "busy") if k in owners), None)
+        kind = next((k for k in ("duplicate", "unknown", "configured", "busy", "copy") if k in owners), None)
         if not kind:
             continue
         suggested = None
