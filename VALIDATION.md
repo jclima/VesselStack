@@ -27,6 +27,15 @@ wording, the history indexer order, the Control Panel limits and caches, and the
 boat status answer built from Boat Chat's real status output. These changes have
 not been tested on a Raspberry Pi.
 
+**Install, start and restore.** Run on the merged release branch. Python tests
+on macOS cover the InfluxDB failure and port check changes, the restore helpers
+and the Boat Chat pause; the scripted owner account prompts are skipped there. In
+a local Linux container without network access, those prompt tests,
+`tests/test-lifecycle.sh`, `tests/test-clean-install.sh` and
+`tests/test-socketcan.sh` passed, with stand-ins for Docker and `systemctl`.
+These changes, including the SocketCAN start fix, have not been tested on a
+Raspberry Pi.
+
 **Release preparation.** Run before the alert, Boat Chat status and Control Panel
 changes were merged. In a local Ubuntu 24.04 container without network
 access: `scripts/check-public-tree.py`, `tests/test-distribution.sh`,
