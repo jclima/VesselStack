@@ -277,7 +277,7 @@ class IndexerCacheLifetimeTests(unittest.TestCase):
         def economy():
             return app.fuel_economy_summary(days=365)
 
-        profile_payload = {"profile_fingerprint": runtime["fingerprint"], "calculation_version": 3, "marker": "cached"}
+        profile_payload = {"profile_fingerprint": runtime["fingerprint"], "calculation_version": 4, "marker": "cached"}
         cache.put_summary("fuel_economy", key, profile_payload, updated_at=now - 40 * 60)
         hit = economy()
         self.assertEqual(hit.get("marker"), "cached")
