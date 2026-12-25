@@ -102,6 +102,34 @@ if tar --version 2>/dev/null | grep -q 'GNU tar'; then
     [ "$first" = "$second" ] || { echo "Package build is not reproducible" >&2; exit 1; }
 fi
 
+# No extended-attribute headers: GNU tar on the boat computer warns about every one. The staged files get an
+# attribute of their own just before tar reads them, so this does not depend on what macOS adds by itself.
+if command -v xattr >/dev/null && ! tar --version 2>/dev/null | grep 'GNU tar' >/dev/null; then
+    install -d "$TEST_ROOT/shim"
+    cat > "$TEST_ROOT/shim/tar" <<'SHIM'
+#!/bin/bash
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    if [ "${args[i]}" = -cf ] && [ "${args[i+2]:-}" = -C ]; then
+        xattr -r -w user.vstest present "${args[i+3]}" && : > "$SHIM_MARKER"
+    fi
+done
+exec "$REAL_TAR" "$@"
+SHIM
+    chmod 755 "$TEST_ROOT/shim/tar"
+    REAL_TAR=$(command -v tar) SHIM_MARKER="$TEST_ROOT/shim/ran" PATH="$TEST_ROOT/shim:$PATH" \
+        "$REPO/build-package.sh" >/dev/null 2>&1
+    test -e "$TEST_ROOT/shim/ran"
+    python3 -I - "$TARBALL" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    found = {key for member in archive for key in member.pax_headers
+             if key.startswith(("LIBARCHIVE.xattr", "SCHILY.xattr"))}
+if found:
+    sys.exit("Package carries extended-attribute headers: " + ", ".join(sorted(found)))
+PY
+fi
+
 # Strict mode refuses a dirty tracked tree.
 if VESSELSTACK_BUILD_REQUIRE_CLEAN=true "$REPO/build-package.sh" >/dev/null 2>&1; then
     echo "Strict build accepted a dirty tracked tree" >&2

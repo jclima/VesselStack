@@ -315,6 +315,18 @@ class RecoverTests(Base):
         self.assertNotIn("WARNING", plan)
         self.assertEqual(before, self.files())
 
+    def test_the_plan_promises_a_damaged_folder_only_when_there_is_a_file_to_keep(self):
+        def plan():
+            return "\n".join(owner_store.recovery_plan(self.owner))
+        self.damage()
+        self.assertIn("The damaged file and its -wal and -shm files are kept in a damaged-* folder", plan())
+        self.owner.unlink()
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(f"{self.owner}{suffix}").unlink(missing_ok=True)
+        self.assertNotIn("damaged-*", plan())
+        Path(f"{self.owner}-wal").write_bytes(b"wal")
+        self.assertIn("The -wal and -shm files left behind are kept in a damaged-* folder", plan())
+
     def test_damaged_file(self):
         self.damage()
         Path(f"{self.owner}-wal").write_bytes(b"wal")

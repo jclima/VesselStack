@@ -619,8 +619,11 @@ because the upgrade makes the copy. Once the file exists, move it,
 stopped.
 
 `/health` reports `owner_store.state`: `ok`, `not_imported` (the copy has not
-finished; see the service log), `damaged` or `unavailable` (locked, unreadable
-or written by a newer release). It does not change `ready`. With access, it also
+finished; see the service log), `damaged`, `missing` (the file is gone) or
+`unavailable` (locked, unreadable or written by a newer release). It does not
+change `ready`. For `damaged` and `missing`, `vesselstackctl status` adds an
+**Owner records** line, and Boat Chat names `owner-data status` when a task cannot
+be read or saved. With access, it also
 shows the import result: `fresh`, `imported`, `partial` (some tables could not
 be read) or `possible_earlier_loss` (a quarantined file exists and no records
 were found).

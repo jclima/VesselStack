@@ -137,6 +137,10 @@ No unreleased changes.
   edited again instead of being rejected.
 - **Owner data copy.** Boat Chat and Telegram pause while the installer copies
   owner data, and start again even after a failure.
+- **Missing records are named.** `/health` says `missing` when the owner file is
+  gone, `vesselstackctl status` adds an **Owner records** line, and Boat Chat
+  names the command to run. `owner-data recover` promises a `damaged-*` folder
+  only when there is a file to keep.
 
 ### Install and restore
 
@@ -147,6 +151,9 @@ No unreleased changes.
   differs from this computer's record of it. `--ignore-backup-record` overrides
   that, and an archive with no record gives a warning. Restore checks the bytes
   it unpacks.
+- **Reading index after restore.** A successful restore refreshes the reading
+  index at once; `doctor` may report it as old for a few minutes. A backup or
+  update that interrupts an index run no longer leaves it marked as failed.
 - **Restore helpers.** Restore rebuilds the settings loader, its parser and the
   restore journal helper from the restored release.
 - **Owner accounts.** A first installation at a terminal ends by waiting for the
@@ -176,6 +183,9 @@ No unreleased changes.
 - **Ontology.** `docs/ONTOLOGY.md` documents the concepts, stores, units and
   open design decisions.
 - **Drift tests.** New tests stop duplicated definitions drifting apart.
+- **Packages built on a Mac.** They no longer carry extended-attribute headers,
+  which printed many `LIBARCHIVE.xattr` warnings when unpacked on a Pi. Published
+  packages are built on Linux and were not affected.
 - **Documentation pictures.** Retaken with fictional data after small fixes to App Store headings, the phone bars, dialog field spacing and the next backup time; the setup wizard pictures are unchanged.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
@@ -185,9 +195,9 @@ No unreleased changes.
 
 - **Validation status.** Automated checks, plus the new
   layout of both apps with fictional data in one desktop browser engine. It has
-  not been tried on real phones. The upgrade, rollback, snapshot,
-  recovery and the install, start and restore changes have not been run on a
-  Raspberry Pi. See
+  not been tried on real phones. An upgrade from 0.19.0, an owner records recovery
+  and a rollback by restore were rehearsed on a Raspberry Pi 4 test computer;
+  later changes need a repeat run. See
   [validation](VALIDATION.md#0200-release-validation).
 
 ## 0.19.1 - 2026-12-23

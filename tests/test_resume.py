@@ -474,6 +474,25 @@ class ResumeTests(unittest.TestCase):
 _SAVED_UMASK = None
 
 
+class InstallerQuiesceTests(unittest.TestCase):
+    def test_only_a_running_index_run_the_installer_stops_is_cleared(self):
+        text = (CONTROLLER.parents[1] / "install.sh").read_text()
+        start = text.index("stop_telemetry_for_migration() {")
+        function = text[start:text.index("\n}\n", start) + 3]
+        stub = ('''systemctl() {
+    case "$1 $3" in
+        "show LoadState") echo loaded ;;
+        "show ActiveState") case "${@: -1}" in vesselstack-telemetry-indexer.*) echo activating ;; *) echo inactive ;; esac ;;
+        *) echo "$*" ;;
+    esac
+}
+''')
+        out = subprocess.run(["bash", "-c", "set -eu\n" + stub + function + "stop_telemetry_for_migration"],
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(["stop vesselstack-telemetry-indexer.service", "reset-failed vesselstack-telemetry-indexer.service"], out[-2:])
+        self.assertEqual(1, sum(line.startswith("reset-failed") for line in out), out)
+
+
 def setUpModule():
     global _SAVED_UMASK
     _SAVED_UMASK = os.umask(0o022)

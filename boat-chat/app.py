@@ -101,6 +101,8 @@ def chat_host_allowlist(address: Any) -> Any:
 MAX_REQUEST_BODY = 1024 * 1024
 # Longest question /api/chat forwards to a model provider (history turns are capped separately, 4,000 characters each).
 MAX_CHAT_MESSAGE_CHARS = 4000
+RECORDS_UNREADABLE = ("Your maintenance records cannot be read, so nothing was changed. "
+                      "On the boat computer, run: sudo vesselstackctl owner-data status")
 # The Ollama tag list is cached this long so /api/models does not make a server-side request on every call.
 OLLAMA_MODELS_CACHE_SECONDS = 60
 DEFAULT_OPENAI_MODEL = "gpt-5.5"
@@ -6080,12 +6082,14 @@ def experience_insights() -> dict[str, Any]:
             elif older > AIS_STALE_MINUTES:
                 row["position_stale"] = True
         nearby.append(row)
-    maintenance_available = True
+    maintenance_available, records_message = True, {}
     try:
         maintenance = session_store.list_maintenance()
     except session_store.StoreError as exc:
         print(f"maintenance is unavailable: {type(exc).__name__}", file=sys.stderr)
         maintenance, maintenance_available = [], False
+        if isinstance(exc, owner_store.OwnerStoreDamaged):
+            records_message = {"maintenance_message": RECORDS_UNREADABLE}
     today = dt.datetime.now(LOCAL_TZ).date()
     for task in maintenance:
         task["due_status"] = maintenance_due_status(task, today)
@@ -6098,6 +6102,7 @@ def experience_insights() -> dict[str, Any]:
         "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais.get("error")},
         "maintenance": maintenance,
         "maintenance_available": maintenance_available,
+        **records_message,
         "maintenance_counts": {"open": sum(not item.get("completed") for item in maintenance), "overdue": sum(item.get("due_status") == "overdue" for item in maintenance)},
         "generated_at": dt.datetime.now(LOCAL_TZ).isoformat(),
     }
@@ -8185,7 +8190,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": str(exc)})
             except (session_store.StoreError, OSError) as exc:
                 self.log_message("maintenance save failed: %s", exc)
-                self.send_json(503, {"error": "The maintenance task could not be saved; nothing was changed. Try again shortly."})
+                # A damaged or missing file does not come back by itself; anything else may.
+                self.send_json(503, {"error": RECORDS_UNREADABLE if isinstance(exc, owner_store.OwnerStoreDamaged)
+                                     else "The maintenance task could not be saved; nothing was changed. Try again shortly."})
             return
         if path in {"/api/feedback", "/api/session/clear"}:
             if not self.access_allowed():

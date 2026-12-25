@@ -2,6 +2,22 @@
 
 ## 0.20.0 release validation
 
+**Rehearsal on a test Pi.** Run at commit `fb8bffa` on a Raspberry Pi 4 (Debian
+13, 64-bit) with a replayed CAN source:
+
+- The update from 0.19.0 to 0.20.0 took 311 s.
+- After a reboot the records, the snapshot and the services were intact.
+- Owner records were recovered after the file was moved away.
+- An altered backup was refused with nothing stopped.
+- The older version was refused over the newer one.
+- The pre-update backup was restored in 345 s, back to 0.19.0 with its records.
+
+Not covered: the panel's update button, the published download and its signature,
+an offline install, a real CAN interface, a boat, a "nothing needs attention"
+status on the Pi (no checks were reporting there) and a position. Changes made
+after `fb8bffa`, including the restore, backup and owner records changes that
+followed this rehearsal, need a repeat run.
+
 **Owner data snapshots and recovery.** Python tests on macOS cover snapshot
 content during a write, the daily limit and clock jumps, retention, a damaged
 source, low disk space, failures at each step, every recovery refusal,
@@ -24,8 +40,8 @@ for the release change itself are on its pull request.
 **Alerts, Boat Chat status and Control Panel.** Python tests on macOS cover the
 alert storage, low disk space and hold rules, Boat Chat status and fuel period
 wording, the history indexer order, the Control Panel limits and caches, and the
-boat status answer built from Boat Chat's real status output. These changes have
-not been tested on a Raspberry Pi.
+boat status answer built from Boat Chat's real status output. The alerts have not
+been tested on a Raspberry Pi.
 
 **Install, start and restore.** Run on the merged release branch. Python tests
 on macOS cover the port check, the restore helpers and the Boat Chat pause; the
@@ -34,8 +50,9 @@ container without network access, with stand-ins for Docker and `systemctl`,
 those prompt tests passed, as did `tests/test-clean-install.sh` (an InfluxDB
 failure during install), `tests/test-lifecycle.sh` (an InfluxDB failure during
 start and restore, and the backup record refusal) and `tests/test-socketcan.sh`.
-These changes, including the SocketCAN start fix, have not been tested on a
-Raspberry Pi.
+The InfluxDB failure handling, the port check, the owner account prompts and the
+SocketCAN start fix have not been tested on a Raspberry Pi. The rehearsal above
+ran an update and a restore.
 
 **Release preparation.** Run before the alert, Boat Chat status and Control Panel
 changes were merged. In a local Ubuntu 24.04 container without network
@@ -51,16 +68,15 @@ with that one code excluded. The build output was not published.
 so going back means restoring the pre-update backup.
 
 **Redesign of both apps.** Page behaviour has Node checks. The layout has been
-tried with fictional data in one desktop browser engine, not on real phones or a
-Raspberry Pi.
+tried with fictional data in one desktop browser engine, not on real phones.
 
-**Not run.** The upgrade from 0.19.x, the rollback by restore, a snapshot,
-recovery or backup on a Raspberry Pi, a fresh install, an offline upgrade, real
-power loss, Home Assistant hardware and any boat.
+**Not run.** A fresh install, an offline upgrade, real power loss, Home
+Assistant hardware and any boat.
 
 ### 0.20.0 test Pi checklist
 
-None of these has been run. Use a test Pi, never first the boat.
+The rehearsal above ran several of these at `fb8bffa`. The boxes stay open for
+the repeat run on the final commit. Use a test Pi, never first the boat.
 
 Build and install the candidate as in
 [DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3. That
@@ -525,7 +541,7 @@ Twenty-one documentation screenshots, two of them new, show the 0.20.0 pages in
 a headless Chromium on a development Mac, with a local fixture and fictional
 sample data labelled “Sea Glass · Yanmar 3YM20 · Sample”. Most were taken at
 commit `fb8bffa`. The App Store, Home, backup result, restore, component update
-and display preview pictures were taken after the later visual fixes. No boat
+and display preview pictures were taken after the later visual fixes. The Settings picture was retaken after the save bar became solid. No boat
 computer was involved, and the 0.20.1 release in the update picture is made up.
 The setup wizard pictures were not retaken. In `docs/images/wizard-done.png` a
 local saved-message path was replaced with `vesselstack.env` before capture, so

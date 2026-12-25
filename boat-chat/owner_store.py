@@ -230,7 +230,7 @@ def connection(path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 def state(path: Path | None = None) -> str:
-    """ok, not_imported, damaged or unavailable (no paths or contents)."""
+    """ok, not_imported, damaged, missing or unavailable (no paths or contents)."""
     try:
         with connection(path) as conn:
             conn.execute("select 1 from owner_meta limit 1").fetchone()
@@ -238,7 +238,7 @@ def state(path: Path | None = None) -> str:
     except OwnerStoreNotImported:
         return "not_imported"
     except OwnerStoreDamaged:
-        return "damaged"
+        return "damaged" if owner_path(path).exists() else "missing"
     except StoreError:
         return "unavailable"
 
@@ -843,12 +843,21 @@ def recovery_plan(path: Path | None = None, name: str | None = None, now: float 
     lines = [f"The owner data file is {inspect_state(target)}.",
              f"Snapshot: {snapshot.name}",
              f"Taken: {_iso(taken)}, {age}. Maintenance tasks in it: {tasks}.",
-             "Everything added or changed after that time will be missing, and chats cleared since then return.",
-             "The damaged file and its -wal and -shm files are kept in a damaged-* folder beside it."]
+             "Everything added or changed after that time will be missing, and chats cleared since then return."]
+    present = _present(target)
+    if target in present:
+        lines.append("The damaged file and its -wal and -shm files are kept in a damaged-* folder beside it.")
+    elif present:
+        lines.append("The -wal and -shm files left behind are kept in a damaged-* folder beside it.")
     if most > tasks:
         lines.append(f"WARNING: another snapshot holds more tasks ({most}). "
                      "List them with: sudo vesselstackctl owner-data status")
     return lines
+
+
+def _present(target: Path) -> list[Path]:
+    """The owner file and its side files that exist: what recover keeps."""
+    return [item for item in (target, *(_side(target, suffix) for suffix in SIDE_SUFFIXES)) if item.exists()]
 
 
 def _set_aside(target: Path) -> Path | None:
@@ -857,7 +866,7 @@ def _set_aside(target: Path) -> Path | None:
     All are linked into the folder before any is removed, so the folder holds the
     whole set.  The main file goes first: alone, it could pass as a healthy file
     with its newest rows missing."""
-    present = [item for item in (target, *(_side(target, suffix) for suffix in SIDE_SUFFIXES)) if item.exists()]
+    present = _present(target)
     if not present:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

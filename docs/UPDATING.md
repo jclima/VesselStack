@@ -36,6 +36,15 @@ sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
 sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 ```
 
+After a rollback:
+
+- **Uptime Kuma and Dockge** are not started again. Their containers are removed
+  before the data is replaced. Check the restored data, then enable each one again
+  in **Apps**. See [Optional applications](APPS.md).
+- **Signal K access** may need approving again.
+- **The reading index** needs a few minutes. Until then `doctor` may report it as
+  old.
+
 ## Choose a release
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
@@ -117,7 +126,12 @@ copies them once and leaves the older copy in place. An update from 0.19.0 or
 earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
 
 - **Before.** Run `sudo vesselstackctl backup`, then
-  `sudo vesselstackctl verify-backup ARCHIVE` with the archive it names. Do not
+  `sudo vesselstackctl verify-backup ARCHIVE` with the archive it names. If your
+  backup drive is not mounted, plain `backup` does not write to it: it asks what
+  to do at a terminal and is refused otherwise. You can run
+  `sudo vesselstackctl backup --system-disk-once` instead, unless
+  `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false` is set. A copy on the same disk does
+  not survive a failed disk. Do not
   skip the backup that the update takes. The copy needs free space of at least
   twice the size of `boat_memory.sqlite`. Snapshots later use about 8 times the
   size of the owner file. Note your tasks in **Trips & maintenance**.
@@ -135,10 +149,16 @@ earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
   backup](#rollback). The restored system does not show anything added or changed
   after that backup, and chats are not moved between releases. The replaced
   folders are kept as `*.pre-restore-STAMP`; nothing merges them back. A later
-  upgrade copies the restored records again.
-- **Validation status.** The upgrade, rollback, snapshots, recovery and the
-  install, start and restore changes below have not been run on a Raspberry Pi.
-  See the [validation record](../VALIDATION.md#0200-release-validation).
+  upgrade copies the restored records again. See [Rollback](#rollback) for what to
+  switch back on afterwards.
+- **Time it takes.** On our test Pi 4, the upgrade took about 5 minutes, with
+  Boat Chat away for about 1.5 minutes. Restoring a 0.19.0 backup took about
+  6 minutes, with Boat Chat and the Control Panel away for 2 to 3 minutes. Your
+  times depend on your computer, disk and data.
+- **Validation status.** An upgrade, an owner records recovery and a rollback were
+  rehearsed on a test Pi 4 with a replayed CAN source. Later changes need a repeat
+  run, and much has not been covered. See the
+  [validation record](../VALIDATION.md#0200-release-validation).
 
 See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
 

@@ -84,6 +84,22 @@ class ChatStatusMessageTests(unittest.TestCase):
             self.assertIn("not ready: ", result.stderr)
             self.assertIn(expected, result.stderr)
 
+    def test_owner_records_line_for_status_only_when_missing_or_damaged(self):
+        def run(state, ready=True, flag="owner"):
+            body = json.loads(health(ready, **({} if ready else {"memory": {"ready": False}})))
+            body["owner_store"] = {"state": state}
+            return subprocess.run([BASH, "-c", extract("check_chat_endpoint") + f'check_chat_endpoint http://127.0.0.1:8765/health {flag}\n'],
+                                  capture_output=True, text=True, env=dict(self.env, FAKE_BODY=json.dumps(body)), timeout=30)
+        for state in ("missing", "damaged"):
+            for ready in (True, False):
+                result = run(state, ready)
+                self.assertEqual(0 if ready else 1, result.returncode, "the line never changes the result")
+                self.assertIn(f"Owner records        {state}; run: sudo vesselstackctl owner-data status\n", result.stdout)
+            self.assertNotIn("Owner records", run(state, flag="").stdout)
+        for state in ("ok", "not_imported", "unavailable"):
+            self.assertEqual(f"{'Boat Chat':<20} ready\n", run(state).stdout)
+        self.assertIn('check_chat_endpoint "http://127.0.0.1:${chat_port}/health" "$owner_line"', (ROOT / "scripts/vesselstackctl").read_text())
+
     def test_garbage_answer(self):
         result = self.run_check("<html>")
         self.assertEqual(result.returncode, 1)

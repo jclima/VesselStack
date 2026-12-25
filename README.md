@@ -144,7 +144,9 @@ The new file is never silently replaced.
 
 1. Take a backup and verify it: `sudo vesselstackctl backup`, then
    `sudo vesselstackctl verify-backup` with the archive it names. It is your way
-   back. Do not skip the backup that the update takes.
+   back. Do not skip the backup that the update takes. If your backup drive is
+   not mounted, `sudo vesselstackctl backup --system-disk-once` writes to the
+   system disk instead; a copy on the same disk does not survive a failed disk.
 2. Check free space. The one-time copy needs at least twice the size of
    `boat_memory.sqlite`, and daily snapshots then use about 8 times the size of
    the new file.
@@ -170,9 +172,17 @@ over 0.20.0. Restore the backup taken before the upgrade, as described under
 chats or feedback you added or changed after that backup, and chats are not moved
 between releases. Readings and settings also go back to the backup. The restore
 keeps the replaced folders as `*.pre-restore-STAMP` and does not merge them back.
-Note new tasks before you restore.
+Note new tasks before you restore. Uptime Kuma and Dockge are not started again:
+enable each one in **Apps**. Signal K access may need approving again, and the
+reading index needs a few minutes.
 
 Also in 0.20.0:
+
+- After a successful restore the reading index is refreshed right away. `doctor`
+  may report it as old for a few minutes.
+- When your records cannot be read because the file is missing or damaged, Boat
+  Chat says so and names the command to run, and `vesselstackctl status` adds an
+  **Owner records** line. `/health` then reports `missing` or `damaged`.
 
 - `sudo vesselstackctl owner-data recover` shows a recovery plan for a damaged or
   missing owner file, and does it only with `--yes`. Nothing is recovered
