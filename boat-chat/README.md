@@ -436,7 +436,8 @@ Operator/runbook files such as root `BOAT_AGENT.md`, `STACK_OVERVIEW.md`, `AGENT
 Chats, feedback, maintenance tasks and status history are in
 `$VESSELSTACK_DATA/boat-chat/data/boat_owner.sqlite` (or `BOAT_CHAT_OWNER_DB`).
 Only `owner_store.py` opens it. See
-[Owner data](../docs/BOAT_CHAT.md#owner-data) for the import and recovery.
+[Owner data](../docs/BOAT_CHAT.md#owner-data) for the import, the daily
+snapshots and recovery.
 
 ## Local memory index
 

@@ -570,12 +570,76 @@ be read) or `possible_earlier_loss` (a quarantined file exists and no records
 were found).
 
 Chat tables in `boat_memory.sqlite` stay for now. **Clear** and the 180-day
-prune remove chats from both files. They do not reach `.corrupt-*` copies or
-backups.
+prune remove chats from both files. They do not reach snapshots, `.corrupt-*`
+copies or backups.
+
+### Daily snapshots
+
+The history indexer copies the owner data file into `snapshots/` beside it, at
+most once a day. Only the service user can read them.
+
+- VesselStack keeps the newest 7, and also the one with the most maintenance
+  tasks. A copy is added and old ones are removed only while the owner file
+  passes its check. A snapshot that fails a check is left alone.
+- **Snapshots are on the same disk. They do not replace backups.** A lost or
+  failed disk takes them with it.
+- A snapshot holds the chats and feedback of its day. A chat you cleared, or one
+  older than 180 days, stays in snapshots for as long as they are kept. That is
+  usually about a week. The one with the most tasks can stay much longer.
+- No snapshots are taken while `TELEMETRY_INDEXER_ENABLE=false`.
+- With `BOAT_CHAT_OWNER_DB` outside `VESSELSTACK_DATA`, `vesselstackctl backup`
+  includes neither the file nor its snapshots.
+
+Check them at any time. This shows the state, the import result, and each
+snapshot with its task count. It shows no records.
+
+```bash
+sudo vesselstackctl owner-data status
+```
+
+`sudo vesselstackctl doctor` fails when the owner file is damaged or missing. It
+warns when the file cannot be checked or the newest snapshot is more than
+48 hours old. A backup still runs when the file is damaged or missing, and warns
+you. Keep your older backups then.
 
 ### Recover a damaged owner data file
 
-These commands use the default paths.
+Nothing is recovered automatically.
+
+1. See what would happen. This changes nothing:
+
+   ```bash
+   sudo vesselstackctl owner-data recover
+   ```
+
+2. Read the snapshot's age. Everything added or changed after it will be
+   missing, and chats cleared since then return. If it warns that another
+   snapshot holds more tasks, choose that one with `--snapshot NAME`.
+
+3. Recover:
+
+   ```bash
+   sudo vesselstackctl owner-data recover --yes
+   ```
+
+The command stops Boat Chat, the Telegram worker and the history indexer. It
+moves the damaged file and its `-wal`, `-shm` and `-journal` files into a new
+`damaged-*` folder, which is kept. It puts a checked copy of the snapshot in
+place and starts what was running. It works only on a damaged or missing file.
+
+If it is interrupted, run it again. If it then says there is nothing to recover
+and Boat Chat is still stopped, run `sudo vesselstackctl resume`.
+
+**Verify:** `sudo vesselstackctl owner-data status` shows `State: ok`, and your
+tasks are listed.
+
+**Rollback:** stop the services as in the manual steps below, move the restored
+file aside, and move the files in `damaged-*` back.
+
+### Recover by hand or from a backup
+
+Use these steps when there is no usable snapshot, or when you want the copy from
+a backup. These commands use the default paths.
 
 1. Stop everything that writes owner data:
 
@@ -585,12 +649,12 @@ These commands use the default paths.
      vesselstack-chat.service
    ```
 
-2. Move the file with its `-wal` and `-shm` files together. Keep them. Leave
+2. Move the file with its `-wal`, `-shm` and `-journal` files together. Keep them. Leave
    `boat_owner.created` where it is.
 
    ```bash
    sudo sh -c 'cd /opt/vesselstack-data/boat-chat/data && mkdir owner-damaged &&
-     for f in boat_owner.sqlite boat_owner.sqlite-wal boat_owner.sqlite-shm; do
+     for f in boat_owner.sqlite boat_owner.sqlite-wal boat_owner.sqlite-shm boat_owner.sqlite-journal; do
        if [ -e "$f" ]; then mv -- "$f" owner-damaged/; fi; done'
    ```
 

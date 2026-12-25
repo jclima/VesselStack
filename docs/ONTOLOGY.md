@@ -229,6 +229,7 @@ One voltage limit cannot fit banks of different nominal voltage.
 | `boat_memory.sqlite`: `telemetry_summaries` | Prepared summaries and status snapshot | Indexer (`boat-chat/telemetry_cache.py`) | Boat Chat | Replaced in place | Yes |
 | `boat_memory.sqlite`: older owner rows | The chat tables, `maintenance_tasks` and the `status_history` category from before the move; left for a later release to remove | Only clear and prune (chat tables), and the import marker | The import (`boat-chat/owner_store.py`) | Chat rows pruned at 180 days | No |
 | `boat_owner.sqlite` | `chat_sessions`, `chat_requests`, `chat_feedback`, `maintenance_tasks`, `status_history` | `boat-chat/owner_store.py`, used by `session_store.py` and `telemetry_cache.py` | Boat Chat, indexer | Chats pruned at 180 days; maintenance tasks and status history never | **No** |
+| `snapshots/owner-*.sqlite` beside it | Daily copies of `boat_owner.sqlite`: the newest 7 and the one with the most tasks; same disk, not a backup | `boat-chat/owner_store.py`, run by the indexer | `vesselstackctl owner-data`, `doctor` | Pruned after each new copy; can hold cleared chats while kept | No |
 | `power_tracking.sqlite` | `power_observations` | Indexer | Boat Chat | 400 days | **No**, it is a source of truth |
 | Config JSON, `displays.json` | Owner choices | Their CLIs and the Control Panel | Many | Until changed | No |
 | Auth stores | Hashes and signed-in devices | `common/vesselstack_auth.py` `AuthStore` | Control Panel, Boat Chat | Until expiry or revoke | No |
@@ -236,7 +237,7 @@ One voltage limit cannot fit banks of different nominal voltage.
 | Prometheus | Metrics. The default config scrapes only Prometheus; host metrics need node-exporter | Prometheus | Grafana | 30 days by default | No |
 | Mosquitto retained messages | Last value per topic | Bridge and displays | Displays, bridge | Until replaced | Bridge topics yes |
 
-A damaged `boat_memory.sqlite` is renamed as a whole (`memory_index.quarantine_corrupt`) and an empty one is created. `boat_owner.sqlite` is not affected. A damaged or missing owner file is never renamed or recreated; it is recovered by hand ([BOAT_CHAT.md](BOAT_CHAT.md#recover-a-damaged-owner-data-file)). A full backup archives both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA` (`scripts/vesselstackctl`).
+A damaged `boat_memory.sqlite` is renamed as a whole (`memory_index.quarantine_corrupt`) and an empty one is created. `boat_owner.sqlite` is not affected. A damaged or missing owner file is never renamed or recreated automatically; you recover it with `vesselstackctl owner-data recover` or by hand ([BOAT_CHAT.md](BOAT_CHAT.md#recover-a-damaged-owner-data-file)). A full backup archives both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA` (`scripts/vesselstackctl`).
 
 **Fact.** Boat Chat and `scripts/cruise-efficiency.py` read only your own boat from the raw and history buckets (`boat-chat/app.py` `flux_own_boat_filter`). A point is kept when it has the tag `self` = `true`, which the Signal K InfluxDB plugin adds to own-vessel points, or when its measurement is `navigation.attitude.pitch`, `.roll` or `.yaw`, which the plugin never tags. The limit of that exception: if another vessel's attitude were recorded, it would pass. AIS does not normally send attitude. The `homeassistant` bucket has no `self` tag and is not filtered.
 

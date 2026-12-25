@@ -232,6 +232,8 @@ def refresh_all() -> dict[str, Any]:
     # only when it is missing, empty or the bundled knowledge files changed. A failure
     # is recorded here and never stops the telemetry refresh below.
     refresh_item("memory_index", "documents", memory_index.ensure, results)
+    # A daily copy of the owner data file, before anything is pruned from it.
+    refresh_item("owner_data", "snapshot", owner_store.take_snapshot, results)
     # Bound the growth of chat audit tables (maintenance tasks are never pruned).
     refresh_item("session_store", "prune", lambda: session_store.prune(older_than_days=180), results)
 

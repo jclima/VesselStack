@@ -124,7 +124,8 @@ def save_maintenance(payload: dict[str, Any], path: Path | None = None) -> dict[
     title = str(payload.get("title", "")).strip()[:160]
     if not title:
         raise ValueError("maintenance title is required")
-    due_date = str(payload.get("due_date", "")).strip()[:10] or None
+    given = payload.get("due_date")  # null is no date: the task list sends it back as it got it
+    due_date = str("" if given is None else given).strip()[:10] or None
     if due_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_date):
         raise ValueError("due_date must use YYYY-MM-DD")
     notes = str(payload.get("notes", "")).strip()[:1000]

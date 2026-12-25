@@ -1092,6 +1092,13 @@ rebuilds its memory index (see Troubleshooting). Use
 `sudo vesselstackctl logs chat`, `sudo vesselstackctl logs containers`, or `sudo vesselstackctl logs all` for recent
 diagnostic output without remembering systemd or Compose commands.
 
+`sudo vesselstackctl owner-data status [--json]` shows whether the owner data
+file (chats, feedback, maintenance tasks) passes its check, its import result and
+its daily snapshots with their task counts. `sudo vesselstackctl owner-data
+recover [--snapshot NAME] [--yes]` puts a snapshot in place of a damaged or
+missing file; without `--yes` it changes nothing. See
+[Daily snapshots](BOAT_CHAT.md#daily-snapshots).
+
 `sudo vesselstackctl help` starts with **Everyday commands**. The next groups
 cover sign-in, boat and display setup, who can connect, Home Assistant,
 maintenance and backups. Run `sudo vesselstackctl urls` to check addresses

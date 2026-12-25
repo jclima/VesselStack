@@ -150,6 +150,30 @@ A task changed in both places is kept twice, and the copy is labelled.
 If the new file is damaged, follow
 [Recover a damaged owner data file](docs/BOAT_CHAT.md#recover-a-damaged-owner-data-file).
 
+Also unreleased: daily snapshots of the owner data file, with a check and a
+recovery command.
+
+- `sudo vesselstackctl owner-data status` shows the file's state and its
+  snapshots. `sudo vesselstackctl owner-data recover` shows a recovery plan, and
+  does it only with `--yes`. Nothing is recovered automatically.
+- `doctor` fails on a damaged or missing owner file. Backups warn and continue.
+- A task without a due date can be ticked off and edited again.
+
+**Operational impact:** the history indexer keeps the newest 7 daily snapshots,
+plus the one with the most tasks, in `boat-chat/data/snapshots/`. They use about
+8 times the size of the owner file. **They are on the same disk and do not
+replace backups.** They can hold cleared chats for as long as they are kept.
+None are taken while `TELEMETRY_INDEXER_ENABLE=false`. After an upgrade,
+`doctor` warns until the first one exists. A damaged owner file now makes
+`doctor` fail, so an install or delivery script that ends with `doctor` reports
+a problem, although the release is installed.
+
+**Verify:** run `sudo vesselstackctl owner-data status` a few minutes after the
+upgrade. It shows `State: ok` and one snapshot.
+
+**Rollback:** reinstall the previous release. It ignores the `snapshots` folder
+and any `damaged-*` folders. Delete them only when you no longer need them.
+
 Also unreleased: small consistency fixes so duplicated definitions agree, and a
 worktree rule for contributors.
 

@@ -61,6 +61,7 @@ install -d "$APP_ROOT/boat-chat/knowledge" "$DATA_ROOT/boat-chat"
 cp "$REPO_ROOT/boat-chat/memory_index.py" "$REPO_ROOT/boat-chat/owner_store.py" "$APP_ROOT/boat-chat/"
 cp "$REPO_ROOT"/boat-chat/knowledge/*.md "$APP_ROOT/boat-chat/knowledge/"
 cp "$REPO_ROOT/scripts/memory-index.sh" "$APP_ROOT/installer/scripts/memory-index.sh"
+cp "$REPO_ROOT/scripts/owner-data.sh" "$APP_ROOT/installer/scripts/owner-data.sh"
 cp "$REPO_ROOT/scripts/reconcile-lifecycle.sh" "$APP_ROOT/installer/scripts/reconcile-lifecycle.sh"
 cp "$REPO_ROOT/common/lifecycle_lock.py" "$REPO_ROOT/common/config_registry.py" "$REPO_ROOT/common/component_versions.py" "$REPO_ROOT/common/boat_profile.py" "$REPO_ROOT/common/boat_profile_cli.py" "$REPO_ROOT/common/env_file.py" "$REPO_ROOT/common/equipment.py" "$APP_ROOT/common/"
 chmod +x "$APP_ROOT/installer/scripts/reconcile-lifecycle.sh"
@@ -1406,6 +1407,47 @@ status_output=$(run_ctl status)
 doctor_output=$(run_ctl doctor)
 grep -Eq 'OK   Boat Chat memory index: [1-9][0-9]* chunks' <<<"$doctor_output"
 
+# Owner data: doctor passes it, a backup carries the file, its marker and the snapshots with their owner
+# and mode, and `owner-data recover` puts a snapshot back after damage.
+grep -q 'OK   owner data file passes its check' <<<"$doctor_output"
+owner_doctor_all=$(run_ctl doctor 2>&1)
+grep -q 'WARN no usable owner data snapshot' <<<"$owner_doctor_all"
+grep -q 'owner-data recover' <<<"$help_text"
+owner_db="$DATA_ROOT/boat-chat/data/boat_owner.sqlite"
+env PYTHONPATH="$APP_ROOT/boat-chat" BOAT_CHAT_STATE_DIR="$DATA_ROOT/boat-chat" \
+    python3 -B -c 'import owner_store; owner_store.take_snapshot()'
+owner_status=$(run_ctl owner-data status)
+grep -qx 'State: ok' <<<"$owner_status"
+# Another owner while the backup runs, so the restore further down shows that numeric ownership comes back.
+if [ "$(id -u)" -eq 0 ]; then chown -R 1234:1234 "$DATA_ROOT/boat-chat/data"; fi
+owner_ids="$(stat -c %u "$owner_db")/$(stat -c %g "$owner_db")"
+owner_archive=$(run_ctl backup "$TEST_ROOT/owner-backups" | tail -n 1)
+if [ "$(id -u)" -eq 0 ]; then chown -R "$(id -u):$(id -g)" "$DATA_ROOT/boat-chat/data"; fi
+owner_listing=$(tar --numeric-owner -tvzf "$owner_archive")
+for owner_member in 'boat_owner\.sqlite' 'boat_owner\.created' 'snapshots/owner-000001-[0-9TZ]*\.sqlite'; do
+    grep -Eq -- "^-rw------- +$owner_ids .*vesselstack-backup/${DATA_ROOT#/}/boat-chat/data/$owner_member\$" <<<"$owner_listing"
+done
+printf 'damaged' > "$owner_db"
+rm -f -- "$owner_db-wal" "$owner_db-shm"
+if damaged_doctor=$(run_ctl doctor 2>&1); then
+    echo 'doctor passed a damaged owner data file' >&2
+    exit 1
+fi
+grep -q 'FAIL owner data file is damaged' <<<"$damaged_doctor"
+run_ctl owner-data recover | grep -q 'Nothing was changed'
+[ "$(cat "$owner_db")" = damaged ]
+mkdir "$TEST_ROOT/owner-units"
+FAKE_SYSTEMCTL_STATE_DIR="$TEST_ROOT/owner-units" run_ctl owner-data recover --yes >/dev/null
+if compgen -G "$TEST_ROOT/owner-units/*chat.service.stopped" >/dev/null; then
+    echo 'owner-data recover left Boat Chat stopped' >&2
+    exit 1
+fi
+test ! -e "$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
+[ "$(cat "$DATA_ROOT"/boat-chat/data/damaged-*/boat_owner.sqlite)" = damaged ]
+[ "$(stat -c '%a %u' "$owner_db")" = "600 $(id -u)" ]
+owner_status=$(run_ctl owner-data status)
+grep -qx 'State: ok' <<<"$owner_status"
+
 # Component versions: everything at the release default prints no doctor or status line; an override and a drift do.
 if grep -q 'Component versions' <<<"$status_output"; then exit 1; fi
 if grep -q 'not tested with this release' <<<"$doctor_output"; then exit 1; fi
@@ -2536,6 +2578,15 @@ if run_ctl verify-backup "$legacy_bad" >/dev/null 2>&1; then
     exit 1
 fi
 rm -f -- "$legacy_archive" "$legacy_archive.sha256" "$legacy_bad" "$legacy_bad.sha256"
+
+# A restore brings the owner data file, its marker and the snapshots back with their owner and mode. The
+# restore right after this one puts the earlier backup back.
+run_ctl restore "$owner_archive" --yes --skip-installer >/dev/null 2>&1
+for owner_entry in '600 boat_owner.sqlite' '600 boat_owner.created' '700 snapshots'; do
+    [ "$(stat -c '%a %u/%g' "$DATA_ROOT/boat-chat/data/${owner_entry#* }")" = "${owner_entry%% *} $owner_ids" ]
+done
+[ "$(stat -c '%a %u/%g' "$DATA_ROOT"/boat-chat/data/snapshots/owner-000001-*.sqlite)" = "600 $owner_ids" ]
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
 
 # --skip-installer succeeds and says how to finish: the Python environments are not in a backup.
 skip_output=$(run_ctl restore "$archive" --yes --skip-installer 2>&1)
