@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import csv
 import datetime as dt
 import hashlib
@@ -848,6 +850,10 @@ REQUIRED_SETTING_KEYS = (
 )
 
 
+MIN_NEW_CODE_LENGTH = 16
+NEW_CODE_LABELS = {"BOAT_CHAT_ACCESS_TOKEN": "access code", "BOAT_CHAT_SETTINGS_TOKEN": "admin code"}
+
+
 def validate_settings_update(updates: dict[str, Any]) -> None:
     """Reject the whole request before anything is written."""
     for key, value in updates.items():
@@ -859,6 +865,11 @@ def validate_settings_update(updates: dict[str, Any]) -> None:
         if key == "BOAT_CHAT_ACCESS_TOKEN" and access_token_required() and (value is None or not str(value).strip()):
             # Clearing the code would lock out every API client (the Settings page never sends blanks).
             raise ValueError("The access code cannot be cleared; set a new one instead.")
+        if key in NEW_CODE_LABELS and value is not None:
+            code = str(value).strip()
+            # Blank leaves the saved code alone; a saved shorter code stays valid.
+            if code and len(code) < MIN_NEW_CODE_LENGTH and code != (setting_value(key) or "").strip():
+                raise ValueError(f"A new {NEW_CODE_LABELS[key]} must be at least {MIN_NEW_CODE_LENGTH} characters long.")
         if key in REQUIRED_SETTING_KEYS:
             if value is not None and not str(value).strip():
                 raise ValueError(f"{key} is required and cannot be blank")
@@ -971,10 +982,18 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024  # AIS vessel trees and HA state lists are a few MB at most
+
+
 def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 8) -> Any:
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+        body = response.read(MAX_JSON_RESPONSE_BYTES + 1)
+    if len(body) > MAX_JSON_RESPONSE_BYTES:
+        # Name the server only: paths and queries can hold entity names.
+        raise ValueError(f"The response from {urllib.parse.urlsplit(url).netloc.rpartition('@')[2]} is larger than "
+                         f"{MAX_JSON_RESPONSE_BYTES // (1024 * 1024)} MiB and was not used.")
+    return json.loads(body.decode("utf-8"))
 
 
 def http_post_json(
@@ -1353,6 +1372,20 @@ def shore_power_changes(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return changes
 
 
+_SHORE_POWER_READS: contextvars.ContextVar[dict[int, tuple[Any, Any]] | None] = contextvars.ContextVar(
+    "shore_power_reads", default=None)
+
+
+@contextlib.contextmanager
+def shared_shore_power_reads():
+    """Summaries built inside read Home Assistant's shore-power state and history once."""
+    token = _SHORE_POWER_READS.set({})
+    try:
+        yield
+    finally:
+        _SHORE_POWER_READS.reset(token)
+
+
 def shore_power_history_summary(message: str, days: int = 30, use_cache: bool = True) -> dict[str, Any]:
     runtime = profile_runtime.current()
     entity_id = "binary_sensor.shore_power_connected"
@@ -1368,8 +1401,14 @@ def shore_power_history_summary(message: str, days: int = 30, use_cache: bool = 
         cached = telemetry_cache.get_summary("shore_power_history", cache_key, max_age_seconds=TELEMETRY_CACHE_FRESH_SECONDS)
         if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 2:
             return cached
-    current = get_ha_states([entity_id]).get(entity_id, {})
-    history = ha_state_history(entity_id, days=days)
+    reads = _SHORE_POWER_READS.get()
+    if reads is not None and days in reads:
+        current, history = reads[days]
+    else:
+        current = get_ha_states([entity_id]).get(entity_id, {})
+        history = ha_state_history(entity_id, days=days)
+        if reads is not None:
+            reads[days] = (current, history)
     matches = [item for item in shore_power_changes(history) if not target_state or item.get("state") == target_state]
     latest = matches[-1] if matches else None
     summary = {
