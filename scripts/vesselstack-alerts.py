@@ -14,8 +14,10 @@ refuses to run as root.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
+import errno
 import fcntl
 import http.client
 import io
@@ -36,12 +38,37 @@ DISCLAIMER = "VesselStack alerts are a convenience, not a sole alarm system."
 BATTERY_HOLD_S = 120
 BILGE_HOLD_S = 0          # a bilge-on reading is announced on the first poll (cycles can be shorter than a minute)
 SHORE_HOLD_S = 60
+CLEAR_HOLD_S = 300             # bilge "off again" / shore "is back" only after this long without a break
+CYCLING_CLEAR_HOLD_S = 1800    # ... and this long when the alarm returned within half an hour of the last all-clear
+# For these two an all-clear must not stay the owner's last message: it waits (above), and a renewed alarm is not
+# held back by MIN_REANNOUNCE_S.
+STEADY_CLEAR = frozenset({"bilge", "shore"})
+BATTERY_SILENT_MIN = 30             # a bank's readings have "stopped" after max(ALERT_STALE_DATA_MINUTES, this)
+BATTERY_BACK_HOLD_S = 900           # "reporting again" after this long: longer than one stray point stays in the 10-minute query
+BATTERY_SILENT_GROUP_S = 300        # banks this close to being due share the message
+BATTERY_FORGET_S = 30 * 86400
+BATTERY_BANKS_MAX = 16
 NOT_REPORTING_HOLD_S = 300
+HA_UNREADABLE_HOLD_S = 1800   # state reads failing while Home Assistant's front page answers: long enough for a slow start or update
+BATTERY_NEVER_HOLD_S = 900    # no battery reading ever: long enough for Signal K and its sources to start
+DISK_HOLD_S = 300
+DISK_LOW_BYTES = 1 << 30      # the same 1 GiB at which `vesselstackctl doctor` fails; a fixed size suits small cards and large disks
+DISK_OK_BYTES = 3 << 29       # 1.5 GiB: clear only with some room to spare
 DOWN_HOLD_S = 180
 RUN_DEADLINE_S = 90
 STALE_RANGE_CAP_MIN = 60
 ENTITY_RE = re.compile(r"[a-z_]+\.[A-Za-z0-9_]+")
 HA_UNAUTHORIZED = object()   # ha_state(): token missing or rejected (401/403); an object, so it can never equal a real HA state string
+# Where the state goes while the data disk cannot be written: the unit's RuntimeDirectory, kept in memory until a reboot.
+RUNTIME_DIR = "/run/vesselstack-alerts"
+FALLBACK_NAME = "state.json"
+STORAGE_OK_HOLD_S = 300   # saves must work for this long before "storage is working again"
+BLIND_SLOT_S, BLIND_WINDOW_S = 900, 90   # with nowhere to remember what was sent: one run in each quarter hour
+STORAGE_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records on the data disk. Alerts are still "
+                "checked. Run: sudo vesselstackctl doctor")
+STORAGE_BLIND_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records anywhere, so alerts may be late "
+                      "or repeated. Run: sudo vesselstackctl doctor")
+STORAGE_OK_TEXT = "Alert storage is working again."
 MIN_REANNOUNCE_S = 1800   # a fresh alert with the same key is not announced again within 30 minutes of the last announcement
 BACKUP_LAST_FILE = "/var/lib/vesselstack/backup-last.json"
 RESUME_PENDING_FILE = "/var/lib/vesselstack/resume-pending"   # written by vesselstackctl before it stops the stack; main() prefixes $SYSTEM_ROOT
@@ -135,6 +162,7 @@ def backup_state_is_running(active_state: str) -> bool:
 
 class Io:
     resume_file = RESUME_PENDING_FILE
+    runtime_dir: str | None = RUNTIME_DIR
 
     def now(self) -> float:
         return time.time()
@@ -158,6 +186,13 @@ class Io:
 
     def monotonic(self) -> float:
         return time.monotonic()
+
+    def uptime(self) -> float:
+        """Seconds since boot, including suspend. Unlike now(), it does not jump when the clock is set."""
+        try:
+            return time.clock_gettime(time.CLOCK_BOOTTIME)
+        except (AttributeError, OSError):
+            return time.monotonic()
 
     def euid(self) -> int:
         return os.geteuid()
@@ -205,6 +240,14 @@ class Io:
                 return float(RESUME_PENDING_AFTER_S)
         return max(0.0, now - started)
 
+    def disk_free(self, path: str) -> int | None:
+        """Bytes an unprivileged process can still write on the filesystem holding `path`; None when that cannot be told."""
+        try:
+            info = os.statvfs(path)
+        except OSError:
+            return None
+        return info.f_bavail * info.f_frsize
+
     def boot_id(self) -> str:
         try:
             return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -244,50 +287,140 @@ def read_text_nofollow(path: Path) -> str:
         return handle.read(8 << 20)
 
 
-def load_state(path: Path, repair: bool = True) -> dict[str, Any]:
-    """repair=False is read-only (status/doctor, which do not hold the lock): a corrupt file is ignored, not renamed."""
+def parse_state(data: Any) -> dict[str, Any] | None:
+    if not (isinstance(data, dict) and isinstance(data.get("alerts"), dict)):
+        return None
+    base = empty_state()
+    base.update(data)
+    for name in ("events", "queued", "announced"):
+        if not isinstance(base.get(name), dict):
+            base[name] = {}
+    # A malformed alert entry is treated as absent (and is therefore dropped on the next save).
+    base["alerts"] = {key: entry for key, entry in base["alerts"].items() if isinstance(entry, dict)}
+    return base
+
+
+def open_runtime_dir(runtime: str | None) -> int | None:
+    """A descriptor for the fallback directory, only when it is a real directory that this user alone can write.
+    It is never created here: systemd makes it."""
+    if not runtime:
+        return None
     try:
-        data = json.loads(read_text_nofollow(path))
-        if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
-            base = empty_state()
-            base.update(data)
-            for name in ("events", "queued", "announced"):
-                if not isinstance(base.get(name), dict):
-                    base[name] = {}
-            # A malformed alert entry is treated as absent (and is therefore dropped on the next save).
-            base["alerts"] = {key: entry for key, entry in base["alerts"].items() if isinstance(entry, dict)}
-            return base
+        fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        os.close(fd)
+        return None
+    return fd
+
+
+def file_identity(path: Path) -> list[int] | None:
+    """Changes whenever the file is replaced; compared for equality only, so the clock does not matter."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return [info.st_ino, info.st_mtime_ns, info.st_size]
+
+
+def load_fallback(runtime: str | None) -> tuple[dict[str, Any], Any] | None:
+    """(state, identity of the primary file it was written over), or None."""
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return None
+    try:
+        fd = os.open(FALLBACK_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            data = json.loads(handle.read(8 << 20))
+        state = parse_state(data.get("state")) if isinstance(data, dict) else None
+        return None if state is None else (state, data.get("primary"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(dir_fd)
+
+
+def load_state(path: Path, repair: bool = True, runtime: str | None = None) -> dict[str, Any]:
+    """repair=False is read-only (status/doctor, which do not hold the lock): a corrupt file is ignored, not renamed.
+    The fallback copy is newer exactly when the primary file has not been replaced since the copy was written over it
+    (or cannot be read at all)."""
+    primary = None
+    try:
+        primary = parse_state(json.loads(read_text_nofollow(path)))
     except (OSError, ValueError):
         pass
-    if repair and os.path.lexists(path):
+    fallback = load_fallback(runtime)
+    if primary is None and repair and os.path.lexists(path):
         try:
             os.replace(path, path.with_name(path.name + ".corrupt"))
         except OSError:
             pass
-    return empty_state()
+    if fallback is not None and (primary is None or fallback[1] == file_identity(path)):
+        return fallback[0]
+    return primary if primary is not None else empty_state()
 
 
-def open_lock(state_path: Path):
-    """Opens (creating) state.lock inside the alerts directory without following symlinks."""
+def open_lock(state_path: Path, runtime: str | None = None):
+    """Opens (creating) state.lock inside the alerts directory without following symlinks.  A full or read-only disk
+    must not stop the alerts, so it then locks the existing file read-only or one in the runtime directory, and as a
+    last resort returns None (the timer does not overlap its own runs).  A symlink is still refused."""
     directory = state_path.parent
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+        return os.fdopen(fd, "w")
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise
+    try:
+        return os.fdopen(os.open(directory / "state.lock", os.O_RDONLY | os.O_NOFOLLOW), "r")
+    except OSError:
+        pass
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return None
+    try:
+        return os.fdopen(os.open("state.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd), "w")
+    except OSError:
+        return None
     finally:
         os.close(dir_fd)
-    return os.fdopen(fd, "w")
+
+
+@contextlib.contextmanager
+def locked(state_path: Path, runtime: str | None):
+    lock = open_lock(state_path, runtime)
+    try:
+        if lock is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(state, handle, sort_keys=True, indent=1)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, sort_keys=True, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)     # give the space back
+        except OSError:
+            pass
+        raise
     try:
         dir_fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -296,6 +429,40 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
             os.close(dir_fd)
     except OSError:
         pass
+
+
+def save_fallback(path: Path, state: dict[str, Any], runtime: str | None) -> bool:
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is None:
+        return False
+    tmp = FALLBACK_NAME + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"primary": file_identity(path), "state": state}, handle, sort_keys=True)
+        os.replace(tmp, FALLBACK_NAME, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(dir_fd)
+
+
+def store_state(path: Path, state: dict[str, Any], runtime: str | None) -> str:
+    """Saves without ever raising for a storage fault: "primary", "fallback" or "none" says where the state went."""
+    try:
+        save_state(path, state)
+    except OSError:
+        return "fallback" if save_fallback(path, state, runtime) else "none"
+    dir_fd = open_runtime_dir(runtime)
+    if dir_fd is not None:
+        try:
+            os.unlink(FALLBACK_NAME, dir_fd=dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
+    return "primary"
 
 
 def clamp_state(state: dict[str, Any], now: float) -> None:
@@ -316,6 +483,10 @@ def clamp_state(state: dict[str, Any], now: float) -> None:
         fix(state["events"], key)
     for key in list(state["announced"]):
         fix(state["announced"], key)
+    if isinstance(state.get("battery_banks"), dict):
+        for record in state["battery_banks"].values():
+            if isinstance(record, dict):
+                fix(record, "seen")
 
 
 def iso(epoch: float) -> str:
@@ -329,6 +500,29 @@ def parse_iso(value: Any) -> float | None:
         return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
     except ValueError:
         return None
+
+
+class Clock:
+    """Boot-relative stamps kept beside the wall-clock strings in the state. A hold or repeat timed with them cannot
+    be shortened by the clock stepping, and a stamp made in another boot is ignored."""
+
+    def __init__(self, io: Io):
+        self.boot, self.up = io.boot_id(), io.uptime()
+
+    def mark(self, holder: dict[str, Any], name: str) -> None:
+        holder[name] = [self.boot, self.up]
+
+    def age(self, holder: dict[str, Any], name: str) -> float | None:
+        """Seconds since mark(); None when there is no usable stamp from this boot."""
+        stamp = holder.get(name)
+        if isinstance(stamp, list) and len(stamp) == 2 and stamp[0] == self.boot and isinstance(stamp[1], (int, float)) and stamp[1] <= self.up:
+            return self.up - stamp[1]
+        return None
+
+
+def announced_to_owner(entry: dict[str, Any]) -> bool:
+    """The owner has received this alert. `delivered` outlives the reboot that blanks `last_sent`."""
+    return bool(entry.get("last_sent") or entry.get("delivered"))
 
 
 # ---------------------------------------------------------------- Telegram
@@ -393,6 +587,16 @@ def flux_rows(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def flux_time(text: str) -> float:
+    """RFC 3339 to epoch seconds, with any number of fraction digits; an unreadable time sorts oldest."""
+    match = re.fullmatch(r"(.+?)(\.\d+)?(Z|[+-]\d\d:\d\d)", text or "")
+    try:
+        whole = dt.datetime.fromisoformat(match[1] + ("+00:00" if match[3] == "Z" else match[3]))
+        return whole.timestamp() + float(match[2] or 0)
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
 class Probes:
     def __init__(self, io: Io, settings: dict[str, str], deadline: float | None = None):
         self.io, self.s, self.deadline, self.skipped = io, settings, deadline, 0
@@ -444,13 +648,16 @@ class Probes:
         rows = self.flux(query)
         if rows is None:
             return None
-        result: dict[str, float] = {}
+        newest: dict[str, tuple[float, float]] = {}   # one row per source: keep the latest of them
         for row in rows:
             try:
-                result[row["_measurement"]] = float(row["_value"])
+                key, value = row["_measurement"], float(row["_value"])
             except (KeyError, ValueError):
                 continue
-        return result
+            stamp = flux_time(row.get("_time", ""))
+            if key not in newest or stamp >= newest[key][0]:
+                newest[key] = (stamp, value)
+        return {key: value for key, (_, value) in newest.items()}
 
     def newest_self_point(self, window_minutes: int) -> tuple[bool, float | None]:
         """(known, newest epoch or None when the window holds no point). Newest of the per-series last() rows."""
@@ -570,23 +777,91 @@ class Guard:
 
 class Cond:
     """keep=True means "cannot tell": an existing entry is left unchanged (and still repeats), never cleared."""
-    __slots__ = ("active", "text", "clear", "hold", "keep")
+    __slots__ = ("active", "text", "clear", "hold", "keep", "clear_hold")
 
-    def __init__(self, active: bool, text: str, clear: str, hold: int = 0, keep: bool = False):
-        self.active, self.text, self.clear, self.hold, self.keep = active, text, clear, hold, keep
+    def __init__(self, active: bool, text: str, clear: str, hold: int = 0, keep: bool = False, clear_hold: int = 0):
+        self.active, self.text, self.clear, self.hold, self.keep, self.clear_hold = active, text, clear, hold, keep, clear_hold
 
 
 def battery_short(key: str) -> str:
     return key.removeprefix("electrical.batteries.").removesuffix(".voltage")
 
 
-def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float):
+def silent_battery_text(keys: list[str], every: bool, minutes: int) -> str:
+    names = ", ".join(f"'{battery_short(key)}'" for key in keys)
+    if len(keys) == 1:
+        what = f"Battery {names} readings have stopped (none for over {minutes} minutes), so its low-battery alert cannot warn you."
+    else:
+        subject = "all batteries" if every else "batteries"
+        what = f"Readings from {subject} ({names}) have stopped (none for over {minutes} minutes), so their low-battery alerts cannot warn you."
+    return what + " If you switched a monitor off on purpose, you can ignore this; it is not repeated."
+
+
+def watch_battery_banks(state: dict[str, Any], volts: dict[str, float] | None, unsure: bool, minutes: int, now: float, clock: Clock) -> None:
+    """One queued note when a bank that used to report falls silent, and one when it reports steadily again.
+    unsure (backup, InfluxDB not answering, general stale-data alert) restarts every timer.
+    state["battery_banks"][key] = {"seen": last reading, "up": silence timer, "told": key of the "stopped" note,
+    "back": return timer}."""
+    stored = state.get("battery_banks")
+    banks = {key: record for key, record in (stored if isinstance(stored, dict) else {}).items()
+             if isinstance(record, dict) and now - (parse_iso(record.get("seen")) or 0) < BATTERY_FORGET_S}
+    queued, present, returned = state["queued"], set(volts or {}), {}
+    for key in sorted(present):
+        record = banks.setdefault(key, {})
+        record["seen"] = iso(now)
+        note = record.get("told")
+        if note in queued:
+            # Never delivered: take this bank out of the note instead of announcing a return nobody needs.
+            del record["told"]
+            others = sorted(other for other, item in banks.items() if item.get("told") == note)
+            if others:
+                queued[note] = silent_battery_text(others, False, minutes)
+            else:
+                del queued[note]
+    for key, record in banks.items():
+        if unsure or key not in present or not record.get("told"):
+            record.pop("back", None)
+            continue
+        steady_for = clock.age(record, "back")
+        if steady_for is None:
+            clock.mark(record, "back")
+            steady_for = 0.0
+        returned[key] = steady_for
+    if any(steady_for >= BATTERY_BACK_HOLD_S for steady_for in returned.values()):
+        back = sorted(key for key, steady_for in returned.items() if steady_for >= BATTERY_BACK_HOLD_S - BATTERY_SILENT_GROUP_S)
+        for key in back:
+            del banks[key]["told"], banks[key]["back"]
+        names = ", ".join(f"'{battery_short(key)}'" for key in back)
+        queued[f"battery-back:{iso(now)}"] = (f"Battery {names} is reporting again, so its low-battery alert is working."
+                                              if len(back) == 1 else
+                                              f"Batteries {names} are reporting again, so their low-battery alerts are working.")
+    quiet: dict[str, float] = {}
+    for key, record in banks.items():
+        silent_for = clock.age(record, "up")
+        if unsure or key in present or silent_for is None:   # None: first sight, or a new boot
+            clock.mark(record, "up")
+        elif not (record.get("told") or f"battery:{key}" in state["alerts"] or f"battery-missing:{key}" in state["alerts"]):
+            quiet[key] = silent_for                          # a low alert has its own "data is missing" message
+    hold = minutes * 60
+    if any(silent_for >= hold for silent_for in quiet.values()):
+        due = sorted(key for key, silent_for in quiet.items() if silent_for >= hold - BATTERY_SILENT_GROUP_S)
+        note = f"battery-silent:{iso(now)}"
+        queued[note] = silent_battery_text(due, len(due) == len(banks), minutes)
+        for key in due:
+            banks[key]["told"] = note
+    # Bounded: the banks reporting now come first, then the most recently seen.
+    keep_order = sorted(banks, key=lambda k: (k in present, parse_iso(banks[k].get("seen")) or 0), reverse=True)
+    state["battery_banks"] = {key: banks[key] for key in keep_order[:BATTERY_BANKS_MAX]}
+
+
+def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float, data_dir: str):
     """Returns (conditions, events, configured key families, known component names or None while paused).
     Each check runs inside probes.guard(): an unexpected exception is recorded in probes.faults and the other checks still run."""
     conds: dict[str, Cond] = {}
     events: list[tuple[str, str]] = []  # (dedupe key, text)
     families: set[str] = set()
     known_down: set[str] | None = None
+    clock = Clock(io)
     # Only the component-down and stale-data checks pause during a backup (the stack is stopped on purpose).
     paused = io.backup_running()
     alerts_state = state["alerts"]
@@ -594,6 +869,21 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     def keep(key: str) -> None:
         if key in alerts_state:
             conds[key] = Cond(True, "", "", 0, keep=True)
+
+    def lasted(holder: dict[str, Any]) -> float:
+        """Seconds since this was first called on the holder in this boot.  Used to hold a condition outside
+        state["alerts"], so nothing is listed as active before there is something to say."""
+        seconds = clock.age(holder, "up")
+        if seconds is None:
+            clock.mark(holder, "up")
+            return 0.0
+        return seconds
+
+    def restart_hold(key: str) -> None:
+        """For a planned stop: an alert still being held starts its hold again afterwards."""
+        entry = alerts_state.get(key)
+        if entry is not None and not (announced_to_owner(entry) or entry.get("attempted_at")):
+            entry.pop("first_up", None)
 
     if not paused:
         with probes.guard("component plan"):
@@ -623,10 +913,31 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
 
     stale_min = positive_int(settings.get("ALERT_STALE_DATA_MINUTES", "15"), 15)
     low = decimal(settings.get("ALERT_BATTERY_LOW_V", ""))
+    volts = None
     if low is not None:
-        families |= {"battery", "battery-missing"}
+        families |= {"battery", "battery-missing", "battery-nr"}
         with probes.guard("battery"):
             volts = None if probes.expired() else probes.battery_voltages()
+            if volts:
+                state["battery_seen"] = True
+            never_seen = not state.get("battery_seen") and not any(k.startswith("battery:") for k in alerts_state)
+            arriving = "Battery voltage readings are arriving, so the low-battery alert is working."
+            if paused:
+                state.pop("battery_never", None)
+                keep("battery-nr")
+            elif volts:
+                state.pop("battery_never", None)
+                conds["battery-nr"] = Cond(False, "", arriving)
+            elif never_seen and (volts is not None or "influxdb" in disabled(settings)):
+                since = state.get("battery_never")
+                if not isinstance(since, dict):
+                    since = state["battery_never"] = {}
+                if lasted(since) >= BATTERY_NEVER_HOLD_S:
+                    conds["battery-nr"] = Cond(True, "Battery not reporting: a low-battery alert is set, but no battery voltage has ever "
+                                                     "been received, so it cannot warn you. Check the battery monitor and Signal K.",
+                                               arriving)
+            else:
+                keep("battery-nr")
             if volts is not None:
                 for key, value in volts.items():
                     short = battery_short(key)
@@ -639,19 +950,28 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                     short = battery_short(akey.split(":", 1)[1])
                     if akey.split(":", 1)[1] in volts:
                         entry.pop("missing_since", None)
+                        entry.pop("missing_up", None)
                         continue
                     keep(akey)  # no reading: the low-battery alert stays as it is, and keeps repeating
-                    since = parse_iso(entry.get("missing_since"))
-                    if since is None:
-                        since = now
-                        entry["missing_since"] = iso(now)
-                    if now - since >= stale_min * 60:
-                        conds[f"battery-missing:{akey.split(':', 1)[1]}"] = Cond(
+                    missing_for = clock.age(entry, "missing_up")
+                    if parse_iso(entry.get("missing_since")) is None or missing_for is None:
+                        entry.setdefault("missing_since", iso(now))
+                        clock.mark(entry, "missing_up")
+                        missing_for = 0.0
+                    missing_key = f"battery-missing:{akey.split(':', 1)[1]}"
+                    if missing_for >= stale_min * 60 or missing_key in alerts_state:
+                        conds[missing_key] = Cond(
                             True, f"Battery '{short}' data is missing: no voltage reading for over {stale_min} minutes, so the low-battery alert cannot be updated.",
                             f"Battery '{short}' voltage readings are back.")
                 for akey in list(alerts_state):
                     if akey.startswith("battery-missing:") and akey not in conds:
                         conds[akey] = Cond(False, "", f"Battery '{battery_short(akey.split(':', 1)[1])}' voltage readings are back.")
+
+    if low is None:
+        state.pop("battery_never", None)
+        state.pop("battery_banks", None)
+        for qkey in [k for k in state["queued"] if k.startswith(("battery-silent:", "battery-back:"))]:
+            del state["queued"][qkey]
 
     datapath = settings.get("SIGNALK_MODE", "existing") != "existing" and settings.get("SIGNALK_DATAPATH_AUTOCONFIG", "true") == "true" \
         and "influxdb" not in disabled(settings)
@@ -664,29 +984,62 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 if known:
                     seen = parse_iso(state.get("last_data_at"))
                     if newest is not None:
+                        if seen is not None and int(newest) > seen:
+                            clock.mark(state, "data_up")
                         seen = max(newest, seen or 0)
                         state["last_data_at"] = iso(seen)
                     age = now - seen if seen is not None else float(window * 60)
-                    conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
+                    # A clock set forward makes old points look older than they are: a new alert also needs the boat
+                    # computer to have been up, and the data to have been stuck, for that long.
+                    seen_for = clock.age(state, "data_up")
+                    proven = min(age, clock.up, age if seen_for is None else seen_for)
+                    if age <= stale_min * 60 or proven > stale_min * 60 or "stale" in alerts_state:
+                        conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
+
+    if low is not None:
+        with probes.guard("battery silence"):
+            stale = conds.get("stale")
+            outage = datapath and (stale.active if stale is not None else "stale" in alerts_state)
+            watch_battery_banks(state, volts, paused or volts is None or outage, max(stale_min, BATTERY_SILENT_MIN), now, clock)
 
     entity_404 = state.get("entity_404")
     if not isinstance(entity_404, dict):
         entity_404 = state["entity_404"] = {}
+    ha_unreadable = state.get("ha_unreadable")
+    if not isinstance(ha_unreadable, dict):
+        ha_unreadable = state["ha_unreadable"] = {}
+
+    def front_page_up() -> bool:
+        probed = conds.get("down:Home Assistant")
+        if probed is not None:
+            return not probed.active
+        if "homeassistant" not in disabled(settings) or probes.expired():
+            return False
+        return probes.http_up((settings.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").rstrip("/") + "/")
+
     for key, setting, bad, good, bad_hold, bad_text, bad_clear in (
         ("bilge", "ALERT_BILGE_ENTITY", "on", "off", BILGE_HOLD_S, "Bilge alarm: {e} is on.", "Bilge sensor {e} is off again."),
         ("shore", "ALERT_SHORE_POWER_ENTITY", "off", "on", SHORE_HOLD_S, "Shore power lost: {e} is off.", "Shore power is back: {e} is on."),
     ):
         entity = settings.get(setting, "").strip()
-        if not entity or not ENTITY_RE.fullmatch(entity):
+        if not entity:
+            ha_unreadable.pop(key, None)
             continue
         nr, auth = f"{key}-nr", f"{key}-auth"
         families |= {key, nr, auth}
+        label = "Bilge" if key == "bilge" else "Shore power"
+        if not ENTITY_RE.fullmatch(entity):
+            conds[nr] = Cond(True, f"{label} sensor not reporting: {setting} is not a valid Home Assistant entity id, so the alert "
+                                   "cannot work. Correct it in Control Panel settings.",
+                             f"{label} sensor setting is valid again.", NOT_REPORTING_HOLD_S)
+            continue
         with probes.guard(key):
             if probes.expired():
                 keep(key), keep(nr), keep(auth)
                 continue
             current = probes.ha_state(entity)
-            label = "Bilge" if key == "bilge" else "Shore power"
+            if current is not None:
+                ha_unreadable.pop(key, None)
             if current is HA_UNAUTHORIZED:     # no token, or HA rejected it: this alert cannot work, so say so (active alert untouched)
                 keep(key)
                 conds[auth] = Cond(True, f"{label} alert is not working: Home Assistant token is missing or was rejected, so {entity} cannot be checked. "
@@ -695,7 +1048,20 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 continue
             nr_text = f"{label} sensor not reporting: {entity} is {current if current not in (None, 'missing') else 'not found in Home Assistant'}."
             if current is None:
-                keep(key), keep(nr), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
+                keep(key), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
+                # Home Assistant answering while the state stays unreadable means this alert cannot work.
+                if paused or not front_page_up():
+                    ha_unreadable.pop(key, None)
+                    keep(nr)
+                    continue
+                since = ha_unreadable.get(key)
+                if not isinstance(since, dict):
+                    since = ha_unreadable[key] = {}
+                if lasted(since) >= HA_UNREADABLE_HOLD_S and not announced_to_owner(alerts_state.get(nr, {})):
+                    conds[nr] = Cond(True, f"{label} sensor not reporting: {entity} cannot be read although Home Assistant is answering.",
+                                     f"{label} sensor {entity} is reporting again.")
+                else:
+                    keep(nr)
                 continue
             conds[auth] = Cond(False, "", f"{label} alert is working again: {entity} can be read.")
             entity_404[key] = current == "missing"
@@ -703,7 +1069,8 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 conds[key] = Cond(True, bad_text.format(e=entity), bad_clear.format(e=entity), bad_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             elif current == good:
-                conds[key] = Cond(False, "", bad_clear.format(e=entity))
+                clear_hold = CYCLING_CLEAR_HOLD_S if alerts_state.get(key, {}).get("cycling") else CLEAR_HOLD_S
+                conds[key] = Cond(False, "", bad_clear.format(e=entity), clear_hold=clear_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             else:                              # unavailable, unknown, empty, missing: this is NOT an all-clear
                 keep(key)
@@ -729,6 +1096,22 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             else:
                 keep("influx-query")
 
+    # Room on the filesystem holding the data: a full disk stops the logging and the alert records.
+    families.add("disk")
+    with probes.guard("disk space"):
+        free = None if paused else io.disk_free(data_dir)
+        if free is None:
+            if paused:
+                restart_hold("disk")
+            keep("disk")
+        else:
+            entry = alerts_state.get("disk", {})
+            raised = announced_to_owner(entry) or bool(entry.get("attempted_at"))
+            conds["disk"] = Cond(free < (DISK_OK_BYTES if raised else DISK_LOW_BYTES),
+                                 f"Disk space is low: {free / (1 << 30):.1f} GiB free where VesselStack keeps its data. "
+                                 "Run: sudo vesselstackctl doctor",
+                                 f"Disk space is OK again: {free / (1 << 30):.1f} GiB free.", DISK_HOLD_S)
+
     # A stack stopped for a backup or restart that was never started again (power cut, killed backup).
     families.add("resume-pending")
     with probes.guard("resume-pending"):
@@ -736,6 +1119,8 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             keep("resume-pending")
         else:
             age = io.resume_pending_age(now)
+            if age is not None and "resume-pending" not in alerts_state:
+                age = min(age, clock.up)   # a clock set forward must not age the record past the limit
             conds["resume-pending"] = Cond(age is not None and age >= RESUME_PENDING_AFTER_S, RESUME_PENDING_TEXT,
                                            "VesselStack was started again after the interrupted backup or restart.")
 
@@ -793,22 +1178,39 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     scrub = Scrubber(settings)
     if settings.get("ALERTS_ENABLE", "false") != "true":
         return 0
-    state = load_state(state_path)
+    state = load_state(state_path, runtime=io.runtime_dir)
     now = io.now()
     clamp_state(state, now)
+    clock = Clock(io)
+    if not isinstance(state.get("announced_up"), dict):
+        state["announced_up"] = {}
     deadline = io.monotonic() + RUN_DEADLINE_S
     probes, telegram = Probes(io, settings, deadline), Telegram(io, settings, scrub, log)
     repeat = positive_int(settings.get("ALERT_REPEAT_MINUTES", "60"), 60) * 60
-    conds, events, families, known_down = evaluate(io, settings, probes, state, now)
+    conds, events, families, known_down = evaluate(io, settings, probes, state, now, str(state_path.parent))
     for label, error_class in probes.faults:
         log(f"check '{label}' failed unexpectedly ({error_class}); the other checks still ran")
     prune_orphans(state, families, known_down)
     sends = failures = skipped_sends = 0
     first_errors: list[str] = []
     held_down = held_auth = False
+    stored, saved = "primary", ""
 
-    def deliver(text: str) -> bool:
+    def persist() -> None:
+        nonlocal stored, saved
+        stored = store_state(state_path, state, io.runtime_dir)
+        saved = json.dumps(state, sort_keys=True)
+
+    # Save before anything is sent: it shows whether this run can remember what it sends.
+    state.update({"last_run_at": iso(now), "last_run_ok": not probes.faults,
+                  "last_error_class": probes.faults[0][1] if probes.faults else "", "last_run_skipped": probes.skipped})
+    persist()
+    blind = stored == "none"   # holds cannot be timed and sent messages are forgotten
+
+    def deliver(text: str, urgent: bool = False) -> bool:
         nonlocal sends, failures, skipped_sends
+        if blind and not urgent and clock.up % BLIND_SLOT_S >= BLIND_WINDOW_S:
+            return False
         if io.monotonic() > deadline:
             skipped_sends += 1       # not a failure: it stays pending and goes out next run
             return False
@@ -823,12 +1225,14 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     def flush_queued() -> None:
         """One-shot notes about alerts that came and went while nothing could be delivered; retried until sent."""
         for qkey in sorted(state["queued"]):
+            if blind and qkey.startswith(("battery-silent:", "battery-back:")):
+                continue   # sent "once": not possible while nothing can be remembered
             if qkey in done:
                 del state["queued"][qkey]
             elif deliver(state["queued"][qkey]):
                 done[qkey] = iso(now)
                 del state["queued"][qkey]
-                save_state(state_path, state)
+                persist()
 
     # Events first: a reboot clears last_sent so that still-active alerts are announced again.
     done = state["events"]
@@ -840,47 +1244,97 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             if key.startswith("boot:"):
                 state["boot_id"] = key.split(":", 1)[1]
                 for entry in state["alerts"].values():
+                    if entry.get("last_sent"):
+                        entry["delivered"] = True
                     entry["last_sent"] = ""
                 state["announced"] = {}     # a reboot re-announces active alerts at once
-            save_state(state_path, state)
+            persist()
+
+    # One message while the data disk cannot be written, one when it can again.
+    storage = state.get("storage_alert")
+    if stored != "primary":
+        if not isinstance(storage, dict):
+            storage = state["storage_alert"] = {"sent": False}
+        storage.pop("ok_up", None)
+        if not storage.get("sent") and deliver(STORAGE_BLIND_TEXT if blind else STORAGE_TEXT):
+            storage["sent"] = True
+            persist()
+    elif isinstance(storage, dict):
+        ok_for = clock.age(storage, "ok_up")
+        if ok_for is None:
+            clock.mark(storage, "ok_up")
+        elif ok_for >= STORAGE_OK_HOLD_S and (not storage.get("sent") or deliver(STORAGE_OK_TEXT)):
+            del state["storage_alert"]
+            persist()
     flush_queued()
 
     for key, cond in sorted(conds.items()):
         entry = state["alerts"].get(key)
+        if entry is not None and (cond.keep or cond.active):
+            entry.pop("off_up", None)   # not read as off: the off hold starts again
         if cond.keep:
             if entry is None:
                 continue
+            if not (announced_to_owner(entry) or entry.get("attempted_at")):
+                continue   # still being held: only a reading can raise it, never "cannot tell"
             cond = Cond(True, entry.get("message", key), "", 0)
         elif cond.active:
             if entry is None:
                 entry = state["alerts"][key] = {"first_seen": iso(now), "last_sent": "", "message": cond.text}
-            elif entry.pop("clearing", False):
-                entry["first_seen"], entry["last_sent"] = iso(now), ""   # re-activated after a failed clear: start over
+                if key in STEADY_CLEAR:
+                    cleared_for = clock.age(state, f"{key}_cleared_up")
+                    entry["cycling"] = cleared_for is not None and cleared_for < CYCLING_CLEAR_HOLD_S
+            elif entry.pop("clearing", False):   # re-activated after a failed clear: start over
+                entry["first_seen"], entry["last_sent"] = iso(now), ""
+                for name in ("delivered", "attempted_at", "first_up", "last_up"):
+                    entry.pop(name, None)
             entry["message"] = cond.text
         if cond.active:
-            first = parse_iso(entry["first_seen"]) or now
-            last = parse_iso(entry.get("last_sent"))
-            if key.startswith("down:") and now - first >= cond.hold:
+            held_for = clock.age(entry, "first_up")
+            if held_for is None:
+                clock.mark(entry, "first_up")
+                held_for = 0.0
+            ready = blind or announced_to_owner(entry) or bool(entry.get("attempted_at")) or held_for >= cond.hold
+            if not ready:
+                continue
+            if key.startswith("down:"):
                 held_down = True
-            if (key.endswith("-auth") or key in ("influx-query", "resume-pending")) and now - first >= cond.hold:
+            if key.endswith("-auth") or key in ("influx-query", "resume-pending"):
                 held_auth = True     # a held "cannot read the sensor / InfluxDB" alert (credentials or unusable query)
-            if now - first >= cond.hold and (last is None or now - last >= repeat):
+            last = parse_iso(entry.get("last_sent"))
+            if last is not None:
+                since_sent = clock.age(entry, "last_up")
+                if (now - last if since_sent is None else since_sent) < repeat:
+                    continue
+            else:
                 prior = parse_iso(state["announced"].get(key))
-                if last is None and prior is not None and now - prior < MIN_REANNOUNCE_S:
-                    pass     # a cycling condition: announced moments ago, wait before announcing it again
-                else:
-                    entry["attempted_at"] = entry.get("attempted_at") or iso(now)
-                    if deliver(cond.text):
-                        entry["last_sent"] = iso(now)
-                        if last is None:
-                            state["announced"][key] = iso(now)
-                        save_state(state_path, state)
+                if prior is not None and key not in STEADY_CLEAR:
+                    since_announced = clock.age(state["announced_up"], key)
+                    if (now - prior if since_announced is None else since_announced) < MIN_REANNOUNCE_S:
+                        continue     # a cycling condition: announced moments ago, wait before announcing it again
+            entry["attempted_at"] = entry.get("attempted_at") or iso(now)
+            if deliver(cond.text, urgent=key == "bilge"):
+                entry["last_sent"], entry["delivered"] = iso(now), True
+                clock.mark(entry, "last_up")
+                if last is None:
+                    state["announced"][key] = iso(now)
+                    clock.mark(state["announced_up"], key)
+                persist()
         elif entry is not None:
-            if entry.get("last_sent"):
+            if announced_to_owner(entry):
+                if cond.clear_hold:
+                    off_for = clock.age(entry, "off_up")
+                    if off_for is None:
+                        clock.mark(entry, "off_up")
+                        continue
+                    if off_for < cond.clear_hold:
+                        continue
                 entry["clearing"] = True
                 if deliver(cond.clear):
+                    if key in STEADY_CLEAR:
+                        clock.mark(state, f"{key}_cleared_up")
                     del state["alerts"][key]
-                    save_state(state_path, state)
+                    persist()
             else:
                 if entry.get("attempted_at"):
                     # Held long enough to be announced, but never delivered (offline): say so once instead of discarding it.
@@ -896,6 +1350,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     for key in list(state["announced"]):
         if (parse_iso(state["announced"][key]) or 0) < now_cut:
             del state["announced"][key]
+    for key in list(state["announced_up"]):
+        if key not in state["announced"]:
+            del state["announced_up"][key]
 
     protected = {key for key, _ in events}
     for key in sorted(done, key=lambda k: parse_iso(done[k]) or 0, reverse=True)[50:]:
@@ -906,15 +1363,16 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         state["boot_id"] = state.get("boot_id") or boot
 
     skipped = probes.skipped + skipped_sends
-    state.update({"last_run_at": iso(now), "last_run_ok": not probes.faults,
-                  "last_error_class": probes.faults[0][1] if probes.faults else "", "last_run_skipped": skipped})
-    save_state(state_path, state)
+    state["last_run_skipped"] = skipped
+    if json.dumps(state, sort_keys=True) != saved:
+        persist()
 
     url = settings.get("ALERT_HEARTBEAT_URL", "").strip()
     if url.startswith("https://"):
         # /fail only for a real problem: a held component-down, credentials-rejected or InfluxDB-query-unusable alert, a check that
-        # raised unexpectedly, a failed Telegram delivery this run, or alerts switched on with nowhere to send them.  A running backup is not a problem.
-        problem = held_down or held_auth or failures > 0 or bool(telegram.ready()) or bool(probes.faults)
+        # raised unexpectedly, a failed Telegram delivery this run, alerts switched on with nowhere to send them, or a
+        # data disk that cannot be written.  A running backup is not a problem.
+        problem = stored != "primary" or held_down or held_auth or failures > 0 or bool(telegram.ready()) or bool(probes.faults)
         parts = urllib.parse.urlsplit(url)
         path = parts.path.rstrip("/") + ("/fail" if problem else "")
         target = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
@@ -924,6 +1382,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             log(scrub(f"heartbeat request failed ({exc})"))
     if failures:
         log(f"{failures} of {sends} alert message(s) could not be sent; will retry ({first_errors[0] or 'no reason given'})")
+    if stored != "primary":
+        log("the alert state could not be saved on the data disk; "
+            + ("using the temporary copy" if stored == "fallback" else "no temporary copy either"))
     if skipped:
         log(f"run deadline reached: {skipped} check(s) or message(s) skipped until the next run")
     return 0
@@ -932,9 +1393,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
 def record_failure(state_path: Path, io: Io, exc: Exception) -> None:
     """Best effort, called while holding the lock: lets `doctor` see that the dispatcher itself is failing."""
     try:
-        state = load_state(state_path)
+        state = load_state(state_path, runtime=io.runtime_dir)
         state.update({"last_run_at": iso(io.now()), "last_run_ok": False, "last_error_class": type(exc).__name__})
-        save_state(state_path, state)
+        store_state(state_path, state, io.runtime_dir)
     except Exception:  # noqa: BLE001
         pass
 
@@ -942,20 +1403,16 @@ def record_failure(state_path: Path, io: Io, exc: Exception) -> None:
 def cmd_test(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     scrub = Scrubber(settings)
     ok, error = Telegram(io, settings, scrub, log).send("VesselStack test alert: Telegram alerts are working.")
-    lock = open_lock(state_path)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = load_state(state_path)
+    with locked(state_path, io.runtime_dir):
+        state = load_state(state_path, runtime=io.runtime_dir)
         state["last_send"] = {"ok": ok, "at": iso(io.now()), "error": "" if ok else error, "test": True}
-        save_state(state_path, state)
-    finally:
-        lock.close()
+        store_state(state_path, state, io.runtime_dir)
     out("Test alert sent." if ok else f"Test alert FAILED: {error}")
     return 0 if ok else 1
 
 
 def cmd_status(settings: dict[str, str], io: Io, state_path: Path, out) -> int:
-    state = load_state(state_path, repair=False)
+    state = load_state(state_path, repair=False, runtime=io.runtime_dir)
     enabled = settings.get("ALERTS_ENABLE", "false") == "true"
     out(f"Alerts: {'enabled' if enabled else 'disabled (ALERTS_ENABLE=false)'}")
     out(f"Telegram chats configured: {len(chat_ids(settings))}")
@@ -991,7 +1448,10 @@ def cmd_doctor(settings: dict[str, str], io: Io, state_path: Path, out) -> int:
             out(f"WARN {key} is not a valid Home Assistant entity id and is ignored")
         elif entity and not settings.get("HOME_ASSISTANT_TOKEN", "").strip():
             out(f"WARN {key} is set but HOME_ASSISTANT_TOKEN is empty, so that sensor is never checked. Fix: add the Home Assistant token in Boat Chat Settings")
-    state = load_state(state_path, repair=False)
+    state = load_state(state_path, repair=False, runtime=io.runtime_dir)
+    if state.get("storage_alert"):
+        out("WARN alert storage is failing: the alerts cannot save their records on the data disk. Check free space and "
+            "that the disk is not read-only: df -h and journalctl -u vesselstack-alerts.service")
     for key, missing in sorted((state.get("entity_404") or {}).items()):
         if missing:
             out(f"WARN the {key} entity was not found in Home Assistant (entity not found). Fix: check ALERT_{'BILGE' if key == 'bilge' else 'SHORE_POWER'}_ENTITY")
@@ -1022,6 +1482,11 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None, i
     system_root = environ.get("SYSTEM_ROOT", "").rstrip("/")
     if system_root and isinstance(io, Io):
         io.resume_file = system_root + RESUME_PENDING_FILE
+    # systemd names the unit's RuntimeDirectory; `vesselstackctl alerts` runs outside the unit and uses the same path.
+    if environ.get("RUNTIME_DIRECTORY"):
+        io.runtime_dir = environ["RUNTIME_DIRECTORY"].split(":")[0]
+    elif system_root:
+        io.runtime_dir = system_root + RUNTIME_DIR
     scrub = Scrubber(settings)
 
     def log(message: str) -> None:
@@ -1041,17 +1506,13 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None, i
             return cmd_doctor(settings, io, state_path, out)
         if args.command == "test":
             return cmd_test(settings, io, state_path, log, out)
-        lock = open_lock(state_path)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with locked(state_path, io.runtime_dir):
             try:
                 return run(settings, io, state_path, log, out)
             except Exception as exc:  # never crash-loop the timer, but make the failure visible to doctor
                 log(f"unexpected {type(exc).__name__}; will retry next run")
                 record_failure(state_path, io, exc)
                 return 0
-        finally:
-            lock.close()
     except Exception as exc:
         log(f"unexpected {type(exc).__name__}" + ("" if strict else "; will retry next run"))
         return 1 if strict else 0
