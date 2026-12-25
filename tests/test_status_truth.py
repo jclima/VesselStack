@@ -69,14 +69,15 @@ class StatusTruthTests(unittest.TestCase):
         self.assertIn("at the last update", stale["attention"][0]["reason"])
 
     def test_alarm_notifications_and_bilge_need_attention_everywhere(self):
-        cases = [{"notifications": alarm(state)} for state in ("warn", "alarm", "emergency")] + [{"bilge": "on"}]
+        cases = [{"notifications": alarm(state)} for state in ("alert", "warn", "alarm", "emergency")] + [{"bilge": "on"}]
         for case in cases:
             with self.subTest(case=case):
                 result = status_model.normalize(snapshot(**case), PROFILE)
                 self.assertEqual("Needs attention", result["condition"])
                 self.assertFalse(result["all_clear"])
-                self.assertEqual("warning", result["cards"][0]["tone"])
-                self.assertIn("warning", [a["severity"] for a in result["alerts"]])  # Trips & jobs rows
+                severity = "notice" if case.get("notifications") == alarm("alert") else "warning"
+                self.assertEqual(severity == "warning", result["cards"][0]["tone"] == "warning")
+                self.assertIn(severity, [a["severity"] for a in result["alerts"]])  # Trips & jobs rows
                 answer = app.answer_from_health_state("Is the boat OK?", self.context("Is the boat OK?", **case))
                 self.assertTrue(answer.startswith("Needs attention."), answer)
                 briefing = app.answer_from_briefing("Give me a briefing", self.context("Give me a briefing", **case))
@@ -149,6 +150,15 @@ class StatusTruthTests(unittest.TestCase):
         self.assertEqual(360.5, shown["position_age_minutes"])
         self.assertTrue(shown["position_stale"])
         self.assertEqual(0.5, target["position_age_minutes"])  # the cached snapshot is not changed
+
+    def test_ais_from_a_snapshot_dated_ahead_has_no_age_and_is_old(self):
+        target = {"id": "sample", "distance_nm": 0.4, "position_age_minutes": 0.5, "position_stale": False}
+        cached = snapshot(age=0, profile_fingerprint=RUNTIME["fingerprint"],
+                          ais={"targets": [target], "target_count": 1})
+        cached["cache"]["future_timestamp"] = True
+        shown = self.insights(cached)["ais"]["targets"][0]
+        self.assertNotIn("position_age_minutes", shown)
+        self.assertTrue(shown["position_stale"])
 
     def insights(self, cached):
         with mock.patch.object(app.telemetry_cache, "get_summary", return_value=cached), \
@@ -414,6 +424,120 @@ class LimitTests(unittest.TestCase):
         self.assertNotIn("sensor.sample", str(caught.exception))
         with mock.patch.object(app.urllib.request, "urlopen", return_value=Response(b'{"ok": true}')):
             self.assertEqual({"ok": True}, app.http_get_json("http://boat.invalid/x"))
+
+
+class BatteryCardTests(unittest.TestCase):
+    """A low charge is never hidden, and a reading that never existed is not a missing one."""
+
+    BANKS = {"engines": [], "fuel_tanks": [], "primary_battery_bank": "house", "battery_banks": [
+        {"id": "house", "path": "electrical.batteries.house", "label": "House"},
+        {"id": "start", "path": "electrical.batteries.start", "label": "Start"}]}
+    SOC, VOLTS = "capacity.stateOfCharge", "voltage"
+
+    def status(self, banks, readings, seen=()):
+        """readings: {(bank, suffix): (value, age in seconds)}; seen: (bank, suffix) reported before."""
+        now = dt.datetime.now(dt.timezone.utc)
+        values, stamps = {}, {}
+        for (bank, suffix), (value, age) in readings.items():
+            path = f"electrical.batteries.{bank}.{suffix}"
+            values[path], stamps[path] = value, (now - dt.timedelta(seconds=age)).isoformat()
+        cached = {"cache": {"age_seconds": 5}, "ha_states": {}, "source_availability": {"home_assistant_configured": False},
+                  "current_telemetry": {"values": values, "timestamps": stamps, "active_notifications": {}},
+                  "status_history_seen": {f"battery:electrical.batteries.{b}.{s}": True for b, s in seen}}
+        profile = {**self.BANKS, "battery_banks": self.BANKS["battery_banks"][:banks]}
+        result = status_model.normalize(cached, profile)
+        return result, next(c for c in result["cards"] if c["id"] == "battery")
+
+    def test_battery_table(self):
+        charges = ("low", "normal", "stale", "stale_seen", "missing", "never")
+        for banks in (1, 2):
+            for charge in charges:
+                for voltage in ("fresh", "stale", "stale_seen", "never"):
+                    with self.subTest(banks=banks, charge=charge, voltage=voltage):
+                        readings, seen = {}, []
+                        for suffix, kind, value in ((self.SOC, charge, 9 if charge == "low" else 80),
+                                                    (self.VOLTS, voltage, 12.4)):
+                            if kind in ("low", "normal", "fresh"):
+                                readings["house", suffix] = (value, 5)
+                            elif kind.startswith("stale"):
+                                readings["house", suffix] = (9 if suffix == self.SOC else value, 3600)
+                            if kind in ("stale_seen", "missing"):
+                                seen.append(("house", suffix))
+                        if banks == 2:   # a second bank that has a voltage sensor only
+                            readings["start", self.VOLTS] = (12.7, 5)
+                        result, card = self.status(banks, readings, seen)
+                        has_fresh = charge in ("low", "normal") or voltage == "fresh"
+                        gap = any(kind.startswith("stale") or kind == "missing" or (kind == "never" and not has_fresh)
+                                  for kind in (charge, voltage))
+                        tone = ("warning" if charge == "low" else "unknown" if gap
+                                else "neutral" if charge == "never" else "normal")
+                        self.assertEqual(tone, card["tone"])
+                        self.assertEqual(int(tone in ("warning", "normal")), result["reporting_count"])
+                        reasons = [a["reason"] for a in result["attention"]]
+                        self.assertEqual({"warning": ["Battery charge is below 20 %"],
+                                          "unknown": ["This reading is missing or old. Check the sensor."]}.get(tone, []), reasons)
+                        self.assertEqual(tone == "normal", result["all_clear"])
+                        self.assertNotIn("Start Not reporting", card["value"])
+
+    def test_low_house_bank_stays_a_warning_beside_a_voltage_only_start_bank(self):
+        result, card = self.status(2, {("house", self.SOC): (9, 5), ("house", self.VOLTS): (11.6, 5),
+                                       ("start", self.VOLTS): (12.7, 5)})
+        self.assertEqual(("warning", "Needs attention"), (card["tone"], result["condition"]))
+        self.assertLess(card["source_age_seconds"], 60)   # the sensor that never existed is not in the age
+
+    def test_a_warning_still_says_what_is_not_reporting(self):
+        for name, readings, seen in (
+                ("bank never seen", {}, []),
+                ("seen then gone", {}, [("start", self.VOLTS)]),
+                ("old", {("start", self.VOLTS): (12.7, 3600)}, [])):
+            with self.subTest(name):
+                result, card = self.status(2, {("house", self.SOC): (9, 5), ("house", self.VOLTS): (11.6, 5), **readings}, seen)
+                self.assertEqual("warning", card["tone"])
+                self.assertIn("9 %", card["value"])
+                self.assertIn("Start Not reporting", card["value"])
+
+    def test_primary_without_a_charge_sensor_shows_its_voltage_without_judging_it(self):
+        result, card = self.status(1, {("house", self.VOLTS): (11.0, 5)})
+        self.assertEqual(("neutral", 0, []), (card["tone"], result["reporting_count"], result["attention"]))
+        self.assertIn("11.00 V", card["value"])
+        self.assertNotEqual("No reported issues", result["condition"])
+
+
+class ClockBehindTests(unittest.TestCase):
+    def test_a_snapshot_from_the_future_is_not_current(self):
+        cached = snapshot(age=0)
+        cached["cache"]["future_timestamp"] = True
+        result = status_model.normalize(cached, PROFILE)
+        self.assertIsNone(result["age_seconds"])
+        self.assertEqual((False, 0, "Status incomplete", "unavailable"),
+                         (result["all_clear"], result["reporting_count"], result["condition"], result["freshness"]))
+        reasons = {a["reason"] for a in result["attention"]}
+        self.assertEqual({"These readings are dated ahead of the boat computer's clock, so their age is unknown."}, reasons)
+
+
+class NotificationTests(unittest.TestCase):
+    def test_alert_state_is_a_notice_and_never_clear(self):
+        result = status_model.normalize(snapshot(notifications=alarm("alert")), PROFILE)
+        self.assertEqual(("Needs attention", False, 0, 1),
+                         (result["condition"], result["all_clear"], result["warning_count"], result["notice_count"]))
+        self.assertEqual("Alert: Sample low oil pressure.", result["attention"][0]["reason"])
+        self.assertNotEqual("warning", result["cards"][0]["tone"])
+
+    def test_alert_notice_follows_warnings_and_unknowns(self):
+        both = {**alarm("alert"), "notifications.sample": {"state": "alarm", "message": "Sample fire"}}
+        result = status_model.normalize(snapshot(notifications=both, bilge="unavailable"), PROFILE)
+        self.assertEqual(["warning", "unknown", "notice"], [a["severity"] for a in result["attention"]])
+        self.assertEqual(["Alarm: Sample fire"], result["attention"][0]["alarms"])
+
+    def test_a_parent_notification_does_not_hide_its_children(self):
+        node = {"notifications": {"mob": {
+            "value": None, "timestamp": "t", "$source": "s", "pgn": 1, "sentence": "x", "meta": {"value": 1},
+            "values": {"a": {"value": {"state": "alarm"}}},
+            "beacon": {"value": {"state": "emergency", "message": "Sample"}}}},
+            "tanks": {"value": 1, "child": {"value": 2}}}
+        self.assertEqual({"notifications.mob": None, "tanks": 1,
+                          "notifications.mob.beacon": {"state": "emergency", "message": "Sample"}},
+                         app.flatten_signalk(node))
 
 
 if __name__ == "__main__":

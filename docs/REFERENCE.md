@@ -2675,9 +2675,11 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   point of the own vessel (`self="true"`, `_field="value"`, measurement named by the Signal K
   path) in `INFLUXDB_RAW_BUCKET`, seen below the limit on consecutive runs for at least 2 minutes.
   When several sources report one battery, the point with the latest time is used.
-  If a limit is set and no battery voltage has ever been received for 15 minutes (or InfluxDB is
-  disabled and cannot be queried), "Battery not reporting" says the alert cannot warn you; a message
-  follows when readings arrive. The 15 minutes start again after a backup or reboot.
+  If a limit is set and no battery voltage has ever been received for 15 minutes, "Battery not
+  reporting" says the alert cannot warn you. If InfluxDB is turned off and cannot be queried, the
+  same applies even when readings arrived before: "Battery not reporting: a low-battery alert is set,
+  but InfluxDB is turned off, so it cannot warn you." A message follows when readings arrive. The 15
+  minutes start again after a backup or reboot.
   If a battery with an active alert stops reporting for `ALERT_STALE_DATA_MINUTES`, a "battery data
   missing" message replaces silence.
   Each battery bank that has reported is also remembered. When one without a low alert has sent no reading
@@ -2709,7 +2711,13 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   break. A renewed alarm is not subject to the 30-minute re-announcement limit: a bilge is announced at
   once, lost shore power after its 60 second hold. If state reads keep failing for 30 minutes while Home
   Assistant's front page answers, "... sensor
-  not reporting: <entity> cannot be read" is sent, and "... is reporting again" once it can be read. An
+  not reporting: <entity> cannot be read" is sent, and "... is reporting again" once it can be read.
+  When Home Assistant runs on another computer (`homeassistant` in `VESSELSTACK_DISABLED_COMPONENTS`)
+  and cannot be reached for 30 minutes, a message, repeated like any active alert, says
+  "... sensor not reporting: Home Assistant
+  cannot be reached, so <entity> cannot be checked and this alert cannot warn you." A managed Home
+  Assistant has its own "is down" message instead. The 30 minutes start again after a backup or
+  reboot. An
   entity setting that is not a valid entity id raises the same kind of message after 5 minutes.
   A sensor that is `unavailable`, `unknown` or not found for 5 minutes raises "bilge sensor not
   reporting" / "shore power sensor not reporting"; `doctor` also warns "entity not found" for a 404

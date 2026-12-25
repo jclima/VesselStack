@@ -174,8 +174,24 @@ Each row shows what it is and why. **Explain** asks about it when the server sup
 An overdue-job row has **Open jobs**. The colour follows the most severe item: a boat fault
 (`warning`) is amber, a notice such as an overdue job is not, and unconfirmed items are neutral.
 A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`, always
-needs attention. **Not reporting** means equipment sent readings before and has gone quiet. Screen
-readers hear the headline when it changes, not at every refresh.
+needs attention. A notification in the `alert` state, Signal K's mildest, is a notice: it needs
+attention, listed after faults and unconfirmed items. **Not reporting** means equipment sent readings
+before and has gone quiet. Screen readers hear the headline when it changes, not at every refresh.
+
+The **Battery** card follows these rules, each reading judged by its own time:
+
+- A current charge below 20 % on the primary bank is always a warning, whatever else is missing.
+- A charge or voltage that a bank has never reported is left out, as long as that bank has another
+  current reading. One that reported before and is now missing or old is unconfirmed.
+- If the primary bank has never reported a charge, no voltage is judged: the card shows the values,
+  says neither **Normal** nor anything else, and is not counted as a check. On a boat with nothing
+  else to check, the headline is **Nothing is being checked yet**.
+
+If the stored readings are dated ahead of the boat computer's clock, their age is unknown and
+nothing is shown as current.
+
+Browser alerts (under **Settings**, only while the page is open) notify when a warning or
+unconfirmed item appears or gets worse, not each time a number in it changes.
 
 #### Status fields (`GET /api/status`)
 
@@ -183,10 +199,10 @@ readers hear the headline when it changes, not at every refresh.
 |---|---|
 | `all_clear` | True only when the data is current, `reporting_count` is above 0 and `attention` is empty. Show a clear headline only when this is true |
 | `condition` | Fixed headline text: `No reported issues`, `Needs attention`, `Status incomplete` or `Nothing is being checked yet` |
-| `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance) |
+| `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance, or a Signal K `alert` notification). Signal K rows also list each notification in `alarms` |
 | `reporting_count` | Checks reporting current data: `ok` or `warning` alerts, plus cards whose `tone` is `ok`, `normal` or `warning` other than **Boat** (already an alert) and **Watch mode** (a setting, not a check). 0 when the data is not current. Readable notifications with nothing active are not counted |
 | `warning_count`, `unavailable_count`, `notice_count` | Number of `attention` items of each severity |
-| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot (`null` if there is none); `current`, `outdated` or `unavailable` |
+| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot; `current`, `outdated` or `unavailable`. Both are `null` if there is none; the age is also `null` when the snapshot is dated ahead of the clock |
 
 `reason` can quote a Signal K notification message, so treat it as text, not markup. The Telegram
 answer carries only the headline and never the reasons. An alarm or bilge `on` from an outdated

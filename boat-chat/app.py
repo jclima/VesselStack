@@ -1437,12 +1437,20 @@ def shore_power_history_summary(message: str, days: int = 30, use_cache: bool = 
     return summary
 
 
+SIGNALK_NODE_KEYS = frozenset({"value", "meta", "values", "timestamp", "$source", "pgn", "sentence"})
+
+
 def flatten_signalk(node: Any, prefix: str = "") -> dict[str, Any]:
     if isinstance(node, dict):
-        if "value" in node:
-            return {prefix: node.get("value")}
         out: dict[str, Any] = {}
-        for key, value in node.items():
+        children = node
+        if "value" in node:
+            out[prefix] = node.get("value")
+            if prefix != "notifications" and not prefix.startswith("notifications."):
+                return out
+            # A notification can carry its own value and further notifications under it.
+            children = {key: value for key, value in node.items() if key not in SIGNALK_NODE_KEYS}
+        for key, value in children.items():
             child_prefix = f"{prefix}.{key}" if prefix else key
             out.update(flatten_signalk(value, child_prefix))
         return out
@@ -6067,6 +6075,8 @@ def experience_insights() -> dict[str, Any]:
     ais = cached["ais"] if snapshot_ais else current_ais_context(limit=12)
     # Target ages in a stored snapshot were measured when it was taken.
     snapshot_age = safe_float((cached.get("cache") or {}).get("age_seconds")) if snapshot_ais else 0.0
+    if snapshot_ais and (cached.get("cache") or {}).get("future_timestamp"):
+        snapshot_age = None  # dated ahead of this clock: target ages cannot be told
     nearby = []
     for target in ais.get("targets", []):
         row = {key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None}

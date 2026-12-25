@@ -2829,7 +2829,8 @@ function headlineView(now = Date.now()) {
   const age = (known ? data.age_seconds : 0) + elapsed;
   const current = age * 1000 < FRESH_MS;
   const items = boatItems(data);
-  const updated = current ? `Updated ${updatedAgo(age)}.` : `Last known, checked ${updatedAgo(age)}.`;
+  const updated = !known ? "Update time unavailable."
+    : current ? `Updated ${updatedAgo(age)}.` : `Last known, checked ${updatedAgo(age)}.`;
 
   if (data.state === "clear" && !items.length && known && current) {
     const count = data.reporting_count;

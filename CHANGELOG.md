@@ -67,6 +67,15 @@ No unreleased changes.
 - **Boat Chat status.** Boat Chat no longer says all is well during a Signal K
   `warn`, `alarm` or `emergency`, while the configured bilge check is on, when a
   source cannot be read, or when nothing reports. Overdue jobs appear in status.
+  A notification in the `alert` state shows as a notice in both apps, and a
+  notification with its own value no longer hides the ones under it.
+- **Battery, clock and browser alerts.** A low primary bank stays a warning when
+  another reading is missing. A reading a bank never had is not reported as
+  missing, and without a charge sensor on the primary bank the battery card is
+  not judged. Readings dated ahead of the boat computer's clock are never shown
+  as current. Browser alerts notify for a new or worse item, not for a changing
+  number.
+  - **Verify:** compare the **Battery** card with your monitor.
 - **Boat Chat history.** Shore power history reports real changes only. Fuel
   answers give the date of the first engine data when it is more than a day into
   the period, and say when a request is capped at 365 days. "Last N hours" is
@@ -80,6 +89,9 @@ No unreleased changes.
     targets, stop mixing them in. Home Assistant history is not affected.
   - **Verify:** ask Boat Chat for your speed over ground for yesterday and
     compare it with your instruments or log.
+  - **Warning:** history written by your own Signal K plugin that does not mark
+    readings with `self` = `true` no longer appears in Boat Chat answers. The
+    data stays in InfluxDB.
 - **History indexer.** It does the cheap items first, keeps partial results and
   may run for up to 10 minutes.
 - **Boat Chat limits.** A new access or admin code needs at least 16
@@ -96,7 +108,9 @@ No unreleased changes.
   wait for 5 unbroken minutes, or 30 when the alarm keeps returning. A renewed
   alarm is not held back. You are told when an alert cannot work: a battery limit
   with no reading, an unreadable bilge or shore sensor, or a battery monitor that
-  stops. Setting the clock at start-up no longer fires alerts early.
+  stops. Setting the clock at start-up no longer fires alerts early. This also
+  covers a Home Assistant on another computer that cannot be reached, and a
+  battery alert after InfluxDB is turned off.
   - **Operational impact:** with a broken sensor or a nearly full disk you will
     start getting messages.
   - **Verify:** `sudo vesselstackctl alerts test`,

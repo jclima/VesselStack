@@ -198,7 +198,9 @@ Also in 0.20.0:
 - A task without a due date can be ticked off and edited again.
 - Boat Chat history counts only
   [your own boat](#quick-start), not other vessels your Signal K server
-  records.
+  records. **Warning:** history written by your own Signal K plugin that does
+  not mark readings with `self` = `true` no longer appears in Boat Chat answers.
+  The data stays in InfluxDB.
 - The Equipment tab accepts the same metric unit names as Boat Chat, the alerts
   job uses the same older-install bucket name, and `component_versions.py --json`
   names AIS-catcher's compose service `ais-catcher`.
@@ -212,7 +214,9 @@ Also in 0.20.0:
 - Bilge "off again" and "Shore power is back" wait for 5 unbroken minutes, or 30
   when the alarm keeps returning. A renewed alarm is not held back.
 - You are told when an alert cannot work: a battery limit with no reading, an
-  unreadable bilge or shore sensor, or a battery monitor that stops.
+  unreadable bilge or shore sensor, a Home Assistant on another computer that
+  cannot be reached, a battery alert with InfluxDB turned off, or a battery
+  monitor that stops.
 - Setting the clock at start-up no longer fires alerts early.
 
 **Operational impact:** with a broken sensor or a nearly full disk you will start
@@ -233,7 +237,13 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
   style and **Clear**.
 - It no longer says all is well during a Signal K `warn`, `alarm` or
   `emergency`, while the configured bilge check is on, when a source cannot be
-  read, or when nothing reports. Overdue jobs appear in status.
+  read, or when nothing reports. Overdue jobs appear in status. A Signal K
+  `alert` notification shows as a notice, and a notification with its own value
+  no longer hides the ones under it.
+- A low primary bank stays a warning when another reading is missing. Without a
+  charge sensor on the primary bank the battery card is not judged. Readings
+  dated ahead of the boat computer's clock are never shown as current. Browser
+  alerts notify for a new or worse item, not for a changing number.
 - Shore power history reports real changes only. Fuel answers give the date of
   the first engine data when it is more than a day into the period, and say when
   a request is capped at 365 days. "Last N hours" is correct across clock
