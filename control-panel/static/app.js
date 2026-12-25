@@ -17,7 +17,6 @@ const state = {
   poller: null,
   components: [],
   status: null,
-  systemsNeedAttention: null,
   menuOpen: null,
   componentSignature: "",
   busy: false,
@@ -519,7 +518,6 @@ function lock(force = false) {
   state.bootId = null;
   state.rollbackPath = "";
   state.componentSignature = "";
-  state.systemsNeedAttention = null;
   $("#home-measurement").textContent = "Checking…";
   $("#home-measurement-title").textContent = "Latest boat reading";
   $("#owner-setup-measurement-title").textContent = "Latest boat reading";
@@ -1517,6 +1515,7 @@ function renderApps() {
   grid.innerHTML = cards || (loading ? "" : `<p>No matching apps. Try another name or search for a task.</p>`);
   renderDockgeSetupNext();
   renderAppDetail();
+  renderOtherServices();
 }
 
 function renderAppDetail() {
@@ -1539,7 +1538,8 @@ function renderAppDetail() {
     facts.push(["Boat dashboard", "If you set up the optional Signal K dashboard, open Home Assistant and choose your boat’s name in the sidebar."]);
   }
   facts.push(["Backups",item.backup]);
-  const settings = item.section ? `<button type="button" data-app-settings="${escapeHtml(item.section)}">Settings</button>` : "";
+  const section = item.id === "boat-chat" ? "AI provider" : item.section;
+  const settings = section ? `<button type="button" data-app-settings="${escapeHtml(section)}">Settings</button>` : "";
   const problem = (item.detail === "failed" ? "This app stopped unexpectedly. Check recent events before starting it again." : item.detail) || (detail?.health === "Unhealthy" ? "The app failed its health check. Review recent events before restarting." : "");
   root.innerHTML = `<button type="button" class="quiet app-back" data-app-close>‹ Back to ${state.apps.view === "store" ? "App Store" : "installed apps"}</button>
     <div class="app-card-top">${appIcon(item.id)}<div><p>${escapeHtml(item.category)}${version}</p>
@@ -2108,27 +2108,17 @@ function softwareSummary() {
 }
 
 function renderBand() {
-  const enabled = visibleComponents().filter((item) => item.status !== "disabled");
-  const stopped = enabled.filter((item) => item.status === "stopped");
-  const unknown = enabled.filter((item) => !["running", "stopped"].includes(item.status));
-  const leftovers = visibleComponents().filter((item) => item.still_running);
-  let services;
-  if (!state.components.length) services = { tone: "plain", value: "Loading…", sub: "" };
-  else if (stopped.length) services = { tone: "warn", value: `${stopped.length} of ${enabled.length} stopped`, sub: stopped.map((item) => item.label).join(", ") + (unknown.length ? ` · status unknown for ${unknown.map((item) => item.label).join(", ")}` : "") };
-  else if (unknown.length) services = { tone: "warn", value: "Status unknown", sub: unknown.map((item) => item.label).join(", ") };
-  else if (leftovers.length) services = { tone: "warn", value: "Still running after you turned them off", sub: leftovers.map((item) => item.label).join(", ") };
-  else services = { tone: enabled.length ? "good" : "plain", value: enabled.length ? `${enabled.length} running` : "None enabled", sub: "" };
   let backup = backupSummary();
   let software = softwareSummary();
   if (state.connection === "disconnected") {
     const lastKnown = (item) => ({ ...item, tone: "plain", value: `Last known: ${item.value}` });
-    [services, backup, software] = [services, backup, software].map(lastKnown);
+    [backup, software] = [backup, software].map(lastKnown);
   }
-  const icons = { services: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01M10 7.5h7M10 16.5h7"/></svg>', backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
-  const actions = { services: '<button type="button" class="linklike" data-systems-open>Details <span aria-hidden="true">→</span></button>', backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
+  const icons = { backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
+  const actions = { backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
   const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${icons[id] || ""}<span>${key}</span></span><span class="band-detail"><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${escapeHtml(item.sub || "")}</span></span>${actions[id] || ""}</div>`;
   const band = $("#band");
-  const desired = `${cell("services", "Systems", services)}${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
+  const desired = `${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
   const updateCell = (selector, item) => {
     const current = band.querySelector?.(selector);
     if (!current) return false;
@@ -2146,7 +2136,6 @@ function renderBand() {
   const existing = band.querySelector?.("[data-band-cell]");
   if (!existing) band.innerHTML = desired;
   else {
-    updateCell('[data-band-cell="services"]', services);
     updateCell('[data-band-cell="backup"]', backup);
     updateCell('[data-band-cell="software"]', software);
   }
@@ -2197,22 +2186,26 @@ function renderComponents(components, force = false) {
   state.components = components || [];
   const list = visibleComponents();
   const signature = JSON.stringify([list, state.menuOpen]);
-  const needsAttention = list.some((item) => item.still_running || !["running", "disabled"].includes(item.status));
-  if (needsAttention !== state.systemsNeedAttention) {
-    $("#systems").open = needsAttention;
-    state.systemsNeedAttention = needsAttention;
-  }
-  $("#systems-summary").textContent = needsAttention ? "Check your systems"
-    : list.some((item) => item.status === "running") ? "All systems running" : "Systems";
+  renderServiceLine();
   renderBand();
   if (signature === state.componentSignature && !force) return;
   state.componentSignature = signature;
   const active = document.activeElement?.dataset?.fk;
-  $("#component-grid").innerHTML = list.map(componentCard).join("");
+  renderOtherServices();
   const focusKey = state.pendingFocus || active;
   state.pendingFocus = null;
   if (focusKey) $(`[data-fk="${focusKey}"]`)?.focus();
   if (state.busy) setBusy(true);
+}
+
+// Services with no app entry (or with no Start there, because their status is unknown) keep their card under Apps.
+function renderOtherServices() {
+  const { items, view, selected, loading } = state.apps;
+  const covered = new Set(items.filter((item) => item.status !== "external").map((item) => item.id));
+  const others = visibleComponents().filter((item) => !covered.has(item.id) || item.status === "unknown");
+  $("#other-services").hidden = !others.length || Boolean(selected) || view !== "installed" || (loading && !items.length);
+  $("#component-grid").innerHTML = others.map(componentCard).join("");
+  if (state.busy) $$("#component-grid button").forEach((button) => { button.disabled = true; });
 }
 
 function jumpToConfiguration(sectionName) {
@@ -5112,12 +5105,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-$("#systems")?.addEventListener("toggle", () => {
-  const systems = $("#systems");
-  if (!systems?.open && document.activeElement === $("#systems-summary")) {
-    setTimeout(() => $("[data-systems-open]")?.focus(), 0);
-  }
-});
 $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydown", (event) => {
   if (compactTabs?.matches) return;
   const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -5130,17 +5117,11 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], [data-systems-open], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
   if (!target) return;
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
-  else if (target.hasAttribute("data-systems-open")) {
-    $("#systems").open = true;
-    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    $("#systems").scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
-    $("#systems-summary").focus({ preventScroll: true });
-  }
   else if (target.dataset.tabLink) {
     selectTab(target.dataset.tabLink, { focus: true });
     if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);

@@ -27,6 +27,7 @@ class FakeEl {
 }
 class FakeText { constructor(text) { this.nodeType = 3; this.data = String(text); } get textContent() { return this.data; } }
 const allText = (element) => element.textContent;
+const serviceText = () => node('#service-line').children.map((part) => part.textContent).join('|');
 const makeNode = () => ({
   value: '', checked: false, disabled: false, textContent: '', hidden: false, className: '', innerHTML: '', dataset: {}, open: false,
   classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
@@ -102,12 +103,20 @@ assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
 ['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
-assert.match(html, /id="home-measurement"[\s\S]*id="band"[\s\S]*<details id="systems">/);
+assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"[\s\S]*id="band"/);
+assert.doesNotMatch(html.slice(html.indexOf('<section id="home"'), html.indexOf('<section id="apps"')), /component-grid|id="systems"/, 'Home has no service grid');
+assert.match(html.slice(html.indexOf('<section id="apps"')), /id="other-services"[\s\S]*id="component-grid"/);
+// The fake page answers any selector, so check here that every id the scripts look up really exists.
+{
+  const scripts = appSource + fs.readFileSync('control-panel/static/owner-setup.js', 'utf8') + fs.readFileSync('control-panel/static/first-run.js', 'utf8');
+  const looked = new Set([...scripts.matchAll(/\$\("#([A-Za-z][\w-]*)/g)].map((match) => match[1]));
+  const missing = [...looked].filter((id) => !id.startsWith("setting-") && !new RegExp(`id(="|: ")${id}"`).test(html + scripts) && !scripts.includes(`.id = "${id}"`));
+  assert.deepEqual(missing, [], 'no script looks up an id that nothing creates');
+}
 assert.match(html, /id="home-title"[^>]*>Home<\/h1>/);
 assert.doesNotMatch(html, /home-apps-shortcut/);
 assert.match(appSource, /#home-title"\)\.textContent = data\.boat_name \|\| "Home"/);
 assert.match(appSource, /class="band-icon"/);
-assert.match(appSource, /data-systems-open/);
 assert.doesNotMatch(html + appSource, /component-search|data-component-filter|component-note|lan all|—/);
 assert.match(html, /Sign out and forget this device/);
 assert.match(html, /<p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account./);
@@ -662,6 +671,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     { id: 'ais-catcher', label: 'AIS-catcher', description: 'AIS', section: 'AIS receiver', manageable: false, enabled: true, state: 'unknown', status: 'unknown' },
     { id: 'control-panel', label: 'Control Panel', status: 'running' },
   ];
+  const appsBefore = ui.state.apps.items; ui.state.apps.items = [];
   ui.renderComponents(comps, true);
   const grid = node('#component-grid').innerHTML;
   assert.match(grid, /<h3>AIS-catcher<\/h3>/); assert.match(grid, /<h3>Telegram chat bot<\/h3>/); assert.match(grid, /<h3>SocketCAN<\/h3>/);
@@ -674,12 +684,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.doesNotMatch(grid, /data-verb="remove"[^>]*>Remove/, 'no Remove button, only the menu');
   assert.match(grid, /aria-label="More actions for Grafana"/);
   assert.doesNotMatch(grid, /aria-label="More actions for (Telegram|SocketCAN|AIS)/, 'only core services can be disabled');
-  assert.equal(node('#systems').open, true);
-  assert.equal(node('#systems-summary').textContent, 'Check your systems');
-  node('#systems').open = false;
+  assert.equal(node('#service-line').className, 'service-line warn');
   ui.renderComponents(comps);
-  assert.equal(node('#systems').open, false, 'polling respects a manual collapse');
-  assert.match(node('#band').innerHTML, /1 of 3 stopped/);
+  assert.match(serviceText(), /is stopped/);
   ui.state.menuOpen = 'grafana'; ui.renderComponents(comps, true);
   assert.match(node('#component-grid').innerHTML, /removes its container and marks it disabled/, 'the menu explains what Disable does');
   ui.state.menuOpen = null;
@@ -690,12 +697,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.renderComponents([{ id: 'socketcan', label: 'SocketCAN', manageable: false, enabled: true, state: 'active', status: 'running' }], true);
   assert.doesNotMatch(node('#component-grid').innerHTML, /Add component|Remove|Retry removal|data-verb="add"/, 'hardware never offers membership actions');
   ui.renderComponents([{ id: 'a', label: 'A', status: 'running' }, { id: 'b', label: 'B', status: 'running' }], true);
-  assert.equal(node('#systems-summary').textContent, 'All systems running');
-  assert.equal(node('#systems').open, false);
-  assert.match(node('#band').innerHTML, /2 running/);
-  node('#systems').open = true;
+  assert.equal(node('#service-line').className, 'service-line good');
+  assert.match(serviceText(), /All 2 services are running/);
   ui.renderComponents(ui.state.components);
-  assert.equal(node('#systems').open, true, 'polling respects a manual expansion');
 
   // Existing Signal K is an external, read-only component. Its status is
   // intentionally distinct from managed service actions and labels.
@@ -710,13 +714,24 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(external, /Alerts[\s\S]*Turn on in Settings/);
   assert.match(external, /data-configure-section="Configure"/);
   assert.doesNotMatch(external, /data-verb="(?:start|stop|restart|add|remove|update)"|data-more=/);
-  assert.equal(node('#systems-summary').textContent, 'All systems running');
-  assert.doesNotMatch(node('#band').innerHTML, /stopped/);
+  assert.equal(node('#service-line').className, 'service-line good');
+  assert.doesNotMatch(serviceText(), /stopped/);
   ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'unknown', description: 'Signal K could not be verified.', section: 'Configure' }], true);
   external = node('#component-grid').innerHTML;
   assert.match(external, /status unknown">Not verified/);
   assert.match(external, /data-configure-section="Configure"/);
-  assert.equal(node('#systems-summary').textContent, 'Check your systems');
+  assert.equal(node('#service-line').className, 'service-line warn');
+
+  // Apps carries the services that have an app entry; the rest, and any without a Start there, keep a card.
+  Object.assign(ui.state.apps, { view: 'installed', selected: null, loading: false });
+  ui.state.apps.items = [{ id: 'grafana', status: 'stopped' }, { id: 'signalk', status: 'external' }, { id: 'influxdb', status: 'unknown' }];
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped' }, { id: 'signalk', label: 'Signal K (Docker)', status: 'running' },
+    { id: 'influxdb', label: 'InfluxDB', status: 'unknown' }, { id: 'firewall', label: 'Network firewall', status: 'running' }], true);
+  const others = node('#component-grid').innerHTML;
+  assert.doesNotMatch(others, /<h3>Grafana<\/h3>/);
+  assert.match(others, /<h3>Signal K \(Docker\)<\/h3>[\s\S]*<h3>InfluxDB<\/h3>[\s\S]*<h3>Network firewall<\/h3>/);
+  assert.equal(node('#other-services').hidden, false);
+  ui.state.apps.items = [];
 
   // Rendered diagnostics never expose raw systemctl text, regardless of which
   // server field supplied it; deliberate safe messages remain unchanged.
@@ -731,6 +746,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#component-grid').innerHTML, /VesselStack could not check this system/);
   ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'stopped', detail: 'This system is not installed.' }], true);
   assert.match(node('#component-grid').innerHTML, /This system is not installed\./);
+  ui.state.apps.items = appsBefore;
 
   // ---- result banner -----------------------------------------------------------
   ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }];
@@ -853,7 +869,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(node('#toast-close').hidden, false, 'error toast offers a dismiss button');
   ui.toast('Fine'); assert.equal(node('#toast-close').hidden, true);
   assert.match(css, /#toast button\{min-height:44px/, 'toast Dismiss is a 44px target');
-  assert.match(css, /#systems>summary\{[^}]*min-height:56px/, "Systems summary has a large touch target");
 
   // ---- updates --------------------------------------------------------------
   ui.state.busy = false; ui.state.installedVersion = '0.6.0'; ui.state.releaseChecked = false; ui.state.releases = [];
