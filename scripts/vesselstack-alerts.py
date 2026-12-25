@@ -159,6 +159,13 @@ class Io:
     def monotonic(self) -> float:
         return time.monotonic()
 
+    def uptime(self) -> float:
+        """Seconds since boot, including suspend. Unlike now(), it does not jump when the clock is set."""
+        try:
+            return time.clock_gettime(time.CLOCK_BOOTTIME)
+        except (AttributeError, OSError):
+            return time.monotonic()
+
     def euid(self) -> int:
         return os.geteuid()
 
@@ -329,6 +336,29 @@ def parse_iso(value: Any) -> float | None:
         return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
     except ValueError:
         return None
+
+
+class Clock:
+    """Boot-relative stamps kept beside the wall-clock strings in the state. A hold or repeat timed with them cannot
+    be shortened by the clock stepping, and a stamp made in another boot is ignored."""
+
+    def __init__(self, io: Io):
+        self.boot, self.up = io.boot_id(), io.uptime()
+
+    def mark(self, holder: dict[str, Any], name: str) -> None:
+        holder[name] = [self.boot, self.up]
+
+    def age(self, holder: dict[str, Any], name: str) -> float | None:
+        """Seconds since mark(); None when there is no usable stamp from this boot."""
+        stamp = holder.get(name)
+        if isinstance(stamp, list) and len(stamp) == 2 and stamp[0] == self.boot and isinstance(stamp[1], (int, float)) and stamp[1] <= self.up:
+            return self.up - stamp[1]
+        return None
+
+
+def announced_to_owner(entry: dict[str, Any]) -> bool:
+    """The owner has received this alert. `delivered` outlives the reboot that blanks `last_sent`."""
+    return bool(entry.get("last_sent") or entry.get("delivered"))
 
 
 # ---------------------------------------------------------------- Telegram
@@ -587,6 +617,7 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     events: list[tuple[str, str]] = []  # (dedupe key, text)
     families: set[str] = set()
     known_down: set[str] | None = None
+    clock = Clock(io)
     # Only the component-down and stale-data checks pause during a backup (the stack is stopped on purpose).
     paused = io.backup_running()
     alerts_state = state["alerts"]
@@ -639,14 +670,17 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                     short = battery_short(akey.split(":", 1)[1])
                     if akey.split(":", 1)[1] in volts:
                         entry.pop("missing_since", None)
+                        entry.pop("missing_up", None)
                         continue
                     keep(akey)  # no reading: the low-battery alert stays as it is, and keeps repeating
-                    since = parse_iso(entry.get("missing_since"))
-                    if since is None:
-                        since = now
-                        entry["missing_since"] = iso(now)
-                    if now - since >= stale_min * 60:
-                        conds[f"battery-missing:{akey.split(':', 1)[1]}"] = Cond(
+                    missing_for = clock.age(entry, "missing_up")
+                    if parse_iso(entry.get("missing_since")) is None or missing_for is None:
+                        entry.setdefault("missing_since", iso(now))
+                        clock.mark(entry, "missing_up")
+                        missing_for = 0.0
+                    missing_key = f"battery-missing:{akey.split(':', 1)[1]}"
+                    if missing_for >= stale_min * 60 or missing_key in alerts_state:
+                        conds[missing_key] = Cond(
                             True, f"Battery '{short}' data is missing: no voltage reading for over {stale_min} minutes, so the low-battery alert cannot be updated.",
                             f"Battery '{short}' voltage readings are back.")
                 for akey in list(alerts_state):
@@ -664,10 +698,17 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 if known:
                     seen = parse_iso(state.get("last_data_at"))
                     if newest is not None:
+                        if seen is not None and int(newest) > seen:
+                            clock.mark(state, "data_up")
                         seen = max(newest, seen or 0)
                         state["last_data_at"] = iso(seen)
                     age = now - seen if seen is not None else float(window * 60)
-                    conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
+                    # A clock set forward makes old points look older than they are: a new alert also needs the boat
+                    # computer to have been up, and the data to have been stuck, for that long.
+                    seen_for = clock.age(state, "data_up")
+                    proven = min(age, clock.up, age if seen_for is None else seen_for)
+                    if age <= stale_min * 60 or proven > stale_min * 60 or "stale" in alerts_state:
+                        conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
 
     entity_404 = state.get("entity_404")
     if not isinstance(entity_404, dict):
@@ -736,6 +777,8 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             keep("resume-pending")
         else:
             age = io.resume_pending_age(now)
+            if age is not None and "resume-pending" not in alerts_state:
+                age = min(age, clock.up)   # a clock set forward must not age the record past the limit
             conds["resume-pending"] = Cond(age is not None and age >= RESUME_PENDING_AFTER_S, RESUME_PENDING_TEXT,
                                            "VesselStack was started again after the interrupted backup or restart.")
 
@@ -796,6 +839,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     state = load_state(state_path)
     now = io.now()
     clamp_state(state, now)
+    clock = Clock(io)
+    if not isinstance(state.get("announced_up"), dict):
+        state["announced_up"] = {}
     deadline = io.monotonic() + RUN_DEADLINE_S
     probes, telegram = Probes(io, settings, deadline), Telegram(io, settings, scrub, log)
     repeat = positive_int(settings.get("ALERT_REPEAT_MINUTES", "60"), 60) * 60
@@ -840,6 +886,8 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
             if key.startswith("boot:"):
                 state["boot_id"] = key.split(":", 1)[1]
                 for entry in state["alerts"].values():
+                    if entry.get("last_sent"):
+                        entry["delivered"] = True
                     entry["last_sent"] = ""
                 state["announced"] = {}     # a reboot re-announces active alerts at once
             save_state(state_path, state)
@@ -850,33 +898,50 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         if cond.keep:
             if entry is None:
                 continue
+            if not (announced_to_owner(entry) or entry.get("attempted_at")):
+                continue   # still being held: only a reading can raise it, never "cannot tell"
             cond = Cond(True, entry.get("message", key), "", 0)
         elif cond.active:
             if entry is None:
                 entry = state["alerts"][key] = {"first_seen": iso(now), "last_sent": "", "message": cond.text}
-            elif entry.pop("clearing", False):
-                entry["first_seen"], entry["last_sent"] = iso(now), ""   # re-activated after a failed clear: start over
+            elif entry.pop("clearing", False):   # re-activated after a failed clear: start over
+                entry["first_seen"], entry["last_sent"] = iso(now), ""
+                for name in ("delivered", "attempted_at", "first_up", "last_up"):
+                    entry.pop(name, None)
             entry["message"] = cond.text
         if cond.active:
-            first = parse_iso(entry["first_seen"]) or now
-            last = parse_iso(entry.get("last_sent"))
-            if key.startswith("down:") and now - first >= cond.hold:
+            held_for = clock.age(entry, "first_up")
+            if held_for is None:
+                clock.mark(entry, "first_up")
+                held_for = 0.0
+            ready = announced_to_owner(entry) or bool(entry.get("attempted_at")) or held_for >= cond.hold
+            if not ready:
+                continue
+            if key.startswith("down:"):
                 held_down = True
-            if (key.endswith("-auth") or key in ("influx-query", "resume-pending")) and now - first >= cond.hold:
+            if key.endswith("-auth") or key in ("influx-query", "resume-pending"):
                 held_auth = True     # a held "cannot read the sensor / InfluxDB" alert (credentials or unusable query)
-            if now - first >= cond.hold and (last is None or now - last >= repeat):
+            last = parse_iso(entry.get("last_sent"))
+            if last is not None:
+                since_sent = clock.age(entry, "last_up")
+                if (now - last if since_sent is None else since_sent) < repeat:
+                    continue
+            else:
                 prior = parse_iso(state["announced"].get(key))
-                if last is None and prior is not None and now - prior < MIN_REANNOUNCE_S:
-                    pass     # a cycling condition: announced moments ago, wait before announcing it again
-                else:
-                    entry["attempted_at"] = entry.get("attempted_at") or iso(now)
-                    if deliver(cond.text):
-                        entry["last_sent"] = iso(now)
-                        if last is None:
-                            state["announced"][key] = iso(now)
-                        save_state(state_path, state)
+                if prior is not None:
+                    since_announced = clock.age(state["announced_up"], key)
+                    if (now - prior if since_announced is None else since_announced) < MIN_REANNOUNCE_S:
+                        continue     # a cycling condition: announced moments ago, wait before announcing it again
+            entry["attempted_at"] = entry.get("attempted_at") or iso(now)
+            if deliver(cond.text):
+                entry["last_sent"], entry["delivered"] = iso(now), True
+                clock.mark(entry, "last_up")
+                if last is None:
+                    state["announced"][key] = iso(now)
+                    clock.mark(state["announced_up"], key)
+                save_state(state_path, state)
         elif entry is not None:
-            if entry.get("last_sent"):
+            if announced_to_owner(entry):
                 entry["clearing"] = True
                 if deliver(cond.clear):
                     del state["alerts"][key]
@@ -896,6 +961,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     for key in list(state["announced"]):
         if (parse_iso(state["announced"][key]) or 0) < now_cut:
             del state["announced"][key]
+    for key in list(state["announced_up"]):
+        if key not in state["announced"]:
+            del state["announced_up"][key]
 
     protected = {key for key, _ in events}
     for key in sorted(done, key=lambda k: parse_iso(done[k]) or 0, reverse=True)[50:]:

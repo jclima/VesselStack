@@ -36,6 +36,7 @@ class FakeIo(alerts.Io):
         self.heartbeat_error = False
         self.resume_file = None      # a Path for the real Io.resume_pending_age; None = no record
         self.mono = 0.0
+        self.up = 1_000_000.0        # seconds since boot; Harness.run() advances it with the clock, a clock step does not
         self.http_cost = 0.0
         self.uid = 1000
         self.ha_error = False
@@ -48,6 +49,9 @@ class FakeIo(alerts.Io):
 
     def monotonic(self):
         return self.mono
+
+    def uptime(self):
+        return self.up
 
     def euid(self):
         return self.uid
@@ -148,6 +152,7 @@ class Harness:
 
     def run(self, advance=0, **extra):
         self.io.clock += advance
+        self.io.up += advance
         merged = settings(**{**self.extra, **extra})
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -1057,3 +1062,55 @@ class AlertTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClockAndRebootTests(unittest.TestCase):
+    def test_clock_step_does_not_fire_a_hold_early(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.io.voltage = 11.0
+        h.run()
+        h.io.clock += 6 * 3600                                # NTP sets the clock; no real time passes
+        h.run(60)
+        self.assertEqual(h.texts(), [])
+        h.run(60)
+        self.assertEqual(len(h.texts()), 1)
+
+    def test_clock_step_at_boot_raises_no_component_or_stale_alert(self):
+        h = Harness(self)
+        h.io.up = 120.0
+        h.io.influx_up = False
+        h.run()
+        h.io.clock += 6 * 3600
+        h.run(60)
+        self.assertEqual(h.texts(), [])
+        h.io.influx_up, h.io.point_age = True, 6 * 3600       # points stamped before the step look six hours old
+        h.run(60)
+        self.assertEqual(h.texts(), [])
+
+    def test_a_pending_hold_restarts_after_a_reboot(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.io.voltage = 11.0
+        h.run()
+        h.io.boot, h.io.up = "boot-2", 130.0
+        h.run(3600)
+        self.assertFalse(any("is low" in t for t in h.texts()))
+        h.run(120)
+        self.assertTrue(any("is low" in t for t in h.texts()))
+
+    def test_unreadable_state_does_not_raise_a_held_alert(self):
+        h = Harness(self, ALERT_SHORE_POWER_ENTITY="binary_sensor.shore", HOME_ASSISTANT_TOKEN="t-12345")
+        h.io.ha = {"binary_sensor.shore": "off"}
+        h.run()
+        h.io.ha_error = True
+        h.run(30)
+        self.assertFalse(any("Shore power lost" in t for t in h.texts()))
+
+    def test_delivered_alert_is_not_called_undelivered_after_a_reboot(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.io.voltage = 11.0
+        h.run()
+        h.run(120)
+        h.io.boot, h.io.up, h.io.voltage = "boot-2", 130.0, 13.0
+        h.run(600)
+        self.assertFalse(any("could not be delivered" in t for t in h.texts()), h.texts())
+        self.assertTrue(any("recovered" in t for t in h.texts()), h.texts())
