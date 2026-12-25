@@ -38,7 +38,7 @@ class El {
   getBoundingClientRect() { return {top: this.top ? this.top() : 0}; }
 }
 
-function boot({visible = true, confirm = true} = {}) {
+function boot({visible = true} = {}) {
   const nodes = new Map();
   const node = id => nodes.get(id) || nodes.set(id, new El()).get(id);
   const documentListeners = {};
@@ -56,14 +56,15 @@ function boot({visible = true, confirm = true} = {}) {
   const store = () => { const map = new Map(); return {getItem: k => map.has(k) ? map.get(k) : null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k)}; };
   const intervals = new Map(); let timerId = 0;
   const requests = [];
+  const timeouts = new Map();
   const replies = {};
   const context = {
     document, sessionStorage: store(), localStorage: store(), console,
     location: {hash: '', search: '', pathname: '/', hostname: 'boat.test', protocol: 'http:'}, history: {replaceState() {}},
     navigator: {userAgent: 'test'}, crypto: {randomUUID: () => 'id'}, URL, URLSearchParams, Headers, Intl, Date,
     AbortController, AbortSignal: {timeout: () => undefined}, FormData: class { entries() { return []; } },
-    matchMedia: () => ({matches: false, addEventListener() {}}), addEventListener() {}, confirm: () => confirm,
-    setTimeout: (fn, ms) => ms <= 60 ? setImmediate(fn) : ++timerId, clearTimeout() {},
+    matchMedia: () => ({matches: false, addEventListener() {}}), addEventListener() {}, confirm: () => { throw new Error('no browser dialog expected'); },
+    setTimeout: (fn, ms) => { if (ms <= 60) return setImmediate(fn); timeouts.set(++timerId, {fn, ms}); return timerId; }, clearTimeout: id => timeouts.delete(id),
     setInterval: (fn, ms) => { intervals.set(++timerId, {fn, ms}); return timerId; }, clearInterval: id => intervals.delete(id),
     fetch: (url, init = {}) => {
       requests.push({url, init});
@@ -84,7 +85,7 @@ function boot({visible = true, confirm = true} = {}) {
   vm.createContext(context);
   vm.runInContext(source + `\nthis.__ui = {loadBoatStatus, fetchStatus, showStatus, signOutView, renderBoatStatus, ageText, ask, showView, loadInsights,
     addFeedbackControls, get polling() { return pollTimers.length; }};`, context);
-  return {ui: context.__ui, node, requests, replies, intervals, document, documentListeners, messages};
+  return {ui: context.__ui, node, requests, replies, intervals, timeouts, document, documentListeners, messages};
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -290,7 +291,7 @@ const tests = {
       maintenance: [{title: 'Check chain', due_status: 'none'}, {title: 'Impeller', due_status: 'overdue'}],
       ais: {target_count: 2, targets: [{name: 'Sample A', distance_nm: 1, bearing_deg: 10, position_age_minutes: 40, position_stale: true},
         {name: 'Sample B', distance_nm: 2, bearing_deg: 20}]},
-      position: {label: '0.00000, 0.00000'}}});
+      position: {label: '0.00000, 0.00000', age_seconds: 190, stale: false}}});
     await app.ui.loadInsights();
     const content = app.node('#insights-content');
     assert.deepEqual(content.children.map(c => c.children[0].textContent.split(' · ')[0]),
@@ -301,14 +302,60 @@ const tests = {
     assert.match(text, /position age not reported/);
     assert.match(text, /From readings saved under 1 min ago/);
   },
-  async 'clear asks first'() {
-    for (const confirm of [false, true]) {
-      const app = boot({confirm}); await settle();
-      app.replies['/api/chat'] = () => ({body: {answer: 'Fictional answer.'}});
-      await app.ui.ask('Question');
-      await app.node('#clear-chat').fire('click');
-      assert.equal(/Fictional answer/.test(app.messages.textContent), !confirm);
-    }
+  async 'your position shows the age of its own fix'() {
+    const app = await show();
+    const card = async position => {
+      app.replies['/api/insights'] = () => ({body: {status: status(), alerts: [], maintenance: [], ais: {targets: []},
+        position: {label: '0.00000, 0.00000', ...position}}});
+      await app.ui.loadInsights();
+      return app.node('#insights-content').children.at(-1);
+    };
+    const marks = element => element.all(c => c.className === 'due-badge').map(c => c.textContent);
+    const fresh = await card({age_seconds: 190, stale: false});
+    assert.match(fresh.textContent, /Position 3 min ago/);
+    assert.deepEqual(marks(fresh), []);
+    const old = await card({age_seconds: 2400, stale: true});
+    assert.match(old.textContent, /Position 40 min ago +Old/);
+    assert.deepEqual(marks(old), ['Old']);
+    const unknown = await card({age_seconds: null, stale: true});
+    assert.match(unknown.textContent, /Position age not reported/);
+    assert.deepEqual(marks(unknown), []);
+    assert.doesNotMatch(unknown.textContent, /time of the position fix/);
+  },
+  async 'clear needs a second press, which lapses and is dropped with the menu'() {
+    const app = boot(); await settle();
+    const button = app.node('#clear-chat'), menu = app.node('#chat-more');
+    const cleared = () => app.requests.filter(r => r.url === '/api/session/clear').length;
+    const armed = () => [...app.timeouts.values()].filter(t => t.ms === 5000);
+    app.replies['/api/chat'] = () => ({body: {answer: 'Fictional answer.'}});
+    await app.ui.ask('Question');
+    const press = async () => { menu.open = true; await button.fire('click'); await settle(); };
+    await press();
+    assert.equal(button.textContent, 'Confirm clear');
+    assert.equal(menu.open, true, 'the menu stays open between presses');
+    assert.match(app.node('#sr-announcer').textContent, /Confirm clear/);
+    assert.equal(cleared(), 0);
+    armed()[0].fn();
+    assert.equal(button.textContent, 'Clear', 'lapses after 5 seconds');
+    await press();
+    assert.equal(cleared(), 0, 'a press after the lapse only arms again');
+    menu.open = false; await menu.fire('toggle');
+    assert.equal(button.textContent, 'Clear', 'closing the menu disarms');
+    assert.equal(armed().length, 0);
+    await press();
+    assert.equal(cleared(), 0);
+    await press();
+    assert.equal(cleared(), 1);
+    assert.equal(menu.open, false);
+    assert.equal(armed().length, 0);
+    assert.doesNotMatch(app.messages.textContent, /Fictional answer/);
+    await press();
+    assert.equal(cleared(), 2, 'an empty conversation clears at once');
+  },
+  async 'the composer menu is named Options and the header menu More'() {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'boat-chat', 'static', 'index.html'), 'utf8');
+    assert.match(html, /<details id="chat-more" class="chat-more">\s*<summary>Options<\/summary>/);
+    assert.match(html, /<summary aria-label="More actions">More<\/summary>/);
   },
 };
 

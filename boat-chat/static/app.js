@@ -893,7 +893,7 @@ async function loadInsights() {
     const trip=hubCard("Last trip");
     if (data.trip) { const summary=document.createElement("p"); summary.textContent=data.trip.trip_summary || `${data.trip.start_local} to ${data.trip.stop_local}`; const actions=document.createElement("div"); actions.className="trip-actions"; const askTrip=document.createElement("button"); askTrip.type="button"; askTrip.textContent="Analyze trip"; askTrip.addEventListener("click",()=>{insightsDialog.close();ask("Give me a detailed report for the last trip");}); const download=document.createElement("button"); download.type="button"; download.textContent="Download report"; download.addEventListener("click",()=>downloadTripReport(data.trip)); actions.append(askTrip,download); trip.append(summary,actions); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="No recorded trip window is available yet."; trip.appendChild(empty); }
     const position=hubCard("Your position");
-    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); age.textContent=`From readings saved ${readingAge(data.status.age_seconds)}. The time of the position fix is not reported.`; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
+    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); const fixAge=data.position.age_seconds; age.textContent=Number.isFinite(fixAge) ? `Position ${readingAge(fixAge)} ` : "Position age not reported"; if (Number.isFinite(fixAge) && data.position.stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; age.appendChild(mark); } const saved=document.createElement("p"); saved.textContent=`From readings saved ${readingAge(data.status.age_seconds)}.`; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,saved,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
     const ais=hubCard(`Nearby vessels · ${data.ais?.target_count || 0}`); addAisRadar(ais,data.ais);
     const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
@@ -1519,8 +1519,21 @@ chatMore.addEventListener("keydown", (event) => {
   if (event.key === "Escape") { chatMore.open = false; chatMore.querySelector("summary").focus(); }
 });
 document.addEventListener("pointerdown", (event) => { if (chatMore.open && !chatMore.contains(event.target)) chatMore.open = false; });
+let clearArmTimer = null;
+function disarmClear() {
+  clearTimeout(clearArmTimer); clearArmTimer = null;
+  clearButton.textContent = "Clear";
+}
+chatMore.addEventListener("toggle", () => { if (!chatMore.open) disarmClear(); });
 clearButton.addEventListener("click", () => {
-  if (conversation.length && !window.confirm("Clear this conversation?")) return;
+  if (conversation.length && !clearArmTimer) {
+    // Two-step confirmation: the second press within 5 seconds clears.
+    clearButton.textContent = "Confirm clear";
+    announce("Press Confirm clear to clear this conversation.");
+    clearArmTimer = setTimeout(disarmClear, 5000);
+    return;
+  }
+  disarmClear();
   chatMore.open = false;
   const clearedSession = sessionId;
   sessionId = createSessionId();

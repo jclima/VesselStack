@@ -6075,6 +6075,31 @@ def experience_status() -> dict[str, Any]:
     return payload
 
 
+def own_position(telemetry: dict[str, Any], now: dt.datetime) -> dict[str, Any] | None:
+    """Your boat's position for the local page, aged from the fix's own timestamp."""
+    values = telemetry.get("values") or {}
+    stamps = telemetry.get("timestamps") or {}
+    paths = ["navigation.position.latitude", "navigation.position.longitude"]
+    raw = [values.get(path) for path in paths]
+    if any(value is None for value in raw):
+        # Signal K normally reports one position object with one timestamp.
+        combined = values.get("navigation.position")
+        if not isinstance(combined, dict):
+            return None
+        raw = [combined.get("latitude"), combined.get("longitude")]
+        paths = ["navigation.position"] * 2
+    latitude, longitude = (safe_float(value) for value in raw)
+    if latitude is None or longitude is None:
+        return None
+    verdicts = [data_age.classify(stamps.get(path), now) for path in paths]
+    age = None
+    if all(verdict.state in {"fresh", "stale"} for verdict in verdicts):
+        age = max(0.0, *(verdict.age_seconds for verdict in verdicts))
+    return {"latitude": latitude, "longitude": longitude, "label": f"{latitude:.5f}, {longitude:.5f}",
+            "age_seconds": None if age is None else round(age, 1),
+            "stale": age is None or age > data_age.FRESH_SECONDS}
+
+
 def experience_insights() -> dict[str, Any]:
     runtime = profile_runtime.current()
     cached = telemetry_cache.get_summary("latest_context", "boat_status") or {}
@@ -6082,14 +6107,10 @@ def experience_insights() -> dict[str, Any]:
         return {"insights": [], "diagnostic": "Insights are unavailable until telemetry is refreshed for the current equipment profile."}
     with profile_runtime.scope(runtime=runtime):
         cached = status_snapshot(cached, runtime)
-        values = (cached.get("current_telemetry") or {}).get("values", {})
+        telemetry = cached.get("current_telemetry") or {}
         status = status_model.normalize(cached)
     alerts = status["alerts"]
-    latitude = safe_float(values.get("navigation.position.latitude"))
-    longitude = safe_float(values.get("navigation.position.longitude"))
-    position = None
-    if latitude is not None and longitude is not None:
-        position = {"latitude": latitude, "longitude": longitude, "label": f"{latitude:.5f}, {longitude:.5f}"}
+    position = own_position(telemetry, dt.datetime.now(dt.timezone.utc))
     trip = last_trip_window()
     trip_payload = None
     if trip:

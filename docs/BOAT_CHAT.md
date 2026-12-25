@@ -198,15 +198,18 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & j
 
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
   Explain, Diagnose and Checklist. **Ask** sends and **Cancel** stops a running request (requests
-  time out after 3 minutes). **More**, beside **Ask**, holds **Answer style** and **Clear**, which
-  asks before it clears the conversation. When an answer arrives, the page shows its beginning,
+  time out after 3 minutes). **Options**, beside **Ask**, holds **Answer style** and **Clear**. To
+  clear a conversation, press **Clear**, then press **Confirm clear** within 5 seconds. Closing
+  the menu cancels. An empty conversation clears at once. When an answer arrives, the page shows its beginning,
   unless you have scrolled elsewhere while waiting.
 
 - **More** holds **Connect** or **Manage connection**, **Trips & jobs**, **Questions**, **About** and
   **Settings**. **Trips & jobs** lists maintenance jobs (overdue first), the
   last trip, nearby vessels and your own position. Each vessel shows the age of its position, with
-  **Old** on a stale one. The position of your own boat shows the age of the saved readings; the
-  time of the position fix is not reported. If maintenance records cannot be read, it says so
+  **Old** on a stale one. **Your position** shows the age of your own position fix, from the older of
+  its latitude and longitude times, with **Old** when it is more than 10 minutes old. It says
+  **Position age not reported** when a time is missing, unreadable or in the future. It also shows
+  the age of the saved readings. If maintenance records cannot be read, it says so
   instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
   **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful** records feedback. **Not right** asks

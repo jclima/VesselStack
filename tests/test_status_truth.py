@@ -150,6 +150,59 @@ class StatusTruthTests(unittest.TestCase):
         self.assertTrue(shown["position_stale"])
         self.assertEqual(0.5, target["position_age_minutes"])  # the cached snapshot is not changed
 
+    def insights(self, cached):
+        with mock.patch.object(app.telemetry_cache, "get_summary", return_value=cached), \
+                mock.patch.object(app, "last_trip_window", return_value=None), \
+                mock.patch.object(app.session_store, "list_maintenance", return_value=[]):
+            return app.experience_insights()
+
+    def positioned(self, latitude_age, longitude_age):
+        now = dt.datetime.now(dt.timezone.utc)
+        cached = snapshot(profile_fingerprint=RUNTIME["fingerprint"], ais={"targets": []})
+        for axis, age in (("latitude", latitude_age), ("longitude", longitude_age)):
+            path = f"navigation.position.{axis}"
+            cached["current_telemetry"]["values"][path] = 1.5
+            if age is not None:
+                stamp = age if isinstance(age, str) else (now - dt.timedelta(seconds=age)).isoformat()
+                cached["current_telemetry"]["timestamps"][path] = stamp
+        return cached
+
+    def test_own_position_age_is_the_older_fix_and_unknown_is_old(self):
+        cases = {"fresh": ((30, 190), 190, False), "old": ((2400, 30), 2400, True),
+                 "no latitude time": ((None, 30), None, True), "no longitude time": ((30, None), None, True),
+                 "unreadable": ((30, "soon"), None, True), "slightly ahead": ((-20, -20), 0, False),
+                 "future": ((-3600, 30), None, True)}
+        for name, (ages, expected, stale) in cases.items():
+            with self.subTest(name=name):
+                position = self.insights(self.positioned(*ages))["position"]
+                self.assertEqual(stale, position["stale"])
+                if expected is None:
+                    self.assertIsNone(position["age_seconds"])
+                else:
+                    self.assertAlmostEqual(expected, position["age_seconds"], delta=5)
+
+    def test_a_cached_snapshot_does_not_make_the_position_newer(self):
+        cached = self.positioned(2400, 2400)  # saved 5 s ago, holding an older fix
+        cached["current_telemetry"]["observed_at_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        before = repr(cached)
+        position = self.insights(cached)["position"]
+        self.assertAlmostEqual(2400, position["age_seconds"], delta=5)
+        self.assertTrue(position["stale"])
+        self.assertEqual(before, repr(cached))
+
+    def test_a_signal_k_position_object_is_shown_with_its_age(self):
+        stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=190)).isoformat()
+        signalk = {"navigation": {"position": {"value": {"latitude": 1.5, "longitude": 2.5}, "timestamp": stamp}}}
+        with mock.patch.object(app, "get_signalk_self", return_value=signalk):
+            telemetry = app.current_telemetry_snapshot("position latitude longitude")
+        self.assertNotIn("age_seconds", telemetry["values"]["navigation.position"])
+        cached = snapshot(profile_fingerprint=RUNTIME["fingerprint"], ais={"targets": []})
+        cached["current_telemetry"] = telemetry
+        position = self.insights(cached)["position"]
+        self.assertEqual("1.50000, 2.50000", position["label"])
+        self.assertAlmostEqual(190, position["age_seconds"], delta=5)
+        self.assertFalse(position["stale"])
+
 
 def rows(*states):
     return [{"state": state, "last_changed": f"2026-03-{day:02d}T10:00:00+00:00"}

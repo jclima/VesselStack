@@ -2005,7 +2005,7 @@ When browser alerts are enabled, Boat Chat checks for updates while the page is 
 
 Open `http://HOST:8765`. The page opens on **Overview** (boat condition, observations, what
 needs attention and suggested actions); **Chat** is the question box. **More** holds
-**Boat Hub** (trips, position and maintenance), **Questions** and **Settings**. When an access
+**Trips & jobs** (maintenance, last trip, nearby vessels and your position), **Questions** and **Settings**. When an access
 code is required, choose **Connect** and enter it; it is kept in that browser tab only. The
 access code is `BOAT_CHAT_ACCESS_TOKEN` in `config/boat-chat.env`, and the **Admin code**
 (`BOAT_CHAT_SETTINGS_TOKEN`) authorizes changing Settings. The default `local` provider sends
