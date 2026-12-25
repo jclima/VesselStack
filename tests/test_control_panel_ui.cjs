@@ -2384,6 +2384,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(ui.headlineView(Date.now() + 11 * 60 * 1000).tone, 'unknown', 'a clear answer stops being green after ten minutes');
     assert.notEqual((await answer(reply('clear', { age_seconds: 601 }))).tone, 'clear');
     assert.notEqual((await answer(reply('clear', { age_seconds: null }))).tone, 'clear');
+    assert.equal((await answer(reply('incomplete', { age_seconds: null }))).detail, 'Update time unavailable.', 'an unknown age is not "just now"');
 
     await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
     assert.equal(title(), '4 things need attention');

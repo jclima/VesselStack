@@ -234,13 +234,15 @@ alarm. The answer is kept for 5 s. Example, with fictional data:
 | `state` | Meaning |
 |---|---|
 | `clear` | Boat Chat reports no issues, its readings are at most 10 minutes old and at least one item is reporting |
-| `attention` | At least one warning, or Boat Chat reports that something needs attention, such as an overdue maintenance job |
+| `attention` | At least one warning, or Boat Chat reports that something needs attention, such as an overdue maintenance job or a Signal K `alert` notification |
 | `incomplete` | Something is missing, unknown or old. This includes a Boat Chat that does not send `reporting_count` |
 | `not_set_up` | No status checks are set up |
 | `unavailable` | No usable answer. See `unavailable_reason` |
 
 `items` holds at most 10: warnings first, then unknowns, then notices. `severity` is `warning`,
-`unknown` or `notice` (overdue maintenance).
+`unknown` or `notice` (overdue maintenance, or a Signal K `alert` notification). `age_seconds` is `null`
+when the age is unknown, for example when the stored readings are dated ahead of the clock; the state
+is then never `clear`.
 `unavailable_reason` is `disabled` (the Boat Chat service is turned off), `unreachable`,
 `refused` (Boat Chat did not accept the access token), `timeout` (no answer in 3 s) or
 `invalid`. The panel reaches Boat Chat on loopback only, so a `BOAT_CHAT_HOST` set to one
@@ -409,7 +411,7 @@ The headline at the top answers whether the boat needs attention, from `GET /api
 | Headline | Meaning and next step |
 |---|---|
 | **Nothing needs attention** | The only green state. It says how many checks it is based on and when it was updated |
-| **N things need attention** | Up to three items with their reasons, then "and N more". The server returns at most ten, so ten reads "10 or more". **Open Boat Chat** goes to Boat Chat under Apps. The colour follows the most serious item, so an overdue job does not look like a boat fault |
+| **N things need attention** | Up to three items with their reasons, then "and N more". The server returns at most ten, so ten reads "10 or more". **Open Boat Chat** goes to Boat Chat under Apps. The colour follows the most serious item, so an overdue job or a Signal K `alert` does not look like a boat fault |
 | **Some checks are not reporting** | Readings are missing or older than 10 minutes |
 | **Nothing is being checked yet** | **Set up boat data** |
 | **Checking your boat…** | The first answer has not arrived |

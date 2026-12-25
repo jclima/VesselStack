@@ -1385,6 +1385,98 @@ class NotReportingTests(unittest.TestCase):
         h.run(60)
         self.assertEqual(self.count(h, "sensor not reporting"), 0)
 
+    def unreachable_home_assistant(self, h):
+        real = h.io.http
+
+        def down(method, url, *args):
+            if url.endswith(":8123/") and h.io.ha_error:
+                h.io.requests.append((method, url))
+                raise OSError("refused")
+            return real(method, url, *args)
+        h.io.http = down
+
+    def remote(self, **extra):
+        return Harness(self, ALERT_BILGE_ENTITY="binary_sensor.bilge", ALERT_SHORE_POWER_ENTITY="binary_sensor.shore",
+                       HOME_ASSISTANT_TOKEN="t-12345", VESSELSTACK_DISABLED_COMPONENTS="homeassistant", **extra)
+
+    def test_unreachable_home_assistant_elsewhere_is_reported_once_and_recovers(self):
+        h = self.remote()
+        h.io.ha_error = True
+        self.unreachable_home_assistant(h)
+        h.run()
+        h.run(1740)
+        self.assertEqual(h.texts(), [])
+        h.run(60)
+        h.run(60)
+        for label, entity in (("Bilge", "binary_sensor.bilge"), ("Shore power", "binary_sensor.shore")):
+            self.assertIn(f"{label} sensor not reporting: Home Assistant cannot be reached, so {entity} cannot be checked "
+                          "and this alert cannot warn you.", "\n".join(h.texts()))
+        self.assertEqual(len(h.texts()), 2)
+        self.assertEqual(sum(url.endswith(":8123/") for _m, url in h.io.requests), 4)   # one probe a run
+        h.io.ha_error, h.io.ha = False, {"binary_sensor.bilge": "off", "binary_sensor.shore": "on"}
+        h.run(60)
+        self.assertEqual(self.count(h, "is reporting again"), 2)
+
+    def test_unreadable_then_unreachable_is_one_message_and_the_repeat_is_true(self):
+        h = self.remote()
+        h.io.ha_error = True
+        h.run()
+        h.run(1800)
+        self.assertEqual(self.count(h, "although Home Assistant is answering"), 2)
+        self.unreachable_home_assistant(h)
+        h.run(60)
+        self.assertEqual(len(h.texts()), 2)
+        h.run(3600)
+        self.assertEqual(self.count(h, "cannot be reached"), 2)
+
+    def test_the_unreachable_timer_stops_for_a_backup(self):
+        h = self.remote()
+        h.io.ha_error = True
+        self.unreachable_home_assistant(h)
+        h.run()
+        h.io.down = {"vesselstack-backup.service"}
+        h.run(3600)
+        h.io.down = set()
+        h.run(60)
+        self.assertEqual(h.texts(), [])
+
+    def test_a_deadline_keeps_the_unreachable_timer_running(self):
+        h = self.remote()
+        h.io.ha_error = True
+        self.unreachable_home_assistant(h)
+        h.run()
+        real = h.io.http
+
+        def slow(method, url, *args):
+            if "/api/states/" in url:
+                h.io.mono += alerts.RUN_DEADLINE_S + 1
+            return real(method, url, *args)
+        h.io.http = slow
+        h.run(900)
+        self.assertIn("bilge", h.state()["ha_unreadable"])
+
+    def test_influxdb_turned_off_after_it_worked_is_reported(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.io.voltage = 12.8
+        h.run()
+        h.io.influx_up = False
+        off = {"VESSELSTACK_DISABLED_COMPONENTS": "influxdb"}
+        h.run(60, **off)
+        h.run(840, **off)
+        self.assertEqual(h.texts(), [])
+        h.run(60, **off)
+        h.run(60, **off)
+        self.assertEqual([t.split("\n")[0] for t in h.texts()], [
+            "Battery not reporting: a low-battery alert is set, but InfluxDB is turned off, so it cannot warn you."])
+        h.io.influx_up = True
+        h.io.voltage = None
+        h.run(3600)                      # on again with no reading: it must not still say "turned off"
+        self.assertEqual(self.count(h, "InfluxDB is turned off"), 1)
+        self.assertEqual(self.count(h, "no battery voltage is being received"), 1)
+        h.io.voltage = 12.8
+        h.run(60)
+        self.assertEqual(self.count(h, "readings are arriving"), 1)
+
     def test_nothing_configured_reports_nothing(self):
         h = Harness(self)
         h.io.ha_error = True

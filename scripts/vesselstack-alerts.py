@@ -62,6 +62,11 @@ HA_UNAUTHORIZED = object()   # ha_state(): token missing or rejected (401/403); 
 # Where the state goes while the data disk cannot be written: the unit's RuntimeDirectory, kept in memory until a reboot.
 RUNTIME_DIR = "/run/vesselstack-alerts"
 FALLBACK_NAME = "state.json"
+BATTERY_NEVER_TEXT = ("Battery not reporting: a low-battery alert is set, but no battery voltage has ever been received, "
+                      "so it cannot warn you. Check the battery monitor and Signal K.")
+BATTERY_OFF_TEXT = "Battery not reporting: a low-battery alert is set, but InfluxDB is turned off, so it cannot warn you."
+BATTERY_QUIET_TEXT = ("Battery not reporting: a low-battery alert is set, but no battery voltage is being received, "
+                      "so it cannot warn you. Check the battery monitor and Signal K.")
 STORAGE_OK_HOLD_S = 300   # saves must work for this long before "storage is working again"
 BLIND_SLOT_S, BLIND_WINDOW_S = 900, 90   # with nowhere to remember what was sent: one run in each quarter hour
 STORAGE_TEXT = ("Alert storage is failing: VesselStack cannot save its alert records on the data disk. Alerts are still "
@@ -928,15 +933,20 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             elif volts:
                 state.pop("battery_never", None)
                 conds["battery-nr"] = Cond(False, "", arriving)
-            elif never_seen and (volts is not None or "influxdb" in disabled(settings)):
+            elif (off := volts is None and "influxdb" in disabled(settings)) or (never_seen and volts is not None):
                 since = state.get("battery_never")
                 if not isinstance(since, dict):
                     since = state["battery_never"] = {}
                 if lasted(since) >= BATTERY_NEVER_HOLD_S:
-                    conds["battery-nr"] = Cond(True, "Battery not reporting: a low-battery alert is set, but no battery voltage has ever "
-                                                     "been received, so it cannot warn you. Check the battery monitor and Signal K.",
-                                               arriving)
+                    conds["battery-nr"] = Cond(True, BATTERY_OFF_TEXT if off else BATTERY_NEVER_TEXT, arriving)
+                else:
+                    keep("battery-nr")
             else:
+                if not never_seen:
+                    state.pop("battery_never", None)
+                entry = alerts_state.get("battery-nr")
+                if entry is not None and entry.get("message") == BATTERY_OFF_TEXT and "influxdb" not in disabled(settings):
+                    entry["message"] = BATTERY_QUIET_TEXT    # InfluxDB is on again: the repeat must stay true
                 keep("battery-nr")
             if volts is not None:
                 for key, value in volts.items():
@@ -1009,13 +1019,21 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     if not isinstance(ha_unreadable, dict):
         ha_unreadable = state["ha_unreadable"] = {}
 
-    def front_page_up() -> bool:
+    remote_ha = "homeassistant" in disabled(settings)   # runs on another computer: no "is down" message for it
+    remote_page: list[bool] = []   # one probe a run, shared by the bilge and shore checks
+
+    def front_page_up() -> bool | None:
+        """None: cannot tell (not probed this run)."""
         probed = conds.get("down:Home Assistant")
         if probed is not None:
             return not probed.active
-        if "homeassistant" not in disabled(settings) or probes.expired():
-            return False
-        return probes.http_up((settings.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").rstrip("/") + "/")
+        if not remote_ha:
+            return None
+        if not remote_page:
+            if probes.expired():
+                return None
+            remote_page.append(probes.http_up((settings.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").rstrip("/") + "/"))
+        return remote_page[0]
 
     for key, setting, bad, good, bad_hold, bad_text, bad_clear in (
         ("bilge", "ALERT_BILGE_ENTITY", "on", "off", BILGE_HOLD_S, "Bilge alarm: {e} is on.", "Bilge sensor {e} is off again."),
@@ -1050,16 +1068,26 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
             if current is None:
                 keep(key), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
                 # Home Assistant answering while the state stays unreadable means this alert cannot work.
-                if paused or not front_page_up():
+                page = None if paused else front_page_up()
+                if remote_ha and not paused and page is None:
+                    keep(nr)   # not probed this run: the timer goes on
+                    continue
+                if paused or not (page or remote_ha):
                     ha_unreadable.pop(key, None)
                     keep(nr)
                     continue
                 since = ha_unreadable.get(key)
                 if not isinstance(since, dict):
                     since = ha_unreadable[key] = {}
-                if lasted(since) >= HA_UNREADABLE_HOLD_S and not announced_to_owner(alerts_state.get(nr, {})):
-                    conds[nr] = Cond(True, f"{label} sensor not reporting: {entity} cannot be read although Home Assistant is answering.",
-                                     f"{label} sensor {entity} is reporting again.")
+                if lasted(since) >= HA_UNREADABLE_HOLD_S:
+                    text = (f"{label} sensor not reporting: {entity} cannot be read although Home Assistant is answering." if page else
+                            f"{label} sensor not reporting: Home Assistant cannot be reached, so {entity} cannot be checked "
+                            "and this alert cannot warn you.")
+                    if announced_to_owner(alerts_state.get(nr, {})):
+                        alerts_state[nr]["message"] = text   # no new message; the repeat says what is true now
+                        keep(nr)
+                    else:
+                        conds[nr] = Cond(True, text, f"{label} sensor {entity} is reporting again.")
                 else:
                     keep(nr)
                 continue

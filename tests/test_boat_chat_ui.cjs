@@ -85,7 +85,7 @@ function boot({visible = true} = {}) {
   vm.createContext(context);
   vm.runInContext(source + `\nthis.__ui = {loadBoatStatus, fetchStatus, showStatus, signOutView, renderBoatStatus, ageText, ask, showView, loadInsights,
     addFeedbackControls, get polling() { return pollTimers.length; }};`, context);
-  return {ui: context.__ui, node, requests, replies, intervals, timeouts, document, documentListeners, messages};
+  return {context, ui: context.__ui, node, requests, replies, intervals, timeouts, document, documentListeners, messages};
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -107,6 +107,41 @@ async function show(extra) {
 const buttons = element => element.all(c => c.tagName === 'BUTTON').map(b => b.textContent);
 
 const tests = {
+  async 'browser alerts follow what is new or worse, not a changing number'() {
+    const app = await show();
+    const sent = [];
+    const context = app.context;
+    context.Notification = class { constructor(title, options) { sent.push(options.body); } static permission = 'granted'; };
+    context.localStorage.setItem('boatChatBrowserAlerts', 'on');
+    context.localStorage.setItem('boatChatAlertSignature', 'Boat:ok|Weather risk:high');   // stored by 0.19
+    const see = async attention => {
+      app.replies['/api/insights'] = () => ({body: {status: status({attention}), alerts: [], maintenance: [], maintenance_counts: {open: 0, overdue: 0}, ais: {targets: []}}});
+      await app.ui.loadInsights();
+      return sent.length;
+    };
+    const battery = row('warning', {reason: 'Battery charge is below 20 %'});
+    assert.equal(await see([battery]), 0, 'an older stored value is a new baseline');
+    assert.equal(await see([{...battery, reason: 'Battery charge is below 9.5 %'}]), 0, 'a changing number');
+    const signalk = (...alarms) => row('warning', {label: 'Signal K alarm', reason: `${alarms[0]} and ${alarms.length - 1} more.`, alarms});
+    assert.equal(await see([battery, signalk('Alarm: fire 1')]), 1);
+    assert.match(sent[0], /Battery: Battery charge is below 20 %/);
+    assert.equal(await see([battery, signalk('Alarm: fire 1', 'Alarm: fire 2')]), 2, 'a second alarm');
+    assert.equal(await see([battery, signalk('Alarm: fire 1', 'Alarm: fire 2', 'Warn: depth')]), 3, 'a third');
+    assert.equal(await see([battery, signalk('Alarm: fire 1', 'Alarm: fire 2')]), 3, 'one cleared');
+    assert.equal(await see([battery, signalk('Alarm: fire 7')]), 3, 'another cleared');
+    assert.equal(await see([battery, signalk('Emergency: fire 7')]), 4, 'worse');
+    assert.equal(await see([battery, row('notice', {label: 'Maintenance', reason: '1 job is overdue'})]), 4, 'notices do not notify');
+    app.replies['/api/insights'] = () => ({body: {insights: [], diagnostic: 'Readings are being refreshed.'}});
+    await app.ui.loadInsights();
+    assert.equal(await see([battery]), 4, 'a reply without a status keeps the last set');
+    assert.equal(await see([battery, row('unknown', {label: 'Fuel'})]), 5);
+  },
+  async 'a Signal K alert is one thing to look at, without a jobs button'() {
+    const app = await show({all_clear: false, condition: 'Needs attention', attention: [row('notice', {label: 'Signal K notice', reason: 'Alert: sample.', prompt: 'Show active warnings'})]});
+    assert.equal(headline(app), '1 thing needs attention');
+    assert.equal(tone(app), 'notice');
+    assert.deepEqual(buttons(app.node('#owner-attention')), ['Explain']);
+  },
   async 'all clear is the only green state'() {
     const app = await show();
     assert.equal(headline(app), 'Nothing needs attention');

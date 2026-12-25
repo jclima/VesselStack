@@ -829,16 +829,28 @@ async function saveMaintenance(task) {
   loadBoatStatus();
 }
 
-function alertSignature(data) {
-  return (data.alerts || []).filter((item)=>["warning", "danger", "unknown"].includes(item.severity)).map((item)=>`${item.label}:${item.value}`).sort().join("|");
+function alertItems(data) {
+  return data.status.attention.filter((item)=>["warning", "unknown"].includes(item.severity));
+}
+
+// One entry per thing needing attention, with numbers blanked so a changing value is not news.
+function alertSignature(items) {
+  const counts = new Map();
+  return items.flatMap((item)=>(item.alarms || [item.reason]).map((text)=>{
+    const entry = `${item.label}|${item.severity}|${text}`.replace(/\d+(?:\.\d+)?/g, "#");
+    counts.set(entry, (counts.get(entry) || 0) + 1);
+    return `${entry}|${counts.get(entry)}`; // two alarms that differ only by number are still two
+  }));
 }
 
 function processProactiveAlerts(data) {
-  const signature=alertSignature(data); const previous=localStorage.getItem("boatChatAlertSignature");
-  localStorage.setItem("boatChatAlertSignature",signature);
-  if (previous !== null && signature && signature !== previous && localStorage.getItem("boatChatBrowserAlerts")==="on" && Notification.permission==="granted") {
-    const warnings=(data.alerts || []).filter((item)=>["warning", "danger", "unknown"].includes(item.severity));
-    new Notification("Boat Chat alert",{body:warnings.map((item)=>`${item.label}: ${item.value}`).join(" · "),tag:"boat-health",renotify:true});
+  if (!Array.isArray(data?.status?.attention)) return; // no status: keep what was last seen
+  const items=alertItems(data); const signature=alertSignature(items);
+  let previous=null;
+  try { previous=JSON.parse(localStorage.getItem("boatChatAlertSignature")); } catch { /* stored by an older release */ }
+  localStorage.setItem("boatChatAlertSignature",JSON.stringify(signature));
+  if (Array.isArray(previous) && signature.some((entry)=>!previous.includes(entry)) && localStorage.getItem("boatChatBrowserAlerts")==="on" && Notification.permission==="granted") {
+    new Notification("Boat Chat alert",{body:items.map((item)=>`${item.label}: ${item.reason}`).join(" · "),tag:"boat-health",renotify:true});
   }
 }
 
@@ -893,7 +905,7 @@ async function loadInsights() {
     const trip=hubCard("Last trip");
     if (data.trip) { const summary=document.createElement("p"); summary.textContent=data.trip.trip_summary || `${data.trip.start_local} to ${data.trip.stop_local}`; const actions=document.createElement("div"); actions.className="trip-actions"; const askTrip=document.createElement("button"); askTrip.type="button"; askTrip.textContent="Analyze trip"; askTrip.addEventListener("click",()=>{insightsDialog.close();ask("Give me a detailed report for the last trip");}); const download=document.createElement("button"); download.type="button"; download.textContent="Download report"; download.addEventListener("click",()=>downloadTripReport(data.trip)); actions.append(askTrip,download); trip.append(summary,actions); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="No recorded trip window is available yet."; trip.appendChild(empty); }
     const position=hubCard("Your position");
-    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); const fixAge=data.position.age_seconds; age.textContent=Number.isFinite(fixAge) ? `Position ${readingAge(fixAge)} ` : "Position age not reported"; if (Number.isFinite(fixAge) && data.position.stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; age.appendChild(mark); } const saved=document.createElement("p"); saved.textContent=`From readings saved ${readingAge(data.status.age_seconds)}.`; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,saved,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
+    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); const fixAge=data.position.age_seconds; age.textContent=Number.isFinite(fixAge) ? `Position ${readingAge(fixAge)} ` : "Position age not reported"; if (Number.isFinite(fixAge) && data.position.stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; age.appendChild(mark); } const saved=document.createElement("p"); saved.textContent=Number.isFinite(data.status.age_seconds) ? `From readings saved ${readingAge(data.status.age_seconds)}.` : "When these readings were saved is unknown."; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,saved,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
     const ais=hubCard(`Nearby vessels · ${data.ais?.target_count || 0}`); addAisRadar(ais,data.ais);
     const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
