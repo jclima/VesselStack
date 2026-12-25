@@ -30,8 +30,9 @@ local Ubuntu 24.04 container with stand-ins for Docker and `systemctl`.
 **Owner data file.** Python tests on macOS cover the one-time copy, failures at
 each step, two processes copying at once, low disk space, damaged and missing
 files, rows written by an older release, and the degraded service. The recovery
-commands in `docs/BOAT_CHAT.md` were checked against the code and a test, not
-typed on a Pi.
+commands in `docs/BOAT_CHAT.md` were checked against the code and a test. The
+recovery of records after the file was moved away was rehearsed on a test Pi at
+`fb8bffa`; the other recovery paths were only checked against code and tests.
 
 **GitHub CI.** The `test`, `service-integration`, `displays-esphome-config` and
 `readme-policy` jobs passed on the last feature pull request (#113). CI results
@@ -40,8 +41,9 @@ for the release change itself are on its pull request.
 **Alerts, Boat Chat status and Control Panel.** Python tests on macOS cover the
 alert storage, low disk space and hold rules, Boat Chat status and fuel period
 wording, the history indexer order, the Control Panel limits and caches, and the
-boat status answer built from Boat Chat's real status output. The alerts have not
-been tested on a Raspberry Pi.
+boat status answer built from Boat Chat's real status output. These changes have
+not been tested on a Raspberry Pi as such: the rehearsal above ran only the
+update, a reboot, a recovery and a restore.
 
 **Install, start and restore.** Run on the merged release branch. Python tests
 on macOS cover the port check, the restore helpers and the Boat Chat pause; the
@@ -68,7 +70,8 @@ with that one code excluded. The build output was not published.
 so going back means restoring the pre-update backup.
 
 **Redesign of both apps.** Page behaviour has Node checks. The layout has been
-tried with fictional data in one desktop browser engine, not on real phones.
+tried with fictional data in one desktop browser engine, not on real phones or a
+Raspberry Pi.
 
 **Not run.** A fresh install, an offline upgrade, real power loss, Home
 Assistant hardware and any boat.
