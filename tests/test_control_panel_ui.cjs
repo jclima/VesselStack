@@ -1863,9 +1863,23 @@ ui.state.configApply = null; ui.updateConfigStatus();
       box.contains = () => true;
       ui.state.backups.loading = true; ui.renderBackups();
       box.contains = () => false; ui.state.backups.loading = false; focused.length = 0; ui.renderBackups();
-      assert.deepEqual(focused, [['action', true]]);
+      assert.deepEqual(focused, [['action', false]], 'and is scrolled to, clear of the dock');
       delete box.querySelector; delete box.contains;
       context.document.activeElement = was;
+    }
+    // A refused backup gives the server's reason inside the flow, with no toast over the button.
+    {
+      const flow = ui.state.backups.restore, realFetch = fetchImpl, dialog = node('#confirm-dialog'), realShow = dialog.showModal, realValue = dialog.returnValue;
+      Object.assign(flow, { step: 'backup', error: '' });
+      fetchImpl = async (path) => (path === '/api/action' ? { ok: false, status: 409, json: async () => ({ error: 'Another job is running.' }) } : ok({ default_ok: true }));
+      dialog.showModal = () => { dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
+      node('#toast-text').textContent = '';
+      await ui.backupAction('restore-backup', row.id); await tick(); await tick();
+      assert.equal(flow.step, 'backup');
+      assert.equal(flow.error, 'Another job is running.');
+      assert.equal(node('#toast-text').textContent, '');
+      fetchImpl = realFetch; ui.state.busy = false; ui.state.operationRunning = false;
+      dialog.showModal = realShow; dialog.returnValue = realValue;
     }
     // A lost reply reconciles with whatever job ran next; only a backup unlocks Restore.
     const lost = { baselineId: 8, operationId: null, label: 'backup' };

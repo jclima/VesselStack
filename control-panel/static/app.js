@@ -1004,7 +1004,7 @@ function renderBackups() {
   const history = $("#backup-history");
   if (!status || !history) return;
   // Loading and error text replace the flow; if it had focus, give it back when the flow returns.
-  if ((state.backups.loading || state.backups.error) && state.backups.restore && history.contains?.(document.activeElement)) state.backups.restore.drawn = "";
+  if ((state.backups.loading || state.backups.error) && state.backups.restore && history.contains?.(document.activeElement)) Object.assign(state.backups.restore, { drawn: "", held: true });
   if (state.backups.loading) {
     status.textContent = "Checking backup storage…";
     history.innerHTML = "<p class=\"muted\">Loading saved copies…</p>";
@@ -1075,8 +1075,8 @@ function renderBackups() {
   }).join("");
   const open = state.backups.restore;
   // Other redraws leave focus alone; a new step takes it without scrolling someone who is reading elsewhere.
-  if (open && (hadFocus || open.drawn !== open.step)) focusRestore(undefined, { preventScroll: !hadFocus });
-  if (open) open.drawn = open.step;
+  if (open && (hadFocus || open.drawn !== open.step)) focusRestore(undefined, { preventScroll: !hadFocus && !open.held });
+  if (open) Object.assign(open, { drawn: open.step, held: false });
   if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
 }
@@ -1214,7 +1214,11 @@ async function backupAction(action, id = "") {
     else if (action === "restore-backup") {
       const flow = state.backups.restore;
       if (flow?.step !== "backup" || flow.id !== String(id)) return;
-      await performBackupAction("now", "", { onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); } });
+      await performBackupAction("now", "", {
+        onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); },
+        // A refused backup says why in the flow; a toast would stay over "Back up now".
+        onRejected: (message) => { Object.assign(flow, { step: "backup", error: message, pending: null }); renderBackups(); },
+      });
     } else await performBackupAction(action, id);
   } finally {
     if (session === state.session) {
@@ -1236,7 +1240,9 @@ async function performBackupAction(action, id, route = null) {
   }
   if (action === "now") {
     if (state.backups.dirty && $("#backup-setting-folder").value.trim() !== state.backups.data?.status?.path) {
-      toast("Save the new folder before backing up, or restore the saved plan.", true);
+      const message = "Save the new folder before backing up, or restore the saved plan.";
+      if (route?.onRejected) route.onRejected(message);
+      else toast(message, true);
       return;
     }
     const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
@@ -1309,7 +1315,7 @@ async function performBackupAction(action, id, route = null) {
     await loadBackups();
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
-    else if (action === "verify" && state.backups.restore?.id === id) { state.backups.restore.error = error.message; renderBackups(); }
+    else if ((action === "verify" || action === "restore") && state.backups.restore?.id === id) { state.backups.restore.error = error.message; renderBackups(); }
     else { renderBackups(); toast(error.message, true); }
   }
 }
@@ -2570,7 +2576,8 @@ async function startOperation(payload, route = null) {
       setBusy(false);
       updateConfigStatus();
       renderBanner(state.operation, { active: false, uncertain: false });
-      toast(error.message, true);
+      if (route?.onRejected) route.onRejected(error.message);
+      else toast(error.message, true);
       refreshStatus();
       return;
     }

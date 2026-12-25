@@ -816,6 +816,7 @@ label.choice input{width:auto;min-height:0;margin-top:.2rem;flex:none}
 }
 
 @media (max-width:760px){
+  html{scroll-padding-bottom:6rem}
   body{padding-bottom:calc(5.25rem + env(safe-area-inset-bottom))}
   .topbar{position:sticky;min-height:3.5rem;padding:.35rem .85rem}
   .brand img{width:2rem;height:2rem}.brand strong{font-size:.95rem}.brand small{display:none}
