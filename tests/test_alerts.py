@@ -38,7 +38,8 @@ class FakeIo(alerts.Io):
         self.mono = 0.0
         self.up = 1_000_000.0        # seconds since boot; Harness.run() advances it with the clock, a clock step does not
         self.http_cost = 0.0
-        self.runtime_dir = None      # Harness.runtime() makes one; never the real /run
+        self.runtime_dir = None      # tests that need one point it at a temporary directory; never the real /run
+        self.free = 100 << 30        # free bytes on the data filesystem; never the test host's disk
         self.uid = 1000
         self.ha_error = False
         self.ha_status = None        # forced HTTP status for every Home Assistant state read
@@ -53,6 +54,9 @@ class FakeIo(alerts.Io):
 
     def uptime(self):
         return self.up
+
+    def disk_free(self, path):
+        return self.free
 
     def euid(self):
         return self.uid
@@ -1272,3 +1276,115 @@ class BilgeCyclingTests(unittest.TestCase):
         self.assertEqual(self.kinds(), ["on"])
         self.read("off", 100)
         self.assertEqual(self.kinds(), ["on", "off"])
+
+
+class NotReportingTests(unittest.TestCase):
+    def count(self, h, text):
+        return sum(text in t for t in h.texts())
+
+    def test_battery_limit_with_no_reading_ever_is_reported_once_and_recovers(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.run()
+        h.run(840)
+        self.assertEqual(h.texts(), [])                       # normal startup
+        h.run(60)
+        h.run(60)
+        self.assertEqual(self.count(h, "Battery not reporting"), 1)
+        self.assertEqual(len(h.texts()), 1)
+        h.io.voltage = 12.8
+        h.run(60)
+        self.assertEqual(self.count(h, "readings are arriving"), 1)
+        h.io.voltage = None
+        h.run(3600)
+        self.assertEqual(self.count(h, "Battery not reporting"), 1)   # seen once: not "never"
+
+    def test_battery_hold_starts_again_after_a_backup(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        h.run()
+        h.io.down = {"vesselstack-backup.service"}
+        h.run(3600)
+        h.io.down = set()
+        h.run(60)
+        self.assertEqual(h.texts(), [])
+
+    def test_unreadable_entity_with_front_page_up_is_reported_and_recovers(self):
+        h = Harness(self, ALERT_BILGE_ENTITY="binary_sensor.bilge", ALERT_SHORE_POWER_ENTITY="binary_sensor.shore",
+                    HOME_ASSISTANT_TOKEN="t-12345")
+        h.io.ha_error = True
+        h.run()
+        h.run(1740)
+        self.assertEqual(h.texts(), [])
+        h.run(60)
+        h.run(60)
+        self.assertEqual(self.count(h, "Bilge sensor not reporting"), 1)
+        self.assertEqual(self.count(h, "Shore power sensor not reporting"), 1)
+        h.io.ha_error, h.io.ha = False, {"binary_sensor.bilge": "off", "binary_sensor.shore": "on"}
+        h.run(60)
+        self.assertEqual(self.count(h, "is reporting again"), 2)
+
+    def test_home_assistant_down_is_not_reported_as_a_sensor_fault(self):
+        h = Harness(self, ALERT_BILGE_ENTITY="binary_sensor.bilge", HOME_ASSISTANT_TOKEN="t-12345")
+        h.io.ha_error = True
+        real = h.io.http
+
+        def down(method, url, *args):
+            if url.endswith(":8123/"):
+                raise OSError("refused")
+            return real(method, url, *args)
+        h.io.http = down
+        h.run()
+        h.run(7200)
+        h.run(60)
+        self.assertEqual(self.count(h, "sensor not reporting"), 0)
+
+    def test_nothing_configured_reports_nothing(self):
+        h = Harness(self)
+        h.io.ha_error = True
+        h.run()
+        h.run(7200)
+        self.assertEqual(h.texts(), [])
+
+    def test_invalid_entity_id_is_reported(self):
+        h = Harness(self, ALERT_BILGE_ENTITY="Bilge Pump", HOME_ASSISTANT_TOKEN="t-12345")
+        h.run()
+        h.run(300)
+        self.assertEqual(self.count(h, "not a valid Home Assistant entity id"), 1)
+
+
+class DiskSpaceTests(unittest.TestCase):
+    def test_low_disk_alert_has_a_hold_and_hysteresis(self):
+        h = Harness(self)
+        h.io.free = 900 << 20
+        h.run()
+        self.assertEqual(h.texts(), [])
+        h.run(300)
+        self.assertIn("Disk space is low: 0.9 GiB free", h.texts()[-1])
+        h.io.free = 1300 << 20                                # above 1 GiB, not yet 1.5
+        h.run(60)
+        self.assertEqual(len(h.texts()), 1)
+        h.io.free = 2 << 30
+        h.run(60)
+        self.assertIn("Disk space is OK again", h.texts()[-1])
+        self.assertEqual(h.state()["alerts"], {})
+
+    def test_real_disk_free_reads_the_filesystem(self):
+        with tempfile.TemporaryDirectory() as data:
+            self.assertGreater(alerts.Io().disk_free(data), 0)
+        self.assertIsNone(alerts.Io().disk_free("/nonexistent/path"))
+
+
+class NewestVoltageTests(unittest.TestCase):
+    def test_the_newest_point_wins_across_sources(self):
+        h = Harness(self, ALERT_BATTERY_LOW_V="12.0")
+        real = h.io.http
+        header = ",result,table,_time,_value,_field,_measurement,self\n"
+        row = ",,%d,%s,%s,value,electrical.batteries.house.voltage,true\n"
+
+        def two_sources(method, url, headers=None, body=None, timeout=10):
+            if "/api/v2/query" in url and "electrical" in json.loads(body)["query"]:
+                return 200, (header + row % (0, "2027-01-01T00:09:50.123456789Z", 10.9) + row % (1, "2027-01-01T00:01:00Z", 12.8)).encode()
+            return real(method, url, headers, body, timeout)
+        h.io.http = two_sources
+        h.run()
+        h.run(120)
+        self.assertIn("10.90 V", h.texts()[-1])

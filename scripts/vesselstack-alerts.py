@@ -41,6 +41,11 @@ SHORE_HOLD_S = 60
 BILGE_OFF_HOLD_S = 300             # "off again" only after the bilge has read off for this long without a break
 BILGE_CYCLING_OFF_HOLD_S = 1800    # ... and this long when it came on again within half an hour of the last "off again"
 NOT_REPORTING_HOLD_S = 300
+HA_UNREADABLE_HOLD_S = 1800   # state reads failing while Home Assistant's front page answers: long enough for a slow start or update
+BATTERY_NEVER_HOLD_S = 900    # no battery reading ever: long enough for Signal K and its sources to start
+DISK_HOLD_S = 300
+DISK_LOW_BYTES = 1 << 30      # the same 1 GiB at which `vesselstackctl doctor` fails; a fixed size suits small cards and large disks
+DISK_OK_BYTES = 3 << 29       # 1.5 GiB: clear only with some room to spare
 DOWN_HOLD_S = 180
 RUN_DEADLINE_S = 90
 STALE_RANGE_CAP_MIN = 60
@@ -226,6 +231,14 @@ class Io:
             except OSError:
                 return float(RESUME_PENDING_AFTER_S)
         return max(0.0, now - started)
+
+    def disk_free(self, path: str) -> int | None:
+        """Bytes an unprivileged process can still write on the filesystem holding `path`; None when that cannot be told."""
+        try:
+            info = os.statvfs(path)
+        except OSError:
+            return None
+        return info.f_bavail * info.f_frsize
 
     def boot_id(self) -> str:
         try:
@@ -562,6 +575,16 @@ def flux_rows(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def flux_time(text: str) -> float:
+    """RFC 3339 to epoch seconds, with any number of fraction digits; an unreadable time sorts oldest."""
+    match = re.fullmatch(r"(.+?)(\.\d+)?(Z|[+-]\d\d:\d\d)", text or "")
+    try:
+        whole = dt.datetime.fromisoformat(match[1] + ("+00:00" if match[3] == "Z" else match[3]))
+        return whole.timestamp() + float(match[2] or 0)
+    except (TypeError, ValueError):
+        return float("-inf")
+
+
 class Probes:
     def __init__(self, io: Io, settings: dict[str, str], deadline: float | None = None):
         self.io, self.s, self.deadline, self.skipped = io, settings, deadline, 0
@@ -613,13 +636,16 @@ class Probes:
         rows = self.flux(query)
         if rows is None:
             return None
-        result: dict[str, float] = {}
+        newest: dict[str, tuple[float, float]] = {}   # one row per source: keep the latest of them
         for row in rows:
             try:
-                result[row["_measurement"]] = float(row["_value"])
+                key, value = row["_measurement"], float(row["_value"])
             except (KeyError, ValueError):
                 continue
-        return result
+            stamp = flux_time(row.get("_time", ""))
+            if key not in newest or stamp >= newest[key][0]:
+                newest[key] = (stamp, value)
+        return {key: value for key, (_, value) in newest.items()}
 
     def newest_self_point(self, window_minutes: int) -> tuple[bool, float | None]:
         """(known, newest epoch or None when the window holds no point). Newest of the per-series last() rows."""
@@ -749,7 +775,7 @@ def battery_short(key: str) -> str:
     return key.removeprefix("electrical.batteries.").removesuffix(".voltage")
 
 
-def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float):
+def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float, data_dir: str):
     """Returns (conditions, events, configured key families, known component names or None while paused).
     Each check runs inside probes.guard(): an unexpected exception is recorded in probes.faults and the other checks still run."""
     conds: dict[str, Cond] = {}
@@ -764,6 +790,21 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     def keep(key: str) -> None:
         if key in alerts_state:
             conds[key] = Cond(True, "", "", 0, keep=True)
+
+    def lasted(holder: dict[str, Any]) -> float:
+        """Seconds since this was first called on the holder in this boot.  Used to hold a condition outside
+        state["alerts"], so nothing is listed as active before there is something to say."""
+        seconds = clock.age(holder, "up")
+        if seconds is None:
+            clock.mark(holder, "up")
+            return 0.0
+        return seconds
+
+    def restart_hold(key: str) -> None:
+        """For a planned stop: an alert still being held starts its hold again afterwards."""
+        entry = alerts_state.get(key)
+        if entry is not None and not (announced_to_owner(entry) or entry.get("attempted_at")):
+            entry.pop("first_up", None)
 
     if not paused:
         with probes.guard("component plan"):
@@ -794,9 +835,29 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     stale_min = positive_int(settings.get("ALERT_STALE_DATA_MINUTES", "15"), 15)
     low = decimal(settings.get("ALERT_BATTERY_LOW_V", ""))
     if low is not None:
-        families |= {"battery", "battery-missing"}
+        families |= {"battery", "battery-missing", "battery-nr"}
         with probes.guard("battery"):
             volts = None if probes.expired() else probes.battery_voltages()
+            if volts:
+                state["battery_seen"] = True
+            never_seen = not state.get("battery_seen") and not any(k.startswith("battery:") for k in alerts_state)
+            arriving = "Battery voltage readings are arriving, so the low-battery alert is working."
+            if paused:
+                state.pop("battery_never", None)
+                keep("battery-nr")
+            elif volts:
+                state.pop("battery_never", None)
+                conds["battery-nr"] = Cond(False, "", arriving)
+            elif never_seen and (volts is not None or "influxdb" in disabled(settings)):
+                since = state.get("battery_never")
+                if not isinstance(since, dict):
+                    since = state["battery_never"] = {}
+                if lasted(since) >= BATTERY_NEVER_HOLD_S:
+                    conds["battery-nr"] = Cond(True, "Battery not reporting: a low-battery alert is set, but no battery voltage has ever "
+                                                     "been received, so it cannot warn you. Check the battery monitor and Signal K.",
+                                               arriving)
+            else:
+                keep("battery-nr")
             if volts is not None:
                 for key, value in volts.items():
                     short = battery_short(key)
@@ -826,6 +887,9 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                     if akey.startswith("battery-missing:") and akey not in conds:
                         conds[akey] = Cond(False, "", f"Battery '{battery_short(akey.split(':', 1)[1])}' voltage readings are back.")
 
+    if low is None:
+        state.pop("battery_never", None)
+
     datapath = settings.get("SIGNALK_MODE", "existing") != "existing" and settings.get("SIGNALK_DATAPATH_AUTOCONFIG", "true") == "true" \
         and "influxdb" not in disabled(settings)
     if datapath:
@@ -852,21 +916,41 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
     entity_404 = state.get("entity_404")
     if not isinstance(entity_404, dict):
         entity_404 = state["entity_404"] = {}
+    ha_unreadable = state.get("ha_unreadable")
+    if not isinstance(ha_unreadable, dict):
+        ha_unreadable = state["ha_unreadable"] = {}
+
+    def front_page_up() -> bool:
+        probed = conds.get("down:Home Assistant")
+        if probed is not None:
+            return not probed.active
+        if "homeassistant" not in disabled(settings) or probes.expired():
+            return False
+        return probes.http_up((settings.get("HOME_ASSISTANT_URL") or "http://127.0.0.1:8123").rstrip("/") + "/")
+
     for key, setting, bad, good, bad_hold, bad_text, bad_clear in (
         ("bilge", "ALERT_BILGE_ENTITY", "on", "off", BILGE_HOLD_S, "Bilge alarm: {e} is on.", "Bilge sensor {e} is off again."),
         ("shore", "ALERT_SHORE_POWER_ENTITY", "off", "on", SHORE_HOLD_S, "Shore power lost: {e} is off.", "Shore power is back: {e} is on."),
     ):
         entity = settings.get(setting, "").strip()
-        if not entity or not ENTITY_RE.fullmatch(entity):
+        if not entity:
+            ha_unreadable.pop(key, None)
             continue
         nr, auth = f"{key}-nr", f"{key}-auth"
         families |= {key, nr, auth}
+        label = "Bilge" if key == "bilge" else "Shore power"
+        if not ENTITY_RE.fullmatch(entity):
+            conds[nr] = Cond(True, f"{label} sensor not reporting: {setting} is not a valid Home Assistant entity id, so the alert "
+                                   "cannot work. Correct it in Control Panel settings.",
+                             f"{label} sensor setting is valid again.", NOT_REPORTING_HOLD_S)
+            continue
         with probes.guard(key):
             if probes.expired():
                 keep(key), keep(nr), keep(auth)
                 continue
             current = probes.ha_state(entity)
-            label = "Bilge" if key == "bilge" else "Shore power"
+            if current is not None:
+                ha_unreadable.pop(key, None)
             if current is HA_UNAUTHORIZED:     # no token, or HA rejected it: this alert cannot work, so say so (active alert untouched)
                 keep(key)
                 conds[auth] = Cond(True, f"{label} alert is not working: Home Assistant token is missing or was rejected, so {entity} cannot be checked. "
@@ -875,7 +959,20 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 continue
             nr_text = f"{label} sensor not reporting: {entity} is {current if current not in (None, 'missing') else 'not found in Home Assistant'}."
             if current is None:
-                keep(key), keep(nr), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
+                keep(key), keep(auth)   # Home Assistant unreachable or unreadable answer: cannot tell
+                # Home Assistant answering while the state stays unreadable means this alert cannot work.
+                if paused or not front_page_up():
+                    ha_unreadable.pop(key, None)
+                    keep(nr)
+                    continue
+                since = ha_unreadable.get(key)
+                if not isinstance(since, dict):
+                    since = ha_unreadable[key] = {}
+                if lasted(since) >= HA_UNREADABLE_HOLD_S and not announced_to_owner(alerts_state.get(nr, {})):
+                    conds[nr] = Cond(True, f"{label} sensor not reporting: {entity} cannot be read although Home Assistant is answering.",
+                                     f"{label} sensor {entity} is reporting again.")
+                else:
+                    keep(nr)
                 continue
             conds[auth] = Cond(False, "", f"{label} alert is working again: {entity} can be read.")
             entity_404[key] = current == "missing"
@@ -911,6 +1008,22 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 conds["influx-query"] = Cond(False, "", "Battery and stale-data alerts are working again: InfluxDB queries succeed.")
             else:
                 keep("influx-query")
+
+    # Room on the filesystem holding the data: a full disk stops the logging and the alert records.
+    families.add("disk")
+    with probes.guard("disk space"):
+        free = None if paused else io.disk_free(data_dir)
+        if free is None:
+            if paused:
+                restart_hold("disk")
+            keep("disk")
+        else:
+            entry = alerts_state.get("disk", {})
+            raised = announced_to_owner(entry) or bool(entry.get("attempted_at"))
+            conds["disk"] = Cond(free < (DISK_OK_BYTES if raised else DISK_LOW_BYTES),
+                                 f"Disk space is low: {free / (1 << 30):.1f} GiB free where VesselStack keeps its data. "
+                                 "Run: sudo vesselstackctl doctor",
+                                 f"Disk space is OK again: {free / (1 << 30):.1f} GiB free.", DISK_HOLD_S)
 
     # A stack stopped for a backup or restart that was never started again (power cut, killed backup).
     families.add("resume-pending")
@@ -987,7 +1100,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     deadline = io.monotonic() + RUN_DEADLINE_S
     probes, telegram = Probes(io, settings, deadline), Telegram(io, settings, scrub, log)
     repeat = positive_int(settings.get("ALERT_REPEAT_MINUTES", "60"), 60) * 60
-    conds, events, families, known_down = evaluate(io, settings, probes, state, now)
+    conds, events, families, known_down = evaluate(io, settings, probes, state, now, str(state_path.parent))
     for label, error_class in probes.faults:
         log(f"check '{label}' failed unexpectedly ({error_class}); the other checks still ran")
     prune_orphans(state, families, known_down)

@@ -2612,7 +2612,7 @@ messages with the Telegram Bot API `sendMessage` call only. It never calls
 polls the same bot token. The unit is sandboxed like the other VesselStack services
 (`ProtectSystem=strict`, no capabilities, `PrivateDevices`, `ProtectKernelLogs`,
 `RestrictSUIDSGID`, `RestrictRealtime`, `SystemCallFilter=@system-service`, read-write
-access only to `$VESSELSTACK_DATA/alerts`). The script refuses to run as root
+access only to `$VESSELSTACK_DATA/alerts` and to its own `/run/vesselstack-alerts`). The script refuses to run as root
 (`sudo vesselstackctl alerts ...` drops to the service user, or refuses when neither
 `runuser` nor `setpriv` exists). The units are always rendered; the timer is
 enabled only while `ALERTS_ENABLE=true`. A plain installer rerun on a running system starts
@@ -2657,7 +2657,7 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 | `ALERTS_ENABLE` | `false` | Opt in to alerts and enable the timer |
 | `ALERT_TELEGRAM_CHAT_IDS` | blank | Numeric chat ids that receive alerts; blank = nothing is sent |
 | `ALERT_BATTERY_LOW_V` | blank | Volts below which a battery alert is sent; blank = off. Use for example `12.0` for a 12 V bank or `24.0` for a 24 V bank (a rested, full 12 V lead-acid bank reads about 12.6 V, so `12.0` is nearly empty); choose for your battery chemistry |
-| `ALERT_BILGE_ENTITY` | blank | Home Assistant entity id (for example `binary_sensor.bilge_pump`); alert on the first poll that reads `on`; blank = off. Set it in the Control Panel because the wizard cannot know your entity ids |
+| `ALERT_BILGE_ENTITY` | blank | Home Assistant entity id (for example `binary_sensor.bilge_pump`); alert on the first poll that reads `on`, "off again" after 5 minutes of `off`; blank = off. Set it in the Control Panel because the wizard cannot know your entity ids |
 | `ALERT_SHORE_POWER_ENTITY` | blank | Home Assistant entity id; alert when its state is `off` (60 s hold); `unavailable`, `unknown` or a missing entity raises a separate "sensor not reporting" alert after 5 minutes; blank = off |
 | `ALERT_HEARTBEAT_URL` | blank | Optional external heartbeat, `https://` only. A **secret**: it is stored with owner-only access in the service environment file, never printed, and never shown in the Control Panel after saving |
 | `ALERT_REPEAT_MINUTES` | `60` | Repeat an active alert this often (5 to 10080) |
@@ -2668,6 +2668,10 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 - **Low battery** (needs `ALERT_BATTERY_LOW_V`): the newest `electrical.batteries.*.voltage`
   point of the own vessel (`self="true"`, `_field="value"`, measurement named by the Signal K
   path) in `INFLUXDB_RAW_BUCKET`, seen below the limit on consecutive runs for at least 2 minutes.
+  When several sources report one battery, the point with the latest time is used.
+  If a limit is set and no battery voltage has ever been received for 15 minutes (or InfluxDB is
+  disabled and cannot be queried), "Battery not reporting" says the alert cannot warn you; a message
+  follows when readings arrive. The 15 minutes start again after a backup or reboot.
   If a battery with an active alert stops reporting for `ALERT_STALE_DATA_MINUTES`, a "battery data
   missing" message replaces silence. If InfluxDB answers 401 or 403 while a low-battery threshold or the
   stale-data check is active, "Battery and stale-data alerts are not working: InfluxDB rejected the read
@@ -2682,6 +2686,13 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   sensor is never an all-clear:** `unavailable`, `unknown`, an empty state, a 404 (entity not
   found) or an unreachable Home Assistant leave an active alert as it is (it keeps
   repeating) and never clear it; only an explicit `off` (bilge) or `on` (shore) clears.
+  "Off again" for the bilge is sent only after it has read `off` for 5 minutes without a break, so
+  short pump cycles do not send a message each time. When the bilge comes on again within 30 minutes
+  of an "off again", that alarm needs 30 minutes of `off` before the next one. A bilge that comes on
+  again after "off again" is announced at once (the 30-minute re-announcement limit does not apply to
+  it). If state reads keep failing for 30 minutes while Home Assistant's front page answers, "... sensor
+  not reporting: <entity> cannot be read" is sent, and "... is reporting again" once it can be read. An
+  entity setting that is not a valid entity id raises the same kind of message after 5 minutes.
   A sensor that is `unavailable`, `unknown` or not found for 5 minutes raises "bilge sensor not
   reporting" / "shore power sensor not reporting"; `doctor` also warns "entity not found" for a 404
   and when an entity is set but `HOME_ASSISTANT_TOKEN` is empty. **Missing or rejected token:**
@@ -2696,6 +2707,16 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   samples once a minute, so a bilge pump cycle that starts and ends between two polls is not
   seen (Home Assistant `last_changed` is not used); use the Home Assistant bilge blueprint or
   a hardware alarm for that. While Home Assistant is stopped (backup) these checks are blind.
+- **Low disk space** (on whenever alerts are on): less than 1 GiB free, for 5 minutes, on the
+  filesystem holding `$VESSELSTACK_DATA` (the level at which `vesselstackctl doctor` fails). It clears
+  at 1.5 GiB free. Not checked while a backup runs.
+- **Alert storage failing**: the alert records could not be saved on the data disk (full, read-only or
+  failing). One message is sent, the heartbeat fails, and "Alert storage is working again." follows after
+  5 minutes of successful saves. Meanwhile a copy of the records is kept in memory in
+  `/run/vesselstack-alerts` (mode 0700, lost at reboot), so holds and repeats carry on. If that cannot be
+  written either, nothing is remembered between runs: holds are skipped, the bilge alarm is sent on every
+  run while on, other messages only in roughly one run in each 15 minutes (they can be late, repeated or,
+  if the timer drifts past the slot, missed until the next one), and "off again" is not sent.
 - **Stack component down** (3 minute hold-down): HTTP probes of InfluxDB (`/health`), Home
   Assistant and Signal K (managed modes), and `systemctl is-active` for the enabled
   VesselStack units. Only these component-down checks and the stale-data check pause while
@@ -2728,10 +2749,13 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   is not a problem and still sends the success ping.
 
 Every message ends with "VesselStack alerts are a convenience, not a sole alarm system." Active alerts
-repeat every `ALERT_REPEAT_MINUTES` and a single "cleared" message is sent on recovery. State (first seen,
+repeat every `ALERT_REPEAT_MINUTES` and a single "cleared" message is sent on recovery. Hold times and
+repeats are measured from boot (not the wall clock), so setting the clock at start-up cannot fire them early;
+an alert still being held when the computer restarts is held again. State (first seen,
 last sent, and the dispatcher's own last run and result) is in `$VESSELSTACK_DATA/alerts/state.json`
 (mode 0600, written atomically, opened without following symlinks). Stored times in the future (the clock
-went backwards) are pulled back to now; after a reboot still-active alerts are announced again; entries for
+went backwards) are pulled back to now; after a reboot still-active alerts are announced again (and one that
+was delivered before the reboot is never reported as undelivered); entries for
 settings that were removed are dropped; the 50 newest handled events are kept. If Telegram or the
 network fails, the failure is logged as one line, the state is kept and the run exits 0, so the timer keeps going and
 the message is retried on the next run.
