@@ -11,9 +11,9 @@ rest of the stack is stopped, so you can start it again from the same page. The
 `vesselstackctl` command remains the recovery path if the panel itself is
 unavailable.
 
-![Control Panel Home with fictional Sea Glass sample boat data](images/control-panel-home.png)
+![Control Panel Home for the fictional boat Sea Glass: Nothing needs attention, all services running, a fresh battery voltage reading, and backup and software status](images/control-panel-home.png)
 
-*Check your latest boat reading and see whether any systems need attention.*
+*Home says whether anything needs attention, then shows your latest boat reading, last backup and version. Fictional sample data.*
 
 ## Open the panel
 
@@ -115,7 +115,7 @@ third-party applications may still require internet access.
 
 ## Sign in
 
-![Control Panel sign-in options](images/control-panel-login.png)
+![Control Panel sign-in page with the choices Have a pairing code?, Use the long token instead and On the boat computer](images/control-panel-login.png)
 
 If you have a code, open **Have a pairing code?**, enter it and choose
 **Pair this device**. If you set a passphrase, enter it and choose **Unlock**.
@@ -177,9 +177,11 @@ It prints the link (for example, `http://raspberrypi.local:PORT/#pair=CODE`), th
 code to type as `XXXXX-XXXXX`, the expiry time and a QR code you can scan with the phone camera. When the
 panel only listens on this computer (the default) it prints the tunnel form
 `http://127.0.0.1:8780/#pair=CODE` with an `ssh -L` hint; pairing a phone directly needs
-`sudo vesselstackctl panel-access lan` first. In an unlocked panel use **Settings, Sign-in, Pair a phone**:
-**Pair a device to the Control Panel** or **Pair a phone to Boat Chat** (optionally with admin rights) shows
-the QR code, link, code and a 10-minute countdown. On the unlock screen, **Have a pairing code?** accepts the
+`sudo vesselstackctl panel-access lan` first. In an unlocked panel choose **Add a phone** (under **More**, or in
+**Settings**), then **Add to the Control Panel** or **Add to Boat Chat** (optionally with admin rights). It shows
+the QR code, link, code and a 10-minute countdown. When the service only answers on the boat computer, no QR
+code or link is shown, because the address would not work on a phone. The card says so and offers **Set up
+secure access** (Control Panel) or **Change the Boat Chat address**. On the unlock screen, **Have a pairing code?** accepts the
 typed code (case, dashes and spaces are ignored; I and L read as 1, O as 0).
 
 The Control Panel and `sudo vesselstackctl panel-link` create pairing links for either app
@@ -213,7 +215,39 @@ remote enable` adds `<name>.<tailnet>.ts.net:8780` here for you (optional Tailsc
 remote access, README "Remote access with Tailscale"); `tailscale serve` passes the original `Host`, which the panel's strict same-origin check on
 sign-in requires (it never trusts `X-Forwarded-Host`; a rewritten `Host` makes writes fail with 403).
 `GET /api/status` includes a read-only `remote` object (`enabled`, `online`, `name`,
-`panel_url`; `null` when Tailscale is not installed) that the Home tab shows.
+`panel_url`; `null` when Tailscale is not installed) that the Home tab shows. Component and
+backup states in it can be up to 2.5 s old; starting or finishing an operation in the panel
+refreshes them at once.
+
+### Boat status for the home screen
+
+`GET /api/boat-status` (signed in) is a short summary of Boat Chat's status. It is not an
+alarm. The answer is kept for 5 s. Example, with fictional data:
+
+```json
+{"state": "attention",
+ "items": [{"label": "Bilge", "reason": "The bilge pump has been running.", "severity": "warning"}],
+ "reporting_count": 6, "age_seconds": 42, "checked_at": "2026-01-02T03:04:05Z",
+ "unavailable_reason": null}
+```
+
+| `state` | Meaning |
+|---|---|
+| `clear` | Boat Chat reports no issues, its readings are at most 10 minutes old and at least one item is reporting |
+| `attention` | At least one warning, or Boat Chat reports that something needs attention, such as an overdue maintenance job or a Signal K `alert` notification |
+| `incomplete` | Something is missing, unknown or old. This includes a Boat Chat that does not send `reporting_count` |
+| `not_set_up` | No status checks are set up |
+| `unavailable` | No usable answer. See `unavailable_reason` |
+
+`items` holds at most 10: warnings first, then unknowns, then notices. `severity` is `warning`,
+`unknown` or `notice` (overdue maintenance, or a Signal K `alert` notification). `age_seconds` is `null`
+when the age is unknown, for example when the stored readings are dated ahead of the clock; the state
+is then never `clear`.
+`unavailable_reason` is `disabled` (the Boat Chat service is turned off), `unreachable`,
+`refused` (Boat Chat did not accept the access token), `timeout` (no answer in 3 s) or
+`invalid`. The panel reaches Boat Chat on loopback only, so a `BOAT_CHAT_HOST` set to one
+network address shows `unreachable`. Text that looks like a position, vessel identity,
+token or raw error is replaced with "Open Boat Chat for details."
 
 By default, both apps now reject addresses found only by the name resolver. These addresses
 no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the
@@ -271,8 +305,9 @@ anyone on the network can pause passphrase sign-in for 15 minutes (or until the 
 passphrases within 15 minutes; the token keeps working during it.
 **Limitation:** on plain HTTP (`panel-access lan`) the passphrase and device token cross the network
 unencrypted, so keep the SSH tunnel. **Lost passphrase or locked out:** unlock with the token or run
-`passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** reinstall the previous
-release; older versions ignore `control-panel-auth.json` and only the token works. **Verify:**
+`passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** restore a backup made
+before the update; the installer refuses downgrades. Older versions ignore `control-panel-auth.json`
+and only the token works. **Verify:**
 `sudo vesselstackctl passphrase status` and a sign-in from a fresh browser.
 The Control Panel loads this shared auth module from its own install first (unreleased fix).
 
@@ -298,14 +333,19 @@ The Control Panel loads this shared auth module from its own install first (unre
 - **Admin binding** is now HMAC-SHA256 of the admin code under a random 32-byte `binding_key` created on
   first need in the Boat Chat store; the panel and `panel-link --admin` resolve the admin code exactly as
   Boat Chat does (Settings-page override file first, then `config/boat-chat.env`). Admin devices paired
-  before this change carry the old format and read as non-admin: pair them again. Rollback: reinstall the
-  previous release (older versions ignore `binding_key`; old-format admin devices must be paired again).
+  before this change carry the old format and read as non-admin: pair them again. Rollback: restore a
+  backup made before the update; the installer refuses downgrades. Older versions ignore
+  `binding_key`, and old-format admin devices must be paired again.
 - **Throttle.** A successful sign-in no longer clears the address's backoff; it withdraws only its own
   attempt, and an hour of quiet forgives old failures. Boat Chat listens on the LAN, so the global lockout
   is a known trade-off: the 21st wrong passphrase within 15 minutes, from any addresses, pauses passphrase
   sign-in for everyone for 15 minutes (or until the service restarts); the access code and admin code keep
   working. Pairing codes have a separate budget: the 201st wrong code within 15 minutes pauses pairing for 15
   minutes, so guessing pairing codes cannot lock out passphrase sign-in. The per-address backoff is shared, and the throttle uses a monotonic clock.
+  Behind Secure app access, the Control Panel's per-address backoff follows each client's own address
+  (IPv6 grouped by /64), which the gateway passes on; an address sent by anyone else is ignored. It takes
+  effect once the gateway has been rebuilt by the installer. An older gateway or panel keeps the shared
+  behaviour. The secure setup preview also keeps one shared address.
 - Hardening: `vesselstackctl` runs the sign-in helper with `python3 -B -I`; Boat Chat pages send
   `frame-ancestors 'none'` and `X-Frame-Options: DENY` (the panel already did; it now sends the header too).
   Verify: `python3 -B -m unittest discover -s tests`, then rotate a token on a test boat and check
@@ -332,7 +372,7 @@ notice, the key is scrubbed), and a failed import keeps only its own key for the
 `XXXXX-XXXXX`, its expiry and a terminal QR code. When the service listens on all interfaces,
 it uses the computer name and the IPv4 address the boat computer would use for outgoing traffic
 when available. A loopback-only listener uses the SSH tunnel form.
-The Control Panel offers pairing under Settings, Sign-in, **Pair a phone**
+The Control Panel offers pairing under **Add a phone**
 (`POST /api/auth/pairing`, authenticated, `Origin` required, returns the link, code, expiry and QR module
 matrix; the root panel changes the Boat Chat store only by running `common/vesselstack_authctl.py` as a fresh process with the Boat Chat service user's uid/gid and no supplementary groups, never by forking itself or writing in that directory; `/api/auth/passphrase` on both services is a compare-and-set and answers 409 "passphrase changed, try again" if the passphrase changed between the check and the write). Redemption is
 `POST /api/auth/pair` on both services (same `Origin`/`Host` rules and throttle as login). Codes are 10
@@ -342,8 +382,8 @@ an admin device that passes the admin-code checks. **Security notes:** the QR co
 minutes, so show it only to the person pairing; the code travels in the URL fragment (never sent to the
 server or logged) and the page removes it from the address bar before doing anything else; the link is plain
 HTTP on the boat network. Requires the vendored `common/qrcodegen.py` (Nayuki, MIT; see
-[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). **Rollback:** reinstall the previous release; older
-versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). **Rollback:** restore a backup made before the
+update; the installer refuses downgrades. Older versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
 it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 
 <a id="the-seven-tabs"></a>
@@ -352,18 +392,41 @@ it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 On wide screens the header shows **VesselStack Control Panel** and the installed
 version. On narrow screens it shows **VesselStack** and hides the version.
 The connection state is **Connected**, **Disconnected** or **Locked**.
-On wide screens the tabs use a grouped sidebar: **Home**, **Apps** and
-**Equipment** are the main group, followed by **Boat data**, **Displays**,
-**Settings**, **Backups**, **Updates** and **Maintenance**. On a
-phone the bottom bar keeps Home, Apps and Equipment visible and puts the rest in
-**More**. **Updates** shows a number when an update is available. Cards stack in
+On wide screens the tabs use a grouped sidebar: **Home**, **Boat data** and
+**Apps** are the main group, followed by **Equipment**, **Displays**,
+**Settings**, **Backups**, **Updates**, **Repair** and **Add a phone**. On a
+phone the bottom bar keeps Home, Boat data and Apps visible and puts the rest in
+**More**. **Repair** is the section earlier releases called **Maintenance**; its
+link (`?tab=maintenance`) is unchanged. **Updates** shows a number when an update is available. Cards stack in
 one column and the page follows your device's light or dark setting.
 
-![Control Panel Home at phone width in dark mode](images/control-panel-phone-dark.png)
+<img src="images/control-panel-phone-dark.png" width="390" alt="Control Panel Home for the fictional boat Sea Glass at phone width in dark mode, with Home, Boat data, Apps and More in the bottom bar">
 
-*The Control Panel at phone width in dark mode.*
+*The Control Panel at phone width in dark mode. Fictional sample data.*
 
 ### Home
+
+The headline at the top answers whether the boat needs attention, from `GET /api/boat-status`. It is not an alarm.
+
+| Headline | Meaning and next step |
+|---|---|
+| **Nothing needs attention** | The only green state. It says how many checks it is based on and when it was updated |
+| **N things need attention** | Up to three items with their reasons, then "and N more". The server returns at most ten, so ten reads "10 or more". **Open Boat Chat** goes to Boat Chat under Apps. The colour follows the most serious item, so an overdue job or a Signal K `alert` does not look like a boat fault |
+| **Some checks are not reporting** | Readings are missing or older than 10 minutes |
+| **Nothing is being checked yet** | **Set up boat data** |
+| **Checking your boat…** | The first answer has not arrived |
+| **Boat checks are unavailable** | A reason and a next step. Never green |
+| **Can't reach your boat** | The browser lost the panel. Earlier values are marked **Last known**, nothing is green, and **Retry now** tries again |
+
+<img src="images/control-panel-home-attention-phone.png" width="390" alt="Control Panel Home on a phone: 2 things need attention, listing Battery and Fuel with their reasons, an Open Boat Chat button and an 11.90 V battery reading">
+
+*Two things need attention, shown on a phone with fictional sample data.*
+
+A separate line below reports software on the boat computer: stopped or unknown services, an unfinished
+installation, a needed restart or a failed automatic backup, each with a link. Otherwise it says how many
+services are running and links to **Apps**. While Home is visible the headline refreshes every 60 s. The
+boat reading is read again when you open Home, come back to the page, press **Retry now** and every 5 minutes,
+because that check is much heavier. Nothing is read while the page is hidden.
 
 **Finish setup** highlights the next action after installation and keeps **Other steps** visible for context, so you do not need the installer's terminal output. It shows up to five steps, each as **Done**, **To do**, **Checking…** or **Couldn't check**. The card appears at once: the passphrase and backup steps are answered immediately and the slower checks show **Checking…** until they finish (the page asks again every 1.5 s, at most 12 times). Opening Home sends `GET /api/first-run` for the card, which reads the sign-in settings and backup status. The panel itself sends Signal K requests with the saved read token, to the configured local address only: the battery branch (`electrical/batteries`) and, only when that answers with nothing, `propulsion`, `environment/wind/speedApparent`, `environment/depth/belowTransducer` and `navigation/speedThroughWater`, stopping after about 8 s. It never reads a position, name or MMSI, and sends no Home Assistant request. It also runs `vesselstackctl claim`, which additionally asks each service's public sign-in status with no token (Signal K `/skServer/loginStatus`, Home Assistant `/api/onboarding`). It does not repeat the **Boat data** reading check. Only a real **To do** or a failure that may pass keeps the card open: once the slow checks have settled, later visits use that result while a refresh runs, so a finished setup does not bring the card back, and a hidden card is not shown again while every step is **Done** or **Checking…**. Saving settings forgets the result.
 
@@ -381,20 +444,20 @@ On installed systems the Backups card now shows the last scheduled backup result
 what was measured, where it came from and when it was observed. If the source
 has no name or label, you see **Unknown source**.
 
-- **Fresh at last check** means “This reading arrived in the last 15 minutes.” The browser re-evaluates the server-provided `observed_at` timestamp at 15 minutes and downgrades it to **Over 15 minutes old**; it never upgrades a server-reported stale result. Home offers a compact **Check again** action for an expired, last-known or failed check. This is a one-shot expiry timer plus visibility re-check, not an additional polling loop.
+- **Fresh at last check** means the reading is under 10 minutes old, the limit Boat Chat and the headline use. The browser re-evaluates the server-provided `observed_at` timestamp at 10 minutes and downgrades it to **Over 10 minutes old**; it never upgrades a server-reported stale result. Home offers a compact **Check again** action for an expired, last-known or failed check. This is a one-shot expiry timer plus visibility re-check, not an additional polling loop.
 - **Last known reading** means “This is the last reading received. Nothing newer has arrived.”
 - **Check failed** is distinct from **No observation**: the former means the check could not complete, while the latter means no sample was available. A small clock-skew allowance prevents a future-dated observation from being called live.
 - **Time unverified** means the sample had no usable observation time (or was implausibly future-dated), so the panel does not call it live.
 
-Open **Systems → Details** to see the controls. It opens automatically
-when a system needs attention. If a check fails, the card shows
+Service controls are under **Apps**. Services that have no app entry, or whose status is unknown, are
+listed there under **Other services**. If a check fails, the card shows
 a plain message in place of the technical error.
 
 - “VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.”
 - “This system is not installed.”
-- “This system has a problem. Open Maintenance for the details.”
+- “This system has a problem. Open Repair for the details.”
 
-Home also shows your backup and software status.
+Home also shows your backup and software status. Equipment list freshness still uses its own 15-minute limit.
 
 - **Backup** shows when the last backup was made and whether the backup drive is
   mounted (read-only; "unknown" when they cannot be read). It warns when there is no backup yet, when the drive is not mounted,
@@ -494,7 +557,7 @@ Details and rollback: [README: Add equipment from the dashboard](REFERENCE.md#ad
 evidence, what the boat computer can actually see. It does not add sources or equipment and does not change
 settings.
 
-![Boat data in the Control Panel for fictional Sea Glass sample data](images/control-panel-setup.png)
+![Boat data page for fictional Sea Glass sample data: a fresh battery voltage reading, Check for a reading, Add equipment, the Data source choice and Technical checks](images/control-panel-setup.png)
 
 *Boat data, with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample; no real vessel, path or reading).*
 
@@ -511,26 +574,26 @@ settings.
 - **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.
 
-![Boat data for fictional Sea Glass sample data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
+<img src="images/control-panel-setup-phone-dark.png" width="430" alt="Boat data page for fictional Sea Glass sample data on a phone in dark mode, with the More button in the bottom bar">
 
-*The same tab at phone width in dark mode (fictional Sea Glass sample data).*
+*The same page at phone width in dark mode (fictional Sea Glass sample data).*
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
 #### Update a single component (experimental)
 
-![Control Panel Home with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
+![Home Assistant details under Apps with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
 
 *The Update version… dialog for Home Assistant, shown with fictional Sea Glass sample data.*
 
 Wait for the next VesselStack release to get the version tested with the rest of the stack.
 If you need a newer version sooner, read the [limits, update steps and recovery instructions](UPDATING.md#update-one-component-experimental).
-Under **Home → Systems**, choose **Update version…** on the running component’s card.
+Under **Apps**, choose **Update version…** for the running service (under **Other services** if it has no app entry).
 The dialog shows your configured version. After you confirm, VesselStack checks the backup folder before downloading the image and again before making the mandatory verified backup. By default, an unmounted drive stops the update. Mount it at the shown path and run again, or change the backup folder in Settings. By default, if the drive disappears during the download, the running stack and settings remain unchanged. If the update fails, check the operation details for the recovery command.
 
 ### Settings
 
-![Control Panel Settings with grouped topics, an expanded Vessel topic and the save bar](images/control-panel-settings.png)
+![Control Panel Settings with the Vessel topic open, one edited field and the save bar](images/control-panel-settings.png)
 
 *Settings: grouped topic disclosures and a save bar after a field edit; **Apply saved settings** is at the top.*
 
@@ -651,11 +714,11 @@ A reminder can survive a refresh, but it cannot tell you what another device app
   when settings are applied. Blank thresholds and entities leave those alerts off; the chat ids and heartbeat URL are
   write-only. See the [technical reference section Alerts](REFERENCE.md#alerts).
 - Changing the panel's own listener or port takes effect when the panel
-  restarts: use **Maintenance → Restart Control Panel**.
+  restarts: use **Repair → Restart Control Panel**.
 
 ### Sign-in
 
-At the bottom of Settings: set or change the passphrase (the current one is
+At the bottom of Settings, **Add a phone** is described above and **Sign-in** lets you set or change the passphrase (the current one is
 asked for unless you unlocked with the token), and see **Signed-in devices** with
 name, when it signed in, last seen, when it expires and **this device**.
 **Revoke** signs one device out immediately; **Revoke all devices** signs out
@@ -769,7 +832,7 @@ passwords. Rollback: nothing is changed by this tab, so there is nothing to roll
 
 ### Updates
 
-![Control Panel Updates tab showing the installed version and a Check for updates button](images/control-panel-updates.png)
+![Control Panel Updates page showing installed version 0.20.0 and a Check for updates button](images/control-panel-updates.png)
 
 *Updates: nothing is contacted until you press Check for updates.*
 
@@ -835,21 +898,20 @@ written to `vesselstack.env` or reused. A drive mounted by UUID is checked after
 outside the panel's own sandbox (in the update worker, or a transient `systemd-run` unit limited to 300 seconds
 for the folder update). This cannot help the upgrade that delivers it: the Control Panel worker uses the controller and panel that are already installed, so for the upgrade to 0.6.2 itself mount the drive by hand or run the update from a terminal. Rollback: `sudo umount` the drive.
 
-![Control Panel Updates tab with a newer release listed and a Back up and install button; picture from 0.12.0, details may differ](images/control-panel-update-available.png)
+![Control Panel Updates page with a fictional newer release 0.20.1 listed and a Back up and install button](images/control-panel-update-available.png)
 
-*After a check, a newer release appears with its notes and a Back up & install button. Picture from 0.12.0; details may differ in later releases.*
+*After a check, a newer release appears with its notes and a Back up & install button. The 0.20.1 release shown is fictional.*
 
 **An update that did not finish.** The installer records `config/install-in-progress` at its first change and removes it only after the services have started. While it exists, every page shows a notice ("The update to X did not finish...") instead of the "newer Control Panel installed" notice, and `/api/status` carries it as `install_incomplete` (version, previous version, start time, backup path). Updates then lists that same release with a **Finish this update** button, even though its version is already recorded as installed. It uses the normal update flow, including the backup choice. When a pre-update backup was made, the notice names it, leads with a **Backup & recovery** link where you can restore it in the browser, and keeps the terminal command (`sudo vesselstackctl restore <backup> --yes`) as the fallback for when Restore is not offered (it needs the secure Control Panel connection or the boat computer itself). Only the marker file enables this; a release older than the marker's version stays refused. Rollback: restore the named backup.
 
-### Maintenance
+### Repair
 
-![Control Panel Maintenance tab grouped into Backup, Start and stop, Setup and repair, History storage and Panel](images/control-panel-maintenance.png)
+![Control Panel Repair page with the Start and stop, Setup and repair and History storage groups](images/control-panel-maintenance.png)
 
-*Maintenance: occasional jobs, each described before you run it.*
+*Repair: jobs that fix the software, each described before you run it. The Panel group is further down the page.*
 
 | Group | Button | What it does | Command behind it |
 |---|---|---|---|
-| Backup | **Back up now** | Saves settings and data to the backup folder. Services pause while the copy is made, which can take a few minutes. | `vesselstackctl backup` |
 | Start & stop | **Start all** | Starts every enabled service that is stopped. | `vesselstackctl start` |
 | | **Restart all** | Stops and starts every service; live data pauses for under a minute. | `vesselstackctl restart` |
 | | **Stop all** | Turns off every service. The Control Panel stays available. | `vesselstackctl stop` |
@@ -859,7 +921,7 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 | History storage | **Provision history** | Creates the places where history is kept and the small job that builds one-minute averages. Safe to run again. | `installer/scripts/bootstrap-influx.sh` |
 | Panel | **Restart Control Panel** | Restarts only the panel. Boat services keep running and the page reconnects in a few seconds. | detached `systemctl restart` of the panel service |
 
-For full backup settings and saved copies, choose **Backups**.
+Backup settings, **Back up now**, saved copies and the restore commands are under **Backups**.
 
 ## Backup & recovery
 
@@ -872,7 +934,21 @@ Open **Backups** from Home or the **More** menu on your phone. The page works wi
 
 ### Recover a saved copy
 
-Make a fresh backup before you start. Choose **Verify** on the copy you want to recover. For a backup recorded locally by this version, choose **Restore** and confirm the warning. The panel checks the copy against a separate local record, stages it privately on the system disk and starts the existing transactional restore. You need room for both the compressed copy and the restored installation. Services restart. Reconnect using the restored settings and sign-in details. Check your apps and readings. If recovery fails, follow [recovery and rollback](UPDATING.md#rollback) before trying again.
+Choose **Restore…** on the copy you want to recover (for a copy recorded locally by this version). The panel
+takes you through four steps: it checks the copy, you make a fresh backup, you type `RESTORE`, and the restore
+starts. The restore stays unavailable until the check passes and the fresh backup finishes. **Verify**,
+**Download** and **Delete** are under **More**. On an unprotected connection **Restore…** explains why it is
+unavailable and offers **Set up secure access**. The server checks the copy again against a separate local
+record, stages it privately on the system disk and starts the existing transactional restore. You need room for
+both the compressed copy and the restored installation. Services restart. Reconnect using the restored settings
+and sign-in details. Check your apps and readings. If recovery fails, follow [recovery and rollback](UPDATING.md#rollback) before trying again.
+
+![Control Panel Restore backup dialog over the Backups page, naming the copy to restore and asking you to type RESTORE to continue](images/control-panel-restore-confirm.png)
+
+*After **Restore this copy**, type `RESTORE` to continue. Fictional sample data.*
+
+If the fresh backup cannot be made, the panel does not offer a way to skip it. Fix the backup drive, or use the
+commands below on the boat computer.
 
 For an older backup, a replacement computer or a missing local record, use the boat computer. Unzip a download first and keep the two files together. Use only a backup you trust. A matching checksum alone cannot prove its origin.
 
@@ -904,7 +980,7 @@ the command output.
 Anything that stops or interrupts something asks first, in a dialog that lists
 what is affected and has a plain **Cancel**.
 
-![Control Panel confirmation dialog for Stop all services listing what will go dark](images/control-panel-stop-dialog.png)
+![Control Panel Repair page with the Stop all services confirmation dialog listing what will go dark](images/control-panel-stop-dialog.png)
 
 *The Stop all dialog lists what will go dark and says the panel stays available.*
 
@@ -926,9 +1002,10 @@ probes and the Signal K connectivity check still gate installer actions.
 ## When the panel cannot connect
 
 - **Disconnected.** The header says Disconnected and the page shows "Can't reach
-  the boat computer". Controls are paused. The panel keeps retrying by itself (after 2, 4, 6 and 8
-  seconds, then every 15 seconds) and retries at once when the page
-  wakes or the network returns. **Retry now** tries immediately. Check that the SSH tunnel window is still open and
+  the boat computer". Controls are paused, including **Back up now** and the other
+  backup buttons that need the boat computer. The panel keeps retrying by itself
+  (after 2, 4, 6 and 8 seconds, then every 15 seconds) and retries at once when
+  the page wakes or the network returns. **Retry now** tries immediately. Check that the SSH tunnel window is still open and
   that the Pi is powered, then press **Retry now**. If the Pi was updating or
   restarting, it reconnects by itself and reloads when the panel has restarted.
   Unsaved Settings edits are kept and you are asked to save or discard them
@@ -962,7 +1039,7 @@ probes and the Signal K connectivity check still gate installer actions.
   sudo vesselstackctl logs control
   ```
 - **"A newer Control Panel is installed than the one running."** Press
-  **Restart Control Panel** on the Maintenance tab.
+  **Restart Control Panel** on the Repair page.
 
 The panel does not restart itself while an operation is running. After applying
 a release that changes Control Panel code, restart it the same way.
@@ -999,6 +1076,13 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 
 - **Timeout.** The panel closes a connection that stalls on any socket read for 15 s, including a
   half-sent body, and logs one line, "Request timed out". This frees the thread of the root service.
+  A whole request must also arrive within 30 s, however steadily it trickles in. Downloads and other
+  replies are not bound by that 30 s.
+- **Connections.** The panel serves at most 128 connections at once. Further ones get `503` with
+  `Retry-After: 2`.
+- **Boat Chat access token.** A new token saved in the Control Panel needs at least 16 characters. A
+  shorter one already in use keeps working and does not stop you saving other settings. Boat Chat's own
+  Settings page does not apply this minimum.
 - **Host names.** Behind a reverse proxy that sends no port in `Host`, add `name:443` or `name:80` to
   the extra host list; a portless `Host` is accepted only for those entries.
 - **Commands start from a minimal environment.** What the panel runs (Compose, the installer,

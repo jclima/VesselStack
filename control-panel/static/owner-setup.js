@@ -69,8 +69,8 @@ function renderSourceRoute(route) {
       ${link}<p class="small">Return here and choose Check for a reading.</p>`;
   }
 }
-const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "check again": "Over 15 minutes old", "time unverified": "Time unverified", "not verified": "No observation", "check failed": "Check failed" };
-const OWNER_READING_EXPIRY_MS = 15 * 60 * 1000;
+const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "check again": "Over 10 minutes old", "time unverified": "Time unverified", "not verified": "No observation", "check failed": "Check failed" };
+const OWNER_READING_EXPIRY_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const OWNER_READING_CLOCK_SKEW_MS = 60 * 1000;
 let ownerReadingExpiryTimer = 0;
 
@@ -183,7 +183,8 @@ function renderOwnerSetup(state, preferredRoute = "") {
 
 function renderReading(reading) {
   const sample = reading?.measurement;
-  const status = readingDisplayState(reading);
+  const offline = typeof state !== "undefined" && state.connection === "disconnected";
+  const status = offline && sample ? "last known" : readingDisplayState(reading);
   const instruments = {
     "environment.wind.speedApparent": "Apparent wind speed",
     "environment.depth.belowTransducer": "Depth below the transducer",
@@ -193,7 +194,7 @@ function renderReading(reading) {
   const source = sample?.source || sample?.label || "Unknown source";
   const tone = status === "fresh" ? "fresh" : status === "last known" ? "last-known" : status === "check again" ? "check-again" : status === "time unverified" ? "time-unverified" : status === "check failed" ? "check-failed" : "not-verified";
   const needsCheck = ["check again", "time unverified", "last known", "check failed"].includes(status);
-  const action = needsCheck ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
+  const action = needsCheck && !offline ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
   const markup = sample
     ? `<div class="measurement-value ${tone}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><strong>${escapeHtml(readingValue(sample))}</strong><span class="measurement-unit">${escapeHtml(sample.unit || "")}</span></div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p class="reading-context"><span class="sr">Source: </span>${escapeHtml(source)} <span aria-hidden="true">·</span> <span class="sr">Observed: </span>${escapeHtml(equipmentTime(sample.observed_at))}</p>${reading.reason && !["This reading arrived in the last 15 minutes.", "This is the last reading received. Nothing newer has arrived."].includes(reading.reason) ? `<p class="small muted reading-reason">${escapeHtml(reading.reason)}</p>` : ""}`
     : `<div class="reading-empty ${status === "check failed" ? "check-failed" : ""}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p>${escapeHtml(reading?.reason || "No reading yet. Connect a source to see boat data here.")}</p></div></div>`;
@@ -222,10 +223,14 @@ async function runOwnerSetupOperation(work) {
   }
 }
 
-async function refreshOwnerSetup() {
+function rerenderOwnerReading() {
+  if (ownerSetupState?.reading) renderReading(ownerSetupState.reading);
+}
+
+async function refreshOwnerSetup(quiet = false) {
   const session = state.session;
   const preferredRoute = $("#owner-setup-source").value;
-  ownerSetupMessage("Checking your local sources and storage…");
+  if (!quiet) ownerSetupMessage("Checking your local sources and storage…");
   try {
     const result = await api("/api/owner-setup");
     if (session !== state.session) return null;
@@ -240,7 +245,8 @@ async function refreshOwnerSetup() {
     if (error.status === 401) { requireReauth("Your session ended."); return null; }
     else {
       cancelOwnerReadingExpiry();
-      const failed = { status: "check failed", reason: "Check the connection to your boat computer." };
+      const sample = ownerSetupState?.reading?.measurement;
+      const failed = { status: sample ? "last known" : "check failed", reason: "Check the connection to your boat computer.", ...(sample ? { measurement: sample } : {}) };
       ownerSetupState = ownerSetupState ? { ...ownerSetupState, reading: failed } : { reading: failed };
       renderReading(failed);
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
@@ -248,7 +254,11 @@ async function refreshOwnerSetup() {
     return false;
   }
 }
-function loadOwnerSetup() { return runOwnerSetupOperation(refreshOwnerSetup); }
+// An automatic refresh never talks over a check the owner started.
+function loadOwnerSetup(quiet) {
+  if (quiet === true && ownerSetupBusy && ownerSetupSession === state.session) return Promise.resolve(false);
+  return runOwnerSetupOperation(() => refreshOwnerSetup(quiet === true));
+}
 
 function resetOwnerSetup() {
   cancelOwnerReadingExpiry();
@@ -292,7 +302,7 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
     else ownerSetupMessage(error.message, "fail");
   }
 }));
-$("#owner-setup-resume").addEventListener("click", loadOwnerSetup);
+$("#owner-setup-resume").addEventListener("click", () => loadOwnerSetup());
 $("#home-measurement").addEventListener("click", (event) => {
   if (event.target.closest?.("[data-owner-reading-check]")) loadOwnerSetup();
 });

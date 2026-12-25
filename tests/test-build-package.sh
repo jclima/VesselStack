@@ -49,7 +49,7 @@ done
 grep -q "^vesselstack-$VERSION/install.sh$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/app.py$" "$TEST_ROOT/listing"
 grep -q "^vesselstack-$VERSION/boat-chat/boat_facts.example.json$" "$TEST_ROOT/listing"
-for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py common/equipment.py common/setting_choices.py control-panel/equipment.py control-panel/discovery.py control-panel/owner_setup.py control-panel/static/owner-setup.js control-panel/first_run.py control-panel/static/first-run.js ha-setup/hainflux.py \
+for required in common/boat_profile.py common/boat_profile_cli.py common/config_registry.py common/component_versions.py common/lifecycle_lock.py common/influx_tokens.py common/equipment.py common/setting_choices.py control-panel/boat_status.py control-panel/equipment.py control-panel/discovery.py control-panel/owner_setup.py control-panel/static/owner-setup.js control-panel/first_run.py control-panel/static/first-run.js ha-setup/hainflux.py \
     boat-chat/profile_runtime.py scripts/reconcile-lifecycle.sh brand/icon.svg; do
     grep -q "^vesselstack-$VERSION/$required$" "$TEST_ROOT/listing" || {
         echo "Package is missing required runtime asset: $required" >&2
@@ -100,6 +100,34 @@ if tar --version 2>/dev/null | grep -q 'GNU tar'; then
     "$REPO/build-package.sh" >/dev/null 2>&1
     second=$(sha256sum "$TARBALL" | cut -d' ' -f1)
     [ "$first" = "$second" ] || { echo "Package build is not reproducible" >&2; exit 1; }
+fi
+
+# No extended-attribute headers: GNU tar on the boat computer warns about every one. The staged files get an
+# attribute of their own just before tar reads them, so this does not depend on what macOS adds by itself.
+if command -v xattr >/dev/null && ! tar --version 2>/dev/null | grep 'GNU tar' >/dev/null; then
+    install -d "$TEST_ROOT/shim"
+    cat > "$TEST_ROOT/shim/tar" <<'SHIM'
+#!/bin/bash
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    if [ "${args[i]}" = -cf ] && [ "${args[i+2]:-}" = -C ]; then
+        xattr -r -w user.vstest present "${args[i+3]}" && : > "$SHIM_MARKER"
+    fi
+done
+exec "$REAL_TAR" "$@"
+SHIM
+    chmod 755 "$TEST_ROOT/shim/tar"
+    REAL_TAR=$(command -v tar) SHIM_MARKER="$TEST_ROOT/shim/ran" PATH="$TEST_ROOT/shim:$PATH" \
+        "$REPO/build-package.sh" >/dev/null 2>&1
+    test -e "$TEST_ROOT/shim/ran"
+    python3 -I - "$TARBALL" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    found = {key for member in archive for key in member.pax_headers
+             if key.startswith(("LIBARCHIVE.xattr", "SCHILY.xattr"))}
+if found:
+    sys.exit("Package carries extended-attribute headers: " + ", ".join(sorted(found)))
+PY
 fi
 
 # Strict mode refuses a dirty tracked tree.

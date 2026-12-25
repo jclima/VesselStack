@@ -1,25 +1,157 @@
 # Validation
 
-## Unreleased: owner data snapshots and recovery
+## 0.20.0 release validation
 
-Python tests on macOS cover snapshot content during a write, the daily limit and
-clock jumps, retention, a damaged source, low disk space, failures at each step,
-every recovery refusal, interruption at each recovery step followed by a second
-run, the restart of services, the `doctor` and backup results, and undated
-tasks. The shell functions run there with stand-ins for `systemctl`.
-`tests/test-lifecycle.sh`, which runs `owner-data recover`, a backup and a
-restore of the owner files, and `tests/test-build-package.sh` passed in a local
-Ubuntu 24.04 container with stand-ins for Docker and `systemctl`. Not run: a
-snapshot, recovery, backup or restore on a Raspberry Pi, and real power loss.
+**Rehearsal on a test Pi.** Run at commit `fb8bffa` on a Raspberry Pi 4 (Debian
+13, 64-bit) with a replayed CAN source:
 
-## Unreleased: owner data file
+- The update from 0.19.0 to 0.20.0 took 311 s.
+- After a reboot the records, the snapshot and the services were intact.
+- Owner records were recovered after the file was moved away.
+- An altered backup was refused with nothing stopped.
+- The older version was refused over the newer one.
+- The pre-update backup was restored in 345 s, back to 0.19.0 with its records.
 
-Python tests on macOS cover the one-time copy, failures at each step, two
-processes copying at once, low disk space, damaged and missing files, rows
-written by an older release, and the degraded service. Not run: a Raspberry Pi
-upgrade, rollback or recovery, and the Linux clean-install and lifecycle shell
-suites outside CI. The recovery commands in `docs/BOAT_CHAT.md` were checked
-against the code and a test, not typed on a Pi.
+Not covered: the panel's update button, the published download and its signature,
+an offline install, a real CAN interface, a boat, a "nothing needs attention"
+status on the Pi (no checks were reporting there) and a position. The second
+rehearsal below ran after the restore, backup and owner records changes that
+followed `fb8bffa`.
+
+**Second rehearsal on a test Pi.** Run at commit `ce57cbc` on the same type of
+test Pi:
+
+- The upgrade took 288 s.
+- The installed files were compared with the commit.
+- A backup taken while the index job was held running left no failed unit. A
+  stand-in delay held it, not the real indexer.
+- With InfluxDB made unable to start, `start` ended with an error and everything
+  else ran.
+- SocketCAN started with a virtual interface already up.
+- The Pi was rebooted.
+- Missing owner records were reported and recovered.
+- The restore to 0.19.0 took 319 s, and `doctor` passed without a manual step.
+- The restore left the home page refresh failed, although the restore had
+  succeeded. This race was fixed after `ce57cbc`. So far only tests cover the
+  fix.
+
+Not covered: a real CAN interface, a boat, a position, a "nothing needs
+attention" status, the panel's update button, the published download and its
+signature, an offline install, alerts and Telegram, a mounted backup drive, and
+restoring a 0.20.0 backup onto 0.20.0.
+
+**Owner data snapshots and recovery.** Python tests on macOS cover snapshot
+content during a write, the daily limit and clock jumps, retention, a damaged
+source, low disk space, failures at each step, every recovery refusal,
+interruption at each recovery step followed by a second run, the restart of
+services, the `doctor` and backup results, and undated tasks. The shell functions
+run there with stand-ins for `systemctl`. `tests/test-lifecycle.sh`, which runs
+`owner-data recover`, a backup and a restore of the owner files, passed in a
+local Ubuntu 24.04 container with stand-ins for Docker and `systemctl`.
+
+**Owner data file.** Python tests on macOS cover the one-time copy, failures at
+each step, two processes copying at once, low disk space, damaged and missing
+files, rows written by an older release, and the degraded service. The recovery
+commands in `docs/BOAT_CHAT.md` were checked against the code and a test. The
+recovery of records after the file was moved away was rehearsed on a test Pi at
+`fb8bffa`, and recovery of missing records again at `ce57cbc`; the other
+recovery paths were only checked against code and tests.
+
+**GitHub CI.** The `test`, `service-integration`, `displays-esphome-config` and
+`readme-policy` jobs passed on the last feature pull request (#113). CI results
+for the release change itself are on its pull request.
+
+**Alerts, Boat Chat status and Control Panel.** Python tests on macOS cover the
+alert storage, low disk space and hold rules, Boat Chat status and fuel period
+wording, the history indexer order, the Control Panel limits and caches, and the
+boat status answer built from Boat Chat's real status output. These changes have
+not been tested on a Raspberry Pi as such: neither rehearsal above checked
+them.
+
+**Install, start and restore.** Run on the merged release branch. Python tests
+on macOS cover the port check, the restore helpers and the Boat Chat pause; the
+scripted owner account prompts are skipped there. In a local Ubuntu 24.04
+container without network access, with stand-ins for Docker and `systemctl`,
+those prompt tests passed, as did `tests/test-clean-install.sh` (an InfluxDB
+failure during install), `tests/test-lifecycle.sh` (an InfluxDB failure during
+start and restore, and the backup record refusal) and `tests/test-socketcan.sh`.
+At `ce57cbc` the test Pi also ran the InfluxDB failure at `start` and the
+SocketCAN start with a virtual interface. The port check, the owner account
+prompts, an InfluxDB failure during install or restore and a real CAN interface
+have not been tested on a Raspberry Pi.
+
+**Home page refresh race.** Python tests archive or replace the restore journal
+between the reads of the check, and run the restore recovery with stand-ins for
+`systemctl`. The fix has not been run on a Raspberry Pi.
+
+**Release preparation.** Run before the alert, Boat Chat status and Control Panel
+changes were merged. In a local Ubuntu 24.04 container without network
+access: `scripts/check-public-tree.py`, `tests/test-distribution.sh`,
+`tests/test-build-package.sh`, `tests/test-get-vesselstack.sh`, a local
+`scripts/deliver.py build` with checksum verification, and 217 version,
+packaging, update and documentation-related Python tests (3 skipped). The
+container's ShellCheck 0.9.0 reports informational `SC2015` notes that the
+0.11.0 used by CI and on macOS does not, so `test-distribution.sh` ran there
+with that one code excluded. The build output was not published.
+
+**Downgrade.** `scripts/migrate.sh --check` refuses 0.19.0 over a recorded 0.20.0,
+so going back means restoring the pre-update backup.
+
+**Redesign of both apps.** Page behaviour has Node checks. The layout has been
+tried with fictional data in one desktop browser engine, not on real phones or a
+Raspberry Pi.
+
+**Not run.** A fresh install, an offline upgrade, real power loss, Home
+Assistant hardware and any boat.
+
+### 0.20.0 test Pi checklist
+
+The rehearsals above ran several of these at `fb8bffa` and `ce57cbc`. A ticked
+box names the commit that met it. A box stays open unless every part of it was
+checked. Use a test Pi, never first the boat.
+
+Build and install the candidate as in
+[DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3. That
+recipe covers tags only, and `v0.20.0` does not exist yet: check out the
+`release/0.20.0` branch (or the merged `main` commit) instead of a tag, use the
+0.20.0 names, and unpack to `/var/lib/vesselstack/releases/vesselstack-0.20.0`.
+
+- [ ] Start on 0.19.x. Add a few maintenance tasks. Record the number of tasks in
+  **Trips & maintenance**, including completed ones.
+- [ ] `sudo vesselstackctl backup`, then `sudo vesselstackctl verify-backup ARCHIVE`.
+  Keep this archive.
+- [x] Install the candidate with `sudo vesselstackctl update /var/lib/vesselstack/releases/vesselstack-0.20.0`.
+  Met at `ce57cbc`.
+- [ ] The task count and contents match.
+- [ ] `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
+- [ ] `sudo vesselstackctl owner-data status` shows `State: ok`.
+- [ ] `sudo vesselstackctl doctor` passes. Note any snapshot warning.
+- [ ] Add a task without a due date, tick it off, untick it and change it with
+  **Notes**.
+- [ ] After the history indexer runs
+  (`sudo systemctl start vesselstack-telemetry-indexer.service` asks for a run),
+  `owner-data status` lists a snapshot and `doctor` no longer warns about it.
+- [ ] `sudo systemctl restart vesselstack-chat.service`, then `sudo reboot`. Tasks
+  remain, and `owner-data status` still shows `State: ok`.
+- [ ] Optional, recovery rehearsal (test Pi only):
+  1. Do steps 1 and 2 of
+     [Recover by hand or from a backup](docs/BOAT_CHAT.md#recover-by-hand-or-from-a-backup)
+     to stop the writers and move `boat_owner.sqlite` and its side files aside.
+     Leave `boat_owner.created`.
+  2. Start the services again (step 4 there, and Telegram if you use it).
+     `recover` restarts only what was running when it began.
+  3. `sudo vesselstackctl doctor` reports the owner data file as missing.
+  4. Run `sudo vesselstackctl owner-data recover`, then
+     `sudo vesselstackctl owner-data recover --yes`.
+  5. The services are running again, the tasks in the snapshot are listed and
+     `doctor` passes.
+- [ ] Optional, rollback rehearsal (test Pi only): `sudo vesselstackctl restore
+  ARCHIVE --yes` with the pre-update archive. Expect 0.19.x, without anything
+  added after the backup.
+
+Before testing the draft release assets on the same Pi, restore the pre-update
+backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
+by the 0.20.0 installer.
 
 ## 0.19.1 release validation
 
@@ -436,15 +568,19 @@ you type yourself or replies that give your boat's name.
 - Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.
 - Screen readers, real phones in sunlight and the Control Panel with every system running.
 
-Sixteen documentation screenshots were retaken from main `e4bc6df` on a
-development Mac with a local fixture and fictional sample data labelled
-“Sea Glass · Yanmar 3YM20 · Sample”. `control-panel-home.png` and
-`wizard-resume.png` were kept from an earlier retake. The
-`control-panel-update-available.png` picture is from 0.12.0, so details may
-differ. `docs/images/wizard-done.png` was retaken from the working tree after
-the hanging-indent change. A local saved-message path was replaced with
-`vesselstack.env` before capture, so on a real installation the full path makes
-the two long commands wrap more than the picture shows.
+### Documentation pictures
+
+Twenty-one documentation screenshots, two of them new, show the 0.20.0 pages in
+a headless Chromium on a development Mac, with a local fixture and fictional
+sample data labelled “Sea Glass · Yanmar 3YM20 · Sample”. Most were taken at
+commit `fb8bffa`. The App Store, Home, backup result, restore, component update
+and display preview pictures were taken after the later visual fixes. The
+Settings picture was retaken after the save bar became solid. No boat computer
+was involved, and the 0.20.1 release in the update picture is made up.
+The setup wizard pictures were not retaken. In `docs/images/wizard-done.png` a
+local saved-message path was replaced with `vesselstack.env` before capture, so
+on a real installation the full path makes the two long commands wrap more than
+the picture shows.
 
 ## Current automated gates
 

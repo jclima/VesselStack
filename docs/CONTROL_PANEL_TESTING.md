@@ -139,21 +139,27 @@ With the stack running, walk each tab once and record anything that differs:
 
 1. Open **Use the long token instead**. Try **Unlock with token** with the full `CONTROL_PANEL_TOKEN=...` line.
    Choose **Sign out** and try again with just the value. A wrong token shows "That token wasn't accepted".
-2. **Home** shows **Latest boat reading**, **Systems**, **Backup** and **Software** and one **Back up now** button.
+2. **Home** shows one headline, the service line, **Latest boat reading**, **Backup** and **Software** and one **Back up now** button.
+   Stop Boat Chat: the headline says **Boat checks are unavailable** and is not green. Close the tunnel: it says
+   **Can't reach your boat**, values read **Last known** and **Retry now** reconnects once the tunnel is back.
    Press it: a "Back up now?" dialog lists what goes dark until the backup finishes (**Cancel**
    changes nothing); confirm it, and a banner reports the result and the saved path, and
    **Details** shows the log. Unmount the backup drive and repeat: the banner fails with a mount
    message and the Backup cell no longer says "Backup drive OK".
-3. **Stop all** (Maintenance) opens a dialog listing what goes dark; **Cancel** changes
+3. **Stop all** (Repair) opens a dialog listing what goes dark; **Cancel** changes
    nothing. Confirm it, check the panel stays up, then **Start all**.
 4. **Settings**: enter an unknown timezone and an out-of-range number. **Save only** is
    rejected with an inline message per field and nothing is written. Fix them and choose **Save only**.
    Check that nothing restarts. Choose **Apply saved settings**.
-5. **Maintenance → Restart Control Panel**: the header shows Disconnected, then reconnects
+5. **Repair → Restart Control Panel**: the header shows Disconnected, then reconnects
    by itself, and boat services keep running. Close the SSH tunnel to see Disconnected
    and **Retry now**; the page keeps retrying by itself and reconnects once the tunnel is back
    (0.9.0: it also reconnects when a phone wakes).
-6. Resize to phone width and switch to dark mode; every tab stays usable.
+6. Resize to phone width (down to 320 px) and switch to dark mode; every tab stays usable. The bottom bar reads
+   Home, Boat data, Apps, More.
+7. **More → Add a phone**, **Add to the Control Panel**: with the panel on this computer only there is no QR code.
+8. **Backups → Restore…** on a copy: it checks the copy, asks for a fresh backup, then for `RESTORE`. Cancel
+   before typing it. Open the panel over plain HTTP on the network: **Restore…** explains and sends nothing.
 7. A new update stopped part-way (0.9.0; the notice needs the 0.9.0 Control Panel, so it applies
    from the next update on). On a scratch lab Pi, after an update that really did not finish
    (for example one interrupted by cutting power; do not create `config/install-in-progress` by
@@ -172,11 +178,11 @@ from your laptop on the same trusted network. Retrieve the unlock token with the
 printed command. No SSH tunnel is needed. Confirm `panel-access` shows the chosen
 host/port and that the other service bindings are unchanged. Use
 `sudo vesselstackctl panel-access local` to undo this after testing if desired.
-Do not hardcode a preview port. On the Home tab's component grid:
+Do not hardcode a preview port. On the **Apps** page (service cards under **Other services**, or each app's actions):
 
-1. Confirm core components show a **⋯** menu with **Disable…** (shown while the component is
-   enabled), and that optional components that are off show **Turn on in Settings** instead.
-2. Disable Grafana from its **⋯** menu and confirm the dialog. Confirm the operation stops/removes its container while its
+1. Confirm core services offer **Disable** on their app while they are enabled, and that services
+   that are off and have no app entry show **Turn on in Settings** under **Other services**.
+2. Choose **Disable** for Grafana and confirm the dialog. Confirm the operation stops/removes its container while its
    data directory and dashboards remain present. Do not run `rm -v`, purge
    commands, or unrelated control-system cleanup.
 3. Use **Restart all** and run `sudo vesselstackctl doctor`; the disabled
@@ -184,7 +190,7 @@ Do not hardcode a preview port. On the Home tab's component grid:
 4. Run the normal update path from the pinned release directory. Confirm the
    catalog membership remains unchanged across the update and that existing
    user data is retained.
-5. Press **Enable** on the Grafana card, or run
+5. Choose **Enable** for Grafana, or run
    `sudo vesselstackctl component add grafana`. Confirm Grafana is provisioned
    and its retained data is visible again.
 6. Repeat one add/remove check for another core component. If the component
@@ -234,7 +240,7 @@ disk. Wi-Fi (OTA) updates are not yet verified on hardware: record what actually
    **Save**; check `sudo vesselstackctl display history` lists a new backup and `displays.json` has the edit.
    Edit `displays.json` in a shell while the draft is open and **Save**: expect the conflict offer.
 2. **Apply to screen → By USB cable** with the display plugged in: look for **Preparing**, **Building the firmware**,
-   **Sending it to the screen** and **Done**; during the run Maintenance buttons and Save are refused (409); the display restarts
+   **Sending it to the screen** and **Done**; during the run Repair buttons and Save are refused (409); the display restarts
    with the new theme and page. `build/displays/ID/last-flash.json` exists with mode 0600.
 3. Repeat Apply with no change: Building is skipped ("Firmware was already up to date").
 4. **Apply to screen → Over Wi-Fi** with the display's IP (for example `192.0.2.50`). Also try a wrong
@@ -251,7 +257,8 @@ disk. Wi-Fi (OTA) updates are not yet verified on hardware: record what actually
    different address (for example `192.0.2.51`): a checkbox "Send firmware, which contains this boat's Wi-Fi
    password, to 192.0.2.51" appears and Start stays disabled until ticked. A direct `POST /api/displays/deploy`
    with a new address and no `confirm_new_target` returns 400.
-8. Lifecycle slot: while an Apply runs, start a backup or an update from Maintenance and Updates and expect
+8. Lifecycle slot: while an Apply runs, start a backup or an update from Repair and Updates and expect
    them to be refused as busy; try Save and Restore too (409).
-9. Downgrade note: before installing an older VesselStack run `sudo vesselstackctl display set-theme helm classic`
-   for every themed display (older versions reject the `theme` key and the bridge exits).
+9. Downgrade note: the installer refuses downgrades, so going back means restoring a backup made before the
+   update. Older versions reject the `theme` key and the bridge exits, so check that no themed display setting
+   is carried over by hand.

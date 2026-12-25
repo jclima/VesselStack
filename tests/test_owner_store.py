@@ -388,7 +388,7 @@ class DamagedOwnerTests(Base):
                      lambda: telemetry_cache.record_status_history("fp", {"gps": True})):
             with self.assertRaises(session_store.OwnerStoreDamaged):
                 call()
-        self.assertEqual("damaged", owner_store.state())
+        self.assertEqual("damaged" if self.owner.exists() else "missing", owner_store.state())
         self.assertEqual(before, self.snapshot())
         self.assertEqual([], list(self.dir.glob("boat_owner*.corrupt-*")))
 
@@ -459,7 +459,7 @@ class DamagedOwnerTests(Base):
             if item.exists():
                 item.rename(aside / item.name)
         owner_store.startup()
-        self.assertEqual("damaged", owner_store.state(), "the sidecar stops a stale re-import")
+        self.assertEqual("missing", owner_store.state(), "the sidecar stops a stale re-import")
         self.assertFalse(self.owner.exists())
         shutil.copy(backup, self.owner)
         owner_store.startup()
@@ -707,6 +707,12 @@ class DegradedServiceTests(Base):
     def test_writes_return_clear_errors(self):
         status, body = self.call("POST", "/api/maintenance", {"title": "x"})
         self.assertEqual(503, status)
+        self.assertEqual("Your maintenance records cannot be read, so nothing was changed. "
+                         "On the boat computer, run: sudo vesselstackctl owner-data status", body["error"])
+        with mock.patch.object(session_store, "save_maintenance", side_effect=owner_store.OwnerStoreUnavailable("locked")):
+            status, body = self.call("POST", "/api/maintenance", {"title": "x"})
+        self.assertEqual((503, "The maintenance task could not be saved; nothing was changed. Try again shortly."),
+                         (status, body["error"]))
         for path, payload in (("/api/feedback", {"request_id": "r", "rating": "wrong"}),
                               ("/api/session/clear", {"session_id": "a"})):
             status, body = self.call("POST", path, payload)
@@ -719,6 +725,9 @@ class DegradedServiceTests(Base):
         self.assertEqual((False, [], {"open": 0, "overdue": 0}),
                          (body["maintenance_available"], body["maintenance"], body["maintenance_counts"]))
         self.assertIn("data.maintenance_available === false", (ROOT / "boat-chat/static/app.js").read_text())
+        self.assertEqual(app.RECORDS_UNREADABLE, body["maintenance_message"])
+        with mock.patch.object(session_store, "list_maintenance", side_effect=owner_store.OwnerStoreUnavailable("locked")):
+            self.assertNotIn("maintenance_message", self.call("GET", "/api/insights")[1])
 
     def test_health_answers_without_paths_and_stays_healthy(self):
         status, body = self.call("GET", "/health", token=None)
@@ -727,6 +736,15 @@ class DegradedServiceTests(Base):
         self.assertEqual((200, True, {"available": False}), (status, body["ok"], body["sessions"]))
         self.assertEqual({"state": "damaged"}, body["owner_store"])
         self.assertNotIn("owner_store", body["readiness"]["layers"])
+
+    def test_health_says_missing_when_the_file_is_gone(self):
+        self.owner.unlink()
+        for suffix in ("-wal", "-shm"):
+            Path(str(self.owner) + suffix).unlink(missing_ok=True)
+        owner_store._checked.clear()
+        for kwargs in ({"token": None}, {}):
+            body = self.call("GET", "/health", **kwargs)[1]
+            self.assertEqual({"state": "missing"}, body["owner_store"])
 
     def test_health_shows_the_import_report_only_with_access(self):
         self.owner.unlink()

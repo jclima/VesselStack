@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import csv
 import datetime as dt
 import hashlib
@@ -99,6 +101,8 @@ def chat_host_allowlist(address: Any) -> Any:
 MAX_REQUEST_BODY = 1024 * 1024
 # Longest question /api/chat forwards to a model provider (history turns are capped separately, 4,000 characters each).
 MAX_CHAT_MESSAGE_CHARS = 4000
+RECORDS_UNREADABLE = ("Your maintenance records cannot be read, so nothing was changed. "
+                      "On the boat computer, run: sudo vesselstackctl owner-data status")
 # The Ollama tag list is cached this long so /api/models does not make a server-side request on every call.
 OLLAMA_MODELS_CACHE_SECONDS = 60
 DEFAULT_OPENAI_MODEL = "gpt-5.5"
@@ -686,6 +690,7 @@ LOCAL_TZ = _local_timezone(os.environ.get("BOAT_TIMEZONE", "UTC") or "UTC")
 ENGINE_RUNNING_RPM = 200.0
 US_GALLONS_PER_LITER = 0.2641720524
 TELEMETRY_CACHE_FRESH_SECONDS = 15 * 60
+AIS_STALE_MINUTES = 15  # an AIS position older than this is stale
 # Readiness limit for the history indexer's last run. The indexer timer runs OnUnitInactiveSec=30min after the
 # previous run ends, so a healthy index is up to about 30 min old; 45 min leaves room for a slow run and
 # still reports not ready about 15 min after a run is missed (tests/test_chat_readiness.py checks the timer).
@@ -847,6 +852,10 @@ REQUIRED_SETTING_KEYS = (
 )
 
 
+MIN_NEW_CODE_LENGTH = 16
+NEW_CODE_LABELS = {"BOAT_CHAT_ACCESS_TOKEN": "access code", "BOAT_CHAT_SETTINGS_TOKEN": "admin code"}
+
+
 def validate_settings_update(updates: dict[str, Any]) -> None:
     """Reject the whole request before anything is written."""
     for key, value in updates.items():
@@ -858,6 +867,11 @@ def validate_settings_update(updates: dict[str, Any]) -> None:
         if key == "BOAT_CHAT_ACCESS_TOKEN" and access_token_required() and (value is None or not str(value).strip()):
             # Clearing the code would lock out every API client (the Settings page never sends blanks).
             raise ValueError("The access code cannot be cleared; set a new one instead.")
+        if key in NEW_CODE_LABELS and value is not None:
+            code = str(value).strip()
+            # Blank leaves the saved code alone; a saved shorter code stays valid.
+            if code and len(code) < MIN_NEW_CODE_LENGTH and code != (setting_value(key) or "").strip():
+                raise ValueError(f"A new {NEW_CODE_LABELS[key]} must be at least {MIN_NEW_CODE_LENGTH} characters long.")
         if key in REQUIRED_SETTING_KEYS:
             if value is not None and not str(value).strip():
                 raise ValueError(f"{key} is required and cannot be blank")
@@ -970,10 +984,18 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024  # AIS vessel trees and HA state lists are a few MB at most
+
+
 def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 8) -> Any:
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+        body = response.read(MAX_JSON_RESPONSE_BYTES + 1)
+    if len(body) > MAX_JSON_RESPONSE_BYTES:
+        # Name the server only: paths and queries can hold entity names.
+        raise ValueError(f"The response from {urllib.parse.urlsplit(url).netloc.rpartition('@')[2]} is larger than "
+                         f"{MAX_JSON_RESPONSE_BYTES // (1024 * 1024)} MiB and was not used.")
+    return json.loads(body.decode("utf-8"))
 
 
 def http_post_json(
@@ -1288,7 +1310,7 @@ def current_ais_context(limit: int = 20) -> dict[str, Any]:
             "ship_type": signalk_node_value(vessel, "design.aisShipType"),
             "position_timestamp_utc": position_timestamp,
             "position_age_minutes": round(age_minutes, 1) if age_minutes is not None else None,
-            "position_stale": age_minutes > 15 if age_minutes is not None else None,
+            "position_stale": age_minutes > AIS_STALE_MINUTES if age_minutes is not None else None,
         }
         targets.append({key: value for key, value in target.items() if value not in (None, "")})
     targets.sort(key=lambda item: (item.get("distance_nm") is None, item.get("distance_nm", float("inf")), str(item.get("name", ""))))
@@ -1330,33 +1352,74 @@ def ha_state_history(entity_id: str, days: int = 30) -> list[dict[str, Any]]:
     return []
 
 
+SHORE_POWER_OFF_WORDS = r"\b(?:off|lost|disconnect|disconnects|disconnected|disconnecting|disconnection|unplugged)\b"
+SHORE_POWER_ON_WORDS = r"\b(?:on|restored|connect|connects|connected|reconnect|reconnects|reconnected)\b"
+
+
+def shore_power_changes(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows where shore power really went off-to-on or on-to-off.
+
+    The first row is the state at the start of the window, not a change, and unknown or
+    unavailable rows (a restart, a lost sensor) are skipped.
+    """
+    changes: list[dict[str, Any]] = []
+    previous = None
+    for item in history:
+        state = item.get("state")
+        if state not in ("on", "off"):
+            continue
+        if previous and state != previous:
+            changes.append(item)
+        previous = state
+    return changes
+
+
+_SHORE_POWER_READS: contextvars.ContextVar[dict[int, tuple[Any, Any]] | None] = contextvars.ContextVar(
+    "shore_power_reads", default=None)
+
+
+@contextlib.contextmanager
+def shared_shore_power_reads():
+    """Summaries built inside read Home Assistant's shore-power state and history once."""
+    token = _SHORE_POWER_READS.set({})
+    try:
+        yield
+    finally:
+        _SHORE_POWER_READS.reset(token)
+
+
 def shore_power_history_summary(message: str, days: int = 30, use_cache: bool = True) -> dict[str, Any]:
     runtime = profile_runtime.current()
     entity_id = "binary_sensor.shore_power_connected"
     lower = message.lower()
-    if any(term in lower for term in ["off", "lost", "disconnected", "turned off", "turn off"]):
+    if re.search(SHORE_POWER_OFF_WORDS, lower):
         target_state = "off"
-    elif any(term in lower for term in ["on", "restored", "connected", "turned on", "turn on"]):
+    elif re.search(SHORE_POWER_ON_WORDS, lower):
         target_state = "on"
     else:
         target_state = ""
     cache_key = shore_power_cache_key(target_state or None, days, runtime)
     if use_cache:
         cached = telemetry_cache.get_summary("shore_power_history", cache_key, max_age_seconds=TELEMETRY_CACHE_FRESH_SECONDS)
-        if profile_cache_usable(cached, runtime):
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 2:
             return cached
-    current = get_ha_states([entity_id]).get(entity_id, {})
-    history = ha_state_history(entity_id, days=days)
-    matches = [item for item in history if not target_state or item.get("state") == target_state]
+    reads = _SHORE_POWER_READS.get()
+    if reads is not None and days in reads:
+        current, history = reads[days]
+    else:
+        current = get_ha_states([entity_id]).get(entity_id, {})
+        history = ha_state_history(entity_id, days=days)
+        if reads is not None:
+            reads[days] = (current, history)
+    matches = [item for item in shore_power_changes(history) if not target_state or item.get("state") == target_state]
     latest = matches[-1] if matches else None
     summary = {
+        "calculation_version": 2,
         "profile_fingerprint": runtime["fingerprint"],
         "entity_id": entity_id,
         "lookback_days": days,
         "target_state": target_state or None,
         "current_state": current.get("state"),
-        "current_last_changed_utc": current.get("last_changed"),
-        "current_last_changed_local": format_local_time(current.get("last_changed")),
         "latest_matching_change": {
             "state": latest.get("state"),
             "last_changed_utc": latest.get("last_changed"),
@@ -1374,12 +1437,20 @@ def shore_power_history_summary(message: str, days: int = 30, use_cache: bool = 
     return summary
 
 
+SIGNALK_NODE_KEYS = frozenset({"value", "meta", "values", "timestamp", "$source", "pgn", "sentence"})
+
+
 def flatten_signalk(node: Any, prefix: str = "") -> dict[str, Any]:
     if isinstance(node, dict):
-        if "value" in node:
-            return {prefix: node.get("value")}
         out: dict[str, Any] = {}
-        for key, value in node.items():
+        children = node
+        if "value" in node:
+            out[prefix] = node.get("value")
+            if prefix != "notifications" and not prefix.startswith("notifications."):
+                return out
+            # A notification can carry its own value and further notifications under it.
+            children = {key: value for key, value in node.items() if key not in SIGNALK_NODE_KEYS}
+        for key, value in children.items():
             child_prefix = f"{prefix}.{key}" if prefix else key
             out.update(flatten_signalk(value, child_prefix))
         return out
@@ -3316,6 +3387,23 @@ def last_trip_window(now: dt.datetime | None = None) -> dict[str, Any] | None:
     }
 
 
+def hours_before(moment: dt.datetime, delta: dt.timedelta) -> dt.datetime:
+    return (moment.astimezone(dt.timezone.utc) - delta).astimezone(moment.tzinfo)
+
+
+def recorded_late(first: dt.datetime | None, start: dt.datetime) -> str | None:
+    """The local date of the first engine data, when more than a day after the requested start."""
+    if first is None or first - start.astimezone(dt.timezone.utc) <= dt.timedelta(days=1):
+        return None
+    return first.astimezone(LOCAL_TZ).date().isoformat()
+
+
+def engine_sample_time(row: dict[str, Any], engines: list[dict[str, Any]]) -> dt.datetime | None:
+    if all(safe_float(row.get(f"{e['path']}.{suffix}")) is None for e in engines for suffix in ("revolutions", "fuel.rate")):
+        return None
+    return data_age.parse_timestamp(row.get("_time"))
+
+
 def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> dict[str, Any]:
     lower = message.lower()
     now = now or dt.datetime.now(LOCAL_TZ)
@@ -3332,6 +3420,8 @@ def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> d
     if numeric_window:
         count = max(1, int(numeric_window.group(1)))
         unit = numeric_window.group(2)
+        unit_days = 7 if unit.startswith("week") else 30 if unit.startswith("month") else 365 if unit.startswith("year") else 1
+        cut = count > 24 * 365 if unit.startswith(("hour", "hr")) else count * unit_days > 365
         if unit.startswith(("hour", "hr")):
             delta = dt.timedelta(hours=min(count, 24 * 365))
             unit_label = "hour" if count == 1 else "hours"
@@ -3347,10 +3437,14 @@ def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> d
         else:
             delta = dt.timedelta(days=min(count, 365))
             unit_label = "day" if count == 1 else "days"
-        start = now - delta
+        # Hours are elapsed time; aware subtraction in a local zone would move the wall clock.
+        start = hours_before(now, delta) if unit.startswith(("hour", "hr")) else now - delta
         stop = now
         label = f"last {count} {unit_label}"
         cache_key = f"rolling:{int(delta.total_seconds())}s"
+        if cut:
+            label = f"last 365 days (the longest period covered; {count} {unit_label} asked)"
+            cache_key += f":cut:{count}{unit_label}"
     elif "yesterday" in lower:
         start = today_start - dt.timedelta(days=1)
         stop = today_start
@@ -3376,7 +3470,7 @@ def resolve_fuel_usage_window(message: str, now: dt.datetime | None = None) -> d
         stop_key = stop.date().isoformat() if stop.hour == 0 and stop.minute == 0 and stop.second == 0 else "so_far"
         cache_key = f"weekend:{start.date().isoformat()}:{stop_key}"
     elif any(term in lower for term in ["last 24", "past 24", "24h", "24 h"]):
-        start = now - dt.timedelta(hours=24)
+        start = hours_before(now, dt.timedelta(hours=24))
         stop = now
         label = "last 24 hours"
         cache_key = "rolling:last_24h"
@@ -3452,12 +3546,12 @@ def fuel_usage_summary(
         window_closed = isinstance(stop, dt.datetime) and stop < now - dt.timedelta(minutes=5)
         max_age = TELEMETRY_CACHE_STATIC_SECONDS if window_closed else TELEMETRY_CACHE_INDEXED_SECONDS
         cached = telemetry_cache.get_summary("fuel_usage", cache_key, max_age_seconds=max_age)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 4:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 7:
             return cached
     profile = runtime["profile"]
     engines = [e for e in profile.get("engines", []) if e.get("fuel_rate_supported")]
     if not engines:
-        result = {"calculation_version": 4, "label": window["label"], "available": False,
+        result = {"calculation_version": 7, "label": window["label"], "available": False,
                   "diagnostic": "Fuel usage is unavailable: no configured engine supports fuel rate.",
                   "profile_fingerprint": runtime["fingerprint"]}
         telemetry_cache.put_summary("fuel_usage", cache_key, result)
@@ -3485,8 +3579,10 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
     rpm_unknown_minutes = 0
     rpm_invalid_minutes = 0
     observed_stamps: list[dt.datetime] = []
+    first_recorded: dt.datetime | None = None
     for row in rows:
         row_count += 1
+        first_recorded = first_recorded or engine_sample_time(row, engines)
         samples = {e["id"]: (safe_float(row.get(f"{e['path']}.revolutions")), safe_float(row.get(f"{e['path']}.fuel.rate"))) for e in engines}
         rpms = {ident: rpm * 60.0 if rpm is not None else None for ident, (rpm, _fuel) in samples.items()}
         if any(rpm is None or rpm < 0 for rpm in rpms.values()):
@@ -3526,9 +3622,12 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
     running_hours = len(running) / 60.0
     complete_coverage = bool(running) and rpm_invalid_minutes == 0 and all(running_samples[e["id"]] == fuel_samples[e["id"]] for e in engines)
     total_liters = sum(liters_by_engine.values()) if complete_coverage else None
+    first_data = recorded_late(first_recorded, start)
+    label = f"{window['label']} (first engine data in this period: {first_data})" if first_data else window["label"]
     summary = {
-        "calculation_version": 4,
-        "label": window["label"],
+        "calculation_version": 7,
+        "label": label,
+        "first_engine_data": first_data,
         "source_bucket": INFLUX_HISTORY_BUCKET,
         "rpm_threshold": rpm_threshold,
         "start_local": window["start_local"],
@@ -3572,6 +3671,7 @@ from(bucket: "{flux_string(INFLUX_HISTORY_BUCKET)}")
             "Fuel totals integrate 1-minute average fuel-rate samples while any configured engine RPM exceeds threshold.",
             "Completeness applies to returned running observation minutes; gaps or unreturned minutes in the requested window are not known zero.",
             "Fuel rate is integrated by minute and reported in US gallons (gal, gal/h).",
+            *([f"The first engine data in this period is from {first_data}. Before that the engines may have been off or not recorded; do not claim either."] if first_data else []),
         ],
         "profile_fingerprint": runtime["fingerprint"],
     }
@@ -3609,7 +3709,7 @@ def fuel_economy_summary(
         cache_key += ":both"
     if use_cache:
         cached = telemetry_cache.get_summary("fuel_economy", cache_key, max_age_seconds=TELEMETRY_CACHE_INDEXED_SECONDS)
-        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 3:
+        if profile_cache_usable(cached, runtime) and cached.get("calculation_version") == 6:
             return cached
     bucket = INFLUX_HISTORY_BUCKET
     if window:
@@ -3641,7 +3741,9 @@ from(bucket: "{flux_string(bucket)}")
     matched_minutes = 0
     first_running: str | None = None
     last_running: str | None = None
+    first_recorded: dt.datetime | None = None
     for row in rows:
+        first_recorded = first_recorded or engine_sample_time(row, engines)
         speed_mps = safe_float(row.get("navigation.speedOverGround"))
         rpms = {e["id"]: (safe_float(row.get(f"{e['path']}.revolutions")) or 0.0) * 60.0 for e in engines}
         fuels = {e["id"]: safe_float(row.get(f"{e['path']}.fuel.rate")) for e in engines}
@@ -3667,10 +3769,14 @@ from(bucket: "{flux_string(bucket)}")
 
     fuel_gallons = fuel_liters * US_GALLONS_PER_LITER
     running_hours = matched_minutes / 60.0
+    first_data = recorded_late(first_recorded, range_start)
+    if first_data:
+        label = f"{label} (first engine data in this period: {first_data})"
     summary = {
-        "calculation_version": 3,
+        "calculation_version": 6,
         "profile_fingerprint": runtime["fingerprint"],
         "label": label,
+        "first_engine_data": first_data,
         "source_bucket": bucket,
         "rpm_threshold": rpm_threshold,
         "rpm_filter": {
@@ -3708,6 +3814,7 @@ from(bucket: "{flux_string(bucket)}")
         "notes": [
             "Fuel economy uses only aligned minutes with finite, nonnegative speed, both RPMs and both fuel rates; either engine must meet the RPM threshold.",
             "Distance is estimated from navigation.speedOverGround, so current/tide and GPS noise can affect the result.",
+            *([f"The first engine data in this period is from {first_data}. Before that the engines may have been off or not recorded; do not claim either."] if first_data else []),
         ],
     }
     telemetry_cache.put_summary("fuel_economy", cache_key, summary)
@@ -4779,14 +4886,19 @@ def answer_from_health_state(message: str, context: dict[str, Any]) -> str | Non
     if not kind.get("health") or kind.get("fuel_balance") or not _health_question(message):
         return None
     normalized = _live_status(context)
-    issues = normalized["attention"]
-    if issues:
-        details = "; ".join(f"{item['label']}: {item['reason']}" for item in issues[:3])
-        return f"{normalized['condition']}. {details}."
+    if normalized["attention"]:
+        return f"{normalized['condition']}. {_attention_details(normalized)}"
     if normalized.get("setup_guidance"):
         return f"{normalized['condition']}. {normalized['setup_guidance']}"
+    if not normalized["all_clear"]:
+        return f"{normalized['condition']}. No status check has a current reading, so this is not an all clear."
     watch = normalized["watch_summary"]
     return "No issues reported by the current status checks." + (f" {watch}." if watch != "Not set up" else "")
+
+
+def _attention_details(status: dict[str, Any]) -> str:
+    """The most urgent attention items; for on-board answers only, never the bridge."""
+    return "; ".join(f"{item['label']}: {item['reason'].rstrip('.')}" for item in status["attention"][:3]) + "."
 
 
 def _bridge_status(context: dict[str, Any]) -> str:
@@ -4836,8 +4948,13 @@ def answer_from_briefing(message: str, context: dict[str, Any], *, bridge: bool 
     runtime = profile_runtime.current()
     profile = runtime["profile"]
     primary = next((b for b in profile.get("battery_banks", []) if b.get("id") == profile.get("primary_battery_bank")), None)
-    lines = [_bridge_status(context) if bridge else
-             f"Boat briefing: {state('sensor.boat_health_summary','health unknown')}; {state('sensor.boat_watch_summary','watch state unavailable')}."]
+    if bridge:
+        lines = [_bridge_status(context)]
+    else:
+        status = _live_status(context)
+        details = f" {_attention_details(status)}" if status["attention"] else ""
+        lines = [f"Boat briefing: {status['condition']}.{details}",
+                 f"Boat health: {state('sensor.boat_health_summary','unknown')}; watch: {state('sensor.boat_watch_summary','unavailable')}."]
     if runtime.get("diagnostic"):
         if not bridge:
             lines.append(runtime["diagnostic"] + ".")
@@ -5015,15 +5132,26 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
     if running_minutes <= 0:
         observed = (summary.get("sample_counts") or {}).get("observed_minutes")
         window_text = f"{summary.get('label', 'the requested period')} ({summary.get('start_local')} to {summary.get('stop_local')})"
+        # The dated label already ends in parentheses, so the range follows without another pair.
+        dated_window = f"{summary.get('label', 'the requested period')} from {summary.get('start_local')} to {summary.get('stop_local')}"
+        if observed == 0 and summary.get("first_engine_data"):
+            return f"No engine RPM was recorded for {dated_window}, so fuel use cannot be determined."
         if observed == 0:
             return (
                 f"No engine or fuel data was recorded for {window_text} "
                 "(telemetry may not have been logging), so fuel use cannot be determined."
             )
         if isinstance(observed, int) and observed > 0:
+            threshold = summary.get("rpm_threshold", ENGINE_RUNNING_RPM)
+            if summary.get("first_engine_data"):
+                # Nothing is known about the engines before their first data.
+                return (
+                    f"Engines were not running in any of the {observed} minutes of engine data recorded for "
+                    f"{dated_window}; RPM stayed below {threshold}."
+                )
             return (
                 f"Engines were not running during {window_text} "
-                f"({observed} minutes of engine data recorded; RPM below {summary.get('rpm_threshold', ENGINE_RUNNING_RPM)})."
+                f"({observed} minutes of engine data recorded; RPM below {threshold})."
             )
         return (
             f"I found no engine-running fuel samples for {summary.get('label', 'the requested period')} "
@@ -5061,7 +5189,7 @@ def answer_from_fuel_usage(context: dict[str, Any]) -> str | None:
     breakdown = "; ".join(per_engine)
     return (
         f"Observed fuel consumption for {summary.get('label', 'the requested period')} "
-        f"({summary.get('start_local')} to {summary.get('stop_local')}): "
+        f"from {summary.get('start_local')} to {summary.get('stop_local')}: "
         f"{format_stat_value(totals.get(total_key))} {volume_unit} across {running_minutes} sampled running minutes. "
         f"{breakdown}. "
         f"Running time: {running_minutes} minutes, from {summary.get('first_running_sample_local')} "
@@ -5130,29 +5258,19 @@ def answer_from_shore_power_history(context: dict[str, Any]) -> str | None:
 
     target = summary.get("target_state")
     latest = summary.get("latest_matching_change")
-    current = summary.get("current_state", "unknown")
-    current_changed = summary.get("current_last_changed_local", "unknown")
+    current = summary.get("current_state") or "unknown"
+    days = summary.get("lookback_days", 30)
+    note = "Note: the shore-power sensor has a 30-minute off delay."
     if latest:
         state_text = "turned off" if latest.get("state") == "off" else "turned on"
         return (
             f"Shore power last {state_text} at {latest.get('last_changed_local')} "
-            f"({latest.get('last_changed_utc')}). Current state is {current}, last changed at {current_changed}. "
+            f"({latest.get('last_changed_utc')}). Current state is {current}. "
             f"Home Assistant returned {summary.get('history_events_returned', 0)} shore-power history events in the last "
-            f"{summary.get('lookback_days', 30)} days. Note: the shore-power sensor has a 30-minute off delay."
+            f"{days} days. {note}"
         )
-    if target:
-        desired = "off" if target == "off" else "on"
-        return (
-            f"I did not find a recorded shore-power {desired} transition in the last "
-            f"{summary.get('lookback_days', 30)} days. Current state is {current}, last changed at {current_changed}. "
-            "If Home Assistant restarted or recorder history was purged, this current-state timestamp may be the best retained signal. "
-            "Note: the shore-power sensor has a 30-minute off delay."
-        )
-    return (
-        f"Shore power is currently {current}, last changed at {current_changed}. "
-        f"Home Assistant returned {summary.get('history_events_returned', 0)} history events in the last "
-        f"{summary.get('lookback_days', 30)} days."
-    )
+    wanted = f"shore-power {target} transition" if target else "shore-power change between on and off"
+    return f"I did not find a recorded {wanted} in the last {days} days. Current state is {current}. {note}"
 
 
 BATTERY_SAMPLE_STALE_SECONDS = 2 * 3600
@@ -5845,9 +5963,33 @@ def previous_equipment(runtime: dict[str, Any]) -> dict[str, bool]:
     )
 
 
+def maintenance_due_status(task: dict[str, Any], today: dt.date) -> str:
+    if task.get("completed"):
+        return "complete"
+    try:
+        due = dt.date.fromisoformat(str(task.get("due_date") or ""))
+    except ValueError:
+        return "none"
+    return "overdue" if due < today else "soon" if (due - today).days <= 14 else "scheduled"
+
+
+def maintenance_state() -> dict[str, Any]:
+    """How many jobs are overdue, or that the owner store could not say."""
+    try:
+        tasks = session_store.list_maintenance()
+    except session_store.StoreError as exc:
+        print(f"maintenance is unavailable: {type(exc).__name__}", file=sys.stderr)
+        return {"available": False}
+    today = dt.datetime.now(LOCAL_TZ).date()
+    return {"available": True, "overdue": sum(maintenance_due_status(task, today) == "overdue" for task in tasks)}
+
+
 def status_snapshot(cached: dict[str, Any] | None, runtime: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add read-only profile-scoped reporting evidence before normalization."""
     snapshot = dict(cached or {})
+    # A configured bilge check that the snapshot did not read must show as unread.
+    snapshot["bilge_entity"] = snapshot.get("bilge_entity") or setting_value("ALERT_BILGE_ENTITY", "") or None
+    snapshot["maintenance"] = maintenance_state()
     runtime = runtime or profile_runtime.current()
     retained = telemetry_cache.status_history(runtime["fingerprint"])
     if not retained and "question_type" in snapshot:
@@ -5879,11 +6021,37 @@ def experience_status() -> dict[str, Any]:
         with profile_runtime.scope(runtime=runtime):
             payload = status_model.normalize(status_snapshot(cached, runtime))
     else:
-        payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable"}
+        payload = {"cards": [], "alerts": [], "attention": [{"label": "Boat profile", "value": "Changed", "severity": "unknown", "reason": "Status snapshot predates the current equipment profile"}], "condition": "Status incomplete", "freshness": "unavailable",
+                   "warning_count": 0, "unavailable_count": 1, "notice_count": 0, "reporting_count": 0, "all_clear": False, "age_seconds": None}
     destination = home_assistant_status()
     if destination:
         payload["home_assistant"] = destination
     return payload
+
+
+def own_position(telemetry: dict[str, Any], now: dt.datetime) -> dict[str, Any] | None:
+    """Your boat's position for the local page, aged from the fix's own timestamp."""
+    values = telemetry.get("values") or {}
+    stamps = telemetry.get("timestamps") or {}
+    paths = ["navigation.position.latitude", "navigation.position.longitude"]
+    raw = [values.get(path) for path in paths]
+    if any(value is None for value in raw):
+        # Signal K normally reports one position object with one timestamp.
+        combined = values.get("navigation.position")
+        if not isinstance(combined, dict):
+            return None
+        raw = [combined.get("latitude"), combined.get("longitude")]
+        paths = ["navigation.position"] * 2
+    latitude, longitude = (safe_float(value) for value in raw)
+    if latitude is None or longitude is None:
+        return None
+    verdicts = [data_age.classify(stamps.get(path), now) for path in paths]
+    age = None
+    if all(verdict.state in {"fresh", "stale"} for verdict in verdicts):
+        age = max(0.0, *(verdict.age_seconds for verdict in verdicts))
+    return {"latitude": latitude, "longitude": longitude, "label": f"{latitude:.5f}, {longitude:.5f}",
+            "age_seconds": None if age is None else round(age, 1),
+            "stale": age is None or age > data_age.FRESH_SECONDS}
 
 
 def experience_insights() -> dict[str, Any]:
@@ -5893,39 +6061,48 @@ def experience_insights() -> dict[str, Any]:
         return {"insights": [], "diagnostic": "Insights are unavailable until telemetry is refreshed for the current equipment profile."}
     with profile_runtime.scope(runtime=runtime):
         cached = status_snapshot(cached, runtime)
-        values = (cached.get("current_telemetry") or {}).get("values", {})
+        telemetry = cached.get("current_telemetry") or {}
         status = status_model.normalize(cached)
     alerts = status["alerts"]
-    latitude = safe_float(values.get("navigation.position.latitude"))
-    longitude = safe_float(values.get("navigation.position.longitude"))
-    position = None
-    if latitude is not None and longitude is not None:
-        position = {"latitude": latitude, "longitude": longitude, "label": f"{latitude:.5f}, {longitude:.5f}"}
+    position = own_position(telemetry, dt.datetime.now(dt.timezone.utc))
     trip = last_trip_window()
     trip_payload = None
     if trip:
         duration_minutes = int((trip["stop"] - trip["start"]).total_seconds() / 60) if isinstance(trip.get("start"), dt.datetime) and isinstance(trip.get("stop"), dt.datetime) else None
         trip_payload = {key: trip.get(key) for key in ("label", "start_local", "stop_local", "trip_summary")}
         trip_payload["duration_minutes"] = duration_minutes
-    ais = cached.get("ais") if isinstance(cached.get("ais"), dict) else current_ais_context(limit=12)
+    snapshot_ais = isinstance(cached.get("ais"), dict)
+    ais = cached["ais"] if snapshot_ais else current_ais_context(limit=12)
+    # Target ages in a stored snapshot were measured when it was taken.
+    snapshot_age = safe_float((cached.get("cache") or {}).get("age_seconds")) if snapshot_ais else 0.0
+    if snapshot_ais and (cached.get("cache") or {}).get("future_timestamp"):
+        snapshot_age = None  # dated ahead of this clock: target ages cannot be told
     nearby = []
     for target in ais.get("targets", []):
-        nearby.append({key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None})
-    maintenance_available = True
+        row = {key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None}
+        if snapshot_ais:
+            older = None if snapshot_age is None else max(0.0, snapshot_age) / 60.0
+            age = safe_float(row.get("position_age_minutes"))
+            if older is None:
+                row.pop("position_age_minutes", None)
+                row["position_stale"] = True
+            elif age is not None:
+                row["position_age_minutes"] = round(age + older, 1)
+                row["position_stale"] = age + older > AIS_STALE_MINUTES
+            elif older > AIS_STALE_MINUTES:
+                row["position_stale"] = True
+        nearby.append(row)
+    maintenance_available, records_message = True, {}
     try:
         maintenance = session_store.list_maintenance()
     except session_store.StoreError as exc:
         print(f"maintenance is unavailable: {type(exc).__name__}", file=sys.stderr)
         maintenance, maintenance_available = [], False
+        if isinstance(exc, owner_store.OwnerStoreDamaged):
+            records_message = {"maintenance_message": RECORDS_UNREADABLE}
     today = dt.datetime.now(LOCAL_TZ).date()
     for task in maintenance:
-        task["due_status"] = "complete" if task.get("completed") else "none"
-        try:
-            due = dt.date.fromisoformat(str(task.get("due_date") or ""))
-            if not task.get("completed"):
-                task["due_status"] = "overdue" if due < today else "soon" if (due - today).days <= 14 else "scheduled"
-        except ValueError:
-            pass
+        task["due_status"] = maintenance_due_status(task, today)
     return {
         "status": status,
         "alerts": alerts,
@@ -5935,6 +6112,7 @@ def experience_insights() -> dict[str, Any]:
         "ais": {"targets": nearby, "target_count": ais.get("target_count", 0), "error": ais.get("error")},
         "maintenance": maintenance,
         "maintenance_available": maintenance_available,
+        **records_message,
         "maintenance_counts": {"open": sum(not item.get("completed") for item in maintenance), "overdue": sum(item.get("due_status") == "overdue" for item in maintenance)},
         "generated_at": dt.datetime.now(LOCAL_TZ).isoformat(),
     }
@@ -8022,7 +8200,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": str(exc)})
             except (session_store.StoreError, OSError) as exc:
                 self.log_message("maintenance save failed: %s", exc)
-                self.send_json(503, {"error": "The maintenance task could not be saved; nothing was changed. Try again shortly."})
+                # A damaged or missing file does not come back by itself; anything else may.
+                self.send_json(503, {"error": RECORDS_UNREADABLE if isinstance(exc, owner_store.OwnerStoreDamaged)
+                                     else "The maintenance task could not be saved; nothing was changed. Try again shortly."})
             return
         if path in {"/api/feedback", "/api/session/clear"}:
             if not self.access_allowed():

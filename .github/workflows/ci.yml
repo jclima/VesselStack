@@ -122,6 +122,7 @@ jobs:
         run: |
           node tests/test_control_panel_ui.cjs
           node tests/test_owner_setup_integrations.cjs
+          node tests/test_control_panel_layout.cjs
       - name: Tests must leave the working tree as they found it
         run: |
           git status --porcelain --ignored | grep -v '__pycache__/' | sort > "$RUNNER_TEMP/tree-after.txt" || true

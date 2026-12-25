@@ -272,7 +272,7 @@ class SettingsTests(ServerCase):
             self.assertEqual(400, status, repr(bad))
             self.assertEqual("The access code cannot be cleared; set a new one instead.", body["error"])
             self.assertEqual(before, self.env_file.read_text())
-        self.assertEqual(200, self.call("POST", "/api/settings", {"settings": {"BOAT_CHAT_ACCESS_TOKEN": "new-token"}}, token="right-token")[0])
+        self.assertEqual(200, self.call("POST", "/api/settings", {"settings": {"BOAT_CHAT_ACCESS_TOKEN": "sample-new-access-code"}}, token="right-token")[0])
         os.environ["BOAT_CHAT_ALLOW_OPEN"] = "true"
         app.update_settings({"BOAT_CHAT_ACCESS_TOKEN": None})
 

@@ -107,10 +107,11 @@ this machine (extra names via `BOAT_CHAT_ALLOWED_HOSTS`) and, for login, passphr
 POSTs, a matching `Origin`. Panel and chat passphrases may not be equal (checked by the CLI and the panel).
 When root edits the chat store (CLI or Control Panel), the work runs in a child process that has dropped to the
 directory owner's uid/gid, so root never opens or chowns files in the service user's directory; store files
-must be regular, single-link files (symlinks and hard links are refused). Rollback: reinstalling the previous
-release restores the old behaviour; the store format is unchanged.
+must be regular, single-link files (symlinks and hard links are refused). Rollback: restore a backup made
+before the update; the installer refuses downgrades. The store format is unchanged.
 Same brute-force limits as the panel, including the global pause anyone on the network can trigger (the
-access code still works). **Rollback:** reinstall the previous release; older versions ignore `auth.json`.
+access code still works). **Rollback:** restore a backup made before
+the update; the installer refuses downgrades. Older versions ignore `auth.json`.
 **Verify:** `sudo vesselstackctl passphrase status chat` and a sign-in from a phone.
 
 Pairing links, rotation, throttle and the other sign-in details that apply to both services are in the
@@ -129,10 +130,10 @@ Open **Sources and reading times** to see plain labels and times in your boat's
 time zone. One row might say “House battery charge: 82 % · Signal K · today 12:45”.
 Point to a row for the exact source and time.
 
-![Boat Chat Overview: boat condition, observations, needs attention and suggested actions](images/boat-chat-overview.png)
+![Boat Chat Overview with fictional data: 2 things need attention, reading cards with their ages and suggested actions](images/boat-chat-overview.png)
 
 *Overview: the boat's condition, how recent the observations are, what needs attention, and
-what you might want to do next.*
+what you might want to do next. Fictional sample data.*
 
 The header shows **Checking…** while Boat Chat checks the connection.
 
@@ -140,31 +141,95 @@ The header shows **Checking…** while Boat Chat checks the connection.
 - **Limited data** means some readings are unavailable or out of date.
 - **Status outdated** means the last status is over 10 minutes old or its age is unknown.
 - **Offline** means Boat Chat cannot reach the service.
+- **Unavailable** means the service answered the status check with an error.
+
+On a phone the header leaves out the description line. Controls are at least 44 px to touch and
+labels at least 13 px.
 
 **Overview** opens first. It shows only readings you have set up. Expand
 “N more readings can be set up.” to see their names. Open **Boat data** in
-the Control Panel to set them up. Choose **Refresh** for a new check.
+the Control Panel to set them up.
 
-- **Nothing needs attention** tells you what the check covered. For example,
-  with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
-- **Nothing is being checked yet** means you need to set up checks first.
-- **Not reporting** means equipment sent readings before and has gone quiet.
-  **Needs attention** appears only when there is something to check.
+While the page is visible, Overview checks the boat again every 60 seconds, and when you return
+to it. It stops while the page is hidden. Choose **Refresh** to check now. A slow old reply never
+replaces a newer one.
+
+If the boat cannot be reached, Overview says **Can't reach your boat**, shows what it knew and
+when, marks readings **Last known** and offers **Retry now**. Nothing is shown in green. A reading
+set older than 10 minutes is also marked **Last known**.
+
+Overview has one headline, with the list of what needs attention above the reading cards.
+
+| Headline | Meaning |
+|---|---|
+| **Nothing needs attention** | The only green state: the server reports `all_clear` and the data is no older than 10 minutes. For example, with fictional data, “Based on 8 checks. Updated just now.” |
+| **2 things need attention** | Every item in the list is counted, as the Control Panel counts them |
+| **Some checks are not reporting** | Something could not be read, readings are old, or no check is reporting |
+| **Nothing is being checked yet** | Set up checks first. The server says how |
+| **Checking your boat…** | The first check is still running |
+| **Boat checks are unavailable** | The server answered with an error |
+| **Can't reach your boat** | No answer from the server |
+
+Each row shows what it is and why. **Explain** asks about it when the server supplies a question.
+An overdue-job row has **Open jobs**. The colour follows the most severe item: a boat fault
+(`warning`) is amber, a notice such as an overdue job is not, and unconfirmed items are neutral.
+A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`, always
+needs attention. A notification in the `alert` state, Signal K's mildest, is a notice: it needs
+attention, listed after faults and unconfirmed items. **Not reporting** means equipment sent readings
+before and has gone quiet. Screen readers hear the headline when it changes, not at every refresh.
+
+The **Battery** card follows these rules, each reading judged by its own time:
+
+- A current charge below 20 % on the primary bank is always a warning, whatever else is missing.
+- A charge or voltage that a bank has never reported is left out, as long as that bank has another
+  current reading. One that reported before and is now missing or old is unconfirmed.
+- If no primary bank is chosen, or the primary bank has never reported a charge, nothing is judged:
+  the card shows the values, says neither **Normal** nor anything else, and is not counted as a
+  check. On a boat with nothing else to check, the headline is **Nothing is being checked yet**.
+
+If the stored readings are dated ahead of the boat computer's clock, their age is unknown and
+nothing is shown as current.
+
+Browser alerts (under **Settings**, only while the page is open) notify when a warning or
+unconfirmed item appears or gets worse, not each time a number in it changes.
+
+#### Status fields (`GET /api/status`)
+
+| Field | Meaning |
+|---|---|
+| `all_clear` | True only when the data is current, `reporting_count` is above 0 and `attention` is empty. Show a clear headline only when this is true |
+| `condition` | Fixed headline text: `No reported issues`, `Needs attention`, `Status incomplete` or `Nothing is being checked yet` |
+| `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance, or a Signal K `alert` notification). Signal K rows also list each notification in `alarms` |
+| `reporting_count` | Checks reporting current data: `ok` or `warning` alerts, plus cards whose `tone` is `ok`, `normal` or `warning` other than **Boat** (already an alert) and **Watch mode** (a setting, not a check). 0 when the data is not current. Readable notifications with nothing active are not counted |
+| `warning_count`, `unavailable_count`, `notice_count` | Number of `attention` items of each severity |
+| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot; `current`, `outdated` or `unavailable`. Both are `null` if there is none; the age is also `null` when the snapshot is dated ahead of the clock |
+
+`reason` can quote a Signal K notification message, so treat it as text, not markup. The Telegram
+answer carries only the headline and never the reasons. An alarm or bilge `on` from an outdated
+snapshot stays `warning`, and its reason says it was so at the last update.
 
 Open **System status** for details. The checks include **Boat health**,
 **Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**
-you can choose **Prepare for an outing**, **Review my last trip** or **Trips & maintenance**.
+you can choose **Prepare for an outing**, **Review my last trip** or **Trips & jobs**.
 
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
-  Explain, Diagnose and Checklist. **Ask** sends, **Cancel** stops a running request (requests
-  time out after 3 minutes), and **Clear** is a two-step action that confirms before it clears
-  the conversation.
+  Explain, Diagnose and Checklist. **Ask** sends and **Cancel** stops a running request (requests
+  time out after 3 minutes). **Options**, beside **Ask**, holds **Answer style** and **Clear**. To
+  clear a conversation, press **Clear**, then press **Confirm clear** within 5 seconds. Closing
+  the menu cancels. An empty conversation clears at once. When an answer arrives, the page shows its beginning,
+  unless you have scrolled elsewhere while waiting.
 
-- **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
-  **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
-  trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
-  do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form.
+- **More** holds **Connect** or **Manage connection**, **Trips & jobs**, **Questions**, **About** and
+  **Settings**. **Trips & jobs** lists maintenance jobs (overdue first), the
+  last trip, nearby vessels and your own position. Each vessel shows the age of its position, with
+  **Old** on a stale one. **Your position** shows the age of your own position fix, from the older of
+  its latitude and longitude times, with **Old** when it is more than 10 minutes old. It says
+  **Position age not reported** when a time is missing, unreadable or in the future. It also shows
+  the age of the saved readings. If maintenance records cannot be read, it says so
+  instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
+  **Questions** lists what Boat Chat can
+  do. Under each answer, **Helpful** records feedback. **Not right** asks
+  whether something is missing or wrong, with an optional note.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
   your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in
@@ -182,7 +247,7 @@ Hosted fallback providers are disclosed too. If the answer model is unavailable,
 `POST /api/chat` returns HTTP `503`. You can still check the readings and
 choose **Retry question**. The failed answer stays out of conversation history.
 
-![Boat Chat on a phone in dark mode with the More button](images/boat-chat-phone-dark.png)
+<img src="images/boat-chat-phone-dark.png" width="430" alt="Boat Chat Overview on a phone in dark mode with fictional readings and the More button">
 
 *On a phone the header collapses to the More button, which opens the menu; the page follows the device's dark mode.*
 
@@ -286,7 +351,9 @@ addresses are not trusted). The access code goes in `X-Boat-Chat-Token`, or, whe
 differs from the admin code, in the optional `X-Boat-Chat-Access-Token` header while
 `X-Boat-Chat-Token` carries the admin code; `GET`, `HEAD` and `POST` all accept that header.
 The access code cannot be cleared through the API (blank or `null` returns 400) unless
-`BOAT_CHAT_ALLOW_OPEN=true`; set a new one instead. A save that blanks
+`BOAT_CHAT_ALLOW_OPEN=true`; set a new one instead. A new access code or admin code saved
+through Settings or the API must have at least 16 characters; a shorter code that is already
+saved keeps working, and saving other settings is unaffected. A save that blanks
 `BOAT_CHAT_PROVIDER`, `BOAT_CHAT_MODEL`, `BOAT_CHAT_MAX_TOKENS`, `BOAT_CHAT_CONTEXT_CHARS`,
 `BOAT_CHAT_HOST` or `BOAT_CHAT_PORT`, or gives an invalid number, returns 400. The
 Settings page only opens once the current values have loaded and saves only the fields
@@ -374,6 +441,10 @@ The jobs have independent overlap locks, preserve the existing AIS and memory
 index context, and use the installed service account and private state paths.
 Their journal output contains counts and error classifications rather than
 vessel readings or credentials.
+The history run refreshes battery voltage, the current status and recent fuel use first and the
+year-long summaries last. It stores each summary as it goes and records progress as
+`indexer/progress`; `indexer/last_run`, which readiness reads, is written only when a run
+finishes. The history unit is stopped after 10 minutes, and what it finished stays stored.
 Both installed services explicitly request quiet output, including history
 refresh failures; manual indexer commands without `--quiet` still show detailed
 results and should be treated as private telemetry.
@@ -387,7 +458,7 @@ Threshold regressions run with `python3 -m unittest tests.test_metric_presentati
 the mocked CLI lifecycle regressions run with `sudo tests/test-lifecycle.sh` on
 Linux and do not control host services.
 
-The installer enables the schedules for boot; **Reinstall & start** (Control Panel → Maintenance → Setup & repair) or
+The installer enables the schedules for boot; **Reinstall & start** (Control Panel → Repair → Setup & repair) or
 `vesselstackctl start` starts them immediately. Render-only installation keeps
 previously active schedules active. Backup, restore, and installation stop the
 timers and running jobs before touching their state. Inspect or run them with:
@@ -407,7 +478,7 @@ while missing optional entities remain unknown.
 ## Optional host metrics
 
 Enable **Host metrics** in the Control Panel's Prometheus settings (Settings → Advanced), **Save only**, and
-use **Reinstall & start** on the Maintenance tab. Equivalently, set `NODE_EXPORTER_ENABLE=true` in the
+use **Reinstall & start** under **Repair**. Equivalently, set `NODE_EXPORTER_ENABLE=true` in the
 installed vessel configuration and apply it with the reviewed installer.
 The pinned exporter runs on the private Compose network without publishing
 port 9100. Its read-only host mounts support CPU, memory, disk, filesystem,
@@ -437,11 +508,11 @@ The tests for rendering and then starting services run with
 After updating an existing installation, rerun the reviewed installer to apply
 the service and dashboard templates, then start the telemetry services. These
 changes do not remove existing journal entries or rewrite retained telemetry.
-To roll back, install the previous reviewed release; it restores the earlier
-presentation, CLI behavior, and templates without a telemetry database migration.
-When rolling back to a release without applied-configuration tracking, remove
-`/opt/vesselstack/config/.prometheus-conf.sha256` (adjust for a custom install
-root) so a later upgrade checks application again instead of reusing that stamp.
+The installer refuses downgrades. To roll back, restore the backup taken before
+the update ([Rollback](UPDATING.md#rollback)); it brings back the earlier
+presentation, CLI behavior and templates. Records added after that backup are not
+in the restored version; they stay in `*.pre-restore-STAMP` and are not merged.
+
 Focused regressions can be run from the repository root with:
 
 ```bash
@@ -516,9 +587,9 @@ that already exists or is a symlink sends the legacy copy to quarantine instead.
 Upgrade: installs from earlier 0.4.0 builds had a service-owned data root; the
 first run of this installer takes ownership of the data root (not recursive:
 existing database files keep their owners) and moves old quarantine directories
-out of it. Rollback: `chown -R` is not needed; reinstalling the previous release
-makes the data root service-owned again, and restoring a backup keeps recorded
-owners.
+out of it. Rollback: `chown -R` is not needed; restore a backup made
+before the update; the installer refuses downgrades. Restoring a backup keeps
+recorded owners.
 
 Security layout (0.3.x hardening): the installed application code, its Python
 virtualenv and the generated `boat_facts.json` are owned by `root` and are not
@@ -538,8 +609,8 @@ settings are no longer accepted from the web Settings page or the Settings
 workers, moves any legacy `boat-chat/memory`, `boat-chat/data` and
 `boat-chat/boat-chat.env` into the new state directory (refusing symlinks),
 recreates the virtualenv as root and restarts the services only with `--start`.
-Rollback: restore the pre-update backup (`vesselstackctl restore`) or reinstall the
-previous release; the legacy files are moved, not copied, so keep the backup
+Rollback: restore the pre-update backup (`vesselstackctl restore`); the installer
+refuses downgrades. The legacy files are moved, not copied, so keep the backup
 taken by `vesselstackctl update`. `systemd-analyze verify` was not run in the
 development environment; run it on the Pi after upgrading
 (`systemd-analyze verify /etc/systemd/system/vesselstack-chat*.service`).
@@ -552,19 +623,23 @@ Chats, feedback, maintenance tasks and equipment reporting history are kept in
 can bring back a damaged or missing owner file: Boat Chat never renames,
 recreates or empties it.
 
-The first start after an upgrade copies the older records once. It needs free
+The upgrade copies the older records once. It needs free
 space of at least twice the size of `boat_memory.sqlite`. Damaged tables in the
 older file are not copied; the log names them. `.corrupt-*` files are never
 imported. Keep them: they may hold earlier records.
 
 `BOAT_CHAT_OWNER_DB` in `config/boat-chat.env` moves the file. Use a plain path
-without spaces that the service user can write. Set it before the first start,
-or move the file, `boat_owner.created` and any `-wal` and `-shm` files yourself
-with the services stopped.
+without spaces that the service user can write. Set it before you upgrade,
+because the upgrade makes the copy. Once the file exists, move it,
+`boat_owner.created` and any `-wal` and `-shm` files yourself with the services
+stopped.
 
 `/health` reports `owner_store.state`: `ok`, `not_imported` (the copy has not
-finished; see the service log), `damaged` or `unavailable` (locked, unreadable
-or written by a newer release). It does not change `ready`. With access, it also
+finished; see the service log), `damaged`, `missing` (the file is gone) or
+`unavailable` (locked, unreadable or written by a newer release). It does not
+change `ready`. For `damaged` and `missing`, `vesselstackctl status` adds an
+**Owner records** line, and Boat Chat names `owner-data status` when a task cannot
+be read or saved. With access, it also
 shows the import result: `fresh`, `imported`, `partial` (some tables could not
 be read) or `possible_earlier_loss` (a quarantined file exists and no records
 were found).
@@ -702,11 +777,18 @@ picked up by the existing telemetry index refresh path.
 
 Boat Chat fuel totals require finite, non-negative values and complete channel coverage within the returned running observation minutes; missing RPM or rates are never treated as zero. Gaps or unreturned minutes in the requested window are not known zero. Incomplete windows report labeled observed partial consumption instead of an authoritative total. Power/solar integration retains source-timestamp provenance, excludes legacy or unverified observations, rejects stale/future/repeated/out-of-order samples, and does not bridge rejected gaps. Status cards and briefings use a 600-second source-age limit with 60 seconds of future tolerance. Legacy power history remains visible but cannot be retroactively verified without source timestamps.
 
+Fuel use and fuel economy add **first engine data in this period: DATE** when the first engine or fuel
+sample in the period is more than a day after its start. Before that date the engines may have been off
+or not recorded, and Boat Chat claims neither. A request longer than 365 days is
+answered for 365 days and says so. "Last N hours"
+means N elapsed hours, including across clock changes. Shore-power history reports only changes
+between on and off; restarts and unavailable readings are not changes.
+
 ## Limits, history and min and max
 
 History from the Signal K buckets counts only your own boat: points marked `self` = `true`, plus pitch, roll and yaw, which the Signal K plugin never marks. Home Assistant history has no such mark and is read as it is.
 
-- **Limits.** A chat message may be 4,000 characters at most. The server closes a socket that stalls for
+- **Limits.** A JSON response from Signal K, Home Assistant or Ollama over 16 MiB is not used. A chat message may be 4,000 characters at most. The server closes a socket that stalls for
   15 s and reads the request body before it takes the chat slot. `/api/models` needs access and caches the
   Ollama list for 60 s; `/health` gives only limited detail without access. The Claude CLI gets its prompt
   on stdin from a temporary directory. Conversation turns are capped at 4,000 characters each and the
@@ -739,4 +821,4 @@ History from the Signal K buckets counts only your own boat: points marked `self
   when tasks cannot be read.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
-- **Browser alerts.** Alerts work only while the page is open. They are not an alarm.
+- **Browser alerts.** Turn them on under **Settings**. Alerts work only while the page is open. They are not an alarm.

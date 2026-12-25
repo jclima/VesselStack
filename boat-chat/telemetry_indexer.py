@@ -223,29 +223,46 @@ def fuel_window_messages() -> list[str]:
 
 
 def refresh_all() -> dict[str, Any]:
+    """Refresh every history summary, cheap and often-needed ones first, year-long ones last.
+
+    Each summary is stored as it is computed and progress is recorded after each item, so a run
+    that is stopped keeps what it finished. ``indexer/last_run`` is written only on completion.
+    """
     telemetry_cache.connect().close()
     started = time.monotonic()
+    started_at = int(time.time())
+    fingerprint = profile_runtime.current()["fingerprint"]
     results: list[dict[str, Any]] = []
-    engine_keys: set[str] = set()
+
+    def save_progress() -> None:
+        try:
+            telemetry_cache.put_summary("indexer", "progress", {
+                "profile_fingerprint": fingerprint, "started_at": started_at,
+                "elapsed_ms": int((time.monotonic() - started) * 1000), "items": results,
+            }, source="telemetry_indexer")
+        except Exception as exc:  # a progress note must never stop the refresh
+            print(f"indexer progress was not saved: {type(exc).__name__}", file=sys.stderr)
+
+    def run(category: str, key: str, func) -> None:
+        refresh_item(category, key, func, results)
+        save_progress()
 
     # The memory index backs Boat Chat's readiness. Cheap hash comparison; rebuilds
     # only when it is missing, empty or the bundled knowledge files changed. A failure
     # is recorded here and never stops the telemetry refresh below.
-    refresh_item("memory_index", "documents", memory_index.ensure, results)
+    run("memory_index", "documents", memory_index.ensure)
     # A daily copy of the owner data file, before anything is pruned from it.
-    refresh_item("owner_data", "snapshot", owner_store.take_snapshot, results)
+    run("owner_data", "snapshot", owner_store.take_snapshot)
     # Bound the growth of chat audit tables (maintenance tasks are never pruned).
-    refresh_item("session_store", "prune", lambda: session_store.prune(older_than_days=180), results)
+    run("session_store", "prune", lambda: session_store.prune(older_than_days=180))
 
-    for direction in ["first", "last"]:
-        key = app.engine_run_cache_key(direction, 365, app.ENGINE_RUNNING_RPM)
-        engine_keys.add(key)
-        refresh_item(
-            "engine_run_history",
-            key,
-            lambda direction=direction: app.engine_run_history_summary(direction=direction, use_cache=False),
-            results,
-        )
+    battery_keys: set[str] = set()
+    for days in [14, 7, 30]:
+        key = app.battery_voltage_cache_key(days)
+        battery_keys.add(key)
+        run("battery_voltage", key, lambda days=days: app.battery_voltage_summary(days=days, use_cache=False))
+
+    run("latest_context", "boat_status", refresh_latest_context)
 
     seen_windows: set[str] = set()
     for message in fuel_window_messages():
@@ -254,74 +271,61 @@ def refresh_all() -> dict[str, Any]:
         if key in seen_windows:
             continue
         seen_windows.add(key)
-        refresh_item(
-            "fuel_usage",
-            key,
-            lambda window=window: app.fuel_usage_summary(window, use_cache=False),
-            results,
-        )
-
-    economy_keys: set[str] = set()
-    for days in [365, 90, 30]:
-        key = app.fuel_economy_cache_key(days, app.ENGINE_RUNNING_RPM)
-        economy_keys.add(key)
-        refresh_item(
-            "fuel_economy",
-            key,
-            lambda days=days: app.fuel_economy_summary(days=days, use_cache=False),
-            results,
-        )
-    for message in ["What is my average fuel economy this year?"]:
-        window = app.resolve_fuel_usage_window(message)
-        key = app.fuel_usage_cache_key(window, app.ENGINE_RUNNING_RPM)
-        economy_keys.add(key)
-        refresh_item(
-            "fuel_economy",
-            key,
-            lambda window=window: app.fuel_economy_summary(window=window, use_cache=False),
-            results,
-        )
+        run("fuel_usage", key, lambda window=window: app.fuel_usage_summary(window, use_cache=False))
 
     # The cache key carries a profile suffix, so build the keep-set from the
     # same function the writer uses, plus the keys the calls below return.
     shore_keys: set[str] = {app.shore_power_cache_key(state, 30) for state in ("off", "on", None)}
-    for message in ["When did shore power turn off?", "When did shore power turn on?", "What is shore power status?"]:
-        started_item = time.monotonic()
-        try:
-            summary = app.shore_power_history_summary(message, use_cache=False)
-            key = app.shore_power_cache_key(summary.get("target_state"), int(summary.get("lookback_days", 30)))
-            shore_keys.add(key)
-            results.append(
-                {
-                    "category": "shore_power_history",
-                    "key": key,
-                    "ok": True,
-                    "elapsed_ms": int((time.monotonic() - started_item) * 1000),
-                    "summary": summarize_payload(summary),
-                }
-            )
-        except Exception as exc:
-            results.append(
-                {
-                    "category": "shore_power_history",
-                    "key": message,
-                    "ok": False,
-                    "elapsed_ms": int((time.monotonic() - started_item) * 1000),
-                    # Shore-power history is read from Home Assistant's /api/history.
-                    **_failure(exc, source="home_assistant"),
-                }
-            )
+    with app.shared_shore_power_reads():
+        for message in ["When did shore power turn off?", "When did shore power turn on?", "What is shore power status?"]:
+            started_item = time.monotonic()
+            try:
+                summary = app.shore_power_history_summary(message, use_cache=False)
+                key = app.shore_power_cache_key(summary.get("target_state"), int(summary.get("lookback_days", 30)))
+                shore_keys.add(key)
+                results.append(
+                    {
+                        "category": "shore_power_history",
+                        "key": key,
+                        "ok": True,
+                        "elapsed_ms": int((time.monotonic() - started_item) * 1000),
+                        "summary": summarize_payload(summary),
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {
+                        "category": "shore_power_history",
+                        "key": message,
+                        "ok": False,
+                        "elapsed_ms": int((time.monotonic() - started_item) * 1000),
+                        # Shore-power history is read from Home Assistant's /api/history.
+                        **_failure(exc, source="home_assistant"),
+                    }
+                )
+            save_progress()
 
-    battery_keys: set[str] = set()
-    for days in [14, 7, 30]:
-        key = app.battery_voltage_cache_key(days)
-        battery_keys.add(key)
-        refresh_item(
-            "battery_voltage",
-            key,
-            lambda days=days: app.battery_voltage_summary(days=days, use_cache=False),
-            results,
-        )
+    economy_keys: set[str] = set()
+    engine_keys: set[str] = set()
+
+    def economy(days: int) -> None:
+        key = app.fuel_economy_cache_key(days, app.ENGINE_RUNNING_RPM)
+        economy_keys.add(key)
+        run("fuel_economy", key, lambda: app.fuel_economy_summary(days=days, use_cache=False))
+
+    economy(30)
+    economy(90)
+    # The year-long scans are the slow ones.
+    for direction in ["first", "last"]:
+        key = app.engine_run_cache_key(direction, 365, app.ENGINE_RUNNING_RPM)
+        engine_keys.add(key)
+        run("engine_run_history", key,
+            lambda direction=direction: app.engine_run_history_summary(direction=direction, use_cache=False))
+    economy(365)
+    window = app.resolve_fuel_usage_window("What is my average fuel economy this year?")
+    key = app.fuel_usage_cache_key(window, app.ENGINE_RUNNING_RPM)
+    economy_keys.add(key)
+    run("fuel_economy", key, lambda: app.fuel_economy_summary(window=window, use_cache=False))
 
     pruned = {
         "engine_run_history": telemetry_cache.prune_category("engine_run_history", engine_keys),
@@ -330,13 +334,6 @@ def refresh_all() -> dict[str, Any]:
         "shore_power_history": telemetry_cache.prune_category("shore_power_history", shore_keys),
         "battery_voltage": telemetry_cache.prune_category("battery_voltage", battery_keys),
     }
-    refresh_item(
-        "latest_context",
-        "boat_status",
-        refresh_latest_context,
-        results,
-    )
-
     ok = all(item.get("ok") for item in results)
     output = {
         "ok": ok,

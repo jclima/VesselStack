@@ -21,6 +21,10 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=@VESSELSTACK_DATA@/alerts
+# A copy of the alert state is kept here (memory) while the data disk cannot be written; it must outlive each one-shot run.
+RuntimeDirectory=vesselstack-alerts
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 CapabilityBoundingSet=
 LockPersonality=true
 ProtectControlGroups=true

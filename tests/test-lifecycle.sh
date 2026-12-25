@@ -75,7 +75,12 @@ printf '0.3.0\n' > "$APP_ROOT/config/installed-version"
 # The real credential helper runs against the fake docker below.
 for helper in configure-hardware.sh bootstrap-influx.sh; do
     # shellcheck disable=SC2016
-    printf '#!/bin/bash\nprintf "%%s\\n" "$(basename "$0")" >> "%s/helper.log"\nexit 0\n' "$TEST_ROOT" > "$APP_ROOT/installer/scripts/$helper"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$(basename "$0")" >> "%s/helper.log"\n' "$TEST_ROOT" > "$APP_ROOT/installer/scripts/$helper"
+    # FAKE_BOOTSTRAP_FAIL fails InfluxDB provisioning; FAKE_BOOTSTRAP_FAIL_ONCE=FILE fails it until FILE exists.
+    # shellcheck disable=SC2016
+    [ "$helper" != bootstrap-influx.sh ] || printf '%s\n' '[ -z "${FAKE_BOOTSTRAP_FAIL:-}" ] || exit 1' \
+        '[ -z "${FAKE_BOOTSTRAP_FAIL_ONCE:-}" ] || [ -e "$FAKE_BOOTSTRAP_FAIL_ONCE" ] || { : > "$FAKE_BOOTSTRAP_FAIL_ONCE"; exit 1; }' \
+        >> "$APP_ROOT/installer/scripts/$helper"
     chmod +x "$APP_ROOT/installer/scripts/$helper"
 done
 
@@ -90,6 +95,7 @@ if [ "$(basename "$0")" = docker ] && [ "${1:-}" = compose ]; then
 fi
 # The recovery asks for ActiveState: a unit is inactive unless a test keeps state and has not stopped it.
 if [ "$(basename "$0")" = systemctl ] && [ "${1:-}" = show ] && [ "${3:-}" = ActiveState ]; then
+    case " ${FAKE_SYSTEMCTL_ACTIVATING:-} " in *" ${!#} "*) echo activating; exit 0 ;; esac
     if [ -n "${FAKE_SYSTEMCTL_STATE_DIR:-}" ] && [ ! -e "$FAKE_SYSTEMCTL_STATE_DIR/${!#}.stopped" ]; then echo active; else echo inactive; fi
     exit 0
 fi
@@ -166,6 +172,10 @@ if [ "${1:-}" = compose ] && [ -n "${FAKE_KILL_ON_DOWN:-}" ] && [[ " $* " == *" 
         for fd in $(seq 3 255); do eval "exec $fd>&-" 2>/dev/null; done
     fi
     kill -9 "$PPID"
+    exit 1
+fi
+# FAKE_UP_FAIL=SERVICE: every `compose up -d` that names it fails.
+if [ "${1:-}" = compose ] && [ -n "${FAKE_UP_FAIL:-}" ] && [[ " $* " == *" up -d "* && " $* " == *" $FAKE_UP_FAIL "* ]]; then
     exit 1
 fi
 if [ "${1:-}" = compose ] && [[ " $* " == *" --status running --services "* || " $* " == *" --status restarting --services "* ]]; then
@@ -310,6 +320,7 @@ EOF
 cat > "$FAKE_BIN/df" <<EOF
 #!/bin/bash
 echo "df \$*" >> "$TEST_ROOT/df.log"
+[ -z "\${FAKE_DF_HOOK:-}" ] || eval "\$FAKE_DF_HOOK"
 if [ -n "\${FAKE_DF_FREE:-}" ]; then
     printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfake 1000 0 %s 0%% /\n' "\$FAKE_DF_FREE"
     exit 0
@@ -686,6 +697,19 @@ resume_record="$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
 rm -f -- "$resume_record"
 run_ctl backup "$BACKUP_ROOT" >/dev/null
 [ ! -e "$resume_record" ]
+# A reading index run that the backup cuts short is not left marked as failed; one that was not running is not touched.
+if grep -q '^systemctl reset-failed vesselstack-telemetry-' "$FAKE_BIN/calls.log"; then
+    echo 'A backup cleared the failed mark of a run it did not stop' >&2; exit 1
+fi
+: > "$FAKE_BIN/calls.log"
+FAKE_SYSTEMCTL_ACTIVATING=vesselstack-telemetry-indexer.service run_ctl backup "$BACKUP_ROOT" >/dev/null
+reset_line=$(grep -n -m1 '^systemctl reset-failed vesselstack-telemetry-indexer.service$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+timer_line=$(grep -n -m1 '^systemctl start vesselstack-telemetry-indexer.timer$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+[ -n "$reset_line" ] && [ -n "$timer_line" ] && [ "$reset_line" -lt "$timer_line" ] || {
+    echo 'The backup did not clear the index run it stopped before restarting the timer' >&2; exit 1; }
+if grep -qx 'systemctl reset-failed vesselstack-telemetry-sample.service' "$FAKE_BIN/calls.log"; then
+    echo 'The backup cleared a sample run that was not running' >&2; exit 1
+fi
 # A backup killed right after `compose down` leaves the record naming what was running (the fake docker lists six
 # services), and `resume` starts exactly those and removes the record.
 : > "$FAKE_BIN/calls.log"
@@ -712,6 +736,40 @@ case "$resume_ups" in
 esac
 nothing_out=$(run_ctl resume 2>&1)  # not a pipe: grep -q would SIGPIPE the controller under pipefail
 grep -q 'Nothing to resume' <<<"$nothing_out"
+# A failing InfluxDB does not keep the rest of the boat dark: everything else is started, the command fails and
+# the pending restart record stays, also through a boot retry.
+for influx_fault in FAKE_BOOTSTRAP_FAIL=1 FAKE_UP_FAIL=influxdb; do
+    : > "$FAKE_BIN/calls.log"
+    if (export "${influx_fault?}"; run_ctl restart) >/dev/null 2>"$TEST_ROOT/influx.err"; then
+        echo "restart succeeded although InfluxDB failed ($influx_fault)" >&2
+        exit 1
+    fi
+    grep -q 'ERROR: InfluxDB did not start' "$TEST_ROOT/influx.err"
+    for started_unit in vesselstack-chat.service vesselstack-control-panel.service; do
+        grep -qx "systemctl start $started_unit" "$FAKE_BIN/calls.log" || {
+            echo "A failing InfluxDB kept $started_unit down ($influx_fault)" >&2; exit 1; }
+    done
+    # A `compose up` that does not name InfluxDB started the other containers.
+    grep -E 'docker compose.* up -d .*homeassistant' "$FAKE_BIN/calls.log" | grep -vqw influxdb || [[ $influx_fault != FAKE_UP_FAIL=* ]]
+    grep -qx 'mode=full' "$resume_record"
+    if (export "${influx_fault?}"; run_ctl resume --boot) >/dev/null 2>&1; then
+        echo "resume succeeded although InfluxDB failed ($influx_fault)" >&2
+        exit 1
+    fi
+    grep -qx 'attempts=1' "$resume_record"
+    run_ctl resume >/dev/null
+    [ ! -e "$resume_record" ]
+done
+# A failure that is not InfluxDB's still ends the start there.
+: > "$FAKE_BIN/calls.log"
+if FAKE_UP_FAIL=grafana run_ctl start >/dev/null 2>&1; then
+    echo 'start succeeded although compose failed' >&2
+    exit 1
+fi
+if grep -qx 'systemctl start vesselstack-chat.service' "$FAKE_BIN/calls.log"; then
+    echo 'start carried on after a failure that was not InfluxDB' >&2
+    exit 1
+fi
 # A scheduled run removes an orphaned scheduled archive (no manifest) but never a manual one.
 orphan_dir="$TEST_ROOT/orphan-backups"
 install -d -m 0700 "$orphan_dir"
@@ -2555,6 +2613,7 @@ legacy_sum=$(cat "$legacy_archive.sha256")
 run_ctl verify-backup "$legacy_archive" | grep -q 'Backup verified'
 ln -sfn ../nowhere "$LINK_NM/.bin/js-yaml"
 legacy_output=$(run_ctl restore "$legacy_archive" --yes --skip-installer 2>&1)
+grep -q 'has no record of' <<<"$legacy_output"
 grep -q 'Restore completed' <<<"$legacy_output"
 check_restored_links 'legacy restore'
 if [ "$(cat "$legacy_archive.sha256")" != "$legacy_sum" ] || \
@@ -2579,6 +2638,60 @@ if run_ctl verify-backup "$legacy_bad" >/dev/null 2>&1; then
 fi
 rm -f -- "$legacy_archive" "$legacy_archive.sha256" "$legacy_bad" "$legacy_bad.sha256"
 
+# The command line holds an archive to the record this computer made when it wrote it. A copy under the same name
+# with other bytes (here recompressed, with a new .sha256 beside it) is refused before anything is touched.
+install -d "$TEST_ROOT/altered"
+altered="$TEST_ROOT/altered/$(basename "$archive")"
+gzip -dc "$archive" | gzip -1 -n > "$altered"
+(cd "$TEST_ROOT/altered" && sha256sum "$(basename "$altered")" > "$(basename "$altered").sha256")
+run_ctl verify-backup "$altered" >/dev/null
+printf 'kept by a refused restore\n' > "$DATA_ROOT/refused-marker"
+: > "$FAKE_BIN/calls.log"
+if run_ctl restore "$altered" --yes --skip-installer >"$TEST_ROOT/altered.out" 2>&1; then
+    echo 'restore accepted an archive that differs from the record of it' >&2
+    exit 1
+fi
+grep -q 'does not match the record this computer made' "$TEST_ROOT/altered.out"
+[ -e "$DATA_ROOT/refused-marker" ]
+if grep -Eq 'docker compose.* (down|stop|rm)( |$)|^systemctl stop' "$FAKE_BIN/calls.log"; then
+    echo 'A refused restore stopped something' >&2
+    exit 1
+fi
+[ -z "$(find "$TEST_ROOT/opt" -maxdepth 1 -name '.vesselstack-restore.*')" ]
+altered_output=$(run_ctl restore "$altered" --yes --skip-installer --ignore-backup-record 2>&1)
+grep -q 'restoring it anyway' <<<"$altered_output"
+grep -q 'Restore completed' <<<"$altered_output"
+[ ! -e "$DATA_ROOT/refused-marker" ]
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+# Without a record (a new computer) or with one that others could have written, it warns and carries on.
+receipt="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts/$(basename "$archive")"
+cp -p "$receipt" "$TEST_ROOT/receipt.saved"
+rm -- "$receipt"
+missing_output=$(run_ctl restore "$altered" --yes --skip-installer 2>&1)
+grep -q 'has no record of' <<<"$missing_output"
+grep -q 'Restore completed' <<<"$missing_output"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+cp -p "$TEST_ROOT/receipt.saved" "$receipt"
+chmod 0666 "$receipt"
+unsafe_output=$(run_ctl restore "$altered" --yes --skip-installer 2>&1)
+grep -q 'cannot be read or trusted' <<<"$unsafe_output"
+grep -q 'Restore completed' <<<"$unsafe_output"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+cp "$TEST_ROOT/receipt.saved" "$receipt"
+chmod 0600 "$receipt"
+# The bytes that are unpacked must be the ones that were checked: the drive swaps the file after the checks.
+cp "$archive" "$TEST_ROOT/swap.saved"
+printf 'kept by a refused restore\n' > "$DATA_ROOT/refused-marker"
+if FAKE_DF_HOOK="cp -- '$altered' '$archive'" run_ctl restore "$archive" --yes --skip-installer >"$TEST_ROOT/swap.out" 2>&1; then
+    echo 'restore accepted an archive that changed after it was checked' >&2
+    exit 1
+fi
+grep -q 'changed while it was being read' "$TEST_ROOT/swap.out"
+[ -e "$DATA_ROOT/refused-marker" ]
+[ -z "$(find "$TEST_ROOT/opt" -maxdepth 1 -name '.vesselstack-restore.*')" ]
+cp -- "$TEST_ROOT/swap.saved" "$archive"
+rm -rf -- "$TEST_ROOT/altered" "$TEST_ROOT/swap.saved" "$TEST_ROOT/receipt.saved" "$DATA_ROOT/refused-marker"
+
 # A restore brings the owner data file, its marker and the snapshots back with their owner and mode. The
 # restore right after this one puts the earlier backup back.
 run_ctl restore "$owner_archive" --yes --skip-installer >/dev/null 2>&1
@@ -2587,6 +2700,30 @@ for owner_entry in '600 boat_owner.sqlite' '600 boat_owner.created' '700 snapsho
 done
 [ "$(stat -c '%a %u/%g' "$DATA_ROOT"/boat-chat/data/snapshots/owner-000001-*.sqlite)" = "600 $owner_ids" ]
 rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+
+# A restore whose InfluxDB setup fails has started more writers than before by the time it rolls back: the
+# rollback still stops them, puts the previous system back and starts it.
+# The restored controller of the other restores here is a stub, so this one needs a backup that holds the real one.
+cp -p "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl" "$TEST_ROOT/ctl.stub"
+install -m 0755 "$REPO_ROOT/scripts/vesselstackctl" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
+influx_archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+printf 'kept by a rolled back restore\n' > "$DATA_ROOT/refused-marker"
+rm -f -- "$TEST_ROOT/bootstrap.failed"
+: > "$FAKE_BIN/calls.log"
+if FAKE_BOOTSTRAP_FAIL_ONCE="$TEST_ROOT/bootstrap.failed" run_ctl restore "$influx_archive" --yes --skip-installer --foreground \
+    >"$TEST_ROOT/influx-restore.out" 2>&1; then
+    echo 'restore succeeded although InfluxDB failed' >&2
+    exit 1
+fi
+[ -e "$TEST_ROOT/bootstrap.failed" ]
+[ -e "$DATA_ROOT/refused-marker" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
+[ ! -e "$SYSTEM_ROOT/var/lib/vesselstack/restore/current" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
+# Chat is stopped for the restore, started with the restored system, stopped by the rollback, started again.
+awk '/^systemctl stop vesselstack-chat.service$/ {if (s == 0 || s == 2) s++} /^systemctl start vesselstack-chat.service$/ {if (s == 1 || s == 3) s++}
+     END {exit s != 4}' "$FAKE_BIN/calls.log"
+rm -f -- "$DATA_ROOT/refused-marker" "$influx_archive" "$influx_archive.sha256"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-* "$APP_ROOT".failed-restore-* "$DATA_ROOT".failed-restore-*
+cp -p "$TEST_ROOT/ctl.stub" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
 
 # --skip-installer succeeds and says how to finish: the Python environments are not in a backup.
 skip_output=$(run_ctl restore "$archive" --yes --skip-installer 2>&1)

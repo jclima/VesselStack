@@ -331,6 +331,10 @@ sudo vesselstackctl doctor
 sudo vesselstackctl urls
 ```
 
+If InfluxDB fails during `--start`, the installer still starts everything that
+does not need it, then exits with an error. Check `sudo vesselstackctl logs
+containers` and run the same command again.
+
 The dry run must pass before installation. If Docker access is denied, follow
 the Docker post-install guidance or run the documented commands with `sudo`.
 
@@ -352,6 +356,13 @@ the case. The check never creates accounts and never fails the install; at worst
 sudo vesselstackctl claim            # who has an owner, and the address to open for the rest
 sudo vesselstackctl claim --wait     # re-check every 10 s, up to 600 s by default
 ```
+
+On a first installation run from a terminal, the installer's last question
+waits for these accounts when the services are reachable from the network.
+Create them, then press Enter to check again, or type `continue` to finish
+without them. No answer within five minutes also finishes, with a warning.
+Updates, restores, unattended runs and the Control Panel are never held; they
+print the warning. Native Signal K cannot be checked, so it gets a reminder.
 
 Open the printed address (a loopback service is shown as `http://BOAT_COMPUTER:PORT`) from a trusted
 device and create the accounts. `claim` exits 0 when everything is claimed or there is nothing to check,

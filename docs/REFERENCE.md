@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-After publication, for an exact, checksum-verified installer, download the pinned 0.19.1
+After publication, for an exact, checksum-verified installer, download the pinned 0.20.0
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.19.1/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.19.1/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.20.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.20.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,7 +290,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. See the [0.19.1 validation results](../VALIDATION.md#0191-release-validation).
+> follows GitHub Latest. See the [0.20.0 validation results](../VALIDATION.md#0200-release-validation).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -473,7 +473,9 @@ With a saved configuration from an earlier run, `--yes` and `--defaults` reuse i
 
 Re-running is safe: finished steps are reported
 and skipped, an already installed version reports "nothing to do", and an installation or update that did not finish is continued from where it stopped (see [An installation or update did not finish](#an-installation-or-update-did-not-finish)). The bootstrap also finds an installation at a custom root by reading the installed `vesselstackctl` (`sudo` does not pass `VESSELSTACK_ROOT`). Rollback of this
-installer change: use the previous release's `get-vesselstack.sh`; nothing else changed.
+installer change: use the previous release's `get-vesselstack.sh`; nothing else changed. On an
+installed system, add `--version` with the installed release or a newer one, because downgrades
+are refused.
 
 **What `curl | sudo bash` trusts.** It runs a script downloaded from GitHub as
 root. You are trusting GitHub, TLS (the script enforces HTTPS with TLS 1.2+ for the
@@ -900,7 +902,7 @@ nano vesselstack.env
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
 | `SOCKETCAN_ENABLE` | Opt in only after the CAN interface is present |
-| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel |
+| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel. When `vesselstack-socketcan.service` starts, it first takes the interface down (ignoring a missing or already-down interface) and then brings it up, so an interface that was already up is reconfigured with the configured bitrate and CAN traffic pauses briefly |
 | `VESSELSTACK_CAN_CREATE_VCAN` | `true` creates a missing `vcan*` interface at boot (home-lab replay only; default `false`) |
 | `AIS_ENABLE` | Opt in to the AIS-catcher Compose profile |
 | `AIS_DEVICE` | USB bus or receiver device mapped into AIS-catcher. Must be a path under `/dev/bus/usb` or `/dev/serial/by-id/` |
@@ -1004,6 +1006,10 @@ components before Docker or systemd encounters a harder-to-diagnose bind error:
 ```bash
 sudo ./install.sh --config vesselstack.env --dry-run
 ```
+
+It also looks for running services. A second copy of a managed service stops the
+run. When VesselStack's own container for that service already exists, a copy on
+another port only prints a warning; a copy on the same port still stops the run.
 
 The dry run also validates the upgrade path from the installed version (so an
 unsupported upgrade or a downgrade is reported before anything is overwritten)
@@ -1154,8 +1160,8 @@ after it restarts (HTTP 404). `claim`, `doctor` and the installer therefore firs
 `<VESSELSTACK_DATA>/homeassistant/.storage/onboarding` as root (claimed when its `done` list holds `user`). When
 that file cannot be read, a 404 from a Home Assistant that is up (`/api/` answers 401 or `/manifest.json` 200) also
 counts as claimed. A 404 while Home Assistant is down stays "unknown" (exit `2`), and an answer VesselStack cannot
-parse stays "indeterminate". Rollback: reinstall the previous release; the older check reports "unknown" after
-every Home Assistant restart.
+parse stays "indeterminate". Rollback: restore a backup made before the update; the installer refuses
+downgrades. The older check reports "unknown" after every Home Assistant restart.
 **Not verified on a Pi:** the probes (Signal K `loginStatus` on a fresh install and with security off, `.local`
 reachability) were unit-tested only. The Home Assistant probe after a restart was checked on a Debian test VM.
 
@@ -1902,8 +1908,8 @@ uid 65534 (fix: rerun the installer, or `sudo chown -R 65534:65534 <data>/promet
 Upgrade note: releases before 0.4.4 kept metrics in an anonymous Docker volume. That
 volume is left untouched; after updating, Prometheus starts with an empty store and the
 old history stays in the orphaned volume until you remove it with `docker volume prune`
-(nothing is copied or deleted automatically). Rollback: reinstall 0.4.3 (it uses the old
-volume again; new metrics stay in `<data>/prometheus`).
+(nothing is copied or deleted automatically). Rollback: restore a backup made before the update;
+the installer refuses downgrades. New metrics stay in `<data>/prometheus`.
 
 #### Raw data retention
 
@@ -2005,7 +2011,7 @@ When browser alerts are enabled, Boat Chat checks for updates while the page is 
 
 Open `http://HOST:8765`. The page opens on **Overview** (boat condition, observations, what
 needs attention and suggested actions); **Chat** is the question box. **More** holds
-**Boat Hub** (trips, position and maintenance), **Questions** and **Settings**. When an access
+**Trips & jobs** (maintenance, last trip, nearby vessels and your position), **Questions** and **Settings**. When an access
 code is required, choose **Connect** and enter it; it is kept in that browser tab only. The
 access code is `BOAT_CHAT_ACCESS_TOKEN` in `config/boat-chat.env`, and the **Admin code**
 (`BOAT_CHAT_SETTINGS_TOKEN`) authorizes changing Settings. The default `local` provider sends
@@ -2078,7 +2084,7 @@ passphrase and pairing. Each step, its limits, rollback and verification are in 
 [when the panel cannot connect](CONTROL_PANEL.md#when-the-panel-cannot-connect). Boat Chat sign-in is in
 [Boat Chat setup](BOAT_CHAT.md#sign-in-with-a-crew-passphrase).
 
-On a phone, open **More** for **Displays**, **Updates**, and **Maintenance**.
+On a phone, open **More** for **Displays**, **Updates**, and **Repair**.
 Choose **Save and apply** to put your edits into effect. This can restart or
 recreate affected services. **Save only** writes your changes to disk. When
 you are ready, choose **Apply saved settings** in **Settings**, even from
@@ -2612,7 +2618,7 @@ messages with the Telegram Bot API `sendMessage` call only. It never calls
 polls the same bot token. The unit is sandboxed like the other VesselStack services
 (`ProtectSystem=strict`, no capabilities, `PrivateDevices`, `ProtectKernelLogs`,
 `RestrictSUIDSGID`, `RestrictRealtime`, `SystemCallFilter=@system-service`, read-write
-access only to `$VESSELSTACK_DATA/alerts`). The script refuses to run as root
+access only to `$VESSELSTACK_DATA/alerts` and to its own `/run/vesselstack-alerts`). The script refuses to run as root
 (`sudo vesselstackctl alerts ...` drops to the service user, or refuses when neither
 `runuser` nor `setpriv` exists). The units are always rendered; the timer is
 enabled only while `ALERTS_ENABLE=true`. A plain installer rerun on a running system starts
@@ -2657,8 +2663,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 | `ALERTS_ENABLE` | `false` | Opt in to alerts and enable the timer |
 | `ALERT_TELEGRAM_CHAT_IDS` | blank | Numeric chat ids that receive alerts; blank = nothing is sent |
 | `ALERT_BATTERY_LOW_V` | blank | Volts below which a battery alert is sent; blank = off. Use for example `12.0` for a 12 V bank or `24.0` for a 24 V bank (a rested, full 12 V lead-acid bank reads about 12.6 V, so `12.0` is nearly empty); choose for your battery chemistry |
-| `ALERT_BILGE_ENTITY` | blank | Home Assistant entity id (for example `binary_sensor.bilge_pump`); alert on the first poll that reads `on`; blank = off. Set it in the Control Panel because the wizard cannot know your entity ids |
-| `ALERT_SHORE_POWER_ENTITY` | blank | Home Assistant entity id; alert when its state is `off` (60 s hold); `unavailable`, `unknown` or a missing entity raises a separate "sensor not reporting" alert after 5 minutes; blank = off |
+| `ALERT_BILGE_ENTITY` | blank | Home Assistant entity id (for example `binary_sensor.bilge_pump`); alert on the first poll that reads `on`, "off again" after 5 minutes of `off`; blank = off. Set it in the Control Panel because the wizard cannot know your entity ids |
+| `ALERT_SHORE_POWER_ENTITY` | blank | Home Assistant entity id; alert when its state is `off` (60 s hold), "is back" after 5 minutes of `on`; `unavailable`, `unknown` or a missing entity raises a separate "sensor not reporting" alert after 5 minutes; blank = off |
 | `ALERT_HEARTBEAT_URL` | blank | Optional external heartbeat, `https://` only. A **secret**: it is stored with owner-only access in the service environment file, never printed, and never shown in the Control Panel after saving |
 | `ALERT_REPEAT_MINUTES` | `60` | Repeat an active alert this often (5 to 10080) |
 | `ALERT_STALE_DATA_MINUTES` | `15` | Stale-data limit (2 to 10080) |
@@ -2668,20 +2674,51 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 - **Low battery** (needs `ALERT_BATTERY_LOW_V`): the newest `electrical.batteries.*.voltage`
   point of the own vessel (`self="true"`, `_field="value"`, measurement named by the Signal K
   path) in `INFLUXDB_RAW_BUCKET`, seen below the limit on consecutive runs for at least 2 minutes.
+  When several sources report one battery, the point with the latest time is used.
+  If a limit is set and no battery voltage has ever been received for 15 minutes, "Battery not
+  reporting" says the alert cannot warn you. If InfluxDB is turned off and cannot be queried, the
+  same applies even when readings arrived before: "Battery not reporting: a low-battery alert is set,
+  but InfluxDB is turned off, so it cannot warn you." A message follows when readings arrive. The 15
+  minutes start again after a backup or reboot.
   If a battery with an active alert stops reporting for `ALERT_STALE_DATA_MINUTES`, a "battery data
-  missing" message replaces silence. If InfluxDB answers 401 or 403 while a low-battery threshold or the
+  missing" message replaces silence.
+  Each battery bank that has reported is also remembered. When one without a low alert has sent no reading
+  for `ALERT_STALE_DATA_MINUTES`, or 30 minutes if that is longer, one message says its readings have stopped
+  and its low-battery alert cannot warn you; one more follows when it has reported without a break for 15
+  minutes (the low-battery alert itself works from the first reading). It is never repeated, so a monitor
+  switched off on purpose, or one that reports only now and then, costs one message. Banks that stop or
+  return together share one message. The time is counted from when the bank's last point leaves the
+  10-minute query, so the message can arrive about 10 minutes later than the limit. A backup, a reboot, InfluxDB not answering the query, or the "Signal K data stale" alert starts the count
+  again, and nothing is sent while they last. A bank not seen for 30 days is forgotten (so one that died
+  during a longer lay-up is not reported), as are all banks when the limit is blank; at most 16 are
+  remembered. If InfluxDB answers 401 or 403 while a low-battery threshold or the
   stale-data check is active, "Battery and stale-data alerts are not working: InfluxDB rejected the read
   token." is sent the same way.
 - **Signal K data stale**: no own-vessel point newer than `ALERT_STALE_DATA_MINUTES` (the query looks
   back at most 60 minutes; the newest point time is remembered for longer limits). Checked only
   when the managed Signal K data path is in use (`SIGNALK_MODE` docker or native with
-  `SIGNALK_DATAPATH_AUTOCONFIG=true`).
+  `SIGNALK_DATAPATH_AUTOCONFIG=true`). After a start, a new stale-data message also waits until the boat
+  computer has been up for `ALERT_STALE_DATA_MINUTES`.
 - **Bilge** and **shore power** (need the entity keys): polls the Home Assistant REST API
   with the `HOME_ASSISTANT_TOKEN` already used by Boat Chat. Bilge alerts on the first poll
   that reads `on` (no hold-down); shore power alerts after `off` for 60 seconds. **An offline
   sensor is never an all-clear:** `unavailable`, `unknown`, an empty state, a 404 (entity not
   found) or an unreachable Home Assistant leave an active alert as it is (it keeps
   repeating) and never clear it; only an explicit `off` (bilge) or `on` (shore) clears.
+  "Off again" for the bilge and "Shore power is back" are sent only after 5 minutes of `off` (bilge) or
+  `on` (shore) without a break, so short pump cycles and a loose shore plug do not send a message each
+  time. When the alarm returns within 30 minutes of that message, the next one needs 30 minutes without a
+  break. A renewed alarm is not subject to the 30-minute re-announcement limit: a bilge is announced at
+  once, lost shore power after its 60 second hold. If state reads keep failing for 30 minutes while Home
+  Assistant's front page answers, "... sensor
+  not reporting: <entity> cannot be read" is sent, and "... is reporting again" once it can be read.
+  When Home Assistant runs on another computer (`homeassistant` in `VESSELSTACK_DISABLED_COMPONENTS`)
+  and cannot be reached for 30 minutes, a message, repeated like any active alert, says
+  "... sensor not reporting: Home Assistant
+  cannot be reached, so <entity> cannot be checked and this alert cannot warn you." A managed Home
+  Assistant has its own "is down" message instead. The 30 minutes start again after a backup or
+  reboot. An
+  entity setting that is not a valid entity id raises the same kind of message after 5 minutes.
   A sensor that is `unavailable`, `unknown` or not found for 5 minutes raises "bilge sensor not
   reporting" / "shore power sensor not reporting"; `doctor` also warns "entity not found" for a 404
   and when an entity is set but `HOME_ASSISTANT_TOKEN` is empty. **Missing or rejected token:**
@@ -2696,9 +2733,24 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   samples once a minute, so a bilge pump cycle that starts and ends between two polls is not
   seen (Home Assistant `last_changed` is not used); use the Home Assistant bilge blueprint or
   a hardware alarm for that. While Home Assistant is stopped (backup) these checks are blind.
+- **Low disk space** (on whenever alerts are on): less than 1 GiB free, for 5 minutes, on the
+  filesystem holding `$VESSELSTACK_DATA` (the level at which `vesselstackctl doctor` fails). It clears
+  at 1.5 GiB free. Not checked while a backup runs.
+- **Alert storage failing**: the alert records could not be saved on the data disk (full, read-only or
+  failing). One message is sent, the heartbeat fails, and "Alert storage is working again." follows after
+  5 minutes of successful saves. Meanwhile a copy of the records is kept in memory in
+  `/run/vesselstack-alerts` (mode 0700, lost at reboot), so holds and repeats carry on. If that cannot be
+  written either, nothing is remembered between runs: holds on readings are skipped, the battery "readings have
+  stopped" and "reporting again" messages and the two "not reporting"
+  messages that need a remembered start time (battery never reported, sensor cannot be read) are not sent,
+  the bilge alarm is sent on every
+  run while on, other messages only in roughly one run in each 15 minutes (they can be late, repeated or,
+  if the timer drifts past the slot, missed until the next one), and neither "off again" nor "Shore power is
+  back" is sent.
 - **Stack component down** (3 minute hold-down): HTTP probes of InfluxDB (`/health`), Home
   Assistant and Signal K (managed modes), and `systemctl is-active` for the enabled
-  VesselStack units. Only these component-down checks and the stale-data check pause while
+  VesselStack units. Among the reading checks, only these component-down checks, the stale-data check
+  and the battery "readings have stopped" count pause while
   `vesselstack-backup.service` is really active (systemd `ActiveState`, not a stale marker file), because a backup stops the stack on purpose; battery,
   bilge and shore power keep running. The pause lasts as long as the backup (up to its timeout,
   about 2 h 15 min), and a manual `sudo vesselstackctl backup` can raise component-down alerts.
@@ -2712,7 +2764,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   then wait for the recovery message.
 - **Restart pending** (`resume-pending`): the resume record (see [Resuming after an interrupted backup or restart](#resuming-after-an-interrupted-backup-or-restart))
   is older than 15 minutes. The message is "VesselStack was stopped by an interrupted backup or restart and has not
-  been started again. Run: sudo vesselstackctl resume". It fails the heartbeat, stays quiet while a backup runs and
+  been started again. Run: sudo vesselstackctl resume". A new message also waits until the boat computer has
+  been up for 15 minutes. It fails the heartbeat, stays quiet while a backup runs and
   sends a recovery message when the record is gone.
 - **Faults inside the alert run**: a malformed HTTP reply counts as a failed check, each check is guarded so one
   fault cannot stop the others, and a faulted run reports `last_run_ok` false.
@@ -2723,15 +2776,19 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 - **External heartbeat** (optional): every run sends a GET to `ALERT_HEARTBEAT_URL`, and to
   `<url>/fail` (appended to the path, query kept) when a component-down alert has passed its hold-down, a held
   credentials-rejected alert (Home Assistant or InfluxDB token) is active, a Telegram
-  delivery failed in this run, or alerts are on but no bot token or chat id is configured
+  delivery failed in this run, the alert records could not be saved on the data disk, or alerts are on but no
+  bot token or chat id is configured
   (healthchecks.io style), so a dead or offline boat is noticed from outside. A running backup
   is not a problem and still sends the success ping.
 
 Every message ends with "VesselStack alerts are a convenience, not a sole alarm system." Active alerts
-repeat every `ALERT_REPEAT_MINUTES` and a single "cleared" message is sent on recovery. State (first seen,
+repeat every `ALERT_REPEAT_MINUTES` and a single "cleared" message is sent on recovery. Hold times and
+repeats are measured from boot (not the wall clock), so setting the clock at start-up cannot fire them early;
+an alert still being held when the computer restarts is held again. State (first seen,
 last sent, and the dispatcher's own last run and result) is in `$VESSELSTACK_DATA/alerts/state.json`
 (mode 0600, written atomically, opened without following symlinks). Stored times in the future (the clock
-went backwards) are pulled back to now; after a reboot still-active alerts are announced again; entries for
+went backwards) are pulled back to now; after a reboot still-active alerts are announced again (and one that
+was delivered before the reboot is never reported as undelivered); entries for
 settings that were removed are dropped; the 50 newest handled events are kept. If Telegram or the
 network fails, the failure is logged as one line, the state is kept and the run exits 0, so the timer keeps going and
 the message is retried on the next run.
@@ -2913,6 +2970,15 @@ member (a legitimate backup never contains one) before anything is extracted:
 ```bash
 sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 ```
+
+Restore also compares the archive with the record this computer made when it
+wrote it (`/var/lib/vesselstack/backup-receipts`). It compares the bytes it
+unpacks, so a file that changes after the check is refused too. An archive that
+differs from the record is refused and nothing changes. If you know why it
+differs, the owner can add `--ignore-backup-record`; the checksum beside the
+archive and the other checks still apply. With no usable record (a new computer,
+a renamed copy, or a backup made before records were kept) restore warns and
+carries on.
 
 From step (4) on, the restore runs in the background when systemd is running, so it goes on if your
 SSH session drops or your terminal closes. Your terminal follows it and prints the same lines. Ctrl-C
@@ -4059,7 +4125,7 @@ see [Updating](#updating)); the saved `config/equipment.json` is not read by ear
 
 ## Set up boat data
 
-![Control Panel Boat data tab with fictional Sea Glass marked Sample readings](images/control-panel-setup.png)
+![Control Panel Boat data page with a fictional Sea Glass sample reading](images/control-panel-setup.png)
 
 On Home, choose **Boat data**. If your Control Panel is available over the
 boat network, you can also open **Set up boat data** from Homepage.

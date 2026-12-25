@@ -192,6 +192,7 @@ These patterns differ in upper case and in digits before the dot. Home Assistant
 | --- | --- | --- |
 | Displays | `ok`, `warn`, `alarm`, `unknown` | `displays/severity.py` `numeric_sev`, `notification_sev` |
 | Boat Chat status alerts (`severity`) | `ok`, `warning`, `unknown`, `neutral` | `boat-chat/status_model.py` |
+| Boat Chat attention items (`severity`) | `warning`, `unknown`, `notice` (overdue maintenance only) | `boat-chat/status_model.py` |
 | Boat Chat status cards (`tone`) | `normal`, `warning`, `unknown`, `neutral` | `boat-chat/status_model.py` |
 
 In the display summary, `unknown` outranks `ok` (`displays/topics.py` `SUMMARY_RANK`). The firmware numbers differ (`displays/render.py` `SEV_NUMBERS`: 0 unknown, 1 ok, 2 warn, 3 alarm). Do not compare those numbers as a rank.
@@ -205,6 +206,8 @@ In the display summary, `unknown` outranks `ok` (`displays/topics.py` `SUMMARY_R
 | Boat Chat status | Warns below 20 % state of charge on the primary bank |
 | Alerts (`scripts/vesselstack-alerts.py`) | Compares the voltage of every bank with the one `ALERT_BATTERY_LOW_V` |
 | Displays | Thresholds set per item |
+
+Signal K `warn`, `alarm` and `emergency` notifications, and the configured bilge entity `on`, are Boat Chat `warning`.
 
 One voltage limit cannot fit banks of different nominal voltage.
 
@@ -240,6 +243,8 @@ One voltage limit cannot fit banks of different nominal voltage.
 A damaged `boat_memory.sqlite` is renamed as a whole (`memory_index.quarantine_corrupt`) and an empty one is created. `boat_owner.sqlite` is not affected. A damaged or missing owner file is never renamed or recreated automatically; you recover it with `vesselstackctl owner-data recover` or by hand ([BOAT_CHAT.md](BOAT_CHAT.md#recover-a-damaged-owner-data-file)). A full backup archives both `VESSELSTACK_ROOT` and `VESSELSTACK_DATA` (`scripts/vesselstackctl`).
 
 **Fact.** Boat Chat and `scripts/cruise-efficiency.py` read only your own boat from the raw and history buckets (`boat-chat/app.py` `flux_own_boat_filter`). A point is kept when it has the tag `self` = `true`, which the Signal K InfluxDB plugin adds to own-vessel points, or when its measurement is `navigation.attitude.pitch`, `.roll` or `.yaw`, which the plugin never tags. The limit of that exception: if another vessel's attitude were recorded, it would pass. AIS does not normally send attitude. The `homeassistant` bucket has no `self` tag and is not filtered.
+
+**Fact.** Boat Chat fuel summaries set `first_engine_data` to the local date of the first engine `revolutions` or `fuel.rate` sample in the period when it is more than a day after the period's start (`boat-chat/app.py` `recorded_late`). It says nothing about the time before that date: the engines may have been off or not recorded.
 
 ### 8.2 Flow and cadence
 
@@ -291,7 +296,7 @@ The downsample script notes that its Flux was not executed when written. Verify 
 | What grows with data age or size | Mark |
 | --- | --- |
 | The 30-minute indexer recomputes year-long engine and fuel summaries from scratch (`boat-chat/telemetry_indexer.py` `refresh_all`, `use_cache=False`). | Fact |
-| The indexer unit has `TimeoutStartSec=240s`, against `1500s` for the lighter sample job. | Fact |
+| The indexer unit has `TimeoutStartSec=600s`, against `1500s` for the lighter sample job. It runs the year-long items last and stores each result as it goes. | Fact |
 | Grafana boat panels read raw, so they show nothing older than raw retention. | Fact |
 | Boat Chat status and indexer checks read Home Assistant one entity per request (`get_ha_states`). Entity searches fetch all states at once (`get_ha_all_states`). | Fact |
 

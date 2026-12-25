@@ -23,9 +23,9 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.19.1.** See the [release notes](../CHANGELOG.md#0191---2026-12-23),
-[upgrade guide](UPDATING.md#upgrading-to-0191) and
-[validation record](../VALIDATION.md#0191-release-validation). Physical lab,
+**VesselStack 0.20.0.** See the [release notes](../CHANGELOG.md#0200---2026-12-24),
+[upgrade guide](UPDATING.md#upgrading-to-0200) and
+[validation record](../VALIDATION.md#0200-release-validation). Physical lab,
 phone, Home Assistant and boat checks remain pending.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
@@ -132,7 +132,9 @@ VesselStack does **not** edit boot firmware. Add the HAT vendor's overlay to
 `/boot/firmware/config.txt` yourself (see [INSTALLATION.md](INSTALLATION.md)
 section 4) and reboot; if `can0` is absent, stop. Physical `can*` interfaces get
 `type can bitrate 250000 restart-ms 100` (`SOCKETCAN_BITRATE`) and are never
-auto-created.
+auto-created. If the interface is already up when the unit starts, the unit
+takes it down first (the kernel refuses to set the bitrate on an interface that
+is up) and then brings it up again, so CAN traffic pauses for a moment.
 
 ## 1. Release signing with an SSH signing key
 
@@ -449,6 +451,10 @@ values, and record the `doctor` result and data-directory size each day.
    sudo vesselstackctl verify-backup /media/vesselstack-backup/backups/vesselstack-STAMP.tar.gz
    sudo vesselstackctl restore /media/vesselstack-backup/backups/vesselstack-STAMP.tar.gz --yes   # [MUTATES HOST]
    ```
+
+   Restore refuses an archive that differs from this computer's record of it
+   (`--ignore-backup-record` overrides; see [Restore](REFERENCE.md#backups)). A
+   backup carried to a new Pi has no record there and restores with a warning.
 
    Restore stages a second copy (needs room for old + new) and re-runs the
    restored bundled installer, which needs network for `pip` unless you use

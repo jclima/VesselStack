@@ -91,6 +91,8 @@ if [ "${1:-}" = manifest ] && [ -z "${FAKE_DOCKER_REGISTRY_OK:-}" ]; then exit 1
 if [ "${1:-}" = pull ] && [ -n "${FAKE_DOCKER_NO_IMAGE:-}" ] && [ -z "${FAKE_DOCKER_REGISTRY_OK:-}" ]; then exit 1; fi
 if [ "${1:-}" = run ] && [ -n "${FAKE_DOCKER_FAIL_RUN:-}" ]; then echo "simulated hashing failure" >&2; exit 1; fi
 if [ "${1:-}" = compose ] && [[ " $* " == *" up "* ]] && [ -n "${FAKE_DOCKER_FAIL_UP:-}" ]; then echo "simulated compose up failure" >&2; exit 1; fi
+# FAKE_INFLUX_UP_FAIL fails only a `compose up` that names InfluxDB.
+if [ "${1:-}" = compose ] && [[ " $* " == *" up "* && " $* " == *" influxdb "* ]] && [ -n "${FAKE_INFLUX_UP_FAIL:-}" ]; then exit 1; fi
 # A pre-existing broker container: FAKE_MOSQ_MOUNTS lists "destination=source" lines.
 if [ "${1:-}" = inspect ] && [[ "$*" == *Mounts* ]]; then
     [ -n "${FAKE_MOSQ_MOUNTS:-}" ] && printf '%b' "$FAKE_MOSQ_MOUNTS"
@@ -1723,6 +1725,24 @@ for fw_unit in vesselstack-firewall.service vesselstack-firewall-early.service; 
 done
 grep -q '^fake-iptables ' "$FAKE_BIN/firewall.log" || { echo 'install without --start did not run vesselstack-firewall remove' >&2; cat "$TEST_ROOT/nostart-firewall.stderr" >&2; exit 1; }
 if grep -Eq '^(enable|restart) vesselstack-firewall' "$FAKE_BIN/systemctl.log"; then echo 'install enabled the disabled firewall' >&2; exit 1; fi
+
+# A failing InfluxDB (its container, or its setup: the fake docker never reports it running) does not keep
+# the rest of the boat dark: the services are started, the run fails and the installation stays unfinished.
+for influx_fault in FAKE_INFLUX_UP_FAIL=1 INFLUXDB_READY_TIMEOUT=0; do
+    : > "$FAKE_BIN/systemctl.log"
+    if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$influx_fault" \
+        "$REPO_ROOT/install.sh" --config "$CONFIG" --start >"$TEST_ROOT/influx.stdout" 2>"$TEST_ROOT/influx.stderr"; then
+        echo "install --start succeeded although InfluxDB failed ($influx_fault)" >&2
+        exit 1
+    fi
+    grep -q 'ERROR: InfluxDB did not start' "$TEST_ROOT/influx.stderr" || { cat "$TEST_ROOT/influx.stderr" >&2; exit 1; }
+    for started_unit in vesselstack-chat.service vesselstack-control-panel.service; do
+        grep -qx "restart $started_unit" "$FAKE_BIN/systemctl.log" || {
+            echo "A failing InfluxDB kept $started_unit down ($influx_fault)" >&2; cat "$TEST_ROOT/influx.stderr" >&2; exit 1; }
+    done
+    test -f "$APP_ROOT/config/install-in-progress"
+    if grep -q 'rendered successfully' "$TEST_ROOT/influx.stdout"; then echo 'a failed install reported success' >&2; exit 1; fi
+done
 
 # Installer --start honors persisted component exclusions. Influx bootstrap is
 # skipped, and an excluded broker is neither force-recreated nor stamped.

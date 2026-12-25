@@ -106,7 +106,7 @@ If a check fails, stop and use a bundle for the same release and processor. Keep
 
 ### Existing Signal K in the Control Panel
 
-If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Home → Systems** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
+If you use an existing Signal K server, the Control Panel shows it as an external, read-only component. It shows **Connected** after checking the configured local IP or `localhost` at `/signalk`. It shows **Not verified** when it cannot confirm the server, including when it is unreachable or needs authentication. The check sends no credentials and does not prove that instrument data is available. Inactive managed alternatives stay hidden, except for a managed service that is still running and needs attention. To verify, open **Apps → Installed**, find it under **Other services** and check the status and **Configure**. For software rollback, follow the [update and rollback guide](docs/UPDATING.md#rollback).
 
 ## Backup & recovery
 
@@ -122,75 +122,200 @@ Recovery continues while the Control Panel restarts. Reconnect and open **Backup
 
 The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automatically when that controller was included in the verified backup. The owner-installed `vesselstack-lab-cpu-limit.service` remains running throughout recovery, so its cooling limit does not depend on a manual repair.
 
-If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service in Maintenance. You don’t need to repeat the restore.
+If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service under **Apps**. You don’t need to repeat the restore.
 
 ## Current release
 
-Unreleased: chats, feedback, maintenance tasks and equipment reporting history
-move to their own file, `boat_owner.sqlite`. Before this change they shared
+### 0.20.0
+
+- Both apps open with one clear status and what needs attention.
+- They say so when the boat cannot be reached or a reading is old.
+- Answers show from the top, and phones have simpler navigation.
+- Alerts keep working when the data disk fails, and say when they cannot work.
+- Your own records have their own file, with daily snapshots and recovery.
+- Restoring and installing are safer.
+
+Your chats, feedback, maintenance tasks and equipment reporting history move to
+their own file, `boat_owner.sqlite`. Before 0.20.0 they shared
 `boat_memory.sqlite` with rebuildable caches, so a damaged cache emptied them.
 The new file is never silently replaced.
 
-**Operational impact:** the first start after the upgrade copies your records
-once and leaves the older copy in place. It needs free space of at least twice
-the size of `boat_memory.sqlite`. If it cannot finish, Boat Chat still answers,
-shows maintenance as unavailable and tries again at the next start. A new
-optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
+**Before you upgrade**
+
+1. Take a backup and verify it: `sudo vesselstackctl backup`, then
+   `sudo vesselstackctl verify-backup` with the archive it names. It is your way
+   back. Do not skip the backup that the update takes. If your backup drive is
+   not mounted, `sudo vesselstackctl backup --system-disk-once` writes to the
+   system disk instead; a copy on the same disk does not survive a failed disk.
+2. Check free space. The one-time copy needs at least twice the size of
+   `boat_memory.sqlite`, and daily snapshots then use about 8 times the size of
+   the new file.
+3. Open **Trips & maintenance** and note your tasks.
+
+**Operational impact:** the installer copies your records once and leaves the
+older copy in place. If the copy cannot finish, Boat Chat still answers, shows
+maintenance as unavailable and tries again at its next start. A
+new optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
 service user can write, without spaces.
 
-**Verify:** `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows
-`"state": "ok"`. Open **Trips & maintenance** and check your tasks.
+**Verify**
 
-**Rollback:** reinstall the previous release. It reads the older copy, so it
-does not show what you added or changed after the upgrade. Chats are not copied
-back, and chats written by the older release are not copied forward again.
-Tasks and reporting history it adds or changes come forward at the next upgrade.
-A task changed in both places is kept twice, and the copy is labelled.
+- `sudo vesselstackctl owner-data status` shows `State: ok` and, after the
+  history indexer has run, one snapshot.
+- `sudo vesselstackctl doctor` passes. It may warn that there is no snapshot yet
+  until the first one is taken.
+- **Trips & jobs** lists the same tasks as before.
 
-If the new file is damaged, follow
-[Recover a damaged owner data file](docs/BOAT_CHAT.md#recover-a-damaged-owner-data-file).
+**Rollback:** the installer refuses downgrades, so you cannot reinstall 0.19.x
+over 0.20.0. Restore the backup taken before the upgrade, as described under
+[Rollback](docs/UPDATING.md#rollback). The restored system does not show tasks,
+chats or feedback you added or changed after that backup, and chats are not moved
+between releases. Readings and settings also go back to the backup. The restore
+keeps the replaced folders as `*.pre-restore-STAMP` and does not merge them back.
+Note new tasks before you restore. Uptime Kuma and Dockge are not started again:
+enable each one in **Apps**. Signal K access may need approving again, and the
+reading index needs a few minutes.
 
-Also unreleased: daily snapshots of the owner data file, with a check and a
-recovery command.
+Also in 0.20.0:
 
-- `sudo vesselstackctl owner-data status` shows the file's state and its
-  snapshots. `sudo vesselstackctl owner-data recover` shows a recovery plan, and
-  does it only with `--yes`. Nothing is recovered automatically.
-- `doctor` fails on a damaged or missing owner file. Backups warn and continue.
+- After a successful restore the reading index is refreshed right away. `doctor`
+  may report it as old for a few minutes.
+- A restore that succeeded can no longer leave the home page refresh failed with
+  "A restore did not finish". The restore queues the refresh once more.
+- From 0.20.0 on, a backup that interrupts a reading job no longer leaves it
+  marked as failed. During the update from 0.19.x, the old version takes the
+  backup, so an interrupted job may show as failed until its next run, usually
+  within 5 minutes (sampler) or 30 minutes (index).
+- When your records cannot be read because the file is missing or damaged, Boat
+  Chat says so and names the command to run, and `vesselstackctl status` adds an
+  **Owner records** line. `/health` then reports `missing` or `damaged`.
+- `sudo vesselstackctl owner-data recover` shows a recovery plan for a damaged or
+  missing owner file, and does it only with `--yes`. Nothing is recovered
+  automatically. See
+  [Recover a damaged owner data file](docs/BOAT_CHAT.md#recover-a-damaged-owner-data-file).
+- The history indexer keeps the newest 7 daily snapshots, plus the one with the
+  most tasks, in `boat-chat/data/snapshots/`. **They are on the same disk and do
+  not replace backups.** They can hold cleared chats for as long as they are
+  kept. None are taken while `TELEMETRY_INDEXER_ENABLE=false`.
+- `doctor` fails on a damaged or missing owner file, so an install or delivery
+  script that ends with `doctor` reports a problem although the release is
+  installed. Backups warn and continue.
 - A task without a due date can be ticked off and edited again.
+- Boat Chat history counts only
+  [your own boat](#quick-start), not other vessels your Signal K server
+  records. **Warning:** history written by your own Signal K plugin that does
+  not mark readings with `self` = `true` no longer appears in Boat Chat answers.
+  The data stays in InfluxDB.
+- The Equipment tab accepts the same metric unit names as Boat Chat, the alerts
+  job uses the same older-install bucket name, and `component_versions.py --json`
+  names AIS-catcher's compose service `ais-catcher`.
+- The 0.19.1 port checks are included, if you are coming from 0.19.0 or earlier.
 
-**Operational impact:** the history indexer keeps the newest 7 daily snapshots,
-plus the one with the most tasks, in `boat-chat/data/snapshots/`. They use about
-8 times the size of the owner file. **They are on the same disk and do not
-replace backups.** They can hold cleared chats for as long as they are kept.
-None are taken while `TELEMETRY_INDEXER_ENABLE=false`. After an upgrade,
-`doctor` warns until the first one exists. A damaged owner file now makes
-`doctor` fail, so an install or delivery script that ends with `doctor` reports
-a problem, although the release is installed.
+**Alerts**
 
-**Verify:** run `sudo vesselstackctl owner-data status` a few minutes after the
-upgrade. It shows `State: ok` and one snapshot.
+- A full or read-only data disk no longer stops alerts. You are told once when
+  alert storage fails and once when it works again.
+- A new low disk space alert starts under 1 GiB free and clears at 1.5 GiB.
+- Bilge "off again" and "Shore power is back" wait for 5 unbroken minutes, or 30
+  when the alarm keeps returning. A renewed alarm is not held back.
+- You are told when an alert cannot work: a battery limit with no reading, an
+  unreadable bilge or shore sensor, a Home Assistant on another computer that
+  cannot be reached, a battery alert with InfluxDB turned off, or a battery
+  monitor that stops.
+- Setting the clock at start-up no longer fires alerts early.
 
-**Rollback:** reinstall the previous release. It ignores the `snapshots` folder
-and any `damaged-*` folders. Delete them only when you no longer need them.
+**Operational impact:** with a broken sensor or a nearly full disk you will start
+getting messages. **Verify:** `sudo vesselstackctl alerts test`,
+`sudo vesselstackctl alerts status` and `sudo vesselstackctl doctor`.
+**Limits:** if both the data disk and `/run` cannot be written, a bilge message
+repeats every minute. A battery monitor that stops while the boat computer is off
+for more than 30 days is not reported. VesselStack alerts are not a sole alarm
+system. See [Alerts](docs/REFERENCE.md#alerts).
 
-Also unreleased: small consistency fixes so duplicated definitions agree, and a
-worktree rule for contributors.
+**Boat Chat**
 
-- The alerts job uses the same older-install bucket name as Boat Chat when the
-  setting is missing.
-- The Equipment tab accepts the same metric unit names as Boat Chat and displays.
-- The component version list (`component_versions.py --json`) now names
-  AIS-catcher's compose service `ais-catcher` instead of `ais`.
-- `sudo vesselstackctl status` takes its core service list from the shared
-  registry, with no change in output today.
-- New tests catch duplicated definitions that drift.
-- Contributors and coding agents work in a separate Git worktree and keep the
-  main checkout clean. This has no effect on installed boat computers.
+- Overview has one status headline with the attention list above the readings.
+  Answers show from the beginning. **Boat Hub** is now **Trips & jobs**, with
+  your own position and its age, including positions Signal K sends as one
+  object. Browser alerts are under **Settings** and work only while the page is
+  open. Answers have **Helpful** and **Not right**; **Options** holds the answer
+  style and **Clear**.
+- It no longer says all is well during a Signal K `warn`, `alarm` or
+  `emergency`, while the configured bilge check is on, when a source cannot be
+  read, or when nothing reports. Overdue jobs appear in status. A Signal K
+  `alert` notification shows as a notice, and a notification with its own value
+  no longer hides the ones under it.
+- A low primary bank stays a warning when another reading is missing. Without a
+  primary bank, or a charge sensor on it, the battery card is not judged. Readings
+  dated ahead of the boat computer's clock are never shown as current. Browser
+  alerts notify for a new or worse item, not for a changing number.
+- Shore power history reports real changes only. Fuel answers give the date of
+  the first engine data when it is more than a day into the period, and say when
+  a request is capped at 365 days. "Last N hours" is correct across clock
+  changes. AIS ages include the age of the snapshot.
+- The history indexer does the cheap items first, keeps partial results and may
+  run for up to 10 minutes.
+- A new access or admin code needs at least 16 characters; codes you already have
+  keep working. Responses over 16 MiB are not used.
 
-For these fixes, no action is needed on upgrade. Standard installs already write
-the bucket name, so alerts behave the same. Verify with
-`sudo vesselstackctl status`. Roll back by reinstalling the previous release.
+**Verify:** compare Boat Chat's status with your instruments.
+
+**Control Panel**
+
+- Home has one status headline, and says what is last known when the boat cannot
+  be reached. It is a summary, not an alarm. The large boat reading refreshes
+  every 5 minutes and the checks every minute.
+- Services moved from Home to **Apps**. On phones the bar is **Home**, **Boat
+  data**, **Apps** and **More**, and **Add a phone** is under **More**.
+- **Maintenance** is now **Repair**, and backup jobs are under **Backups**.
+  **Restore** checks the copy, makes a fresh
+  backup and asks you to type `RESTORE`. It needs the protected connection.
+- One Secure app access visitor's wrong passphrases no longer make everyone wait.
+  The shared limits remain.
+- It serves at most 128 connections, a request has 30 s to arrive, and status
+  checks are reused for up to 2.5 s.
+- A new signed-in `GET /api/boat-status` returns a state, short reasons, a count
+  and an age. It is a summary, not an alarm. See
+  [Boat status](docs/CONTROL_PANEL.md#boat-status-for-the-home-screen).
+- The installer rebuilds the secure gateway.
+
+**Install, start and restore**
+
+- If InfluxDB fails, everything that does not need it still starts. The command
+  exits with an error and the installation stays unfinished until a run succeeds.
+- A command-line restore refuses an archive that differs from this computer's
+  record of it. `--ignore-backup-record` overrides that, and an archive with no
+  record gives a warning. Restore checks the bytes it unpacks.
+- Restore rebuilds the settings loader, its parser and the restore journal helper
+  from the restored release.
+- Boat Chat and Telegram pause while the installer copies owner data, and start
+  again even after a failure.
+- A first installation at a terminal ends by waiting for the Home Assistant and
+  Signal K owner accounts (`continue` skips). Updates and unattended runs only
+  warn.
+- Once VesselStack runs its own copy of a service, a second copy on another port
+  is a warning.
+- NMEA 2000 (SocketCAN) no longer fails to start when the CAN interface is
+  already up. CAN traffic pauses briefly when the unit starts.
+
+**Verify:** `sudo vesselstackctl doctor`, `sudo vesselstackctl claim` and, with
+NMEA 2000, `systemctl status vesselstack-socketcan`. **Rollback:** restore the
+pre-update backup, as above.
+
+An upgrade from 0.19.0, a reboot, an owner records recovery and a rollback by
+restore were rehearsed twice on a Raspberry Pi 4 test computer. The second run
+also tried an InfluxDB start failure and the SocketCAN start with a virtual
+interface. The home page refresh fix came after it and is covered only by tests.
+The alert, Boat Chat and Control Panel changes above, the port check and the
+owner account prompts have not been tested on a Raspberry Pi as such, and
+nothing has been tried on a boat. The new layout of both apps has been tried
+only with fictional data in one desktop browser engine, not on real phones.
+Keep independent instruments and alarms available during maintenance.
+Rebuild offline bundles for this version.
+
+Read the [release notes](CHANGELOG.md#0200---2026-12-24),
+[upgrade guide](docs/UPDATING.md#upgrading-to-0200) and
+[validation results](VALIDATION.md#0200-release-validation).
 
 ### 0.19.1
 
@@ -236,7 +361,7 @@ Read the [release notes](CHANGELOG.md#0190---2026-12-22),
 [validation results](VALIDATION.md#0190-release-validation). The
 [0.18.0 notes](CHANGELOG.md#0180---2026-12-20) cover the previous release.
 
-In **Home → Systems**, Alerts shows **Disabled** when
+Under **Apps → Installed → Other services**, Alerts shows **Disabled** when
 `ALERTS_ENABLE` is off (the default) and **Stopped** when alerts are on but the
 timer is inactive. The Control Panel still warns if the timer runs while alerts
 are off. Configure boat alerts in **Settings → Boat Chat** independently of the
@@ -316,8 +441,9 @@ apply**.
 **Verify.** Open **Settings → Vessel**: **Boat type** shows a list. A saved value
 that is not in a list shows **Other** with the value filled in.
 
-**Rollback.** Pick the previous entry and save again, or reinstall the previous
-release. Stored settings are unaffected either way.
+**Rollback.** Pick the previous entry and save again. To go back to an earlier
+release, restore a backup made before the update; the installer refuses
+downgrades.
 
 **In 0.17.0.** The **Settings → AI provider** section
 keeps the primary and fallback choices together. **Local (offline)** keeps
@@ -343,9 +469,9 @@ restoring the previous provider settings.
 
 ## What it looks like
 
-The examples below use fictional data. Labels in older releases may differ.
+The examples below use fictional data. The [documentation pictures](VALIDATION.md#documentation-pictures) show 0.20.0, except the setup wizard, which is from an earlier release.
 
-![Control Panel Home](docs/images/control-panel-home.png)
+![Control Panel Home for a fictional boat: nothing needs attention, with a battery reading and backup status](docs/images/control-panel-home.png)
 
 The browser setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh. On a phone, the [installation commands](docs/INSTALLATION.md) indent wrapped lines so you can see where each command starts.
 
@@ -357,7 +483,7 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 
 <p>
   <img src="docs/images/wizard-resume.png" width="320" alt="VesselStack setup wizard">
-  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat on a phone">
+  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat Overview on a phone with fictional readings">
 </p>
 
 [See the instrument display editor and preview](docs/images/control-panel-display-preview.png)
@@ -372,7 +498,7 @@ The Control Panel and terminal wizard accept length and beam in decimal feet by 
 
 Boat Chat converts known Home Assistant readings to your preferred units, honours explicit units in history questions and compares port and starboard readings in the same unit. Conversion is presentation-only: source values and labels remain unchanged in stored readings.
 
-Boat Chat history counts only your own boat. It reads the InfluxDB points that the Signal K plugin marks with `self` = `true`, plus pitch, roll and yaw, which the plugin never marks. **Operational impact:** there is no migration. Answers do not change where only your boat is recorded. If your Signal K server also records other vessels, such as AIS targets, they are no longer mixed in. Home Assistant history is not affected. `scripts/cruise-efficiency.py` follows the same rule. To verify, ask for your speed over ground for yesterday and compare it with your instruments or log. To roll back, reinstall the previous release.
+Boat Chat history counts only your own boat. It reads the InfluxDB points that the Signal K plugin marks with `self` = `true`, plus pitch, roll and yaw, which the plugin never marks. **Operational impact:** there is no migration. Answers do not change where only your boat is recorded. If your Signal K server also records other vessels, such as AIS targets, they are no longer mixed in. Home Assistant history is not affected. `scripts/cruise-efficiency.py` follows the same rule. To verify, ask for your speed over ground for yesterday and compare it with your instruments or log. To roll back, restore the pre-update backup; the installer refuses downgrades.
 
 The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default. Start with `sudo vesselstackctl ha-setup plan` to preview the actual dashboard views. Add `--json` for scripts. Boat shows a compact comfort summary when readings exist, a coverage count that points to System when readings are missing, and a primary battery value that falls back from charge to voltage. System lists live coverage gaps and gives the setup command when no core readings are configured. Battery detail stays in Energy & comfort rather than being duplicated in Aboard. Apply only when the preview is right with `sudo vesselstackctl ha-setup apply`. Use `sudo vesselstackctl ha-setup status` to check generated files and `sudo vesselstackctl ha-setup remove` to remove the managed setup. Engine status says running when any valid RPM is above 300, otherwise it needs every configured engine RPM. Fuel totals, endurance and range stay unavailable when their inputs are incomplete, invalid or negative. The map shows a position only while it is fresh. Keep independent marine instruments and alarms available.
 

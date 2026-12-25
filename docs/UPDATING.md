@@ -27,22 +27,33 @@ If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned
 ## Rollback
 
 Downgrades are refused. Rolling back a completed or half-finished upgrade is a restore of
-the pre-update backup that `vesselstackctl update` takes automatically:
+the pre-update backup that `vesselstackctl update` takes automatically. Records added after
+that backup are not in the restored version. They stay in the `*.pre-restore-STAMP` folders
+and are not merged back.
 
 ```bash
 sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
 sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 ```
 
+After a rollback:
+
+- **Uptime Kuma and Dockge** are not started again. Their containers are removed
+  before the data is replaced. Check the restored data, then enable each one again
+  in **Apps**. See [Optional applications](APPS.md).
+- **Signal K access** may need approving again.
+- **The reading index** needs a few minutes. Until then `doctor` may report it as
+  old.
+
 ## Choose a release
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.19.1 release. To pin another version, replace `v0.19.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.20.0 release. To pin another version, replace `v0.20.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 After publication, download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -50,7 +61,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.19.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.20.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -64,7 +75,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.19.1
+sudo vesselstackctl update /opt/vesselstack-release/0.20.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -106,6 +117,85 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.20.0
+
+0.20.0 moves chats, feedback, maintenance tasks and equipment reporting history
+from `boat_memory.sqlite` to their own file, `boat_owner.sqlite`. The installer
+copies them once and leaves the older copy in place. An update from 0.19.0 or
+earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
+
+- **Before.** Run `sudo vesselstackctl backup`, then
+  `sudo vesselstackctl verify-backup ARCHIVE` with the archive it names. If your
+  backup drive is not mounted, plain `backup` does not write to it: it asks what
+  to do at a terminal and is refused otherwise. You can run
+  `sudo vesselstackctl backup --system-disk-once` instead, unless
+  `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false` is set. A copy on the same disk does
+  not survive a failed disk. Do not
+  skip the backup that the update takes. The copy needs free space of at least
+  twice the size of `boat_memory.sqlite`. Snapshots later use about 8 times the
+  size of the owner file. Note your tasks in **Trips & maintenance**.
+- **Verify.** `sudo vesselstackctl owner-data status` shows `State: ok`.
+  `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
+  Run `sudo vesselstackctl doctor` and compare your tasks.
+- **First snapshot.** The history indexer takes it. To ask for a run now, use
+  `sudo systemctl start vesselstack-telemetry-indexer.service`. Until a snapshot
+  exists, `doctor` warns. None are taken while `TELEMETRY_INDEXER_ENABLE=false`.
+  Snapshots are on the same disk and do not replace backups.
+- **If the copy does not finish.** `/health` shows `not_imported`, Boat Chat
+  answers without history, and maintenance is shown as unavailable. Check the
+  Boat Chat log and free space. Boat Chat tries again at its next start.
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). The restored system does not show anything added or changed
+  after that backup, and chats are not moved between releases. The replaced
+  folders are kept as `*.pre-restore-STAMP`; nothing merges them back. A later
+  upgrade copies the restored records again. See [Rollback](#rollback) for what to
+  switch back on afterwards.
+- **A job shown as failed.** The old version takes the backup during the update
+  from 0.19.x, so an interrupted reading job may show as failed until its next
+  run, usually within 5 minutes (sampler) or 30 minutes (index). From 0.20.0 on,
+  a backup no longer leaves it marked as failed.
+- **Time it takes.** On our test Pi 4, the upgrade took about 5 minutes, with
+  Boat Chat away for about 1.5 minutes. Restoring a 0.19.0 backup took about
+  6 minutes, with Boat Chat and the Control Panel away for 2 to 3 minutes. Your
+  times depend on your computer, disk and data.
+- **Validation status.** An upgrade, an owner records recovery and a rollback were
+  rehearsed twice on a test Pi 4. The home page refresh fix came after the second
+  rehearsal and is covered only by tests. Much has not been covered. See the
+  [validation record](../VALIDATION.md#0200-release-validation).
+
+See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
+
+**Install, start and restore**
+
+- **InfluxDB failure.** If InfluxDB fails, `install.sh --start` and
+  `vesselstackctl start` still start everything that does not need it, then exit
+  with an error. The installation stays unfinished until a run succeeds. Restore
+  rolls back as before.
+- **Port check.** Once VesselStack's own container for a service exists, a second
+  copy on another port is a warning. The same port is still refused, and so is a
+  second copy before that container exists. A restore removes the containers
+  before it runs the installer, so it keeps the refusal. Containers of this
+  installation that were created but never started are ignored.
+- **Boat Chat pauses** while the installer copies owner data. It and Telegram
+  start again, even after a failure.
+- **Restore checks the backup record.** A command-line restore refuses an archive
+  that differs from this computer's record of it. `--ignore-backup-record`
+  overrides that. An archive with no record gives a warning. Restore also checks
+  the bytes it unpacks. See [Restore](REFERENCE.md#backups).
+- **Restore rebuilds** the settings loader, its parser and the restore journal
+  helper from the restored release, and keeps the installed ones when that
+  release has none.
+- **Owner accounts.** On a first installation at a terminal, the installer ends
+  by waiting for the Home Assistant and Signal K owner accounts. Type `continue`
+  to skip. Updates and unattended runs only warn.
+- **NMEA 2000 start fix.** `vesselstack-socketcan.service` no longer fails when
+  the CAN interface is already up. CAN traffic pauses briefly when the unit
+  starts.
+- **Home page refresh.** A restore that succeeded can no longer leave
+  `vesselstack-homepage-refresh.service` failed with "A restore did not finish".
+  The restore queues the refresh once more when it had paused it. Check with
+  `systemctl status vesselstack-homepage-refresh.service`.
 
 ### Upgrading to 0.19.1
 
@@ -150,8 +240,8 @@ Home Assistant before restarting it. The installer does not run it.
   offline-upgrade checks remain pending. See the
   [validation record](../VALIDATION.md#0190-release-validation). Keep a
   verified backup and independent instruments available.
-- **Rollback.** Reinstall the previous release or restore the pre-update
-  backup. For the optional starter, use `sudo vesselstackctl ha-setup remove`
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). For the optional starter, use `sudo vesselstackctl ha-setup remove`
   for managed content. Owner-edited files and Home Assistant entities require
   the documented manual cleanup.
 
@@ -179,8 +269,8 @@ promoted to this release; rebuild and checksum them for 0.18.0.
   install and boat validation are still pending; see the
   [validation record](../VALIDATION.md#0180-release-validation). Take a
   verified backup first and compare readings with your instruments afterwards.
-- **Rollback.** The normal one: reinstall the previous release or restore the
-  pre-update backup. Stored settings are unaffected.
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). Stored settings keep the same format.
 
 ### Upgrading to 0.17.0
 
@@ -599,9 +689,8 @@ devices issued under the old value. The Control Panel and Boat Chat use plain HT
 passphrase or pairing link can be seen by anyone who can watch that network: use a trusted LAN only.
 Older versions ignore the sign-in store files.
 
-Rollback: reinstall 0.6.2 with its pinned installer (Homepage is replaced by Heimdall only on that
-reinstall), or restore the backup of the previous release. Before downgrading below 0.6.2, run
-`sudo vesselstackctl display set-theme ID classic` for every themed display.
+Rollback: downgrades are refused, so [restore the pre-update backup](#rollback). Before going back
+below 0.6.2, run `sudo vesselstackctl display set-theme ID classic` for every themed display.
 
 ### Updating to 0.6.3 can end with a shell error (known issue)
 
@@ -724,11 +813,12 @@ with the rest of the stack. If you need a newer version sooner, you can update o
 running container that VesselStack manages. You choose the version yourself.
 VesselStack does not look for new component versions or install security updates automatically.
 
-Read the component’s official release notes first. For Home Assistant, choose a
-[Home Assistant Core release](https://github.com/home-assistant/core/releases) and
-check the breaking changes since your current version. In **Control Panel → Home → Systems**,
-choose **Update version…** on the running component’s card. Check the configured
-version, enter the exact newer stable version and choose **Back up & update**.
+Read the component’s official release notes first. For Home Assistant, choose a [Home
+Assistant Core release](https://github.com/home-assistant/core/releases) and check the
+breaking changes since your current version. In **Control Panel → Apps**, choose **Update
+version…** on the running component’s card (under **Other services** if it has no app
+entry). Check the configured version, enter the exact newer stable version and choose
+**Back up & update**.
 
 Over SSH, run `sudo vesselstackctl component versions` first. Replace `VERSION` with
 the version you chose. Preview the change with `--plan`, then use `--yes` to apply it.

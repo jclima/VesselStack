@@ -104,7 +104,7 @@ with the display notifications feature. The ACL file is rewritten by the next
 installer run (`install.sh`, `vesselstackctl update`) or by `sudo vesselstackctl
 display sync-mqtt`; until then the bridge cannot publish notifications and
 status-grid displays show `--` for them. The change only adds two rules; roll
-back by restoring the previous release and running `display sync-mqtt` again.
+back by restoring a backup made before the update, then run `display sync-mqtt` again.
 
 The `vesselstack/v1/alarms/#` rules (bridge write, displays read) were added with the
 alarm summary. They are picked up the same way: the next installer run
@@ -112,8 +112,8 @@ alarm summary. They are picked up the same way: the next installer run
 sync-mqtt` rewrites the ACL and signals the broker. Until then the bridge
 cannot publish `alarms/summary` (its publishes are refused, nothing else
 breaks) and a display with `ui.alarm_takeover` never shows the banner. The
-change only adds two rules; roll back by restoring the previous release and
-running `display sync-mqtt` again.
+change only adds two rules; roll back by restoring a backup made before the
+update, then run `display sync-mqtt` again.
 
 Operational notes:
 
@@ -192,14 +192,10 @@ Operational notes:
   `mosquitto_passwd` would store a different password; change it in the
   Control Panel first.
 - Rollback: set `DISPLAYS_ENABLE=false` and run `sudo ./install.sh --config
-  ... --start`; the ACL returns to administrator-only. Downgrading to a release
-  without this feature: this release never modifies the legacy
-  `config/mosquitto.conf`, so the older release finds it as it left it; its
-  Mosquitto configuration points at the legacy
-  `$VESSELSTACK_DATA/mosquitto/passwords` path and its installer recreates the
-  files there, so the broker works again after the downgrade; the
-  `config/mosquitto/`, `config/mosquitto-auth/` directories and
-  `displays.secrets.json` are left in place. `vesselstackctl restore` extracts with `--numeric-owner` so the
+  ... --start`; the ACL returns to administrator-only. The installer refuses
+  downgrades, so to return to a release without this feature, restore the backup
+  taken before the update ([Rollback](UPDATING.md#rollback)).
+  `vesselstackctl restore` extracts with `--numeric-owner` so the
   `root:1883` and `1883:1883` ownership survives a restore.
 - Troubleshooting: if the broker log contains "owner is not mosquitto",
   "world readable" or "permission denied" for `/mosquitto/auth/...`, re-run

@@ -1006,7 +1006,7 @@ class TokenRotationTests(unittest.TestCase):
         root = Path(self._tmp.name)
         self.vessel, self.chat, self.control = root / "vessel.env", root / "chat.env", root / "control.env"
         panel.write_env(self.vessel, {"BOAT_NAME": "Test"}, [])
-        panel.write_env(self.chat, {"BOAT_CHAT_ACCESS_TOKEN": "old-access-code"}, [])
+        panel.write_env(self.chat, {"BOAT_CHAT_ACCESS_TOKEN": "old-access-code-long"}, [])
         panel.write_env(self.control, {"CONTROL_PANEL_TOKEN": "panel-token"}, [])
         patch = mock.patch.multiple(panel, VESSEL_ENV=self.vessel, CHAT_ENV=self.chat, PANEL_ENV=self.control, CONFIG_BACKUP_ROOT=root / "backups")
         patch.start()
@@ -1019,13 +1019,13 @@ class TokenRotationTests(unittest.TestCase):
 
     def test_new_access_code_signs_out_all_boat_chat_devices_through_the_helper_store(self) -> None:
         notes: list[str] = []
-        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "new-access-code", "BOAT_NAME": "Renamed"}, notes)
+        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "new-access-code-long", "BOAT_NAME": "Renamed"}, notes)
         self.store.revoke_all.assert_called_once_with()
-        self.assertEqual(panel.parse_env(self.chat)["BOAT_CHAT_ACCESS_TOKEN"], "new-access-code")
+        self.assertEqual(panel.parse_env(self.chat)["BOAT_CHAT_ACCESS_TOKEN"], "new-access-code-long")
         self.assertTrue(any("3 signed-in device" in note for note in notes), notes)
 
     def test_unchanged_blank_or_unrelated_saves_keep_devices(self) -> None:
-        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "old-access-code"})
+        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "old-access-code-long"})
         panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": ""})
         panel.update_configuration({"BOAT_NAME": "Other"})
         self.store.revoke_all.assert_not_called()
@@ -1035,7 +1035,7 @@ class TokenRotationTests(unittest.TestCase):
         (data / "boat-chat").mkdir(parents=True)
         panel.write_env(self.vessel, {"BOAT_NAME": "Test", "VESSELSTACK_DATA": str(data)}, [])
         (data / "boat-chat" / "boat-chat.env").write_text("BOAT_CHAT_ACCESS_TOKEN=page-code\n")
-        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "old-access-code"})  # equals the file value, but not what was in force
+        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "old-access-code-long"})  # equals the file value, but not what was in force
         self.store.revoke_all.assert_called_once_with()
 
     def test_failed_revocation_is_reported_not_hidden(self) -> None:
@@ -1503,6 +1503,7 @@ class DisplaysApiBase(unittest.TestCase):
         self.addCleanup(quiet.stop)
         panel.invalidate_display_caches()
         self.addCleanup(panel.invalidate_display_caches)
+        panel.invalidate_status_caches()
         self.calls: list[list[str]] = []
         self.kwargs: list[dict] = []
         self.responses: dict[tuple, subprocess.CompletedProcess] = {}

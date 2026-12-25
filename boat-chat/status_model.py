@@ -10,6 +10,13 @@ except ImportError:  # direct module loading in older tests
 
 FRESH_SECONDS = data_age.FRESH_SECONDS
 NO_CHECKS = 'Nothing is being checked yet'
+# Signal K notification states that need the owner; most urgent first.
+ALARM_STATES = ('emergency', 'alarm', 'warn')
+NOTICE_STATE = 'alert'  # Signal K's mildest attention state: worth a look, not a fault
+MISSING_REASON = 'This reading is missing or old. Check the sensor.'
+AHEAD_REASON = "These readings are dated ahead of the boat computer's clock, so their age is unknown."
+# Attention order: a boat fault, then data that cannot be trusted, then maintenance.
+SEVERITY_ORDER = {'warning': 0, 'unknown': 1, 'notice': 2}
 SETUP_GUIDANCE = ('No status checks are set up, so Boat Chat cannot tell you whether anything needs attention. '
                   'Open Boat data in the Control Panel to get started.')
 SOURCES = [
@@ -40,6 +47,22 @@ def classify(label, value):
     return 'warning'
 
 
+def active_alarms(telemetry):
+    """(state, text) for each alert, warn, alarm or emergency notification; None when they could not be read."""
+    notifications = telemetry.get('active_notifications')
+    if (not isinstance(notifications, dict) or telemetry.get('signalk_error')
+            or telemetry.get('available_path_count') == 0):
+        return None
+    found = []
+    for path, value in notifications.items():
+        item = value if isinstance(value, dict) else {'state': value}
+        state = str(item.get('state')).strip().lower()
+        if state in ALARM_STATES or state == NOTICE_STATE:
+            text = ' '.join(str(item.get('message') or '').split())
+            found.append((state, (text or path.removeprefix('notifications.'))[:120]))
+    return sorted(found, key=lambda alarm: (*ALARM_STATES, NOTICE_STATE).index(alarm[0]))
+
+
 def reported_equipment(telemetry, ha, profile, bilge_entity):
     """Record only the kind and path of each sender that has supplied a reading."""
     values = {**(telemetry.get('stale_values') or {}), **(telemetry.get('values') or {})}
@@ -66,10 +89,13 @@ def reported_equipment(telemetry, ha, profile, bilge_entity):
 
 def normalize(cached, profile=None):
     cache = cached.get('cache') or {}
-    age = number(cache.get('age_seconds'))
+    cached_age = number(cache.get('age_seconds'))
+    # A snapshot dated ahead of this clock has no age anyone can vouch for.
+    clock_behind = bool(cache.get('future_timestamp'))
+    age = None if clock_behind else cached_age
     fresh = age is not None and age <= FRESH_SECONDS
     ha = cached.get('ha_states') or {}
-    ha_known = 'ha_states' in cached or age is not None
+    ha_known = 'ha_states' in cached or cached_age is not None
     ha_disabled = (cached.get('source_availability') or {}).get('home_assistant_configured') is False
     ha_configured = (cached.get('source_availability') or {}).get('home_assistant_configured') is True
     def entity_kind(key):
@@ -94,7 +120,7 @@ def normalize(cached, profile=None):
         configured = kind == 'configured'
         value = state(entity) if configured else 'Not set up' if kind == 'neutral' else 'Unavailable'
         severity = classify(label, value) if fresh else 'unknown'
-        reason = value if fresh else 'These readings are old or unavailable.'
+        reason = value if fresh else AHEAD_REASON if clock_behind else 'These readings are old or unavailable.'
         if kind == 'neutral':
             severity = 'neutral'
             reason = 'Not set up'
@@ -175,6 +201,32 @@ def normalize(cached, profile=None):
     primary = next((b for b in banks if b.get('id') == equipment.get('primary_battery_bank')), None)
     battery_prefix = primary.get('path') if primary else None
     soc = measured(f'{battery_prefix}.capacity.stateOfCharge') if battery_prefix else None
+    stale_values = (cached.get('current_telemetry') or {}).get('stale_values') or {}
+    def path_state(path):
+        """'fresh' by the path's own time, 'never' when no sender has ever supplied it, otherwise 'old'.
+
+        A sender supplying something unusable (not a number, below zero) is 'old', not 'never'."""
+        value = number(values.get(path))
+        stamp = data_age.parse_timestamp(timestamps.get(path))
+        if (value is not None and value >= 0 and stamp is not None
+                and -data_age.FUTURE_TOLERANCE_SECONDS <= (now - stamp).total_seconds() <= FRESH_SECONDS):
+            return 'fresh'
+        if path not in seen_paths and values.get(path) is None and stale_values.get(path) is None:
+            return 'never'
+        return 'old'
+    # Missing or old: seen before and not current now, or never seen on a bank with nothing current.
+    battery_gaps, battery_paths = set(), []
+    for bank in banks:
+        states = {path: path_state(path) for path in (f"{bank['path']}.capacity.stateOfCharge", f"{bank['path']}.voltage")}
+        has_fresh = 'fresh' in states.values()
+        for path, state_name in states.items():
+            if state_name == 'never' and has_fresh:
+                continue
+            battery_paths.append(path)
+            if state_name != 'fresh':
+                battery_gaps.add(path)
+    charge_path = f'{battery_prefix}.capacity.stateOfCharge' if battery_prefix else None
+    battery_low = fresh and soc is not None and soc < 20 and path_state(charge_path) == 'fresh'
     bank_values = []
     for bank in banks:
         prefix = bank['path']
@@ -183,11 +235,23 @@ def normalize(cached, profile=None):
         label = bank.get('label', bank.get('id', 'Battery'))
         charge = 'Not reporting' if bank_soc is None and f'{prefix}.capacity.stateOfCharge' in seen_paths else display(bank_soc, '%')
         voltage = 'Not reporting' if bank_voltage is None and f'{prefix}.voltage' in seen_paths else display(bank_voltage, 'V', '.2f')
-        bank_values.append(f"{label} Not reporting" if bank_soc is None and bank_voltage is None and seen_before(prefix)
+        if battery_low:  # the warning stands, so the text has to say what else is missing
+            if f'{prefix}.capacity.stateOfCharge' in battery_gaps:
+                charge = 'Not reporting'
+            if f'{prefix}.voltage' in battery_gaps:
+                voltage = 'Not reporting'
+        both_gone = (bank_soc is None and bank_voltage is None and seen_before(prefix)) or (charge == voltage == 'Not reporting')
+        bank_values.append(f"{label} Not reporting" if both_gone
                            else f"{label} {charge} · {voltage}")
     battery_value = '\n'.join(bank_values) if bank_values else 'Not set up'
-    battery_tone = 'unknown' if banks and any(measured(f"{b['path']}.capacity.stateOfCharge") is None or measured(f"{b['path']}.voltage") is None for b in banks) else 'normal'
-    if soc is not None and soc < 20: battery_tone = 'warning'
+    if battery_low:
+        battery_tone = 'warning'
+    elif battery_gaps:
+        battery_tone = 'unknown'
+    elif banks and (not primary or path_state(charge_path) == 'never'):
+        battery_tone = 'neutral'  # no primary bank or charge sensor, and no rule judges a voltage
+    else:
+        battery_tone = 'normal'
     if missing_legacy_bank and history_seen is not False:
         battery_value = 'Not reporting'
         battery_tone = 'unknown' if history_seen else 'neutral'
@@ -245,7 +309,7 @@ def normalize(cached, profile=None):
          fuel_tone,
          'How much fuel is left?')
     measurements = {
-        'battery': [path for b in banks for path in (f"{b['path']}.capacity.stateOfCharge", f"{b['path']}.voltage")],
+        'battery': battery_paths,
         'engines': [f"{e['path']}.revolutions" for e in engines],
         'fuel': [f"{t['path']}.currentLevel" for t in tanks],
     }
@@ -257,11 +321,47 @@ def normalize(cached, profile=None):
             ages.append((now - stamp).total_seconds() if stamp else None)
         if paths:
             c['source_age_seconds'] = max(ages) if all(x is not None for x in ages) else None
-            if any(x is None or x > FRESH_SECONDS or x < -data_age.FUTURE_TOLERANCE_SECONDS for x in ages):
+            # The battery tone was settled above, path by path.
+            if c['id'] != 'battery' and any(x is None or x > FRESH_SECONDS or x < -data_age.FUTURE_TOLERANCE_SECONDS for x in ages):
                 c['tone'] = 'unknown'
                 if c['id'] == 'engines' and engines_off:
                     c['value'] = 'Not reporting' if all(v is None for _, v in engine_values) else 'Last reading: ' + c['value']
+    # Signal K notifications and the bilge check are listed only when they are not clear,
+    # so "nothing active" never counts as a reporting check.
+    faults = []
+    def fault(label, value, severity, reason, source, prompt):
+        faults.append(dict(label=label, value=value, severity=severity, reason=reason,
+                           source=source, path='', prompt=prompt))
+    last_seen = '' if fresh else ' This was so at the last update, which is not current.'
+    alarms = active_alarms(cached.get('current_telemetry') or {})
+    if alarms is None:
+        fault('Signal K alarms', 'Unavailable', 'unknown', 'Signal K notifications could not be read.',
+              'Signal K', 'Show active warnings')
+    else:
+        for label, severity, found in (
+                ('Signal K alarm', 'warning', [alarm for alarm in alarms if alarm[0] != NOTICE_STATE]),
+                ('Signal K notice', 'notice', [alarm for alarm in alarms if alarm[0] == NOTICE_STATE])):
+            if not found:
+                continue
+            more = f' and {len(found) - 1} more' if len(found) > 1 else ''
+            texts = [f'{state_name.capitalize()}: {text}' for state_name, text in found]
+            fault(label, f'{len(found)} active', severity, f'{texts[0]}{more}.{last_seen}', 'Signal K', 'Show active warnings')
+            faults[-1]['alarms'] = texts  # browser alerts compare them one by one
+    bilge_entity = cached.get('bilge_entity')
+    if bilge_entity:
+        item = ha.get(str(bilge_entity))
+        bilge = str(item.get('state', '')).lower() if isinstance(item, dict) else ''
+        if bilge == 'on':
+            fault('Bilge', 'On', 'warning', f'The bilge check is on.{last_seen}', 'Home Assistant',
+                  'Did the bilge pump run?')
+        elif bilge != 'off':
+            fault('Bilge', 'Not reporting', 'unknown', 'The configured bilge check is not reporting.',
+                  'Home Assistant', 'Did the bilge pump run?')
+    alerts.extend(faults)
+    if any(item['severity'] == 'warning' for item in faults):
+        cards[0].update(value='Needs attention', tone='warning')
     attention = [a for a in alerts if a['severity'] not in {'ok', 'neutral'}]
+    gap_reason = AHEAD_REASON if clock_behind else MISSING_REASON
     if runtime.get('diagnostic'):
         attention.append(dict(label='Boat profile', value='Unavailable', severity='unknown', reason=runtime['diagnostic'], prompt='How is the boat profile configured?'))
     for c in cards[1:]:
@@ -269,16 +369,10 @@ def normalize(cached, profile=None):
             if not any(v is None and f"{e['path']}.revolutions" in seen_paths for e, v in engine_values):
                 continue
         if c['tone'] == 'unknown':
-            attention.append(dict(label=c['label'], value=c['value'], severity='unknown', reason='This reading is missing or old. Check the sensor.', prompt=c['prompt']))
+            attention.append(dict(label=c['label'], value=c['value'], severity='unknown', reason=gap_reason, prompt=c['prompt']))
         elif c['tone'] == 'warning':
             reason = 'Battery charge is below 20 %' if c['id'] == 'battery' else 'Review this boat status'
             attention.append(dict(label=c['label'], value=c['value'], severity='warning', reason=reason, prompt=c['prompt']))
-    bilge_entity = cached.get('bilge_entity')
-    bilge_state = (cached.get('ha_states') or {}).get(str(bilge_entity), {}) if bilge_entity else {}
-    active_bilge_seen = bilge_entity and status_history_seen.get(f'bilge:{bilge_entity}')
-    if active_bilge_seen and not (isinstance(bilge_state, dict) and bilge_state.get('state') not in (None, '', 'unknown', 'unavailable')):
-        attention.append(dict(label='Bilge', value='Not reporting', severity='unknown',
-                              reason='The configured bilge check is not reporting.', prompt='Did the bilge pump run?'))
     for key, seen in status_history_seen.items():
         if not key.startswith('tank:') or not seen:
             continue
@@ -290,14 +384,34 @@ def normalize(cached, profile=None):
             if re.fullmatch(r'[0-9]{1,3}', instance):
                 label += f' {int(instance) + 1}'
             attention.append(dict(label=label, value='Not reporting', severity='unknown',
-                                  reason='This reading is missing or old. Check the sensor.', prompt='What tank readings are available?'))
-    warnings = sum(a['severity']=='warning' for a in attention)
-    unknown = sum(a['severity']=='unknown' for a in attention)
+                                  reason=gap_reason, prompt='What tank readings are available?'))
+    # Decided before maintenance is added: an overdue job does not mean the boat is being checked.
     no_checks = (not attention and all(a['severity'] == 'neutral' for a in alerts)
                  and all(c['tone'] == 'neutral' for c in cards))
+    maintenance = cached.get('maintenance') or {}
+    overdue = int(maintenance.get('overdue') or 0)
+    if maintenance.get('available') is False:
+        attention.append(dict(label='Maintenance', value='Unavailable', severity='unknown',
+                              reason='The maintenance list could not be read.'))
+    elif overdue:
+        text = '1 job is overdue' if overdue == 1 else f'{overdue} jobs are overdue'
+        # No prompt: the chat context does not hold the job list.
+        attention.append(dict(label='Maintenance', value=text, severity='notice', reason=text))
+    attention.sort(key=lambda item: SEVERITY_ORDER.get(item['severity'], 1))
+    warnings = sum(a['severity']=='warning' for a in attention)
+    unknown = sum(a['severity']=='unknown' for a in attention)
+    notices = sum(a['severity']=='notice' for a in attention)
+    # Checks that are actually reporting current data. The Boat card stands for the first alert,
+    # which is counted here; watch mode is a setting the owner chooses, not a check.
+    reporting_count = 0 if not fresh else (
+        sum(a['severity'] in {'ok', 'warning'} for a in alerts)
+        + sum(c['tone'] in {'ok', 'normal', 'warning'} for c in cards if c['id'] not in {'health', 'mode'}))
+    all_clear = reporting_count > 0 and not attention
     condition = ('Needs attention' if warnings else 'Status incomplete' if unknown
-                 else NO_CHECKS if no_checks else 'No reported issues')
+                 else NO_CHECKS if no_checks else 'Needs attention' if notices
+                 else 'No reported issues' if all_clear else 'Status incomplete')
     result = dict(cards=cards, alerts=alerts, attention=attention, warning_count=warnings, unavailable_count=unknown,
+                notice_count=notices, reporting_count=reporting_count, all_clear=all_clear,
                 condition=condition,
                 watch_summary=alerts[1]['value'], age_seconds=age, observed_at=cache.get('updated_at'),
                 freshness='current' if fresh else 'outdated' if age is not None else 'unavailable',

@@ -56,11 +56,39 @@ class PortProbeTests(unittest.TestCase):
             self.assertEqual(result[0]["kind"], "unknown")
             self.assertIsNone(result[0]["suggested"])
 
-    def test_other_copy_wins_even_with_own_container(self):
+    def kinds(self, docker=(), ss=(), available=True):
+        with self.lines(docker=docker, ss=ss), mock.patch.object(port_probe, "_available", return_value=available):
+            return [row["kind"] for row in port_probe.inspect_ports([self.endpoint], ROOT)]
+
+    def test_other_copy_on_another_port_is_only_a_warning_with_own_container(self):
+        foreign = docker_line(ident="foreign", directory="/srv/other", ports="0.0.0.0:8101->8100/tcp")
+        for state in ("running", "exited"):
+            own = docker_line(state=state, ports="0.0.0.0:8100->8100/tcp" if state == "running" else "")
+            self.assertEqual(self.kinds(docker=[own, foreign]), ["copy"], state)
+        with mock.patch.object(Path, "read_text", return_value="0::/system.slice/ais-old.service"):
+            self.assertEqual(self.kinds(docker=[docker_line()], ss=[ss_line(port=8101)]), ["copy"])
+        # A new installation keeps the refusal.
+        self.assertEqual(self.kinds(docker=[foreign]), ["duplicate"])
+
+    def test_other_copy_on_our_port_is_refused_even_with_own_container(self):
+        foreign = docker_line(ident="foreign", directory="/srv/other", ports="0.0.0.0:8100->8100/tcp")
+        self.assertEqual(self.kinds(docker=[docker_line(state="exited", ports=""), foreign], available=False), ["duplicate"])
+        with mock.patch.object(Path, "read_text", return_value="0::/system.slice/ais-old.service"):
+            self.assertEqual(self.kinds(docker=[docker_line()], ss=[ss_line()], available=False), ["duplicate"])
+
+    def test_unidentified_listener_on_our_port_is_still_refused_beside_a_copy(self):
+        own = docker_line(state="exited", ports="")
         foreign = docker_line(ident="foreign", directory="/srv/other", ports="")
-        with self.lines(docker=[docker_line(), foreign]):
-            result = port_probe.inspect_ports([self.endpoint], ROOT)
-        self.assertEqual(result[0]["kind"], "duplicate")
+        self.assertEqual(self.kinds(docker=[own, foreign], available=False), ["unknown"])
+
+    def test_own_created_container_is_ignored(self):
+        leftover = docker_line(ident="leftover", name="1a2b_vesselstack-ais-catcher", state="created", ports="")
+        self.assertEqual(self.kinds(docker=[docker_line(), leftover]), [])
+        # It does not count as proof that the service is installed either.
+        foreign = docker_line(ident="foreign", directory="/srv/other", ports="")
+        self.assertEqual(self.kinds(docker=[leftover, foreign]), ["duplicate"])
+        # Somebody else's created container still counts.
+        self.assertEqual(self.kinds(docker=[docker_line(ident="x", directory="/srv/other", state="created", ports="")]), ["duplicate"])
 
     def test_docker_only_tcp_publications_reserve_suggestions(self):
         row = docker_line(name="web", service="web", project="other", image="nginx",

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -51,6 +53,24 @@ class PortPlanTests(unittest.TestCase):
         issues = [{"service": "ais-catcher", "port": 8100}, {"service": "homepage", "port": 80}]
         with mock.patch.object(port_plan.port_probe, "inspect_ports", return_value=issues):
             self.assertEqual(port_plan.check({}, Path("/tmp"), "ais-catcher"), issues[:1])
+
+    def test_check_keeps_warnings_out_of_the_conflicts(self):
+        issues = [{"service": "grafana", "port": 3001, "kind": "copy"}, {"service": "homepage", "port": 80, "kind": "busy"}]
+        warnings = []
+        with mock.patch.object(port_plan.port_probe, "inspect_ports", return_value=issues):
+            self.assertEqual(port_plan.check({}, Path("/tmp")), issues[1:])
+            self.assertEqual(port_plan.check({}, Path("/tmp"), warnings=warnings), issues[1:])
+        self.assertEqual(warnings, issues[:1])
+
+    def test_command_line_warns_and_succeeds_for_a_copy_on_another_port(self):
+        issue = {"service": "grafana", "label": "Grafana", "port": 3001, "kind": "copy", "key": "", "suggested": None}
+        errors = io.StringIO()
+        with mock.patch.object(port_plan.port_probe, "inspect_ports", return_value=[issue]), \
+             mock.patch.object(port_plan.env_file, "load", return_value=[]), \
+             mock.patch.object(port_plan.sys, "argv", ["port_plan.py", "/tmp", "/tmp/env"]), \
+             contextlib.redirect_stderr(errors):
+            self.assertEqual(port_plan.main(), 0)
+        self.assertIn("WARNING: Grafana", errors.getvalue())
 
 
 if __name__ == "__main__":
