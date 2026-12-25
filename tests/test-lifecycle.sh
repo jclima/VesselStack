@@ -703,8 +703,8 @@ if grep -q '^systemctl reset-failed vesselstack-telemetry-' "$FAKE_BIN/calls.log
 fi
 : > "$FAKE_BIN/calls.log"
 FAKE_SYSTEMCTL_ACTIVATING=vesselstack-telemetry-indexer.service run_ctl backup "$BACKUP_ROOT" >/dev/null
-reset_line=$(grep -n -m1 '^systemctl reset-failed vesselstack-telemetry-indexer.service$' "$FAKE_BIN/calls.log" | cut -d: -f1)
-timer_line=$(grep -n -m1 '^systemctl start vesselstack-telemetry-indexer.timer$' "$FAKE_BIN/calls.log" | cut -d: -f1)
+reset_line=$(grep -n -m1 '^systemctl reset-failed vesselstack-telemetry-indexer.service$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+timer_line=$(grep -n -m1 '^systemctl start vesselstack-telemetry-indexer.timer$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
 [ -n "$reset_line" ] && [ -n "$timer_line" ] && [ "$reset_line" -lt "$timer_line" ] || {
     echo 'The backup did not clear the index run it stopped before restarting the timer' >&2; exit 1; }
 if grep -qx 'systemctl reset-failed vesselstack-telemetry-sample.service' "$FAKE_BIN/calls.log"; then
