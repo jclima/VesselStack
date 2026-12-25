@@ -10,6 +10,7 @@ import hmac
 import http.client
 import ipaddress
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -134,6 +135,54 @@ except ImportError:
     release_snapshot = _updates.release_snapshot
     normalize_backup_choice = _updates.normalize_backup_choice; effective_backup_choice = _updates.effective_backup_choice
     backup_locked = _updates.backup_locked; ctl_supports = _updates.ctl_supports
+
+
+try:
+    import boat_status
+except ImportError:
+    _boat_status_spec = importlib.util.spec_from_file_location("vesselstack_boat_status", Path(__file__).with_name("boat_status.py"))
+    assert _boat_status_spec and _boat_status_spec.loader
+    boat_status = importlib.util.module_from_spec(_boat_status_spec)
+    _boat_status_spec.loader.exec_module(boat_status)
+
+
+class SingleFlightCache:
+    """One shared answer for ``ttl`` seconds. Callers that arrive while it is being worked out wait for it instead
+    of repeating the work. A result worked out across an ``invalidate()`` is never kept. Never cache anything
+    that depends on who is asking."""
+
+    def __init__(self, ttl: float) -> None:
+        self.ttl = ttl
+        self._flight = threading.Lock()
+        self._state = threading.Lock()
+        self._generation = 0
+        self._entry: tuple[int, float, Any] | None = None
+
+    def get(self, compute: Any) -> Any:
+        with self._flight:
+            with self._state:
+                generation = self._generation
+                if self._entry and self._entry[0] == generation and time.monotonic() < self._entry[1]:
+                    return self._entry[2]
+            value = compute()
+            with self._state:
+                if generation == self._generation:
+                    self._entry = (generation, time.monotonic() + self.ttl, value)
+            return value
+
+    def invalidate(self) -> None:
+        with self._state:
+            self._generation += 1
+            self._entry = None
+
+
+STATUS_CACHE = SingleFlightCache(2.5)  # /api/status: Compose, systemctl and backup-folder reads
+BOAT_STATUS_CACHE = SingleFlightCache(5)
+
+
+def invalidate_status_caches() -> None:
+    STATUS_CACHE.invalidate()
+    BOAT_STATUS_CACHE.invalidate()
 
 
 ROOT = Path(os.environ.get("VESSELSTACK_ROOT", "/opt/vesselstack"))
@@ -370,7 +419,7 @@ FIELDS = [
     field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
     field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="Who can open Boat Chat. This computer only (127.0.0.1) keeps it off the boat network."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
-    field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge."),
+    field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge. A new token needs at least 16 characters."),
     field("TELEMETRY_INDEXER_ENABLE", "Refresh telemetry memory", SEC_CHAT, kind="boolean", description="Keeps Boat Chat's memory of your boat data up to date so it can answer questions about past readings."),
     field("OLLAMA_HOST", "Ollama address", SEC_AI, source="chat", kind="url", description="Choose this boat computer, or another computer if Ollama runs elsewhere on your network. Used only when Ollama is a provider."),
     field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_AI, source="chat", kind="url", description="Address of an OpenAI-compatible service. Use HTTPS, or HTTP only for a loopback address."),
@@ -993,6 +1042,34 @@ def release_lifecycle_slot(slot_fd) -> None:
         LIFECYCLE_LOCK.release()
 
 
+def status_system_facts() -> dict[str, Any]:
+    """The part of /api/status that runs commands and reads folders; see STATUS_CACHE."""
+    return {"components": component_status(), "backup": backup_status(parse_env(VESSEL_ENV))}
+
+
+def read_boat_status() -> dict[str, Any]:
+    """Ask Boat Chat, with the access token it enforces, and map the answer. Never raises."""
+    try:
+        vessel = parse_env(VESSEL_ENV)
+        endpoint = load_effective_chat_endpoint(ROOT, data=vessel.get("VESSELSTACK_DATA"), env=os.environ)
+        token = effective_chat_token("BOAT_CHAT_ACCESS_TOKEN", vessel)
+        payload, failure = boat_status.fetch(endpoint["host"], endpoint["port"], token)
+        if failure == "unreachable":
+            _code, enabled = command_output(["systemctl", "is-enabled", SYSTEMD_COMPONENTS["boat-chat"]], timeout=2)
+            if enabled in {"disabled", "masked"}:
+                failure = "disabled"
+        if failure:
+            answer = boat_status.unavailable(failure)
+        else:
+            private = [token, panel_settings().get("CONTROL_PANEL_TOKEN", "")]
+            private += [vessel.get(key, "") for key in ("BOAT_NAME", "BOAT_MMSI", "BOAT_CALLSIGN")]
+            answer = boat_status.map_status(payload, private)
+    except Exception as exc:  # the home screen needs an answer, and the detail may name private paths or values
+        logging.getLogger(__name__).warning("Boat status check failed: %s", type(exc).__name__)
+        answer = boat_status.unavailable("invalid")
+    return {**answer, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
 def port_review(payload: dict[str, Any], resolve: bool) -> dict[str, Any]:
     """Only accept a specific, still-current recommendation under the settings lock."""
     app = payload.get("app", "")
@@ -1029,7 +1106,11 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
     try:
         return _update_configuration(updates, notes)
     finally:
+        invalidate_status_caches()
         release_lifecycle_slot(slot_fd)
+
+
+MIN_CHAT_ACCESS_TOKEN = 16
 
 
 def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
@@ -1059,6 +1140,11 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             except ValueError as exc:
                 problems[key] = str(exc)
                 continue
+        # Only a new value is held to the minimum: an older, shorter token keeps working and saves unchanged.
+        if (key == "BOAT_CHAT_ACCESS_TOKEN" and raw is not None and len(value) < MIN_CHAT_ACCESS_TOKEN
+                and value != access_before):
+            problems[key] = f"Use at least {MIN_CHAT_ACCESS_TOKEN} characters for a new Boat Chat access token."
+            continue
         if vessel.get("SECURE_APP_ACCESS") == "true" and key in {
                 "CONTROL_PANEL_HOST", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS",
                 "BOAT_CHAT_HOST", "NODERED_BIND_ADDRESS", "VESSELSTACK_DATA_BIND_ADDRESS"} and value != "127.0.0.1":
@@ -2204,6 +2290,7 @@ class OperationStore:
                     **(extra or {}),
                 }
                 self.current = operation
+            invalidate_status_caches()
             threading.Thread(target=self._run, args=(operation, command, slot_fd, steps), daemon=True).start()
             return self.public()
         except Exception:
@@ -2213,6 +2300,7 @@ class OperationStore:
                     operation["exit_code"] = 1
                     operation["finished_at"] = int(time.time())
                     operation["output"].append("Operation failed")
+            invalidate_status_caches()
             release_lifecycle_slot(slot_fd)
             raise
 
@@ -2262,6 +2350,7 @@ class OperationStore:
                 operation["output"].append("Operation failed")
         finally:
             release_lifecycle_slot(slot_fd)
+            invalidate_status_caches()  # before "finished" is visible, so whoever sees it gets fresh states
             with self.lock:
                 operation["exit_code"] = exit_code
                 operation["state"] = "succeeded" if succeeded else "failed"
@@ -2390,11 +2479,42 @@ class RequestTimeout(BaseException):
     route can turn it into a reply; ``handle_one_request`` ends the connection quietly."""
 
 
+class DeadlineSocketReader(io.RawIOBase):
+    """Reads a request under one overall deadline: a sender that trickles bytes inside the per-read timeout is still
+    cut off. Each read restores the handler's timeout, so responses and long downloads are not bounded by it."""
+
+    def __init__(self, handler: "ControlPanelHandler") -> None:
+        super().__init__()
+        self.handler = handler
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        handler = self.handler
+        remaining = handler.read_deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("request took too long to arrive")
+        handler.connection.settimeout(min(handler.timeout, remaining))
+        try:
+            return handler.connection.recv_into(buffer)
+        finally:
+            handler.connection.settimeout(handler.timeout)
+
+
 class ControlPanelHandler(BaseHTTPRequestHandler):
+    request_deadline = 30  # seconds for a whole request (line, headers and body) to arrive
+    read_deadline = 0.0
     timeout = 15  # seconds a client may stall on any socket read; frees the thread of the root service
     server_version = f"VesselStackControlPanel/{os.environ.get('VESSELSTACK_VERSION', 'development')}"
 
+    def setup(self) -> None:
+        super().setup()
+        self.rfile.close()
+        self.rfile = io.BufferedReader(DeadlineSocketReader(self))
+
     def handle_one_request(self) -> None:
+        self.read_deadline = time.monotonic() + self.request_deadline
         try:
             super().handle_one_request()
         except RequestTimeout:
@@ -2705,7 +2825,20 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"operation": operation, **ticket})
 
     def client_ip(self) -> str:
-        return str(self.client_address[0])
+        """The key for the sign-in throttle. Never use it to decide what a client may do.
+
+        Every secure-gateway connection arrives from 127.0.0.1, so the trusted gateway names the real client in
+        X-VesselStack-Client. IPv6 clients are grouped by /64, which one device can rotate through at will."""
+        peer = str(self.client_address[0])
+        if not gateway.trusted(gateway.configuration(), self):
+            return peer
+        try:
+            client = ipaddress.ip_address(str(self.headers.get("X-VesselStack-Client") or "").split("%", 1)[0])
+        except ValueError:
+            return peer
+        if client.version == 6 and client.ipv4_mapped:
+            client = client.ipv4_mapped
+        return str(client) if client.version == 4 else str(ipaddress.ip_network((client, 64), strict=False))
 
     def current_device_id(self) -> str | None:
         context = self.auth_context()
@@ -3107,8 +3240,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 memory = OPERATIONS.public()
                 operation = memory if memory.get("state") == "running" else max((persisted, memory), key=lambda item: int(item.get("finished_at") or item.get("started_at") or 0))
                 vessel = parse_env(VESSEL_ENV)
-                payload = {"components": component_status(), "operation": with_summary(operation), "installed_version": installed, "boat_name": vessel.get("BOAT_NAME", ""), "backup": backup_status(vessel), "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": incomplete, **RUNNING_IDENTITY}
+                facts = STATUS_CACHE.get(status_system_facts)
+                payload = {"components": facts["components"], "operation": with_summary(operation), "installed_version": installed, "boat_name": vessel.get("BOAT_NAME", ""), "backup": facts["backup"], "remote": remote_status(), "restart_needed": restart_needed(), "install_incomplete": incomplete, **RUNNING_IDENTITY}
                 self.send_json(200, payload)
+            elif path == "/api/boat-status":
+                self.send_json(200, BOAT_STATUS_CACHE.get(read_boat_status))
             elif path == "/api/apps":
                 catalog = apps_catalog()
                 cfg = gateway.configuration()
@@ -3242,6 +3378,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         finally:
             if slot is not None:
                 release_lifecycle_slot(slot)
+        invalidate_status_caches()  # a deleted backup changes the backup summary
         self.send_json(200, {"ok": True, "message": message})
 
     def do_POST(self) -> None:
@@ -3331,6 +3468,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     slot = take_lifecycle_slot()
                     try:
                         result = start_detached("restart-panel", ROOT, RUNNING_IDENTITY)
+                        invalidate_status_caches()
                     finally:
                         release_lifecycle_slot(slot)
                     self.send_json(202, result); return
@@ -3346,6 +3484,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                         snapshot = release_snapshot(release_id, channel, ROOT)
                         extra_args = {"backup": choice} if choice else {}
                         result = start_detached("update-release", ROOT, RUNNING_IDENTITY, release_id, channel, target_version=snapshot["version"], snapshot=snapshot, **extra_args)
+                        invalidate_status_caches()
                     finally:
                         release_lifecycle_slot(slot)
                     self.send_json(202, result); return
@@ -3365,6 +3504,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 slot = take_lifecycle_slot()
                 try:
                     result = start_detached("restart-panel", ROOT, RUNNING_IDENTITY)
+                    invalidate_status_caches()
                 finally:
                     release_lifecycle_slot(slot)
                 self.send_json(202, result)
@@ -3401,7 +3541,41 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": "The Control Panel could not complete your request. Please try again."})
 
 
+# The secure gateway alone may hold 64 upstream connections plus its app-session checks, and a refused check ends
+# that app session, so the cap stays well above that.
+MAX_CONNECTIONS = 128
+
+
 class ControlPanelServer(ThreadingHTTPServer):
+    """A hard cap on concurrent connections: extra ones get 503 and are closed, never queued."""
+
+    daemon_threads = True
+
+    def __init__(self, *args: Any, max_connections: int = MAX_CONNECTIONS, **kwargs: Any) -> None:
+        self._connection_slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._connection_slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
     def server_bind(self) -> None:
         # Skip HTTPServer's reverse DNS lookup, which can stall startup offline.
         socketserver.TCPServer.server_bind(self)

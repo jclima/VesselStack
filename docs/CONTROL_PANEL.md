@@ -213,7 +213,36 @@ remote enable` adds `<name>.<tailnet>.ts.net:8780` here for you (optional Tailsc
 remote access, README "Remote access with Tailscale"); `tailscale serve` passes the original `Host`, which the panel's strict same-origin check on
 sign-in requires (it never trusts `X-Forwarded-Host`; a rewritten `Host` makes writes fail with 403).
 `GET /api/status` includes a read-only `remote` object (`enabled`, `online`, `name`,
-`panel_url`; `null` when Tailscale is not installed) that the Home tab shows.
+`panel_url`; `null` when Tailscale is not installed) that the Home tab shows. Component and
+backup states in it can be up to 2.5 s old; starting or finishing an operation in the panel
+refreshes them at once.
+
+### Boat status for the home screen
+
+`GET /api/boat-status` (signed in) is a short summary of Boat Chat's status. It is not an
+alarm. The answer is kept for 5 s. Example, with fictional data:
+
+```json
+{"state": "attention",
+ "items": [{"label": "Bilge", "reason": "The bilge pump has been running.", "severity": "warning"}],
+ "reporting_count": 6, "age_seconds": 42, "checked_at": "2026-01-02T03:04:05Z",
+ "unavailable_reason": null}
+```
+
+| `state` | Meaning |
+|---|---|
+| `clear` | Boat Chat reports no issues, its readings are at most 10 minutes old and at least one item is reporting |
+| `attention` | At least one warning |
+| `incomplete` | Something is missing, unknown or old. This includes a Boat Chat that does not send `reporting_count` |
+| `not_set_up` | No status checks are set up |
+| `unavailable` | No usable answer. See `unavailable_reason` |
+
+`items` holds at most 10, warnings first; `severity` is `warning` or `unknown`.
+`unavailable_reason` is `disabled` (the Boat Chat service is turned off), `unreachable`,
+`refused` (Boat Chat did not accept the access token), `timeout` (no answer in 3 s) or
+`invalid`. The panel reaches Boat Chat on loopback only, so a `BOAT_CHAT_HOST` set to one
+network address shows `unreachable`. Text that looks like a position, vessel identity,
+token or raw error is replaced with "Open Boat Chat for details."
 
 By default, both apps now reject addresses found only by the name resolver. These addresses
 no longer appear in pairing links. One example is an `/etc/hosts` entry for an IP address the
@@ -306,6 +335,10 @@ The Control Panel loads this shared auth module from its own install first (unre
   sign-in for everyone for 15 minutes (or until the service restarts); the access code and admin code keep
   working. Pairing codes have a separate budget: the 201st wrong code within 15 minutes pauses pairing for 15
   minutes, so guessing pairing codes cannot lock out passphrase sign-in. The per-address backoff is shared, and the throttle uses a monotonic clock.
+  Behind Secure app access, the Control Panel's per-address backoff follows each client's own address
+  (IPv6 grouped by /64), which the gateway passes on; an address sent by anyone else is ignored. It takes
+  effect once the gateway has been rebuilt by the installer. An older gateway or panel keeps the shared
+  behaviour. The secure setup preview also keeps one shared address.
 - Hardening: `vesselstackctl` runs the sign-in helper with `python3 -B -I`; Boat Chat pages send
   `frame-ancestors 'none'` and `X-Frame-Options: DENY` (the panel already did; it now sends the header too).
   Verify: `python3 -B -m unittest discover -s tests`, then rotate a token on a test boat and check
@@ -999,6 +1032,13 @@ require the node-exporter image only when `NODE_EXPORTER_ENABLE=true`.
 
 - **Timeout.** The panel closes a connection that stalls on any socket read for 15 s, including a
   half-sent body, and logs one line, "Request timed out". This frees the thread of the root service.
+  A whole request must also arrive within 30 s, however steadily it trickles in. Downloads and other
+  replies are not bound by that 30 s.
+- **Connections.** The panel serves at most 128 connections at once. Further ones get `503` with
+  `Retry-After: 2`.
+- **Boat Chat access token.** A new token saved in the Control Panel needs at least 16 characters. A
+  shorter one already in use keeps working and does not stop you saving other settings. Boat Chat's own
+  Settings page does not apply this minimum.
 - **Host names.** Behind a reverse proxy that sends no port in `Host`, add `name:443` or `name:80` to
   the extra host list; a portless `Host` is accepted only for those entries.
 - **Commands start from a minimal environment.** What the panel runs (Compose, the installer,

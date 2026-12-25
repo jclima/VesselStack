@@ -134,6 +134,11 @@ func (g *gateway) proxy(id string) *httputil.ReverseProxy {
 		}
 		if id == "" {
 			r.Header.Set("X-VesselStack-Gateway", g.c.Secret)
+			// The panel sees every gateway connection as 127.0.0.1. This tells its sign-in
+			// throttle which client it is; the loop above removed any copy the client sent.
+			if host, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+				r.Header.Set("X-VesselStack-Client", host)
+			}
 			r.Header.Del("Cookie")
 		} else {
 			cookies := r.Cookies()

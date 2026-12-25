@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +168,70 @@ func TestSetupPreviewLinksToHTTPSSettings(t *testing.T) {
 	if !strings.Contains(body, `href="https://vs-abcdef.local:9443/?tab=settings#secure-app-access"`) ||
 		!strings.Contains(body, "Open HTTPS Settings") {
 		t.Fatalf("preview setup page did not link to HTTPS settings: %q", body)
+	}
+}
+
+// Sends a request through ServeHTTP to a fake panel and returns the headers the panel saw.
+func panelSees(t *testing.T, remote string, headers map[string]string) http.Header {
+	t.Helper()
+	var seen http.Header
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r.Header.Clone() }))
+	defer panel.Close()
+	u, err := url.Parse(panel.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testGateway()
+	g.c.Panel = port
+	r := httptest.NewRequest("GET", "https://vs-abcdef.local:9443/api/auth/status", nil)
+	r.TLS.ServerName = "vs-abcdef.local"
+	r.Host = "vs-abcdef.local:9443"
+	r.RemoteAddr = remote
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || seen == nil {
+		t.Fatalf("panel not reached: status %d", w.Code)
+	}
+	return seen
+}
+
+func TestPanelRouteNamesTheRealClient(t *testing.T) {
+	for _, tc := range []struct{ remote, want string }{
+		{"192.0.2.10:51000", "192.0.2.10"},
+		{"192.0.2.11:51001", "192.0.2.11"},
+		{"[2001:db8::1]:51002", "2001:db8::1"},
+	} {
+		if got := panelSees(t, tc.remote, nil).Values("X-VesselStack-Client"); len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: got %q", tc.remote, got)
+		}
+	}
+}
+
+func TestPanelRouteReplacesASpoofedClient(t *testing.T) {
+	for _, headers := range []map[string]string{
+		{"X-VesselStack-Client": "198.51.100.99"},
+		{"x-vesselstack-client": "198.51.100.99", "Connection": "X-VesselStack-Client"},
+	} {
+		if got := panelSees(t, "192.0.2.10:51000", headers).Values("X-VesselStack-Client"); len(got) != 1 || got[0] != "192.0.2.10" {
+			t.Errorf("%v: got %q", headers, got)
+		}
+	}
+}
+
+func TestAppRouteNeverReceivesTheClientHeader(t *testing.T) {
+	p := testGateway().proxy("dockge")
+	r := httptest.NewRequest("GET", "https://vs-abcdef-dockge.local/", nil)
+	r.Header.Set("X-VesselStack-Client", "198.51.100.99")
+	in := r.Clone(r.Context())
+	p.Rewrite(&httputil.ProxyRequest{In: in, Out: r})
+	if r.Header.Get("X-VesselStack-Client") != "" {
+		t.Fatalf("app received %q", r.Header.Get("X-VesselStack-Client"))
 	}
 }
