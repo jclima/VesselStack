@@ -740,6 +740,10 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.doesNotMatch(others, /<h3>Grafana<\/h3>/);
   assert.match(others, /<h3>Signal K \(Docker\)<\/h3>[\s\S]*<h3>InfluxDB<\/h3>[\s\S]*<h3>Network firewall<\/h3>/);
   assert.equal(node('#other-services').hidden, false);
+  // A crash-looping service is "starting" in Apps, with no actions there, so its card keeps Stop.
+  ui.state.apps.items = [{ id: 'grafana', status: 'starting' }];
+  ui.renderComponents([{ id: 'grafana', label: 'Grafana', status: 'running', manageable: true }], true);
+  assert.match(node('#component-grid').innerHTML, /<h3>Grafana<\/h3>[\s\S]*data-verb="stop"/);
   ui.state.apps.items = [];
 
   // Rendered diagnostics never expose raw systemctl text, regardless of which
@@ -1841,6 +1845,34 @@ ui.state.configApply = null; ui.updateConfigStatus();
       assert.equal(ui.state.backups.restore.step, state === 'succeeded' ? 'confirm' : 'backup');
       ui.state.busy = false; ui.state.operationRunning = false;
     }
+    // Focus: the step's button, never the flow around it, and a redraw of the same step leaves it alone.
+    {
+      const box = node('#backup-history'), was = context.document.activeElement, focused = [];
+      const target = (name) => ({ focus: (options) => focused.push([name, options?.preventScroll]) });
+      // Like a browser, a selector list answers with the first in the page: the flow, not its button.
+      box.querySelector = (selector) => target(!selector.includes(', ') && selector.includes('restore-actions') ? 'action' : 'flow');
+      context.document.activeElement = null;
+      ui.renderBackups();
+      assert.deepEqual(focused, [], 'the same step takes no focus from elsewhere on the page');
+      ui.state.backups.restore.drawn = 'backing';
+      ui.renderBackups();
+      assert.deepEqual(focused, [['action', true]], 'a new step focuses its button without scrolling');
+      // A reload blanks the list; focus that was in the flow comes back with it.
+      box.contains = () => true;
+      ui.state.backups.loading = true; ui.renderBackups();
+      box.contains = () => false; ui.state.backups.loading = false; focused.length = 0; ui.renderBackups();
+      assert.deepEqual(focused, [['action', true]]);
+      delete box.querySelector; delete box.contains;
+      context.document.activeElement = was;
+    }
+    // A lost reply reconciles with whatever job ran next; only a backup unlocks Restore.
+    const lost = { baselineId: 8, operationId: null, label: 'backup' };
+    Object.assign(ui.state.backups.restore, { step: 'backing', pending: lost });
+    ui.state.pendingOperation = lost;
+    ui.renderOperation({ id: 9, label: 'apply', state: 'succeeded', exit_code: 0, phase: 'complete' });
+    await tick(); await tick();
+    assert.equal(ui.state.backups.restore.step, 'backup');
+    ui.state.busy = false; ui.state.operationRunning = false;
     await ui.backupAction('restore-cancel', row.id);
     assert.doesNotMatch(history(), /restore-flow/);
     listing.secure = false;

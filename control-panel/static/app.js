@@ -1003,6 +1003,8 @@ function renderBackups() {
   const capacity = $("#backup-capacity");
   const history = $("#backup-history");
   if (!status || !history) return;
+  // Loading and error text replace the flow; if it had focus, give it back when the flow returns.
+  if ((state.backups.loading || state.backups.error) && state.backups.restore && history.contains?.(document.activeElement)) state.backups.restore.drawn = "";
   if (state.backups.loading) {
     status.textContent = "Checking backup storage…";
     history.innerHTML = "<p class=\"muted\">Loading saved copies…</p>";
@@ -1055,6 +1057,7 @@ function renderBackups() {
   const flow = state.backups.restore;
   const gone = flow && !archives.some((item) => String(item.id) === flow.id);
   if (gone) state.backups.restore = null;
+  const hadFocus = Boolean(history.contains?.(document.activeElement));
   history.innerHTML = archives.map((item) => {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
@@ -1070,7 +1073,10 @@ function renderBackups() {
       ${state.backups.restore?.id === String(item.id) ? restoreFlow(state.backups.restore, data.secure) : ""}
       ${!item.restorable ? '<span class="small muted">Restore this copy from the boat computer.</span>' : ""}</article>`;
   }).join("");
-  focusRestore();
+  const open = state.backups.restore;
+  // Other redraws leave focus alone; a new step takes it without scrolling someone who is reading elsewhere.
+  if (open && (hadFocus || open.drawn !== open.step)) focusRestore(undefined, { preventScroll: !hadFocus });
+  if (open) open.drawn = open.step;
   if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
 }
@@ -1094,11 +1100,15 @@ function restoreFlow(flow, secure) {
 }
 
 // Redrawing the list drops keyboard focus; give it back to the flow unless the person has moved elsewhere.
-function focusRestore(selector = ".restore-flow [data-backup-action]:not([data-backup-action=\"restore-cancel\"]), .restore-flow") {
+function focusRestore(selectors = [".restore-flow .restore-actions button:not([data-backup-action=\"restore-cancel\"])", ".restore-flow"], options) {
+  const history = $("#backup-history");
   const active = document.activeElement;
-  if (active && active !== document.body && !$("#backup-history").contains?.(active)) return;
-  if (selector.startsWith(".restore-flow") && !state.backups.restore) return;
-  $("#backup-history").querySelector?.(selector)?.focus?.();
+  if (active && active !== document.body && !history.contains?.(active)) return;
+  // One query each: a selector list would return the flow itself, which comes before its button.
+  for (const selector of selectors) {
+    const target = history.querySelector?.(selector);
+    if (target) return target.focus?.(options);
+  }
 }
 
 async function openRestore(id) {
@@ -1190,7 +1200,7 @@ async function backupAction(action, id = "") {
     const chosen = state.backups.restore?.id;
     state.backups.restore = null;
     renderBackups();
-    if (chosen) focusRestore(`[data-backup-action="restore-open"][data-backup-id="${chosen}"]`);
+    if (chosen) focusRestore([`[data-backup-action="restore-open"][data-backup-id="${chosen}"]`]);
     return;
   }
   if (state.backups.working || state.busy || state.saving) return;
@@ -2290,10 +2300,10 @@ function renderComponents(components, force = false) {
   if (state.busy) setBusy(true);
 }
 
-// Services with no app entry (or with no Start there, because their status is unknown) keep their card under Apps.
+// Services keep their card under Apps when they have no app entry, or their entry has no actions (unknown or starting).
 function renderOtherServices() {
   const { items, view, selected, loading } = state.apps;
-  const covered = new Set(items.filter((item) => item.status !== "external").map((item) => item.id));
+  const covered = new Set(items.filter((item) => !["external", "starting"].includes(item.status)).map((item) => item.id));
   const others = visibleComponents().filter((item) => !covered.has(item.id) || item.status === "unknown");
   $("#other-services").hidden = !others.length || Boolean(selected) || view !== "installed" || (loading && !items.length);
   $("#component-grid").innerHTML = others.map(componentCard).join("");
@@ -2478,7 +2488,8 @@ function renderOperation(operation) {
   if (terminalForPending) state.pendingOperation = null;
   const restore = state.backups.restore;
   if (restore?.step === "backing" && !state.pendingOperation) {
-    const made = pending === restore.pending && terminalForPending && verified;
+    // Another device's job can answer for a lost reply, so only a backup counts.
+    const made = pending === restore.pending && terminalForPending && verified && current.label === "backup";
     Object.assign(restore, { step: made ? "confirm" : "backup", error: made ? "" : "The backup did not finish. Try again." });
     renderBackups();
   }
