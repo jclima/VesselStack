@@ -38,8 +38,15 @@ DISCLAIMER = "VesselStack alerts are a convenience, not a sole alarm system."
 BATTERY_HOLD_S = 120
 BILGE_HOLD_S = 0          # a bilge-on reading is announced on the first poll (cycles can be shorter than a minute)
 SHORE_HOLD_S = 60
-BILGE_OFF_HOLD_S = 300             # "off again" only after the bilge has read off for this long without a break
-BILGE_CYCLING_OFF_HOLD_S = 1800    # ... and this long when it came on again within half an hour of the last "off again"
+CLEAR_HOLD_S = 300             # bilge "off again" / shore "is back" only after this long without a break
+CYCLING_CLEAR_HOLD_S = 1800    # ... and this long when the alarm returned within half an hour of the last all-clear
+# For these two an all-clear must not stay the owner's last message: it waits (above), and a renewed alarm is not
+# held back by MIN_REANNOUNCE_S.
+STEADY_CLEAR = frozenset({"bilge", "shore"})
+BATTERY_SILENT_MIN = 30             # a bank's readings have "stopped" after max(ALERT_STALE_DATA_MINUTES, this)
+BATTERY_SILENT_GROUP_S = 300        # banks this close to being due share the message
+BATTERY_FORGET_S = 30 * 86400
+BATTERY_BANKS_MAX = 16
 NOT_REPORTING_HOLD_S = 300
 HA_UNREADABLE_HOLD_S = 1800   # state reads failing while Home Assistant's front page answers: long enough for a slow start or update
 BATTERY_NEVER_HOLD_S = 900    # no battery reading ever: long enough for Signal K and its sources to start
@@ -475,6 +482,10 @@ def clamp_state(state: dict[str, Any], now: float) -> None:
         fix(state["events"], key)
     for key in list(state["announced"]):
         fix(state["announced"], key)
+    if isinstance(state.get("battery_banks"), dict):
+        for record in state["battery_banks"].values():
+            if isinstance(record, dict):
+                fix(record, "seen")
 
 
 def iso(epoch: float) -> str:
@@ -775,6 +786,63 @@ def battery_short(key: str) -> str:
     return key.removeprefix("electrical.batteries.").removesuffix(".voltage")
 
 
+def silent_battery_text(keys: list[str], every: bool, minutes: int) -> str:
+    names = ", ".join(f"'{battery_short(key)}'" for key in keys)
+    if len(keys) == 1:
+        what = f"Battery {names} readings have stopped (none for over {minutes} minutes), so its low-battery alert cannot warn you."
+    else:
+        subject = "all batteries" if every else "batteries"
+        what = f"Readings from {subject} ({names}) have stopped (none for over {minutes} minutes), so their low-battery alerts cannot warn you."
+    return what + " If you switched a monitor off on purpose, you can ignore this; it is not repeated."
+
+
+def watch_battery_banks(state: dict[str, Any], volts: dict[str, float] | None, unsure: bool, minutes: int, now: float, clock: Clock) -> None:
+    """One queued note when a bank that used to report falls silent, and one when it reports again.
+    unsure (backup, InfluxDB not answering, general stale-data alert) restarts every silence timer.
+    state["battery_banks"][key] = {"seen": last reading, "up": silence timer, "told": key of the "stopped" note}."""
+    stored = state.get("battery_banks")
+    banks = {key: record for key, record in (stored if isinstance(stored, dict) else {}).items()
+             if isinstance(record, dict) and now - (parse_iso(record.get("seen")) or 0) < BATTERY_FORGET_S}
+    queued, present, back = state["queued"], set(volts or {}), []
+    for key in sorted(present):
+        record = banks.setdefault(key, {})
+        record["seen"] = iso(now)
+        note = record.pop("told", None)
+        if not note:
+            continue
+        if note not in queued:
+            back.append(key)
+            continue
+        # Never delivered: take this bank out of the note instead of announcing a return nobody needs.
+        others = sorted(other for other, item in banks.items() if item.get("told") == note)
+        if others:
+            queued[note] = silent_battery_text(others, False, minutes)
+        else:
+            del queued[note]
+    if back:
+        names = ", ".join(f"'{battery_short(key)}'" for key in back)
+        queued[f"battery-back:{iso(now)}"] = (f"Battery {names} is reporting again, so its low-battery alert is working."
+                                              if len(back) == 1 else
+                                              f"Batteries {names} are reporting again, so their low-battery alerts are working.")
+    quiet: dict[str, float] = {}
+    for key, record in banks.items():
+        silent_for = clock.age(record, "up")
+        if unsure or key in present or silent_for is None:   # None: first sight, or a new boot
+            clock.mark(record, "up")
+        elif not (record.get("told") or f"battery:{key}" in state["alerts"] or f"battery-missing:{key}" in state["alerts"]):
+            quiet[key] = silent_for                          # a low alert has its own "data is missing" message
+    hold = minutes * 60
+    if any(silent_for >= hold for silent_for in quiet.values()):
+        due = sorted(key for key, silent_for in quiet.items() if silent_for >= hold - BATTERY_SILENT_GROUP_S)
+        note = f"battery-silent:{iso(now)}"
+        queued[note] = silent_battery_text(due, len(due) == len(banks), minutes)
+        for key in due:
+            banks[key]["told"] = note
+    # Bounded: the banks reporting now come first, then the most recently seen.
+    keep_order = sorted(banks, key=lambda k: (k in present, parse_iso(banks[k].get("seen")) or 0), reverse=True)
+    state["battery_banks"] = {key: banks[key] for key in keep_order[:BATTERY_BANKS_MAX]}
+
+
 def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, Any], now: float, data_dir: str):
     """Returns (conditions, events, configured key families, known component names or None while paused).
     Each check runs inside probes.guard(): an unexpected exception is recorded in probes.faults and the other checks still run."""
@@ -834,6 +902,7 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
 
     stale_min = positive_int(settings.get("ALERT_STALE_DATA_MINUTES", "15"), 15)
     low = decimal(settings.get("ALERT_BATTERY_LOW_V", ""))
+    volts = None
     if low is not None:
         families |= {"battery", "battery-missing", "battery-nr"}
         with probes.guard("battery"):
@@ -889,6 +958,9 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
 
     if low is None:
         state.pop("battery_never", None)
+        state.pop("battery_banks", None)
+        for qkey in [k for k in state["queued"] if k.startswith(("battery-silent:", "battery-back:"))]:
+            del state["queued"][qkey]
 
     datapath = settings.get("SIGNALK_MODE", "existing") != "existing" and settings.get("SIGNALK_DATAPATH_AUTOCONFIG", "true") == "true" \
         and "influxdb" not in disabled(settings)
@@ -912,6 +984,12 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                     proven = min(age, clock.up, age if seen_for is None else seen_for)
                     if age <= stale_min * 60 or proven > stale_min * 60 or "stale" in alerts_state:
                         conds["stale"] = Cond(age > stale_min * 60, f"No Signal K data has been logged for over {stale_min} minutes.", "Signal K data is flowing again.")
+
+    if low is not None:
+        with probes.guard("battery silence"):
+            stale = conds.get("stale")
+            outage = datapath and (stale.active if stale is not None else "stale" in alerts_state)
+            watch_battery_banks(state, volts, paused or volts is None or outage, max(stale_min, BATTERY_SILENT_MIN), now, clock)
 
     entity_404 = state.get("entity_404")
     if not isinstance(entity_404, dict):
@@ -980,10 +1058,8 @@ def evaluate(io: Io, settings: dict[str, str], probes: Probes, state: dict[str, 
                 conds[key] = Cond(True, bad_text.format(e=entity), bad_clear.format(e=entity), bad_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             elif current == good:
-                off_hold = 0
-                if key == "bilge":
-                    off_hold = BILGE_CYCLING_OFF_HOLD_S if alerts_state.get(key, {}).get("cycling") else BILGE_OFF_HOLD_S
-                conds[key] = Cond(False, "", bad_clear.format(e=entity), clear_hold=off_hold)
+                clear_hold = CYCLING_CLEAR_HOLD_S if alerts_state.get(key, {}).get("cycling") else CLEAR_HOLD_S
+                conds[key] = Cond(False, "", bad_clear.format(e=entity), clear_hold=clear_hold)
                 conds[nr] = Cond(False, "", f"{label} sensor {entity} is reporting again.")
             else:                              # unavailable, unknown, empty, missing: this is NOT an all-clear
                 keep(key)
@@ -1138,6 +1214,8 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
     def flush_queued() -> None:
         """One-shot notes about alerts that came and went while nothing could be delivered; retried until sent."""
         for qkey in sorted(state["queued"]):
+            if blind and qkey.startswith(("battery-silent:", "battery-back:")):
+                continue   # sent "once": not possible while nothing can be remembered
             if qkey in done:
                 del state["queued"][qkey]
             elif deliver(state["queued"][qkey]):
@@ -1192,9 +1270,9 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
         elif cond.active:
             if entry is None:
                 entry = state["alerts"][key] = {"first_seen": iso(now), "last_sent": "", "message": cond.text}
-                if key == "bilge":
-                    cleared_for = clock.age(state, "bilge_cleared_up")
-                    entry["cycling"] = cleared_for is not None and cleared_for < BILGE_CYCLING_OFF_HOLD_S
+                if key in STEADY_CLEAR:
+                    cleared_for = clock.age(state, f"{key}_cleared_up")
+                    entry["cycling"] = cleared_for is not None and cleared_for < CYCLING_CLEAR_HOLD_S
             elif entry.pop("clearing", False):   # re-activated after a failed clear: start over
                 entry["first_seen"], entry["last_sent"] = iso(now), ""
                 for name in ("delivered", "attempted_at", "first_up", "last_up"):
@@ -1219,7 +1297,7 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                     continue
             else:
                 prior = parse_iso(state["announced"].get(key))
-                if prior is not None and key != "bilge":   # a bilge that came on again is always announced at once
+                if prior is not None and key not in STEADY_CLEAR:
                     since_announced = clock.age(state["announced_up"], key)
                     if (now - prior if since_announced is None else since_announced) < MIN_REANNOUNCE_S:
                         continue     # a cycling condition: announced moments ago, wait before announcing it again
@@ -1242,8 +1320,8 @@ def run(settings: dict[str, str], io: Io, state_path: Path, log, out) -> int:
                         continue
                 entry["clearing"] = True
                 if deliver(cond.clear):
-                    if key == "bilge":
-                        clock.mark(state, "bilge_cleared_up")
+                    if key in STEADY_CLEAR:
+                        clock.mark(state, f"{key}_cleared_up")
                     del state["alerts"][key]
                     persist()
             else:

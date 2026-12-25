@@ -26,6 +26,7 @@ class FakeIo(alerts.Io):
         self.telegram_status = 200
         self.telegram_error = False
         self.voltage = None          # volts for house battery, None = no point
+        self.banks = {}              # further battery banks: short name -> volts
         self.point_age = 30          # seconds since newest self point
         self.influx_up = True
         self.ha = {}                 # entity -> state
@@ -82,9 +83,13 @@ class FakeIo(alerts.Io):
                 return self.influx_status, b""
             query = json.loads(body)["query"]
             if "electrical" in query:
-                if self.voltage is None:
+                banks = dict(self.banks)
+                if self.voltage is not None:
+                    banks["house"] = self.voltage
+                if not banks:
                     return 200, b""
-                return 200, (",result,table,_time,_value,_field,_measurement,self\n,,0,2027-01-01T00:00:00Z,%s,value,electrical.batteries.house.voltage,true\n" % self.voltage).encode()
+                rows = "".join(",,0,2027-01-01T00:00:00Z,%s,value,electrical.batteries.%s.voltage,true\n" % (v, n) for n, v in banks.items())
+                return 200, (",result,table,_time,_value,_field,_measurement,self\n" + rows).encode()
             stamp = alerts.dt.datetime.fromtimestamp(self.clock - self.point_age, alerts.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             return 200, (",result,table,_time,_value,_field,_measurement\n,,0,%s,1,value,x\n" % stamp).encode()
         if "/api/states/" in url:
@@ -324,8 +329,8 @@ class AlertTests(unittest.TestCase):
         self.assertIn("Shore power lost", h.texts()[1])
         h.io.ha = {"binary_sensor.bilge": "off", "binary_sensor.shore": "on"}
         h.run(60)
-        self.assertEqual(len(h.texts()), 3)                  # shore is back; bilge "off" must first stay off
-        h.run(alerts.BILGE_OFF_HOLD_S)
+        self.assertEqual(len(h.texts()), 2)                  # both all-clears must first stay that way
+        h.run(alerts.CLEAR_HOLD_S)
         self.assertEqual(len(h.texts()), 4)
 
     def test_component_down_is_held_down_and_cleared(self):
@@ -449,26 +454,23 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(h.state()["queued"], {})
 
     def test_cycling_alert_is_not_reannounced_within_thirty_minutes(self):
-        # Shore power, not the bilge: suppressing a renewed bilge alarm left "off again" as the owner's last
-        # message while it was on, so the bilge is now exempt (see BilgeCyclingTests).
-        h = Harness(self, ALERT_SHORE_POWER_ENTITY="binary_sensor.shore", HOME_ASSISTANT_TOKEN="t-12345")
-        h.io.ha = {"binary_sensor.shore": "off"}
+        # A stopped unit, not the bilge or shore power: suppressing those left the all-clear as the owner's last
+        # message while the alarm was back, so they are exempt (see BilgeCyclingTests and ShorePowerTests).
+        h = Harness(self)
+        unit = {"vesselstack-chat.service"}
+        h.io.down = unit
         h.run()
-        h.run(60)                                             # shore power has a 60 s hold
+        h.run(180)
         self.assertEqual(len(h.texts()), 1)
-        h.io.ha = {"binary_sensor.shore": "on"}
+        h.io.down = set()
         h.run(60)
         self.assertEqual(len(h.texts()), 2)
-        h.io.ha = {"binary_sensor.shore": "off"}
+        h.io.down = unit
         h.run(60)
-        self.assertEqual(len(h.texts()), 2)
-        h.io.ha = {"binary_sensor.shore": "on"}
-        h.run(60)
+        h.run(200)                                            # past its own hold: only the suppression keeps it quiet
         self.assertEqual(len(h.texts()), 2)
         self.assertEqual(h.state()["queued"], {})
-        h.io.ha = {"binary_sensor.shore": "off"}
-        h.run(1900)
-        h.run(60)
+        h.run(1800)
         self.assertEqual(len(h.texts()), 3)
 
     def test_per_chat_failures_are_recorded_and_offline_logs_one_line(self):
@@ -640,7 +642,7 @@ class AlertTests(unittest.TestCase):
         h.io.ha = {"binary_sensor.bilge": "off"}
         h.run(60)
         self.assertFalse(any("off again" in t for t in h.texts()))   # one off reading is not yet an all-clear
-        h.run(alerts.BILGE_OFF_HOLD_S)
+        h.run(alerts.CLEAR_HOLD_S)
         self.assertNotIn("bilge", h.state()["alerts"])
         self.assertTrue(any("off again" in t for t in h.texts()))
 
@@ -723,7 +725,7 @@ class AlertTests(unittest.TestCase):
         h.io.ha_status = None
         h.io.ha = {"binary_sensor.bilge": "off"}
         h.run(60)
-        h.run(alerts.BILGE_OFF_HOLD_S)                        # "off again" needs the bilge to stay off
+        h.run(alerts.CLEAR_HOLD_S)                        # "off again" needs the bilge to stay off
         self.assertEqual(h.state()["alerts"], {})
         self.assertTrue(any("Bilge alert is working again: binary_sensor.bilge can be read." in t for t in h.texts()))
         self.assertTrue(any("off again" in t for t in h.texts()))
@@ -1395,6 +1397,249 @@ class NotReportingTests(unittest.TestCase):
         h.run()
         h.run(300)
         self.assertEqual(self.count(h, "not a valid Home Assistant entity id"), 1)
+
+
+class ShorePowerTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Harness(self, ALERT_SHORE_POWER_ENTITY="binary_sensor.shore", HOME_ASSISTANT_TOKEN="t-12345",
+                         ALERT_REPEAT_MINUTES="1440")
+
+    def read(self, state, minutes=1):
+        """One poll a minute for this many minutes."""
+        self.h.io.ha = {"binary_sensor.shore": state}
+        for _ in range(minutes):
+            self.h.run(60)
+
+    def kinds(self):
+        return ["lost" if "power lost" in t else "back" if "is back" in t else t for t in self.h.texts()]
+
+    def test_power_lost_again_after_back_is_announced_after_only_the_loss_hold(self):
+        self.read("off", 2)
+        self.read("on", 6)
+        self.assertEqual(self.kinds(), ["lost", "back"])
+        self.read("off")
+        self.assertEqual(self.kinds(), ["lost", "back"])     # still the 60 s loss hold
+        self.read("off")
+        self.assertEqual(self.kinds(), ["lost", "back", "lost"])
+
+    def test_back_needs_five_unbroken_minutes(self):
+        self.read("off", 2)
+        self.read("on", 4)
+        self.read("unavailable")
+        self.read("on", 5)
+        self.assertEqual(self.kinds(), ["lost"])
+        self.read("on")
+        self.assertEqual(self.kinds(), ["lost", "back"])
+
+    def test_lost_again_within_half_an_hour_needs_thirty_minutes_of_power(self):
+        self.read("off", 2)
+        self.read("on", 6)
+        self.read("off", 2)
+        self.read("on", 30)
+        self.assertEqual(self.kinds(), ["lost", "back", "lost"])
+        self.read("on")
+        self.assertEqual(self.kinds(), ["lost", "back", "lost", "back"])
+
+    def test_a_bouncing_plug_does_not_spam(self):
+        for _ in range(3):                                    # ten minutes of two off, two on
+            self.read("off", 2)
+            self.read("on", 2)
+        self.assertEqual(self.kinds(), ["lost"])
+        self.read("on", 10)
+        self.assertEqual(self.kinds(), ["lost", "back"])
+
+
+class BatterySilenceTests(unittest.TestCase):
+    def setUp(self):
+        self.h = self.make()
+
+    def make(self, **extra):
+        extra.setdefault("ALERT_BATTERY_LOW_V", "12.0")
+        h = Harness(self, **extra)
+        h.io.voltage, h.io.banks = 12.8, {"start": 12.7}
+        h.run()
+        return h
+
+    def poll(self, minutes, h=None):
+        h = h or self.h
+        for _ in range(minutes):
+            h.run(60)
+
+    def silent(self, house=True, start=True):
+        if house:
+            self.h.io.voltage = None
+        if start:
+            self.h.io.banks = {}
+
+    def stopped(self):
+        return [t for t in self.h.texts() if "stopped" in t]
+
+    def back(self):
+        return [t for t in self.h.texts() if "reporting again" in t]
+
+    def test_one_of_two_banks_stopping_is_reported_once_and_so_is_its_return(self):
+        self.silent(start=False)
+        self.poll(29)
+        self.assertEqual(self.h.texts(), [])
+        self.poll(1)
+        self.assertEqual(len(self.stopped()), 1)
+        self.assertIn("Battery 'house' readings have stopped", self.stopped()[0])
+        self.assertIn("cannot warn you", self.stopped()[0])
+        self.poll(24 * 60)                                    # switched off overnight: no repeat
+        self.assertEqual(len(self.h.texts()), 1)
+        self.h.io.voltage = 12.8
+        self.poll(60)
+        self.assertEqual(len(self.h.texts()), 2)
+        self.assertEqual(len(self.back()), 1)
+        self.silent(start=False)                              # a second outage is a new one
+        self.poll(30)
+        self.assertEqual(len(self.stopped()), 2)
+
+    def test_the_stale_data_minutes_raise_the_limit(self):
+        h = self.make(ALERT_STALE_DATA_MINUTES="60")
+        h.io.voltage = None
+        self.poll(59, h)
+        self.assertEqual(h.texts(), [])
+        self.poll(1, h)
+        self.assertIn("over 60 minutes", h.texts()[0])
+
+    def test_all_banks_stopping_send_one_message_even_a_poll_apart(self):
+        self.silent(start=False)
+        self.poll(1)
+        self.silent()
+        self.poll(45)
+        self.assertEqual(len(self.h.texts()), 1)
+        self.assertIn("all batteries ('house', 'start')", self.h.texts()[0])
+        self.h.io.voltage, self.h.io.banks = 12.8, {"start": 12.7}
+        self.poll(2)
+        self.assertEqual(len(self.back()), 1)
+        self.assertIn("'house', 'start'", self.back()[0])
+
+    def test_no_message_while_influxdb_is_down_refusing_or_failing(self):
+        for fault in ({"influx_up": False}, {"influx_status": 401}, {"influx_status": 500}):
+            h = self.make()
+            h.io.voltage = None
+            self.poll(20, h)
+            for name, value in fault.items():
+                setattr(h.io, name, value)
+            self.poll(60, h)
+            h.io.influx_up, h.io.influx_status = True, 200
+            self.poll(29, h)                                  # the timer starts again
+            self.assertEqual([t for t in h.texts() if "readings have stopped" in t], [], fault)
+            self.poll(1, h)
+            self.assertEqual(len([t for t in h.texts() if "readings have stopped" in t]), 1, fault)
+
+    def test_a_backup_pauses_and_restarts_the_timer(self):
+        self.silent(start=False)
+        self.poll(20)
+        self.h.io.down = {"vesselstack-backup.service"}
+        self.poll(60)
+        self.h.io.down = set()
+        self.poll(29)
+        self.assertEqual(self.h.texts(), [])
+        self.poll(1)
+        self.assertEqual(len(self.stopped()), 1)
+
+    def test_a_general_stale_data_alert_covers_the_same_outage(self):
+        self.silent()
+        self.h.io.point_age = 3600
+        self.poll(90)
+        self.assertEqual(self.stopped(), [])
+        self.h.io.point_age, self.h.io.voltage = 30, 12.8     # data flows again, one bank stays silent
+        self.poll(29)
+        self.assertEqual(self.stopped(), [])
+        self.poll(2)
+        self.assertEqual(len(self.stopped()), 1)
+        self.assertIn("Battery 'start'", self.stopped()[0])
+
+    def test_reboot_before_the_report_reports_once_and_after_it_never_again(self):
+        self.silent(start=False)
+        self.poll(10)
+        self.h.io.boot, self.h.io.up = "boot-2", 60.0
+        self.poll(29)
+        self.assertEqual(self.stopped(), [])
+        self.poll(2)
+        self.assertEqual(len(self.stopped()), 1)
+        self.h.io.boot, self.h.io.up = "boot-3", 60.0
+        self.poll(90)
+        self.assertEqual(len(self.stopped()), 1)
+
+    def test_an_undelivered_message_is_retried_then_withdrawn_if_readings_return(self):
+        self.silent(start=False)
+        self.h.io.telegram_error = True
+        self.poll(35)
+        self.h.io.telegram_error = False
+        before = len(self.h.texts())                          # failed attempts are captured too
+        self.poll(10)
+        self.assertEqual(len(self.h.texts()), before + 1)
+        h = self.make()
+        h.io.voltage = None
+        h.io.telegram_error = True
+        self.poll(35, h)
+        h.io.voltage, h.io.telegram_error = 12.8, False
+        before = len(h.texts())
+        self.poll(10, h)
+        self.assertEqual(len(h.texts()), before)
+        self.assertEqual(h.state()["queued"], {})
+
+    def test_no_duplicate_beside_a_low_alert_even_one_still_held(self):
+        for minutes in (0, 5):                                # still inside the 120 s hold, or announced
+            h = self.make()
+            h.io.voltage = 11.0
+            self.poll(1 + minutes, h)
+            h.io.voltage = None
+            self.poll(60, h)
+            self.assertEqual([t for t in h.texts() if "readings have stopped" in t], [], minutes)
+            self.assertEqual(len([t for t in h.texts() if "data is missing" in t]), 1, minutes)
+            self.assertEqual([t for t in h.texts() if "not reporting" in t], [])
+
+    def test_blank_limit_and_a_month_of_silence_forget_banks(self):
+        self.h.run(60, ALERT_BATTERY_LOW_V="")
+        self.assertNotIn("battery_banks", self.h.state())
+        h = self.make()
+        h.io.voltage = None
+        self.poll(31, h)
+        h.run(alerts.BATTERY_FORGET_S)
+        self.assertEqual(list(h.state()["battery_banks"]), ["electrical.batteries.start.voltage"])
+        h.io.voltage = 12.8
+        before = len(h.texts())
+        self.poll(2, h)
+        self.assertFalse(any("reporting again" in t for t in h.texts()[before:]))
+
+    def test_tracked_banks_are_capped_and_live_ones_are_kept(self):
+        self.h.io.banks = {f"old{n}": 12.7 for n in range(alerts.BATTERY_BANKS_MAX + 4)}
+        self.poll(1)
+        self.assertEqual(len(self.h.state()["battery_banks"]), alerts.BATTERY_BANKS_MAX)
+        self.h.io.voltage, self.h.io.banks = None, {"new": 12.7}
+        self.poll(1)
+        banks = self.h.state()["battery_banks"]
+        self.assertEqual(len(banks), alerts.BATTERY_BANKS_MAX)
+        self.assertIn("electrical.batteries.new.voltage", banks)
+
+    def test_state_from_0_19_loads_and_the_new_keys_keep_the_old_shape(self):
+        h = self.make()
+        state = h.state()
+        del state["battery_banks"]                            # 0.19.0 has no such key
+        h.state_path.write_text(json.dumps(state))
+        self.poll(1, h)
+        h.io.voltage = None
+        h.io.telegram_error = True
+        self.poll(31, h)
+        state = h.state()
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["alerts"], {})                 # nothing 0.19.0 would repeat or prune
+        self.assertTrue(all(isinstance(text, str) for text in state["queued"].values()))
+        state["battery_banks"] = "garbage"
+        h.state_path.write_text(json.dumps(state))
+        self.assertEqual(h.run(60), 0)
+        self.assertEqual(h.state()["last_run_ok"], True)
+
+    def test_nothing_is_sent_once_when_nothing_can_be_remembered(self):
+        self.silent(start=False)
+        self.poll(30 - 1)
+        with mock.patch.object(alerts, "save_state", side_effect=OSError(30, "read-only")):
+            self.poll(60)
+        self.assertEqual(self.stopped(), [])
 
 
 class DiskSpaceTests(unittest.TestCase):

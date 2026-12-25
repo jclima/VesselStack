@@ -2658,7 +2658,7 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 | `ALERT_TELEGRAM_CHAT_IDS` | blank | Numeric chat ids that receive alerts; blank = nothing is sent |
 | `ALERT_BATTERY_LOW_V` | blank | Volts below which a battery alert is sent; blank = off. Use for example `12.0` for a 12 V bank or `24.0` for a 24 V bank (a rested, full 12 V lead-acid bank reads about 12.6 V, so `12.0` is nearly empty); choose for your battery chemistry |
 | `ALERT_BILGE_ENTITY` | blank | Home Assistant entity id (for example `binary_sensor.bilge_pump`); alert on the first poll that reads `on`, "off again" after 5 minutes of `off`; blank = off. Set it in the Control Panel because the wizard cannot know your entity ids |
-| `ALERT_SHORE_POWER_ENTITY` | blank | Home Assistant entity id; alert when its state is `off` (60 s hold); `unavailable`, `unknown` or a missing entity raises a separate "sensor not reporting" alert after 5 minutes; blank = off |
+| `ALERT_SHORE_POWER_ENTITY` | blank | Home Assistant entity id; alert when its state is `off` (60 s hold), "is back" after 5 minutes of `on`; `unavailable`, `unknown` or a missing entity raises a separate "sensor not reporting" alert after 5 minutes; blank = off |
 | `ALERT_HEARTBEAT_URL` | blank | Optional external heartbeat, `https://` only. A **secret**: it is stored with owner-only access in the service environment file, never printed, and never shown in the Control Panel after saving |
 | `ALERT_REPEAT_MINUTES` | `60` | Repeat an active alert this often (5 to 10080) |
 | `ALERT_STALE_DATA_MINUTES` | `15` | Stale-data limit (2 to 10080) |
@@ -2673,7 +2673,17 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   disabled and cannot be queried), "Battery not reporting" says the alert cannot warn you; a message
   follows when readings arrive. The 15 minutes start again after a backup or reboot.
   If a battery with an active alert stops reporting for `ALERT_STALE_DATA_MINUTES`, a "battery data
-  missing" message replaces silence. If InfluxDB answers 401 or 403 while a low-battery threshold or the
+  missing" message replaces silence.
+  Each battery bank that has reported is also remembered. When one without a low alert has sent no reading
+  for `ALERT_STALE_DATA_MINUTES`, or 30 minutes if that is longer, one message says its readings have stopped
+  and its low-battery alert cannot warn you; one more follows when it reports again. It is never repeated,
+  so a monitor switched off on purpose costs one message. Banks that stop together share one message. The
+  time is counted from when the bank's last point leaves the 10-minute query, so the message can arrive about
+  10 minutes later than the limit; a bank that reports only now and then can send a new pair each time. A
+  backup, a reboot, InfluxDB not answering the query, or the "Signal K data stale" alert starts the count
+  again, and nothing is sent while they last. A bank not seen for 30 days is forgotten (so one that died
+  during a longer lay-up is not reported), as are all banks when the limit is blank; at most 16 are
+  remembered. If InfluxDB answers 401 or 403 while a low-battery threshold or the
   stale-data check is active, "Battery and stale-data alerts are not working: InfluxDB rejected the read
   token." is sent the same way.
 - **Signal K data stale**: no own-vessel point newer than `ALERT_STALE_DATA_MINUTES` (the query looks
@@ -2687,11 +2697,12 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   sensor is never an all-clear:** `unavailable`, `unknown`, an empty state, a 404 (entity not
   found) or an unreachable Home Assistant leave an active alert as it is (it keeps
   repeating) and never clear it; only an explicit `off` (bilge) or `on` (shore) clears.
-  "Off again" for the bilge is sent only after it has read `off` for 5 minutes without a break, so
-  short pump cycles do not send a message each time. When the bilge comes on again within 30 minutes
-  of an "off again", that alarm needs 30 minutes of `off` before the next one. A bilge that comes on
-  again after "off again" is announced at once (the 30-minute re-announcement limit does not apply to
-  it). If state reads keep failing for 30 minutes while Home Assistant's front page answers, "... sensor
+  "Off again" for the bilge and "Shore power is back" are sent only after 5 minutes of `off` (bilge) or
+  `on` (shore) without a break, so short pump cycles and a loose shore plug do not send a message each
+  time. When the alarm returns within 30 minutes of that message, the next one needs 30 minutes without a
+  break. A renewed alarm is not subject to the 30-minute re-announcement limit: a bilge is announced at
+  once, lost shore power after its 60 second hold. If state reads keep failing for 30 minutes while Home
+  Assistant's front page answers, "... sensor
   not reporting: <entity> cannot be read" is sent, and "... is reporting again" once it can be read. An
   entity setting that is not a valid entity id raises the same kind of message after 5 minutes.
   A sensor that is `unavailable`, `unknown` or not found for 5 minutes raises "bilge sensor not
@@ -2715,14 +2726,17 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   failing). One message is sent, the heartbeat fails, and "Alert storage is working again." follows after
   5 minutes of successful saves. Meanwhile a copy of the records is kept in memory in
   `/run/vesselstack-alerts` (mode 0700, lost at reboot), so holds and repeats carry on. If that cannot be
-  written either, nothing is remembered between runs: holds on readings are skipped, the two "not reporting"
+  written either, nothing is remembered between runs: holds on readings are skipped, the battery "readings have
+  stopped" and "reporting again" messages and the two "not reporting"
   messages that need a remembered start time (battery never reported, sensor cannot be read) are not sent,
   the bilge alarm is sent on every
   run while on, other messages only in roughly one run in each 15 minutes (they can be late, repeated or,
-  if the timer drifts past the slot, missed until the next one), and "off again" is not sent.
+  if the timer drifts past the slot, missed until the next one), and neither "off again" nor "Shore power is
+  back" is sent.
 - **Stack component down** (3 minute hold-down): HTTP probes of InfluxDB (`/health`), Home
   Assistant and Signal K (managed modes), and `systemctl is-active` for the enabled
-  VesselStack units. Only these component-down checks and the stale-data check pause while
+  VesselStack units. Among the reading checks, only these component-down checks, the stale-data check
+  and the battery "readings have stopped" count pause while
   `vesselstack-backup.service` is really active (systemd `ActiveState`, not a stale marker file), because a backup stops the stack on purpose; battery,
   bilge and shore power keep running. The pause lasts as long as the backup (up to its timeout,
   about 2 h 15 min), and a manual `sudo vesselstackctl backup` can raise component-down alerts.
