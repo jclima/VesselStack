@@ -324,17 +324,26 @@ restore_status_pending_line() {
 # own child processes carry VESSELSTACK_RESTORE_ID and are let through. A restore that already committed
 # (or was rolled back) and only left its journal behind blocks nothing.
 restore_pending_check() {
-    local dir=$RESTORE_CURRENT phase id
+    local dir=$RESTORE_CURRENT phase id readable
+    # A finishing restore archives (renames) its journal, which can happen between any two reads here, and a
+    # new restore can create the next one right after. So a refusal stands only when the state file is still
+    # there and two more full evaluations refuse as well; once the file is gone the restore has finished.
+    for _ in 1 2 3; do
+        [ -f "$dir/state" ] || return 0
+        readable=0 phase=''
+        restore_state_readable "$dir" || continue
+        readable=1
+        id=$(restore_state_peek "$dir" id)
+        if [ -n "${VESSELSTACK_RESTORE_ID:-}" ] && [ "${VESSELSTACK_RESTORE_ID}" = "$id" ]; then return 0; fi
+        phase=$(restore_state_peek "$dir" phase)
+        case "$phase" in committed|rolled-back) return 0 ;; esac
+    done
     [ -f "$dir/state" ] || return 0
-    if ! restore_state_readable "$dir"; then
+    if [ "$readable" -eq 0 ]; then
         echo "A restore did not finish and its journal state in $dir cannot be read (damaged, a repeated key, or no helper). Nothing else can change this system until it is resolved." >&2
         restore_manual_procedure "$dir"
         exit 1
     fi
-    id=$(restore_state_peek "$dir" id)
-    if [ -n "${VESSELSTACK_RESTORE_ID:-}" ] && [ "${VESSELSTACK_RESTORE_ID}" = "$id" ]; then return 0; fi
-    phase=$(restore_state_peek "$dir" phase)
-    case "$phase" in committed|rolled-back) return 0 ;; esac
     echo "A restore did not finish (phase: ${phase:-unknown}). Nothing else can change this system until it is resolved." >&2
     echo "See: sudo $dir/recover status" >&2
     exit 1
@@ -7698,6 +7707,19 @@ restore_archive_journal() {
     done
     restore_prune_archives "$parent" "$kind"
 }
+# The home page refresh the restore paused was started again before the journal was archived, so that run can
+# read the journal while it is being moved, and a restored 0.19.0 then refuses it. Once the journal is archived
+# (ARCHIVED), queue one more run. --no-block: the unit waits for the lifecycle lock, which this process holds
+# until it ends. Best effort: it never changes the restore result.
+restore_rerun_homepage_refresh() {
+    local archived=$1 unit=vesselstack-homepage-refresh.service  # (one unit, not a unit list)
+    grep -qxF -- "$unit" "$archived/quiesced-units" 2>/dev/null || return 0
+    [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ] || return 0
+    restore_systemd_running || return 0
+    systemctl restart --no-block "$unit" >/dev/null 2>&1 || \
+        echo "NOTE the home page refresh could not be queued; run: sudo systemctl restart $unit" >&2 || true
+    return 0
+}
 restore_finish_committed() {
     local journal=$1
     restore_outcome=committed
@@ -7706,6 +7728,7 @@ restore_finish_committed() {
         echo "WARN the restore completed but its journal could not be archived; run: sudo $journal/recover rollback" >&2
         return 1
     fi
+    restore_rerun_homepage_refresh "$restore_archived"
 }
 # The one filesystem rule of a restore, used both before the journal is created and by the recovery:
 # a tree must be on the same filesystem as its real parent directory (a symbolic link in an ancestor does
@@ -8318,6 +8341,7 @@ restore_reconcile_run() {
                 echo "WARN could not archive the journal; run: sudo $journal/recover rollback" >&2
                 return 1
             }
+            restore_rerun_homepage_refresh "$restore_archived"
             return 0 ;;
         abandoned)
             # Archive only: the abandon had already decided that the folders stay as they are. Nothing is
@@ -8455,9 +8479,11 @@ restore_reconcile_run() {
     restore_note "$journal" resumed=1 || true
     restore_outcome=rolled-back
     restore_remove_stage "$journal"
-    restore_archive_journal "$journal" rolled-back || {
+    if restore_archive_journal "$journal" rolled-back; then
+        restore_rerun_homepage_refresh "$restore_archived"
+    else
         echo "WARN could not archive the journal; run: sudo $journal/recover rollback" >&2
-    }
+    fi
     if [ "$restore_journal_ok" -eq 0 ]; then
         echo "WARN the journal ${restore_archived:-$journal} could not be updated during the recovery (is the disk full?); its state may show an earlier phase. The system itself was rolled back" >&2
     fi

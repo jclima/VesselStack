@@ -180,6 +180,12 @@ Also in 0.20.0:
 
 - After a successful restore the reading index is refreshed right away. `doctor`
   may report it as old for a few minutes.
+- A restore that succeeded can no longer leave the home page refresh failed with
+  "A restore did not finish". The restore queues the refresh once more.
+- From 0.20.0 on, a backup that interrupts a reading job no longer leaves it
+  marked as failed. During the update from 0.19.x, the old version takes the
+  backup, so an interrupted job may show as failed until its next run, usually
+  within 5 minutes (sampler) or 30 minutes (index).
 - When your records cannot be read because the file is missing or damaged, Boat
   Chat says so and names the command to run, and `vesselstackctl status` adds an
   **Owner records** line. `/health` then reports `missing` or `damaged`.
@@ -297,9 +303,11 @@ NMEA 2000, `systemctl status vesselstack-socketcan`. **Rollback:** restore the
 pre-update backup, as above.
 
 An upgrade from 0.19.0, a reboot, an owner records recovery and a rollback by
-restore were rehearsed on a Raspberry Pi 4 test computer at an earlier commit;
-later changes need a repeat run. The alert, Boat Chat, Control Panel, install
-and start changes above have not been tested on a Raspberry Pi as such, and
+restore were rehearsed twice on a Raspberry Pi 4 test computer. The second run
+also tried an InfluxDB start failure and the SocketCAN start with a virtual
+interface. The home page refresh fix came after it and is covered only by tests.
+The alert, Boat Chat and Control Panel changes above, the port check and the
+owner account prompts have not been tested on a Raspberry Pi as such, and
 nothing has been tried on a boat. The new layout of both apps has been tried
 only with fictional data in one desktop browser engine, not on real phones.
 Keep independent instruments and alarms available during maintenance.

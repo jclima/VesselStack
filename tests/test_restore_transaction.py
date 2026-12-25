@@ -1180,6 +1180,132 @@ systemctl() {
         self.assertIn("systemctl start vesselstack-control-panel.service", lay["calls"], "a long-running unit is still started and checked")
         self.assertNotIn("could not start", (self.archive(lay, "rolled-back") / "state").read_text())
 
+    # ---- a journal that is archived or replaced while restore_pending_check is reading it
+
+    def pending_race(self, phase, before_readable="", after_readable="", after_id="", damage=""):
+        """Runs restore_pending_check with a step injected around its reads. "gone" archives the journal,
+        "replaced" archives it and puts a second one, in phase "stopped", in its place; "appear" only puts
+        that second one there."""
+        lay = self.layout(phase)
+        current = lay["journal"]; restore = current.parent
+        shutil.copytree(current, restore / "next")
+        self.set_state(restore / "next", "phase=stopped", "id=def456")
+        steps = {"gone": f'if [ -d "{current}" ] && [ ! -e "{restore}/done-x" ]; then command mv "{current}" "{restore}/done-x"; fi',
+                 "replaced": f'if [ -d "{restore}/next" ]; then command mv "{current}" "{restore}/done-x"; command mv "{restore}/next" "{current}"; fi',
+                 "appear": f'if [ -d "{restore}/next" ]; then command mv "{restore}/next" "{current}"; fi',
+                 "": ":"}
+        if damage:
+            (current / "state").write_text(damage)
+        body = pending_source() + f'''SYSTEM_ROOT="{lay["base"]}"; RESTORE_CURRENT="{current}"; unset VESSELSTACK_RESTORE_ID
+eval "real_$(declare -f restore_state_readable)"
+eval "real_$(declare -f restore_state_peek)"
+restore_state_readable() {{
+    {steps[before_readable]}
+    local rc=0
+    real_restore_state_readable "$@" || rc=$?
+    {steps[after_readable]}
+    return "$rc"
+}}
+restore_state_peek() {{
+    real_restore_state_peek "$@"
+    if [ "$2" = id ]; then {steps[after_id]}; fi
+}}
+restore_pending_check; echo passed
+'''
+        return self.run_harness(body, lay["base"])
+
+    def assert_let_through(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("passed", result.stdout)
+        self.assertNotIn("A restore did not finish", result.stderr)
+
+    def assert_refused(self, result, message):
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertNotIn("passed", result.stdout)
+        self.assertIn(message, result.stderr)
+
+    def test_a_journal_archived_after_the_first_look_is_not_refused(self):
+        self.assert_let_through(self.pending_race("committed", before_readable="gone"))
+
+    def test_a_journal_archived_after_the_readable_test_is_not_refused(self):
+        self.assert_let_through(self.pending_race("committed", after_readable="gone"))
+
+    def test_a_journal_archived_after_the_id_read_is_not_refused(self):
+        self.assert_let_through(self.pending_race("committed", after_id="gone"))
+
+    def test_an_unfinished_journal_is_still_refused(self):
+        self.assert_refused(self.pending_race("starting"), "A restore did not finish (phase: starting)")
+
+    def test_an_unreadable_journal_that_stays_is_still_refused(self):
+        self.assert_refused(self.pending_race("committed", damage="phase=committed\nphase=committed\n"), "cannot be read")
+
+    def test_a_journal_replaced_by_a_new_one_between_reads_is_evaluated_again_and_refused(self):
+        for point in ("before_readable", "after_readable", "after_id"):
+            with self.subTest(point=point):
+                self.assert_refused(self.pending_race("starting", **{point: "replaced"}), "A restore did not finish (phase: stopped)")
+        # The read fails because the first journal has gone, and the new one is there by the time of the next look.
+        self.assert_refused(self.pending_race("committed", before_readable="gone", after_readable="appear"),
+                            "A restore did not finish (phase: stopped)")
+
+    # ---- the home page refresh runs once more when the journal is out of the way
+
+    HOMEPAGE = "vesselstack-homepage-refresh.service"
+    RERUN = "systemctl restart --no-block vesselstack-homepage-refresh.service"
+
+    def rerun(self, phase, quiesced=None, extra="", resumed=False, **steps):
+        lay = self.layout(phase, quiesced=(self.HOMEPAGE,) if quiesced is None else quiesced, **steps)
+        (lay["systemd"] / self.HOMEPAGE).write_text("unit")
+        if resumed:
+            self.set_state(lay["journal"], "resumed=1")
+        spy = f'''
+eval "spy_inner_$(declare -f systemctl)"
+systemctl() {{
+    if [ "$1" = restart ] && [ "${{@: -1}}" = {self.HOMEPAGE} ] && [ -e "{lay["journal"]}" ]; then echo "restart with the journal still there" >> "{lay["log"]}"; fi
+    spy_inner_systemctl "$@"
+}}
+'''
+        self.reconcile(lay, extra=spy + extra)
+        self.assertNotIn("restart with the journal still there", lay["calls"])
+        return lay
+
+    def test_a_committed_restore_queues_the_home_page_refresh_once_after_archiving(self):
+        for resumed in (False, True):
+            with self.subTest(resumed=resumed):
+                lay = self.rerun("committed", resumed=resumed)
+                self.assertEqual(lay["result"].returncode, 0, lay["result"].stderr)
+                self.assertTrue(self.archive(lay, "done").is_dir())
+                self.assertEqual(lay["calls"].count(self.RERUN), 1, lay["calls"])
+
+    def test_a_rolled_back_restore_queues_the_home_page_refresh_once_after_archiving(self):
+        for phase, steps in (("starting", {"data_step": "swapped", "root_step": "swapped", "published": True}), ("rolled-back", {})):
+            with self.subTest(phase=phase):
+                lay = self.rerun(phase, **steps)
+                self.assertEqual(lay["result"].returncode, 0, lay["result"].stderr)
+                self.assertTrue(self.archive(lay, "rolled-back").is_dir())
+                self.assertEqual(lay["calls"].count(self.RERUN), 1, lay["calls"])
+
+    def test_no_home_page_refresh_is_queued_when_the_journal_could_not_be_archived(self):
+        fail = 'mv() { case "$*" in */restore/done-*|*/restore/rolled-back-*) return 1 ;; esac; __mv "$@"; }'
+        for phase in ("committed", "rolled-back", "stopping"):
+            with self.subTest(phase=phase):
+                lay = self.rerun(phase, extra=fail)
+                self.assertTrue(lay["journal"].is_dir(), lay["result"].stderr)
+                self.assertNotIn(self.RERUN, lay["calls"])
+
+    def test_no_home_page_refresh_is_queued_when_the_restore_had_not_paused_it(self):
+        lay = self.rerun("committed", quiesced=("vesselstack-control-panel.service",))
+        self.assertEqual(lay["result"].returncode, 0, lay["result"].stderr)
+        self.assertNotIn(self.RERUN, lay["calls"])
+
+    def test_a_home_page_refresh_that_cannot_be_queued_does_not_change_the_result(self):
+        fail = '''
+eval "fail_inner_$(declare -f systemctl)"
+systemctl() { if [ "$1" = restart ]; then return 1; fi; fail_inner_systemctl "$@"; }
+'''
+        lay = self.rerun("committed", extra=fail)
+        self.assertEqual(lay["result"].returncode, 0, lay["result"].stderr)
+        self.assertIn("could not be queued", lay["result"].stderr)
+
     def test_lock_taking_commands_work_again_after_a_start_failure(self):
         lay = self.layout("starting", "swapped", "swapped", True)
         self.reconcile(lay, extra="export FAIL_START_ALWAYS=1")

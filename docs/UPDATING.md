@@ -151,13 +151,17 @@ earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
   folders are kept as `*.pre-restore-STAMP`; nothing merges them back. A later
   upgrade copies the restored records again. See [Rollback](#rollback) for what to
   switch back on afterwards.
+- **A job shown as failed.** The old version takes the backup during the update
+  from 0.19.x, so an interrupted reading job may show as failed until its next
+  run, usually within 5 minutes (sampler) or 30 minutes (index). From 0.20.0 on,
+  a backup no longer leaves it marked as failed.
 - **Time it takes.** On our test Pi 4, the upgrade took about 5 minutes, with
   Boat Chat away for about 1.5 minutes. Restoring a 0.19.0 backup took about
   6 minutes, with Boat Chat and the Control Panel away for 2 to 3 minutes. Your
   times depend on your computer, disk and data.
 - **Validation status.** An upgrade, an owner records recovery and a rollback were
-  rehearsed on a test Pi 4 with a replayed CAN source. Later changes need a repeat
-  run, and much has not been covered. See the
+  rehearsed twice on a test Pi 4. The home page refresh fix came after the second
+  rehearsal and is covered only by tests. Much has not been covered. See the
   [validation record](../VALIDATION.md#0200-release-validation).
 
 See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
@@ -188,6 +192,10 @@ See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
 - **NMEA 2000 start fix.** `vesselstack-socketcan.service` no longer fails when
   the CAN interface is already up. CAN traffic pauses briefly when the unit
   starts.
+- **Home page refresh.** A restore that succeeded can no longer leave
+  `vesselstack-homepage-refresh.service` failed with "A restore did not finish".
+  The restore queues the refresh once more when it had paused it. Check with
+  `systemctl status vesselstack-homepage-refresh.service`.
 
 ### Upgrading to 0.19.1
 

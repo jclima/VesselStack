@@ -166,8 +166,15 @@ No unreleased changes.
   that, and an archive with no record gives a warning. Restore checks the bytes
   it unpacks.
 - **Reading index after restore.** A successful restore refreshes the reading
-  index at once; `doctor` may report it as old for a few minutes. A backup or
-  update that interrupts an index run no longer leaves it marked as failed.
+  index at once; `doctor` may report it as old for a few minutes.
+- **Interrupted reading jobs.** From 0.20.0 on, a backup or update that
+  interrupts a reading job no longer leaves it marked as failed. During the
+  update from 0.19.x, the old version takes the backup, so an interrupted job may
+  show as failed until its next run, usually within 5 minutes (sampler) or
+  30 minutes (index).
+- **Home page refresh after a restore.** A restore that succeeded could leave
+  `vesselstack-homepage-refresh.service` failed with "A restore did not finish".
+  The check now looks again, and the restore queues the refresh once more.
 - **Restore helpers.** Restore rebuilds the settings loader, its parser and the
   restore journal helper from the restored release.
 - **Owner accounts.** A first installation at a terminal ends by waiting for the
@@ -212,9 +219,9 @@ No unreleased changes.
 - **Validation status.** Automated checks, plus the new
   layout of both apps with fictional data in one desktop browser engine. It has
   not been tried on real phones. An upgrade from 0.19.0, an owner records recovery
-  and a rollback by restore were rehearsed on a Raspberry Pi 4 test computer;
-  later changes need a repeat run. See
-  [validation](VALIDATION.md#0200-release-validation).
+  and a rollback by restore were rehearsed twice on a Raspberry Pi 4 test
+  computer. The home page refresh fix came after the second rehearsal and is
+  covered only by tests. See [validation](VALIDATION.md#0200-release-validation).
 
 ## 0.19.1 - 2026-12-23
 

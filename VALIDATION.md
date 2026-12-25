@@ -14,9 +14,31 @@
 
 Not covered: the panel's update button, the published download and its signature,
 an offline install, a real CAN interface, a boat, a "nothing needs attention"
-status on the Pi (no checks were reporting there) and a position. Changes made
-after `fb8bffa`, including the restore, backup and owner records changes that
-followed this rehearsal, need a repeat run.
+status on the Pi (no checks were reporting there) and a position. The second
+rehearsal below ran after the restore, backup and owner records changes that
+followed `fb8bffa`.
+
+**Second rehearsal on a test Pi.** Run at commit `ce57cbc` on the same type of
+test Pi:
+
+- The upgrade took 288 s.
+- The installed files were compared with the commit.
+- A backup taken while the index job was held running left no failed unit. A
+  stand-in delay held it, not the real indexer.
+- With InfluxDB made unable to start, `start` ended with an error and everything
+  else ran.
+- SocketCAN started with a virtual interface already up.
+- The Pi was rebooted.
+- Missing owner records were reported and recovered.
+- The restore to 0.19.0 took 319 s, and `doctor` passed without a manual step.
+- The restore left the home page refresh failed, although the restore had
+  succeeded. This race was fixed after `ce57cbc`. So far only tests cover the
+  fix.
+
+Not covered: a real CAN interface, a boat, a position, a "nothing needs
+attention" status, the panel's update button, the published download and its
+signature, an offline install, alerts and Telegram, a mounted backup drive, and
+restoring a 0.20.0 backup onto 0.20.0.
 
 **Owner data snapshots and recovery.** Python tests on macOS cover snapshot
 content during a write, the daily limit and clock jumps, retention, a damaged
@@ -32,7 +54,8 @@ each step, two processes copying at once, low disk space, damaged and missing
 files, rows written by an older release, and the degraded service. The recovery
 commands in `docs/BOAT_CHAT.md` were checked against the code and a test. The
 recovery of records after the file was moved away was rehearsed on a test Pi at
-`fb8bffa`; the other recovery paths were only checked against code and tests.
+`fb8bffa`, and recovery of missing records again at `ce57cbc`; the other
+recovery paths were only checked against code and tests.
 
 **GitHub CI.** The `test`, `service-integration`, `displays-esphome-config` and
 `readme-policy` jobs passed on the last feature pull request (#113). CI results
@@ -42,8 +65,8 @@ for the release change itself are on its pull request.
 alert storage, low disk space and hold rules, Boat Chat status and fuel period
 wording, the history indexer order, the Control Panel limits and caches, and the
 boat status answer built from Boat Chat's real status output. These changes have
-not been tested on a Raspberry Pi as such: the rehearsal above ran only the
-update, a reboot, a recovery and a restore.
+not been tested on a Raspberry Pi as such: neither rehearsal above checked
+them.
 
 **Install, start and restore.** Run on the merged release branch. Python tests
 on macOS cover the port check, the restore helpers and the Boat Chat pause; the
@@ -52,9 +75,14 @@ container without network access, with stand-ins for Docker and `systemctl`,
 those prompt tests passed, as did `tests/test-clean-install.sh` (an InfluxDB
 failure during install), `tests/test-lifecycle.sh` (an InfluxDB failure during
 start and restore, and the backup record refusal) and `tests/test-socketcan.sh`.
-The InfluxDB failure handling, the port check, the owner account prompts and the
-SocketCAN start fix have not been tested on a Raspberry Pi. The rehearsal above
-ran an update and a restore.
+At `ce57cbc` the test Pi also ran the InfluxDB failure at `start` and the
+SocketCAN start with a virtual interface. The port check, the owner account
+prompts, an InfluxDB failure during install or restore and a real CAN interface
+have not been tested on a Raspberry Pi.
+
+**Home page refresh race.** Python tests archive or replace the restore journal
+between the reads of the check, and run the restore recovery with stand-ins for
+`systemctl`. The fix has not been run on a Raspberry Pi.
 
 **Release preparation.** Run before the alert, Boat Chat status and Control Panel
 changes were merged. In a local Ubuntu 24.04 container without network
@@ -78,8 +106,9 @@ Assistant hardware and any boat.
 
 ### 0.20.0 test Pi checklist
 
-The rehearsal above ran several of these at `fb8bffa`. The boxes stay open for
-the repeat run on the final commit. Use a test Pi, never first the boat.
+The rehearsals above ran several of these at `fb8bffa` and `ce57cbc`. A ticked
+box names the commit that met it. A box stays open unless every part of it was
+checked. Use a test Pi, never first the boat.
 
 Build and install the candidate as in
 [DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3. That
@@ -91,7 +120,8 @@ recipe covers tags only, and `v0.20.0` does not exist yet: check out the
   **Trips & maintenance**, including completed ones.
 - [ ] `sudo vesselstackctl backup`, then `sudo vesselstackctl verify-backup ARCHIVE`.
   Keep this archive.
-- [ ] Install the candidate with `sudo vesselstackctl update /var/lib/vesselstack/releases/vesselstack-0.20.0`.
+- [x] Install the candidate with `sudo vesselstackctl update /var/lib/vesselstack/releases/vesselstack-0.20.0`.
+  Met at `ce57cbc`.
 - [ ] The task count and contents match.
 - [ ] `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
 - [ ] `sudo vesselstackctl owner-data status` shows `State: ok`.
