@@ -8,6 +8,9 @@ const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
 const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
 
+// A promise that never settles would end the run early with status 0, so require reaching the end.
+let finished = false;
+process.on('exit', (code) => { if (!finished && !code) { console.error('UI checks stopped before the end'); process.exitCode = 1; } });
 const documentListeners = {};
 // A small element tree, enough to build and read back the Displays tab without a browser.
 class FakeEl {
@@ -1770,7 +1773,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
     assert.doesNotMatch(hostText(), /null|undefined/);
     const link = { code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1]], for: 'panel', admin: false };
-    for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
+    for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: true, url: 'http://boat.local:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
       ui.renderPairing(local);
       assert.equal(host.children.some((child) => child.tagName === 'svg'), false, 'no QR code for an address a phone cannot open');
       assert.doesNotMatch(hostText(), /127\.0\.0\.1|null/);
@@ -1818,8 +1821,13 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
     assert.match(history(), /data-backup-action="restore-backup"/);
     assert.doesNotMatch(history(), /data-backup-action="restore"/, 'a fresh backup comes before the restore');
-    await ui.backupAction('restore', row.id);
-    assert.equal(requests.length, 1, 'a verified copy still needs the fresh backup');
+    // Not awaited: without the gate this would sit in the typed confirmation.
+    const realCreate = context.document.createElement;
+    let asked = 0;
+    context.document.createElement = (tag) => { if (tag === 'dialog') asked += 1; return realCreate(tag); };
+    ui.backupAction('restore', row.id); await tick(); await tick();
+    context.document.createElement = realCreate;
+    assert.equal(asked, 0, 'a verified copy still needs the fresh backup before RESTORE is asked for');
     // The fresh backup: only a finished, successful one moves on.
     for (const [state, expected] of [['failed', /restore-backup[\s\S]*/], ['succeeded', /data-backup-action="restore"/]]) {
       const pending = { baselineId: 7, operationId: 8, label: 'backup' };
@@ -2339,5 +2347,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.lock(true); await tick();
     assert.equal(ui.headlineView().title, 'Checking your boat…', 'signing out forgets the last answer');
   }
+  finished = true;
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -861,4 +861,6 @@ body:has(#app:not([hidden])) .quiet-footer{padding-left:220px}
 @media (prefers-color-scheme:dark){
   #app>.tabs button.active,#app>.tabs .tabs-more>summary.active{color:var(--ink)}
 }
-#home.offline .reading-state,#home.offline .measurement-value span{color:var(--muted)}
+#home.offline .reading-state,#home.offline .measurement-value span{color:inherit}
+#pair-result a{display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere;word-break:break-all}
+#setup summary{min-height:44px}
