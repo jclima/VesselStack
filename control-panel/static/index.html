@@ -97,12 +97,15 @@
 
       <section id="home" class="tab-panel">
         <div class="pagehead"><h1 id="home-title" tabindex="-1">Home</h1></div>
-        <section id="headline" class="card headline" aria-labelledby="headline-title" hidden>
-          <h2 id="headline-title"></h2>
+        <section id="headline" class="card headline loading" aria-labelledby="headline-title">
+          <h2 id="headline-title">Checking your boat…</h2>
           <p id="headline-detail"></p>
+          <ul id="headline-rows"></ul>
           <p id="headline-more" class="small"></p>
-          <p class="headline-actions"><button type="button" id="headline-retry" class="primary">Retry now</button></p>
+          <p class="headline-actions"><button type="button" id="headline-action" class="primary" hidden></button><button type="button" id="headline-retry" class="primary" hidden>Retry now</button></p>
         </section>
+        <p id="headline-announce" class="sr" aria-live="polite"></p>
+        <div id="service-line" class="service-line" hidden></div>
         <p id="remote-note" class="small" hidden></p>
         <section id="first-run" class="card first-run-card" aria-labelledby="first-run-title" hidden>
           <h2 id="first-run-title">Finish setup</h2>

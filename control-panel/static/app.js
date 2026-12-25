@@ -57,6 +57,7 @@ const IDLE_POLL_MS = 15000;
 const HOME_POLL_MS = 60000;
 const READING_REFRESH_MS = 5 * 60 * 1000;
 const STATUS_TIMEOUT_MS = 20000;
+const BOAT_TIMEOUT_MS = 10000;
 const FRESH_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const BUSY_POLL_MS = 1200;
 const RECENT_RESULT_SECONDS = 900;
@@ -591,6 +592,8 @@ async function unlock() {
     else {
       if ((!$("#home").hidden || !$("#setup").hidden) && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
       if (!$("#home").hidden && typeof loadFirstRun === "function") loadFirstRun();
+      renderHome();
+      if (!$("#home").hidden) loadBoatStatus();
       scheduleHomePoll();
     }
     if (requestedTab === "settings" && location.hash === "#secure-app-access") setTimeout(() => {
@@ -918,7 +921,7 @@ function selectTab(name, options = {}) {
   }
   if (name === "backups") loadBackups();
   if ((name === "home" || name === "setup") && typeof loadOwnerSetup === "function") { homePoll.readingsAt = Date.now(); loadOwnerSetup(); }
-  if (name === "home") renderHome();
+  if (name === "home") { renderHome(); loadBoatStatus(); }
   scheduleHomePoll();
   if (name === "home" && typeof loadFirstRun === "function") loadFirstRun();
 }
@@ -2554,7 +2557,7 @@ async function readStatus(seq, session, controller) {
     renderComponents(data.components);
     if (wasOffline && !$("#apps").hidden) loadApps();
     setConnection("connected");
-    if (wasOffline) { refreshHome(true); scheduleHomePoll(); }
+    if (wasOffline) { boat.data = null; boat.failed = false; refreshHome(true); scheduleHomePoll(); }
     renderOperation(data.operation);
     if (!state.operationRunning) schedulePoll(IDLE_POLL_MS);
     return true;
@@ -2587,6 +2590,7 @@ const homeShown = () => signedIn() && !$("#app").hidden && !$("#home").hidden &&
 
 function refreshHome(now = false) {
   if (!homeShown()) return;
+  loadBoatStatus(now);
   if (now || Date.now() - homePoll.readingsAt >= READING_REFRESH_MS) {
     homePoll.readingsAt = Date.now();
     if (typeof loadOwnerSetup === "function") loadOwnerSetup(true);
@@ -2604,6 +2608,12 @@ function resetHome() {
   clearTimeout(homePoll.timer);
   homePoll.timer = 0;
   homePoll.readingsAt = 0;
+  boat.controller?.abort();
+  Object.assign(boat, { data: null, receivedAt: 0, failed: false, flight: null, seq: boat.seq + 1, announced: "", signature: "" });
+  $("#headline-announce").textContent = "";
+  $("#service-line").replaceChildren();
+  state.serviceSignature = "";
+  state.status = null;
   state.knownAt = 0;
   state.noticeHtml = "";
   statusPoll.controller?.abort();
@@ -2611,14 +2621,178 @@ function resetHome() {
   statusPoll.flight = null;
 }
 
-function renderHome() {
+// ---------------------------------------------------------------- Home: boat checks
+
+const boat = { data: null, receivedAt: 0, failed: false, flight: null, controller: null, seq: 0, announced: "", signature: "" };
+
+function loadBoatStatus(restart = false) {
+  if (!signedIn()) return Promise.resolve();
+  if (boat.flight && !restart) return boat.flight;
+  boat.controller?.abort();
+  boat.controller = newController();
+  const seq = ++boat.seq;
+  const session = state.session;
+  const flight = api("/api/boat-status", { timeout: BOAT_TIMEOUT_MS, controller: boat.controller }).then((data) => {
+    if (seq !== boat.seq || session !== state.session) return;
+    Object.assign(boat, { data, receivedAt: Date.now(), failed: false, flight: null });
+    renderHome();
+  }, (error) => {
+    if (seq !== boat.seq || session !== state.session) return;
+    boat.flight = null;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    boat.failed = true;
+    renderHome();
+    // No reply at all: the status poll decides whether the boat itself is out of reach.
+    if (!error.status && state.connection === "connected") refreshStatus();
+  });
+  boat.flight = flight;
+  return flight;
+}
+
+const openChat = { label: "Open Boat Chat", app: "boat-chat" };
+const UNAVAILABLE = {
+  disabled: ["Boat Chat is turned off. Turn it on to see boat checks.", openChat],
+  unreachable: ["Boat Chat is not answering. Check that it is running.", openChat],
+  refused: ["Boat Chat did not accept the request. Check its access code in Settings.", { label: "Open Settings", tab: "settings" }],
+  timeout: ["Boat Chat took too long to answer. Try again in a minute.", { label: "Check again", check: true }],
+  invalid: ["The reply could not be read. Restart Boat Chat, then check again.", openChat],
+  request: ["The Control Panel could not run the checks. Try again.", { label: "Check again", check: true }],
+};
+const SEVERITY_RANK = { warning: 0, unknown: 1, notice: 2 };
+const updatedAgo = (seconds) => (seconds < 60 ? "just now" : `${Math.floor(seconds / 60)} min ago`);
+
+// The one answer at the top of Home. Only a current "clear" reply is ever shown as clear.
+function headlineView(now = Date.now()) {
+  if (state.connection === "disconnected") {
+    return { tone: "offline", title: "Can't reach your boat", retry: true, help: connectionHelp(),
+      detail: state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "" };
+  }
+  const unavailable = (code) => {
+    const [detail, action] = UNAVAILABLE[code] || UNAVAILABLE.invalid;
+    return { tone: "unknown", title: "Boat checks are unavailable", detail, action };
+  };
+  if (boat.failed) return unavailable("request");
+  const data = boat.data;
+  if (!data) return { tone: "loading", title: "Checking your boat…" };
+  if (data.state === "unavailable") return unavailable(data.unavailable_reason);
+  if (data.state === "not_set_up") {
+    return { tone: "unknown", title: "Nothing is being checked yet", detail: "Connect a source of boat data to start.", action: { label: "Set up boat data", tab: "setup" } };
+  }
+  if (!["clear", "attention", "incomplete"].includes(data.state)) return unavailable("invalid");
+
+  const elapsed = Math.max(0, (now - boat.receivedAt) / 1000);
+  const known = Number.isFinite(data.age_seconds) && data.age_seconds >= 0;
+  const age = (known ? data.age_seconds : 0) + elapsed;
+  const current = age * 1000 < FRESH_MS;
+  const items = (Array.isArray(data.items) ? data.items : []).filter((item) => item && typeof item === "object")
+    .map((item) => ({ label: String(item.label || "Boat check"), reason: String(item.reason || ""),
+      severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
+    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const updated = current ? `Updated ${updatedAgo(age)}.` : `Last known, checked ${updatedAgo(age)}.`;
+
+  if (data.state === "clear" && !items.length && known && current) {
+    const count = data.reporting_count;
+    const checks = Number.isInteger(count) && count > 0 ? `Based on ${count} ${count === 1 ? "check" : "checks"}. ` : "";
+    return { tone: "clear", title: "Nothing needs attention", detail: `${checks}${updated}` };
+  }
+  // The server sends at most ten items, so ten means ten or more.
+  const capped = items.length >= 10;
+  const view = { rows: items.slice(0, 3), detail: updated, action: openChat,
+    more: items.length > 3 ? `and ${items.length - 3}${capped ? " or" : ""} more` : "" };
+  if (data.state === "attention") {
+    const title = !items.length ? "Something needs attention" : capped ? "10 or more things need attention"
+      : items.length === 1 ? "1 thing needs attention" : `${items.length} things need attention`;
+    return { ...view, title, tone: items[0]?.severity || "warning" };
+  }
+  return { ...view, title: "Some checks are not reporting", tone: "unknown" };
+}
+
+function renderHeadline() {
+  const view = headlineView();
+  const signature = JSON.stringify(view);
+  if (signature === boat.signature) return;
+  boat.signature = signature;
+  $("#headline").className = `card headline ${view.tone}`;
+  $("#headline-title").textContent = view.title;
+  $("#headline-detail").textContent = view.detail || "";
+  $("#headline-rows").replaceChildren(...(view.rows || []).map((row) => h("li", { class: row.severity },
+    h("strong", { text: row.label }), h("span", { text: row.reason }))));
+  $("#headline-more").textContent = view.more || view.help || "";
+  $("#headline-retry").hidden = !view.retry;
+  const action = $("#headline-action");
+  action.hidden = !view.action;
+  if (view.action) {
+    action.textContent = view.action.label;
+    action.dataset.app = view.action.app || "";
+    action.dataset.tab = view.action.tab ? view.action.tab : "";
+  }
+  // Screen readers hear a change in the answer, not each refresh of its age.
+  const spoken = view.tone === "loading" ? "" : [view.title, ...(view.rows || []).map((row) => row.label)].join(". ");
+  if (spoken && spoken !== boat.announced) { boat.announced = spoken; $("#headline-announce").textContent = spoken; }
+}
+
+function openBoatChat() {
+  state.apps.view = "installed";
+  state.apps.selected = "boat-chat";
+  state.apps.details = null;
+  selectTab("apps", { focus: true });
+}
+
+function headlineAction() {
+  const view = headlineView().action;
+  if (!view) return;
+  if (view.app) openBoatChat();
+  else if (view.tab) selectTab(view.tab, { focus: true });
+  else loadBoatStatus(true);
+}
+
+// ---------------------------------------------------------------- Home: services
+
+const listOf = (items) => items.map((item) => item.label).join(", ");
+
+// Software problems on this computer, kept apart from the boat checks above.
+function serviceProblems() {
+  const enabled = visibleComponents().filter((item) => item.status !== "disabled");
+  const stopped = enabled.filter((item) => item.status === "stopped");
+  const unknown = enabled.filter((item) => !["running", "stopped"].includes(item.status));
+  const leftovers = visibleComponents().filter((item) => item.still_running);
+  const backup = state.status?.backup;
+  const problems = [];
+  const add = (text, tab, link) => problems.push({ text, tab, link });
+  if (state.status?.install_incomplete) add("An installation did not finish", "updates", "Updates");
+  if (stopped.length) add(stopped.length === 1 ? `${stopped[0].label} is stopped` : `${stopped.length} services are stopped: ${listOf(stopped)}`, "apps", "Apps");
+  if (unknown.length) add(`Status unknown for ${listOf(unknown)}`, "apps", "Apps");
+  if (leftovers.length) add(`Still running after you turned them off: ${listOf(leftovers)}`, "apps", "Apps");
+  if (state.status?.restart_needed && !state.status.install_incomplete) add("The Control Panel needs a restart", "maintenance", "Repair");
+  if (backup?.schedule !== "off" && backup?.last_scheduled?.result === "failed") add("The last automatic backup failed", "backups", "Backups");
+  return { problems, running: enabled.length };
+}
+
+function renderServiceLine() {
+  const node = $("#service-line");
+  const { problems, running } = serviceProblems();
   const offline = state.connection === "disconnected";
-  $("#home").classList.toggle("offline", offline);
-  const headline = $("#headline");
-  headline.hidden = !offline;
-  $("#headline-title").textContent = offline ? "Can't reach your boat" : "";
-  $("#headline-detail").textContent = !offline ? "" : state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "";
-  $("#headline-more").textContent = offline ? connectionHelp() : "";
+  let lines = problems;
+  if (!lines.length) {
+    const text = !state.components.length ? "Checking services…" : !running ? "No services are turned on"
+      : running === 1 ? "1 service is running" : `All ${running} services are running`;
+    lines = [{ text, tab: "apps", link: "Apps" }];
+  }
+  if (offline) lines = lines.map((line) => ({ ...line, text: `Last known: ${line.text}` }));
+  const tone = offline || !state.components.length ? "plain" : problems.length ? "warn" : running ? "good" : "plain";
+  const signature = JSON.stringify([lines, tone]);
+  node.hidden = !state.status;
+  if (signature === state.serviceSignature) return;
+  state.serviceSignature = signature;
+  node.className = `service-line ${tone}`;
+  node.replaceChildren(...lines.map((line) => h("p", {}, h("span", { text: line.text }),
+    h("button", { type: "button", class: "linklike", "data-tab-link": line.tab, text: `${line.link} →` }))));
+}
+
+function renderHome() {
+  $("#home").classList.toggle("offline", state.connection === "disconnected");
+  renderHeadline();
+  renderServiceLine();
   if (state.status) renderBand();
   if (typeof rerenderOwnerReading === "function") rerenderOwnerReading();
 }
@@ -5071,6 +5245,7 @@ $("#catalog-search").addEventListener("input", (event) => { state.displays.query
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });
 $("#retry").addEventListener("click", retryNow);
 $("#headline-retry").addEventListener("click", retryNow);
+$("#headline-action").addEventListener("click", headlineAction);
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);
 $("#sb-discard").addEventListener("click", discardEdits);

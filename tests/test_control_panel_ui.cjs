@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice };';
 const nodes = new Map();
 
 const documentListeners = {};
@@ -2197,6 +2197,88 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(reads, 2, 'hidden pages read nothing');
     context.document.hidden = false; delete context.loadOwnerSetup; context.setTimeout = realTimeout;
     ui.lock(true); await tick();
+  }
+
+  // ---- Home: one answer about the boat ----------------------------------------
+  {
+    node('#app').hidden = false; node('#home').hidden = false; context.document.hidden = false;
+    ui.state.token = 'boat-token'; ui.state.connection = 'connected';
+    const reply = (state, extra = {}) => ({ state, items: [], reporting_count: 8, age_seconds: 5, unavailable_reason: null, ...extra });
+    const answer = async (payload) => { fetchImpl = async () => ok(payload); await ui.loadBoatStatus(true); return ui.headlineView(); };
+    const title = () => node('#headline-title').textContent;
+    const rows = () => node('#headline-rows').children.map((row) => row.textContent);
+    const item = (label, severity) => ({ label, severity, reason: `${label} reason` });
+
+    assert.equal(ui.headlineView().title, 'Checking your boat…');
+    let view = await answer(reply('clear'));
+    assert.equal(title(), 'Nothing needs attention');
+    assert.equal(node('#headline-detail').textContent, 'Based on 8 checks. Updated just now.');
+    assert.equal(node('#headline').className, 'card headline clear');
+    assert.equal((await answer(reply('clear', { reporting_count: 1 }))).detail, 'Based on 1 check. Updated just now.');
+    assert.equal(ui.headlineView(Date.now() + 11 * 60 * 1000).tone, 'unknown', 'a clear answer stops being green after ten minutes');
+    assert.notEqual((await answer(reply('clear', { age_seconds: 601 }))).tone, 'clear');
+    assert.notEqual((await answer(reply('clear', { age_seconds: null }))).tone, 'clear');
+
+    await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
+    assert.equal(title(), '4 things need attention');
+    assert.deepEqual(rows(), ['BilgeBilge reason', 'FuelFuel reason', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
+    assert.equal(node('#headline-more').textContent, 'and 1 more');
+    assert.equal(node('#headline').className, 'card headline warning');
+    assert.equal(node('#headline-action').textContent, 'Open Boat Chat');
+    await answer(reply('attention', { items: [item('Oil change', 'notice')] }));
+    assert.equal(title(), '1 thing needs attention');
+    assert.equal(node('#headline').className, 'card headline notice', 'an overdue job does not look like a boat fault');
+    await answer(reply('attention', { items: Array.from({ length: 10 }, (_, i) => item(`Check ${i}`, 'warning')) }));
+    assert.equal(title(), '10 or more things need attention'); assert.equal(node('#headline-more').textContent, 'and 7 or more');
+    await answer(reply('attention'));
+    assert.equal(title(), 'Something needs attention');
+
+    await answer(reply('incomplete'));
+    assert.equal(title(), 'Some checks are not reporting'); assert.deepEqual(rows(), []);
+    await answer(reply('incomplete', { items: [item('Depth', 'unknown')] }));
+    assert.deepEqual(rows(), ['DepthDepth reason']);
+    view = await answer(reply('not_set_up', { reporting_count: null, age_seconds: null }));
+    assert.equal(title(), 'Nothing is being checked yet'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');
+    const seen = new Set();
+    for (const code of ['disabled', 'unreachable', 'refused', 'timeout', 'invalid']) {
+      view = await answer(reply('unavailable', { unavailable_reason: code }));
+      assert.equal(view.title, 'Boat checks are unavailable'); assert.ok(view.action, code);
+      assert.notEqual(view.tone, 'clear'); seen.add(view.detail);
+    }
+    assert.equal(seen.size, 5, 'each reason has its own next step');
+    assert.equal((await answer({ unexpected: true })).title, 'Boat checks are unavailable');
+    fetchImpl = async () => ({ ok: false, status: 404, json: async () => ({ error: 'Not found' }) }); await ui.loadBoatStatus(true);
+    assert.equal(title(), 'Boat checks are unavailable');
+    assert.doesNotMatch(appSource + html, /Your boat is OK|All is well/);
+
+    await answer(reply('clear'));
+    const announced = node('#headline-announce').textContent;
+    node('#headline-announce').textContent = 'untouched';
+    await answer(reply('clear', { age_seconds: 200 }));
+    assert.equal(node('#headline-announce').textContent, 'untouched', 'a refresh with the same answer is not announced again');
+    assert.equal(announced, 'Nothing needs attention');
+
+    const pending = [];
+    fetchImpl = () => new Promise((resolve) => pending.push(resolve));
+    const older = ui.loadBoatStatus(true); ui.loadBoatStatus(); assert.equal(pending.length, 1, 'one boat request at a time');
+    const newer = ui.loadBoatStatus(true);
+    pending[1](ok(reply('attention'))); await newer;
+    pending[0](ok(reply('clear'))); await older;
+    assert.equal(title(), 'Something needs attention', 'a late reply does not turn Home green again');
+
+    ui.state.status = { boat_name: 'Example' };
+    const line = () => node('#service-line').textContent || node('#service-line').children.map((part) => part.textContent).join('|');
+    ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }, { id: 'influxdb', label: 'InfluxDB', status: 'running' }, { id: 'telegram', label: 'Telegram', status: 'disabled' }];
+    ui.renderServiceLine(); assert.equal(line(), 'All 2 services are runningApps →');
+    ui.state.components[0].status = 'stopped'; ui.renderServiceLine(); assert.equal(line(), 'Grafana is stoppedApps →');
+    assert.equal(node('#service-line').className, 'service-line warn');
+    ui.state.status = { install_incomplete: {}, restart_needed: false, backup: { schedule: 'daily', last_scheduled: { result: 'failed' } } };
+    ui.renderServiceLine();
+    assert.match(line(), /An installation did not finishUpdates →\|Grafana is stoppedApps →\|The last automatic backup failedBackups →/);
+    ui.state.connection = 'disconnected'; ui.renderServiceLine();
+    assert.match(line(), /^Last known: /); assert.equal(node('#service-line').className, 'service-line plain');
+    ui.lock(true); await tick();
+    assert.equal(ui.headlineView().title, 'Checking your boat…', 'signing out forgets the last answer');
   }
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
