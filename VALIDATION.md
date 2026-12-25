@@ -21,8 +21,14 @@ typed on a Pi.
 `readme-policy` jobs passed on the last feature pull request (#113). CI results
 for the release change itself are on its pull request.
 
-**Release preparation.**
-RELEASE_CHECKS
+**Release preparation.** In a local Ubuntu 24.04 container without network
+access: `scripts/check-public-tree.py`, `tests/test-distribution.sh`,
+`tests/test-build-package.sh`, `tests/test-get-vesselstack.sh`, a local
+`scripts/deliver.py build` with checksum verification, and 217 version,
+packaging, update and documentation-related Python tests (3 skipped). The
+container's ShellCheck 0.9.0 reports informational `SC2015` notes that the
+0.11.0 used by CI and on macOS does not, so `test-distribution.sh` ran there
+with that one code excluded. The build output was not published.
 
 **Downgrade.** `scripts/migrate.sh --check` refuses 0.19.0 over a recorded 0.20.0,
 so going back means restoring the pre-update backup.
@@ -31,17 +37,21 @@ so going back means restoring the pre-update backup.
 recovery or backup on a Raspberry Pi, a fresh install, an offline upgrade, real
 power loss, Home Assistant hardware and any boat.
 
-### Needs a Raspberry Pi
+### 0.20.0 test Pi checklist
 
-Run on a test Pi, never first on the boat. Build and install the candidate as in
-[DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3, using the
-0.20.0 names.
+None of these has been run. Use a test Pi, never first the boat.
+
+Build and install the candidate as in
+[DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3. That
+recipe covers tags only, and `v0.20.0` does not exist yet: check out the
+`release/0.20.0` branch (or the merged `main` commit) instead of a tag, use the
+0.20.0 names, and unpack to `/var/lib/vesselstack/releases/vesselstack-0.20.0`.
 
 - [ ] Start on 0.19.x. Add a few maintenance tasks. Record the number of tasks in
   **Trips & maintenance**, including completed ones.
 - [ ] `sudo vesselstackctl backup`, then `sudo vesselstackctl verify-backup ARCHIVE`.
   Keep this archive.
-- [ ] Install the candidate with `sudo vesselstackctl update RELEASE_DIR`.
+- [ ] Install the candidate with `sudo vesselstackctl update /var/lib/vesselstack/releases/vesselstack-0.20.0`.
 - [ ] The task count and contents match.
 - [ ] `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
 - [ ] `sudo vesselstackctl owner-data status` shows `State: ok`.
@@ -53,11 +63,18 @@ Run on a test Pi, never first on the boat. Build and install the candidate as in
   `owner-data status` lists a snapshot and `doctor` no longer warns about it.
 - [ ] `sudo systemctl restart vesselstack-chat.service`, then `sudo reboot`. Tasks
   remain, and `owner-data status` still shows `State: ok`.
-- [ ] Optional, recovery rehearsal (test Pi only): stop the writers and move
-  `boat_owner.sqlite` with its side files aside, as in steps 1 and 2 of
-  [Recover by hand or from a backup](docs/BOAT_CHAT.md#recover-by-hand-or-from-a-backup).
-  Leave `boat_owner.created`. Run `sudo vesselstackctl owner-data recover`, then
-  the same with `--yes`. Check the tasks, then `sudo vesselstackctl doctor`.
+- [ ] Optional, recovery rehearsal (test Pi only):
+  1. Do steps 1 and 2 of
+     [Recover by hand or from a backup](docs/BOAT_CHAT.md#recover-by-hand-or-from-a-backup)
+     to stop the writers and move `boat_owner.sqlite` and its side files aside.
+     Leave `boat_owner.created`.
+  2. Start the services again (step 4 there, and Telegram if you use it).
+     `recover` restarts only what was running when it began.
+  3. `sudo vesselstackctl doctor` reports the owner data file as missing.
+  4. Run `sudo vesselstackctl owner-data recover`, then
+     `sudo vesselstackctl owner-data recover --yes`.
+  5. The services are running again, the tasks in the snapshot are listed and
+     `doctor` passes.
 - [ ] Optional, rollback rehearsal (test Pi only): `sudo vesselstackctl restore
   ARCHIVE --yes` with the pre-update archive. Expect 0.19.x, without anything
   added after the backup.
