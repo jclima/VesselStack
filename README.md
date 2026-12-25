@@ -128,6 +128,13 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ### 0.20.0
 
+- Both apps open with one clear status and what needs attention.
+- They say so when the boat cannot be reached or a reading is old.
+- Answers show from the top, and phones have simpler navigation.
+- Alerts keep working when the data disk fails, and say when they cannot work.
+- Your own records have their own file, with daily snapshots and recovery.
+- Restoring and installing are safer.
+
 Your chats, feedback, maintenance tasks and equipment reporting history move to
 their own file, `boat_owner.sqlite`. Before 0.20.0 they shared
 `boat_memory.sqlite` with rebuildable caches, so a damaged cache emptied them.
@@ -208,6 +215,12 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
 
 **Boat Chat**
 
+- Overview has one status headline with the attention list above the readings.
+  Answers show from the beginning. **Boat Hub** is now **Trips & jobs**, with
+  your own position and its age, including positions Signal K sends as one
+  object. Browser alerts are under **Settings** and work only while the page is
+  open. Answers have **Helpful** and **Not right**; **Options** holds the answer
+  style and **Clear**.
 - It no longer says all is well during a Signal K `warn`, `alarm` or
   `emergency`, while the configured bilge check is on, when a source cannot be
   read, or when nothing reports. Overdue jobs appear in status.
@@ -224,6 +237,13 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
 
 **Control Panel**
 
+- Home has one status headline, and says what is last known when the boat cannot
+  be reached. It is a summary, not an alarm. The large boat reading refreshes
+  every 5 minutes and the checks every minute.
+- Services moved from Home to **Apps**. On phones the bar is **Home**, **Boat
+  data**, **Apps** and **More**, and **Add a phone** is under **More**.
+- **Maintenance** is now **Repair**. **Restore** checks the copy, makes a fresh
+  backup and asks you to type `RESTORE`. It needs the protected connection.
 - One Secure app access visitor's wrong passphrases no longer make everyone wait.
   The shared limits remain.
 - It serves at most 128 connections, a request has 30 s to arrive, and status
@@ -258,7 +278,9 @@ pre-update backup, as above.
 
 The upgrade, rollback, snapshots, recovery and the alert, Boat Chat, Control
 Panel, install, start and restore changes above have not been tested on a
-Raspberry Pi or a boat. Keep independent instruments and alarms available during maintenance.
+Raspberry Pi or a boat. The new layout of both apps has been tried only with
+fictional data in one desktop browser engine, not on real phones. Screenshots in
+the documentation may show the earlier layout. Keep independent instruments and alarms available during maintenance.
 Rebuild offline bundles for this version.
 
 Read the [release notes](CHANGELOG.md#0200---2026-12-24),

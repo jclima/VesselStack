@@ -50,6 +50,10 @@ with that one code excluded. The build output was not published.
 **Downgrade.** `scripts/migrate.sh --check` refuses 0.19.0 over a recorded 0.20.0,
 so going back means restoring the pre-update backup.
 
+**Redesign of both apps.** Page behaviour has Node checks. The layout has been
+tried with fictional data in one desktop browser engine, not on real phones or a
+Raspberry Pi.
+
 **Not run.** The upgrade from 0.19.x, the rollback by restore, a snapshot,
 recovery or backup on a Raspberry Pi, a fresh install, an offline upgrade, real
 power loss, Home Assistant hardware and any boat.
