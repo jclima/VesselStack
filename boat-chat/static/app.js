@@ -306,6 +306,7 @@ function refreshConnectionStatus() {
   const signedOut = accessTokenRequired && !hasAccess();
   status.hidden = signedOut;
   if (signedOut) return;
+  else if (statusError === "unavailable") setStatus("Unavailable");
   else if (connectionState === "offline" || healthState === "offline") setStatus("Offline");
   else if (connectionState === "connected" && lastBoatStatus) {
     if (isStatusOutdated()) setStatus("Status outdated", "busy");
@@ -366,9 +367,11 @@ let accessTokenRequired = false;
 const connectDialog = document.querySelector("#connect-dialog");
 // An answer is read from the top. It is aligned only if the owner was still at the end when it arrived.
 let answerToShow = null;
+let keyboardScroll = 0;
 function nearEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
 function showAnswerTop(item) {
   if (document.body.dataset.view !== "chat") { answerToShow = item; return; }
+  clearTimeout(keyboardScroll); // a quick answer must not be scrolled away by the keyboard handler
   messages.scrollTop += item.getBoundingClientRect().top - messages.getBoundingClientRect().top - 8;
 }
 function showView(view) {
@@ -814,8 +817,8 @@ function savedQuestions() { try { return JSON.parse(localStorage.getItem("boatCh
 function saveQuestion(question) { const saved=[question,...savedQuestions().filter((item)=>item!==question)].slice(0,8); localStorage.setItem("boatChatSavedQuestions",JSON.stringify(saved)); renderSavedQuestions(); }
 function renderSavedQuestions() { document.querySelectorAll(".saved-prompt").forEach((item)=>item.remove()); savedQuestions().forEach((prompt)=>{ const button=document.createElement("button"); button.type="button"; button.className="saved-prompt"; button.textContent=`★ ${prompt}`; button.title=prompt; button.addEventListener("click",()=>ask(prompt)); document.querySelector(".examples").appendChild(button); }); }
 
-function hubCard(title, wide = false) {
-  const card=document.createElement("section"); card.className=`hub-card${wide ? " hub-card-wide" : ""}`;
+function hubCard(title) {
+  const card=document.createElement("section"); card.className="hub-card";
   const heading=document.createElement("h3"); heading.textContent=title; card.appendChild(heading); return card;
 }
 
@@ -891,8 +894,8 @@ async function loadInsights() {
     if (data.trip) { const summary=document.createElement("p"); summary.textContent=data.trip.trip_summary || `${data.trip.start_local} to ${data.trip.stop_local}`; const actions=document.createElement("div"); actions.className="trip-actions"; const askTrip=document.createElement("button"); askTrip.type="button"; askTrip.textContent="Analyze trip"; askTrip.addEventListener("click",()=>{insightsDialog.close();ask("Give me a detailed report for the last trip");}); const download=document.createElement("button"); download.type="button"; download.textContent="Download report"; download.addEventListener("click",()=>downloadTripReport(data.trip)); actions.append(askTrip,download); trip.append(summary,actions); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="No recorded trip window is available yet."; trip.appendChild(empty); }
     const position=hubCard("Your position");
     if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); age.textContent=`From readings saved ${readingAge(data.status.age_seconds)}. The time of the position fix is not reported.`; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
-    const ais=hubCard(`Nearby vessels · ${data.ais?.target_count || 0}`,true); addAisRadar(ais,data.ais);
-    const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`,true); const list=document.createElement("ul"); list.className="maintenance-list";
+    const ais=hubCard(`Nearby vessels · ${data.ais?.target_count || 0}`); addAisRadar(ais,data.ais);
+    const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
     const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; if (error.status === 401) addConnectButton(maintenanceError); };
     if (!data.maintenance?.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
@@ -1488,7 +1491,7 @@ input.addEventListener("input", resizeInput);
 input.addEventListener("focus", () => {
   // Keep the end in view when a phone keyboard opens, unless the owner is reading further up.
   if (!nearEnd()) return;
-  window.setTimeout(() => { messages.scrollTop = messages.scrollHeight; }, 150);
+  keyboardScroll = window.setTimeout(() => { messages.scrollTop = messages.scrollHeight; }, 150);
 });
 
 input.addEventListener("keydown", (event) => {

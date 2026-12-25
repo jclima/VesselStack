@@ -141,6 +141,7 @@ The header shows **Checking…** while Boat Chat checks the connection.
 - **Limited data** means some readings are unavailable or out of date.
 - **Status outdated** means the last status is over 10 minutes old or its age is unknown.
 - **Offline** means Boat Chat cannot reach the service.
+- **Unavailable** means the service answered the status check with an error.
 
 On a phone the header leaves out the description line. Controls are at least 44 px to touch and
 labels at least 13 px.
