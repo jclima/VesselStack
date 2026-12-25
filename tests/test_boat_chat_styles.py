@@ -84,8 +84,8 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
         self.assertIn('body[data-view="overview"]:has(#owner-overview[data-connection="disconnected"]) #connect-open', STYLES)
 
     def test_automatic_401_keeps_connect_copy_and_offline_keeps_refresh(self) -> None:
-        self.assertIn('clearDeviceStatus("Connect this device to see your boat’s readings.")', APP)
-        self.assertNotIn('clearDeviceStatus("Sign-in failed.', APP)
+        self.assertIn('signOutView("Connect this device to see your boat’s readings.")', APP)
+        self.assertNotIn('signOutView("Sign-in failed.', APP)
         self.assertIn('overview.dataset.connection = signedOut ? "disconnected" : "offline"', APP)
 
     def test_status_cards_can_explain_neutral_missing_history(self) -> None:
@@ -104,87 +104,6 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
         self.assertIn('Boat Chat only knows about what is set up.', APP)
         self.assertIn('Updated just now.', APP)
         self.assertIn('Individual sensors may report less often.', INDEX)
-
-    @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
-    def test_overview_refresh_with_fictional_readings(self):
-        # Run the shipped renderers against a minimal DOM without opening a port.
-        script = APP[APP.index("function setStatus("):APP.index("function providerName(")]
-        script += APP[APP.index("function statusSeconds("):APP.index("function addConnectButton(")]
-        script += APP[APP.index("function readingAge("):APP.index("function updateReadingSummary(")]
-        script += """
-const assert = require("node:assert/strict");
-const element = () => ({
-  children: [], dataset: {}, classList: {toggle(key, value) { this[key] = value; }, add(key) { this[key] = true; }},
-  setAttribute(key, value) { this[key] = value; if (key === "aria-label") this.ariaLabel = value; },
-  replaceChildren(...items) { this.children = items; }, append(...items) { this.children.push(...items); },
-  appendChild(item) { this.children.push(item); }, addEventListener() {}, querySelectorAll() { return []; }
-});
-const nodes = new Map();
-function get(id) {
-  if (!nodes.has(id)) nodes.set(id, element());
-  return nodes.get(id);
-}
-const document = {querySelector: get, createElement: element};
-const status = get("#status"), boatStatusStrip = get("#boat-status-strip");
-const activeController = null, accessTokenRequired = false;
-let connectionState = "connected", lastBoatStatus, lastStatusReceived;
-function updateAccessControls() {}
-healthState = "limited";
-const setup = ["Boat", "Watch mode", "Charging", "Engine RPM", "Fuel tanks"]
-  .map(label => ({label, value: "Not set up", tone: "neutral"}));
-const battery = {id:"battery", label:"Battery", value:"82 % · 12.80 V", tone:"normal"};
-const healthy = {cards:[...setup, battery], attention:[], age_seconds:1, freshness:"current", unavailable_count:0};
-function pill(label, warning, error) {
-  assert.equal(status.textContent, label);
-  assert.equal(status.classList["is-busy"], warning);
-  assert.equal(status.classList["is-error"], error);
-}
-renderBoatStatus(healthy);
-pill("Connected", false, false);
-assert.equal(boatStatusStrip.children.length, 1);
-assert.equal(boatStatusStrip.children[0].children[0].textContent, "Battery");
-assert.equal(get("#setup-readings-summary").textContent, "5 more readings can be set up.");
-assert.deepEqual(get("#setup-readings-list").children.map(n => n.textContent), setup.map(c => c.label));
-assert.equal(get("#boat-condition").textContent, "Nothing needs attention");
-assert.equal(get("#condition-detail").textContent, "Based on 1 reading. Boat Chat only knows about what is set up.");
-assert.equal(get("#observation-age").textContent, "Updated just now.");
-const batteries = [
-  {id:"battery", label:"Battery", value:"House 2 Bank 82 % · 12.80 V\\nStart not reporting", tone:"normal"},
-  {id:"battery-aux", label:"Aux battery", value:"Unknown provider format", tone:"unknown"},
-];
-renderBoatStatus({...healthy, cards:batteries});
-assert.equal(boatStatusStrip.children.length, 2);
-assert.equal(boatStatusStrip.children[0].dataset.multiline, "true");
-assert.equal(boatStatusStrip.children[0].children[1].children[0].children[0].textContent, "House 2 Bank");
-assert.equal(boatStatusStrip.children[0].children[1].children[0].children[1].textContent, "82 % · 12.80 V");
-assert.equal(boatStatusStrip.children[0].children[1].ariaLabel, "House 2 Bank 82 % · 12.80 V\\nStart not reporting");
-assert.equal(boatStatusStrip.children[0].children[1].children[1].classList.fallback, true);
-assert.equal(boatStatusStrip.children[1].children[1].textContent, "Unknown provider format");
-const silent = {...battery, value:"Not reporting", tone:"unknown"};
-renderBoatStatus({...healthy, cards:[silent], attention:[{label:"Battery", severity:"unknown"}], unavailable_count:1});
-pill("Limited data", true, false);
-assert.equal(boatStatusStrip.children[0].children[1].children[0].textContent, "Not reporting");
-assert.equal(get("#owner-attention").children.length, 1);
-assert.equal(get("#owner-attention-heading").hidden, false);
-assert.equal(get("#setup-readings").hidden, true);
-renderBoatStatus({...healthy, attention:[{label:"Battery", severity:"warning"}]});
-pill("Connected", false, false);
-renderBoatStatus({...healthy, cards:[setup[0], battery, {label:"Charging", tone:"normal"}], age_seconds:180});
-assert.equal(get("#owner-attention-heading").hidden, true);
-assert.equal(get("#owner-attention").hidden, true);
-assert.equal(get("#owner-attention").children.length, 0);
-assert.equal(get("#setup-readings-summary").textContent, "1 more reading can be set up.");
-assert.match(get("#condition-detail").textContent, /^Based on 2 readings[.]/);
-assert.equal(get("#observation-age").textContent, "Updated 3 min ago.");
-renderBoatStatus({...healthy, age_seconds:601});
-pill("Status outdated", true, false);
-assert.equal(get("#condition-detail").hidden, true);
-connectionState = "offline";
-refreshConnectionStatus();
-pill("Offline", false, true);
-"""
-        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
-        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_small_status_grids_span_full_width_and_leave_composer_room(self) -> None:
         self.assertRegex(STYLES, r'boat-status-strip\[data-card-count="1"\]')

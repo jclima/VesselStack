@@ -306,7 +306,7 @@ function refreshConnectionStatus() {
   const signedOut = accessTokenRequired && !hasAccess();
   status.hidden = signedOut;
   if (signedOut) return;
-  else if (connectionState === "offline" || healthState === "offline") setStatus("Offline", "error");
+  else if (connectionState === "offline" || healthState === "offline") setStatus("Offline");
   else if (connectionState === "connected" && lastBoatStatus) {
     if (isStatusOutdated()) setStatus("Status outdated", "busy");
     else if (lastBoatStatus.unavailable_count || lastBoatStatus.freshness === "outdated") setStatus("Limited data", "busy");
@@ -358,6 +358,10 @@ let statusBusy = false;
 let lastBoatStatus = null;
 let lastStatusReceived = 0;
 let connectionState = "disconnected";
+let statusError = ""; // "unreachable", "unavailable" or "" when the last request worked
+let statusSequence = 0;
+let statusApplied = 0; // replies numbered at or below this are too old to show
+const STALE_SECONDS = 600;
 let accessTokenRequired = false;
 const connectDialog = document.querySelector("#connect-dialog");
 function showView(view) {
@@ -381,7 +385,7 @@ function statusSeconds() {
 }
 function isStatusOutdated() {
   const seconds = statusSeconds();
-  return seconds == null || seconds > 600 || connectionState !== "connected";
+  return seconds == null || seconds > STALE_SECONDS || connectionState !== "connected";
 }
 const HOME_ASSISTANT_PATHS = ["/lovelace/health", "/lovelace/anchor", "/lovelace/engines", "/lovelace/environment"];
 function comparableHost(hostname) {
@@ -423,20 +427,40 @@ function homeAssistantLink(base, path) {
   target.pathname = `${target.pathname.replace(/\/$/, "")}${path}`;
   return target.href;
 }
-function ageText() {
-  const output = document.querySelector("#observation-age");
-  if (!lastBoatStatus) return;
+function knownAt() {
+  const age = lastBoatStatus?.age_seconds;
+  if (age == null) return "";
+  return `Showing what we knew at ${boatTime(new Date(lastStatusReceived - age * 1000))}.`;
+}
+function renderHeadline() {
   const seconds = statusSeconds();
-  const outdated = isStatusOutdated();
-  output.textContent = `${connectionState === "offline" ? "Connection lost. Showing saved readings. " : ""}${seconds == null ? "Update time unavailable." : seconds < 60 ? "Updated just now." : `Updated ${readingAge(seconds)}.`}${outdated ? " Refresh to check the latest readings." : ""}`;
+  const stale = seconds != null && seconds > STALE_SECONDS;
+  const output = document.querySelector("#observation-age");
+  let headline = lastBoatStatus?.condition || "";
+  if (lastBoatStatus?.all_clear === true && !stale) headline = "Nothing needs attention";
+  if (stale && !lastBoatStatus.setup_guidance) headline = "Status needs refreshing";
+  if (statusError) headline = statusError === "unreachable" ? "Can't reach your boat" : "Boat checks are unavailable";
+  document.querySelector("#boat-condition").textContent = headline;
+  const overview = document.querySelector("#owner-overview");
+  overview.dataset.current = String(!statusError && !stale);
+  document.querySelector("#refresh-status").textContent = statusError ? "Retry now" : "Refresh";
+  if (statusError) {
+    output.textContent = knownAt() || "Check that you are on the boat Wi-Fi or connected through your remote-access VPN.";
+  } else if (stale) {
+    output.textContent = knownAt();
+  } else {
+    output.textContent = seconds == null ? "Update time unavailable." : seconds < 60 ? "Updated just now." : `Updated ${readingAge(seconds)}.`;
+  }
+  const detail = document.querySelector("#condition-detail");
+  detail.hidden = !detail.textContent || Boolean(statusError) || (stale && !lastBoatStatus.setup_guidance);
+}
+function ageText() {
+  if (!lastBoatStatus) return;
+  renderHeadline();
   const elapsed = (Date.now() - lastStatusReceived) / 1000;
   boatStatusStrip.querySelectorAll("[data-reading-age]").forEach(node => {
     node.textContent = readingAge(Number(node.dataset.readingAge) + elapsed);
   });
-  document.querySelector("#owner-overview").dataset.outdated = String(outdated);
-  if (outdated && !lastBoatStatus.setup_guidance) document.querySelector("#boat-condition").textContent = "Status needs refreshing";
-  const detail = document.querySelector("#condition-detail");
-  if (outdated && !lastBoatStatus.setup_guidance) detail.hidden = true;
   refreshConnectionStatus();
 }
 function renderStatusCards(cards) {
@@ -491,17 +515,22 @@ function renderStatusCards(cards) {
       note.textContent = card.note;
       button.appendChild(note);
     }
-    if (card.tone !== "neutral") {
-      const state = document.createElement("small");
-      state.textContent = ({warning:"Needs attention", unknown:"Unconfirmed", normal:"Normal", ok:"OK"})[card.tone] || "Unconfirmed";
-      if (Object.hasOwn(card, "source_age_seconds")) {
-        const age = document.createElement("span");
-        if (Number.isFinite(card.source_age_seconds)) age.dataset.readingAge = String(card.source_age_seconds);
-        age.textContent = readingAge(card.source_age_seconds);
-        state.append(" · ", age);
-      }
-      button.appendChild(state);
+    const state = document.createElement("small");
+    const word = document.createElement("span");
+    word.className = "state-word";
+    word.textContent = card.tone === "neutral" ? "" : ({warning:"Needs attention", unknown:"Unconfirmed", normal:"Normal", ok:"OK"})[card.tone] || "Unconfirmed";
+    const lastKnown = document.createElement("span");
+    lastKnown.className = "last-known";
+    lastKnown.textContent = "Last known";
+    state.append(word, lastKnown);
+    if (card.tone !== "neutral" && Object.hasOwn(card, "source_age_seconds")) {
+      const age = document.createElement("span");
+      age.className = "state-age";
+      if (Number.isFinite(card.source_age_seconds)) age.dataset.readingAge = String(card.source_age_seconds);
+      age.textContent = readingAge(card.source_age_seconds);
+      state.appendChild(age);
     }
+    button.appendChild(state);
     button.addEventListener("click", () => ask(card.prompt));
     boatStatusStrip.appendChild(button);
   });
@@ -532,6 +561,10 @@ function renderStatusAttention(attention, data) {
     row.dataset.severity = item.severity;
     const text = document.createElement("p");
     text.textContent = `${item.label}: ${item.reason}`;
+    const lastKnown = document.createElement("span");
+    lastKnown.className = "last-known";
+    lastKnown.textContent = "Last known";
+    text.appendChild(lastKnown);
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Explain";
@@ -575,12 +608,10 @@ function renderBoatStatus(data) {
   // The Boat card already represents the Boat health alert.
   const reportingCount = cards.filter(card => ["normal", "ok"].includes(card.tone)).length
     + (data.alerts || []).filter(alert => alert.label !== "Boat health" && alert.severity === "ok").length;
-  const clear = !data.attention.length && reportingCount > 0;
-  document.querySelector("#boat-condition").textContent = clear ? "Nothing needs attention" : data.condition;
+  const clear = data.all_clear === true;
   const detail = document.querySelector("#condition-detail");
   detail.textContent = data.setup_guidance || (clear
     ? `Based on ${reportingCount} reading${reportingCount === 1 ? "" : "s"}. Boat Chat only knows about what is set up.` : "");
-  detail.hidden = !detail.textContent;
   if (JSON.stringify(previous?.cards) !== JSON.stringify(data.cards)) {
     renderSetupReadings(cards);
     renderStatusCards(cards);
@@ -617,9 +648,12 @@ function clearDeviceStatus(message) {
   const signedOut = connectionState === "disconnected";
   overview.dataset.connection = signedOut ? "disconnected" : "offline";
   document.querySelector("#signed-out-card").hidden = !signedOut;
-  document.querySelector("#boat-condition").textContent="Connect to your boat";
-  const observation = document.querySelector("#observation-age");
-  observation.textContent = message;
+  const unreachable = statusError === "unreachable";
+  document.querySelector("#boat-condition").textContent = signedOut ? "Connect to your boat" : unreachable ? "Can't reach your boat" : "Boat checks are unavailable";
+  document.querySelector("#observation-age").textContent = signedOut ? message
+    : "Check that you are on the boat Wi-Fi or connected through your remote-access VPN.";
+  document.querySelector("#refresh-status").textContent = signedOut ? "Refresh" : "Retry now";
+  overview.dataset.current = "false";
   if (connectionState === "disconnected") {
     clearRoute();
   }
@@ -634,21 +668,38 @@ function clearDeviceStatus(message) {
   insightsContent.replaceChildren(); document.querySelector("#connect-open").textContent="Connect"; updateAccessControls();
   refreshConnectionStatus();
 }
-async function loadBoatStatus() {
-  if(statusBusy) return;
-  const token=accessCode();
-  if(accessTokenRequired && !hasAccess()) { connectionState="disconnected"; clearDeviceStatus("Connect this device to see your boat’s readings."); return; }
-  statusBusy=true;
+// The only way status is requested. Each request is numbered so a slow old reply cannot replace a newer one.
+async function fetchStatus(headers = {}) {
+  const sequence = ++statusSequence;
   try {
-    const response=await fetch("/api/status",{headers:{"X-Boat-Chat-Token":token},signal:AbortSignal.timeout(10000)});
-    if(response.status===401) { accessTokenRequired=true; updateAccessControls(); connectionState="disconnected"; clearDeviceStatus("Connect this device to see your boat’s readings."); return; }
-    if(!response.ok) throw new Error(`HTTP ${response.status}`);
-    connectionState="connected"; renderBoatStatus(await response.json());
-  } catch(error) {
-    connectionState="offline";
-    if(lastBoatStatus) ageText();
-    else { clearDeviceStatus("Cannot reach the boat. Check that you are on the boat Wi-Fi or connected through your remote-access VPN, then refresh."); document.querySelector("#boat-condition").textContent="Boat connection unavailable"; }
-  } finally { statusBusy=false; refreshConnectionStatus(); }
+    const response = await fetch("/api/status", {headers, signal:AbortSignal.timeout(10000)});
+    return {sequence, status: response.status, data: response.ok ? await response.json().catch(() => null) : null};
+  } catch { return {sequence, status: 0, data: null}; }
+}
+function signOutView(message) {
+  statusApplied = ++statusSequence;
+  statusError = ""; connectionState = "disconnected"; clearDeviceStatus(message);
+}
+function showStatus({sequence, status, data}) {
+  if (sequence <= statusApplied) return;
+  statusApplied = sequence;
+  if (status === 401) { accessTokenRequired = true; updateAccessControls(); signOutView("Connect this device to see your boat’s readings."); return; }
+  if (data) {
+    statusError = ""; connectionState = "connected"; renderBoatStatus(data);
+    if (healthState === "offline") loadHealth();
+    return;
+  }
+  statusError = status === 0 ? "unreachable" : "unavailable";
+  connectionState = "offline";
+  if (lastBoatStatus) ageText();
+  else clearDeviceStatus("");
+}
+async function loadBoatStatus() {
+  if (statusBusy) return;
+  if (accessTokenRequired && !hasAccess()) { signOutView("Connect this device to see your boat’s readings."); return; }
+  statusBusy = true;
+  try { showStatus(await fetchStatus({"X-Boat-Chat-Token":accessCode()})); }
+  finally { statusBusy = false; refreshConnectionStatus(); }
 }
 document.querySelector("#overview-open").addEventListener("click",()=>{showView("overview");loadBoatStatus();});
 document.querySelector("#chat-open").addEventListener("click",()=>{showView("chat");input.focus();});
@@ -668,7 +719,7 @@ document.querySelector("#owner-connect").addEventListener("click",openConnect);
 document.querySelector("#connect-close").addEventListener("click",()=>connectDialog.close());
 document.querySelector("#disconnect-device").addEventListener("click",async()=>{
   if(deviceToken()) { try { await fetch("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); } catch { /* the token is forgotten here regardless */ } }
-  clearDeviceToken(); sessionStorage.removeItem("boatChatAccessToken");connectionState="disconnected";clearDeviceStatus("Device disconnected.");connectDialog.close();});
+  clearDeviceToken(); sessionStorage.removeItem("boatChatAccessToken");signOutView("Device disconnected.");connectDialog.close();});
 document.querySelector("#connect-form").addEventListener("submit",async(event)=>{
   event.preventDefault(); const field=document.querySelector("#connect-token"); const token=field.value.trim(); const message=document.querySelector("#connect-message"); message.textContent="Checking access…";
   const passField=document.querySelector("#connect-passphrase"); const passphrase=passField.value;
@@ -679,14 +730,15 @@ document.querySelector("#connect-form").addEventListener("submit",async(event)=>
       const data=await response.json().catch(()=>({}));
       if(!response.ok) throw new Error(response.status===429 ? `Too many attempts. Try again in ${Math.ceil((data.retry_after||60)/60)} minute(s), or use the access code.` : response.status===421 ? "This address is not recognised by the boat. Use the boat's usual address." : data.error||"Sign-in failed.");
       saveDeviceToken(data.device_token,document.querySelector("#connect-remember").checked); passField.value="";
-      const status=await fetch("/api/status",{signal:AbortSignal.timeout(10000)}); if(status.ok){connectionState="connected";renderBoatStatus(await status.json());}
+      showStatus(await fetchStatus());
       message.textContent=""; connectDialog.close(); loadHealth();
     } catch(error) { message.textContent=error.message; }
     return;
   }
-  try { const response=await fetch("/api/status",{headers:{"X-Boat-Chat-Token":token},signal:AbortSignal.timeout(10000)});
-    if(!response.ok) throw new Error(response.status===401 ? "Access code not accepted. Check the Boat Chat access code and try again." : "Boat status is unavailable. Try again.");
-    const data=await response.json(); sessionStorage.setItem("boatChatAccessToken",token); field.value=""; connectionState="connected";renderBoatStatus(data);message.textContent="";connectDialog.close();loadHealth();
+  try {
+    const reply = await fetchStatus({"X-Boat-Chat-Token":token});
+    if (!reply.data) throw new Error(reply.status === 401 ? "Access code not accepted. Check the Boat Chat access code and try again." : "Boat status is unavailable. Try again.");
+    sessionStorage.setItem("boatChatAccessToken",token); field.value=""; showStatus(reply); message.textContent=""; connectDialog.close(); loadHealth();
   } catch(error) { message.textContent=error.message; }
 });
 
@@ -707,8 +759,7 @@ async function redeemPairing(raw, fromLink) {
     if (!response.ok) throw new Error(response.status === 429 ? `Too many attempts. Try again in ${Math.ceil((data.retry_after || 60) / 60)} minute(s).` : response.status === 421 ? "This address is not recognised by the boat. Use the boat's usual address." : response.status === 401 ? "That pairing code was not accepted or has expired. Ask for a new one." : data.error || "Pairing failed.");
     saveDeviceToken(data.device_token, true);
     document.querySelector("#connect-pair-code").value = "";
-    const status = await fetch("/api/status", { signal: AbortSignal.timeout(10000) });
-    if (status.ok) { connectionState = "connected"; renderBoatStatus(await status.json()); }
+    showStatus(await fetchStatus());
     message.textContent = ""; if (connectDialog.open) connectDialog.close();
     loadHealth();
     return true;
@@ -717,14 +768,20 @@ async function redeemPairing(raw, fromLink) {
 document.querySelector("#connect-pair-submit").addEventListener("click", () => redeemPairing(document.querySelector("#connect-pair-code").value, false));
 document.querySelector("#connect-pair-code").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); redeemPairing(event.target.value, false); } });
 if (PAIR_FRAGMENT) redeemPairing(PAIR_FRAGMENT, true);
-setInterval(()=>{
-  if (!document.hidden) {
-    ageText();
-    document.querySelectorAll(".answer-summary").forEach(updateReadingSummary);
-    loadBoatStatus();
-  }
-},30000);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)loadBoatStatus();});
+// Ages are redrawn every 30 s. The overview is read every 60 s, only while the page is visible.
+let pollTimers = [];
+function schedulePolling() {
+  pollTimers.forEach(clearInterval);
+  pollTimers = document.hidden ? [] : [
+    setInterval(() => { ageText(); document.querySelectorAll(".answer-summary").forEach(updateReadingSummary); }, 30000),
+    setInterval(loadBoatStatus, 60000),
+  ];
+}
+schedulePolling();
+document.addEventListener("visibilitychange", () => {
+  schedulePolling();
+  if (!document.hidden) { ageText(); loadBoatStatus(); }
+});
 window.addEventListener("online",loadBoatStatus);
 
 function savedQuestions() { try { return JSON.parse(localStorage.getItem("boatChatSavedQuestions") || "[]"); } catch { return []; } }

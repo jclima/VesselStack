@@ -727,7 +727,12 @@ html[data-embedded="ha"] .more-menu > summary {
 .owner-issue p { flex:1; min-width:160px; margin:0; }
 .owner-issue[data-severity="unknown"] { border-color:var(--border-strong); }
 .status-card[data-tone="unknown"] { border-style:dashed; color:var(--muted); }
-.owner-overview[data-outdated="true"] .status-card { border-style:dashed; }
+.last-known { display:none; }
+.status-card small > span { margin-right:.4em; }
+.owner-overview[data-current="false"] .status-card { border-style:dashed; border-color:var(--border-strong); }
+.owner-overview[data-current="false"] .state-word { display:none; }
+.owner-overview[data-current="false"] .status-card .last-known { display:inline; font-weight:700; }
+.owner-overview[data-current="false"] .owner-issue .last-known { display:block; font-size:13px; color:var(--muted); }
 #observation-age { color:var(--muted); }
 body[data-view="overview"] .messages, body[data-view="overview"] .examples { display:none; }
 body[data-view="chat"] .owner-overview { display:none; }

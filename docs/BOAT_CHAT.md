@@ -144,7 +144,15 @@ The header shows **Checking…** while Boat Chat checks the connection.
 
 **Overview** opens first. It shows only readings you have set up. Expand
 “N more readings can be set up.” to see their names. Open **Boat data** in
-the Control Panel to set them up. Choose **Refresh** for a new check.
+the Control Panel to set them up.
+
+While the page is visible, Overview checks the boat again every 60 seconds, and when you return
+to it. It stops while the page is hidden. Choose **Refresh** to check now. A slow old reply never
+replaces a newer one.
+
+If the boat cannot be reached, Overview says **Can't reach your boat**, shows what it knew and
+when, marks readings **Last known** and offers **Retry now**. Nothing is shown in green. A reading
+set older than 10 minutes is also marked **Last known**.
 
 - **Nothing needs attention** tells you what the check covered. For example,
   with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
