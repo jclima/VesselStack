@@ -142,6 +142,9 @@ The header shows **Checking…** while Boat Chat checks the connection.
 - **Status outdated** means the last status is over 10 minutes old or its age is unknown.
 - **Offline** means Boat Chat cannot reach the service.
 
+On a phone the header leaves out the description line. Controls are at least 44 px to touch and
+labels at least 13 px.
+
 **Overview** opens first. It shows only readings you have set up. Expand
 “N more readings can be set up.” to see their names. Open **Boat data** in
 the Control Panel to set them up.
