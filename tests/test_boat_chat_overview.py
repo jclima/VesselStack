@@ -22,6 +22,7 @@ class BoatChatOverviewTests(unittest.TestCase):
             "current_telemetry": {
                 "values": values,
                 "timestamps": {key: now for key in values},
+                "active_notifications": {},
             },
         }, profile or {"engines": [], "battery_banks": [], "fuel_tanks": [], "primary_battery_bank": None}
 
@@ -122,11 +123,13 @@ class BoatChatOverviewTests(unittest.TestCase):
         ]
         for ha_states in cases:
             context = {"question_type": {"health": True}, "answer_mode": "explain",
-                       "ha_states": ha_states, "current_telemetry": {"values": {}, "timestamps": {}}}
+                       "ha_states": ha_states,
+                       "current_telemetry": {"values": {}, "timestamps": {}, "active_notifications": {}}}
             with self.subTest(ha_states=ha_states), \
                  mock.patch.object(app, "load_auth_headers", return_value={}), \
                  mock.patch.object(app.telemetry_cache, "prior_power_observation", return_value=None), \
                  mock.patch.object(app.telemetry_cache, "last_cached_status", return_value=None), \
+                 mock.patch.object(app, "maintenance_state", return_value={"available": True, "overdue": 0}), \
                  mock.patch.object(app, "call_model", side_effect=AssertionError("model must not run")):
                 answer = app.generate_answer("Is the boat OK?", context)
             self.assertIn("Nothing is being checked yet", answer)
@@ -251,7 +254,8 @@ class BoatChatOverviewTests(unittest.TestCase):
         result = status_model.normalize(cached, profile)
         self.assertEqual(1, result["unavailable_count"])
         self.assertEqual("Not reporting", result["attention"][0]["value"])
-        cached["current_telemetry"] = {"values": {path: 0}, "timestamps": {path: dt.datetime.now(dt.timezone.utc).isoformat()}}
+        cached["current_telemetry"] = {"values": {path: 0}, "timestamps": {path: dt.datetime.now(dt.timezone.utc).isoformat()},
+                                       "active_notifications": {}}
         self.assertFalse(status_model.normalize(cached, profile)["attention"])
 
     def test_optional_home_assistant_and_legacy_defaults_are_not_equipment(self):

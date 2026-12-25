@@ -80,7 +80,7 @@ class QueryPlannerTests(unittest.TestCase):
 
     def test_briefing_and_answer_modes(self):
         context={"current_telemetry":{"values":{"electrical.batteries.shunt.capacity.stateOfCharge":90,"electrical.batteries.shunt.voltage":12.8}},"ha_states":{"sensor.boat_health_summary":{"state":"OK"}}}
-        self.assertIn("Boat briefing: OK", app.answer_from_briefing("Brief me",context))
+        self.assertIn("Boat health: OK", app.answer_from_briefing("Brief me",context))
         prompt=app.build_prompt("Why?",{"answer_mode":"diagnose","boat_facts":{}})
         self.assertIn("Response mode: diagnose",prompt)
 

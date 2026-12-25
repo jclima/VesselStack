@@ -10,7 +10,7 @@ class OwnerStatusTests(unittest.TestCase):
         now=dt.datetime.now(dt.timezone.utc).isoformat()
         values={'electrical.batteries.shunt.capacity.stateOfCharge':80,'electrical.batteries.shunt.voltage':13.1,'propulsion.port.revolutions':0,'propulsion.starboard.revolutions':0,'tanks.fuel.0.currentLevel':0,'tanks.fuel.1.currentLevel':50}
         states={'sensor.boat_health_summary':'OK','binary_sensor.boat_ok':'on','sensor.boat_watch_summary':'Dock: clear, dock 12 ft','sensor.engine_alarm_status':'All Clear','sensor.weather_risk_level':'Normal','input_select.boat_watch_mode':'Dock','input_boolean.underway_mode':'off','binary_sensor.shore_power_connected':'on'}
-        return {'cache':{'age_seconds':10},'ha_states':{k:{'state':v} for k,v in states.items()},'current_telemetry':{'values':values,'timestamps':{k:now for k in values}}}
+        return {'cache':{'age_seconds':10},'ha_states':{k:{'state':v} for k,v in states.items()},'current_telemetry':{'values':values,'timestamps':{k:now for k in values},'active_notifications':{}}}
     def test_missing_is_not_safe_or_zero(self):
         result=model.normalize({})
         self.assertEqual('Status incomplete',result['condition'])
