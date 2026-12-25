@@ -21,7 +21,14 @@ typed on a Pi.
 `readme-policy` jobs passed on the last feature pull request (#113). CI results
 for the release change itself are on its pull request.
 
-**Release preparation.** In a local Ubuntu 24.04 container without network
+**Alerts, Boat Chat status and Control Panel.** Python tests on macOS cover the
+alert storage, low disk space and hold rules, Boat Chat status and fuel period
+wording, the history indexer order, the Control Panel limits and caches, and the
+boat status answer built from Boat Chat's real status output. These changes have
+not been tested on a Raspberry Pi.
+
+**Release preparation.** Run before the alert, Boat Chat status and Control Panel
+changes were merged. In a local Ubuntu 24.04 container without network
 access: `scripts/check-public-tree.py`, `tests/test-distribution.sh`,
 `tests/test-build-package.sh`, `tests/test-get-vesselstack.sh`, a local
 `scripts/deliver.py build` with checksum verification, and 217 version,

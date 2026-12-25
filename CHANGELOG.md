@@ -58,11 +58,51 @@ No unreleased changes.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
   on installed boat computers.
+- **Alerts keep working when the data disk fails.** A full or read-only data
+  disk no longer stops alerts. You are told once when alert storage fails and
+  once when it works again. A new low disk space alert starts under 1 GiB free
+  and clears at 1.5 GiB.
+- **Calmer and more honest alerts.** Bilge "off again" and "Shore power is back"
+  wait for 5 unbroken minutes, or 30 when the alarm keeps returning. A renewed
+  alarm is not held back. You are told when an alert cannot work: a battery limit
+  with no reading, an unreadable bilge or shore sensor, or a battery monitor that
+  stops. Setting the clock at start-up no longer fires alerts early.
+  - **Operational impact:** with a broken sensor or a nearly full disk you will
+    start getting messages.
+  - **Verify:** `sudo vesselstackctl alerts test`,
+    `sudo vesselstackctl alerts status` and `sudo vesselstackctl doctor`.
+  - **Limits:** if both the data disk and `/run` cannot be written, a bilge
+    message repeats every minute. A battery monitor that stops while the boat
+    computer is off for more than 30 days is not reported. VesselStack alerts are
+    not a sole alarm system.
+- **Boat Chat status.** Boat Chat no longer says all is well during a Signal K
+  `warn`, `alarm` or `emergency`, while the configured bilge check is on, when a
+  source cannot be read, or when nothing reports. Overdue jobs appear in status.
+- **Boat Chat history.** Shore power history reports real changes only. Fuel
+  answers say when records really begin partway through the period, and when a
+  request is capped at 365 days. "Last N hours" is correct across clock changes.
+  AIS ages include the age of the snapshot.
+  - **Limit:** history is kept for 365 days, so for a period that starts about a
+    year ago or earlier, a "recorded from" date can appear although you recorded
+    before it.
+- **History indexer.** It does the cheap items first, keeps partial results and
+  may run for up to 10 minutes.
+- **Boat Chat limits.** A new access or admin code needs at least 16
+  characters; codes you already have keep working. Responses over 16 MiB from
+  services Boat Chat reads are not used.
+- **Control Panel.** One Secure app access visitor's wrong passphrases no longer
+  make everyone wait; the shared limits remain. The panel serves at most 128
+  connections, and a request has 30 s to arrive. Status checks are reused for up
+  to 2.5 s. The installer rebuilds the secure gateway.
+- **Boat status endpoint.** A new signed-in `GET /api/boat-status` returns a
+  state, short reasons, a count and an age. It is a summary, not an alarm.
 - **Upgrade and rollback.** The upgrade copies your records once, as described
   above. The other changes need no action. The installer refuses downgrades, so
   you cannot reinstall 0.19.x over 0.20.0. To go back, restore the backup taken
   before the upgrade. The restored system does not have anything added or
-  changed after that backup, and chats are not moved between releases. See the
+  changed after that backup, and chats are not moved between releases. The
+  restore keeps the replaced folders as `*.pre-restore-STAMP` and does not merge
+  them back. See the
   [upgrade guide](docs/UPDATING.md#upgrading-to-0200).
 - **Validation status.** Automated checks only. The upgrade, rollback, snapshot
   and recovery have not been run on a Raspberry Pi. See

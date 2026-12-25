@@ -187,8 +187,56 @@ Also in 0.20.0:
   names AIS-catcher's compose service `ais-catcher`.
 - The 0.19.1 port checks are included, if you are coming from 0.19.0 or earlier.
 
-The upgrade, rollback, snapshots and recovery have not been run on a Raspberry Pi
-or a boat. Keep independent instruments and alarms available during maintenance.
+**Alerts**
+
+- A full or read-only data disk no longer stops alerts. You are told once when
+  alert storage fails and once when it works again.
+- A new low disk space alert starts under 1 GiB free and clears at 1.5 GiB.
+- Bilge "off again" and "Shore power is back" wait for 5 unbroken minutes, or 30
+  when the alarm keeps returning. A renewed alarm is not held back.
+- You are told when an alert cannot work: a battery limit with no reading, an
+  unreadable bilge or shore sensor, or a battery monitor that stops.
+- Setting the clock at start-up no longer fires alerts early.
+
+**Operational impact:** with a broken sensor or a nearly full disk you will start
+getting messages. **Verify:** `sudo vesselstackctl alerts test`,
+`sudo vesselstackctl alerts status` and `sudo vesselstackctl doctor`.
+**Limits:** if both the data disk and `/run` cannot be written, a bilge message
+repeats every minute. A battery monitor that stops while the boat computer is off
+for more than 30 days is not reported. VesselStack alerts are not a sole alarm
+system. See [Alerts](docs/REFERENCE.md#alerts).
+
+**Boat Chat**
+
+- It no longer says all is well during a Signal K `warn`, `alarm` or
+  `emergency`, while the configured bilge check is on, when a source cannot be
+  read, or when nothing reports. Overdue jobs appear in status.
+- Shore power history reports real changes only. Fuel answers say when records
+  really begin partway through the period, and when a request is capped at 365
+  days. "Last N hours" is correct across clock changes. AIS ages include the age
+  of the snapshot.
+- The history indexer does the cheap items first, keeps partial results and may
+  run for up to 10 minutes.
+- A new access or admin code needs at least 16 characters; codes you already have
+  keep working. Responses over 16 MiB are not used.
+
+**Verify:** compare Boat Chat's status with your instruments. **Limit:** history
+is kept for 365 days, so for a period that starts about a year ago or earlier, a
+"recorded from" date can appear although you recorded before it.
+
+**Control Panel**
+
+- One Secure app access visitor's wrong passphrases no longer make everyone wait.
+  The shared limits remain.
+- It serves at most 128 connections, a request has 30 s to arrive, and status
+  checks are reused for up to 2.5 s.
+- A new signed-in `GET /api/boat-status` returns a state, short reasons, a count
+  and an age. It is a summary, not an alarm. See
+  [Boat status](docs/CONTROL_PANEL.md#boat-status-for-the-home-screen).
+- The installer rebuilds the secure gateway.
+
+The upgrade, rollback, snapshots, recovery and the alert, Boat Chat and Control
+Panel changes above have not been tested on a Raspberry Pi or a boat. Keep independent instruments and alarms available during maintenance.
 Rebuild offline bundles for this version.
 
 Read the [release notes](CHANGELOG.md#0200---2026-12-24),
@@ -319,8 +367,9 @@ apply**.
 **Verify.** Open **Settings → Vessel**: **Boat type** shows a list. A saved value
 that is not in a list shows **Other** with the value filled in.
 
-**Rollback.** Pick the previous entry and save again, or reinstall the previous
-release. Stored settings are unaffected either way.
+**Rollback.** Pick the previous entry and save again. To go back to an earlier
+release, restore a backup made before the update; the installer refuses
+downgrades.
 
 **In 0.17.0.** The **Settings → AI provider** section
 keeps the primary and fallback choices together. **Local (offline)** keeps
