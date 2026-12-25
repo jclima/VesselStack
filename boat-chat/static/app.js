@@ -310,7 +310,7 @@ function refreshConnectionStatus() {
   else if (connectionState === "offline" || healthState === "offline") setStatus("Offline");
   else if (connectionState === "connected" && lastBoatStatus) {
     if (isStatusOutdated()) setStatus("Status outdated", "busy");
-    else if (lastBoatStatus.unavailable_count || lastBoatStatus.freshness === "outdated") setStatus("Limited data", "busy");
+    else if (lastBoatStatus.unavailable_count || lastBoatStatus.freshness === "outdated") setStatus("Limited data");
     else setStatus("Connected");
   } else setStatus("Checking…");
 }
@@ -464,7 +464,7 @@ function renderHeadline() {
   document.querySelector("#boat-condition").textContent = headline;
   document.querySelector("#overview-headline").dataset.tone = tone;
   const overview = document.querySelector("#owner-overview");
-  overview.dataset.current = String(!statusError && !stale);
+  overview.dataset.current = String(!statusError && !stale && (!lastBoatStatus || seconds != null));
   document.querySelector("#refresh-status").textContent = statusError ? "Retry now" : "Refresh";
   let note = "";
   if (statusError) note = knownAt() || (statusError === "unreachable" ? "Check that you are on the boat Wi-Fi or connected through your remote-access VPN." : "");
@@ -552,7 +552,7 @@ function renderStatusCards(cards) {
       age.className = "state-age";
       if (Number.isFinite(card.source_age_seconds)) age.dataset.readingAge = String(card.source_age_seconds);
       age.textContent = readingAge(card.source_age_seconds);
-      state.appendChild(age);
+      state.append("· ", age);
     }
     button.appendChild(state);
     button.addEventListener("click", () => ask(card.prompt));
@@ -706,7 +706,6 @@ async function fetchStatus(headers = {}) {
   } catch { return {sequence, status: 0, data: null}; }
 }
 function signOutView(message) {
-  statusApplied = ++statusSequence;
   statusError = ""; connectionState = "disconnected"; clearDeviceStatus(message);
 }
 function showStatus({sequence, status, data}) {
@@ -720,6 +719,7 @@ function showStatus({sequence, status, data}) {
   }
   statusError = status === 0 ? "unreachable" : "unavailable";
   connectionState = "offline";
+  document.querySelector("#owner-overview").dataset.connection = "offline";
   if (lastBoatStatus) ageText();
   else clearDeviceStatus("");
 }
@@ -748,7 +748,7 @@ document.querySelector("#owner-connect").addEventListener("click",openConnect);
 document.querySelector("#connect-close").addEventListener("click",()=>connectDialog.close());
 document.querySelector("#disconnect-device").addEventListener("click",async()=>{
   if(deviceToken()) { try { await fetch("/api/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); } catch { /* the token is forgotten here regardless */ } }
-  clearDeviceToken(); sessionStorage.removeItem("boatChatAccessToken");signOutView("Device disconnected.");connectDialog.close();});
+  clearDeviceToken(); sessionStorage.removeItem("boatChatAccessToken");statusApplied = ++statusSequence;signOutView("Device disconnected.");connectDialog.close();});
 document.querySelector("#connect-form").addEventListener("submit",async(event)=>{
   event.preventDefault(); const field=document.querySelector("#connect-token"); const token=field.value.trim(); const message=document.querySelector("#connect-message"); message.textContent="Checking access…";
   const passField=document.querySelector("#connect-passphrase"); const passphrase=passField.value;
@@ -866,7 +866,7 @@ function addAisRadar(card, ais) {
   [50,100,140].forEach((radius)=>{const circle=document.createElementNS(svg.namespaceURI,"circle"); circle.setAttribute("class","radar-ring"); circle.setAttribute("cx","150"); circle.setAttribute("cy","150"); circle.setAttribute("r",String(radius)); svg.appendChild(circle);});
   const own=document.createElementNS(svg.namespaceURI,"circle"); own.setAttribute("class","radar-own"); own.setAttribute("cx","150"); own.setAttribute("cy","150"); own.setAttribute("r","6"); svg.appendChild(own);
   targets.forEach((target)=>{const angle=(Number(target.bearing_deg)-90)*Math.PI/180; const radius=Math.min(136,(Number(target.distance_nm)/range)*136); const dot=document.createElementNS(svg.namespaceURI,"circle"); dot.setAttribute("cx",String(150+Math.cos(angle)*radius)); dot.setAttribute("cy",String(150+Math.sin(angle)*radius)); dot.setAttribute("r",target.position_stale === false ? "5" : "3"); dot.setAttribute("class",target.position_stale === false ? "radar-target" : "radar-target is-stale"); const title=document.createElementNS(svg.namespaceURI,"title"); title.textContent=`${target.name || "Unknown"}: ${target.distance_nm} nm`; dot.appendChild(title); svg.appendChild(dot);}); card.appendChild(svg);
-  const list=document.createElement("ol"); list.className="ais-list"; targets.slice(0,5).forEach((target)=>{const row=document.createElement("li"); const age=Number.isFinite(target.position_age_minutes) ? `position ${readingAge(target.position_age_minutes*60)}` : "position age not reported"; row.textContent=`${target.name || "Unknown"} · ${target.distance_nm} nm · ${target.bearing_deg}° · ${age} `; if (target.position_stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; row.appendChild(mark); } list.appendChild(row);}); card.appendChild(list);
+  const list=document.createElement("ol"); list.className="ais-list"; targets.forEach((target)=>{const row=document.createElement("li"); const age=Number.isFinite(target.position_age_minutes) ? `position ${readingAge(target.position_age_minutes*60)}` : "position age not reported"; row.textContent=`${target.name || "Unknown"} · ${target.distance_nm} nm · ${target.bearing_deg}° · ${age} `; if (target.position_stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; row.appendChild(mark); } list.appendChild(row);}); card.appendChild(list);
 }
 
 function downloadTripReport(trip) {

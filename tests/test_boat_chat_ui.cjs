@@ -20,7 +20,7 @@ class El {
   get textContent() { return this._text + this.children.map(c => c.textContent).join(' '); }
   set textContent(value) { this._text = String(value); this.children = []; }
   appendChild(child) { this.children.push(child); return child; }
-  append(...items) { this.children.push(...items); }
+  append(...items) { this.children.push(...items.map(item => typeof item === 'string' ? {textContent: item} : item)); }
   replaceChildren(...items) { this.children = items; this._text = ''; }
   after() {} remove() {} focus() {} closest() { return null; } reset() {}
   contains(node) { return node === this; }
@@ -143,10 +143,10 @@ const tests = {
     assert.equal(headline(broken), 'Boat checks are unavailable');
     assert.equal(tone(broken), 'neutral');
   },
-  async 'loading is not green'() {
-    const app = boot();
-    app.replies['/api/status'] = () => new Promise(() => {});
-    assert.notEqual(app.node('#overview-headline').dataset.tone, 'clear');
+  async 'the first paint says it is checking, not green'() {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'boat-chat', 'static', 'index.html'), 'utf8');
+    assert.match(html, /id="overview-headline" class="overview-heading" data-tone="neutral"/);
+    assert.match(html, /<h2 id="boat-condition">Checking your boat…<\/h2>/);
   },
   async 'data older than 10 minutes is not green or current'() {
     const app = await show({age_seconds: 700});
@@ -187,8 +187,49 @@ const tests = {
     app.ui.showStatus(await app.ui.fetchStatus());
     release({body: status()}); await slow;
     assert.equal(headline(app), '1 thing needs attention');
-    app.ui.signOutView('Device disconnected.');
-    assert.equal(headline(app), 'Connect to your boat');
+    app.replies['/api/status'] = () => new Promise(resolve => { release = resolve; });
+    const late = app.ui.loadBoatStatus();
+    await app.node('#disconnect-device').fire('click');
+    release({body: status()}); await late;
+    assert.equal(headline(app), 'Connect to your boat', 'a reply that lands after Disconnect is dropped');
+  },
+  async 'an old refusal before a sign-in reply does not lose the sign-in'() {
+    const app = await show();
+    app.replies['/api/status'] = () => ({status: 401, body: {}});
+    const refused = await app.ui.fetchStatus();
+    app.replies['/api/status'] = () => ({body: status()});
+    const signedIn = await app.ui.fetchStatus();
+    app.ui.showStatus(refused); app.ui.showStatus(signedIn);
+    assert.equal(headline(app), 'Nothing needs attention');
+  },
+  async 'unknown age is not current'() {
+    const app = await show({age_seconds: null, all_clear: false, condition: 'Status incomplete'});
+    assert.equal(current(app), 'false');
+    assert.equal(note(app), 'Update time unavailable.');
+  },
+  async 'header chip, battery lines and setup count'() {
+    const setup = ['Boat', 'Charging'].map(label => ({id: label, label, value: 'Not set up', tone: 'neutral'}));
+    const battery = {id: 'battery', label: 'Battery', value: 'House 2 Bank 82 % \u00b7 12.80 V\nStart not reporting', tone: 'normal', source_age_seconds: 5};
+    const app = await show({cards: [...setup, battery]});
+    const chip = () => [app.node('#status').textContent, app.node('#status').className];
+    assert.deepEqual(chip(), ['Connected', '']);
+    const [card] = app.node('#boat-status-strip').children;
+    assert.equal(card.dataset.multiline, 'true');
+    const value = card.children[1];
+    assert.equal(value.attrs['aria-label'], battery.value);
+    assert.equal(value.children[0].children[0].textContent, 'House 2 Bank');
+    assert.equal(value.children[0].children[1].textContent, '82 % \u00b7 12.80 V');
+    assert.ok(value.children[1].classList.contains('fallback'));
+    assert.match(card.textContent, /\u00b7 +under 1 min ago/);
+    assert.equal(app.node('#setup-readings-summary').textContent, '2 more readings can be set up.');
+    assert.deepEqual(app.node('#setup-readings-list').children.map(c => c.textContent), ['Boat', 'Charging']);
+    app.replies['/api/status'] = () => ({body: status({unavailable_count: 1})});
+    await app.ui.loadBoatStatus(); assert.deepEqual(chip(), ['Limited data', '']);
+    app.replies['/api/status'] = () => ({body: status({age_seconds: 700})});
+    await app.ui.loadBoatStatus(); assert.deepEqual(chip(), ['Status outdated', 'is-busy']);
+    app.replies['/api/status'] = () => ({down: true});
+    await app.ui.loadBoatStatus(); assert.deepEqual(chip(), ['Offline', '']);
+    assert.equal(app.node('#owner-overview').dataset.connection, 'offline');
   },
   async 'polling every 60 s only while visible'() {
     const app = await show();
