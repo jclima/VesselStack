@@ -226,7 +226,9 @@ class FuelPeriodTests(unittest.TestCase):
             return built
 
     def test_late_records_are_dated_and_not_called_complete(self):
-        for summary in self.summaries(self.NOW - dt.timedelta(days=10)):
+        first = self.NOW - dt.timedelta(days=10)
+        # On a new installation the oldest record is the first sample of the period itself.
+        for summary in self.summaries(first, older=[{"_time": first.isoformat()}]):
             self.assertEqual("2026-06-20", summary["recorded_from"])
             self.assertIn("recorded from 2026-06-20", summary["label"])
         for summary in self.summaries(self.NOW - dt.timedelta(days=30) + dt.timedelta(hours=20)):
