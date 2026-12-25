@@ -1298,7 +1298,8 @@ async function performBackupAction(action, id, route = null) {
     if (session !== state.session) return;
     if (action === "verify") {
       state.backups.verified.add(String(id));
-      toast(result.message || "Backup verified.");
+      // The restore flow says the result itself; a toast would cover its next button.
+      if (state.backups.restore?.id !== id) toast(result.message || "Backup verified.");
     } else if (action === "restore") {
       state.backups.restore = null;
       toast(result.message || "Restore started. The Control Panel will reconnect when it is ready.");
@@ -1308,6 +1309,7 @@ async function performBackupAction(action, id, route = null) {
     await loadBackups();
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
+    else if (action === "verify" && state.backups.restore?.id === id) { state.backups.restore.error = error.message; renderBackups(); }
     else { renderBackups(); toast(error.message, true); }
   }
 }
