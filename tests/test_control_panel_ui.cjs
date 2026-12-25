@@ -2405,7 +2405,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await answer(reply('incomplete', { items: [item('Depth', 'unknown')] }));
     assert.deepEqual(rows(), ['DepthDepth reason']);
     view = await answer(reply('not_set_up', { reporting_count: null, age_seconds: null }));
-    assert.equal(title(), 'Nothing is being checked yet'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');
+    assert.equal(title(), 'Nothing is being checked yet');
+    assert.equal(view.detail, 'No status checks are set up, so nothing here can warn you.'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');
     const seen = new Set();
     for (const code of ['disabled', 'unreachable', 'refused', 'timeout', 'invalid']) {
       view = await answer(reply('unavailable', { unavailable_reason: code }));

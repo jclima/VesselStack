@@ -183,7 +183,6 @@ Also in 0.20.0:
 - When your records cannot be read because the file is missing or damaged, Boat
   Chat says so and names the command to run, and `vesselstackctl status` adds an
   **Owner records** line. `/health` then reports `missing` or `damaged`.
-
 - `sudo vesselstackctl owner-data recover` shows a recovery plan for a damaged or
   missing owner file, and does it only with `--yes`. Nothing is recovered
   automatically. See
@@ -241,7 +240,7 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
   `alert` notification shows as a notice, and a notification with its own value
   no longer hides the ones under it.
 - A low primary bank stays a warning when another reading is missing. Without a
-  charge sensor on the primary bank the battery card is not judged. Readings
+  primary bank, or a charge sensor on it, the battery card is not judged. Readings
   dated ahead of the boat computer's clock are never shown as current. Browser
   alerts notify for a new or worse item, not for a changing number.
 - Shore power history reports real changes only. Fuel answers give the date of
@@ -297,11 +296,13 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
 NMEA 2000, `systemctl status vesselstack-socketcan`. **Rollback:** restore the
 pre-update backup, as above.
 
-The upgrade, rollback, snapshots, recovery and the alert, Boat Chat, Control
-Panel, install, start and restore changes above have not been tested on a
-Raspberry Pi or a boat. The new layout of both apps has been tried only with
-fictional data in one desktop browser engine, not on real phones. Screenshots in
-the documentation may show the earlier layout. Keep independent instruments and alarms available during maintenance.
+An upgrade from 0.19.0, a reboot, an owner records recovery and a rollback by
+restore were rehearsed on a Raspberry Pi 4 test computer at an earlier commit;
+later changes need a repeat run. The alert, Boat Chat, Control Panel, install
+and start changes above have not been tested on a Raspberry Pi as such, and
+nothing has been tried on a boat. The new layout of both apps has been tried
+only with fictional data in one desktop browser engine, not on real phones.
+Keep independent instruments and alarms available during maintenance.
 Rebuild offline bundles for this version.
 
 Read the [release notes](CHANGELOG.md#0200---2026-12-24),

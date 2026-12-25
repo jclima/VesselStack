@@ -2820,7 +2820,7 @@ function headlineView(now = Date.now()) {
   if (!data) return { tone: "loading", title: "Checking your boat…" };
   if (data.state === "unavailable") return unavailable(data.unavailable_reason);
   if (data.state === "not_set_up") {
-    return { tone: "unknown", title: "Nothing is being checked yet", detail: "Connect a source of boat data to start.", action: { label: "Set up boat data", tab: "setup" } };
+    return { tone: "unknown", title: "Nothing is being checked yet", detail: "No status checks are set up, so nothing here can warn you.", action: { label: "Set up boat data", tab: "setup" } };
   }
   if (!["clear", "attention", "incomplete"].includes(data.state)) return unavailable("invalid");
 

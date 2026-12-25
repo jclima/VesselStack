@@ -71,10 +71,10 @@ No unreleased changes.
   notification with its own value no longer hides the ones under it.
 - **Battery, clock and browser alerts.** A low primary bank stays a warning when
   another reading is missing. A reading a bank never had is not reported as
-  missing, and without a charge sensor on the primary bank the battery card is
-  not judged. Readings dated ahead of the boat computer's clock are never shown
-  as current. Browser alerts notify for a new or worse item, not for a changing
-  number.
+  missing, and without a primary bank, or a charge sensor on it, the battery
+  card is not judged. Readings dated ahead of the boat computer's clock are
+  never shown as current. Browser alerts notify for a new or worse item, not for
+  a changing number.
   - **Verify:** compare the **Battery** card with your monitor.
 - **Boat Chat history.** Shore power history reports real changes only. Fuel
   answers give the date of the first engine data when it is more than a day into
@@ -200,7 +200,9 @@ No unreleased changes.
 - **Packages built on a Mac.** They no longer carry extended-attribute headers,
   which printed many `LIBARCHIVE.xattr` warnings when unpacked on a Pi. Published
   packages are built on Linux and were not affected.
-- **Documentation pictures.** Retaken with fictional data after small fixes to App Store headings, the phone bars, dialog field spacing and the next backup time; the setup wizard pictures are unchanged.
+- **Documentation pictures.** Retaken with fictional data after small fixes to
+  App Store headings, the phone bars, dialog field spacing and the next backup
+  time; the setup wizard pictures are unchanged.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
   on installed boat computers.

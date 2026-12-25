@@ -248,8 +248,8 @@ def normalize(cached, profile=None):
         battery_tone = 'warning'
     elif battery_gaps:
         battery_tone = 'unknown'
-    elif primary and path_state(charge_path) == 'never':
-        battery_tone = 'neutral'  # no charge sensor, and no rule judges a voltage
+    elif banks and (not primary or path_state(charge_path) == 'never'):
+        battery_tone = 'neutral'  # no primary bank or charge sensor, and no rule judges a voltage
     else:
         battery_tone = 'normal'
     if missing_legacy_bank and history_seen is not False:

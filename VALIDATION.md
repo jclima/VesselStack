@@ -544,8 +544,9 @@ Twenty-one documentation screenshots, two of them new, show the 0.20.0 pages in
 a headless Chromium on a development Mac, with a local fixture and fictional
 sample data labelled “Sea Glass · Yanmar 3YM20 · Sample”. Most were taken at
 commit `fb8bffa`. The App Store, Home, backup result, restore, component update
-and display preview pictures were taken after the later visual fixes. The Settings picture was retaken after the save bar became solid. No boat
-computer was involved, and the 0.20.1 release in the update picture is made up.
+and display preview pictures were taken after the later visual fixes. The
+Settings picture was retaken after the save bar became solid. No boat computer
+was involved, and the 0.20.1 release in the update picture is made up.
 The setup wizard pictures were not retaken. In `docs/images/wizard-done.png` a
 local saved-message path was replaced with `vesselstack.env` before capture, so
 on a real installation the full path makes the two long commands wrap more than

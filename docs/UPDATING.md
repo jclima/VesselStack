@@ -805,11 +805,12 @@ with the rest of the stack. If you need a newer version sooner, you can update o
 running container that VesselStack manages. You choose the version yourself.
 VesselStack does not look for new component versions or install security updates automatically.
 
-Read the component’s official release notes first. For Home Assistant, choose a
-[Home Assistant Core release](https://github.com/home-assistant/core/releases) and
-check the breaking changes since your current version. In **Control Panel → Apps**,
-choose **Update version…** on the running component’s card (under **Other services** if it has no app entry). Check the configured
-version, enter the exact newer stable version and choose **Back up & update**.
+Read the component’s official release notes first. For Home Assistant, choose a [Home
+Assistant Core release](https://github.com/home-assistant/core/releases) and check the
+breaking changes since your current version. In **Control Panel → Apps**, choose **Update
+version…** on the running component’s card (under **Other services** if it has no app
+entry). Check the configured version, enter the exact newer stable version and choose
+**Back up & update**.
 
 Over SSH, run `sudo vesselstackctl component versions` first. Replace `VERSION` with
 the version you chose. Preview the change with `--plan`, then use `--yes` to apply it.

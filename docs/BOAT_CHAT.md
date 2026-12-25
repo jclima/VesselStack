@@ -183,9 +183,9 @@ The **Battery** card follows these rules, each reading judged by its own time:
 - A current charge below 20 % on the primary bank is always a warning, whatever else is missing.
 - A charge or voltage that a bank has never reported is left out, as long as that bank has another
   current reading. One that reported before and is now missing or old is unconfirmed.
-- If the primary bank has never reported a charge, no voltage is judged: the card shows the values,
-  says neither **Normal** nor anything else, and is not counted as a check. On a boat with nothing
-  else to check, the headline is **Nothing is being checked yet**.
+- If no primary bank is chosen, or the primary bank has never reported a charge, nothing is judged:
+  the card shows the values, says neither **Normal** nor anything else, and is not counted as a
+  check. On a boat with nothing else to check, the headline is **Nothing is being checked yet**.
 
 If the stored readings are dated ahead of the boat computer's clock, their age is unknown and
 nothing is shown as current.

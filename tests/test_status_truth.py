@@ -434,7 +434,7 @@ class BatteryCardTests(unittest.TestCase):
         {"id": "start", "path": "electrical.batteries.start", "label": "Start"}]}
     SOC, VOLTS = "capacity.stateOfCharge", "voltage"
 
-    def status(self, banks, readings, seen=()):
+    def status(self, banks, readings, seen=(), primary="house"):
         """readings: {(bank, suffix): (value, age in seconds)}; seen: (bank, suffix) reported before."""
         now = dt.datetime.now(dt.timezone.utc)
         values, stamps = {}, {}
@@ -444,7 +444,7 @@ class BatteryCardTests(unittest.TestCase):
         cached = {"cache": {"age_seconds": 5}, "ha_states": {}, "source_availability": {"home_assistant_configured": False},
                   "current_telemetry": {"values": values, "timestamps": stamps, "active_notifications": {}},
                   "status_history_seen": {f"battery:electrical.batteries.{b}.{s}": True for b, s in seen}}
-        profile = {**self.BANKS, "battery_banks": self.BANKS["battery_banks"][:banks]}
+        profile = {**self.BANKS, "battery_banks": self.BANKS["battery_banks"][:banks], "primary_battery_bank": primary}
         result = status_model.normalize(cached, profile)
         return result, next(c for c in result["cards"] if c["id"] == "battery")
 
@@ -501,6 +501,23 @@ class BatteryCardTests(unittest.TestCase):
         self.assertEqual(("neutral", 0, []), (card["tone"], result["reporting_count"], result["attention"]))
         self.assertIn("11.00 V", card["value"])
         self.assertNotEqual("No reported issues", result["condition"])
+
+    def test_without_a_primary_bank_no_charge_is_judged(self):
+        for charge in (80, 9):
+            with self.subTest(charge=charge):
+                result, card = self.status(1, {("house", self.SOC): (charge, 5), ("house", self.VOLTS): (12.4, 5)},
+                                           primary=None)
+                self.assertEqual(("neutral", 0, []), (card["tone"], result["reporting_count"], result["attention"]))
+                self.assertFalse(result["all_clear"])
+                self.assertIn(f"{charge} %", card["value"])
+
+    def test_without_a_primary_bank_a_gap_is_still_unconfirmed(self):
+        for name, readings, seen in (
+                ("old", {("house", self.SOC): (80, 3600), ("house", self.VOLTS): (12.4, 5)}, []),
+                ("seen then gone", {("house", self.VOLTS): (12.4, 5)}, [("house", self.SOC)])):
+            with self.subTest(name):
+                result, card = self.status(1, readings, seen, primary=None)
+                self.assertEqual(("unknown", 0), (card["tone"], result["reporting_count"]))
 
 
 class ClockBehindTests(unittest.TestCase):
