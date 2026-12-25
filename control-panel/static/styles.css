@@ -211,6 +211,7 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 #settings>.card{margin-top:1.25rem}
 #settings>.settings-secondary{margin-top:1rem}
 #other-services{margin-top:1.5rem}
+#backup-recovery-help p{margin:.6rem 0 .4rem}
 #other-services>h2{font-size:1.14rem}
 #equipment .row{align-items:flex-end}
 #equipment .row>label{margin-bottom:0}
@@ -355,7 +356,7 @@ details.sect>.body{padding:0 1.25rem 1.25rem}
 
 @media (min-width:900px){.settings .fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-/* updates & maintenance */
+/* updates & repair */
 .stack{display:grid;grid-template-columns:minmax(0,1fr);gap:1.25rem;max-width:52rem}.actions,.tri{grid-template-columns:minmax(0,1fr)}.group,.action .d{min-width:0}
 .ver-line{display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap}
 .ver-line .big{font:600 2rem var(--font-mono);color:var(--ink)}
@@ -386,7 +387,6 @@ details.sect>.body{padding:0 1.25rem 1.25rem}
 .equipment-add-disclosure>summary h2,.setup-integrations>summary h2{margin:0;font-size:1.2rem}
 .equipment-add-body,.setup-integrations-body{padding:0 1.25rem 1.25rem}
 .setup-integrations{margin-top:1.25rem}
-.maintenance-help{box-shadow:none}
 #maintenance .action{padding:.8rem 1rem;border-radius:.7rem}
 #maintenance .group{margin-bottom:1.25rem}
 #maintenance .group>h2{padding-bottom:.5rem;border-bottom:1px solid var(--line);font-size:1.1rem}
@@ -476,7 +476,6 @@ dialog .foot{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap;marg
 .card.flat{box-shadow:none}
 .card.flat p{margin:.3rem 0 .6rem}
 .stack.wide{max-width:56rem}
-.last-backup{font-weight:600;color:var(--secondary)!important}
 .pagehead p{max-width:46rem}
 .band .v{display:block}
 .band .v.plain::before{display:none}

@@ -76,18 +76,18 @@
       <nav class="tabs" aria-label="Control Panel sections">
         <div class="nav-group nav-group-primary" aria-label="Main">
           <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9H4zM9 20v-6h6v6"/></svg><span>Home</span></button>
+          <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
           <button id="tab-apps" data-tab="apps" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg><span>Apps</span></button>
-          <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
         </div>
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></summary>
           <div class="tabs-more-menu">
-            <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
+            <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
             <button id="tab-displays" data-tab="displays" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Displays</span></button>
             <button id="tab-settings" data-tab="settings" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19 12 2-1-1-3-2 .2a7 7 0 0 0-1.4-1.4L17 4l-3-1-1 2a7 7 0 0 0-2 0L10 3 7 4l.4 2.8A7 7 0 0 0 6 8.2L4 8l-1 3 2 1a7 7 0 0 0 0 2l-2 1 1 3 2-.2a7 7 0 0 0 1.4 1.4L7 20l3 1 1-2a7 7 0 0 0 2 0l1 2 3-1-.4-2.8a7 7 0 0 0 1.4-1.4L20 16l1-3-2-1a7 7 0 0 0 0-2z"/></svg><span>Settings</span></button>
             <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
             <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
-            <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Maintenance</span></button>
+            <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Repair</span></button>
           </div>
         </details>
       </nav>
@@ -353,22 +353,16 @@ sudo vesselstackctl display wifi</code>
             <p class="eyebrow" id="backup-recovery-title">Recovery</p>
             <p>Make a fresh backup before you roll back. Verify the copy you want, then choose Restore. You’ll lose settings and readings saved after that copy. Services restart and you may need your old sign-in.</p>
             <p class="small muted">Recovery controls are available only over the protected Control Panel connection or on the boat computer itself.</p>
-            <div id="backup-recovery-help" class="small muted">For older copies, see Maintenance for recovery commands.</div>
+            <div id="backup-recovery-help" class="small muted"><p>For older copies, use the boat computer and check the file first.</p>
+<code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
+sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
           </section>
         </div>
       </section>
 
       <section id="maintenance" class="tab-panel" hidden>
-        <div class="pagehead"><h1>Maintenance</h1><p>Occasional jobs. Each one says what it will do before it does it.</p></div>
+        <div class="pagehead"><h1>Repair</h1><p>Fix the software on this boat computer. Each job says what it will do before it does it.</p></div>
         <div class="stack wide">
-          <section class="group" aria-labelledby="g-backup"><h2 id="g-backup">Backup</h2>
-            <div class="actions">
-              <div class="action"><div class="d"><strong>Back up now</strong><span>Saves your settings and data to the backup folder. Services pause while the copy is made, so this can take a few minutes.</span><span id="maint-backup-last" class="last-backup"></span></div><div class="b"><button type="button" class="primary" data-action="backup">Back up now</button></div></div>
-              <div class="maintenance-help card small flat"><strong>Restoring from a backup</strong><p>Open <button type="button" class="quiet" data-tab-link="backups">Backup &amp; recovery</button> to verify a copy and see your recovery options. For older copies, use the boat computer and check the file first.</p>
-<code>sudo vesselstackctl verify-backup &lt;backup-file&gt;
-sudo vesselstackctl restore &lt;backup-file&gt; --yes</code></div>
-            </div>
-          </section>
           <section class="group" aria-labelledby="g-power"><h2 id="g-power">Start &amp; stop</h2>
             <div class="actions">
               <div class="action"><div class="d"><strong>Start all</strong><span>Starts every enabled service that is stopped.</span></div><div class="b"><button type="button" data-action="start">Start all</button></div></div>

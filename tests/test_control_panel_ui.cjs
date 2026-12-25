@@ -100,7 +100,12 @@ assert.equal((html.match(/id="sb-apply"/g) || []).length, 1, 'exactly one Apply 
 assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply card and old label are gone');
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
-['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Maintenance'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
+['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Repair'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
+// The phone dock is Home, Boat data, Apps, More; every old tab id stays, so links and hashes keep working.
+assert.deepEqual([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/data-tab="([a-z]+)"/g)].map((match) => match[1]), ["home", "setup", "apps"]);
+for (const id of ["home", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
+assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S]*<section id="maintenance"/, "restore commands live with Backups");
+assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
 assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"[\s\S]*id="band"/);

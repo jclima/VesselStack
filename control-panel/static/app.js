@@ -992,7 +992,7 @@ function renderBackups() {
   const title = failed ? "Last automatic backup failed" : ready ? "External drive connected"
     : s.mount === "system_disk" ? "Copies are on the boot disk" : s.message || "Check your backup drive";
   const recovery = { running: "Recovery in progress. Reconnect after services restart.",
-    attention: "Data restored. Homepage needs attention. Check services in Maintenance before using your dashboards.",
+    attention: "Data restored. Homepage needs attention. Check services in Apps before using your dashboards.",
     failed: "Recovery needs attention. Check the boat computer before trying again.",
     succeeded: "Last recovery completed. Check your apps and readings." };
   const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
@@ -2139,7 +2139,6 @@ function renderBand() {
     updateCell('[data-band-cell="backup"]', backup);
     updateCell('[data-band-cell="software"]', software);
   }
-  $("#maint-backup-last").textContent = backup.value;
   if (state.busy) setBusy(true);
 }
 
@@ -2171,7 +2170,7 @@ function componentCard(component) {
 
 const COMPONENT_MANAGER_ERROR = "VesselStack could not check this system. Try again, or restart the boat computer if it keeps happening.";
 const COMPONENT_MISSING_ERROR = "This system is not installed.";
-const COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Maintenance for the details.";
+const COMPONENT_PROBLEM_ERROR = "This system has a problem. Open Repair for the details.";
 function safeComponentDetail(value) {
   if (!value) return "";
   const text = String(value).trim();
@@ -2541,7 +2540,7 @@ async function readStatus(seq, session, controller) {
     $("#boat-name").textContent = data.boat_name || "";
     $("#home-title").textContent = data.boat_name || "Home";
     setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
-    setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Maintenance tab to use the new version." : "");
+    setNotice("restart-needed", data.restart_needed && !data.install_incomplete ? "A newer Control Panel is installed than the one running. Restart it from the Repair page to use the new version." : "");
     renderRemote(data.remote);
     renderUpdates();
     const wasOffline = state.connection === "disconnected";
