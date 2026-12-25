@@ -38,11 +38,11 @@ sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.19.1 release. To pin another version, replace `v0.19.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.20.0 release. To pin another version, replace `v0.20.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 After publication, download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -50,7 +50,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.19.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.20.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -64,7 +64,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.19.1
+sudo vesselstackctl update /opt/vesselstack-release/0.20.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -106,6 +106,39 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.20.0
+
+0.20.0 moves chats, feedback, maintenance tasks and equipment reporting history
+from `boat_memory.sqlite` to their own file, `boat_owner.sqlite`. The first start
+copies them once and leaves the older copy in place. An update from 0.19.0 or
+earlier also brings the [0.19.1 port checks](#upgrading-to-0191).
+
+- **Before.** Run `sudo vesselstackctl backup`, then
+  `sudo vesselstackctl verify-backup ARCHIVE` with the archive it names. Do not
+  skip the backup that the update takes. The copy needs free space of at least
+  twice the size of `boat_memory.sqlite`. Snapshots later use about 8 times the
+  size of the owner file. Note your tasks in **Trips & maintenance**.
+- **Verify.** `sudo vesselstackctl owner-data status` shows `State: ok`.
+  `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
+  Run `sudo vesselstackctl doctor` and compare your tasks.
+- **First snapshot.** The history indexer takes it. To ask for a run now, use
+  `sudo systemctl start vesselstack-telemetry-indexer.service`. Until a snapshot
+  exists, `doctor` warns. None are taken while `TELEMETRY_INDEXER_ENABLE=false`.
+  Snapshots are on the same disk and do not replace backups.
+- **If the copy does not finish.** `/health` shows `not_imported`, Boat Chat
+  answers without history, and maintenance is shown as unavailable. Check the
+  Boat Chat log and free space. It tries again at the next start.
+- **Rollback.** The installer refuses downgrades. [Restore the pre-update
+  backup](#rollback). The restored system does not show anything added or changed
+  after that backup, and chats are not moved between releases. The replaced
+  folders are kept as `*.pre-restore-STAMP`; nothing merges them back. A later
+  upgrade copies the restored records again.
+- **Validation status.** The upgrade, rollback, snapshots and recovery have not
+  been run on a Raspberry Pi. See the
+  [validation record](../VALIDATION.md#0200-release-validation).
+
+See [Owner data](BOAT_CHAT.md#owner-data) for the states and recovery steps.
 
 ### Upgrading to 0.19.1
 

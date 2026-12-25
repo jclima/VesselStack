@@ -5,19 +5,9 @@ Semantic Versioning.
 
 ## Unreleased
 
-- **Owner data snapshots and recovery.** The history indexer keeps daily
-  snapshots of `boat_owner.sqlite` on the same disk; they do not replace
-  backups. New: `vesselstackctl owner-data status` and
-  `vesselstackctl owner-data recover`. `doctor` checks the file, and backups
-  warn when it is damaged or missing.
-  - **Operational impact:** disk space of about 8 times the owner file.
-    Snapshots can hold cleared chats while they are kept. `doctor` fails on a
-    damaged or missing owner file.
-  - **Verify:** `sudo vesselstackctl owner-data status` shows `State: ok` and a
-    snapshot.
-  - **Rollback:** reinstall the previous release. The snapshots stay on disk.
-- **Undated maintenance tasks.** A task without a due date can be ticked off and
-  edited again instead of being rejected.
+No unreleased changes.
+
+## 0.20.0 - 2026-12-24
 
 - **Owner data has its own file.** Chats, feedback, maintenance tasks and
   equipment reporting history move from `boat_memory.sqlite` to
@@ -27,11 +17,23 @@ Semantic Versioning.
   - **Operational impact:** a one-time copy at the first start, needing free
     space of at least twice the size of `boat_memory.sqlite`. The older rows
     stay for now. While the owner file is unavailable, chat answers without
-    history and maintenance cannot be saved.
+    history and maintenance cannot be saved. Take a backup before upgrading and
+    do not skip the update backup.
   - **Verify:** `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows
-    `"state": "ok"`.
-  - **Rollback:** reinstall the previous release. It shows the older copy.
-    Chats are not moved between releases.
+    `"state": "ok"`, and your tasks are listed.
+  - **Rollback:** see **Upgrade and rollback** below.
+- **Owner data snapshots and recovery.** The history indexer keeps daily
+  snapshots of `boat_owner.sqlite` on the same disk; they do not replace
+  backups. New: `vesselstackctl owner-data status` and
+  `vesselstackctl owner-data recover`. `doctor` checks the file, and backups
+  warn when it is damaged or missing.
+  - **Operational impact:** disk space of about 8 times the owner file.
+    Snapshots can hold cleared chats while they are kept. `doctor` fails on a
+    damaged or missing owner file, and may warn until the first snapshot exists.
+  - **Verify:** `sudo vesselstackctl owner-data status` shows `State: ok` and a
+    snapshot.
+- **Undated maintenance tasks.** A task without a due date can be ticked off and
+  edited again instead of being rejected.
 - **Your boat only in Boat Chat history.** Boat Chat and
   `scripts/cruise-efficiency.py` now ignore readings in InfluxDB that the Signal
   K plugin did not mark as your own boat (`self` = `true`). Pitch, roll and yaw
@@ -41,7 +43,6 @@ Semantic Versioning.
     targets, stop mixing them in. Home Assistant history is not affected.
   - **Verify:** ask Boat Chat for your speed over ground for yesterday and
     compare it with your instruments or log.
-  - **Rollback:** reinstall the previous release.
 - **Ontology.** `docs/ONTOLOGY.md` documents the concepts, stores, units and
   open design decisions.
 - **Alerts bucket name.** When `INFLUXDB_RAW_BUCKET` is missing, the alerts job
@@ -57,8 +58,15 @@ Semantic Versioning.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
   on installed boat computers.
-- **Upgrade and rollback.** No action is needed on upgrade. To roll back,
-  reinstall the previous release.
+- **Upgrade and rollback.** The upgrade copies your records once, as described
+  above. The other changes need no action. The installer refuses downgrades, so
+  you cannot reinstall 0.19.x over 0.20.0. To go back, restore the backup taken
+  before the upgrade. The restored system does not have anything added or
+  changed after that backup, and chats are not moved between releases. See the
+  [upgrade guide](docs/UPDATING.md#upgrading-to-0200).
+- **Validation status.** Automated checks only. The upgrade, rollback, snapshot
+  and recovery have not been run on a Raspberry Pi. See
+  [validation](VALIDATION.md#0200-release-validation).
 
 ## 0.19.1 - 2026-12-23
 

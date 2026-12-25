@@ -1,25 +1,70 @@
 # Validation
 
-## Unreleased: owner data snapshots and recovery
+## 0.20.0 release validation
 
-Python tests on macOS cover snapshot content during a write, the daily limit and
-clock jumps, retention, a damaged source, low disk space, failures at each step,
-every recovery refusal, interruption at each recovery step followed by a second
-run, the restart of services, the `doctor` and backup results, and undated
-tasks. The shell functions run there with stand-ins for `systemctl`.
-`tests/test-lifecycle.sh`, which runs `owner-data recover`, a backup and a
-restore of the owner files, and `tests/test-build-package.sh` passed in a local
-Ubuntu 24.04 container with stand-ins for Docker and `systemctl`. Not run: a
-snapshot, recovery, backup or restore on a Raspberry Pi, and real power loss.
+**Owner data snapshots and recovery.** Python tests on macOS cover snapshot
+content during a write, the daily limit and clock jumps, retention, a damaged
+source, low disk space, failures at each step, every recovery refusal,
+interruption at each recovery step followed by a second run, the restart of
+services, the `doctor` and backup results, and undated tasks. The shell functions
+run there with stand-ins for `systemctl`. `tests/test-lifecycle.sh`, which runs
+`owner-data recover`, a backup and a restore of the owner files, passed in a
+local Ubuntu 24.04 container with stand-ins for Docker and `systemctl`.
 
-## Unreleased: owner data file
+**Owner data file.** Python tests on macOS cover the one-time copy, failures at
+each step, two processes copying at once, low disk space, damaged and missing
+files, rows written by an older release, and the degraded service. The recovery
+commands in `docs/BOAT_CHAT.md` were checked against the code and a test, not
+typed on a Pi.
 
-Python tests on macOS cover the one-time copy, failures at each step, two
-processes copying at once, low disk space, damaged and missing files, rows
-written by an older release, and the degraded service. Not run: a Raspberry Pi
-upgrade, rollback or recovery, and the Linux clean-install and lifecycle shell
-suites outside CI. The recovery commands in `docs/BOAT_CHAT.md` were checked
-against the code and a test, not typed on a Pi.
+**GitHub CI.** The `test`, `service-integration`, `displays-esphome-config` and
+`readme-policy` jobs passed on the last feature pull request (#113). CI results
+for the release change itself are on its pull request.
+
+**Release preparation.**
+RELEASE_CHECKS
+
+**Downgrade.** `scripts/migrate.sh --check` refuses 0.19.0 over a recorded 0.20.0,
+so going back means restoring the pre-update backup.
+
+**Not run.** The upgrade from 0.19.x, the rollback by restore, a snapshot,
+recovery or backup on a Raspberry Pi, a fresh install, an offline upgrade, real
+power loss, Home Assistant hardware and any boat.
+
+### Needs a Raspberry Pi
+
+Run on a test Pi, never first on the boat. Build and install the candidate as in
+[DEPLOYMENT.md](docs/DEPLOYMENT.md#2-cut-and-build) sections 2 and 3, using the
+0.20.0 names.
+
+- [ ] Start on 0.19.x. Add a few maintenance tasks. Record the number of tasks in
+  **Trips & maintenance**, including completed ones.
+- [ ] `sudo vesselstackctl backup`, then `sudo vesselstackctl verify-backup ARCHIVE`.
+  Keep this archive.
+- [ ] Install the candidate with `sudo vesselstackctl update RELEASE_DIR`.
+- [ ] The task count and contents match.
+- [ ] `curl -s http://127.0.0.1:8765/health | jq .owner_store` shows `"state": "ok"`.
+- [ ] `sudo vesselstackctl owner-data status` shows `State: ok`.
+- [ ] `sudo vesselstackctl doctor` passes. Note any snapshot warning.
+- [ ] Add a task without a due date, tick it off, untick it and change it with
+  **Notes**.
+- [ ] After the history indexer runs
+  (`sudo systemctl start vesselstack-telemetry-indexer.service` asks for a run),
+  `owner-data status` lists a snapshot and `doctor` no longer warns about it.
+- [ ] `sudo systemctl restart vesselstack-chat.service`, then `sudo reboot`. Tasks
+  remain, and `owner-data status` still shows `State: ok`.
+- [ ] Optional, recovery rehearsal (test Pi only): stop the writers and move
+  `boat_owner.sqlite` with its side files aside, as in steps 1 and 2 of
+  [Recover by hand or from a backup](docs/BOAT_CHAT.md#recover-by-hand-or-from-a-backup).
+  Leave `boat_owner.created`. Run `sudo vesselstackctl owner-data recover`, then
+  the same with `--yes`. Check the tasks, then `sudo vesselstackctl doctor`.
+- [ ] Optional, rollback rehearsal (test Pi only): `sudo vesselstackctl restore
+  ARCHIVE --yes` with the pre-update archive. Expect 0.19.x, without anything
+  added after the backup.
+
+Before testing the draft release assets on the same Pi, restore the pre-update
+backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
+by the 0.20.0 installer.
 
 ## 0.19.1 release validation
 

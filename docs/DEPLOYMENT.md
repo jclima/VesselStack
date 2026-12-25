@@ -23,9 +23,9 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.19.1.** See the [release notes](../CHANGELOG.md#0191---2026-12-23),
-[upgrade guide](UPDATING.md#upgrading-to-0191) and
-[validation record](../VALIDATION.md#0191-release-validation). Physical lab,
+**VesselStack 0.20.0.** See the [release notes](../CHANGELOG.md#0200---2026-12-24),
+[upgrade guide](UPDATING.md#upgrading-to-0200) and
+[validation record](../VALIDATION.md#0200-release-validation). Physical lab,
 phone, Home Assistant and boat checks remain pending.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
