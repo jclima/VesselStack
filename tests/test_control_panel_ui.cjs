@@ -2213,7 +2213,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   {
     ui.lock(true); await tick();
     const marks = new Set();
-    node('#home').classList = { toggle(name, on) { if (on) marks.add(name); else marks.delete(name); }, add() {}, remove() {}, contains: (name) => marks.has(name) };
+    node('#app').classList = { toggle(name, on) { if (on) marks.add(name); else marks.delete(name); }, add() {}, remove() {}, contains: (name) => marks.has(name) };
     node('#app').hidden = false; node('#home').hidden = false; context.document.hidden = false;
     ui.state.token = 'home-token'; ui.state.bootId = null;
     const status = (name) => ({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, boot_id: 'b1', boat_name: name, backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) } });
@@ -2235,15 +2235,19 @@ ui.state.configApply = null; ui.updateConfigStatus();
     older.resolve(ok(status('Older'))); await slow; await tick();
     assert.equal(node('#boat-name').textContent, 'Newer', 'a slow older reply never overwrites a newer one');
 
+    fetchImpl = async () => ok({ state: 'attention', items: [{ label: 'Boat watch', reason: 'Anchor: drift 41 ft', severity: 'warning' }], age_seconds: 5 });
+    await ui.loadBoatStatus(true);
     fetchImpl = async () => { throw new TypeError('offline'); };
     await ui.refreshStatus();
     assert.equal(node('#headline').hidden, false);
     assert.equal(node('#headline-title').textContent, "Can't reach your boat");
+    assert.deepEqual(node('#headline-rows').children.map((row) => row.textContent), ['Last known: Boat watchAnchor: drift 41 ft'], 'a warning does not vanish with the link');
     assert.match(node('#headline-detail').textContent, /^Showing what we knew at \d{1,2}:\d{2}.*\.$/);
     assert.ok(marks.has('offline'), 'Home is marked offline');
     assert.match(node('#band').innerHTML, /Last known: Last backup/);
     assert.doesNotMatch(node('#band').innerHTML, /class="v good"/, 'nothing is green while the boat cannot be reached');
-    assert.match(css, /#home\.offline \.status[^{]*\{color:var\(--muted\)\}/);
+    assert.match(css, /#app\.offline \.status,[^{]*\{color:var\(--muted\)/);
+    assert.match(css, /#app\.offline \.backup-status \.status-dot\{background:var\(--muted\)\}/);
 
     const timers = [];
     const realTimeout = context.setTimeout;

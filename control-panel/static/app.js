@@ -1061,15 +1061,16 @@ function renderBackups() {
     const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
-    return `<article class="backup-row"><div><strong>${label}</strong>
+    return `<article class="backup-row" data-copy="${id}"><div><strong>${label}</strong>
       <span class="small muted">${escapeHtml(backupDate(item.created_at))} · ${escapeHtml(backupBytes(item.size_bytes))} · ${item.location === "drive" ? "External drive" : "This computer"}</span>
       ${verified ? '<span class="backup-verified">✓ Verified</span>' : ""}</div>
       <div class="backup-row-actions">
-        ${item.restorable === true ? button("restore-open", "Restore…") : ""}
+        ${item.restorable === true ? `<button type="button" data-backup-action="restore-open" data-backup-id="${id}">Restore…</button>` : ""}
         ${data.secure ? `<details class="backup-more"><summary>More</summary><div>${button("verify", verified ? "Verify again" : "Verify")}${button("download", "Download")}${button("delete", "Delete")}</div></details>` : ""}</div>
       ${state.backups.restore?.id === String(item.id) ? restoreFlow(state.backups.restore, data.secure) : ""}
       ${!item.restorable ? '<span class="small muted">Restore this copy from the boat computer.</span>' : ""}</article>`;
   }).join("");
+  focusRestore();
   if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
 }
@@ -1080,7 +1081,7 @@ function restoreFlow(flow, secure) {
   const button = (action, text, kind = "") => `<button type="button" class="${kind}" data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
   const steps = {
     check: ["Checking this copy…", ""],
-    failed: ["The check did not finish. Keep your other copies.", button("restore-open", "Check again", "primary")],
+    failed: ["This copy could not be checked, or did not pass. Keep your other copies.", button("restore-open", "Check again", "primary")],
     backup: ["This copy passed its check. Next, back up the boat as it is now.", button("restore-backup", "Back up now", "primary")],
     backing: ["Making a fresh backup. Services pause while it runs.", ""],
     confirm: ["Fresh backup made. Restoring replaces newer settings, passwords and readings.", button("restore", "Restore this copy", "danger solid")],
@@ -1088,8 +1089,16 @@ function restoreFlow(flow, secure) {
   const [text, action] = secure ? steps[flow.step] || steps.check
     : ["Restore is not available on this connection, because it is not protected. Open the secure Control Panel on boat Wi-Fi.",
       '<button type="button" class="primary" data-tab-link="settings" data-anchor="secure-app-access">Set up secure access</button>'];
-  return `<div class="restore-flow" role="status">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}<p>${text}</p>
+  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}<p>${text}</p>
     <p class="restore-actions">${action}${button("restore-cancel", "Cancel")}</p></div>`;
+}
+
+// Redrawing the list drops keyboard focus; give it back to the flow unless the person has moved elsewhere.
+function focusRestore(selector = ".restore-flow [data-backup-action]:not([data-backup-action=\"restore-cancel\"]), .restore-flow") {
+  const active = document.activeElement;
+  if (active && active !== document.body && !$("#backup-history").contains?.(active)) return;
+  if (selector.startsWith(".restore-flow") && !state.backups.restore) return;
+  $("#backup-history").querySelector?.(selector)?.focus?.();
 }
 
 async function openRestore(id) {
@@ -1178,8 +1187,10 @@ async function backupDownload(id) {
 }
 async function backupAction(action, id = "") {
   if (action === "restore-cancel") {
+    const chosen = state.backups.restore?.id;
     state.backups.restore = null;
     renderBackups();
+    if (chosen) focusRestore(`[data-backup-action="restore-open"][data-backup-id="${chosen}"]`);
     return;
   }
   if (state.backups.working || state.busy || state.saving) return;
@@ -2741,10 +2752,16 @@ const UNAVAILABLE = {
 const SEVERITY_RANK = { warning: 0, unknown: 1, notice: 2 };
 const updatedAgo = (seconds) => (seconds < 60 ? "just now" : `${Math.floor(seconds / 60)} min ago`);
 
+const boatItems = (data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => item && typeof item === "object")
+  .map((item) => ({ label: String(item.label || "Boat check"), reason: String(item.reason || ""),
+    severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
+  .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+
 // The one answer at the top of Home. Only a current "clear" reply is ever shown as clear.
 function headlineView(now = Date.now()) {
   if (state.connection === "disconnected") {
-    return { tone: "offline", title: "Can't reach your boat", retry: true, help: connectionHelp(),
+    const rows = boatItems(boat.data).slice(0, 3).map((item) => ({ ...item, label: `Last known: ${item.label}`, severity: "unknown" }));
+    return { tone: "offline", title: "Can't reach your boat", retry: true, help: connectionHelp(), rows,
       detail: state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "" };
   }
   const unavailable = (code) => {
@@ -2764,10 +2781,7 @@ function headlineView(now = Date.now()) {
   const known = Number.isFinite(data.age_seconds) && data.age_seconds >= 0;
   const age = (known ? data.age_seconds : 0) + elapsed;
   const current = age * 1000 < FRESH_MS;
-  const items = (Array.isArray(data.items) ? data.items : []).filter((item) => item && typeof item === "object")
-    .map((item) => ({ label: String(item.label || "Boat check"), reason: String(item.reason || ""),
-      severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const items = boatItems(data);
   const updated = current ? `Updated ${updatedAgo(age)}.` : `Last known, checked ${updatedAgo(age)}.`;
 
   if (data.state === "clear" && !items.length && known && current) {
@@ -2870,7 +2884,7 @@ function renderServiceLine() {
 }
 
 function renderHome() {
-  $("#home").classList.toggle("offline", state.connection === "disconnected");
+  $("#app").classList.toggle("offline", state.connection === "disconnected");
   renderHeadline();
   renderServiceLine();
   if (state.status) renderBand();

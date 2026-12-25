@@ -166,7 +166,9 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 .headline .headline-actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.8rem}
 .headline .headline-actions:not(:has(button:not([hidden]))){display:none}
 #app:has(#home:not([hidden])) [data-notice="offline"],body:has(#app:not([hidden]) #home:not([hidden])) #retry{display:none}
-#home.offline .status,#home.offline .first-run-step .status{color:var(--muted)}
+#app.offline .status,#app.offline .first-run-step .status,#app.offline .check .mark,#app.offline .chip.good,#app.offline .secure-status{color:var(--muted);border-color:var(--line)}
+#app.offline .check .mark,#app.offline .chip.good{background:var(--panel-2)}
+#app.offline .backup-status .status-dot{background:var(--muted)}
 #home .measurement-card{background:var(--ink);color:var(--panel)}
 #home .measurement-card h2{font-size:1.05rem;color:var(--panel);font-family:var(--font-body);font-weight:650;text-transform:none;letter-spacing:0}
 #home .measurement-card .quiet{color:var(--panel);border-color:transparent;font-weight:650;white-space:nowrap}
@@ -861,6 +863,6 @@ body:has(#app:not([hidden])) .quiet-footer{padding-left:220px}
 @media (prefers-color-scheme:dark){
   #app>.tabs button.active,#app>.tabs .tabs-more>summary.active{color:var(--ink)}
 }
-#home.offline .reading-state,#home.offline .measurement-value span{color:inherit}
+#app.offline .reading-state,#app.offline .measurement-value span{color:inherit}
 #pair-result a{display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere;word-break:break-all}
 #setup summary{min-height:44px}
