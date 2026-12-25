@@ -6073,6 +6073,8 @@ def experience_insights() -> dict[str, Any]:
     ais = cached["ais"] if snapshot_ais else current_ais_context(limit=12)
     # Target ages in a stored snapshot were measured when it was taken.
     snapshot_age = safe_float((cached.get("cache") or {}).get("age_seconds")) if snapshot_ais else 0.0
+    if snapshot_ais and (cached.get("cache") or {}).get("future_timestamp"):
+        snapshot_age = None  # dated ahead of this clock: target ages cannot be told
     nearby = []
     for target in ais.get("targets", []):
         row = {key: target.get(key) for key in ("id", "name", "distance_nm", "bearing_deg", "speed_kn", "course_deg", "position_age_minutes", "position_stale") if target.get(key) is not None}

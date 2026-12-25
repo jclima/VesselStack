@@ -336,6 +336,10 @@ const tests = {
     assert.match(text, /position 40 min ago +Old/);
     assert.match(text, /position age not reported/);
     assert.match(text, /From readings saved under 1 min ago/);
+    app.replies['/api/insights'] = () => ({body: {status: status({age_seconds: null}), alerts: [], maintenance: [], ais: {targets: []},
+      position: {label: '0.00000, 0.00000', age_seconds: null, stale: true}}});
+    await app.ui.loadInsights();
+    assert.match(content.textContent, /When these readings were saved is unknown\./);
   },
   async 'your position shows the age of its own fix'() {
     const app = await show();

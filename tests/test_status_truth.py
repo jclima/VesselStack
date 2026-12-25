@@ -151,6 +151,15 @@ class StatusTruthTests(unittest.TestCase):
         self.assertTrue(shown["position_stale"])
         self.assertEqual(0.5, target["position_age_minutes"])  # the cached snapshot is not changed
 
+    def test_ais_from_a_snapshot_dated_ahead_has_no_age_and_is_old(self):
+        target = {"id": "sample", "distance_nm": 0.4, "position_age_minutes": 0.5, "position_stale": False}
+        cached = snapshot(age=0, profile_fingerprint=RUNTIME["fingerprint"],
+                          ais={"targets": [target], "target_count": 1})
+        cached["cache"]["future_timestamp"] = True
+        shown = self.insights(cached)["ais"]["targets"][0]
+        self.assertNotIn("position_age_minutes", shown)
+        self.assertTrue(shown["position_stale"])
+
     def insights(self, cached):
         with mock.patch.object(app.telemetry_cache, "get_summary", return_value=cached), \
                 mock.patch.object(app, "last_trip_window", return_value=None), \

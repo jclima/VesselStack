@@ -202,7 +202,7 @@ unconfirmed item appears or gets worse, not each time a number in it changes.
 | `attention` | Items, most urgent first, each with `label`, `value`, `reason`, `severity` and often `prompt`. `severity` is `warning` (boat fault), `unknown` (could not be read, or old) or `notice` (overdue maintenance, or a Signal K `alert` notification). Signal K rows also list each notification in `alarms` |
 | `reporting_count` | Checks reporting current data: `ok` or `warning` alerts, plus cards whose `tone` is `ok`, `normal` or `warning` other than **Boat** (already an alert) and **Watch mode** (a setting, not a check). 0 when the data is not current. Readable notifications with nothing active are not counted |
 | `warning_count`, `unavailable_count`, `notice_count` | Number of `attention` items of each severity |
-| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot (`null` if there is none); `current`, `outdated` or `unavailable` |
+| `age_seconds`, `observed_at`, `freshness` | Age in seconds and Unix time of the snapshot; `current`, `outdated` or `unavailable`. Both are `null` if there is none; the age is also `null` when the snapshot is dated ahead of the clock |
 
 `reason` can quote a Signal K notification message, so treat it as text, not markup. The Telegram
 answer carries only the headline and never the reasons. An alarm or bilge `on` from an outdated
