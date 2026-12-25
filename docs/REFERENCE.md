@@ -2679,7 +2679,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 - **Signal K data stale**: no own-vessel point newer than `ALERT_STALE_DATA_MINUTES` (the query looks
   back at most 60 minutes; the newest point time is remembered for longer limits). Checked only
   when the managed Signal K data path is in use (`SIGNALK_MODE` docker or native with
-  `SIGNALK_DATAPATH_AUTOCONFIG=true`).
+  `SIGNALK_DATAPATH_AUTOCONFIG=true`). After a start, a new stale-data message also waits until the boat
+  computer has been up for `ALERT_STALE_DATA_MINUTES`.
 - **Bilge** and **shore power** (need the entity keys): polls the Home Assistant REST API
   with the `HOME_ASSISTANT_TOKEN` already used by Boat Chat. Bilge alerts on the first poll
   that reads `on` (no hold-down); shore power alerts after `off` for 60 seconds. **An offline
@@ -2714,7 +2715,9 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   failing). One message is sent, the heartbeat fails, and "Alert storage is working again." follows after
   5 minutes of successful saves. Meanwhile a copy of the records is kept in memory in
   `/run/vesselstack-alerts` (mode 0700, lost at reboot), so holds and repeats carry on. If that cannot be
-  written either, nothing is remembered between runs: holds are skipped, the bilge alarm is sent on every
+  written either, nothing is remembered between runs: holds on readings are skipped, the two "not reporting"
+  messages that need a remembered start time (battery never reported, sensor cannot be read) are not sent,
+  the bilge alarm is sent on every
   run while on, other messages only in roughly one run in each 15 minutes (they can be late, repeated or,
   if the timer drifts past the slot, missed until the next one), and "off again" is not sent.
 - **Stack component down** (3 minute hold-down): HTTP probes of InfluxDB (`/health`), Home
@@ -2733,7 +2736,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   then wait for the recovery message.
 - **Restart pending** (`resume-pending`): the resume record (see [Resuming after an interrupted backup or restart](#resuming-after-an-interrupted-backup-or-restart))
   is older than 15 minutes. The message is "VesselStack was stopped by an interrupted backup or restart and has not
-  been started again. Run: sudo vesselstackctl resume". It fails the heartbeat, stays quiet while a backup runs and
+  been started again. Run: sudo vesselstackctl resume". A new message also waits until the boat computer has
+  been up for 15 minutes. It fails the heartbeat, stays quiet while a backup runs and
   sends a recovery message when the record is gone.
 - **Faults inside the alert run**: a malformed HTTP reply counts as a failed check, each check is guarded so one
   fault cannot stop the others, and a faulted run reports `last_run_ok` false.
@@ -2744,7 +2748,8 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
 - **External heartbeat** (optional): every run sends a GET to `ALERT_HEARTBEAT_URL`, and to
   `<url>/fail` (appended to the path, query kept) when a component-down alert has passed its hold-down, a held
   credentials-rejected alert (Home Assistant or InfluxDB token) is active, a Telegram
-  delivery failed in this run, or alerts are on but no bot token or chat id is configured
+  delivery failed in this run, the alert records could not be saved on the data disk, or alerts are on but no
+  bot token or chat id is configured
   (healthchecks.io style), so a dead or offline boat is noticed from outside. A running backup
   is not a problem and still sends the success ping.
 

@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -1237,6 +1238,37 @@ class StorageFailureTests(unittest.TestCase):
         with self.full_disk(), mock.patch.object(alerts.os, "open", read_only), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(alerts.main(["run"], env, h.io), 0)
         self.assertEqual(self.count(h, "Alert storage is failing"), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_real_save_failure_falls_back_and_recovers(self):
+        h = self.harness(ALERT_BATTERY_LOW_V="12.0")
+        env = {**settings(**h.extra), "VESSELSTACK_DATA": str(h.dir)}
+        err = io.StringIO()
+
+        def run(times):
+            for _ in range(times):
+                h.io.clock += 60
+                h.io.up += 60
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(alerts.main(["run"], env, h.io), 0)
+
+        run(1)
+        directory, fallback = h.state_path.parent, h.dir / "run" / "state.json"
+        h.io.voltage = 11.0
+        directory.chmod(0o500)                                # the real open of state.json.tmp now fails
+        self.addCleanup(directory.chmod, 0o700)
+        run(10)
+        self.assertTrue(fallback.exists())
+        self.assertEqual(self.pings(h)[-1], HEARTBEAT + "/fail")
+        self.assertEqual(self.count(h, "is low"), 1)
+        self.assertEqual(self.count(h, "Alert storage is failing"), 1)
+        directory.chmod(0o700)
+        run(7)
+        self.assertFalse(fallback.exists())
+        self.assertEqual(self.pings(h)[-1], HEARTBEAT)
+        self.assertEqual(self.count(h, "Alert storage is working again"), 1)
+        self.assertEqual(self.count(h, "is low"), 1)
+        self.assertEqual(len(h.texts()), 3)
 
     def test_unit_keeps_the_runtime_directory(self):
         unit = (ROOT / "systemd" / "vesselstack-alerts.service.in").read_text()
