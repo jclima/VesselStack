@@ -141,20 +141,41 @@ The header shows **Checking…** while Boat Chat checks the connection.
 - **Limited data** means some readings are unavailable or out of date.
 - **Status outdated** means the last status is over 10 minutes old or its age is unknown.
 - **Offline** means Boat Chat cannot reach the service.
+- **Unavailable** means the service answered the status check with an error.
+
+On a phone the header leaves out the description line. Controls are at least 44 px to touch and
+labels at least 13 px.
 
 **Overview** opens first. It shows only readings you have set up. Expand
 “N more readings can be set up.” to see their names. Open **Boat data** in
-the Control Panel to set them up. Choose **Refresh** for a new check.
+the Control Panel to set them up.
 
-- **Nothing needs attention** tells you what the check covered. For example,
-  with fictional data, “Based on 3 readings. Boat Chat only knows about what is set up.”
-- A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`,
-  always shows **Needs attention**. So do overdue maintenance jobs, listed after boat faults.
-- **Status incomplete** means something could not be read (including Signal K notifications, the
-  bilge check or the maintenance list), readings are old, or no check is reporting.
-- **Nothing is being checked yet** means you need to set up checks first.
-- **Not reporting** means equipment sent readings before and has gone quiet.
-  **Needs attention** appears only when there is something to check.
+While the page is visible, Overview checks the boat again every 60 seconds, and when you return
+to it. It stops while the page is hidden. Choose **Refresh** to check now. A slow old reply never
+replaces a newer one.
+
+If the boat cannot be reached, Overview says **Can't reach your boat**, shows what it knew and
+when, marks readings **Last known** and offers **Retry now**. Nothing is shown in green. A reading
+set older than 10 minutes is also marked **Last known**.
+
+Overview has one headline, with the list of what needs attention above the reading cards.
+
+| Headline | Meaning |
+|---|---|
+| **Nothing needs attention** | The only green state: the server reports `all_clear` and the data is no older than 10 minutes. For example, with fictional data, “Based on 8 checks. Updated just now.” |
+| **2 things need attention** | Every item in the list is counted, as the Control Panel counts them |
+| **Some checks are not reporting** | Something could not be read, readings are old, or no check is reporting |
+| **Nothing is being checked yet** | Set up checks first. The server says how |
+| **Checking your boat…** | The first check is still running |
+| **Boat checks are unavailable** | The server answered with an error |
+| **Can't reach your boat** | No answer from the server |
+
+Each row shows what it is and why. **Explain** asks about it when the server supplies a question.
+An overdue-job row has **Open jobs**. The colour follows the most severe item: a boat fault
+(`warning`) is amber, a notice such as an overdue job is not, and unconfirmed items are neutral.
+A warn, alarm or emergency Signal K notification, or a configured bilge check that is `on`, always
+needs attention. **Not reporting** means equipment sent readings before and has gone quiet. Screen
+readers hear the headline when it changes, not at every refresh.
 
 #### Status fields (`GET /api/status`)
 
@@ -173,18 +194,26 @@ snapshot stays `warning`, and its reason says it was so at the last update.
 
 Open **System status** for details. The checks include **Boat health**,
 **Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**
-you can choose **Prepare for an outing**, **Review my last trip** or **Trips & maintenance**.
+you can choose **Prepare for an outing**, **Review my last trip** or **Trips & jobs**.
 
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
-  Explain, Diagnose and Checklist. **Ask** sends, **Cancel** stops a running request (requests
-  time out after 3 minutes), and **Clear** is a two-step action that confirms before it clears
-  the conversation.
+  Explain, Diagnose and Checklist. **Ask** sends and **Cancel** stops a running request (requests
+  time out after 3 minutes). **Options**, beside **Ask**, holds **Answer style** and **Clear**. To
+  clear a conversation, press **Clear**, then press **Confirm clear** within 5 seconds. Closing
+  the menu cancels. An empty conversation clears at once. When an answer arrives, the page shows its beginning,
+  unless you have scrolled elsewhere while waiting.
 
-- **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
-  **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
-  trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
-  do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form.
+- **More** holds **Connect** or **Manage connection**, **Trips & jobs**, **Questions**, **About** and
+  **Settings**. **Trips & jobs** lists maintenance jobs (overdue first), the
+  last trip, nearby vessels and your own position. Each vessel shows the age of its position, with
+  **Old** on a stale one. **Your position** shows the age of your own position fix, from the older of
+  its latitude and longitude times, with **Old** when it is more than 10 minutes old. It says
+  **Position age not reported** when a time is missing, unreadable or in the future. It also shows
+  the age of the saved readings. If maintenance records cannot be read, it says so
+  instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
+  **Questions** lists what Boat Chat can
+  do. Under each answer, **Helpful** records feedback. **Not right** asks
+  whether something is missing or wrong, with an optional note.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
   your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in
@@ -773,4 +802,4 @@ History from the Signal K buckets counts only your own boat: points marked `self
   when tasks cannot be read.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
-- **Browser alerts.** Alerts work only while the page is open. They are not an alarm.
+- **Browser alerts.** Turn them on under **Settings**. Alerts work only while the page is open. They are not an alarm.

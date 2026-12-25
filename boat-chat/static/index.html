@@ -19,7 +19,7 @@
             <p>Ask questions about your boat, answered from its own recorded data.</p></div>
           </div>
           <div class="header-actions">
-            <div class="status-stack" aria-live="polite" aria-label="Connection status">
+            <div class="status-stack" aria-label="Connection status">
               <div id="status" class="status" hidden>Starting</div>
             </div>
             <div class="view-toggle" role="group" aria-label="View">
@@ -30,7 +30,7 @@
               <summary aria-label="More actions">More</summary>
               <div class="more-items">
                 <button id="connect-open" type="button" hidden>Connect</button>
-                <button id="insights-open" type="button">Boat Hub</button>
+                <button id="insights-open" type="button">Trips &amp; jobs</button>
                 <button id="capabilities-open" type="button">Questions</button>
                 <button id="about-open" type="button">About</button>
                 <button id="settings-open" type="button">Settings</button>
@@ -48,22 +48,22 @@
           <button data-prompt="What can you help me with?">What can I ask?</button>
         </div>
 
-        <section id="owner-overview" class="owner-overview" data-connection="disconnected" aria-label="Boat overview">
-          <div id="signed-out-card" class="signed-out-card"><p>Connect to see your boat.</p><button id="owner-connect" type="button">Connect</button></div>
-          <div class="overview-heading"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Connect to your boat</h2></div></div>
+        <section id="owner-overview" class="owner-overview" data-connection="loading" aria-label="Boat overview">
+          <div id="signed-out-card" class="signed-out-card" hidden><p>Connect to see your boat.</p><button id="owner-connect" type="button">Connect</button></div>
+          <div id="overview-headline" class="overview-heading" data-tone="neutral"><div><p class="eyebrow">YOUR BOAT</p><h2 id="boat-condition">Checking your boat…</h2></div></div>
           <p id="condition-detail" class="condition-detail" hidden></p>
           <div class="overview-meta">
-            <p id="observation-age" role="status">Connect this device to see your boat’s readings.</p>
+            <p id="observation-age"></p>
             <div class="overview-controls"><button id="refresh-status" type="button">Refresh</button></div>
           </div>
+          <div id="owner-attention" role="group" aria-label="Needs attention" hidden></div>
           <section id="boat-status-strip" class="boat-status-strip" aria-label="Boat observations" hidden></section>
           <details id="setup-readings" class="setup-readings" hidden><summary id="setup-readings-summary"></summary><ul id="setup-readings-list"></ul><p>Open Boat data in the Control Panel.</p></details>
-          <h3 id="owner-attention-heading" hidden>Needs attention</h3><div id="owner-attention" hidden></div>
           <h3>What would you like to do?</h3>
           <div class="owner-actions">
             <button data-prompt="Give me a full departure readiness briefing for today">Prepare for an outing</button>
             <button data-prompt="Give me a detailed report for the last trip">Review my last trip</button>
-            <button id="maintenance-open" type="button">Trips &amp; maintenance</button>
+            <button id="maintenance-open" type="button">Trips &amp; jobs</button>
           </div>
           <details><summary>System status</summary><p id="owner-system">Connect to check system status.</p><p>Individual sensors may report less often.</p></details>
         </section>
@@ -82,8 +82,13 @@
             spellcheck="true"
           ></textarea>
           <div class="composer-actions">
-            <label class="mode-control">Answer style<select id="answer-mode"><option value="concise">Concise</option><option value="explain">Explain</option><option value="diagnose">Diagnose</option><option value="checklist">Checklist</option></select></label>
-            <button id="clear-chat" class="secondary-button" type="button">Clear</button>
+            <details id="chat-more" class="chat-more">
+              <summary>Options</summary>
+              <div class="chat-more-items">
+                <label class="mode-control">Answer style<select id="answer-mode"><option value="concise">Concise</option><option value="explain">Explain</option><option value="diagnose">Diagnose</option><option value="checklist">Checklist</option></select></label>
+                <button id="clear-chat" class="secondary-button" type="button">Clear</button>
+              </div>
+            </details>
             <button id="cancel-button" class="secondary-button" type="button" hidden>Cancel</button>
             <button id="send-button" type="submit">Ask</button>
           </div>
@@ -91,9 +96,9 @@
       </section>
     </main>
 
-    <dialog id="connect-dialog">
+    <dialog id="connect-dialog" aria-labelledby="connect-title">
       <form id="connect-form">
-        <header class="dialog-header"><h2>Connect this device</h2><button id="connect-close" type="button">Close</button></header>
+        <header class="dialog-header"><h2 id="connect-title">Connect this device</h2><button id="connect-close" type="button">Close</button></header>
         <div id="passphrase-block">
           <p>Sign in with your Boat Chat passphrase.</p>
           <label>Passphrase <input id="connect-passphrase" type="password" autocomplete="current-password" /></label>
@@ -114,10 +119,10 @@
         <footer class="dialog-footer"><button id="disconnect-device" type="button">Disconnect</button><button type="submit">Connect</button></footer>
       </form>
     </dialog>
-    <dialog id="settings-dialog">
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
       <form id="settings-form" method="dialog" data-state="ok">
         <header class="dialog-header">
-          <h2>Settings</h2>
+          <h2 id="settings-title">Settings</h2>
           <button id="settings-close" type="button" aria-label="Close settings">Close</button>
         </header>
 
@@ -510,15 +515,22 @@
           <p id="signin-message" role="status"></p>
         </section>
 
+        <section class="settings-section" id="alerts-section">
+          <h3>Browser alerts</h3>
+          <p class="setting-help" id="alerts-limit"></p>
+          <div class="signin-actions"><button id="alerts-enable" type="button">Turn on browser alerts</button></div>
+          <p id="alerts-state" role="status"></p>
+        </section>
+
         <footer class="dialog-footer">
           <span id="settings-message" role="status"></span>
           <button id="settings-save" type="submit">Save</button>
         </footer>
       </form>
     </dialog>
-    <dialog id="capabilities-dialog">
+    <dialog id="capabilities-dialog" aria-labelledby="capabilities-title">
       <section class="capabilities-panel">
-        <header class="dialog-header"><h2>What Boat Chat can do</h2><button id="capabilities-close" type="button">Close</button></header>
+        <header class="dialog-header"><h2 id="capabilities-title">What Boat Chat can do</h2><button id="capabilities-close" type="button">Close</button></header>
         <div id="capabilities-content">Loading the list of things you can ask…</div>
       </section>
     </dialog>
@@ -528,10 +540,10 @@
         <p class="safety-note" id="about-safety"></p>
       </section>
     </dialog>
-    <dialog id="insights-dialog">
+    <dialog id="insights-dialog" aria-labelledby="insights-title">
       <section class="insights-panel">
-        <header class="dialog-header"><div><h2>Boat Hub</h2><p>Safety, trip, position, and maintenance at a glance.</p></div><button id="insights-close" type="button">Close</button></header>
-        <div id="insights-content" class="insights-content">Loading Boat Hub…</div>
+        <header class="dialog-header"><div><h2 id="insights-title">Trips &amp; jobs</h2><p>Maintenance, your last trip, nearby vessels and position.</p></div><button id="insights-close" type="button">Close</button></header>
+        <div id="insights-content" class="insights-content">Loading trips and jobs…</div>
       </section>
     </dialog>
     <script src="/app.js?v=20261215-presentation"></script>
