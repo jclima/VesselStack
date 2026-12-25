@@ -2203,7 +2203,8 @@ function renderBand() {
   let backup = backupSummary();
   let software = softwareSummary();
   if (state.connection === "disconnected") {
-    const lastKnown = (item) => ({ ...item, tone: "plain", value: `Last known: ${item.value}` });
+    // An unknown value was never known, so it is not labelled as last known.
+    const lastKnown = (item) => ({ ...item, tone: "plain", value: /\bunknown$/.test(item.value) ? item.value : `${item.value} (last known)` });
     [backup, software] = [backup, software].map(lastKnown);
   }
   const icons = { backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
