@@ -370,7 +370,7 @@ FIELDS = [
     field("BOAT_CHAT_FALLBACK_MODEL", "Fallback model", SEC_AI, source="chat", description="Pick a model from the list, or choose Custom to type one. Provider default lets the provider choose."),
     field("BOAT_CHAT_HOST", "Boat Chat address", SEC_CHAT, source="chat", description="Who can open Boat Chat. This computer only (127.0.0.1) keeps it off the boat network."),
     field("BOAT_CHAT_PORT", "Boat Chat port", SEC_CHAT, source="chat", kind="port", description="The port Boat Chat listens on."),
-    field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge."),
+    field("BOAT_CHAT_ACCESS_TOKEN", "Boat Chat access token", SEC_CHAT, source="chat", kind="secret", description="Required by chat, status and data pages and the Telegram bridge. A new token needs at least 16 characters."),
     field("TELEMETRY_INDEXER_ENABLE", "Refresh telemetry memory", SEC_CHAT, kind="boolean", description="Keeps Boat Chat's memory of your boat data up to date so it can answer questions about past readings."),
     field("OLLAMA_HOST", "Ollama address", SEC_AI, source="chat", kind="url", description="Choose this boat computer, or another computer if Ollama runs elsewhere on your network. Used only when Ollama is a provider."),
     field("BOAT_CHAT_BASE_URL", "Compatible API base address", SEC_AI, source="chat", kind="url", description="Address of an OpenAI-compatible service. Use HTTPS, or HTTP only for a loopback address."),
@@ -1032,6 +1032,9 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
         release_lifecycle_slot(slot_fd)
 
 
+MIN_CHAT_ACCESS_TOKEN = 16
+
+
 def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     saved_chat_keys: set[str] = set()
     vessel = parse_env(VESSEL_ENV)
@@ -1059,6 +1062,11 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
             except ValueError as exc:
                 problems[key] = str(exc)
                 continue
+        # Only a new value is held to the minimum: an older, shorter token keeps working and saves unchanged.
+        if (key == "BOAT_CHAT_ACCESS_TOKEN" and raw is not None and len(value) < MIN_CHAT_ACCESS_TOKEN
+                and value != access_before):
+            problems[key] = f"Use at least {MIN_CHAT_ACCESS_TOKEN} characters for a new Boat Chat access token."
+            continue
         if vessel.get("SECURE_APP_ACCESS") == "true" and key in {
                 "CONTROL_PANEL_HOST", "VESSELSTACK_WEB_BIND_ADDRESS", "HOMEASSISTANT_BIND_ADDRESS",
                 "BOAT_CHAT_HOST", "NODERED_BIND_ADDRESS", "VESSELSTACK_DATA_BIND_ADDRESS"} and value != "127.0.0.1":

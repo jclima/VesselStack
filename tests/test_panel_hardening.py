@@ -145,5 +145,33 @@ class GatewayClientTests(PanelCase):
         self.assertFalse(handler.backup_secure())
 
 
+class ChatAccessTokenTests(PanelCase):
+    def setUp(self) -> None:
+        super().setUp()
+        panel.write_env(self.chat, {"BOAT_CHAT_ACCESS_TOKEN": "short-code"}, [])
+        self.patch(panel, "clear_chat_overrides", lambda *args: None)
+        self.patch(panel, "revoke_chat_devices", lambda notes=None: 0)
+
+    def token(self):
+        return panel.parse_env(self.chat)["BOAT_CHAT_ACCESS_TOKEN"]
+
+    def test_a_new_short_token_is_refused_and_nothing_is_saved(self) -> None:
+        for value in ("x" * 15, "  " + "x" * 15 + "  ", "   "):
+            with self.assertRaises(panel.FieldErrors) as caught:
+                panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": value, "BOAT_NAME": "Example"})
+            self.assertIn("at least 16", caught.exception.fields["BOAT_CHAT_ACCESS_TOKEN"])
+            self.assertEqual(self.token(), "short-code")
+            self.assertNotIn("Example", self.vessel.read_text())
+
+    def test_sixteen_characters_are_accepted(self) -> None:
+        panel.update_configuration({"BOAT_CHAT_ACCESS_TOKEN": "y" * 16})
+        self.assertEqual(self.token(), "y" * 16)
+
+    def test_an_existing_short_token_does_not_block_other_settings(self) -> None:
+        for extra in ({}, {"BOAT_CHAT_ACCESS_TOKEN": ""}, {"BOAT_CHAT_ACCESS_TOKEN": "short-code"}):
+            panel.update_configuration({"BOAT_NAME": "Example", **extra})
+            self.assertEqual(self.token(), "short-code")
+
+
 if __name__ == "__main__":
     unittest.main()
