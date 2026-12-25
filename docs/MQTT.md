@@ -104,7 +104,7 @@ with the display notifications feature. The ACL file is rewritten by the next
 installer run (`install.sh`, `vesselstackctl update`) or by `sudo vesselstackctl
 display sync-mqtt`; until then the bridge cannot publish notifications and
 status-grid displays show `--` for them. The change only adds two rules; roll
-back by restoring the previous release and running `display sync-mqtt` again.
+back by restoring a backup made before the update, then run `display sync-mqtt` again.
 
 The `vesselstack/v1/alarms/#` rules (bridge write, displays read) were added with the
 alarm summary. They are picked up the same way: the next installer run
@@ -112,8 +112,8 @@ alarm summary. They are picked up the same way: the next installer run
 sync-mqtt` rewrites the ACL and signals the broker. Until then the bridge
 cannot publish `alarms/summary` (its publishes are refused, nothing else
 breaks) and a display with `ui.alarm_takeover` never shows the banner. The
-change only adds two rules; roll back by restoring the previous release and
-running `display sync-mqtt` again.
+change only adds two rules; roll back by restoring a backup made before the
+update, then run `display sync-mqtt` again.
 
 Operational notes:
 

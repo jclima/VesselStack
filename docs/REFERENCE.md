@@ -1154,8 +1154,8 @@ after it restarts (HTTP 404). `claim`, `doctor` and the installer therefore firs
 `<VESSELSTACK_DATA>/homeassistant/.storage/onboarding` as root (claimed when its `done` list holds `user`). When
 that file cannot be read, a 404 from a Home Assistant that is up (`/api/` answers 401 or `/manifest.json` 200) also
 counts as claimed. A 404 while Home Assistant is down stays "unknown" (exit `2`), and an answer VesselStack cannot
-parse stays "indeterminate". Rollback: reinstall the previous release; the older check reports "unknown" after
-every Home Assistant restart.
+parse stays "indeterminate". Rollback: restore a backup made before the update; the installer refuses
+downgrades. The older check reports "unknown" after every Home Assistant restart.
 **Not verified on a Pi:** the probes (Signal K `loginStatus` on a fresh install and with security off, `.local`
 reachability) were unit-tested only. The Home Assistant probe after a restart was checked on a Debian test VM.
 
@@ -1902,8 +1902,8 @@ uid 65534 (fix: rerun the installer, or `sudo chown -R 65534:65534 <data>/promet
 Upgrade note: releases before 0.4.4 kept metrics in an anonymous Docker volume. That
 volume is left untouched; after updating, Prometheus starts with an empty store and the
 old history stays in the orphaned volume until you remove it with `docker volume prune`
-(nothing is copied or deleted automatically). Rollback: reinstall 0.4.3 (it uses the old
-volume again; new metrics stay in `<data>/prometheus`).
+(nothing is copied or deleted automatically). Rollback: restore a backup made before the update;
+the installer refuses downgrades. New metrics stay in `<data>/prometheus`.
 
 #### Raw data retention
 

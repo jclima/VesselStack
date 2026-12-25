@@ -301,8 +301,9 @@ anyone on the network can pause passphrase sign-in for 15 minutes (or until the 
 passphrases within 15 minutes; the token keeps working during it.
 **Limitation:** on plain HTTP (`panel-access lan`) the passphrase and device token cross the network
 unencrypted, so keep the SSH tunnel. **Lost passphrase or locked out:** unlock with the token or run
-`passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** reinstall the previous
-release; older versions ignore `control-panel-auth.json` and only the token works. **Verify:**
+`passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** restore a backup made
+before the update; the installer refuses downgrades. Older versions ignore `control-panel-auth.json`
+and only the token works. **Verify:**
 `sudo vesselstackctl passphrase status` and a sign-in from a fresh browser.
 The Control Panel loads this shared auth module from its own install first (unreleased fix).
 
@@ -328,8 +329,9 @@ The Control Panel loads this shared auth module from its own install first (unre
 - **Admin binding** is now HMAC-SHA256 of the admin code under a random 32-byte `binding_key` created on
   first need in the Boat Chat store; the panel and `panel-link --admin` resolve the admin code exactly as
   Boat Chat does (Settings-page override file first, then `config/boat-chat.env`). Admin devices paired
-  before this change carry the old format and read as non-admin: pair them again. Rollback: reinstall the
-  previous release (older versions ignore `binding_key`; old-format admin devices must be paired again).
+  before this change carry the old format and read as non-admin: pair them again. Rollback: restore a
+  backup made before the update; the installer refuses downgrades. Older versions ignore
+  `binding_key`, and old-format admin devices must be paired again.
 - **Throttle.** A successful sign-in no longer clears the address's backoff; it withdraws only its own
   attempt, and an hour of quiet forgives old failures. Boat Chat listens on the LAN, so the global lockout
   is a known trade-off: the 21st wrong passphrase within 15 minutes, from any addresses, pauses passphrase
@@ -376,8 +378,8 @@ an admin device that passes the admin-code checks. **Security notes:** the QR co
 minutes, so show it only to the person pairing; the code travels in the URL fragment (never sent to the
 server or logged) and the page removes it from the address bar before doing anything else; the link is plain
 HTTP on the boat network. Requires the vendored `common/qrcodegen.py` (Nayuki, MIT; see
-[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). **Rollback:** reinstall the previous release; older
-versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). **Rollback:** restore a backup made before the
+update; the installer refuses downgrades. Older versions ignore the `pairings` list and the extra file. **Verify:** `sudo vesselstackctl panel-link`, then scan
 it from a phone; `sudo vesselstackctl devices list [chat]` shows the new device.
 
 <a id="the-seven-tabs"></a>

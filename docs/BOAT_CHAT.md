@@ -107,10 +107,11 @@ this machine (extra names via `BOAT_CHAT_ALLOWED_HOSTS`) and, for login, passphr
 POSTs, a matching `Origin`. Panel and chat passphrases may not be equal (checked by the CLI and the panel).
 When root edits the chat store (CLI or Control Panel), the work runs in a child process that has dropped to the
 directory owner's uid/gid, so root never opens or chowns files in the service user's directory; store files
-must be regular, single-link files (symlinks and hard links are refused). Rollback: reinstalling the previous
-release restores the old behaviour; the store format is unchanged.
+must be regular, single-link files (symlinks and hard links are refused). Rollback: restore a backup made
+before the update; the installer refuses downgrades. The store format is unchanged.
 Same brute-force limits as the panel, including the global pause anyone on the network can trigger (the
-access code still works). **Rollback:** reinstall the previous release; older versions ignore `auth.json`.
+access code still works). **Rollback:** restore a backup made before
+the update; the installer refuses downgrades. Older versions ignore `auth.json`.
 **Verify:** `sudo vesselstackctl passphrase status chat` and a sign-in from a phone.
 
 Pairing links, rotation, throttle and the other sign-in details that apply to both services are in the
@@ -541,9 +542,9 @@ that already exists or is a symlink sends the legacy copy to quarantine instead.
 Upgrade: installs from earlier 0.4.0 builds had a service-owned data root; the
 first run of this installer takes ownership of the data root (not recursive:
 existing database files keep their owners) and moves old quarantine directories
-out of it. Rollback: `chown -R` is not needed; reinstalling the previous release
-makes the data root service-owned again, and restoring a backup keeps recorded
-owners.
+out of it. Rollback: `chown -R` is not needed; restore a backup made
+before the update; the installer refuses downgrades. Restoring a backup keeps
+recorded owners.
 
 Security layout (0.3.x hardening): the installed application code, its Python
 virtualenv and the generated `boat_facts.json` are owned by `root` and are not
@@ -563,8 +564,8 @@ settings are no longer accepted from the web Settings page or the Settings
 workers, moves any legacy `boat-chat/memory`, `boat-chat/data` and
 `boat-chat/boat-chat.env` into the new state directory (refusing symlinks),
 recreates the virtualenv as root and restarts the services only with `--start`.
-Rollback: restore the pre-update backup (`vesselstackctl restore`) or reinstall the
-previous release; the legacy files are moved, not copied, so keep the backup
+Rollback: restore the pre-update backup (`vesselstackctl restore`); the installer
+refuses downgrades. The legacy files are moved, not copied, so keep the backup
 taken by `vesselstackctl update`. `systemd-analyze verify` was not run in the
 development environment; run it on the Pi after upgrading
 (`systemd-analyze verify /etc/systemd/system/vesselstack-chat*.service`).

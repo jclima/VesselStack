@@ -580,7 +580,7 @@ need a `localhost`/loopback or configured `BOAT_CHAT_HOST` `Host` name (DNS
 rebinding defense; configure `BOAT_CHAT_SETTINGS_TOKEN` to change settings from
 other hosts), and power tracking splits intervals at the zero crossing so
 inferred charge and observed discharge are no longer overstated. Rollback:
-reinstall the previous release; no data migration is involved. Re-run the
+restore a backup made before the update; the installer refuses downgrades. Re-run the
 installer after upgrading to rewrite the env files in the new format.
 
 **Upgrade notes (secure defaults).** After upgrading, re-run the installer so it
@@ -601,8 +601,8 @@ two services, which is fragile); both still use the admin token.
 `docker compose --env-file /opt/vesselstack/config/vesselstack.env -f /opt/vesselstack/compose.yml config`
 (ports show `127.0.0.1:` for InfluxDB, Prometheus and MQTT).
 
-**Rollback.** Restore the previous release with the `vesselstack-update`
-rollback; to temporarily restore the old network exposure set
+**Rollback.** Restore a backup made before the update; the installer refuses
+downgrades. To temporarily restore the old network exposure set
 `VESSELSTACK_DATA_BIND_ADDRESS="0.0.0.0"` and re-run the installer. The generated
 `BOAT_CHAT_ACCESS_TOKEN` line is harmless to older releases.
 
@@ -673,8 +673,8 @@ separate reviewed work. Source facts now live in `boat_facts.example.json`; actu
   helper (`/usr/local/libexec/vesselstack/deploy-chat.py`) root-owned; see
   "One-command application updates" for the new root-only rules.
 
-**Rollback.** Install the previous release's scripts and re-run the installer;
-secrets are preserved either way. Unset `INFLUXDB_RAW_RETENTION` (deleted raw data
+**Rollback.** Restore a backup made before the update; the installer refuses
+downgrades. Unset `INFLUXDB_RAW_RETENTION` (deleted raw data
 is not recoverable; restore from backup if needed). A pre-existing downsample task
 can be left as is. For the update trust change set `ALLOW_UNSIGNED_SOURCE="true"`
 temporarily (home lab only) or import the key. The quarantine directory can be
@@ -710,8 +710,8 @@ launcher then prefers `scripts/deploy-chat.py` from the checkout (falling back t
 the installed copy) and applies none of the root-ownership checks; the helper's
 own pull/verify/test logic is unchanged. Upgrade: run the installer once; the
 old manually installed launcher keeps working only after the helper exists.
-Rollback: reinstall the previous release (its installer places the previous
-launcher/helper); nothing else changes.
+Rollback: restore a backup made before the update; the installer refuses
+downgrades.
 
 Set the separate source/live paths and actual chat/Telegram unit names. After
 pushing changes to the source checkout's upstream branch, run on the boat:

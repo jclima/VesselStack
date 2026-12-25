@@ -72,8 +72,8 @@ Assistant (8123) run with `network_mode: host`, so Compose port bindings cannot 
   root-only `/var/lib/vesselstack/ha-http-backup` (mode 0700, outside the container-writable
   tree) and restored through the same helper; if the file or directory was swapped while
   `check_config` ran, the restore is refused, the backup stays there and the message says so.
-  Rollback of this hardening: reinstall 0.4.3 (it has no helper; the managed block itself is
-  unchanged).
+  Rollback of this hardening: restore a backup made before the update; the installer
+  refuses downgrades. The managed block itself is unchanged.
   Only the web/API port follows the setting; other Home Assistant listeners (for example
   discovery or HomeKit integrations you add) are outside it. Boat Chat, the telemetry indexer
   and the installer already reach it on `http://127.0.0.1:8123`, and Home Assistant reaches
