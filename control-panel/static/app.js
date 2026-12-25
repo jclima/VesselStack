@@ -979,7 +979,7 @@ const backupDate = (seconds) => {
 const backupRunLabel = (value) => {
   if (!value) return "";
   if (typeof value === "number" || /^\d+(?:\.\d+)?$/.test(String(value))) return backupDate(value);
-  return String(value);
+  return formatNextRun(String(value));
 };
 
 function renderBackupSettings() {
@@ -2184,14 +2184,30 @@ $("#equipment-list").addEventListener("click", (event) => {
 const STATUS_WORDS = { running: "Running", stopped: "Stopped", disabled: "Disabled", unknown: "Unknown" };
 const visibleComponents = () => state.components.filter((item) => item.id !== "control-panel");
 
-function formatWhen(seconds) {
+// With timeZone "UTC", `seconds` carries a wall-clock time that is shown exactly as written.
+function formatWhen(seconds, timeZone) {
   const when = new Date(seconds * 1000);
   const now = new Date();
-  const clock = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(when.getFullYear(), when.getMonth(), when.getDate())) / 86400000);
+  const clock = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone });
+  const day = timeZone ? Date.UTC(when.getUTCFullYear(), when.getUTCMonth(), when.getUTCDate()) : Date.UTC(when.getFullYear(), when.getMonth(), when.getDate());
+  const days = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - day) / 86400000);
   if (days === 0) return `today ${clock}`;
   if (days === 1) return `yesterday ${clock}`;
-  return `${when.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })} ${clock}`;
+  if (days === -1) return `tomorrow ${clock}`;
+  return `${when.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric", timeZone })} ${clock}`;
+}
+
+// The next run arrives as systemd text in the boat computer's time zone, such as
+// "Thu 2026-12-24 03:30:00 PST". The time is never converted; other text is shown as it came.
+function formatNextRun(text) {
+  const match = text.match(/^(?:[A-Za-z]{3} )?(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(?::\d{2})?(?: ([A-Za-z0-9+\-/_:]+))?$/);
+  const when = match ? new Date(`${match[1]}T${match[2]}:00Z`) : null;
+  if (!when || Number.isNaN(when.getTime()) || !when.toISOString().startsWith(`${match[1]}T${match[2]}`)) return text;
+  // A UTC boat computer read from another zone: today or tomorrow could be wrong, so give the date and say UTC.
+  if (match[3] === "UTC" && new Date().getTimezoneOffset() !== 0) {
+    return `${when.toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+  }
+  return formatWhen(when.getTime() / 1000, "UTC");
 }
 
 // One line about scheduled backups (read-only; they are configured with VESSELSTACK_BACKUP_SCHEDULE).
@@ -2200,7 +2216,7 @@ function scheduleNote(backup) {
   const parts = [`Scheduled backups: ${backup.schedule}`];
   const last = backup.last_scheduled;
   if (last) parts.push(last.result === "success" ? "last scheduled run succeeded" : last.result === "skipped_busy" ? "last scheduled run skipped (busy)" : "last scheduled run: Failed");
-  if (backup.next_run) parts.push(`next ${backup.next_run}`);
+  if (backup.next_run) parts.push(`next ${backupRunLabel(backup.next_run)}`);
   return parts.join(", ");
 }
 

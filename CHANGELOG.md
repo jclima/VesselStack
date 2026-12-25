@@ -176,7 +176,7 @@ No unreleased changes.
 - **Ontology.** `docs/ONTOLOGY.md` documents the concepts, stores, units and
   open design decisions.
 - **Drift tests.** New tests stop duplicated definitions drifting apart.
-- **Documentation pictures.** Retaken for the redesign with fictional data; the setup wizard and display preview pictures are unchanged.
+- **Documentation pictures.** Retaken with fictional data after small fixes to App Store headings, the phone bars, dialog field spacing and the next backup time; the setup wizard pictures are unchanged.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
   on installed boat computers.

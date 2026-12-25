@@ -60,7 +60,7 @@ label,.label{display:block;margin-bottom:.3rem;font-size:.88rem;font-weight:650}
 .small{font-size:.85rem}
 
 /* top bar */
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4.25rem;padding:.5rem clamp(1rem,4vw,3rem);background:var(--topbar-bg);border-bottom:1px solid var(--line);backdrop-filter:blur(14px)}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:4.25rem;padding:.5rem clamp(1rem,4vw,3rem);background:var(--panel);border-bottom:1px solid var(--line)}
 .brand{min-height:44px;display:flex;align-items:center;gap:.7rem;min-width:0;color:inherit;text-decoration:none}
 .brand img{width:2.4rem;height:2.4rem;border-radius:.55rem;flex:none}
 .brand strong{display:block;font-family:var(--font-head);font-size:1.02rem;line-height:1.15}
@@ -247,8 +247,7 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 .apps-toolbar input{max-width:20rem}
 .apps-toolbar p{font-size:.94rem;color:var(--secondary)}
 .apps-grid{display:grid;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:1rem;overflow:hidden}
-.apps-group-heading{grid-column:1/-1;font-size:1.14rem;margin:.8rem 0 0}
-.apps-group-heading:first-child{margin-top:0}
+.apps-group-heading{grid-column:1/-1;font-size:1.14rem;margin:0;padding:.8rem 1rem 0}
 .app-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:1rem;padding:.8rem 1rem;background:var(--panel);border:0;border-bottom:1px solid var(--line)}
 .app-card:last-of-type{border-bottom:0}
 .app-icon{background:var(--sea-soft);color:var(--sea);width:46px;height:46px;flex:none;padding:10px;border-radius:.85rem}
@@ -301,6 +300,7 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
   .apps-toolbar input{max-width:none}
   .apps-grid{border-radius:.85rem}
   .app-card{grid-template-columns:1fr;padding:.85rem .9rem;gap:.65rem}
+  .apps-group-heading{padding:.85rem .9rem 0}
   .app-card-foot{justify-content:stretch}
   .app-card-foot .status{margin-right:auto}
   .app-card-foot button,.app-card-foot .app-open{min-height:44px}
@@ -402,6 +402,8 @@ dialog::backdrop{background:color-mix(in srgb,var(--ink) 60%,transparent)}
 @media (prefers-color-scheme:dark){dialog::backdrop{background:color-mix(in srgb,var(--bg) 60%,transparent)}}
 dialog form{margin:0;padding:1.4rem}
 dialog h2{margin-bottom:.6rem}
+/* Room for the focus ring (3px wide, 2px out) between a field and its label. */
+dialog label>input:not([type=checkbox],[type=radio]),#backup-choice-path{margin-top:.5rem}
 dialog ul{margin:.2rem 0 1rem;padding-left:1.2rem;color:var(--secondary)}
 dialog li{margin:.25rem 0}
 dialog .foot{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap;margin-top:1.1rem}
@@ -821,7 +823,7 @@ label.choice input{width:auto;min-height:0;margin-top:.2rem;flex:none}
   .topbar{position:sticky;min-height:3.5rem;padding:.35rem .85rem}
   .brand img{width:2rem;height:2rem}.brand strong{font-size:.95rem}.brand small{display:none}
   .conn{font-size:.8125rem;gap:.35rem}.conn button{min-height:44px;padding:.45rem .65rem}
-  #app>.tabs{position:fixed;inset:auto 0 0;z-index:40;display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:.35rem .5rem calc(.35rem + env(safe-area-inset-bottom));background:var(--topbar-bg);border-top:1px solid var(--line);box-shadow:0 -8px 24px var(--hover-bg)}
+  #app>.tabs{position:fixed;inset:auto 0 0;z-index:40;display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:.35rem .5rem calc(.35rem + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -8px 24px var(--hover-bg)}
   #app>.tabs .nav-group-primary{display:contents}
   #app>.tabs .nav-group-primary button{display:flex}
   #app>.tabs button,#app>.tabs .tabs-more>summary{min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.1rem;padding:.25rem .15rem;border:0;border-radius:.6rem;color:var(--muted);font-size:.8125rem;font-weight:650;line-height:1.2}

@@ -440,7 +440,7 @@ restoring the previous provider settings.
 
 ## What it looks like
 
-The examples below use fictional data. The [documentation pictures](VALIDATION.md#documentation-pictures) show 0.20.0, except the setup wizard and display preview, which are from earlier releases.
+The examples below use fictional data. The [documentation pictures](VALIDATION.md#documentation-pictures) show 0.20.0, except the setup wizard, which is from an earlier release.
 
 ![Control Panel Home for a fictional boat: nothing needs attention, with a battery reading and backup status](docs/images/control-panel-home.png)
 
