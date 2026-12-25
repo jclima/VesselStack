@@ -997,6 +997,9 @@ function renderBackupSettings() {
   if (folders) folders.innerHTML = (state.backups.data?.destinations || []).map((path) => `<option value="${escapeHtml(path)}"></option>`).join("");
 }
 
+// Backup buttons that ask the boat computer for something. Cancel and Discard only change this page.
+const BACKUP_SERVER_BUTTONS = '[data-backup-action]:not([data-backup-action="restore-cancel"]):not([data-backup-action="discard"])';
+
 function renderBackups() {
   const data = state.backups.data;
   const status = $("#backup-protection-status");
@@ -1077,6 +1080,8 @@ function renderBackups() {
   // Other redraws leave focus alone; a new step takes it without scrolling someone who is reading elsewhere.
   if (open && (hadFocus || open.drawn !== open.step)) focusRestore(undefined, { preventScroll: !hadFocus && !open.held });
   if (open) Object.assign(open, { drawn: open.step, held: false });
+  // A redrawn list starts enabled. While the boat cannot be reached it must not.
+  if (state.connection === "disconnected") $$(BACKUP_SERVER_BUTTONS).forEach((button) => { button.disabled = true; });
   if (gone) history.insertAdjacentHTML("afterbegin", '<p class="small warn-text">The copy you chose is no longer in the list.</p>');
   if (data.truncated) history.insertAdjacentHTML("beforeend", '<p class="small">Only the 500 most recent copies are shown.</p>');
 }
@@ -3808,6 +3813,7 @@ function setBusy(busy) {
   state.busy = busy;
   state.operationRunning = busy;
   $$('[data-action], #sb-save, #sb-discard, #run-update, #check-releases, [data-install], [data-app-action], [data-component], [data-more], [data-disable]').forEach((button) => { button.disabled = busy; });
+  $$(BACKUP_SERVER_BUTTONS).forEach((button) => { button.disabled = busy; });
   $$("#config-form input, #config-form select").forEach((control) => { control.disabled = busy || state.saving || control.dataset.readOnly === "true" || control.dataset.transportLocked === "true"; });
   updateReleaseControls();
   updateConfigStatus();

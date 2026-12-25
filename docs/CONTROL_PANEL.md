@@ -992,9 +992,10 @@ probes and the Signal K connectivity check still gate installer actions.
 ## When the panel cannot connect
 
 - **Disconnected.** The header says Disconnected and the page shows "Can't reach
-  the boat computer". Controls are paused. The panel keeps retrying by itself (after 2, 4, 6 and 8
-  seconds, then every 15 seconds) and retries at once when the page
-  wakes or the network returns. **Retry now** tries immediately. Check that the SSH tunnel window is still open and
+  the boat computer". Controls are paused, including **Back up now** and the other
+  backup buttons that need the boat computer. The panel keeps retrying by itself
+  (after 2, 4, 6 and 8 seconds, then every 15 seconds) and retries at once when
+  the page wakes or the network returns. **Retry now** tries immediately. Check that the SSH tunnel window is still open and
   that the Pi is powered, then press **Retry now**. If the Pi was updating or
   restarting, it reconnects by itself and reloads when the panel has restarted.
   Unsaved Settings edits are kept and you are asked to save or discard them

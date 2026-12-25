@@ -2127,6 +2127,51 @@ ui.state.configApply = null; ui.updateConfigStatus();
     formControls.length = 0; ui.state.config = null;
   }
 
+  // ---- backup buttons that need the boat computer are off while it cannot be reached ----
+  {
+    const realAll = context.document.querySelectorAll, realFetch = fetchImpl, history = node('#backup-history');
+    const staticButtons = ['now', 'save-settings', 'discard', 'refresh'].map((action) => ({ action, disabled: false }));
+    let drawn = '', rows = [];
+    // The list is innerHTML here, so its buttons are rebuilt, enabled, after every redraw.
+    const buttons = () => {
+      if (history.innerHTML !== drawn) {
+        drawn = history.innerHTML;
+        rows = [...drawn.matchAll(/data-backup-action="([\w-]+)"/g)].map((match) => ({ action: match[1], disabled: false }));
+      }
+      return [...staticButtons, ...rows];
+    };
+    context.document.querySelectorAll = (selector) => selector.startsWith('[data-backup-action]')
+      ? buttons().filter((button) => !selector.includes(`:not([data-backup-action="${button.action}"])`))
+      : realAll(selector);
+    const off = () => buttons().filter((button) => button.disabled).map((button) => button.action).sort();
+    const all = () => buttons().filter((button) => !['discard', 'restore-cancel'].includes(button.action)).map((button) => button.action).sort();
+    ui.state.backups.data = { secure: true, status: {}, archives: [{ id: 'a', kind: 'manual', location: 'drive', restorable: true, size_bytes: 1, created_at: '2026-01-01T00:00:00Z' }] };
+    ui.state.backups.error = ''; ui.state.backups.loading = false; ui.state.backups.restore = null;
+    ui.state.token = 'x';
+    ui.state.busy = false; ui.state.operationRunning = false; ui.state.pendingOperation = null;
+    ui.renderBackups();
+    assert.deepEqual(off(), [], 'connected: the backup buttons work');
+    fetchImpl = async () => { throw new TypeError('offline'); };
+    await ui.refreshStatus(true);
+    assert.equal(ui.state.connection, 'disconnected');
+    assert.ok(all().includes('now') && all().includes('restore-open') && all().includes('delete'));
+    assert.deepEqual(off(), all(), 'offline: every button that contacts the boat computer is off');
+    ui.state.backups.restore = { id: 'a', step: 'backup', error: '', pending: null, drawn: 'backup' };
+    ui.renderBackups();
+    assert.ok(all().includes('restore-backup'));
+    assert.deepEqual(off(), all(), 'a redraw while offline stays off, and Cancel still works');
+    const reply = (operation) => async (path) => ok(path === '/api/status' ? { components: [], operation } : {});
+    fetchImpl = reply({ id: 41, label: 'apply', state: 'running' });
+    await ui.refreshStatus(true); await tick();
+    assert.equal(ui.state.connection, 'connected');
+    assert.deepEqual(off(), all(), 'reconnecting does not enable them while a job is still running');
+    fetchImpl = reply({ id: 41, label: 'apply', state: 'succeeded', exit_code: 0, verified: true, phase: 'complete' });
+    await ui.refreshStatus(true); await tick();
+    assert.deepEqual(off(), [], 'connected and idle: they work again');
+    context.document.querySelectorAll = realAll; fetchImpl = realFetch;
+    ui.state.backups.restore = null; ui.state.backups.data = null;
+  }
+
   // ---- lists the panel fetches in the background are asked for again, without touching unsaved edits ----
   {
     const bilge = { key: 'ALERT_BILGE_ENTITY', label: 'Bilge alert entity', kind: 'text', read_only: false, choices: [], allow_other: true, options: [], options_pending: true, options_note: 'Looking.' };
