@@ -57,6 +57,17 @@ Semantic Versioning.
 - **Worktree rule.** `AGENTS.md` now asks contributors and coding agents to work
   in a separate Git worktree and keep the main checkout clean. This has no effect
   on installed boat computers.
+- **NMEA 2000 (SocketCAN) start fix.** `vesselstack-socketcan.service` no longer
+  fails when the CAN interface is already up (for example brought up by hand or
+  by another tool). The kernel refuses to set the bitrate on an interface that
+  is up (`RTNETLINK answers: Device or resource busy`), so the unit retried
+  every 15 seconds without end and `install.sh --start` left an update
+  unfinished. The unit now runs a tolerant `ip link set ... down` after the
+  modprobe and create steps and before bringing the interface up, for both
+  `can*` and `vcan*` interfaces. An interface that is already up is briefly
+  taken down and reconfigured, so CAN traffic pauses for a moment each time the
+  unit starts. Rollback: reinstall the previous release, which restores the
+  previous unit file.
 - **Upgrade and rollback.** No action is needed on upgrade. To roll back,
   reinstall the previous release.
 

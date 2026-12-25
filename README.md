@@ -192,6 +192,17 @@ For these fixes, no action is needed on upgrade. Standard installs already write
 the bucket name, so alerts behave the same. Verify with
 `sudo vesselstackctl status`. Roll back by reinstalling the previous release.
 
+**NMEA 2000 (SocketCAN) start fix, unreleased.** If the CAN interface is already
+up when `vesselstack-socketcan.service` starts, for example because it was
+brought up by hand or by another tool, the unit used to fail with `RTNETLINK
+answers: Device or resource busy`, retry every 15 seconds and leave an update
+unfinished. The unit now takes the interface down first and then brings it up
+with the configured bitrate. CAN traffic pauses for a moment when the unit
+starts or restarts, and Signal K picks it up again once the interface is up.
+Check with `systemctl status vesselstack-socketcan` and `ip -details link show
+can0`. Roll back by reinstalling the previous release, which restores the
+previous unit.
+
 ### 0.19.1
 
 This patch release adds a preflight for host TCP ports before installs, updates,

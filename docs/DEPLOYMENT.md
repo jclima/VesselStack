@@ -132,7 +132,9 @@ VesselStack does **not** edit boot firmware. Add the HAT vendor's overlay to
 `/boot/firmware/config.txt` yourself (see [INSTALLATION.md](INSTALLATION.md)
 section 4) and reboot; if `can0` is absent, stop. Physical `can*` interfaces get
 `type can bitrate 250000 restart-ms 100` (`SOCKETCAN_BITRATE`) and are never
-auto-created.
+auto-created. If the interface is already up when the unit starts, the unit
+takes it down first (the kernel refuses to set the bitrate on an interface that
+is up) and then brings it up again, so CAN traffic pauses for a moment.
 
 ## 1. Release signing with an SSH signing key
 

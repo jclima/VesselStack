@@ -900,7 +900,7 @@ nano vesselstack.env
 | `SIGNALK_MARINE_BUNDLE` | Managed Docker/native modes only: NMEA 0183 on TCP 10110, anchor alarm, automatic logbook, KIP and Freeboard-SK tiles (default `false`, see [Marine essentials](#marine-essentials-optional)); existing mode ignores it, and `false` never uninstalls anything. |
 | `HOME_ASSISTANT_TOKEN` | Optional long-lived token used by Boat Chat |
 | `SOCKETCAN_ENABLE` | Opt in only after the CAN interface is present |
-| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel |
+| `SOCKETCAN_INTERFACE`, `SOCKETCAN_BITRATE` | CAN device and NMEA 2000 bitrate (`vcan*` interfaces ignore the bitrate). The interface name must look like `can0` or `vcan0` (optional `v`, `can`, 1-3 digits); anything else is refused by the installer, the wizard and the Control Panel. When `vesselstack-socketcan.service` starts, it first takes the interface down (ignoring a missing or already-down interface) and then brings it up, so an interface that was already up is reconfigured with the configured bitrate and CAN traffic pauses briefly |
 | `VESSELSTACK_CAN_CREATE_VCAN` | `true` creates a missing `vcan*` interface at boot (home-lab replay only; default `false`) |
 | `AIS_ENABLE` | Opt in to the AIS-catcher Compose profile |
 | `AIS_DEVICE` | USB bus or receiver device mapped into AIS-catcher. Must be a path under `/dev/bus/usb` or `/dev/serial/by-id/` |

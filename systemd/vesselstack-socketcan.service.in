@@ -12,8 +12,12 @@ RestartSec=15
 # Rendered by scripts/configure-hardware.sh. Physical can* interfaces get the
 # bitrate and restart-ms below; virtual vcan* interfaces (home-lab replay) accept
 # neither, so they are only created (opt-in) and brought up.
+# The interface is taken down first (the leading "-" tolerates one that is absent
+# or already down) because the kernel refuses to set the bitrate on an interface
+# that is already up ("Device or resource busy"), which would fail every restart.
 ExecStartPre=@CAN_PRE_MODPROBE@
 ExecStartPre=@CAN_PRE_CREATE@
+ExecStartPre=-/usr/sbin/ip link set @CAN_INTERFACE@ down
 ExecStart=/usr/sbin/ip link set @CAN_INTERFACE@ up@CAN_LINK_ARGS@
 ExecStop=/usr/sbin/ip link set @CAN_INTERFACE@ down
 
