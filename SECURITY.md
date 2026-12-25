@@ -29,10 +29,32 @@ software as the sole source of safety data.
 
 The VesselStack Control Panel runs as root so it can coordinate Docker,
 systemd, installation, backup, and hardware operations. Its default listener is
-loopback-only and every API except `/health` requires the generated control-
-panel token. Do not publish it directly to the internet. Use an SSH tunnel or a
+loopback-only. Do not publish it directly to the internet. Use an SSH tunnel or a
 trusted encrypted VPN, protect the token as a root credential, and keep the
 `vesselstackctl` CLI available as the recovery path.
+
+The Control Panel API accepts the generated panel token, or the token of a signed-in
+device (paired with a code or signed in with the passphrase). Without either, a caller
+can reach only the page's static files, `/health`, `/api/auth/status` (whether a
+passphrase is set), passphrase sign-in (`/api/auth/login`) and pairing
+(`/api/auth/pair`). `/api/gateway/check` is for the secure gateway and requires its own
+secret instead of a sign-in.
+
+Wrong passphrases and pairing codes are slowed per client address: five free attempts,
+then a growing wait. Through Secure app access the gateway tells the panel each client's
+address, so one guest's wrong attempts do not make everyone else wait. The panel believes
+that only from the gateway, uses it only for this wait, and groups IPv6 addresses by /64.
+The shared limits remain: wrong passphrases from several addresses can still pause
+passphrase sign-in for everyone for 15 minutes; the panel token and already signed-in
+devices keep working. During the temporary Secure app access setup preview, gateway
+visitors still share one wait.
+
+`GET /api/boat-status` needs a sign-in like other panel reads. The panel asks Boat Chat on
+this computer only, with the stored access token, and returns a state, short labels and
+reasons, a count and an age. It never returns the position, the token or Boat Chat's raw
+answer, and it replaces text that looks like a position, vessel identity or raw error.
+That filter is a safeguard, not a guarantee. Missing, malformed or old data is never
+reported as clear. It is a summary, not an alarm.
 
 Remote access with Tailscale is off by default. When you enable it, the Control Panel is
 published to your tailnet only and the panel token is still required. Tailscale gives every
@@ -70,8 +92,11 @@ systemd, with a live firewall or against a real InfluxDB (see [VALIDATION.md](VA
   open. `VESSELSTACK_FIREWALL_ALLOW_TCP` applies in strict mode only. Connections already open when the
   rules are applied are not cut until they reconnect. AIS-catcher ports follow `VESSELSTACK_WEB_BIND_ADDRESS`.
 - The Control Panel starts the commands it runs from a minimal environment, so its tokens do not reach
-  child processes. It and Boat Chat close sockets that stall for 15 s. The sign-in store is always `0600`,
-  and passphrase and pairing failures have separate lockout budgets.
+  child processes. It and Boat Chat close sockets that stall for 15 s. The Control Panel also gives each
+  request 30 s in all to arrive and refuses connections beyond 128 at once. Many addresses or repeated
+  reconnects can still keep it busy. The sign-in store is always `0600`, and passphrase and pairing
+  failures have separate lockout budgets. A new Boat Chat access token saved in the Control Panel needs
+  at least 16 characters.
 - Boat Chat limits messages to 4,000 characters and history reads to 100 000 rows, requires access for
   `/api/models`, and checks the `Host` name on sign-in, device-credential requests and, in open mode, all
   `/api/*` requests. The Telegram bot checks its allow-list before every command.

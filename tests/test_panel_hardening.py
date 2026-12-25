@@ -182,6 +182,8 @@ class ConnectionLimitTests(PanelCase):
         super().setUp()
         self.patch(panel.ControlPanelHandler, "timeout", 1.0)
         self.patch(panel.ControlPanelHandler, "request_deadline", 2.0)
+        # Closing a half-sent request at the end of a test can log a broken pipe.
+        self.patch(panel.ControlPanelServer, "handle_error", lambda *args: None)
 
     def drip(self, opening: bytes):
         """A sender that stays inside the per-read timeout but never finishes its request."""
