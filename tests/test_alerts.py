@@ -1488,6 +1488,8 @@ class BatterySilenceTests(unittest.TestCase):
         self.poll(24 * 60)                                    # switched off overnight: no repeat
         self.assertEqual(len(self.h.texts()), 1)
         self.h.io.voltage = 12.8
+        self.poll(15)
+        self.assertEqual(self.back(), [])                     # 15 unbroken minutes after the first reading
         self.poll(60)
         self.assertEqual(len(self.h.texts()), 2)
         self.assertEqual(len(self.back()), 1)
@@ -1510,10 +1512,22 @@ class BatterySilenceTests(unittest.TestCase):
         self.poll(45)
         self.assertEqual(len(self.h.texts()), 1)
         self.assertIn("all batteries ('house', 'start')", self.h.texts()[0])
-        self.h.io.voltage, self.h.io.banks = 12.8, {"start": 12.7}
-        self.poll(2)
+        self.h.io.voltage = 12.8
+        self.poll(1)
+        self.h.io.banks = {"start": 12.7}                     # a poll apart on the way back too
+        self.poll(20)
         self.assertEqual(len(self.back()), 1)
         self.assertIn("'house', 'start'", self.back()[0])
+
+    def test_a_monitor_that_reports_only_now_and_then_is_not_repeated(self):
+        self.silent(start=False)
+        self.poll(31)
+        for _ in range(3):
+            self.h.io.voltage = 12.8
+            self.poll(10)                                     # one stray point stays in the query this long
+            self.h.io.voltage = None
+            self.poll(120)
+        self.assertEqual(len(self.h.texts()), 1)
 
     def test_no_message_while_influxdb_is_down_refusing_or_failing(self):
         for fault in ({"influx_up": False}, {"influx_status": 401}, {"influx_status": 500}):

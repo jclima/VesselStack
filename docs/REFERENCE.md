@@ -2676,11 +2676,11 @@ The bot does not offer `/nearby`. See [Telegram replies and limits](../boat-chat
   missing" message replaces silence.
   Each battery bank that has reported is also remembered. When one without a low alert has sent no reading
   for `ALERT_STALE_DATA_MINUTES`, or 30 minutes if that is longer, one message says its readings have stopped
-  and its low-battery alert cannot warn you; one more follows when it reports again. It is never repeated,
-  so a monitor switched off on purpose costs one message. Banks that stop together share one message. The
-  time is counted from when the bank's last point leaves the 10-minute query, so the message can arrive about
-  10 minutes later than the limit; a bank that reports only now and then can send a new pair each time. A
-  backup, a reboot, InfluxDB not answering the query, or the "Signal K data stale" alert starts the count
+  and its low-battery alert cannot warn you; one more follows when it has reported without a break for 15
+  minutes (the low-battery alert itself works from the first reading). It is never repeated, so a monitor
+  switched off on purpose, or one that reports only now and then, costs one message. Banks that stop or
+  return together share one message. The time is counted from when the bank's last point leaves the
+  10-minute query, so the message can arrive about 10 minutes later than the limit. A backup, a reboot, InfluxDB not answering the query, or the "Signal K data stale" alert starts the count
   again, and nothing is sent while they last. A bank not seen for 30 days is forgotten (so one that died
   during a longer lay-up is not reported), as are all banks when the limit is blank; at most 16 are
   remembered. If InfluxDB answers 401 or 403 while a low-battery threshold or the

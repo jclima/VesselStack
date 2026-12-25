@@ -44,6 +44,7 @@ CYCLING_CLEAR_HOLD_S = 1800    # ... and this long when the alarm returned withi
 # held back by MIN_REANNOUNCE_S.
 STEADY_CLEAR = frozenset({"bilge", "shore"})
 BATTERY_SILENT_MIN = 30             # a bank's readings have "stopped" after max(ALERT_STALE_DATA_MINUTES, this)
+BATTERY_BACK_HOLD_S = 900           # "reporting again" after this long: longer than one stray point stays in the 10-minute query
 BATTERY_SILENT_GROUP_S = 300        # banks this close to being due share the message
 BATTERY_FORGET_S = 30 * 86400
 BATTERY_BANKS_MAX = 16
@@ -797,29 +798,39 @@ def silent_battery_text(keys: list[str], every: bool, minutes: int) -> str:
 
 
 def watch_battery_banks(state: dict[str, Any], volts: dict[str, float] | None, unsure: bool, minutes: int, now: float, clock: Clock) -> None:
-    """One queued note when a bank that used to report falls silent, and one when it reports again.
-    unsure (backup, InfluxDB not answering, general stale-data alert) restarts every silence timer.
-    state["battery_banks"][key] = {"seen": last reading, "up": silence timer, "told": key of the "stopped" note}."""
+    """One queued note when a bank that used to report falls silent, and one when it reports steadily again.
+    unsure (backup, InfluxDB not answering, general stale-data alert) restarts every timer.
+    state["battery_banks"][key] = {"seen": last reading, "up": silence timer, "told": key of the "stopped" note,
+    "back": return timer}."""
     stored = state.get("battery_banks")
     banks = {key: record for key, record in (stored if isinstance(stored, dict) else {}).items()
              if isinstance(record, dict) and now - (parse_iso(record.get("seen")) or 0) < BATTERY_FORGET_S}
-    queued, present, back = state["queued"], set(volts or {}), []
+    queued, present, returned = state["queued"], set(volts or {}), {}
     for key in sorted(present):
         record = banks.setdefault(key, {})
         record["seen"] = iso(now)
-        note = record.pop("told", None)
-        if not note:
+        note = record.get("told")
+        if note in queued:
+            # Never delivered: take this bank out of the note instead of announcing a return nobody needs.
+            del record["told"]
+            others = sorted(other for other, item in banks.items() if item.get("told") == note)
+            if others:
+                queued[note] = silent_battery_text(others, False, minutes)
+            else:
+                del queued[note]
+    for key, record in banks.items():
+        if unsure or key not in present or not record.get("told"):
+            record.pop("back", None)
             continue
-        if note not in queued:
-            back.append(key)
-            continue
-        # Never delivered: take this bank out of the note instead of announcing a return nobody needs.
-        others = sorted(other for other, item in banks.items() if item.get("told") == note)
-        if others:
-            queued[note] = silent_battery_text(others, False, minutes)
-        else:
-            del queued[note]
-    if back:
+        steady_for = clock.age(record, "back")
+        if steady_for is None:
+            clock.mark(record, "back")
+            steady_for = 0.0
+        returned[key] = steady_for
+    if any(steady_for >= BATTERY_BACK_HOLD_S for steady_for in returned.values()):
+        back = sorted(key for key, steady_for in returned.items() if steady_for >= BATTERY_BACK_HOLD_S - BATTERY_SILENT_GROUP_S)
+        for key in back:
+            del banks[key]["told"], banks[key]["back"]
         names = ", ".join(f"'{battery_short(key)}'" for key in back)
         queued[f"battery-back:{iso(now)}"] = (f"Battery {names} is reporting again, so its low-battery alert is working."
                                               if len(back) == 1 else
