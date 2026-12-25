@@ -41,7 +41,7 @@
       <details id="pair-disclosure" class="disc">
         <summary>Have a pairing code?</summary>
         <form id="pair-form" novalidate>
-          <p class="small muted">Get a code from Settings, Sign-in on a device you already use, or see On the boat computer below.</p>
+          <p class="small muted">Get a code with Add a phone on a device you already use, or see On the boat computer below.</p>
           <label for="pair-code">Pairing code</label>
           <div class="tokrow"><input id="pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="login-error" placeholder="ABCDE-FGHJK"><button class="primary" type="submit">Pair this device</button></div>
         </form>
@@ -88,6 +88,7 @@
             <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
             <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
             <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Repair</span></button>
+            <button id="nav-add-phone" type="button" data-tab-link="settings" data-anchor="add-phone-card"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M12 8v6M9 11h6"/></svg><span>Add a phone</span></button>
           </div>
         </details>
       </nav>
@@ -232,6 +233,16 @@
           <p id="vesseltwin-admin-note" class="small" hidden>This link works on the boat computer itself, so from another computer, open Signal K at the boat computer's address.</p>
           </div>
         </details>
+        <details id="add-phone-card" class="card flat settings-secondary" aria-labelledby="add-phone-h">
+          <summary><h2 id="add-phone-h">Add a phone</h2></summary>
+          <div class="settings-secondary-body">
+          <p>Connect the phone to your boat Wi-Fi. Make a code here, then scan it with the phone camera to sign in without typing.</p>
+          <div class="pair-actions"><button type="button" id="pair-panel" class="primary">Add to the Control Panel</button><button type="button" id="pair-chat">Add to Boat Chat</button></div>
+          <label class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
+          <p id="pair-error" class="field-err" role="alert"></p>
+          <div id="pair-result" aria-live="polite"></div>
+          </div>
+        </details>
         <details id="signin-card" class="card flat settings-secondary" aria-labelledby="signin-h" hidden>
           <summary><h2 id="signin-h">Sign-in</h2></summary>
           <div class="settings-secondary-body">
@@ -243,12 +254,6 @@
             <p id="signin-error" class="field-err" role="alert"></p>
             <button type="submit" class="primary" id="passphrase-save">Set passphrase</button>
           </form>
-          <h3>Pair a phone</h3>
-          <p class="small muted">Make a single-use link and QR code (valid 10 minutes) so a phone signs in without typing. Pairing the Control Panel from a phone needs <span class="mono">sudo vesselstackctl panel-access lan</span> on the boat computer when the panel only listens on this computer.</p>
-          <div class="pair-actions"><button type="button" id="pair-panel">Pair a device to the Control Panel</button><button type="button" id="pair-chat">Pair a phone to Boat Chat</button></div>
-          <label class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
-          <p id="pair-error" class="field-err" role="alert"></p>
-          <div id="pair-result" aria-live="polite"></div>
           <h3>Signed-in devices</h3>
           <p class="small muted">Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
           <div id="signin-root" aria-live="polite"></div>

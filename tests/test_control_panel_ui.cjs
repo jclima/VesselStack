@@ -20,7 +20,8 @@ class FakeEl {
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   append(...items) { items.forEach((item) => this.children.push(item)); }
   appendChild(item) { this.children.push(item); return item; }
-  replaceChildren(...items) { this.children = items; }
+  // Like the DOM: anything that is not a node becomes text, so a stray null reads "null".
+  replaceChildren(...items) { this.children = items.map((item) => (item && item.nodeType ? item : new FakeText(item))); }
   replaceWith() {}
   closest() { return null; }
   find(predicate, out = []) { if (predicate(this)) out.push(this); this.children.forEach((child) => child.find && child.find(predicate, out)); return out; }
@@ -1761,11 +1762,25 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(requests.length, 0, 'a malformed code is not sent');
     // The QR renders as one SVG path built by DOM calls only.
     const host = node('#pair-result');
+    const hostText = () => host.children.map((child) => child.textContent).join(' ');
     ui.renderPairing({ url: 'http://boat.local:8780/#pair=ABCDEFGHJK', code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1, 0], [0, 1]], for: 'panel', admin: false, tunnel: false });
     const svg = host.children.find((child) => child.tagName === 'svg');
     assert.equal(svg.getAttribute('viewBox'), '-2 -2 6 6');
     assert.equal(svg.children[1].getAttribute('d'), 'M0 0h1v1h-1zM1 1h1v1h-1z');
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
+    assert.doesNotMatch(hostText(), /null|undefined/);
+    const link = { code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1]], for: 'panel', admin: false };
+    for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
+      ui.renderPairing(local);
+      assert.equal(host.children.some((child) => child.tagName === 'svg'), false, 'no QR code for an address a phone cannot open');
+      assert.doesNotMatch(hostText(), /127\.0\.0\.1|null/);
+      assert.match(hostText(), /A phone can't open this yet/);
+      assert.match(hostText(), local.for === 'chat' ? /Change the Boat Chat address/ : /Set up secure access/);
+    }
+    ui.state.signin = { devices: [], passphraseSet: true, via: 'token' };
+    node('#signin-root').replaceChildren = function replaceChildren(...items) { FakeEl.prototype.replaceChildren.apply(this, items); };
+    ui.renderSignIn();
+    assert.equal(node('#signin-root').children.map((child) => child.textContent).join(''), 'No devices are signed in with a passphrase.');
     ui.lock(true);
   }
   // A copy can only be recovered after verification on a protected connection.

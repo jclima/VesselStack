@@ -736,11 +736,13 @@ function renderSignIn() {
       device.current ? h("span", { class: "chip", text: "this device" }) : null,
       h("span", { class: "small muted", text: `Signed in ${formatEpoch(device.created)} · last seen ${formatEpoch(device.last_seen)} · expires ${formatEpoch(device.expires)}` })),
     h("button", { type: "button", "data-revoke-device": device.id, text: device.current ? "Sign out" : "Revoke" })));
-  root.replaceChildren(
+  // replaceChildren turns a null into the text "null", so empty parts are dropped first.
+  root.replaceChildren(...[
     info.error ? h("p", { class: "field-err", text: `Signed-in devices are unavailable: ${info.error}` }) : null,
     info.devices && !rows.length ? h("p", { class: "small muted", text: "No devices are signed in with a passphrase." }) : null,
     rows.length ? h("ul", { class: "device-list" }, rows) : null,
-    rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null);
+    rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null,
+  ].filter(Boolean));
   $("#signin-current-row").hidden = !info.passphraseSet || info.via === "token";
   $("#passphrase-save").textContent = info.passphraseSet ? "Change passphrase" : "Set passphrase";
   $("#signin-state").textContent = info.passphraseSet
@@ -824,9 +826,36 @@ async function redeemPairing(raw) {
 
 const pairing = { timer: null, expires: 0 };
 
+// An address on the boat computer itself would open the phone's own loopback, so it is never shown as a QR code.
+function localOnlyLink(result) {
+  if (result.tunnel) return true;
+  try { return isLoopback(new URL(result.url).hostname); } catch (_error) { return false; }
+}
+
+function localOnlyHelp(result) {
+  const chat = result.for === "chat";
+  const next = chat
+    ? h("button", { type: "button", class: "primary", text: "Change the Boat Chat address" })
+    : h("button", { type: "button", class: "primary", "data-tab-link": "settings", "data-anchor": "secure-app-access", text: "Set up secure access" });
+  if (chat) next.addEventListener?.("click", () => ownerSetting("BOAT_CHAT_HOST"));
+  return [
+    h("h3", { text: "A phone can't open this yet" }),
+    h("p", { text: `${chat ? "Boat Chat" : "The Control Panel"} only answers on the boat computer, so its address would not work on a phone.` }),
+    h("p", { text: chat ? "Set its address to your boat network, save and apply, then make a new code."
+      : "Set up secure access. Then open the secure Control Panel on boat Wi-Fi and add the phone from there." }),
+    h("p", {}, next),
+    chat ? null : h("p", { class: "small muted" }, "Adding a computer that has its own SSH tunnel? Type this code on its sign-in screen: ",
+      h("strong", { class: "mono", text: result.code })),
+  ];
+}
+
 function renderPairing(result) {
   const root = $("#pair-result");
   clearTimeout(pairing.timer);
+  if (localOnlyLink(result)) {
+    root.replaceChildren(...localOnlyHelp(result).filter(Boolean));
+    return;
+  }
   pairing.expires = result.expires_at;
   const size = result.modules.length;
   let path = "";
@@ -835,18 +864,18 @@ function renderPairing(result) {
     const left = Math.max(0, Math.round(pairing.expires - Date.now() / 1000));
     const clock = $("#pair-countdown");
     if (clock) clock.textContent = left > 0 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}. Works once.` : "Expired.";
-    if (left > 0) pairing.timer = setTimeout(tick, 1000); else root.replaceChildren();
+    if (left > 0) pairing.timer = setTimeout(tick, 1000);
+    else root.replaceChildren(h("p", { text: "That code has expired. Make a new one above." }));
   };
   const target = result.for === "chat" ? "Boat Chat" : "the Control Panel";
   root.replaceChildren(
-    h("p", { class: "small", text: `Scan with the phone camera to sign it in to ${target}${result.admin ? " with admin rights" : ""}.` }),
+    h("p", { text: `Scan with the phone camera to sign it in to ${target}${result.admin ? " with admin rights" : ""}.` }),
     sv("svg", { class: "qr", viewBox: `-2 -2 ${size + 4} ${size + 4}`, role: "img", "aria-label": "Pairing QR code", "shape-rendering": "crispEdges" },
       sv("rect", { x: -2, y: -2, width: size + 4, height: size + 4, fill: "#fff" }),
       sv("path", { d: path, fill: "#000" })),
     h("p", {}, h("a", { href: result.url, class: "mono", text: result.url })),
     h("p", {}, "Or type this code on the sign-in screen: ", h("strong", { class: "mono", text: result.code })),
     h("p", { id: "pair-countdown", class: "small muted" }),
-    result.tunnel ? h("p", { class: "small", text: "This service only listens on this computer. A phone cannot reach it directly: open an SSH tunnel, or run sudo vesselstackctl panel-access lan on the boat computer (Boat Chat: set BOAT_CHAT_HOST)." }) : null,
     h("p", { class: "small muted", text: result.url.startsWith("https:") ? "Set up trust on the new device first. Anyone who scans this code before it expires can sign in." : "Anyone who scans this before it expires gets a signed-in device. The link is plain HTTP on your boat network." }));
   tick();
 }
@@ -854,10 +883,13 @@ function renderPairing(result) {
 async function createPairing(target) {
   const error = $("#pair-error");
   error.textContent = "";
+  clearTimeout(pairing.timer);
+  $("#pair-result").replaceChildren(h("p", { class: "muted", text: "Making a code…" }));
   try {
     const result = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ for: target, admin: target === "chat" && Boolean($("#pair-admin").checked), label: "" }) });
     renderPairing(result);
   } catch (failure) {
+    $("#pair-result").replaceChildren();
     if (failure.status === 401) requireReauth("Your session ended.");
     else error.textContent = failure.message;
   }
@@ -5122,6 +5154,7 @@ document.addEventListener("click", (event) => {
   else if (target.dataset.action) runAction(target.dataset.action);
   else if (target.dataset.backupAction) backupAction(target.dataset.backupAction, target.dataset.backupId || "");
   else if (target.dataset.tabLink) {
+    if (compactTabs?.matches && tabsMore) tabsMore.open = false;
     selectTab(target.dataset.tabLink, { focus: true });
     if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);
   }
