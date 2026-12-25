@@ -1,6 +1,6 @@
 """Real temp-root subprocess coverage for restore external transactions."""
 from pathlib import Path
-import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -434,6 +434,52 @@ eval "$(declare -f restore_commit_transaction | sed 1s/restore_commit_transactio
         for unit in self.PAUSED:
             self.assertEqual(len([c for c in calls if c.split()[1:2] in (["start"], ["restart"]) and c.split()[-1] == unit]), 1, (unit, calls))
         self.assertEqual([c for c in calls if c.startswith("docker start")], ["docker start c1"], calls)
+
+    # ---- the reading index is refreshed once after a successful restore ----
+    REFRESH = "systemctl start --no-block vesselstack-telemetry-indexer.service"
+    REFRESH_LINE = "The reading index is being refreshed; `doctor` may report it as old for a few minutes."
+
+    def run_refresh(self, mode="success", setting="TELEMETRY_INDEXER_ENABLE=true", venv=True, timer=True, pre="", post=""):
+        # The restored installer or controller brings the timer back; the stubbed one does it while publishing.
+        hook = 'if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then echo vesselstack-telemetry-indexer.timer >> "@ACTIVE@"; fi' if timer else ""
+        seed = ('mkdir -p "@STAGE@/vesselstack-backup${root}/config" "@STAGE@/vesselstack-backup${root}/boat-chat/.venv/bin"\n'
+                f'printf %s {shlex.quote(setting)} > "@STAGE@/vesselstack-backup${{root}}/config/vesselstack.env"\n')
+        if venv:
+            seed += 'printf "#!/bin/sh\\n" > "@STAGE@/vesselstack-backup${root}/boat-chat/.venv/bin/python"; chmod 755 "@STAGE@/vesselstack-backup${root}/boat-chat/.venv/bin/python"\n'
+        stage_hook = ('if [ "$*" = "-T -- @BACKUPDATA@ @DATA@" ]; then root=$(restore_state_get "$journal" root); '
+                      + seed.replace("@STAGE@", '$stage').replace("\n", "; ") + 'fi\n' + hook)
+        env_reader = controller_function_source("env_file_value() {", "effective_chat_port() {")
+        td, result, root, data = self.run_transaction(mode, mv_hook=stage_hook, pre=env_reader + pre, post=post)
+        self.addCleanup(td.cleanup)
+        return result, self.log.read_text().splitlines()
+
+    def test_a_successful_restore_starts_the_indexer_once_after_everything_is_up(self):
+        post = 'unset restore_resumed_journal; restore_reconcile "@JOURNAL@" && rc=0 || rc=$?'
+        result, calls = self.run_refresh(post=post)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.count(self.REFRESH), 1, calls)
+        self.assertEqual(result.stdout.count(self.REFRESH_LINE), 1, result.stdout)
+
+    def test_no_indexer_start_after_a_failed_restore_or_when_it_cannot_run(self):
+        for kwargs in ({"mode": "new_start_fail"}, {"setting": "TELEMETRY_INDEXER_ENABLE=false"}, {"timer": False}, {"venv": False}):
+            result, calls = self.run_refresh(**kwargs)
+            self.assertNotIn(self.REFRESH, calls, kwargs)
+            self.assertNotIn(self.REFRESH_LINE, result.stdout, kwargs)
+
+    def test_an_indexer_that_cannot_be_started_leaves_the_restore_successful(self):
+        pre = ('eval "$(declare -f systemctl | sed 1s/systemctl/systemctl_stub/)"\n'
+               'systemctl() { if [ "$1 ${2:-}" = "start --no-block" ] && [ "${@: -1}" = vesselstack-telemetry-indexer.service ]; then return 1; fi; systemctl_stub "$@"; }\n')
+        result, _calls = self.run_refresh(pre=pre)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the reading index could not be refreshed now", result.stderr)
+        self.assertNotIn(self.REFRESH_LINE, result.stdout)
+
+    def test_a_restore_finished_by_the_recovery_starts_the_indexer(self):
+        pre = self.FINISH_STUBS + 'restore_commit_transaction() { ( restore_resume_quiesced() { kill -KILL $BASHPID; }; restore_commit_original "$@" ); }\n'
+        post = 'restore_reconcile "@JOURNAL@" && rc=0 || rc=$?'
+        result, calls = self.run_refresh(pre=pre, post=post)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.count(self.REFRESH), 1, calls)
 
     def test_rollback_restarts_exactly_the_stopped_units(self):
         td, result, root, data = self.run_transaction("new_start_fail", quiesce=True); self.addCleanup(td.cleanup)

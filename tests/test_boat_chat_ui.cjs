@@ -284,6 +284,10 @@ const tests = {
       assert.match(content.textContent, /cannot be opened|could not be shown/);
       assert.doesNotMatch(content.textContent, /No maintenance tasks/);
     }
+    app.replies['/api/insights'] = () => ({body: {...base, maintenance_available: false, maintenance_message: 'Records cannot be read. Run the status command.'}});
+    await app.ui.loadInsights();
+    assert.match(content.textContent, /Records cannot be read\. Run the status command\./);
+    assert.doesNotMatch(content.textContent, /cannot be opened right now/);
   },
   async 'jobs come first with overdue at the top, and old positions are marked'() {
     const app = await show();

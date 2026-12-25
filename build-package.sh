@@ -118,7 +118,9 @@ if tar --version 2>/dev/null | grep 'GNU tar' >/dev/null; then
     LC_ALL=C tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$COMMIT_EPOCH" \
         -cf - -C "$STAGE" "$PACKAGE_NAME" | gzip -n > "$OUTPUT"
 else
-    tar -cf - -C "$STAGE" "$PACKAGE_NAME" | gzip -n > "$OUTPUT"
+    # bsdtar would also record extended attributes, ACLs and file flags, which GNU tar on the boat
+    # computer does not know and warns about for every file.
+    tar --no-xattrs --no-acls --no-fflags --no-mac-metadata -cf - -C "$STAGE" "$PACKAGE_NAME" | gzip -n > "$OUTPUT"
 fi
 (
     cd "$SCRIPT_DIR/generated"

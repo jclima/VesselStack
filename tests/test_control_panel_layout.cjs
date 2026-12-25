@@ -40,6 +40,9 @@ assert.doesNotMatch(css, /\.jump\{[^}]*mask-image:/);
 // desktop and a full-width action row on narrow screens.
 assert.match(css, /\.apps-grid\{display:grid;gap:0;background:var\(--panel\);border:1px solid var\(--line\)/);
 assert.match(css, /\.app-card\{display:grid;grid-template-columns:minmax\(0,1fr\) auto/);
+// The save bar is solid like the other bars: page text must not show through it.
+assert.match(css, /\n\.savebar\{[^}]*background:var\(--panel\);/);
+assert.doesNotMatch(css, /--topbar-bg/);
 assert.match(css, /@media\(max-width:640px\)\{[\s\S]*\.app-card\{grid-template-columns:1fr/);
 assert.match(appSource, /: group\("", \[\.\.\.attention/);
 assert.match(appSource, /state\.apps\.view === "store" \? `<p class="app-category"/);

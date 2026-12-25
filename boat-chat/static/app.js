@@ -922,7 +922,7 @@ async function loadInsights() {
     addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
     if (data.maintenance_available === false || !Array.isArray(data.maintenance)) {
       maintenance.querySelector("h3")?.replaceChildren("Maintenance jobs · unavailable");
-      const unavailable=document.createElement("p"); unavailable.className="form-error"; unavailable.setAttribute("role","alert"); unavailable.textContent="Maintenance records cannot be opened right now, so tasks are not shown and cannot be saved. See Boat Chat's recovery steps."; maintenance.appendChild(unavailable);
+      const unavailable=document.createElement("p"); unavailable.className="form-error"; unavailable.setAttribute("role","alert"); unavailable.textContent=data.maintenance_message || "Maintenance records cannot be opened right now, so tasks are not shown and cannot be saved. See Boat Chat's recovery steps."; maintenance.appendChild(unavailable);
     } else maintenance.append(list,addForm,maintenanceError);
     insightsContent.append(maintenance,trip,ais,position);
   } catch(error) { insightsContent.textContent=`Trips and jobs are unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }

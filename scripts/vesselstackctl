@@ -1518,7 +1518,9 @@ resume_filter_recorded() {
 # Starts what backup_record_begin collected and clears the record only when every start succeeded. This is the
 # only start sequence of a backup: start_recorded_stack is shared with `resume`, so they cannot drift.
 backup_restart_stack() {
-    local rc=0
+    local rc=0 unit
+    # A run the backup itself cut short is not a failed run. Cleared before the timers come back.
+    for unit in ${BK_INTERRUPTED:-}; do systemctl reset-failed "$unit" >/dev/null 2>&1 || true; done
     if [ "${BK_MODE:-recorded}" = full ]; then
         # An adopted record of an interrupted restart: bring everything back, as resume does.
         "$0" start || rc=1
@@ -1802,10 +1804,22 @@ check_endpoint() {
 # check_chat_endpoint URL: Boat Chat /health. Prints ready, unreachable (no HTTP answer) or "not ready: REASONS"
 # naming each readiness layer that failed (README "Boat Chat reports not ready").
 check_chat_endpoint() {
-    local endpoint=$1 body reason
+    local endpoint=$1 body reason owner='' rc=0
     if ! body=$(curl --connect-timeout 3 --max-time 10 --fail --silent --show-error "$endpoint" 2>/dev/null); then
         printf '%-20s %s\n' 'Boat Chat' "unreachable ($endpoint)" >&2
         return 1
+    fi
+    # "owner" (status only; doctor has its own line): Boat Chat can be ready while the records cannot be read.
+    if [ "${2:-}" = owner ]; then
+        owner=$(printf '%s' "$body" | python3 -I -c '
+import json, sys
+try:
+    state = json.load(sys.stdin)["owner_store"]["state"]
+except Exception:
+    state = ""
+if state in ("missing", "damaged"):
+    print(state)
+') || owner=''
     fi
     if reason=$(printf '%s' "$body" | python3 -I -c '
 import json, sys
@@ -1843,8 +1857,10 @@ raise SystemExit(1)
         printf '%-20s %s\n' 'Boat Chat' ready
     else
         printf '%-20s %s\n' 'Boat Chat' "not ready: ${reason:-no valid /health answer}" >&2
-        return 1
+        rc=1
     fi
+    [ -z "$owner" ] || printf '%-20s %s\n' 'Owner records' "$owner; run: sudo vesselstackctl owner-data status"
+    return "$rc"
 }
 
 # Component versions (README "Component versions"): configured against what is running. The rules and
@@ -2105,7 +2121,9 @@ status_stack() {
     done
     local chat_port
     chat_port=$(effective_chat_port) || { echo "Invalid effective Boat Chat port" >&2; return 1; }
-    check_chat_endpoint "http://127.0.0.1:${chat_port}/health" || failed=1
+    local owner_line=owner
+    [ "${1:-}" != quiet ] || owner_line=''
+    check_chat_endpoint "http://127.0.0.1:${chat_port}/health" "$owner_line" || failed=1
     check_endpoint 'Control Panel' "http://127.0.0.1:${CONTROL_PANEL_PORT:-8780}/health" || failed=1
     check_endpoint SignalK "${SIGNALK_URL%/}/signalk" || failed=1
     # doctor prints its own line (check_signalk_data doctor); a WARN only, never a failure.
@@ -6427,7 +6445,7 @@ backup_stack() {
     if systemctl is-active --quiet vesselstack-telemetry-sample.timer; then sample_timer_active=1; fi
     if systemctl is-active --quiet vesselstack-telemetry-indexer.timer; then indexer_timer_active=1; fi
     # Nothing is stopped until the durable record of what to bring back has been written (or refused).
-    BK_SERVICES='' BK_UNITS='' BK_MODE=recorded BK_RECORDED=0
+    BK_SERVICES='' BK_UNITS='' BK_MODE=recorded BK_RECORDED=0 BK_INTERRUPTED=''
     backup_record_begin || exit 1
     cleanup_backup() {
         local rc=$? recovery_failed=0
@@ -6445,6 +6463,14 @@ backup_stack() {
     }
     trap cleanup_backup EXIT
     if [ -d "$VESSELSTACK_DATA/apps" ]; then vs_addon_backup_pause; fi
+    # Stopping a running oneshot marks it failed: remember which runs this stop cuts short. A running oneshot
+    # is "activating", which is-active does not count.
+    local run
+    for run in vesselstack-telemetry-sample.service vesselstack-telemetry-indexer.service; do
+        case "$(systemctl show -p ActiveState --value "$run" 2>/dev/null || true)" in
+            active|activating) BK_INTERRUPTED="$BK_INTERRUPTED $run" ;;
+        esac
+    done
     # The whole stack is stopped on purpose: InfluxDB (WAL/TSM), Home Assistant,
     # Grafana and Boat Chat all keep SQLite/WAL state in the data tree, and a
     # file-level copy of a running database is not crash-consistent.
@@ -7122,6 +7148,24 @@ restore_resume_quiesced() {
     done <<< "$restore_quiesced"
     return 0
 }
+# After a successful restore the reading index is the one from the backup, so doctor can report it as too old
+# until the next timer run. Start that run now. Best effort: it never changes the restore result. ROOT is the
+# restored application folder; "enabled" also accepts an enabled timer whose start is still queued.
+restore_refresh_index() {
+    local root=$1 timer=vesselstack-telemetry-indexer.timer enabled
+    # Without the environment (--skip-installer) a run could only fail.
+    [ -x "$root/boat-chat/.venv/bin/python" ] || return 0
+    enabled=$(env_file_value "$root/config/vesselstack.env" TELEMETRY_INDEXER_ENABLE) || return 0
+    [ "${enabled:-true}" = true ] || return 0
+    systemctl is-active --quiet "$timer" 2>/dev/null || \
+        { [ "${2:-}" = enabled ] && systemctl is-enabled --quiet "$timer" 2>/dev/null; } || return 0
+    if systemctl start --no-block vesselstack-telemetry-indexer.service >/dev/null 2>&1; then
+        echo "The reading index is being refreshed; \`doctor\` may report it as old for a few minutes."
+    else
+        echo "NOTE the reading index could not be refreshed now; the next scheduled run refreshes it." >&2
+    fi
+    return 0
+}
 # Finishing a journal left in phase committed or rolled-back: the units and containers the restore paused start only
 # after that phase is recorded, and the journal records resumed=1 once they were started. A worker that ended in
 # between (killed, power lost) left them stopped; start them now. Only inactive units are started (a oneshot that
@@ -7145,6 +7189,7 @@ restore_finish_resume() {
         fi
     fi
     restore_start_containers "$journal/quiesced-containers"
+    if [ "$st_phase" = committed ] && restore_systemd_running; then restore_refresh_index "$st_root" enabled; fi
     restore_resumed_journal=$journal
     restore_note "$journal" resumed=1 || true
 }
@@ -8949,6 +8994,7 @@ restore_commit_transaction() {
     # A worker that ends before resumed=1 is recorded leaves this to whatever finishes the journal (restore_finish_resume).
     restore_resume_quiesced
     restore_start_containers "$journal/quiesced-containers"
+    restore_refresh_index "$root"
     restore_resumed_journal=$journal
     restore_state_set "$journal" resumed=1 || echo "WARN could not record in the journal that the paused units were started again" >&2
     return 0

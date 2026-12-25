@@ -1926,7 +1926,13 @@ stop_telemetry_for_migration() {
         if systemctl show -p LoadState --value "$unit" 2>/dev/null | grep -x not-found >/dev/null; then
             continue
         fi
+        local state
+        state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)
         systemctl stop "$unit"
+        # Stopping a running oneshot marks it failed; this run was cut short here, so it did not fail.
+        case "$unit:$state" in
+            *.service:activating) systemctl reset-failed "$unit" >/dev/null 2>&1 || true ;;
+        esac
     done
 }
 telemetry_sample_was_active=0

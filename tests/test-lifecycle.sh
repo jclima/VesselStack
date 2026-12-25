@@ -95,6 +95,7 @@ if [ "$(basename "$0")" = docker ] && [ "${1:-}" = compose ]; then
 fi
 # The recovery asks for ActiveState: a unit is inactive unless a test keeps state and has not stopped it.
 if [ "$(basename "$0")" = systemctl ] && [ "${1:-}" = show ] && [ "${3:-}" = ActiveState ]; then
+    case " ${FAKE_SYSTEMCTL_ACTIVATING:-} " in *" ${!#} "*) echo activating; exit 0 ;; esac
     if [ -n "${FAKE_SYSTEMCTL_STATE_DIR:-}" ] && [ ! -e "$FAKE_SYSTEMCTL_STATE_DIR/${!#}.stopped" ]; then echo active; else echo inactive; fi
     exit 0
 fi
@@ -696,6 +697,19 @@ resume_record="$SYSTEM_ROOT/var/lib/vesselstack/resume-pending"
 rm -f -- "$resume_record"
 run_ctl backup "$BACKUP_ROOT" >/dev/null
 [ ! -e "$resume_record" ]
+# A reading index run that the backup cuts short is not left marked as failed; one that was not running is not touched.
+if grep -q '^systemctl reset-failed vesselstack-telemetry-' "$FAKE_BIN/calls.log"; then
+    echo 'A backup cleared the failed mark of a run it did not stop' >&2; exit 1
+fi
+: > "$FAKE_BIN/calls.log"
+FAKE_SYSTEMCTL_ACTIVATING=vesselstack-telemetry-indexer.service run_ctl backup "$BACKUP_ROOT" >/dev/null
+reset_line=$(grep -n -m1 '^systemctl reset-failed vesselstack-telemetry-indexer.service$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+timer_line=$(grep -n -m1 '^systemctl start vesselstack-telemetry-indexer.timer$' "$FAKE_BIN/calls.log" | cut -d: -f1 || true)
+[ -n "$reset_line" ] && [ -n "$timer_line" ] && [ "$reset_line" -lt "$timer_line" ] || {
+    echo 'The backup did not clear the index run it stopped before restarting the timer' >&2; exit 1; }
+if grep -qx 'systemctl reset-failed vesselstack-telemetry-sample.service' "$FAKE_BIN/calls.log"; then
+    echo 'The backup cleared a sample run that was not running' >&2; exit 1
+fi
 # A backup killed right after `compose down` leaves the record naming what was running (the fake docker lists six
 # services), and `resume` starts exactly those and removes the record.
 : > "$FAKE_BIN/calls.log"

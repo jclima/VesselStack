@@ -4,7 +4,7 @@
   --bg:#f4f8fa; --panel:#fff; --panel-2:#eaf2f6; --input-bg:#fff; --ink:#0a2341; --secondary:#344c61; --muted:#526778;
   --line:#d4e0e8; --strong:#778b9b; --sea:#005c78; --sea-dark:#004b63; --on-sea:#fff; --sea-soft:#dceef3;
   --success:#1e6f45; --success-soft:#e1f1e8; --amber:#8a6218; --amber-soft:#f6ecd6; --red:#b3382e; --red-soft:#f8e4e1; --on-red:#fff;
-  --hover-bg:rgba(0,92,120,.08); --topbar-bg:rgba(255,255,255,.96); --shadow:0 14px 34px rgba(10,35,65,.07); --focus:#005c78;
+  --hover-bg:rgba(0,92,120,.08); --shadow:0 14px 34px rgba(10,35,65,.07); --focus:#005c78;
   --font-body:"Public Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-head:Archivo,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -16,7 +16,7 @@
   --bg:#0a1826; --panel:#10253a; --panel-2:#173247; --input-bg:#0a1826; --ink:#eaf2f6; --secondary:#eaf2f6; --muted:#b3c5d0;
   --line:#36536a; --strong:#7892a5; --sea:#4aaebe; --sea-dark:#72c6ce; --on-sea:#0a1826; --sea-soft:#173d50;
   --success:#78c99b; --success-soft:#143a2b; --amber:#e5bd68; --amber-soft:#3a2f14; --red:#f08a80; --red-soft:#43211f; --on-red:#0a1826;
-  --hover-bg:rgba(74,174,190,.14); --topbar-bg:rgba(16,37,58,.96); --shadow:0 14px 34px rgba(0,0,0,.35); --focus:#72c6ce;
+  --hover-bg:rgba(74,174,190,.14); --shadow:0 14px 34px rgba(0,0,0,.35); --focus:#72c6ce;
   }
 }
 *{box-sizing:border-box}
@@ -353,7 +353,7 @@ details.sect>.body{padding:0 1.25rem 1.25rem}
 .advwrap{margin-top:1.5rem}
 .advwrap>h2{font-size:1.1rem;color:var(--muted);margin-bottom:.2rem}
 .advwrap>p{font-size:.88rem}
-.savebar{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.7rem clamp(1rem,4vw,3rem);background:var(--topbar-bg);border-top:1px solid var(--strong);box-shadow:var(--shadow);backdrop-filter:blur(14px)}
+.savebar{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.7rem clamp(1rem,4vw,3rem);background:var(--panel);border-top:1px solid var(--strong);box-shadow:var(--shadow)}
 .savebar .state{font-weight:650}.savebar .state.dirty{color:var(--amber)}.savebar .state.err{color:var(--red)}
 .savebar .btns{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .savebar .note{font-size:.82rem;color:var(--muted)}
