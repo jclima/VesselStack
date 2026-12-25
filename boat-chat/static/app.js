@@ -823,6 +823,7 @@ async function saveMaintenance(task) {
   const token=accessCode();
   await fetchJson("/api/maintenance",{method:"POST",headers:{"Content-Type":"application/json","X-Boat-Chat-Token":token},body:JSON.stringify(task)});
   await loadInsights();
+  loadBoatStatus();
 }
 
 function alertSignature(data) {
@@ -839,12 +840,20 @@ function processProactiveAlerts(data) {
 }
 
 const alertLimit = "Alerts work only while this page is open. This is not an alarm.";
-async function enableBrowserAlerts(button) {
-  if (!("Notification" in window)) { button.textContent="Notifications unavailable"; return; }
+function showAlertChoice(state = "") {
+  const on = localStorage.getItem("boatChatBrowserAlerts") === "on";
+  document.querySelector("#alerts-enable").textContent = on ? "Browser alerts are on" : "Turn on browser alerts";
+  document.querySelector("#alerts-state").textContent = state;
+}
+async function enableBrowserAlerts() {
+  if (!("Notification" in window)) { showAlertChoice("This browser cannot show notifications."); return; }
   const permission=await Notification.requestPermission();
   localStorage.setItem("boatChatBrowserAlerts",permission==="granted" ? "on" : "off");
-  button.textContent=permission==="granted" ? `Browser alerts enabled. ${alertLimit}` : "Browser alerts blocked";
+  showAlertChoice(permission==="granted" ? "" : "The browser blocked notifications.");
 }
+document.querySelector("#alerts-enable").addEventListener("click", enableBrowserAlerts);
+document.querySelector("#alerts-limit").textContent = alertLimit;
+showAlertChoice();
 
 function addAisRadar(card, ais) {
   const targets=(ais?.targets || []).filter((item)=>Number.isFinite(Number(item.distance_nm)) && Number.isFinite(Number(item.bearing_deg)));
@@ -853,8 +862,8 @@ function addAisRadar(card, ais) {
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg"); svg.classList.add("radar"); svg.setAttribute("viewBox","0 0 300 300"); svg.setAttribute("role","img"); svg.setAttribute("aria-label",`${targets.length} AIS targets within ${range} nautical miles`);
   [50,100,140].forEach((radius)=>{const circle=document.createElementNS(svg.namespaceURI,"circle"); circle.setAttribute("class","radar-ring"); circle.setAttribute("cx","150"); circle.setAttribute("cy","150"); circle.setAttribute("r",String(radius)); svg.appendChild(circle);});
   const own=document.createElementNS(svg.namespaceURI,"circle"); own.setAttribute("class","radar-own"); own.setAttribute("cx","150"); own.setAttribute("cy","150"); own.setAttribute("r","6"); svg.appendChild(own);
-  targets.forEach((target)=>{const angle=(Number(target.bearing_deg)-90)*Math.PI/180; const radius=Math.min(136,(Number(target.distance_nm)/range)*136); const dot=document.createElementNS(svg.namespaceURI,"circle"); dot.setAttribute("cx",String(150+Math.cos(angle)*radius)); dot.setAttribute("cy",String(150+Math.sin(angle)*radius)); dot.setAttribute("r",target.position_stale ? "3" : "5"); dot.setAttribute("class",target.position_stale ? "radar-target is-stale" : "radar-target"); const title=document.createElementNS(svg.namespaceURI,"title"); title.textContent=`${target.name || "Unknown"}: ${target.distance_nm} nm`; dot.appendChild(title); svg.appendChild(dot);}); card.appendChild(svg);
-  const list=document.createElement("ol"); list.className="ais-list"; targets.slice(0,5).forEach((target)=>{const row=document.createElement("li"); row.textContent=`${target.name || "Unknown"} · ${target.distance_nm} nm · ${target.bearing_deg}°${target.position_stale ? " · stale" : ""}`; list.appendChild(row);}); card.appendChild(list);
+  targets.forEach((target)=>{const angle=(Number(target.bearing_deg)-90)*Math.PI/180; const radius=Math.min(136,(Number(target.distance_nm)/range)*136); const dot=document.createElementNS(svg.namespaceURI,"circle"); dot.setAttribute("cx",String(150+Math.cos(angle)*radius)); dot.setAttribute("cy",String(150+Math.sin(angle)*radius)); dot.setAttribute("r",target.position_stale === false ? "5" : "3"); dot.setAttribute("class",target.position_stale === false ? "radar-target" : "radar-target is-stale"); const title=document.createElementNS(svg.namespaceURI,"title"); title.textContent=`${target.name || "Unknown"}: ${target.distance_nm} nm`; dot.appendChild(title); svg.appendChild(dot);}); card.appendChild(svg);
+  const list=document.createElement("ol"); list.className="ais-list"; targets.slice(0,5).forEach((target)=>{const row=document.createElement("li"); const age=Number.isFinite(target.position_age_minutes) ? `position ${readingAge(target.position_age_minutes*60)}` : "position age not reported"; row.textContent=`${target.name || "Unknown"} · ${target.distance_nm} nm · ${target.bearing_deg}° · ${age}`; if (target.position_stale) { const mark=document.createElement("span"); mark.className="due-badge"; mark.textContent="Old"; row.appendChild(mark); } list.appendChild(row);}); card.appendChild(list);
 }
 
 function downloadTripReport(trip) {
@@ -863,25 +872,31 @@ function downloadTripReport(trip) {
 }
 
 function dueLabel(status) { return status === "overdue" ? "Overdue" : status === "soon" ? "Due soon" : ""; }
+const DUE_ORDER = {overdue:0, soon:1, scheduled:2, none:3, complete:4};
 
 async function loadInsights() {
   const token=accessCode();
-  insightsContent.textContent="Loading Boat Hub…";
+  insightsContent.textContent="Loading trips and jobs…";
   if (accessTokenRequired && !hasAccess()) { insightsContent.textContent="Connect this device to see your trips and maintenance."; addConnectButton(insightsContent); return; }
   try {
     const data=await fetchJson("/api/insights",{headers:{"X-Boat-Chat-Token":token}}); insightsContent.replaceChildren();
-    const alerts=hubCard(`Boat · ${data.status.condition}`); const alertList=document.createElement("ul"); alertList.className="alert-list";
-    data.alerts.forEach((item)=>{const row=document.createElement("li"); row.className="alert-row"; row.dataset.severity=item.severity; const label=document.createElement("span"); label.className="alert-label"; const dot=document.createElement("i"); dot.className="alert-dot"; dot.setAttribute("aria-hidden","true"); const name=document.createElement("span"); name.textContent=item.label; label.append(dot,name); const value=document.createElement("strong"); const level=document.createElement("span"); level.className="sr-only"; level.textContent=`${item.severity}: `; value.append(level,document.createTextNode(item.value)); row.append(label,value); alertList.appendChild(row);}); alerts.appendChild(alertList); const enableAlerts=document.createElement("button"); enableAlerts.type="button"; enableAlerts.className="alert-opt-in"; enableAlerts.textContent=(localStorage.getItem("boatChatBrowserAlerts")==="on" ? "Browser alerts enabled. " : "Enable browser alerts. ") + alertLimit; enableAlerts.addEventListener("click",()=>enableBrowserAlerts(enableAlerts)); alerts.appendChild(enableAlerts); processProactiveAlerts(data);
-    const trip=hubCard("Last recorded trip");
+    if (!data.status) {
+      // The server sends only a reason when the readings cannot be matched to the boat profile.
+      const note=document.createElement("p"); note.className="form-error"; note.setAttribute("role","alert");
+      note.textContent=`Maintenance jobs, trips and positions could not be shown. ${data.diagnostic || ""}`.trim();
+      insightsContent.appendChild(note); return;
+    }
+    processProactiveAlerts(data);
+    const trip=hubCard("Last trip");
     if (data.trip) { const summary=document.createElement("p"); summary.textContent=data.trip.trip_summary || `${data.trip.start_local} to ${data.trip.stop_local}`; const actions=document.createElement("div"); actions.className="trip-actions"; const askTrip=document.createElement("button"); askTrip.type="button"; askTrip.textContent="Analyze trip"; askTrip.addEventListener("click",()=>{insightsDialog.close();ask("Give me a detailed report for the last trip");}); const download=document.createElement("button"); download.type="button"; download.textContent="Download report"; download.addEventListener("click",()=>downloadTripReport(data.trip)); actions.append(askTrip,download); trip.append(summary,actions); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="No recorded trip window is available yet."; trip.appendChild(empty); }
-    const position=hubCard("Vessel position");
-    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
-    const ais=hubCard(`Nearby AIS · ${data.ais?.target_count || 0}`,true); addAisRadar(ais,data.ais);
-    const maintenance=hubCard(`Maintenance · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`,true); const list=document.createElement("ul"); list.className="maintenance-list";
+    const position=hubCard("Your position");
+    if (data.position) { const coords=document.createElement("strong"); coords.textContent=data.position.label; const age=document.createElement("p"); age.textContent=`From readings saved ${readingAge(data.status.age_seconds)}. The time of the position fix is not reported.`; const note=document.createElement("p"); note.className="empty-state"; note.textContent="Kept local; no coordinates are sent to a map provider."; position.append(coords,age,note); } else { const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent="Position is not present in the latest Signal K data."; position.appendChild(empty); }
+    const ais=hubCard(`Nearby vessels · ${data.ais?.target_count || 0}`,true); addAisRadar(ais,data.ais);
+    const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`,true); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
     const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; if (error.status === 401) addConnectButton(maintenanceError); };
-    if (!data.maintenance.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
-    data.maintenance.forEach((task)=>{
+    if (!data.maintenance?.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
+    [...(data.maintenance || [])].sort((a,b)=>(DUE_ORDER[a.due_status] ?? 3)-(DUE_ORDER[b.due_status] ?? 3) || String(a.due_date || "9999").localeCompare(String(b.due_date || "9999"))).forEach((task)=>{
       const row=document.createElement("li"); row.className="maintenance-row"; row.dataset.due=task.due_status;
       const check=document.createElement("input"); check.type="checkbox"; check.checked=task.completed; check.setAttribute("aria-label",`Mark done: ${task.title}`);
       check.addEventListener("change",async()=>{ maintenanceError.hidden=true; check.disabled=true; try { await saveMaintenance({...task,completed:check.checked}); } catch(error) { check.checked=!check.checked; check.disabled=false; showMaintenanceError(error); } });
@@ -902,12 +917,12 @@ async function loadInsights() {
     });
     const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task"; addForm.append(title,due,add);
     addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
-    if (data.maintenance_available === false) {
-      maintenance.querySelector("h3")?.replaceChildren("Maintenance · unavailable");
+    if (data.maintenance_available === false || !Array.isArray(data.maintenance)) {
+      maintenance.querySelector("h3")?.replaceChildren("Maintenance jobs · unavailable");
       const unavailable=document.createElement("p"); unavailable.className="form-error"; unavailable.setAttribute("role","alert"); unavailable.textContent="Maintenance records cannot be opened right now, so tasks are not shown and cannot be saved. See Boat Chat's recovery steps."; maintenance.appendChild(unavailable);
     } else maintenance.append(list,addForm,maintenanceError);
-    insightsContent.append(alerts,trip,position,ais,maintenance);
-  } catch(error) { insightsContent.textContent=`Boat Hub unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
+    insightsContent.append(maintenance,trip,ais,position);
+  } catch(error) { insightsContent.textContent=`Trips and jobs are unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
 }
 
 function addFeedbackControls(messageElement, requestId, question, feedbackSessionId = sessionId) {

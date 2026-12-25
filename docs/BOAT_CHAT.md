@@ -190,7 +190,7 @@ snapshot stays `warning`, and its reason says it was so at the last update.
 
 Open **System status** for details. The checks include **Boat health**,
 **Boat watch**, **Engine alarms** and **Weather risk**. Under **What would you like to do?**
-you can choose **Prepare for an outing**, **Review my last trip** or **Trips & maintenance**.
+you can choose **Prepare for an outing**, **Review my last trip** or **Trips & jobs**.
 
 - **Chat** is the question box. Example questions sit above it. **Answer style** offers Concise,
   Explain, Diagnose and Checklist. **Ask** sends and **Cancel** stops a running request (requests
@@ -198,9 +198,13 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & m
   asks before it clears the conversation. When an answer arrives, the page shows its beginning,
   unless you have scrolled elsewhere while waiting.
 
-- **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
-  **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
-  trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
+- **More** holds **Connect** or **Manage connection**, **Trips & jobs**, **Questions**, **About** and
+  **Settings**. **Trips & jobs** lists maintenance jobs (overdue first), the
+  last trip, nearby vessels and your own position. Each vessel shows the age of its position, with
+  **Old** on a stale one. The position of your own boat shows the age of the saved readings; the
+  time of the position fix is not reported. If maintenance records cannot be read, it says so
+  instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
+  **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful** records feedback. **Not right** asks
   whether something is missing or wrong, with an optional note.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
@@ -793,4 +797,4 @@ History from the Signal K buckets counts only your own boat: points marked `self
   when tasks cannot be read.
 - **Telegram.** The allow-list is checked before every command. A chat that is not allowed gets at most one
   reply an hour; `/id`, `/start` and `/help` answer once.
-- **Browser alerts.** Alerts work only while the page is open. They are not an alarm.
+- **Browser alerts.** Turn them on under **Settings**. Alerts work only while the page is open. They are not an alarm.

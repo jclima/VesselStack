@@ -283,29 +283,22 @@ h2 {
 
 .followups { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
 .followups button { min-height:44px; padding:6px 9px; font-size:12px; color:var(--accent-strong); white-space:normal; overflow-wrap:anywhere; }
-.capabilities-panel { min-width:min(700px,92vw); padding:18px; }
-.insights-panel { width:min(850px,92vw); max-height:86vh; overflow:auto; padding:18px; }
-.insights-content { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; }
+#capabilities-content { padding:0 16px 16px; }
+#insights-dialog { width:min(850px, calc(100vw - 16px)); max-width:calc(100vw - 16px); }
+.insights-content { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; padding:14px; overflow-wrap:anywhere; }
+.insights-content > p { grid-column:1 / -1; }
 .hub-card { border:1px solid var(--border); border-radius:10px; padding:14px; background:var(--panel-soft); }
 .hub-card h3 { margin:0 0 10px; }
 .hub-card-wide { grid-column:1 / -1; }
-.alert-list,.maintenance-list { display:grid; gap:7px; margin:0; padding:0; list-style:none; }
-.alert-row,.maintenance-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); }
-.alert-row:last-child,.maintenance-row:last-child { border-bottom:0; }
-.alert-dot { width:9px; height:9px; border-radius:50%; background:var(--ok); flex:0 0 auto; }
-.alert-row[data-severity="warning"] .alert-dot { background:var(--warning); }
-.alert-row[data-severity="danger"] .alert-dot { background:var(--danger); }
-.alert-row[data-severity="neutral"] .alert-dot { background:var(--border-strong); }
-.alert-row[data-severity="unknown"] .alert-dot { background:var(--panel); border:2px solid var(--muted); }
-.alert-label { display:flex; align-items:center; gap:8px; }
-.position-link { display:inline-flex; min-height:44px; align-items:center; margin-top:8px; }
+.maintenance-list { display:grid; gap:7px; margin:0; padding:0; list-style:none; }
+.maintenance-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); }
+.maintenance-row:last-child { border-bottom:0; }
 .maintenance-form { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; margin-top:12px; }
 .maintenance-form input { min-width:0; border:1px solid var(--border-strong); border-radius:6px; padding:8px; }
-.maintenance-row[data-due="overdue"] { color:var(--danger); box-shadow:inset 4px 0 0 var(--danger); padding-left:10px; }
-.maintenance-row[data-due="soon"] { color:var(--warning); box-shadow:inset 4px 0 0 var(--warning); padding-left:10px; }
-.due-badge { display:inline-block; margin-left:6px; padding:1px 7px; border:1px solid currentColor; border-radius:999px; font-size:11px; font-weight:700; background:var(--panel); vertical-align:1px; }
-.maintenance-row[data-due="overdue"] .due-badge { background:var(--danger-soft); }
-.maintenance-row[data-due="soon"] .due-badge { background:var(--warning-soft); }
+/* An overdue job is a notice, not a boat fault: the same colour here as on Overview. */
+.maintenance-row[data-due="overdue"] { box-shadow:inset 4px 0 0 var(--accent); padding-left:10px; }
+.due-badge { display:inline-block; margin-left:6px; padding:1px 7px; border:1px solid currentColor; border-radius:999px; font-size:13px; font-weight:700; background:var(--panel); vertical-align:1px; }
+.maintenance-row[data-due="overdue"] .due-badge { background:var(--accent-soft); }
 .inline-form { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:center; }
 .inline-form input { flex:1 1 180px; min-width:0; }
 .form-error { color:var(--danger); font-size:13px; margin-top:8px; }
@@ -315,7 +308,6 @@ h2 {
 .empty-state { color:var(--muted); }
 .radar { width:100%; max-height:260px; color:var(--accent-strong); background:var(--panel); border:1px solid var(--border); border-radius:50%; }
 .ais-list { margin:10px 0 0; padding-left:20px; color:var(--muted); }
-.alert-opt-in { margin-top:10px; }
 .capability-group { margin:18px 0; }
 .capability-prompts { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 
@@ -405,6 +397,8 @@ dialog::backdrop {
   padding: 14px 16px;
   background: var(--panel);
 }
+
+.dialog-header > button { flex: 0 0 auto; }
 
 .dialog-header {
   top: 0;
@@ -578,6 +572,7 @@ select {
 
   dialog {
     width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
   }
 
@@ -855,7 +850,7 @@ input, select, textarea { font-size: 16px; }
 .radar-ring { fill:none; stroke:var(--border-strong); stroke-width:1; }
 .radar-own { fill:currentColor; }
 .radar-target { fill:var(--accent-strong); }
-.radar-target.is-stale { fill:var(--warning); }
+.radar-target.is-stale { fill:var(--border-strong); }
 
 .check-row { display:flex; align-items:center; gap:0.5rem; }
 .check-row input { width:auto; min-width:1.25rem; min-height:1.25rem; }
