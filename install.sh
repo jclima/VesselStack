@@ -3356,6 +3356,7 @@ if [ "$VESSELSTACK_FIREWALL_ENABLE" != true ]; then
     fi
 fi
 
+influx_failed=0
 if [ "$START" -eq 1 ]; then
     "$SCRIPT_DIR/scripts/configure-hardware.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
     if [ "$VESSELSTACK_FIREWALL_ENABLE" = true ]; then
@@ -3389,8 +3390,14 @@ if [ "$START" -eq 1 ]; then
     [ "$NODE_EXPORTER_ENABLE" = true ] && selected_services+=(node-exporter)
     compose_up=(compose up -d)
     [ "$OFFLINE" != true ] || compose_up=(compose up -d --pull never)
-    if [ "${#selected_services[@]}" -gt 0 ]; then
-        "${compose_up[@]}" "${selected_services[@]}"
+    if [ "${#selected_services[@]}" -gt 0 ] && ! "${compose_up[@]}" "${selected_services[@]}"; then
+        # A failing InfluxDB must not keep the rest of the boat dark: start the others without it and
+        # fail at the end. A failure that is not InfluxDB's ends the run here.
+        other_services=()
+        for service in "${selected_services[@]}"; do [ "$service" = influxdb ] || other_services+=("$service"); done
+        [ "${#other_services[@]}" -lt "${#selected_services[@]}" ] || exit 1
+        [ "${#other_services[@]}" -eq 0 ] || "${compose_up[@]}" "${other_services[@]}" || exit 1
+        "${compose_up[@]}" influxdb || influx_failed=1
     fi
     if [ -n "$wyze_existing_ha_container" ] && \
         [ "$wyze_existing_ha_container" = "$(compose ps -q homeassistant)" ]; then
@@ -3421,8 +3428,10 @@ if [ "$START" -eq 1 ]; then
     fi
     # Older MQTT reloads could leave containers marked as manually stopped (no autostart at boot): clear it.
     repair_manual_stop_flags
-    if ! component_disabled influxdb; then
-        "$SCRIPT_DIR/scripts/bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
+    if [ "$influx_failed" -eq 0 ] && ! component_disabled influxdb; then
+        "$SCRIPT_DIR/scripts/bootstrap-influx.sh" "$VESSELSTACK_ROOT/config/vesselstack.env" || influx_failed=1
+    fi
+    if [ "$influx_failed" -eq 0 ] && ! component_disabled influxdb; then
         configure_influx_read_token
         if [ "$SIGNALK_MODE" != existing ] && [ "$SIGNALK_DATAPATH_AUTOCONFIG" = true ]; then
             if [ "$OFFLINE" = true ]; then
@@ -3504,9 +3513,11 @@ if [ "$START" -eq 1 ]; then
     fi
     # The stack is started: a boot recovery that rolled back but could not start it (rolled-back-not-started)
     # is resolved, as `vesselstackctl start` does. Kept while a restore is pending; other results stay.
-    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
-        VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" restore-boot-resolve || \
-        echo "WARN: could not clear the boot recovery record; 'vesselstackctl start' clears it" >&2
+    if [ "$influx_failed" -eq 0 ]; then
+        env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_ENV="$VESSELSTACK_ROOT/config/vesselstack.env" \
+            VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" "$SBIN_DIR/vesselstackctl" restore-boot-resolve || \
+            echo "WARN: could not clear the boot recovery record; 'vesselstackctl start' clears it" >&2
+    fi
 fi
 
 if [ "$START" -eq 0 ]; then
@@ -3553,9 +3564,11 @@ fi
 VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/installer/scripts/secure-app-gateway.sh" \
     "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config/vesselstack.env"
 
-install_marker_finish
-
-echo "VesselStack rendered successfully at $VESSELSTACK_ROOT"
+# With InfluxDB failed the run is unfinished: the marker stays and the script fails at the end.
+if [ "$influx_failed" -eq 0 ]; then
+    install_marker_finish
+    echo "VesselStack rendered successfully at $VESSELSTACK_ROOT"
+fi
 echo "Secrets are stored in mode-600 config files and were not printed."
 if [ "$NODERED_ENABLE" = true ]; then
     echo "Node-RED editor: http://$NODERED_BIND_ADDRESS:$NODERED_PORT (user admin), dashboards under /dashboard (user crew). Passphrases: sudo grep '^NODERED_.*_PASSWORD=' $VESSELSTACK_ROOT/config/vesselstack.env"
@@ -3748,4 +3761,9 @@ if [ "$START" -eq 1 ]; then
     if [ "$firstrun_ha_enabled" = true ]; then
         echo "Optional: ready-made Home Assistant sensors and a dashboard for this boat: sudo vesselstackctl ha-setup plan (then apply). Never run automatically."
     fi
+fi
+
+if [ "$influx_failed" -ne 0 ]; then
+    echo "ERROR: InfluxDB did not start or could not be set up, so history is not being recorded. Everything that does not need it was started, and the installation is not finished. Check: sudo vesselstackctl logs containers, then run the same install command again." >&2
+    exit 1
 fi

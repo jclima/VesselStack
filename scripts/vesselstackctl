@@ -1089,8 +1089,10 @@ wait_ha_history_ready() {
     return 0
 }
 
+# A failing InfluxDB does not keep the rest of the boat dark: everything that does not need it is still
+# started, and the start then fails, so the pending restart record stays and callers treat it as a failure.
 start_stack() {
-    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts"
+    local installer_scripts="$VESSELSTACK_ROOT/installer/scripts" influx_failed=0
     require_valid_component_versions || return 1
     ha_influx_stop_and_guard
     if [ -x "$installer_scripts/reconcile-lifecycle.sh" ]; then
@@ -1144,8 +1146,13 @@ start_stack() {
     services_text=$(selected_services) || return 1
     while IFS= read -r service; do [ -z "$service" ] || services+=("$service"); done <<< "$services_text"
     ha_influx_stop_and_guard
-    if [ "${#services[@]}" -gt 0 ]; then
-        "${COMPOSE[@]}" up -d "${services[@]}"
+    if [ "${#services[@]}" -gt 0 ] && ! "${COMPOSE[@]}" up -d "${services[@]}"; then
+        # Start the others without InfluxDB. A failure that is not InfluxDB's ends the start here.
+        local -a without_influx=()
+        for service in "${services[@]}"; do [ "$service" = influxdb ] || without_influx+=("$service"); done
+        [ "${#without_influx[@]}" -lt "${#services[@]}" ] || return 1
+        [ "${#without_influx[@]}" -eq 0 ] || "${COMPOSE[@]}" up -d "${without_influx[@]}" || return 1
+        "${COMPOSE[@]}" up -d influxdb || influx_failed=1
     fi
     # Older MQTT reloads could leave containers marked as manually stopped (no autostart at boot): clear it.
     repair_manual_stop_flags
@@ -1170,14 +1177,15 @@ start_stack() {
             *) printf '%s\n' "$conf_hash" > "$stamp" ;;
         esac
     fi
-    if [[ ",${VESSELSTACK_DISABLED_COMPONENTS:-}," != *,influxdb,* ]]; then
-      [ -x "$installer_scripts/bootstrap-influx.sh" ] || {
-        echo "Missing bundled InfluxDB provisioner: $installer_scripts/bootstrap-influx.sh" >&2
-        return 1
-      }
-    # bootstrap-influx.sh first waits (bounded) for InfluxDB /health, so start,
-    # restart and the backup restart trap never provision against a booting server.
-      "$installer_scripts/bootstrap-influx.sh" "$ENV_FILE"
+    if [ "$influx_failed" -eq 0 ] && [[ ",${VESSELSTACK_DISABLED_COMPONENTS:-}," != *,influxdb,* ]]; then
+        if [ ! -x "$installer_scripts/bootstrap-influx.sh" ]; then
+            echo "Missing bundled InfluxDB provisioner: $installer_scripts/bootstrap-influx.sh" >&2
+            influx_failed=1
+        # bootstrap-influx.sh first waits (bounded) for InfluxDB /health, so start,
+        # restart and the backup restart trap never provision against a booting server.
+        elif ! "$installer_scripts/bootstrap-influx.sh" "$ENV_FILE"; then
+            influx_failed=1
+        fi
     fi
     if [ "${SIGNALK_MODE:-existing}" = native ]; then
         systemctl start vesselstack-signalk.service
@@ -1212,6 +1220,10 @@ start_stack() {
     fi
     if [ -d "$VESSELSTACK_DATA/apps" ] && [ -z "${VESSELSTACK_RESTORE_ID:-}" ]; then
         vs_addon_group start || return 1
+    fi
+    if [ "$influx_failed" -ne 0 ]; then
+        echo "ERROR: InfluxDB did not start or could not be set up, so history is not being recorded. Everything that does not need it was started. Check: sudo vesselstackctl logs containers, then run: sudo vesselstackctl start" >&2
+        return 1
     fi
     restore_boot_record_resolve
 }

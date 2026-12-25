@@ -75,7 +75,12 @@ printf '0.3.0\n' > "$APP_ROOT/config/installed-version"
 # The real credential helper runs against the fake docker below.
 for helper in configure-hardware.sh bootstrap-influx.sh; do
     # shellcheck disable=SC2016
-    printf '#!/bin/bash\nprintf "%%s\\n" "$(basename "$0")" >> "%s/helper.log"\nexit 0\n' "$TEST_ROOT" > "$APP_ROOT/installer/scripts/$helper"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$(basename "$0")" >> "%s/helper.log"\n' "$TEST_ROOT" > "$APP_ROOT/installer/scripts/$helper"
+    # FAKE_BOOTSTRAP_FAIL fails InfluxDB provisioning; FAKE_BOOTSTRAP_FAIL_ONCE=FILE fails it until FILE exists.
+    # shellcheck disable=SC2016
+    [ "$helper" != bootstrap-influx.sh ] || printf '%s\n' '[ -z "${FAKE_BOOTSTRAP_FAIL:-}" ] || exit 1' \
+        '[ -z "${FAKE_BOOTSTRAP_FAIL_ONCE:-}" ] || [ -e "$FAKE_BOOTSTRAP_FAIL_ONCE" ] || { : > "$FAKE_BOOTSTRAP_FAIL_ONCE"; exit 1; }' \
+        >> "$APP_ROOT/installer/scripts/$helper"
     chmod +x "$APP_ROOT/installer/scripts/$helper"
 done
 
@@ -166,6 +171,10 @@ if [ "${1:-}" = compose ] && [ -n "${FAKE_KILL_ON_DOWN:-}" ] && [[ " $* " == *" 
         for fd in $(seq 3 255); do eval "exec $fd>&-" 2>/dev/null; done
     fi
     kill -9 "$PPID"
+    exit 1
+fi
+# FAKE_UP_FAIL=SERVICE: every `compose up -d` that names it fails.
+if [ "${1:-}" = compose ] && [ -n "${FAKE_UP_FAIL:-}" ] && [[ " $* " == *" up -d "* && " $* " == *" $FAKE_UP_FAIL "* ]]; then
     exit 1
 fi
 if [ "${1:-}" = compose ] && [[ " $* " == *" --status running --services "* || " $* " == *" --status restarting --services "* ]]; then
@@ -713,6 +722,39 @@ case "$resume_ups" in
 esac
 nothing_out=$(run_ctl resume 2>&1)  # not a pipe: grep -q would SIGPIPE the controller under pipefail
 grep -q 'Nothing to resume' <<<"$nothing_out"
+# A failing InfluxDB does not keep the rest of the boat dark: everything else is started, the command fails and
+# the pending restart record stays, also through a boot retry.
+for influx_fault in FAKE_BOOTSTRAP_FAIL=1 FAKE_UP_FAIL=influxdb; do
+    : > "$FAKE_BIN/calls.log"
+    if (export "${influx_fault?}"; run_ctl restart) >/dev/null 2>"$TEST_ROOT/influx.err"; then
+        echo "restart succeeded although InfluxDB failed ($influx_fault)" >&2
+        exit 1
+    fi
+    grep -q 'ERROR: InfluxDB did not start' "$TEST_ROOT/influx.err"
+    for started_unit in vesselstack-chat.service vesselstack-control-panel.service; do
+        grep -qx "systemctl start $started_unit" "$FAKE_BIN/calls.log" || {
+            echo "A failing InfluxDB kept $started_unit down ($influx_fault)" >&2; exit 1; }
+    done
+    grep -Eq 'docker compose.* up -d .*homeassistant' "$FAKE_BIN/calls.log"
+    grep -qx 'mode=full' "$resume_record"
+    if (export "${influx_fault?}"; run_ctl resume --boot) >/dev/null 2>&1; then
+        echo "resume succeeded although InfluxDB failed ($influx_fault)" >&2
+        exit 1
+    fi
+    grep -qx 'attempts=1' "$resume_record"
+    run_ctl resume >/dev/null
+    [ ! -e "$resume_record" ]
+done
+# A failure that is not InfluxDB's still ends the start there.
+: > "$FAKE_BIN/calls.log"
+if FAKE_UP_FAIL=grafana run_ctl start >/dev/null 2>&1; then
+    echo 'start succeeded although compose failed' >&2
+    exit 1
+fi
+if grep -qx 'systemctl start vesselstack-chat.service' "$FAKE_BIN/calls.log"; then
+    echo 'start carried on after a failure that was not InfluxDB' >&2
+    exit 1
+fi
 # A scheduled run removes an orphaned scheduled archive (no manifest) but never a manual one.
 orphan_dir="$TEST_ROOT/orphan-backups"
 install -d -m 0700 "$orphan_dir"
@@ -2643,6 +2685,29 @@ for owner_entry in '600 boat_owner.sqlite' '600 boat_owner.created' '700 snapsho
 done
 [ "$(stat -c '%a %u/%g' "$DATA_ROOT"/boat-chat/data/snapshots/owner-000001-*.sqlite)" = "600 $owner_ids" ]
 rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-*
+
+# A restore whose InfluxDB setup fails has started more writers than before by the time it rolls back: the
+# rollback still stops them, puts the previous system back and starts it.
+# The restored controller of the other restores here is a stub, so this one needs a backup that holds the real one.
+cp -p "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl" "$TEST_ROOT/ctl.stub"
+install -m 0755 "$REPO_ROOT/scripts/vesselstackctl" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
+influx_archive=$(run_ctl backup "$BACKUP_ROOT" | tail -n 1)
+printf 'kept by a rolled back restore\n' > "$DATA_ROOT/refused-marker"
+rm -f -- "$TEST_ROOT/bootstrap.failed"
+: > "$FAKE_BIN/calls.log"
+if FAKE_BOOTSTRAP_FAIL_ONCE="$TEST_ROOT/bootstrap.failed" run_ctl restore "$influx_archive" --yes --skip-installer --foreground \
+    >"$TEST_ROOT/influx-restore.out" 2>&1; then
+    echo 'restore succeeded although InfluxDB failed' >&2
+    exit 1
+fi
+[ -e "$TEST_ROOT/bootstrap.failed" ]
+[ -e "$DATA_ROOT/refused-marker" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
+[ ! -e "$SYSTEM_ROOT/var/lib/vesselstack/restore/current" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
+awk '/^systemctl start vesselstack-chat.service$/ {started = NR} /^systemctl stop vesselstack-chat.service$/ {stopped = NR}
+     END {exit !(started > stopped && stopped > 0)}' "$FAKE_BIN/calls.log"
+rm -f -- "$DATA_ROOT/refused-marker" "$influx_archive" "$influx_archive.sha256"
+rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-* "$APP_ROOT".failed-restore-* "$DATA_ROOT".failed-restore-*
+cp -p "$TEST_ROOT/ctl.stub" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
 
 # --skip-installer succeeds and says how to finish: the Python environments are not in a backup.
 skip_output=$(run_ctl restore "$archive" --yes --skip-installer 2>&1)
