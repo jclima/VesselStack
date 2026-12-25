@@ -4117,7 +4117,7 @@ see [Updating](#updating)); the saved `config/equipment.json` is not read by ear
 
 ## Set up boat data
 
-![Control Panel Boat data tab with fictional Sea Glass marked Sample readings](images/control-panel-setup.png)
+![Control Panel Boat data page with a fictional Sea Glass sample reading](images/control-panel-setup.png)
 
 On Home, choose **Boat data**. If your Control Panel is available over the
 boat network, you can also open **Set up boat data** from Homepage.

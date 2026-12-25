@@ -11,9 +11,9 @@ rest of the stack is stopped, so you can start it again from the same page. The
 `vesselstackctl` command remains the recovery path if the panel itself is
 unavailable.
 
-![Control Panel Home with fictional Sea Glass sample boat data](images/control-panel-home.png)
+![Control Panel Home for the fictional boat Sea Glass: Nothing needs attention, all services running, a fresh battery voltage reading, and backup and software status](images/control-panel-home.png)
 
-*Check your latest boat reading and see whether any systems need attention.*
+*Home says whether anything needs attention, then shows your latest boat reading, last backup and version. Fictional sample data.*
 
 ## Open the panel
 
@@ -115,7 +115,7 @@ third-party applications may still require internet access.
 
 ## Sign in
 
-![Control Panel sign-in options](images/control-panel-login.png)
+![Control Panel sign-in page with the choices Have a pairing code?, Use the long token instead and On the boat computer](images/control-panel-login.png)
 
 If you have a code, open **Have a pairing code?**, enter it and choose
 **Pair this device**. If you set a passphrase, enter it and choose **Unlock**.
@@ -398,9 +398,9 @@ phone the bottom bar keeps Home, Boat data and Apps visible and puts the rest in
 link (`?tab=maintenance`) is unchanged. **Updates** shows a number when an update is available. Cards stack in
 one column and the page follows your device's light or dark setting.
 
-![Control Panel Home at phone width in dark mode](images/control-panel-phone-dark.png)
+<img src="images/control-panel-phone-dark.png" width="390" alt="Control Panel Home for the fictional boat Sea Glass at phone width in dark mode, with Home, Boat data, Apps and More in the bottom bar">
 
-*The Control Panel at phone width in dark mode.*
+*The Control Panel at phone width in dark mode. Fictional sample data.*
 
 ### Home
 
@@ -415,6 +415,10 @@ The headline at the top answers whether the boat needs attention, from `GET /api
 | **Checking your boat…** | The first answer has not arrived |
 | **Boat checks are unavailable** | A reason and a next step. Never green |
 | **Can't reach your boat** | The browser lost the panel. Earlier values are marked **Last known**, nothing is green, and **Retry now** tries again |
+
+<img src="images/control-panel-home-attention-phone.png" width="390" alt="Control Panel Home on a phone: 2 things need attention, listing Battery and Fuel with their reasons, an Open Boat Chat button and an 11.90 V battery reading">
+
+*Two things need attention, shown on a phone with fictional sample data.*
 
 A separate line below reports software on the boat computer: stopped or unknown services, an unfinished
 installation, a needed restart or a failed automatic backup, each with a link. Otherwise it says how many
@@ -551,7 +555,7 @@ Details and rollback: [README: Add equipment from the dashboard](REFERENCE.md#ad
 evidence, what the boat computer can actually see. It does not add sources or equipment and does not change
 settings.
 
-![Boat data in the Control Panel for fictional Sea Glass sample data](images/control-panel-setup.png)
+![Boat data page for fictional Sea Glass sample data: a fresh battery voltage reading, Check for a reading, Add equipment, the Data source choice and Technical checks](images/control-panel-setup.png)
 
 *Boat data, with fictional Sea Glass sample data (Sea Glass · Yanmar 3YM20 · Sample; no real vessel, path or reading).*
 
@@ -568,15 +572,15 @@ settings.
 - **Optional features** links to settings and guides for displays, Home Assistant Bluetooth, scheduled backups and local history.
 - **Start again** clears the saved choice, including when its file is damaged.
 
-![Boat data for fictional Sea Glass sample data on a phone in dark mode](images/control-panel-setup-phone-dark.png)
+<img src="images/control-panel-setup-phone-dark.png" width="430" alt="Boat data page for fictional Sea Glass sample data on a phone in dark mode, with the More button in the bottom bar">
 
-*The same tab at phone width in dark mode (fictional Sea Glass sample data).*
+*The same page at phone width in dark mode (fictional Sea Glass sample data).*
 
 Details and rollback: [README: Boat data](REFERENCE.md#set-up-boat-data).
 
 #### Update a single component (experimental)
 
-![Control Panel Home with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
+![Home Assistant details under Apps with the Update Home Assistant dialog open: an Experimental label, the recommendation to wait for the VesselStack release, warnings and an empty version field with an example](images/control-panel-component-update.png)
 
 *The Update version… dialog for Home Assistant, shown with fictional Sea Glass sample data.*
 
@@ -587,7 +591,7 @@ The dialog shows your configured version. After you confirm, VesselStack checks 
 
 ### Settings
 
-![Control Panel Settings with grouped topics, an expanded Vessel topic and the save bar](images/control-panel-settings.png)
+![Control Panel Settings with the Vessel topic open, one edited field and the save bar](images/control-panel-settings.png)
 
 *Settings: grouped topic disclosures and a save bar after a field edit; **Apply saved settings** is at the top.*
 
@@ -826,7 +830,7 @@ passwords. Rollback: nothing is changed by this tab, so there is nothing to roll
 
 ### Updates
 
-![Control Panel Updates tab showing the installed version and a Check for updates button](images/control-panel-updates.png)
+![Control Panel Updates page showing installed version 0.20.0 and a Check for updates button](images/control-panel-updates.png)
 
 *Updates: nothing is contacted until you press Check for updates.*
 
@@ -892,17 +896,17 @@ written to `vesselstack.env` or reused. A drive mounted by UUID is checked after
 outside the panel's own sandbox (in the update worker, or a transient `systemd-run` unit limited to 300 seconds
 for the folder update). This cannot help the upgrade that delivers it: the Control Panel worker uses the controller and panel that are already installed, so for the upgrade to 0.6.2 itself mount the drive by hand or run the update from a terminal. Rollback: `sudo umount` the drive.
 
-![Control Panel Updates tab with a newer release listed and a Back up and install button; picture from 0.12.0, details may differ](images/control-panel-update-available.png)
+![Control Panel Updates page with a fictional newer release 0.20.1 listed and a Back up and install button](images/control-panel-update-available.png)
 
-*After a check, a newer release appears with its notes and a Back up & install button. Picture from 0.12.0; details may differ in later releases.*
+*After a check, a newer release appears with its notes and a Back up & install button. The 0.20.1 release shown is fictional.*
 
 **An update that did not finish.** The installer records `config/install-in-progress` at its first change and removes it only after the services have started. While it exists, every page shows a notice ("The update to X did not finish...") instead of the "newer Control Panel installed" notice, and `/api/status` carries it as `install_incomplete` (version, previous version, start time, backup path). Updates then lists that same release with a **Finish this update** button, even though its version is already recorded as installed. It uses the normal update flow, including the backup choice. When a pre-update backup was made, the notice names it, leads with a **Backup & recovery** link where you can restore it in the browser, and keeps the terminal command (`sudo vesselstackctl restore <backup> --yes`) as the fallback for when Restore is not offered (it needs the secure Control Panel connection or the boat computer itself). Only the marker file enables this; a release older than the marker's version stays refused. Rollback: restore the named backup.
 
 ### Repair
 
-![Control Panel Maintenance tab grouped into Backup, Start and stop, Setup and repair, History storage and Panel](images/control-panel-maintenance.png)
+![Control Panel Repair page with the Start and stop, Setup and repair and History storage groups](images/control-panel-maintenance.png)
 
-*Repair (the picture is from the earlier Maintenance layout): jobs that fix the software, each described before you run it.*
+*Repair: jobs that fix the software, each described before you run it. The Panel group is further down the page.*
 
 | Group | Button | What it does | Command behind it |
 |---|---|---|---|
@@ -937,6 +941,10 @@ record, stages it privately on the system disk and starts the existing transacti
 both the compressed copy and the restored installation. Services restart. Reconnect using the restored settings
 and sign-in details. Check your apps and readings. If recovery fails, follow [recovery and rollback](UPDATING.md#rollback) before trying again.
 
+![Control Panel Restore backup dialog over the Backups page, naming the copy to restore and asking you to type RESTORE to continue](images/control-panel-restore-confirm.png)
+
+*After **Restore this copy**, type `RESTORE` to continue. Fictional sample data.*
+
 If the fresh backup cannot be made, the panel does not offer a way to skip it. Fix the backup drive, or use the
 commands below on the boat computer.
 
@@ -970,7 +978,7 @@ the command output.
 Anything that stops or interrupts something asks first, in a dialog that lists
 what is affected and has a plain **Cancel**.
 
-![Control Panel confirmation dialog for Stop all services listing what will go dark](images/control-panel-stop-dialog.png)
+![Control Panel Repair page with the Stop all services confirmation dialog listing what will go dark](images/control-panel-stop-dialog.png)
 
 *The Stop all dialog lists what will go dark and says the panel stays available.*
 

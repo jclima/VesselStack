@@ -8,13 +8,13 @@ Open **Apps** in the [Control Panel](CONTROL_PANEL.md). On a phone, find Setting
 
 | Light mode | Dark mode |
 | --- | --- |
-| ![App Store on a phone](images/apps-light.png) | ![App Store on a phone in dark mode](images/apps-dark.png) |
+| <img src="images/apps-light.png" width="390" alt="App Store on a phone listing Node-RED, Uptime Kuma and AIS-catcher under Available"> | <img src="images/apps-dark.png" width="390" alt="App Store on a phone in dark mode listing Node-RED, Uptime Kuma and AIS-catcher under Available"> |
 
 *Fictional example on a phone. The available apps depend on what you already use.*
 
 ## Secure app access
 
-![Installed apps on the secure Control Panel with fictional example data](images/apps-secure.png)
+![Installed apps on the secure Control Panel, each running with an Open button where it has a web page; fictional example data](images/apps-secure.png)
 
 Choose **Secure app access** in the setup wizard, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation. Set a Control Panel passphrase before preparing it. Use a private boat network: anyone who can sign in to the panel can administer this computer. Keep the passphrase and pairing codes with the owner.
 

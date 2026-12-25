@@ -130,10 +130,10 @@ Open **Sources and reading times** to see plain labels and times in your boat's
 time zone. One row might say “House battery charge: 82 % · Signal K · today 12:45”.
 Point to a row for the exact source and time.
 
-![Boat Chat Overview: boat condition, observations, needs attention and suggested actions](images/boat-chat-overview.png)
+![Boat Chat Overview with fictional data: 2 things need attention, reading cards with their ages and suggested actions](images/boat-chat-overview.png)
 
 *Overview: the boat's condition, how recent the observations are, what needs attention, and
-what you might want to do next.*
+what you might want to do next. Fictional sample data.*
 
 The header shows **Checking…** while Boat Chat checks the connection.
 
@@ -231,7 +231,7 @@ Hosted fallback providers are disclosed too. If the answer model is unavailable,
 `POST /api/chat` returns HTTP `503`. You can still check the readings and
 choose **Retry question**. The failed answer stays out of conversation history.
 
-![Boat Chat on a phone in dark mode with the More button](images/boat-chat-phone-dark.png)
+<img src="images/boat-chat-phone-dark.png" width="430" alt="Boat Chat Overview on a phone in dark mode with fictional readings and the More button">
 
 *On a phone the header collapses to the More button, which opens the menu; the page follows the device's dark mode.*
 

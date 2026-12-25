@@ -519,15 +519,18 @@ you type yourself or replies that give your boat's name.
 - Live Telegram delivery and real model behaviour. Review of the Amazon Bedrock and Google connections covered only the code.
 - Screen readers, real phones in sunlight and the Control Panel with every system running.
 
-Sixteen documentation screenshots were retaken from main `e4bc6df` on a
-development Mac with a local fixture and fictional sample data labelled
-“Sea Glass · Yanmar 3YM20 · Sample”. `control-panel-home.png` and
-`wizard-resume.png` were kept from an earlier retake. The
-`control-panel-update-available.png` picture is from 0.12.0, so details may
-differ. `docs/images/wizard-done.png` was retaken from the working tree after
-the hanging-indent change. A local saved-message path was replaced with
-`vesselstack.env` before capture, so on a real installation the full path makes
-the two long commands wrap more than the picture shows.
+### Documentation pictures
+
+Twenty documentation screenshots, two of them new, were taken from the 0.20.0
+pages at commit `fb8bffa` in a headless Chromium on a development Mac, with a
+local fixture and fictional sample data labelled
+“Sea Glass · Yanmar 3YM20 · Sample”. No boat computer was involved, and the
+0.20.1 release in the update picture is made up. The setup wizard pictures and
+`control-panel-display-preview.png` were not retaken; the display preview still
+shows the 0.14.0 navigation. In `docs/images/wizard-done.png` a local
+saved-message path was replaced with `vesselstack.env` before capture, so on a
+real installation the full path makes the two long commands wrap more than the
+picture shows.
 
 ## Current automated gates
 

@@ -440,9 +440,9 @@ restoring the previous provider settings.
 
 ## What it looks like
 
-The examples below use fictional data. Labels in older releases may differ.
+The examples below use fictional data. The [documentation pictures](VALIDATION.md#documentation-pictures) show 0.20.0, except the setup wizard and display preview, which are from earlier releases.
 
-![Control Panel Home](docs/images/control-panel-home.png)
+![Control Panel Home for a fictional boat: nothing needs attention, with a battery reading and backup status](docs/images/control-panel-home.png)
 
 The browser setup wizard takes you through three questions and a review. You can refresh the tab without losing your answers. Enter passphrases again after a refresh. On a phone, the [installation commands](docs/INSTALLATION.md) indent wrapped lines so you can see where each command starts.
 
@@ -454,7 +454,7 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 
 <p>
   <img src="docs/images/wizard-resume.png" width="320" alt="VesselStack setup wizard">
-  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat on a phone">
+  <img src="docs/images/boat-chat-phone-dark.png" width="320" alt="Boat Chat Overview on a phone with fictional readings">
 </p>
 
 [See the instrument display editor and preview](docs/images/control-panel-display-preview.png)
