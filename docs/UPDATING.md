@@ -132,7 +132,7 @@ No settings change and no data migration is added.
   helper from the restored release, and keeps the installed ones when that
   release has none.
 
-Rollback: restore the pre-update backup, or reinstall the previous release.
+Rollback: restore the pre-update backup. Downgrades are not supported.
 
 ### Upgrading to 0.19.1
 

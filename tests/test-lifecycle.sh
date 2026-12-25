@@ -735,7 +735,8 @@ for influx_fault in FAKE_BOOTSTRAP_FAIL=1 FAKE_UP_FAIL=influxdb; do
         grep -qx "systemctl start $started_unit" "$FAKE_BIN/calls.log" || {
             echo "A failing InfluxDB kept $started_unit down ($influx_fault)" >&2; exit 1; }
     done
-    grep -Eq 'docker compose.* up -d .*homeassistant' "$FAKE_BIN/calls.log"
+    # A `compose up` that does not name InfluxDB started the other containers.
+    grep -E 'docker compose.* up -d .*homeassistant' "$FAKE_BIN/calls.log" | grep -vqw influxdb || [[ $influx_fault != FAKE_UP_FAIL=* ]]
     grep -qx 'mode=full' "$resume_record"
     if (export "${influx_fault?}"; run_ctl resume --boot) >/dev/null 2>&1; then
         echo "resume succeeded although InfluxDB failed ($influx_fault)" >&2
@@ -2703,8 +2704,9 @@ fi
 [ -e "$TEST_ROOT/bootstrap.failed" ]
 [ -e "$DATA_ROOT/refused-marker" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
 [ ! -e "$SYSTEM_ROOT/var/lib/vesselstack/restore/current" ] || { cat "$TEST_ROOT/influx-restore.out" >&2; exit 1; }
-awk '/^systemctl start vesselstack-chat.service$/ {started = NR} /^systemctl stop vesselstack-chat.service$/ {stopped = NR}
-     END {exit !(started > stopped && stopped > 0)}' "$FAKE_BIN/calls.log"
+# Chat is stopped for the restore, started with the restored system, stopped by the rollback, started again.
+awk '/^systemctl stop vesselstack-chat.service$/ {if (s == 0 || s == 2) s++} /^systemctl start vesselstack-chat.service$/ {if (s == 1 || s == 3) s++}
+     END {exit s != 4}' "$FAKE_BIN/calls.log"
 rm -f -- "$DATA_ROOT/refused-marker" "$influx_archive" "$influx_archive.sha256"
 rm -rf -- "$APP_ROOT".pre-restore-* "$DATA_ROOT".pre-restore-* "$APP_ROOT".failed-restore-* "$DATA_ROOT".failed-restore-*
 cp -p "$TEST_ROOT/ctl.stub" "$SYSTEM_ROOT/usr/local/sbin/vesselstackctl"
