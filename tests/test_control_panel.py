@@ -1503,6 +1503,7 @@ class DisplaysApiBase(unittest.TestCase):
         self.addCleanup(quiet.stop)
         panel.invalidate_display_caches()
         self.addCleanup(panel.invalidate_display_caches)
+        panel.invalidate_status_caches()
         self.calls: list[list[str]] = []
         self.kwargs: list[dict] = []
         self.responses: dict[tuple, subprocess.CompletedProcess] = {}
