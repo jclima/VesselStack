@@ -452,6 +452,10 @@ values, and record the `doctor` result and data-directory size each day.
    sudo vesselstackctl restore /media/vesselstack-backup/backups/vesselstack-STAMP.tar.gz --yes   # [MUTATES HOST]
    ```
 
+   Restore refuses an archive that differs from this computer's record of it
+   (`--ignore-backup-record` overrides; see [Restore](REFERENCE.md#backups)). A
+   backup carried to a new Pi has no record there and restores with a warning.
+
    Restore stages a second copy (needs room for old + new) and re-runs the
    restored bundled installer, which needs network for `pip` unless you use
    `--skip-installer` and run the installer yourself (offline: see 3.5.3).

@@ -1005,6 +1005,10 @@ components before Docker or systemd encounters a harder-to-diagnose bind error:
 sudo ./install.sh --config vesselstack.env --dry-run
 ```
 
+It also looks for running services. A second copy of a managed service stops the
+run. When VesselStack's own container for that service already exists, a copy on
+another port only prints a warning; a copy on the same port still stops the run.
+
 The dry run also validates the upgrade path from the installed version (so an
 unsupported upgrade or a downgrade is reported before anything is overwritten)
 and the Compose template. It prints one line with the Docker Compose version it found, and
@@ -2913,6 +2917,15 @@ member (a legitimate backup never contains one) before anything is extracted:
 ```bash
 sudo vesselstackctl restore /path/to/vesselstack-TIMESTAMP.tar.gz --yes
 ```
+
+Restore also compares the archive with the record this computer made when it
+wrote it (`/var/lib/vesselstack/backup-receipts`). It compares the bytes it
+unpacks, so a file that changes after the check is refused too. An archive that
+differs from the record is refused and nothing changes. If you know why it
+differs, the owner can add `--ignore-backup-record`; the checksum beside the
+archive and the other checks still apply. With no usable record (a new computer,
+a renamed copy, or a backup made before records were kept) restore warns and
+carries on.
 
 From step (4) on, the restore runs in the background when systemd is running, so it goes on if your
 SSH session drops or your terminal closes. Your terminal follows it and prints the same lines. Ctrl-C

@@ -107,6 +107,33 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Upgrading to 0.20.0
+
+No settings change and no data migration is added.
+
+- **InfluxDB failure.** If InfluxDB does not start or cannot be set up,
+  `install.sh --start` and `vesselstackctl start` still start everything that
+  does not need it, then exit with an error. The installation stays unfinished
+  until a later run succeeds. Restore rolls back as before.
+- **Port check.** When VesselStack's own container for a service exists, a
+  second copy on another port is a warning. The same port is still refused, and
+  so is a second copy before VesselStack's own container exists. A restore
+  removes the containers before it runs the installer, so it keeps the refusal.
+  Containers of this installation that were created but never started are
+  ignored.
+- **Boat Chat pauses** while the installer copies owner data. It and Telegram
+  start again, also when the installer fails.
+- **Restore checks the backup record.** See [Restore](REFERENCE.md#backups). An
+  archive that differs from this computer's record is refused.
+- **Owner accounts.** On a first installation at a terminal, the installer's
+  last question waits for the Home Assistant and Signal K accounts. Type
+  `continue` to finish without them. Updates and unattended runs only warn.
+- **Restore rebuilds** the settings loader, its parser and the restore journal
+  helper from the restored release, and keeps the installed ones when that
+  release has none.
+
+Rollback: restore the pre-update backup, or reinstall the previous release.
+
 ### Upgrading to 0.19.1
 
 0.19.1 checks host TCP ports before an install, update, component update or app

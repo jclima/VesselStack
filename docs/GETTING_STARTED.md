@@ -105,6 +105,10 @@ with status `0`. "Installed. One step left." means you still need to create
 accounts or approve Signal K access. "Installed. Two steps left." means you
 need to do both. Follow the steps the installer prints.
 
+The installer's last question on a fresh install waits for the Home Assistant
+and Signal K accounts. Create them and press Enter, or type `continue` to do it
+later.
+
 On a fresh install `sudo vesselstackctl doctor` reports "attention required" until Signal K and Home Assistant have owner
 accounts: whoever opens them first becomes the owner. Run `sudo vesselstackctl claim`, open the printed
 addresses from a trusted device and create both accounts before the boat joins a shared network. See
