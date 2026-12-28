@@ -25,9 +25,9 @@
 
   <main>
     <section id="login" class="login card">
-      <h1>Unlock the Control Panel</h1>
+      <h1>Open the Control Panel on this device</h1>
       <form id="passphrase-form" novalidate>
-        <p>Enter your passphrase.</p>
+        <p>Use the passphrase for your first trusted device, or pair another phone below.</p>
         <label for="passphrase">Passphrase</label>
         <div class="tokrow"><input id="passphrase" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="login-error"><button class="primary" type="submit">Unlock</button></div>
         <label class="sw show-token"><input type="checkbox" id="remember-device"><span class="track"></span><span class="txt"><strong>Remember this device (30 days)</strong></span></label>
@@ -39,7 +39,7 @@
       <p id="passphrase-hint" class="small muted" hidden>Use a pairing code or the long token to sign in. You can set a passphrase in Settings under Sign-in.</p>
       <p id="login-error" class="field-err" role="alert"></p>
       <details id="pair-disclosure" class="disc">
-        <summary>Have a pairing code?</summary>
+        <summary>Pair an additional phone or computer</summary>
         <form id="pair-form" novalidate>
           <p class="small muted">Get a code with Add a phone on a device you already use, or see On the boat computer below.</p>
           <label for="pair-code">Pairing code</label>
@@ -47,8 +47,8 @@
         </form>
       </details>
       <details id="token-disclosure" class="disc">
-        <summary>Use the long token instead</summary>
-        <p>Paste the Control Panel token from your boat computer. It stays in this browser tab only.</p>
+        <summary>Recover with the long token</summary>
+        <p>Paste the Control Panel token from your boat computer. It stays in this browser tab only. This is a recovery path, not a phone-sharing method.</p>
         <form id="login-form" novalidate>
           <label for="token">Control Panel token</label>
           <div class="tokrow"><input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-help login-error" placeholder="Paste the token or the whole line"><button class="primary" type="submit">Unlock with token</button></div>
@@ -57,7 +57,7 @@
         </form>
       </details>
       <details class="disc">
-        <summary>On the boat computer</summary>
+        <summary>First-device access from the boat computer</summary>
         <p class="label login-label">Set a passphrase</p>
         <code>sudo vesselstackctl passphrase set panel</code>
         <p class="label login-label">Make a pairing code</p>

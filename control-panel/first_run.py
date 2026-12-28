@@ -284,7 +284,7 @@ def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, 
     elif sk in {"ok", "ok_other", "ok_empty"}:
         token_state, token_detail, token_action = DONE, "Signal K lets VesselStack read your boat data.", None
         if sk == "ok_empty":
-            token_detail += " No readings were seen yet. Open Boat data to check."
+            token_detail += " No readings were seen yet. Open Boat data to check. This is not an installation failure: if you have no instruments yet, return when a source is ready; otherwise check the source."
     elif sk == "pending":
         token_state, token_detail = TODO, "VesselStack asked for read access and is waiting for you to approve it."
         token_action = _instruction("In Signal K, open Security, then Access Requests. Approve \"VesselStack read access\", choose Read Only and set the expiry to NEVER. A request lasts one hour.")
@@ -314,15 +314,15 @@ def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, 
 
     # Decided from the narrow Signal K requests above (no position, no identity): the step claims only what was checked.
     if sk == "checking":
-        steps.append(_step("reading", "Receive your first boat reading", CHECKING, "Checking…", _link("setup", "Open Boat data")))
+        steps.append(_step("reading", "Receive your first genuine boat reading", CHECKING, "Installation status is separate from live data. Checking for a source reading…", _link("setup", "Open Boat data")))
     elif sk == "ok":
-        steps.append(_step("reading", "Receive your first boat reading", DONE, "Signal K is sharing battery data with VesselStack.", None))
+        steps.append(_step("reading", "Receive your first genuine boat reading", DONE, "Signal K is sharing battery data with VesselStack. Compare its value, source and time with your instrument.", None))
     elif sk == "ok_other":
-        steps.append(_step("reading", "Receive your first boat reading", DONE,
-                           "Signal K is sharing at least one reading (engine, wind, depth or boat speed) with VesselStack.", None))
+        steps.append(_step("reading", "Receive your first genuine boat reading", DONE,
+                           "Signal K is sharing at least one reading (engine, wind, depth or boat speed) with VesselStack. Compare its value, source and time with your instrument.", None))
     elif sk != "ok_empty":  # ok_empty: nothing to claim yet, and no way to tell if there is anything to wait for, so no step
-        steps.append(_step("reading", "Receive your first boat reading", UNKNOWN,
-                           "Could not check for readings yet. Finish the steps above, then look again.", _link("setup", "Open Boat data")))
+        steps.append(_step("reading", "Receive your first genuine boat reading", UNKNOWN,
+                           "No live reading was verified. If you have no instruments yet, this is expected; return to Boat data when a source is powered. Otherwise finish the steps above and look again.", _link("setup", "Open Boat data")))
 
     return {"steps": steps, "remaining": sum(1 for item in steps if item["state"] != DONE), "checking": refreshing,
             "complete": all(item["state"] == DONE for item in steps)}

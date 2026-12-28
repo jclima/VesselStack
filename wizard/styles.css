@@ -67,6 +67,10 @@ label.choice:hover { border-color:var(--sea); background:var(--hover-bg); }
 label.choice > span { display:block; min-width:0; }
 label.choice strong { display:block; margin:0; }
 label.choice .hint { margin:.25rem 0 0; font-size:.84rem; font-weight:400; }
+.intent-choice,.preset-choice { display:grid; gap:.45rem; margin:1rem 0; padding:0; border:0; }
+.intent-choice legend,.preset-choice legend { margin-bottom:.15rem; font-weight:700; }
+.intent-choice .choice,.preset-choice .choice { margin:0; }
+.lead { color:var(--ink); font-size:1rem; }
 code,pre { font-family:var(--font-mono); background:var(--panel-2); border-radius:.5rem; }
 code { padding:.1rem .3rem; overflow-wrap:anywhere; }
 pre { padding:.9rem; overflow:auto; font-size:.85rem; white-space:pre-wrap; overflow-wrap:anywhere; }

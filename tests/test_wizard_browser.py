@@ -80,6 +80,36 @@ state.values.SIGNALK_VESSELTWIN_PRELOAD = 'true';
 assert.ok(pages[3]().includes('If available, VesselTwin for Signal K will be included but switched off. Nothing is sent.'));
 """)
 
+    def test_access_has_one_radio_group_and_remembers_explicit_custom_mode(self):
+        self.run_node(r"""
+const {state, pages, persist} = load();
+state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+state.values.LAN_ACCESS = "local";
+state.accessMode = "custom";
+const access = pages[2]();
+assert.equal((access.match(/name="access-mode"/g) || []).length, 3);
+assert.doesNotMatch(access, /id="SECURE_APP_ACCESS"/);
+assert.match(access, /id="access-custom"[^>]*>/);
+assert.doesNotMatch(access, /id="access-custom" hidden/);
+persist();
+assert.match(draft, /"accessMode":"custom"/);
+state.accessMode = "local";
+assert.match(pages[2](), /id="access-custom" hidden/);
+""")
+
+    def test_signalk_technical_controls_are_disclosed_and_intent_advice_is_actionable(self):
+        self.run_node(r"""
+const {state, pages} = load();
+state.values.SIGNALK_MODE = "docker";
+assert.match(pages[1](), /<summary>Signal K technical settings<\/summary>/);
+state.values.SIGNALK_MODE = "existing";
+assert.doesNotMatch(pages[1](), /<summary>Signal K technical settings<\/summary>/);
+state.intent = "home-assistant";
+assert.match(pages[3](), /Open Home Assistant/);
+state.intent = "nmea2000";
+assert.match(pages[3](), /adapter, power and termination/);
+""")
+
     def test_saved_commands_are_plain_text_with_exact_newlines(self):
         self.run_node(r"""
 const commandList = {children: [], textContent: "", appendChild(child) { this.children.push(child); return child; }};

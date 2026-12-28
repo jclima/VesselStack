@@ -224,7 +224,7 @@ assert.match(html, /<p id="confirm-experimental"[^>]*><strong>Experimental<\/str
 assert.match(html, /<dialog id="backup-choice-dialog"/); assert.match(html, /id="backup-choice-ack"/);
 assert.match(html, /I understand there is no backup|backup-choice-ack-text/);
 assert.match(appSource, /I understand there is no backup to restore if this update fails/);
-assert.match(html, /id="pair-code"[\s\S]*<summary>On the boat computer<\/summary>[\s\S]*sudo vesselstackctl panel-link/); assert.match(html, /ssh -L 8780:127\.0\.0\.1:8780/); assert.match(html, /id="show-token"/);
+assert.match(html, /id="pair-code"[\s\S]*<summary>First-device access from the boat computer<\/summary>[\s\S]*sudo vesselstackctl panel-link/); assert.match(html, /ssh -L 8780:127\.0\.0\.1:8780/); assert.match(html, /id="show-token"/);
 assert.match(html, /Contacts github\.com only when you press it/);
 for (const id of ['notice', 'banner', 'signin-root', 'history-root', 'release-result', 'displays-status']) assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="polite"`));
 assert.match(html, /id="apply-saved"[^>]*data-action="apply"/);

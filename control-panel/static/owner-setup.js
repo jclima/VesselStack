@@ -39,6 +39,11 @@ const sourceGuides = {
       "No sensor appears? Check that the adapter is powered and the sensor is in range. On the boat computer, run sudo vesselstackctl doctor to check the adapter, or bluetoothctl list to see it.",
       "If the installer skipped Bluetooth, attach the adapter and run the installer again. Two apps cannot share one adapter, so use a second adapter or a Bluetooth proxy if they compete."],
   },
+  home_assistant: {
+    label: "Use an existing Home Assistant sensor",
+    steps: ["Open Home Assistant and confirm the sensor has a current value.",
+      "Return here after Home Assistant is running. VesselStack only reads the existing local connection; it does not create entities or change its permissions."],
+  },
   mixed: {
     label: "Set up sources one at a time",
     steps: ["Select each source above to see its setup steps. Confirm one reading before connecting the next source."],
@@ -69,7 +74,7 @@ function renderSourceRoute(route) {
       ${link}<p class="small">Return here and choose Check for a reading.</p>`;
   }
 }
-const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "check again": "Over 10 minutes old", "time unverified": "Time unverified", "not verified": "No observation", "check failed": "Check failed" };
+const readingStatus = { fresh: "Fresh at last check", "last known": "Last known reading", "check again": "Over 10 minutes old", "time unverified": "Time unverified", "not verified": "No observation", "dock later": "Connect a source when you are ready", "check failed": "Check failed" };
 const OWNER_READING_EXPIRY_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const OWNER_READING_CLOCK_SKEW_MS = 60 * 1000;
 let ownerReadingExpiryTimer = 0;
@@ -184,7 +189,10 @@ function renderOwnerSetup(state, preferredRoute = "") {
 function renderReading(reading) {
   const sample = reading?.measurement;
   const offline = typeof state !== "undefined" && state.connection === "disconnected";
-  const status = offline && sample ? "last known" : readingDisplayState(reading);
+  // The dock-later message is valid only after a successful check returned no
+  // observation. Keep transport failures visible and retryable.
+  const dockLater = !sample && reading?.status === "not verified" && ownerSetupState?.draft?.route === "dock_later";
+  const status = dockLater ? "dock later" : offline && sample ? "last known" : readingDisplayState(reading);
   const instruments = {
     "environment.wind.speedApparent": "Apparent wind speed",
     "environment.depth.belowTransducer": "Depth below the transducer",
@@ -194,7 +202,10 @@ function renderReading(reading) {
   const source = sample?.source || sample?.label || "Unknown source";
   const tone = status === "fresh" ? "fresh" : status === "last known" ? "last-known" : status === "check again" ? "check-again" : status === "time unverified" ? "time-unverified" : status === "check failed" ? "check-failed" : "not-verified";
   const needsCheck = ["check again", "time unverified", "last known", "check failed"].includes(status);
-  const action = needsCheck && !offline ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
+  const action = dockLater
+    ? `<button type="button" class="reading-check quiet" data-tab-link="setup">Connect a source</button>`
+    : !sample && status === "not verified" && !offline && /^No readings yet/i.test(reading?.reason || "") ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check for a reading</button>`
+    : needsCheck && !offline ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
   const markup = sample
     ? `<div class="measurement-value ${tone}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><strong>${escapeHtml(readingValue(sample))}</strong><span class="measurement-unit">${escapeHtml(sample.unit || "")}</span></div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p class="reading-context"><span class="sr">Source: </span>${escapeHtml(source)} <span aria-hidden="true">·</span> <span class="sr">Observed: </span>${escapeHtml(equipmentTime(sample.observed_at))}</p>${reading.reason && !["This reading arrived in the last 15 minutes.", "This is the last reading received. Nothing newer has arrived."].includes(reading.reason) ? `<p class="small muted reading-reason">${escapeHtml(reading.reason)}</p>` : ""}`
     : `<div class="reading-empty ${status === "check failed" ? "check-failed" : ""}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p>${escapeHtml(reading?.reason || "No reading yet. Connect a source to see boat data here.")}</p></div></div>`;
