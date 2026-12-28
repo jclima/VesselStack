@@ -166,6 +166,28 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### 0.21.0
+
+- Home keeps attention items, contact age and observation age distinct, with
+  actionable reasons available offline.
+- Setup starts with the owner's intended outcome, and Ask opens a focused
+  Boat Chat question without sending it until **Ask** is pressed.
+- Phone navigation is grouped more clearly, and the dock stays clear of the
+  composer.
+- Pinned instrument readings show their exact source, unit and observation
+  time. Stale, disconnected and failed sources are never presented as live.
+
+No settings migration or required service change is introduced for an
+installation already on 0.20.0. If you are on an older release, follow each
+intervening upgrade note first. Verify the fictional owner flow with
+`node tests/test_owner_setup_integrations.cjs` and the Control Panel UI checks.
+Physical Raspberry Pi, phone, Home Assistant, instrument and boat rehearsals
+remain pending. Keep independent instruments and alarms available. Roll back
+with the [updates and rollback guide](docs/UPDATING.md#rollback).
+
+Read the [release notes](CHANGELOG.md#0210---2026-12-28) and the [updates and
+rollback guide](docs/UPDATING.md#upgrading-to-0210).
+
 ### 0.20.0
 
 - Both apps open with one clear status and what needs attention.

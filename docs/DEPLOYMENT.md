@@ -23,10 +23,10 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.20.0.** See the [release notes](../CHANGELOG.md#0200---2026-12-24),
-[upgrade guide](UPDATING.md#upgrading-to-0200) and
-[validation record](../VALIDATION.md#0200-release-validation). Physical lab,
-phone, Home Assistant and boat checks remain pending.
+**VesselStack 0.21.0.** See the [release notes](../CHANGELOG.md#0210---2026-12-28)
+and [upgrade guide](UPDATING.md#upgrading-to-0210). Physical Raspberry Pi,
+phone, Home Assistant, instrument and boat checks remain pending. This release
+is not end-to-end acceptance.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
 promotion while the 48-hour lab health soak was still running.
 
