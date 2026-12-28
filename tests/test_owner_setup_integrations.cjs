@@ -105,13 +105,15 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   await firstCheck;
   context.state.connection = 'connected';
   fakeNow = Date.parse('2026-12-14T10:15:00Z');
-  result.reading = { status: 'fresh', measurement: { value: 12.3, raw_value: 12.3, unit: 'V', source: 'Signal K', label: 'Battery', observed_at: '2026-12-14T10:15:00Z' }, pinned: [
-    { equipment_id: 'pin-a', equipment_name: 'House bank', equipment_kind: 'battery', value: 12.3, unit: 'V', source: 'Signal K', observed_at: '2026-12-14T10:15:00Z', fresh: true, available: true },
+  node('#home-measurement').closest = () => node('.measurement-card');
+  result.reading = { status: 'fresh', measurement: { value: 12.3, raw_value: 12.3, unit: 'V', source: 'Signal K', label: 'Battery', binding: 'binding-a', observed_at: '2026-12-14T10:15:00Z' }, pinned: [
+    { equipment_id: 'pin-a', binding: 'binding-a', equipment_name: 'House bank', equipment_kind: 'battery', value: 12.3, unit: 'V', source: 'Signal K', observed_at: '2026-12-14T10:15:00Z', fresh: true, available: true },
     { equipment_id: 'pin-b', equipment_name: 'Start bank', equipment_kind: 'battery', value: 12.3, unit: 'V', source: 'Signal K', observed_at: '2026-12-14T10:15:00Z', fresh: true, available: true },
   ] };
   context.renderReading(result.reading);
   assert.match(node('#home-reading-history').innerHTML, /House bank/);
   assert.match(node('#home-reading-history').innerHTML, /Start bank/, 'same-value distinct pins both remain visible');
+  assert.equal(node('.measurement-card').hidden, true, 'an exact featured match hides only the duplicate featured card');
   result.reading.pinned[0] = { ...result.reading.pinned[0], value: 12.8, observed_at: '2026-12-14T10:16:00Z' };
   context.renderReading(result.reading);
   assert.match(node('#home-reading-history').innerHTML, /Changed since first check/, 'numeric change is compared with the first fresh sample');

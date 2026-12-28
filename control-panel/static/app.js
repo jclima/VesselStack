@@ -1995,14 +1995,14 @@ function renderEquipmentList() {
   $("#equipment-list").innerHTML = rows.length ? rows.map((item) => `
     <article class="comp" id="equipment-${escapeHtml(item.id)}">
       <div class="top"><h3>${escapeHtml(item.name)}</h3>
-        <span class="status ${item.replaced_at || !item.pinned ? "stopped" : "running"}">${item.replaced_at ? "Retired" : item.pinned ? "Pinned" : "Not on Homepage"}</span>
+        <span class="status ${item.replaced_at || !item.pinned ? "stopped" : "running"}">${item.replaced_at ? "Retired" : item.pinned ? "Pinned to Home" : "Not on Home"}</span>
       </div>
       <p><strong>${escapeHtml(readingValue(item))} ${escapeHtml(item.unit)}</strong><br>
         <span class="small muted">Last observed ${escapeHtml(equipmentTime(item.observed_at))}<br>
           ${escapeHtml(item.source.type)} · ${escapeHtml(item.source.label)}</span></p>
       ${item.replaced_at
         ? `<p class="small">Replaced ${escapeHtml(equipmentTime(item.replaced_at))}</p>`
-        : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from Homepage</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
+        : `${item.pinned ? `<button type="button" data-equipment-unpin="${escapeHtml(item.id)}">Remove from Home</button> ` : ""}<button type="button" data-equipment-replace="${escapeHtml(item.id)}">Replace equipment</button>`}
     </article>`).join("") : `<p class="muted">No equipment pinned yet.</p>`;
 }
 
@@ -3002,7 +3002,7 @@ function renderUpdates() {
   let html = "";
   if (state.releaseCheckPending) html = `<p><span class="spin" aria-hidden="true"></span>Contacting github.com…</p>`;
   else if (state.releaseError) html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>Couldn't check for updates</strong>. ${escapeHtml(state.releaseError)} Check the boat computer's internet connection and try again.</div></div>`;
-  else if (!state.releaseChecked) html = `<p class="muted">Not checked yet. Nothing is contacted until you press the button.</p>`;
+  else if (!state.releaseChecked) html = `<p class="muted">Not checked yet.</p>`;
   else if (!available.length) html = `<div class="banner ok"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>You're up to date on ${escapeHtml(state.installedVersion)}</strong><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;
   else {
     html = `<div class="banner info"><span class="icon" aria-hidden="true">&#8593;</span><div class="msg"><strong>${escapeHtml(available[0].version)} is available</strong> <span class="muted">(you have ${escapeHtml(state.installedVersion)})</span><span class="detail">Checked ${escapeHtml(state.releaseCheckedAt)}.</span></div></div>`;

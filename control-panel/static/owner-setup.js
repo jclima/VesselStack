@@ -257,9 +257,11 @@ function renderPinnedReadings(reading) {
   };
   const section = $("#home-reading-history")?.closest?.(".home-reading-history");
   const featured = reading?.measurement;
-  const visible = pinned.filter((item) => !(featured?.binding && item.binding && featured.binding === item.binding));
-  if (section) section.hidden = visible.length === 0;
-  if ($("#home-reading-history")) $("#home-reading-history").innerHTML = visible.map(card).join("");
+  const featuredIsPinned = Boolean(featured?.binding && pinned.some((item) => item.binding === featured.binding));
+  const measurementCard = $("#home-measurement")?.closest?.(".measurement-card");
+  if (measurementCard) measurementCard.hidden = featuredIsPinned;
+  if (section) section.hidden = pinned.length === 0;
+  if ($("#home-reading-history")) $("#home-reading-history").innerHTML = pinned.map(card).join("");
   const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; const trend = rows.length > 1 && (rows[0].value !== rows[rows.length - 1].value || rows[0].unit !== rows[rows.length - 1].unit) ? `<p class="small">Trend: ${escapeHtml(readingValue(rows[0]))} ${escapeHtml(rows[0].unit || "")} → ${escapeHtml(readingValue(rows[rows.length - 1]))} ${escapeHtml(rows[rows.length - 1].unit || "")}</p>` : ""; return `<article id="equipment-history-${escapeHtml(id)}" tabindex="-1"><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3>${trend}<ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
   if ($("#equipment-history")) $("#equipment-history").innerHTML = historyHtml;
 }
@@ -331,6 +333,8 @@ function resetOwnerSetup() {
   ownerReadingChanges = {};
   $("#home-reading-history")?.replaceChildren?.();
   $("#equipment-history")?.replaceChildren?.();
+  const measurementCard = $("#home-measurement")?.closest?.(".measurement-card");
+  if (measurementCard) measurementCard.hidden = false;
 }
 
 function ownerSetting(field) {

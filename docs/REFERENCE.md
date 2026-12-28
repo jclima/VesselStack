@@ -4101,7 +4101,7 @@ Assistant, use the configured address and token with access to voltage or
 duration sensors. Loopback-only Control Panels retain their SSH tunnel access.
 
 Choose **Replace equipment** for new hardware. The old record retains its
-last observation and the replacement time. **Remove from Homepage** hides a
+last observation and the replacement time. **Remove from Home** hides a
 pinned reading's tile and keeps the record (it is not deleted); choosing the
 same reading again pins it back. Only active records count toward the limit of
 256; the oldest retired records are dropped first when the file is full. A pin

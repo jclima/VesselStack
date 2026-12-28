@@ -520,7 +520,7 @@ backup and restore set and need their own copies.
 ### Equipment
 
 *New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
-counter) to Home, with an optional mirror to the onboard Homepage.
+counter) to Home, with an optional mirror to the onboard Homepage. If Homepage is installed, VesselStack syncs that mirror automatically.
 
 ![Control Panel Equipment tab for fictional Sea Glass sample data: a reading kind, configured feeds, candidate readings, an equipment name field and the Pin to Homepage and Save for later buttons](images/control-panel-equipment.png)
 

@@ -916,7 +916,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
   // ---- updates --------------------------------------------------------------
   ui.state.busy = false; ui.state.installedVersion = '0.6.0'; ui.state.releaseChecked = false; ui.state.releases = [];
   ui.renderUpdates();
-  assert.match(node('#release-result').innerHTML, /Not checked yet\. Nothing is contacted/);
+  assert.match(node('#release-result').innerHTML, /Not checked yet\./);
+  assert.doesNotMatch(node('#release-result').innerHTML, /Nothing is contacted/);
   assert.equal(node('#update-badge').hidden, true);
   ui.renderReleases({ channel: 'stable', installed_version: '0.6.0', running_version: '0.6.0', releases: [] });
   assert.match(node('#release-result').innerHTML, /You're up to date on 0\.6\.0/); assert.equal(node('#update-badge').hidden, true);
