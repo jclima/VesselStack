@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},intent:'first-reading',invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},intent:'first-reading',accessMode:'custom',invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -48,7 +48,7 @@ function persist() {
     chat: state.passphraseTyped.chat || Boolean(state.secrets.CHAT_PASSPHRASE || state.secrets.CHAT_PASSPHRASE2),
   };
   try {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, token, values, step: state.step, intent: state.intent, passphrases }));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, token, values, step: state.step, intent: state.intent, accessMode: state.accessMode, passphrases }));
   } catch {
     clearDraft();
     state.storageUnavailable = true;
@@ -67,6 +67,8 @@ function restore() {
   }
   state.step = saved.step;
   if (["first-reading", "existing-signalk", "home-assistant", "nmea2000", "later"].includes(saved.intent)) state.intent = saved.intent;
+  if (["secure", "local", "custom"].includes(saved.accessMode)) state.accessMode = saved.accessMode;
+  else state.accessMode = state.values.SECURE_APP_ACCESS === "true" ? "secure" : (state.values.CONTROL_PANEL_HOST === "127.0.0.1" && state.values.LAN_ACCESS === "local" ? "local" : "custom");
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
   if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
 }
@@ -180,11 +182,13 @@ function dataPage() {
       <label class="choice"><input type="radio" name="setup-intent" value="later"${state.intent==='later'?' checked':''}><span><strong>Install now, connect instruments later</strong><span class="hint">The next step after install is to return to Boat data.</span></span></label>
     </fieldset>
     <p>Signal K collects readings from your instruments for the apps on your boat.</p>
-    ${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
-    <p class="hint" id="signalk-mode-help">Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.</p>
-    <div id="signalk-url-row"${v.SIGNALK_MODE==='existing'?'':' hidden'}>
-      ${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'Use the base address, such as <code>http://127.0.0.1:3000</code>. Do not paste <code>/signalk/v1/api</code>. For another boat computer, enter its reachable address manually. VesselStack leaves that server and its plugins unchanged.')}
-    </div>
+    ${v.SIGNALK_MODE === 'existing' ? `${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
+    <p class="hint" id="signalk-mode-help">Let VesselStack use the server you already have.</p>
+    <div id="signalk-url-row">${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'Use the base address, such as <code>http://127.0.0.1:3000</code>. Do not paste <code>/signalk/v1/api</code>. For another boat computer, enter its reachable address manually. VesselStack leaves that server and its plugins unchanged.')}</div>` : `<details><summary>Signal K technical settings</summary>
+      ${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
+      <p class="hint" id="signalk-mode-help">Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.</p>
+      <div id="signalk-url-row" hidden>${field('SIGNALK_URL','Address of your Signal K server',v.SIGNALK_URL,'Use the base address, such as <code>http://127.0.0.1:3000</code>. Do not paste <code>/signalk/v1/api</code>. For another boat computer, enter its reachable address manually. VesselStack leaves that server and its plugins unchanged.')}</div>
+    </details>`}
     <p class="hint" id="plugin-note"${v.SIGNALK_MODE==='existing'?' hidden':''}>You can choose Signal K plugins under Advanced on the next step.</p>
     ${checkChoice('SOCKETCAN_ENABLE','Read your NMEA 2000 instruments','Off by default. Use an isolated adapter if possible. Turn this on only after you set up and test the adapter and check that the network has power and correct termination. See <code>docs/BOM.md</code>.')}
     ${checkChoice('AIS_ENABLE','Use a USB AIS receiver','Off by default. Connect your receiver to see nearby vessels.')}
@@ -232,14 +236,13 @@ function accessPage() {
   const v = state.values;
   const required = networkPanel() || secureAccess();
   return `<h2 tabindex="-1">Who can open it</h2>
-    ${checkChoice('SECURE_APP_ACCESS','Secure app access','Open apps from your phone or laptop on the boat’s Wi-Fi, even without internet. Each device needs a one-time certificate check.')}
-    ${secureAccess() ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Existing direct dashboard links will stop working. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.</p>' : ''}
     <fieldset class="preset-choice"><legend>Primary access</legend>
-      <label class="choice"><input type="radio" name="access-mode" value="secure"${secureAccess()?' checked':''}><span><strong>Secure phone access</strong><span class="hint">Private HTTPS access on boat Wi-Fi, with certificate verification.</span></span></label>
-      <label class="choice"><input type="radio" name="access-mode" value="local"${!secureAccess() && v.CONTROL_PANEL_HOST === '127.0.0.1' && v.LAN_ACCESS === 'local'?' checked':''}><span><strong>This computer only</strong><span class="hint">Keep the Control Panel and dashboards local.</span></span></label>
-      <label class="choice"><input type="radio" name="access-mode" value="custom"${!secureAccess() && !(v.CONTROL_PANEL_HOST === '127.0.0.1' && v.LAN_ACCESS === 'local')?' checked':''}><span><strong>Custom network access</strong><span class="hint">Choose the existing listener and dashboard permissions below.</span></span></label>
+      <label class="choice"><input type="radio" name="access-mode" value="secure"${state.accessMode==='secure'?' checked':''}><span><strong>Secure phone access</strong><span class="hint">Private HTTPS access on boat Wi-Fi, with certificate verification.</span></span></label>
+      <label class="choice"><input type="radio" name="access-mode" value="local"${state.accessMode==='local'?' checked':''}><span><strong>This computer only</strong><span class="hint">Keep the Control Panel and dashboards local.</span></span></label>
+      <label class="choice"><input type="radio" name="access-mode" value="custom"${state.accessMode==='custom'?' checked':''}><span><strong>Custom network access</strong><span class="hint">Choose the existing listener and dashboard permissions below.</span></span></label>
     </fieldset>
-    <div id="access-custom"><span class="vh">Who should be able to reach the dashboards?</span>${accessChoice('CONTROL_PANEL_HOST','Control Panel access',panelChoices,v.CONTROL_PANEL_HOST)}${accessChoice('LAN_ACCESS','Dashboard access',[["local","This computer only"],["dashboards","Boat network"],["all","Boat network + data services"]],v.LAN_ACCESS)}</div>
+    ${state.accessMode==='secure' ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Before trusting the certificate, compare its fingerprint with the one on the boat computer. Existing direct dashboard links will stop working. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.</p>' : ''}
+    <div id="access-custom"${state.accessMode==='custom'?'':' hidden'}><span class="vh">Who should be able to reach the dashboards?</span>${accessChoice('CONTROL_PANEL_HOST','Control Panel access',[["127.0.0.1","This computer only"],["0.0.0.0","Boat network"]],v.CONTROL_PANEL_HOST)}${accessChoice('LAN_ACCESS','Dashboard access',[["local","This computer only"],["dashboards","Boat network"],["all","Boat network + data services"]],v.LAN_ACCESS)}</div>
     ${secureAccess() ? panelPassphrases(true) : required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
       : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}
     ${needsPassphrase() ? `<div class="callout"><p>Enter your passphrases again after refreshing. Your other answers are saved.</p>
@@ -270,8 +273,12 @@ function reviewPage() {
     <pre id="install-commands" class="command-list"></pre>
     The first command checks your settings. The second installs and starts the apps. The third checks your installation. The setup wizard may close automatically.</div>` : '';
   const readingOutcome = state.intent === 'later'
-    ? '<strong>Installation complete is separate from data ready.</strong> No instrument reading is expected yet. Return to Boat data when a source is powered.'
-    : '<strong>After installation, verify a genuine reading.</strong> Compare its value, units, source and observation time with your instrument.';
+    ? '<strong>Installation complete is separate from data ready.</strong> No instrument reading is expected yet. Return to Boat data when a source is powered, then choose Check for a reading.'
+    : state.intent === 'home-assistant'
+      ? '<strong>After installation, verify the Home Assistant source.</strong> Open Home Assistant, confirm the sensor has a current value, then compare its value, units, source and observation time here.'
+      : state.intent === 'nmea2000'
+        ? '<strong>After installation, verify the NMEA 2000 feed.</strong> Confirm the adapter, power and termination are correct, then compare the value, units, source and observation time with your instrument.'
+        : '<strong>After installation, verify a genuine reading.</strong> Compare its value, units, source and observation time with your instrument.';
   return `<h2 tabindex="-1">Review</h2>
     <p>The setup wizard saves your settings in a private file. The installer creates access tokens, including the one for Boat Chat.</p>
     ${!d ? '<p>' + (state.system?.installer ? 'After saving, return to the installer in your terminal.' : 'After saving, you will see the installation commands.') + '</p>' : ''}
@@ -321,6 +328,7 @@ function clearRejectedToken() {
   state.sysStatus = "none";
   state.step = 0;
   state.intent = "first-reading";
+  state.accessMode = "custom";
   state.fieldErrors = {};
   state.advancedOpen = false;
   state.values = { ...defaults };
@@ -542,21 +550,8 @@ function draw() {
       if (id === "VESSELSTACK_UNTRUSTED_INTERFACE" && lan) refreshNetwork();
     });
   }
-  document.querySelectorAll?.("input[type=radio][name$='-preset']")?.forEach((radio) => radio.addEventListener("change", () => {
-    const id = radio.name.slice(0, -"-preset".length);
-    const select = document.getElementById(id);
-    if (!select) return;
-    select.value = radio.value;
-    state.values[id] = radio.value;
-    if (id === "CONTROL_PANEL_HOST") {
-      state.advancedOpen = Boolean(document.querySelector("#advanced")?.open);
-      draw();
-    } else {
-      refreshNetwork?.();
-      storeCurrentStep();
-    }
-  }));
   document.querySelectorAll?.("input[name='access-mode']")?.forEach((radio) => radio.addEventListener("change", () => {
+    state.accessMode = radio.value;
     if (radio.value === "secure") {
       state.values.SECURE_APP_ACCESS = "true";
       state.values.CONTROL_PANEL_HOST = "127.0.0.1";
@@ -576,23 +571,12 @@ function draw() {
     firewall.addEventListener("change", refreshNetwork);
     iface.addEventListener("input", refreshNetwork);
   }
-  const secure = document.querySelector("#SECURE_APP_ACCESS");
-  secure?.addEventListener("change", () => {
-    state.values.SECURE_APP_ACCESS = secure.checked ? "true" : "false";
-    if (secure.checked) {
-      state.values.LAN_ACCESS = "local";
-      state.values.CONTROL_PANEL_HOST = "127.0.0.1";
-    }
-    persist();
-    draw();
-    document.querySelector("#SECURE_APP_ACCESS")?.focus();
-  });
   const mode = document.querySelector("#SIGNALK_MODE");
   mode?.addEventListener("change", () => {
     state.signalkChoiceTouched = true;
     state.signalkAutoSelected = false;
-    document.querySelector("#plugin-note").hidden = mode.value === "existing";
-    document.querySelector("#signalk-url-row").hidden = mode.value !== "existing";
+    state.values.SIGNALK_MODE = mode.value;
+    draw();
   });
   document.querySelectorAll?.('input[name="setup-intent"]')?.forEach((input) => input.addEventListener("change", () => {
     state.intent = input.value;
