@@ -7,6 +7,63 @@ Semantic Versioning.
 
 No unreleased changes.
 
+## 0.21.0 - 2026-12-28
+
+### Highlights
+
+- Home makes the next owner action and the difference between an old reading,
+  a disconnected source and no reading easier to see.
+- Setup explains the intended outcome before asking for connection details.
+- Phones have clearer navigation, and Ask opens a focused Boat Chat question.
+- Pinned instrument readings keep their source, unit and observation time visible.
+
+### Owner experience
+
+- **Home attention items.** Home can expand the available checks inline, keeps
+  each severity and actionable reason, remembers the choice in the browser and
+  remains useful offline. Last computer contact and observation age are shown
+  separately. A failed refresh keeps cached pins last known, never live, and
+  does not collect another history sample.
+  - **Verify:** with fictional data, open Home, choose **Show all checks**,
+    refresh, disconnect the source and confirm the reading is last known or
+    unavailable, not current.
+- **Setup outcomes.** The data step starts with the intended outcome, including
+  checking a first reading, using an existing Signal K or Home Assistant source,
+  preparing NMEA 2000, or connecting instruments later. Access choices are
+  explicit and technical values retain their existing setting names.
+  - **Verify:** run `node tests/test_owner_setup_integrations.cjs` and complete
+    the fictional setup flow without a source.
+- **Ask and navigation.** Ask uses an allowlisted topic, keeps the question
+  editable until **Ask** is pressed, and falls back to **Apps → Installed** when
+  Boat Chat is unavailable. Phone navigation groups system and boat tasks under
+  **More**; the composer stays clear of the phone dock.
+  - **Verify:** at 480 px wide, open and close **More**, then confirm focus
+    returns to the **More** button; open Ask from Home and cancel before sending.
+- **Pinned instruments.** Home shows the featured reading and active Equipment
+  pins only when the source reports the exact binding. Stale, disconnected or
+  failed sources remain visibly last known or unavailable. Signing in again
+  clears cached pins, trends and baselines before checking again. History stays
+  under the primary **History** navigation item.
+  - **Verify:** compare the displayed source, unit and observation time with
+  fictional instrument data and inspect the in-session history view.
+
+**Operational impact:** no settings migration or new required service is
+introduced for an installation already on 0.20.0. The changes cover the
+Control Panel, setup flow, Boat Chat launch, and pinned-data projection. Boat
+Chat prompts contain an instrument name, not raw readings. If you are on an
+older release, follow each intervening upgrade note first.
+
+**Rollback:** restore a verified pre-update backup using the [rollback
+guide](docs/UPDATING.md#rollback). Do not treat a stale or unavailable card as
+live boat data.
+
+### Validation
+
+Automated Python, Control Panel UI and owner-setup integration checks are part
+of the release candidate. Physical Raspberry Pi, phone, Home Assistant,
+instrument and boat rehearsals remain pending. This is not end-to-end acceptance;
+keep independent marine instruments and alarms available.
+
 ## 0.20.0 - 2026-12-24
 
 ### Highlights

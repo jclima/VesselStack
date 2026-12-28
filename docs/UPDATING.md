@@ -49,11 +49,11 @@ After a rollback:
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.20.0 release. To pin another version, replace `v0.20.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.21.0 release. To pin another version, replace `v0.21.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 After publication, download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -61,7 +61,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.20.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -75,7 +75,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.20.0
+sudo vesselstackctl update /opt/vesselstack-release/0.21.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -117,6 +117,20 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.21.0
+
+0.21.0 changes the Control Panel, setup flow, Boat Chat launch and pinned-data
+projection. There is no settings migration or new required service for an
+installation already on 0.20.0. If you are on an older release, follow each
+intervening upgrade note first. Verify the intended setup outcome, then compare
+each pinned reading's source, unit and observation time with the instrument. A
+stale, disconnected or failed source is not live data.
+
+Run `node tests/test_owner_setup_integrations.cjs` in the source checkout for
+the fictional owner flow. Physical Raspberry Pi, phone, Home Assistant,
+instrument and boat rehearsals remain pending. Roll back by restoring the
+verified pre-update backup; see [Rollback](#rollback).
 
 ### Upgrading to 0.20.0
 
