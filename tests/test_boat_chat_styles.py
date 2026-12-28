@@ -136,41 +136,77 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
         self.assertIn("moreMenu.after(moreItems)", APP)
         self.assertIn('event.key === "Escape"', APP)
         self.assertIn('!moreMenu.contains(event.target)', APP)
+        self.assertIn('window.matchMedia("(max-width: 480px)")', APP)
+        self.assertRegex(STYLES, r'@media \(max-width:\s*480px\)')
 
     @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
     def test_more_menu_interactions(self):
         script = """
 const assert = require("node:assert/strict");
 const listeners = {};
-const items = {addEventListener(k, fn) { listeners[k] = fn; }};
-const summary = {focus() { this.focused = true; }};
-const menu = {
+function eventTarget() {
+  return { addEventListener(k, fn) { (this.listeners ||= {})[k] = fn; },
+    dispatch(k, event = {}) { this.listeners?.[k]?.(event); } };
+}
+const items = eventTarget();
+const summary = {hidden:true, focused:false, focus() { this.focused = true; }};
+const menu = eventTarget();
+let menuOpen = false;
+Object.defineProperty(menu, "open", {
+  get() { return menuOpen; },
+  set(value) { menuOpen = Boolean(value); this.dispatch("toggle"); }
+});
+Object.assign(menu, {
   querySelector(s) { return s === "summary" ? summary : items; },
   appendChild(node) { this.inside = node; }, after(node) { this.inside = null; },
-  contains(node) { return node === items; }
-};
+  contains(node) { return node === items || node === summary; }
+});
+const phoneMoreButton = eventTarget();
+Object.assign(phoneMoreButton, {
+  attributes: {}, focused:false,
+  setAttribute(name, value) { this.attributes[name] = value; },
+  contains(node) { return node === this; },
+  focus() { this.focused = true; },
+  click() { this.dispatch("click", {target:this}); }
+});
 const media = {matches:true, addEventListener(k, fn) { listeners[k] = fn; }};
 const window = {matchMedia() { return media; }};
-const document = {querySelector() { return menu; }, addEventListener(k, fn) { listeners[k] = fn; }};
+const document = {querySelector(s) {
+  if (s === ".more-menu") return menu;
+  if (s === "#phone-more") return phoneMoreButton;
+  return undefined;
+}, addEventListener(k, fn) { listeners[k] = fn; }};
 """ + APP[APP.index("const moreMenu ="):APP.index("showView(document.body.dataset.view", APP.index("const moreMenu ="))] + """
 assert.equal(menu.open, false);
 assert.equal(menu.inside, items);
-menu.open = true;
-listeners.pointerdown({target:items});
+assert.equal(phoneMore.attributes["aria-expanded"], "false");
+phoneMore.click();
 assert.equal(menu.open, true);
-listeners.pointerdown({target:{}});
+assert.equal(phoneMore.attributes["aria-expanded"], "true");
+listeners.pointerdown({target:phoneMore});
+assert.equal(menu.open, true);
+const action = {closest(selector) { return selector === "button" ? this : null; }};
+items.dispatch("click", {target:action});
 assert.equal(menu.open, false);
-menu.open = true;
+assert.equal(phoneMore.focused, true);
+phoneMore.focused = false;
+phoneMore.click();
+assert.equal(menu.open, true);
 listeners.keydown({key:"Escape"});
 assert.equal(menu.open, false);
-assert.equal(summary.focused, true);
+assert.equal(phoneMore.focused, true);
+assert.equal(summary.focused, false);
+listeners.pointerdown({target:{}});
+assert.equal(menu.open, false);
 media.matches = false;
 listeners.change();
 assert.equal(menu.inside, null);
 assert.equal(menu.open, false);
+assert.equal(phoneMore.attributes["aria-expanded"], "false");
 media.matches = true;
 listeners.change();
 assert.equal(menu.open, false);
+assert.equal(menu.inside, items);
 """
         subprocess.run(["node", "-e", script], check=True)
 

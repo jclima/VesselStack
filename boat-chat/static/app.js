@@ -1643,6 +1643,7 @@ addWelcomeMessage();
 renderSavedQuestions();
 loadHealth();
 loadBoatStatus();
+prefillTopic(TOPIC_FRAGMENT);
 
 // Header: on phones everything except the two view toggles lives under "More".
 const moreMenu = document.querySelector(".more-menu");
@@ -1656,7 +1657,6 @@ function syncMoreMenu() {
 }
 syncMoreMenu();
 narrowHeader.addEventListener("change", syncMoreMenu);
-prefillTopic(TOPIC_FRAGMENT);
 document.querySelector("#phone-home")?.addEventListener("click", () => showView("overview"));
 document.querySelector("#phone-ask")?.addEventListener("click", () => { showView("chat"); input.focus(); });
 document.querySelector("#phone-more")?.setAttribute("aria-expanded", "false");
