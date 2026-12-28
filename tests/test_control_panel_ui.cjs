@@ -95,6 +95,7 @@ const control = (name, value, extra = {}) => { const item = { name, value, type:
 // ---- static structure -------------------------------------------------------
 assert.doesNotMatch(appSource, /\bconfirm\s*\(/, 'no window.confirm (or any confirm call) is left in app.js');
 assert.doesNotMatch(appSource, /\balert\s*\(|\bprompt\s*\(/, 'no blocking native dialogs');
+assert.match(appSource, /function requireReauth\(message\) \{[\s\S]*?resetOwnerSetup\(\);/, 'reauth clears owner setup readings before the next sign-in');
 const versionRuleSource = appSource.match(/!\/(\^v\?.+?\$)\/\.test/)[1];
 const versionRule = new RegExp(versionRuleSource);
 assert.equal(versionRule.test('2026.6.5'), true, 'component versions accept a valid version');

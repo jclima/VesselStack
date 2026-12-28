@@ -103,8 +103,11 @@ Home shows the featured boat reading and each active Equipment pin. A pin is
 updated only when its source reports the exact binding it was created from.
 Each card keeps the source, unit and observation time visible. A stale,
 disconnected or failed source is shown as last known or unavailable, never as
-live data. Use the primary **History** navigation item for readings collected
-while the panel is open; open **More → Equipment** to manage pins and sources.
+live data. A failed owner-setup refresh keeps cached pins visible as last known,
+does not collect another history sample, and still applies the 10-minute expiry.
+Signing in again clears the cached pins, trends and baselines before a new
+check. Use the primary **History** navigation item for readings collected while
+the panel is open; open **More → Equipment** to manage pins and sources.
 Grafana remains available for retained history. Boat Chat
 prompts contain the instrument name only, not raw readings.
 

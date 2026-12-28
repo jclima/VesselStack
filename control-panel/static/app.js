@@ -620,6 +620,7 @@ async function unlock() {
 
 function requireReauth(message) {
   resetHome();
+  if (typeof resetOwnerSetup === "function") resetOwnerSetup();
   state.secureAccess.data = null;
   $("#secure-access-root")?.replaceChildren();
   state.reauthDirty = isConfigDirty();

@@ -97,14 +97,20 @@ function readingDisplayState(reading, now = Date.now()) {
 
 function scheduleOwnerReadingExpiry(reading, session) {
   cancelOwnerReadingExpiry();
-  if (readingDisplayState(reading) !== "fresh") return;
-  const observed = Date.parse(reading?.measurement?.observed_at || "");
-  if (!Number.isFinite(observed)) return;
-  const delay = Math.max(0, observed + OWNER_READING_EXPIRY_MS - Date.now());
+  const observedTimes = [reading?.measurement?.observed_at]
+    .concat(Array.isArray(reading?.pinned) ? reading.pinned.map((item) => item.observed_at) : [])
+    .map((value) => Date.parse(value || ""))
+    .filter((observed) => Number.isFinite(observed) && observed <= Date.now() + OWNER_READING_CLOCK_SKEW_MS);
+  if (!observedTimes.length) return;
+  const now = Date.now();
+  const delays = observedTimes.map((observed) => observed + OWNER_READING_EXPIRY_MS - now).filter((delay) => delay > 0);
+  if (!delays.length) return;
+  const delay = Math.min(...delays);
   ownerReadingExpiryTimer = setTimeout(() => {
     ownerReadingExpiryTimer = 0;
     if (session !== state.session || ownerSetupState?.reading !== reading) return;
     renderReading(reading);
+    scheduleOwnerReadingExpiry(reading, session);
   }, delay);
 }
 
@@ -238,7 +244,7 @@ function renderPinnedReadings(reading) {
     }
     const history = ownerReadingHistory[id] || (ownerReadingHistory[id] = []);
     const entry = { value: item.value, unit: item.unit, observed_at: item.observed_at, source: item.source, label: item.label };
-    if (item.available !== false && numeric && item.observed_at && !history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
+    if (stableFresh && item.available !== false && numeric && item.observed_at && !history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
     ownerReadingHistory[id] = history.slice(-8);
   }
   const card = (item) => {
@@ -309,9 +315,15 @@ async function refreshOwnerSetup(quiet = false) {
       cancelOwnerReadingExpiry();
       const sample = ownerSetupState?.reading?.measurement;
       const pinned = ownerSetupState?.reading?.pinned;
-      const failed = { status: sample ? "last known" : "check failed", reason: "Check the connection to your boat computer.", ...(sample ? { measurement: sample } : {}), ...(pinned ? { pinned } : {}) };
+      const failed = {
+        status: sample ? "last known" : "check failed",
+        reason: "Check the connection to your boat computer.",
+        ...(sample ? { measurement: sample } : {}),
+        ...(pinned ? { pinned: pinned.map((item) => ({ ...item, fresh: false })) } : {}),
+      };
       ownerSetupState = ownerSetupState ? { ...ownerSetupState, reading: failed } : { reading: failed };
       renderReading(failed);
+      scheduleOwnerReadingExpiry(failed, session);
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
     }
     return false;
