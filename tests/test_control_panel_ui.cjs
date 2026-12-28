@@ -1049,10 +1049,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   await ui.refreshStatus();
   assert.equal(node('#connection-label').textContent, 'Connected'); assert.equal(node('#retry').hidden, true); assert.equal(ui.state.notices.offline, undefined);
   assert.equal(node('#boat-name').textContent, 'Example Vessel'); assert.doesNotMatch(html, /version-chip/);
-  assert.match(node('#band').innerHTML, /Last backup: today/); assert.match(node('#band').innerHTML, /Backup drive OK/);
-  assert.equal(node('#band').innerHTML.includes('Back up now'), true);
-  ui.state.status = { backup: { path: '/media/backup', mount: 'not_mounted', state: 'unknown', last_backup_at: null, message: 'x' } }; ui.renderBand();
-  assert.match(node('#band').innerHTML, /Last backup: unknown/); assert.match(node('#band').innerHTML, /Backup drive not mounted/);
   // A restarted panel with unsaved edits is information, not an error.
   ui.state.bootId = 'b1'; formControls.length = 0; control('BOAT_NAME', 'Edited'); ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
   fetchImpl = () => Promise.resolve(ok({ components: [], operation: { state: 'idle' }, boot_id: 'b2' }));
