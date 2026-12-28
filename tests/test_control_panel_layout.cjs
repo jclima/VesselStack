@@ -32,6 +32,7 @@ assert.match(css, /\.optcheck input\{[^}]*margin:0;padding:0[^}]*accent-color:va
 // navigation rail or a crowded mobile chip row.
 assert.match(html, /<form id="config-form" class="settings"/);
 assert.match(css, /\.settings-topic-list\{display:grid;gap:0;background:var\(--panel\)/);
+assert.match(css, /\.settings-task-group\{display:grid;gap:0\}/);
 assert.match(css, /details\.sect,details\.settings-secondary\{background:var\(--panel\)/);
 assert.match(css, /details\.sect>summary,details\.settings-secondary>summary\{[^}]*min-height:64px/);
 assert.doesNotMatch(css, /\.jump\{[^}]*mask-image:/);

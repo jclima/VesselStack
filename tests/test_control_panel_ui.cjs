@@ -86,6 +86,7 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext('const scheduleNote = () => "";\n' + source, context);
+vm.runInContext('this.__renderFirstDisplayCommand = renderFirstDisplayCommand;', context);
 const ui = context.__ui;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const ok = (payload) => ({ ok: true, json: async () => payload });
@@ -106,11 +107,33 @@ assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply 
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
 ['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Repair'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
-// The phone dock is Home, Boat data, Apps, More; every old tab id stays, so links and hashes keep working.
-assert.deepEqual([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/data-tab="([a-z]+)"/g)].map((match) => match[1]), ["home", "setup", "apps"]);
+// The phone dock is Home, Equipment, Ask, More; deep links remain available in More.
+assert.deepEqual([...new Set([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/(?:id="tab-([a-z]+)"|data-tab="([a-z]+)")/g)].map((match) => match[1] || match[2]))], ["home", "equipment", "ask"]);
+assert.match(html, /<div class="nav-heading">Boat<\/div>[\s\S]*data-tab="setup"/);
+assert.match(html, /<div class="nav-heading system-heading">System<\/div>[\s\S]*data-tab="apps"/);
+assert.match(appSource, /\[data-open-chat\][\s\S]*openBoatChat\(\)/);
 for (const id of ["home", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
 assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S]*<section id="maintenance"/, "restore commands live with Backups");
 assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
+assert.match(appSource, /const taskGroups = \[\["Your boat"/);
+assert.match(appSource, /\["Connections", \["Network & access"/);
+assert.doesNotMatch(html + appSource, /version-chip/);
+// First-display handoff is shell-safe, schema-aligned, and rejects unknown boards without running anything.
+node('#display-first-board').value = 'waveshare-esp32-s3-touch-lcd-2.8c';
+node('#display-first-id').value = 'a';
+node('#display-first-name').value = "Helm's; $(touch /tmp/nope)";
+context.__renderFirstDisplayCommand();
+assert.equal(node('#display-first-error').textContent, '');
+assert.match(node('#display-first-command').textContent, /--name='Helm'\\''s; \$\(touch \/tmp\/nope\)'/);
+node('#display-first-board').value = 'unknown-board'; context.__renderFirstDisplayCommand();
+assert.match(node('#display-first-error').textContent, /supported board/);
+node('#display-first-board').value = 'waveshare-esp32-s3-touch-lcd-2.8c';
+node('#display-first-name').value = 'x'.repeat(33); context.__renderFirstDisplayCommand();
+assert.match(node('#display-first-error').textContent, /32 characters/);
+node('#display-first-name').value = 'Helm\u0007'; context.__renderFirstDisplayCommand();
+assert.match(node('#display-first-error').textContent, /printable name/);
+node('#display-first-name').value = 'Helm'; node('#display-first-id').value = 'a'; context.__renderFirstDisplayCommand();
+assert.match(node('#display-first-command').textContent, /display add a /);
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
 assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"/);
@@ -584,9 +607,11 @@ ui.state.configApply = null; ui.updateConfigStatus();
   }
   // Edits are never discarded and the panel never locks without asking.
   formControls[0].value = 'Edited'; ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
+  node('#device-menu').open = true;
   assert.equal((await askedFor(() => ui.discardEdits()))[0].title, 'Discard your edits?');
   const locked = await askedFor(() => ui.lock());
   assert.equal(locked[0].title, 'Sign out and forget this device?'); assert.equal(ui.state.token, 'test-token', 'cancelling the lock keeps the session');
+  assert.equal(node('#device-menu').open, false, 'sign out closes the device menu even when confirmation is needed');
   formControls[0].value = 'Original';
   // Starting everything, restarting one component and the safe actions.
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;
@@ -1024,7 +1049,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   fetchImpl = () => Promise.resolve(ok({ components: [{ id: 'grafana', label: 'Grafana', status: 'running' }], operation: { state: 'idle' }, installed_version: '0.6.0', running_version: '0.6.0', boot_id: 'b1', boat_name: 'Example Vessel', backup: { path: '/media/backup', mount: 'mounted', state: 'ok', last_backup_at: Math.floor(Date.now() / 1000) }, restart_needed: false }));
   await ui.refreshStatus();
   assert.equal(node('#connection-label').textContent, 'Connected'); assert.equal(node('#retry').hidden, true); assert.equal(ui.state.notices.offline, undefined);
-  assert.equal(node('#boat-name').textContent, 'Example Vessel'); assert.equal(node('#version-chip').textContent, '0.6.0');
+  assert.equal(node('#boat-name').textContent, 'Example Vessel'); assert.doesNotMatch(html, /version-chip/);
   // A restarted panel with unsaved edits is information, not an error.
   ui.state.bootId = 'b1'; formControls.length = 0; control('BOAT_NAME', 'Edited'); ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
   fetchImpl = () => Promise.resolve(ok({ components: [], operation: { state: 'idle' }, boot_id: 'b2' }));

@@ -480,6 +480,7 @@ async function confirmWithBackup(spec) {
 // ---------------------------------------------------------------- session
 
 function lock(force = false) {
+  $("#device-menu").open = false;
   if (!force && isConfigDirty()) {
     ask(LOCK_CONFIRM).then((ok) => { if (ok) lock(true); });
     return;
@@ -540,8 +541,8 @@ function lock(force = false) {
   sessionStorage.removeItem("vesselstack_control_token");
   $("#app").hidden = true;
   $("#lock").hidden = true;
+  $("#device-menu").hidden = true;
   $("#login").hidden = false;
-  $("#version-chip").hidden = true;
   $("#boat-name").textContent = "";
   $("#home-title").textContent = "Home";
   $("#token").value = "";
@@ -577,6 +578,7 @@ async function unlock() {
     loginError("");
     $("#login").hidden = true;
     $("#app").hidden = false;
+    $("#device-menu").hidden = false;
     $("#lock").hidden = false;
     setConnection("connected");
     if (state.reauthDirty) {
@@ -2615,8 +2617,6 @@ async function readStatus(seq, session, controller) {
     state.status = data;
     if (data.installed_version) state.installedVersion = data.installed_version;
     if (data.running_version) state.runningVersion = data.running_version;
-    $("#version-chip").textContent = state.installedVersion;
-    $("#version-chip").hidden = state.installedVersion === "unknown";
     $("#boat-name").textContent = data.boat_name || "";
     $("#home-title").textContent = data.boat_name || "Home";
     setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
@@ -2861,6 +2861,24 @@ async function openBoatChat(topic = "") {
   } catch (_) {
     popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true });
   }
+}
+
+function renderFirstDisplayCommand() {
+  const board = $("#display-first-board")?.value || "";
+  const id = $("#display-first-id")?.value.trim() || "";
+  const name = $("#display-first-name")?.value.trim() || "";
+  const supportedBoard = "waveshare-esp32-s3-touch-lcd-2.8c";
+  const validId = /^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(id);
+  const validName = name.length > 0 && Array.from(name).length <= 32
+    && Array.from(name).every((character) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u.test(character));
+  const validBoard = board === supportedBoard;
+  const shellQuote = (value) => `'${value.split("'").join("'\\''")}'`;
+  const error = $("#display-first-error");
+  if (error) error.textContent = validId && validName && validBoard ? "" : "Choose the supported board, use a display ID like helm, and enter a printable name of at most 32 characters.";
+  const command = $("#display-first-command");
+  if (command) command.textContent = validId && validName && validBoard
+    ? `sudo vesselstackctl display add ${id} --board ${board} --name=${shellQuote(name)}\nsudo vesselstackctl display wifi`
+    : "Enter a valid display ID and name to show the exact command.";
 }
 
 function headlineAction() {
@@ -3575,8 +3593,16 @@ function renderConfiguration(config) {
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
   const topic = (name, isAdvanced) => `<details class="sect${isAdvanced ? " advanced" : ""}" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body">${info[name]?.lead ? `<p class="lead">${escapeHtml(info[name].lead)}</p>` : ""}${body(name)}</div></details>`;
+  const taskGroups = [["Your boat", ["Vessel", "Homepage"]], ["Connections", ["Network & access", "Signal K & NMEA 2000", "Home Assistant", "Boat Chat", "AI provider", "Displays"]]];
+  const groupedCommon = taskGroups.map(([label, sectionNames]) => {
+    const items = common.filter((name) => sectionNames.includes(name));
+    return items.length ? `<section class="settings-task-group" aria-labelledby="settings-task-${slug(label)}"><h2 id="settings-task-${slug(label)}">${label}</h2>${items.map((name) => topic(name, false)).join("")}</section>` : "";
+  }).join("");
+  const groupedNames = taskGroups.flatMap(([, sectionNames]) => sectionNames);
+  const otherCommon = common.filter((name) => !groupedNames.includes(name));
+  const otherHtml = otherCommon.length ? `<section class="settings-task-group" aria-labelledby="settings-task-other"><h2 id="settings-task-other">Other settings</h2>${otherCommon.map((name) => topic(name, false)).join("")}</section>` : "";
   const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a topic only if you know you need it.</p>${advanced.map((name) => topic(name, true)).join("")}</div>` : "";
-  $("#config-form").innerHTML = `<div class="settings-body"><div class="settings-topic-list">${common.map((name) => topic(name, false)).join("")}</div>${advancedHtml}</div>`;
+  $("#config-form").innerHTML = `<div class="settings-body"><div class="settings-topic-list">${groupedCommon}${otherHtml}</div>${advancedHtml}</div>`;
   hydrateHelp($("#config-form"), config.fields);
   state.dimensionUnits = config.values.BOAT_UNITS || "us_customary";
   updateDimensionFields();
@@ -4222,7 +4248,7 @@ function renderDisplays() {
     if (d.loading) $("#displays-status").append(h("span", { text: "Loading displays…" }));
   }
   if (d.loaded && !d.error && !d.list.length) {
-    root.append(h("div", { class: "card flat empty" }, h("h2", { text: "No displays yet" }), h("p", { text: "Add your first display from the boat computer, then come back here to see its pages and preview." }), h("code", { text: "sudo vesselstackctl display add helm --board BOARD --name Helm" })));
+    root.append(h("div", { class: "card flat empty" }, h("h2", { text: "No displays yet" }), h("p", { text: "Add your first display from the boat computer, then come back here to see its pages and preview." }), h("p", { text: "Use the validated first-display command below." })));
   }
   d.list.forEach((entry) => root.append(displayCard(entry)));
   $("#displays-updated").textContent = d.loadedAt ? `Updated ${new Date(d.loadedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
@@ -5222,11 +5248,24 @@ $$("[data-tab]").forEach((button) => button.addEventListener("click", () => {
   // keyboard handler below restores focus to the selected control afterward.
   selectTab(button.dataset.tab, { focus: true });
 }));
+$$("[data-open-chat]").forEach((button) => button.addEventListener("click", () => {
+  if (compactTabs?.matches && tabsMore) tabsMore.open = false;
+  openBoatChat();
+}));
 document.addEventListener("click", (event) => {
   if (!compactTabs?.matches || !tabsMore?.open) return;
   if (!event.target.closest(".tabs-more")) tabsMore.open = false;
 });
+document.addEventListener("click", (event) => {
+  const deviceMenu = $("#device-menu");
+  if (deviceMenu?.open && !event.target.closest("#device-menu")) deviceMenu.open = false;
+});
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("#device-menu")?.open) {
+    $("#device-menu").open = false;
+    $("#device-menu summary")?.focus();
+    return;
+  }
   if (event.key === "Escape" && compactTabs?.matches && tabsMore?.open) {
     tabsMore.open = false;
     $("#tabs-more-label")?.focus();
@@ -5350,6 +5389,9 @@ $("#config-form").addEventListener("toggle", (event) => {
 $("#displays").addEventListener("click", onDisplaysClick);
 $("#displays").addEventListener("input", onDisplaysInput);
 $("#displays").addEventListener("change", onDisplaysInput);
+$("#display-first-board")?.addEventListener("change", renderFirstDisplayCommand);
+$("#display-first-id")?.addEventListener("input", renderFirstDisplayCommand);
+$("#display-first-name")?.addEventListener("input", renderFirstDisplayCommand);
 $("#history-panel").addEventListener("toggle", (event) => { if (event.target.open && signedIn()) loadHistory(); });
 $("#catalog-search").addEventListener("input", (event) => { state.displays.query = event.target.value; renderDataBrowser(); });
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });
@@ -5385,7 +5427,6 @@ $("#include-lab").addEventListener("change", () => {
   state.releases = [];
   state.releaseChecked = false;
   state.releaseError = "";
-  $("#early-note").hidden = !$("#include-lab").checked;
   renderUpdates();
 });
 $("#lock").addEventListener("click", () => lock());
