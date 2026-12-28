@@ -194,9 +194,11 @@ device that is already signed in, choose **Add a phone** to make a short-lived
 pairing code. Keep the long Control Panel token under **Recover with the long
 token** for local recovery; do not share it as a phone pairing method.
 
-The browser wizard's access presets are local-only by default. Choosing a boat
-network preset is an explicit change to the existing listener setting. It does
-not enable NMEA 2000 or secure app access. Keep the technical controls under
+The browser wizard's **Custom network access** preset preserves the existing
+dashboard and local Control Panel settings. Choose **This computer only** to
+keep both the dashboards and panel local, or choose **Secure phone access** to
+explicitly enable the HTTPS gateway and certificate-verified boat Wi-Fi access.
+These access choices do not enable NMEA 2000. Keep the technical controls under
 **Advanced** unless you have checked the adapter, network and certificate
 requirements.
 
