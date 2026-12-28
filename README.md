@@ -60,7 +60,10 @@ These are the [ten components you can run in containers](docs/REFERENCE.md#what-
 Before an install or update, VesselStack checks the TCP ports its services need. The Control Panel also checks when you apply settings or add an app. A running service from this installation can keep its own port.
 
 - If another app uses a configurable port, choose **Use port 8101** (for example) to save the suggested port, then retry. VesselStack checks again before saving. Update bookmarks, clients and any custom firewall rules that refer to the old port. To undo the change, restore the old port in **Settings** once it is free and choose **Save and apply**.
-- If a second copy may already exist, VesselStack pauses without stopping or removing either service. For example, if you already run AIS-catcher separately, turn off **Enable AIS-catcher** in **Settings → AIS receiver** and save before retrying. If the listener cannot be identified or the port is fixed, resolve the conflict before continuing.
+- If you already run AIS-catcher or Node-RED separately, choose **Review settings** to turn off VesselStack’s copy. At a terminal, set `AIS_ENABLE=false` or `NODERED_ENABLE=false` in the settings file. For an existing Signal K server, select **existing** (`SIGNALK_MODE=existing`) and check its URL.
+- For another copy of a core app, choose **Review Apps** to check which copy to keep. If VesselStack cannot identify the listener or suggest a safe change, run `sudo ss -ltnp` on the boat computer to see what is listening.
+
+The same review options appear when an update fails these checks. Opening a review leaves settings and services untouched. Save any changes you choose, then retry the update.
 
 The interactive choice requires a Control Panel that includes this feature. On a fresh install or when upgrading from an older panel, the installer reports the affected setting and a suggested value when available. Port checks do not reserve sockets. [How port checks work](docs/CONTROL_PANEL.md#port-conflicts)
 

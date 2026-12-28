@@ -266,6 +266,9 @@ function ask(spec) {
   $("#confirm-items").hidden = !(spec.items || []).length;
   $("#confirm-note").textContent = spec.note || "";
   $("#confirm-note").hidden = !spec.note;
+  const settingsAction = $("#confirm-settings-action");
+  settingsAction.hidden = !spec.configureSection && !spec.actionTab;
+  settingsAction.textContent = spec.configureSection || spec.actionTab ? (spec.configureLabel || "Review settings") : "";
   $("#confirm-cancel").hidden = Boolean(spec.informational);
   $("#confirm-ok").textContent = spec.ok;
   $("#confirm-ok").className = spec.danger ? "danger solid" : "primary";
@@ -279,10 +282,11 @@ function ask(spec) {
   $("#confirm-passphrase-wrap").hidden = !spec.passphrase;
   passphraseInput.value = "";
   const opener = document.activeElement;
+  let usedSettingsAction = false;
   return new Promise((resolve) => {
     dialog.onclose = () => {
       dialog.onclose = null;
-      const target = spec.returnFocus ? $(spec.returnFocus) : opener;
+      const target = usedSettingsAction ? null : (spec.returnFocus ? $(spec.returnFocus) : opener);
       if (target && target.isConnected !== false && typeof target.focus === "function") target.focus();
       const value = dialog.returnValue === "ok" ? (spec.passphrase ? passphraseInput.value : spec.version ? versionInput.value.trim() : true) : false;
       passphraseInput.value = "";
@@ -306,6 +310,7 @@ function ask(spec) {
     passphraseInput.setCustomValidity?.("");
     passphraseInput.oninput = () => passphraseInput.setCustomValidity("");
     $("#confirm-cancel").onclick = () => dialog.close("cancel");
+    settingsAction.onclick = () => { usedSettingsAction = true; dialog.close("cancel"); if (spec.configureSection) jumpToConfiguration(spec.configureSection, spec.configureField); else if (spec.actionTab) selectTab(spec.actionTab, { focus: true }); };
     // Escape closes the dialog without a return value: that is Cancel.
     dialog.returnValue = "";
     dialog.showModal();
@@ -1892,6 +1897,7 @@ async function runAppAction(id, action) {
 // port is always an explicit, saved change. The owner must retry the action so
 // the final preflight runs against the new configuration.
 function portHelp(item) {
+  if (item.recovery?.guidance) return item.recovery.guidance;
   if (item.kind === "duplicate") {
     const guidance = {
       "ais-catcher": "If you already use another AIS receiver, turn off Enable AIS-catcher in Settings → AIS receiver.",
@@ -1922,11 +1928,18 @@ async function portPreflight(target = {}) {
         || !item.key || !Number.isInteger(item.suggested) || item.suggested < 1 || item.suggested > 65535);
       if (blocked) {
         const duplicate = blocked.kind === "duplicate";
+        const recovery = blocked.recovery || {};
+        const action = recovery.action === "settings"
+          ? { configureSection: recovery.section, configureField: recovery.field, configureLabel: "Review settings" }
+          : recovery.action === "apps"
+            ? { actionTab: "apps", configureLabel: "Review Apps" }
+            : {};
         await ask({
           title: duplicate ? "This app may already be installed" : "A port is unavailable",
           intro: duplicate ? `VesselStack found another possible copy of ${blocked.label}. Changing ports could start a second copy.`
             : `${blocked.label} needs port ${blocked.port}.`,
           items: [portHelp(blocked)], note: "No services were stopped.", ok: "Close", informational: true,
+          ...action,
         });
         return false;
       }
@@ -2281,13 +2294,24 @@ function renderOtherServices() {
   if (state.busy) $$("#component-grid button").forEach((button) => { button.disabled = true; });
 }
 
-function jumpToConfiguration(sectionName) {
+function jumpToConfiguration(sectionName, fieldKey = "") {
   selectTab("settings");
   const section = $$("[data-section]").find((item) => item.dataset.section === sectionName);
   if (!section) return;
   if (section.tagName === "DETAILS") section.open = true;
+  // Advanced fields live in a nested disclosure. Validate the backend key so
+  // recovery guidance cannot become an arbitrary selector.
+  const safeField = /^[A-Z0-9_]+$/.test(String(fieldKey || "")) ? String(fieldKey) : "";
+  const field = safeField ? document.getElementById(`setting-${safeField}`) : null;
+  if (field) {
+    let disclosure = field.parentElement;
+    while (disclosure && disclosure !== section) {
+      if (disclosure.tagName === "DETAILS") disclosure.open = true;
+      disclosure = disclosure.parentElement;
+    }
+  }
   section.scrollIntoView({ behavior: "smooth", block: "start" });
-  section.querySelector("input:not([disabled]), select:not([disabled])")?.focus({ preventScroll: true });
+  (field && !field.disabled ? field : section.querySelector("input:not([disabled]), select:not([disabled])"))?.focus({ preventScroll: true });
 }
 
 async function runComponent(component, action) {
@@ -2397,8 +2421,14 @@ function renderBanner(operation, context) {
         const next = fix ? "" : /mount/i.test(reason) && operation.label === "backup" ? "Plug in or mount the backup drive and try again." : text.next;
         // The exact remedy the script printed; a trailing "sudo ..." command is set in monospace. Everything is escaped.
         const split = fix.match(/^(.*?)(\bsudo\s.*)$/s);
+        const recovery = summary.recovery || {};
+        const settingsAction = recovery.action === "settings"
+          ? `<button type="button" class="linklike" data-configure-section="${escapeHtml(recovery.section || "")}" data-configure-field="${escapeHtml(recovery.field || "")}">Review settings</button>`
+          : recovery.action === "apps"
+            ? `<button type="button" class="linklike" data-tab-link="apps">Review Apps</button>`
+            : "";
         const fixHtml = fix ? `<div class="fix"><strong>To fix:</strong> ${split ? `${escapeHtml(split[1])}<span class="mono">${escapeHtml(split[2])}</span>` : escapeHtml(fix)}</div>` : "";
-        html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>${escapeHtml(text.failed)}</strong>. ${escapeHtml(reason)}.${next ? ` ${escapeHtml(next)}` : ""}${fixHtml}${log("Show details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
+        html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg"><strong>${escapeHtml(text.failed)}</strong>. ${escapeHtml(reason)}.${next ? ` ${escapeHtml(next)}` : ""}${settingsAction ? `<div class="fix">${settingsAction}</div>` : ""}${fixHtml}${log("Show details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
       }
     }
   }
@@ -5285,7 +5315,7 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-dismiss-notice], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-configure-section], [data-dismiss-notice], #banner-x, [data-install]");
   if (!target) return;
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
@@ -5295,6 +5325,7 @@ document.addEventListener("click", (event) => {
     selectTab(target.dataset.tabLink, { focus: true });
     if (target.dataset.anchor) setTimeout(() => scrollToCard(target.dataset.anchor), 0);
   }
+  else if (target.dataset.configureSection) jumpToConfiguration(target.dataset.configureSection, target.dataset.configureField);
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
   else if (target.id === "banner-x") {
@@ -5369,7 +5400,6 @@ $("#component-grid").addEventListener("click", (event) => {
     runComponent(target.dataset.disable, "remove");
     renderComponents(state.components, true);
   } else if (target.dataset.verb) runComponent(target.dataset.component, target.dataset.verb);
-  else if (target.dataset.configureSection) jumpToConfiguration(target.dataset.configureSection);
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && state.menuOpen && !$("#confirm-dialog").open) {

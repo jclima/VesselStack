@@ -11,6 +11,25 @@ if not __package__:  # Installed controller invokes this helper with python3 -I.
 from common import apps_catalog, component_versions, config_registry, env_file, port_probe
 
 
+_TOGGLE_RECOVERY = {
+    "ais-catcher": {"action": "settings", "section": "AIS receiver", "field": "AIS_ENABLE",
+                    "guidance": "If you already run another AIS receiver, turn off Enable AIS-catcher in Settings, save, and retry. You can also set AIS_ENABLE=false and retry."},
+    "nodered": {"action": "settings", "section": "Services & ports", "field": "NODERED_ENABLE",
+                "guidance": "If you already run Node-RED separately, turn it off in Settings, save, and retry. You can also set NODERED_ENABLE=false and retry."},
+    "signalk": {"action": "settings", "section": "Signal K & NMEA 2000", "field": "SIGNALK_MODE",
+                "guidance": "If you already run Signal K separately, choose an existing Signal K server in Settings, save, and retry. You can also set SIGNALK_MODE=existing and configure its URL."},
+}
+
+
+def recovery_metadata(service: str, kind: str) -> dict[str, str]:
+    """Stable, allowlisted recovery metadata for a service conflict."""
+    if kind == "duplicate" and service in _TOGGLE_RECOVERY:
+        return dict(_TOGGLE_RECOVERY[service])
+    if kind == "duplicate" and (service in config_registry.CORE_COMPONENTS or service == "uptime-kuma"):
+        return {"action": "apps", "guidance": "Review the service in Apps before continuing."}
+    return {"action": "inspect", "guidance": "Inspect the listener safely with sudo ss -ltnp, then resolve it before retrying."}
+
+
 def endpoints(settings: dict[str, str], app: str = "") -> list[dict]:
     cfg = {k: v for k, v in settings.items() if v}
     if "HEIMDALL_PORT" in cfg:
@@ -90,14 +109,21 @@ def main() -> int:
     for row in warnings:
         print(f"WARNING: {row['label']}: another copy seems to be installed on a different port. "
               "VesselStack keeps using its own; check which one you need.", file=sys.stderr)
+    seen_duplicates: set[str] = set()
     for row in conflicts:
+        if row["kind"] == "duplicate" and row["service"] in seen_duplicates:
+            continue
         if row["kind"] == "duplicate":
-            message = "Another copy may already be installed. Check which copy to keep before continuing."
+            seen_duplicates.add(row["service"])
+            message = "another copy may already be installed. Check which copy to keep before continuing."
         elif row["suggested"]:
             message = f"Try {row['key']}={row['suggested']} in Settings, then retry."
         else:
             message = "Check which service uses this port before continuing."
         print(f"{row['label']} (TCP {row['port']}): {message}", file=sys.stderr)
+        if row["kind"] == "duplicate" or not row["suggested"]:
+            recovery = recovery_metadata(row["service"], row["kind"])
+            print(f"To fix: {recovery['guidance']} VesselStack changes nothing automatically.", file=sys.stderr)
     return int(bool(conflicts))
 
 
