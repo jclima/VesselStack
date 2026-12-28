@@ -194,6 +194,12 @@ device that is already signed in, choose **Add a phone** to make a short-lived
 pairing code. Keep the long Control Panel token under **Recover with the long
 token** for local recovery; do not share it as a phone pairing method.
 
+The browser wizard's access presets are local-only by default. Choosing a boat
+network preset is an explicit change to the existing listener setting. It does
+not enable NMEA 2000 or secure app access. Keep the technical controls under
+**Advanced** unless you have checked the adapter, network and certificate
+requirements.
+
 ## Lab Pi versus boat Pi
 
 Use an internet-connected home-lab Pi to stage and soak a release, test backup

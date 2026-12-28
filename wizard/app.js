@@ -66,7 +66,7 @@ function restore() {
     if (value === "true" || value === "false") state.values[key] = value;
   }
   state.step = saved.step;
-  if (["first-reading", "existing-signalk", "home-assistant", "later"].includes(saved.intent)) state.intent = saved.intent;
+  if (["first-reading", "existing-signalk", "home-assistant", "nmea2000", "later"].includes(saved.intent)) state.intent = saved.intent;
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
   if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
 }
@@ -85,7 +85,7 @@ const modeChoices = [
   ['existing','Use your existing Signal K server'],
   ['native','Install Signal K on your computer'],
 ];
-const panelChoices = [['127.0.0.1','This computer only'],['0.0.0.0','Devices on your boat network']];
+const panelChoices = [['127.0.0.1','This computer only'],['0.0.0.0','Boat network']];
 const secureAccess = () => state.values.SECURE_APP_ACCESS === 'true';
 const networkPanel = () => state.values.CONTROL_PANEL_HOST !== '127.0.0.1';
 const lanChoices = [
@@ -123,6 +123,7 @@ const selectField = (id, label, list, value) => {
   const attributes = error ? ` aria-invalid="true" aria-describedby="${id}-error"` : "";
   return `<label for="${id}">${label}</label><div class="select-wrap"><select id="${id}"${attributes}>${list.map(choice => `<option value="${esc(choice[0])}"${choice[0] === value ? " selected" : ""}>${esc(choice[1])}</option>`).join("")}</select></div>${error ? `<p class="field-error" id="${id}-error" role="alert">${esc(error)}</p>` : ""}`;
 };
+const accessChoice = (id, label, list, value) => `<label for="${id}">${label}</label><div class="select-wrap"><select id="${id}">${list.map(choice => `<option value="${esc(choice[0])}"${choice[0] === value ? " selected" : ""}>${esc(choice[1])}</option>`).join("")}</select></div>`;
 const checkChoice = (id, title, text) => `<label class="choice">
   <input id="${id}" type="checkbox"${state.values[id]==='true'?' checked':''} aria-labelledby="${id}-label" aria-describedby="${id}-help">
   <span><strong id="${id}-label">${title}</strong> <span class="hint" id="${id}-help">${text}</span></span></label>`;
@@ -172,9 +173,10 @@ function dataPage() {
   return `<h2 tabindex="-1">Where your data comes from</h2>
     <p class="lead">Choose the outcome you want first. Installation can finish without a reading, but VesselStack will never claim that it has one until a source reports a real value.</p>
     <fieldset class="intent-choice"><legend>What are you setting up now?</legend>
-      <label class="choice"><input type="radio" name="setup-intent" value="first-reading"${state.intent==='first-reading'?' checked':''}><span><strong>Get my first reading</strong><span class="hint">I have a powered source ready to check.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="first-reading"${state.intent==='first-reading'?' checked':''}><span><strong>Get my first reading</strong><span class="hint">A powered source is ready to check.</span></span></label>
       <label class="choice"><input type="radio" name="setup-intent" value="existing-signalk"${state.intent==='existing-signalk'?' checked':''}><span><strong>Use an existing Signal K server</strong><span class="hint">Keep its plugins and permissions unchanged.</span></span></label>
-      <label class="choice"><input type="radio" name="setup-intent" value="home-assistant"${state.intent==='home-assistant'?' checked':''}><span><strong>Read from Home Assistant</strong><span class="hint">Use sensors that already exist locally.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="home-assistant"${state.intent==='home-assistant'?' checked':''}><span><strong>Read from Home Assistant</strong><span class="hint">Use existing local sensors.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="nmea2000"${state.intent==='nmea2000'?' checked':''}><span><strong>Read NMEA 2000</strong><span class="hint">Prepare the adapter, then enable it explicitly under Advanced.</span></span></label>
       <label class="choice"><input type="radio" name="setup-intent" value="later"${state.intent==='later'?' checked':''}><span><strong>Install now, connect instruments later</strong><span class="hint">The next step after install is to return to Boat data.</span></span></label>
     </fieldset>
     <p>Signal K collects readings from your instruments for the apps on your boat.</p>
@@ -217,7 +219,7 @@ function advancedSettings() {
     ${choiceField('VESSELSTACK_UNTRUSTED_INTERFACE','Connection to block',interfaceChoices(n=>IFACE_RE.test(n)&&!/^v?can/.test(n)),v.VESSELSTACK_UNTRUSTED_INTERFACE,'Wi-Fi is usually <code>wlan0</code>. Ethernet is usually <code>eth0</code>.')}</div>
     <h3>Dashboard access notes</h3>
     <p class="hint">Signal K can still be reached on every network when dashboards are local, so use strict firewall rules to limit access. Boat Chat requires sign-in. The Control Panel has its own access choice.</p>
-    <p class="hint">After installation, change dashboard access with <code>sudo vesselstackctl lan</code>. In Control Panel settings, choose Save, then Apply if prompted. The setup wizard keeps your firewall rules in place.</p>
+    <p class="hint">Change dashboard access later in Control Panel settings. For terminal changes, use <code>sudo vesselstackctl lan</code>. The setup wizard keeps your firewall rules in place.</p>
     <h3>Account and folders</h3>
     <p>Keep your data separate from the application. Use a removable drive for backups.</p>
     <div class="grid"><div>${field('VESSELSTACK_USER','Linux service account',v.VESSELSTACK_USER)}
@@ -232,13 +234,17 @@ function accessPage() {
   return `<h2 tabindex="-1">Who can open it</h2>
     ${checkChoice('SECURE_APP_ACCESS','Secure app access','Open apps from your phone or laptop on the boat’s Wi-Fi, even without internet. Each device needs a one-time certificate check.')}
     ${secureAccess() ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Existing direct dashboard links will stop working. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.</p>' : ''}
-    <div${secureAccess()?' hidden':''}>${selectField('CONTROL_PANEL_HOST','Who can open the Control Panel?',panelChoices,v.CONTROL_PANEL_HOST)}</div>
+    <fieldset class="preset-choice"><legend>Primary access</legend>
+      <label class="choice"><input type="radio" name="access-mode" value="secure"${secureAccess()?' checked':''}><span><strong>Secure phone access</strong><span class="hint">Private HTTPS access on boat Wi-Fi, with certificate verification.</span></span></label>
+      <label class="choice"><input type="radio" name="access-mode" value="local"${!secureAccess() && v.CONTROL_PANEL_HOST === '127.0.0.1' && v.LAN_ACCESS === 'local'?' checked':''}><span><strong>This computer only</strong><span class="hint">Keep the Control Panel and dashboards local.</span></span></label>
+      <label class="choice"><input type="radio" name="access-mode" value="custom"${!secureAccess() && !(v.CONTROL_PANEL_HOST === '127.0.0.1' && v.LAN_ACCESS === 'local')?' checked':''}><span><strong>Custom network access</strong><span class="hint">Choose the existing listener and dashboard permissions below.</span></span></label>
+    </fieldset>
+    <div id="access-custom"><span class="vh">Who should be able to reach the dashboards?</span>${accessChoice('CONTROL_PANEL_HOST','Control Panel access',panelChoices,v.CONTROL_PANEL_HOST)}${accessChoice('LAN_ACCESS','Dashboard access',[["local","This computer only"],["dashboards","Boat network"],["all","Boat network + data services"]],v.LAN_ACCESS)}</div>
     ${secureAccess() ? panelPassphrases(true) : required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
       : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}
     ${needsPassphrase() ? `<div class="callout"><p>Enter your passphrases again after refreshing. Your other answers are saved.</p>
       ${!required || state.passphraseTyped.chat ? '<button type="button" id="skip-passphrases">Skip optional passphrases</button>' : ''}</div>` : ''}
-    <div${secureAccess()?' hidden':''}>${selectField('LAN_ACCESS','Who should be able to reach the dashboards?',lanChoices,v.LAN_ACCESS)}
-    <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p></div>
+    <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p>
     <p id="lan-warning" class="callout"${lanWarning()?'':' hidden'}>${lanWarning()}</p>
     ${advancedSettings()}`;
 }
@@ -536,6 +542,35 @@ function draw() {
       if (id === "VESSELSTACK_UNTRUSTED_INTERFACE" && lan) refreshNetwork();
     });
   }
+  document.querySelectorAll?.("input[type=radio][name$='-preset']")?.forEach((radio) => radio.addEventListener("change", () => {
+    const id = radio.name.slice(0, -"-preset".length);
+    const select = document.getElementById(id);
+    if (!select) return;
+    select.value = radio.value;
+    state.values[id] = radio.value;
+    if (id === "CONTROL_PANEL_HOST") {
+      state.advancedOpen = Boolean(document.querySelector("#advanced")?.open);
+      draw();
+    } else {
+      refreshNetwork?.();
+      storeCurrentStep();
+    }
+  }));
+  document.querySelectorAll?.("input[name='access-mode']")?.forEach((radio) => radio.addEventListener("change", () => {
+    if (radio.value === "secure") {
+      state.values.SECURE_APP_ACCESS = "true";
+      state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+      state.values.LAN_ACCESS = "local";
+    } else if (radio.value === "local") {
+      state.values.SECURE_APP_ACCESS = "false";
+      state.values.CONTROL_PANEL_HOST = "127.0.0.1";
+      state.values.LAN_ACCESS = "local";
+    } else {
+      state.values.SECURE_APP_ACCESS = "false";
+    }
+    persist();
+    draw();
+  }));
   if (lan) {
     lan.addEventListener("change", refreshNetwork);
     firewall.addEventListener("change", refreshNetwork);

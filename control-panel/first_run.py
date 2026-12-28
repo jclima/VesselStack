@@ -284,7 +284,7 @@ def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, 
     elif sk in {"ok", "ok_other", "ok_empty"}:
         token_state, token_detail, token_action = DONE, "Signal K lets VesselStack read your boat data.", None
         if sk == "ok_empty":
-            token_detail += " No readings were seen yet. Open Boat data to check."
+            token_detail += " No readings were seen yet. Open Boat data to check. This is not an installation failure: if you have no instruments yet, return when a source is ready; otherwise check the source."
     elif sk == "pending":
         token_state, token_detail = TODO, "VesselStack asked for read access and is waiting for you to approve it."
         token_action = _instruction("In Signal K, open Security, then Access Requests. Approve \"VesselStack read access\", choose Read Only and set the expiry to NEVER. A request lasts one hour.")
