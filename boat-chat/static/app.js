@@ -1046,7 +1046,6 @@ async function ask(message) {
   message = String(message || "").trim();
   if (!message || activeController) return;
   document.querySelector(".welcome-message")?.remove?.();
-  document.querySelector(".welcome-message")?.remove?.();
   showView("chat");
   const history = conversation.slice(-8).map(({role, content}) => ({role, content}));
   const requestSession = sessionId;
@@ -1641,7 +1640,6 @@ function addWelcomeMessage() {
 }
 
 addWelcomeMessage();
-if (TOPIC_FRAGMENT && !input.value.trim()) { input.value = TOPIC_FRAGMENT; resizeInput(); showView("chat"); }
 renderSavedQuestions();
 loadHealth();
 loadBoatStatus();

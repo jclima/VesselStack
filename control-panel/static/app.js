@@ -1712,7 +1712,7 @@ async function loadApps() {
   }
 }
 
-async function openSecureApp(id, topic = "") {
+async function openSecureApp(id, topic = "", popup = null) {
   const item = appById(id);
   const gateway = appGateway();
   if (!item || !secureAppLaunch(item) || state.busy) return;
@@ -1721,8 +1721,8 @@ async function openSecureApp(id, topic = "") {
     passphrase = await ask({ title: `Open ${appName(item)} securely`, intro: "Enter your panel passphrase for this one-time launch. It is sent only to the boat computer and is not saved.", ok: "Open securely", passphrase: true });
     if (!passphrase) return;
   }
-  const popup = window.open("", "_blank");
-  if (!popup) { appNotice("Your browser blocked the new tab. Allow pop-ups for this Control Panel, then try again.", "fail"); return; }
+  popup ||= window.open("", "_blank");
+  if (!popup) { toast("Your browser blocked the new tab. Allow pop-ups for this Control Panel, then try again.", true); return; }
   try {
     popup.opener = null;
     popup.document.title = "Opening " + appName(item);
@@ -2721,7 +2721,7 @@ function loadBoatStatus(restart = false) {
   return flight;
 }
 
-const openChat = { label: "Open Boat Chat", app: "boat-chat" };
+const openChat = { label: "Ask Boat Chat", app: "boat-chat" };
 const UNAVAILABLE = {
   disabled: ["Boat Chat is turned off. Turn it on to see boat checks.", openChat],
   unreachable: ["Boat Chat is not answering. Check that it is running.", openChat],
@@ -2804,7 +2804,6 @@ function renderHeadline() {
   $("#headline-title").textContent = view.title;
   $("#headline-detail").textContent = view.detail || "";
   $("#headline-rows").replaceChildren(...(view.rows || []).map((row) => h("li", { class: row.severity },
-    h("strong", { text: row.label }), h("span", { text: row.reason }))));
     h("strong", { text: row.label }), h("span", { text: row.reason }),
     ...(state.connection !== "disconnected" && chatTopicCode(row.topic) ? [h("button", { type: "button", class: "quiet headline-explain", text: "Explain", "data-headline-topic": row.topic })] : []))));
   const more = $("#headline-more");
@@ -2834,21 +2833,40 @@ function chatTopicCode(topic) {
 }
 async function openBoatChat(topic = "") {
   const code = chatTopicCode(topic);
+  if (!signedIn()) { toast("Unlock the Control Panel before opening Boat Chat.", true); return; }
+  if (state.connection !== "connected" || state.busy) {
+    toast(state.connection === "disconnected" ? "Reconnect to the boat computer before opening Boat Chat." : "Finish the current Control Panel action before opening Boat Chat.", true);
+    return;
+  }
+  const popup = window.open("", "_blank");
+  if (!popup) { toast("Your browser blocked the new tab. Allow pop-ups for this Control Panel, then try again.", true); return; }
+  popup.opener = null;
+  try { popup.document.title = "Opening Boat Chat"; popup.document.body.textContent = "Opening Boat Chat…"; } catch (_) { /* popup may be cross-origin */ }
+  const session = state.session;
   let item = appById("boat-chat");
   if (!item && signedIn()) {
     await loadApps();
+    if (session !== state.session || !signedIn()) { popup.close?.(); return; }
     item = appById("boat-chat");
   }
-  if (!item) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
+  if (!item) { popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
   const raw = secureAppLaunch(item) ? appGateway()?.url : appLaunchUrl(item);
-  if (!raw || (item.status !== "running" && !secureAppLaunch(item))) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
-  try { const target = new URL(raw); if (!["http:", "https:"].includes(target.protocol)) throw new Error("unsafe launch address"); if (code) target.hash = `topic=${encodeURIComponent(code)}`; if (secureAppLaunch(item)) openSecureApp("boat-chat", code); else window.open(target.toString(), "_blank", "noopener,noreferrer"); } catch (_) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); }
+  if (!raw || (item.status !== "running" && !secureAppLaunch(item))) { popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
+  try {
+    const target = new URL(raw);
+    if (!["http:", "https:"].includes(target.protocol)) throw new Error("unsafe launch address");
+    if (code) target.hash = `topic=${encodeURIComponent(code)}`;
+    if (secureAppLaunch(item)) await openSecureApp("boat-chat", code, popup);
+    else popup.location.replace(target.toString());
+  } catch (_) {
+    popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true });
+  }
 }
 
 function headlineAction() {
   const view = headlineView().action;
   if (!view) return;
-  if (view.app) openBoatChat();
+  if (view.app) openBoatChat(view.topic || "");
   else if (view.tab) selectTab(view.tab, { focus: true });
   else loadBoatStatus(true);
 }
@@ -5350,6 +5368,10 @@ $("#headline").addEventListener("click", (event) => {
 $("#headline-rows").addEventListener("click", (event) => {
   const button = event.target.closest?.("[data-headline-topic]");
   if (button) openBoatChat(button.dataset.headlineTopic || "");
+});
+$("#home-measurement")?.addEventListener("click", (event) => {
+  const button = event.target.closest?.("[data-ask-topic]");
+  if (button) openBoatChat(button.dataset.askTopic || "");
 });
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);

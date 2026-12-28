@@ -98,9 +98,16 @@ This opt-in setting makes managed dashboard ports local and adds ports 9442 for 
 
 **Check secure access**. Run `sudo vesselstackctl doctor`. It checks that the gateway is running, verifies the panel certificate and checks the network rules for Home Assistant and managed Signal K. The gateway and certificate-renewal units wait until boot restore ordering is complete, so they cannot race a restore swap. It skips these checks when secure access is off. From a phone on the boat’s Wi-Fi, open the bookmarked panel and confirm you can open your apps. If you see a certificate warning, stop and recheck the fingerprint.
 
+### Ask your boat
+
+From a current Home check, choose **Ask** to open Boat Chat with an
+allowlisted topic such as wind, depth or generator. The question stays
+editable and is sent only after you press **Ask**. If Boat Chat is unavailable,
+the panel takes you to **Apps → Installed** instead. No typed question, reading
+or raw status text is sent by the Control Panel.
+
 ### Installing away from the internet
 
-Boat Chat can be opened directly from a Control Panel status issue. The panel sends only a fixed, allowlisted topic code, never a reading or typed question. On a phone, Boat Chat keeps the question editable and does not send it until you press **Ask**. Secure app access validates the exact HTTPS launch address before handing the fragment to Boat Chat.
 The phone dock reserves space for the composer and keeps **More** above the dock. Press **More** again or `Escape` to close it.
 
 For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.

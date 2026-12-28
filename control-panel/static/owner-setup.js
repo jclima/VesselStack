@@ -204,10 +204,12 @@ function renderReading(reading) {
     ? `<button type="button" class="reading-check quiet" data-tab-link="setup">Connect a source</button>`
     : !sample && status === "not verified" && !offline && /^No readings yet/i.test(reading?.reason || "") ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check for a reading</button>`
     : needsCheck && !offline ? `<button type="button" class="reading-check quiet" data-owner-reading-check>Check again</button>` : "";
+  const ask = sample && !offline && chatTopicCode(what)
+    ? `<button type="button" class="reading-check quiet" data-ask-topic="${escapeHtml(chatTopicCode(what))}">Ask Boat Chat</button>` : "";
   const markup = sample
     ? `<div class="measurement-value ${tone}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><strong>${escapeHtml(readingValue(sample))}</strong><span class="measurement-unit">${escapeHtml(sample.unit || "")}</span></div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p class="reading-context"><span class="sr">Source: </span>${escapeHtml(source)} <span aria-hidden="true">·</span> <span class="sr">Observed: </span>${escapeHtml(equipmentTime(sample.observed_at))}</p>${reading.reason && !["This reading arrived in the last 15 minutes.", "This is the last reading received. Nothing newer has arrived."].includes(reading.reason) ? `<p class="small muted reading-reason">${escapeHtml(reading.reason)}</p>` : ""}`
     : `<div class="reading-empty ${status === "check failed" ? "check-failed" : ""}"><svg class="sensor-line" aria-hidden="true" viewBox="0 0 32 32"><path d="M4 20h5l3-9 5 15 3-9h8"/></svg><div><p class="reading-state ${tone}">${escapeHtml(readingStatus[status] || status)}</p><p>${escapeHtml(reading?.reason || "No reading yet. Connect a source to see boat data here.")}</p></div></div>`;
-  $("#home-measurement").innerHTML = markup + action;
+  $("#home-measurement").innerHTML = markup + action + ask;
   $("#owner-setup-measurement").innerHTML = markup;
   $("#home-measurement-title").textContent = sample ? what : "Latest boat reading";
   $("#owner-setup-measurement-title").textContent = sample ? what : "Latest boat reading";
