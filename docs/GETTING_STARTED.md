@@ -124,7 +124,7 @@ Optional, once Home Assistant is running and you have created its owner account:
 shows the Signal K sensors and dashboard it can generate for your boat (nothing is written), and `sudo vesselstackctl
 ha-setup apply` creates them. It is never run for you. See [Starter sensors and dashboard](REFERENCE.md#starter-sensors-and-dashboard-ha-setup).
 
-The Control Panel **Equipment** tab lets you pin a battery or generator-hours reading to the Homepage. See [Equipment](CONTROL_PANEL.md#equipment). Check your data next with [See your first reading](#see-your-first-reading).
+The Control Panel **Equipment** tab lets you pin a battery or generator-hours reading to the Homepage. See [Equipment](CONTROL_PANEL.md#equipment). Check your data next with [See your first genuine reading](#see-your-first-genuine-reading).
 
 ## How to access it
 
@@ -178,14 +178,21 @@ the untrusted interface (default mode always; strict mode unless the port is in
 `sudo vesselstackctl panel-access local`. The command prints the token retrieval
 command but never prints the token itself.
 
-## See your first reading
+## See your first genuine reading
 
 Open the [Control Panel](#first-sign-in-to-the-control-panel). Check **Latest boat reading**
 on **Home**. Choose **Boat data**, then **Check for a reading**. Compare the
-value, units, source and observation time with your instrument. The units
-follow your **Display units** choice (`BOAT_UNITS`).
+value, units, source and observation time with your instrument. This is the
+first proof that a source is live. The units follow your **Display units**
+choice (`BOAT_UNITS`). A completed installation alone is not a reading.
 
 If the result is empty and you have no instruments connected, that is expected: installing VesselStack does not create boat readings. Choose **Data source** under **How does your boat data arrive?** and follow its setup steps, then check again. See [Boat data](CONTROL_PANEL.md#boat-data) for the supported sources.
+
+The setup flow distinguishes a first device from an additional phone. Use the
+first device's passphrase or the boat computer's one-time setup link. From a
+device that is already signed in, choose **Add a phone** to make a short-lived
+pairing code. Keep the long Control Panel token under **Recover with the long
+token** for local recovery; do not share it as a phone pairing method.
 
 ## Lab Pi versus boat Pi
 

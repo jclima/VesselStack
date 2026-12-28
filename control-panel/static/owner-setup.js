@@ -39,9 +39,19 @@ const sourceGuides = {
       "No sensor appears? Check that the adapter is powered and the sensor is in range. On the boat computer, run sudo vesselstackctl doctor to check the adapter, or bluetoothctl list to see it.",
       "If the installer skipped Bluetooth, attach the adapter and run the installer again. Two apps cannot share one adapter, so use a second adapter or a Bluetooth proxy if they compete."],
   },
+  home_assistant: {
+    label: "Use an existing Home Assistant sensor",
+    steps: ["Open Home Assistant and confirm the sensor has a current value.",
+      "Return here after Home Assistant is running. VesselStack only reads the existing local connection; it does not create entities or change its permissions."],
+  },
   mixed: {
     label: "Set up sources one at a time",
     steps: ["Select each source above to see its setup steps. Confirm one reading before connecting the next source."],
+  },
+  no_instruments: {
+    label: "Finish without instruments",
+    steps: ["You can finish the installation now. A successful installation is not a boat reading.",
+      "Return to Boat data when an instrument or source is powered and reporting, then choose Check for a reading."],
   },
 };
 

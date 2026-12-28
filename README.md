@@ -496,8 +496,8 @@ In Boat Chat, open **Sources and reading times** to check an answer against your
 ## Quick start
 
 1. [Choose your hardware](docs/BOM.md). Start with a Raspberry Pi 4 or 5 running 64-bit Raspberry Pi OS, or a supported Debian computer.
-2. Follow the [getting started guide](docs/GETTING_STARTED.md) at the dock. Install VesselStack and [create your owner accounts](docs/GETTING_STARTED.md#finish-setup) before joining a shared network.
-3. Open the Control Panel and [check your first reading](docs/GETTING_STARTED.md#see-your-first-reading). Compare the value, units and time with your instrument.
+2. Follow the [getting started guide](docs/GETTING_STARTED.md) at the dock. Install VesselStack, choose whether you are checking a first reading now or connecting sources later, and [create your owner accounts](docs/GETTING_STARTED.md#finish-setup) before joining a shared network.
+3. Open the Control Panel and [check your first genuine reading](docs/GETTING_STARTED.md#see-your-first-genuine-reading). Installation being complete does not mean boat data is live: compare the value, units, source and observation time with your instrument. If you have no instruments yet, the panel says so and leaves the next action with you.
 
 The Control Panel and terminal wizard accept length and beam in decimal feet by default, or metres when you choose Metric. The `BOAT_LOA_M` and `BOAT_BEAM_M` settings in env files and `--set` always use metres. To verify, switch units and back in Settings. Your saved dimensions stay the same.
 

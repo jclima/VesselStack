@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},intent:'first-reading',invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -48,7 +48,7 @@ function persist() {
     chat: state.passphraseTyped.chat || Boolean(state.secrets.CHAT_PASSPHRASE || state.secrets.CHAT_PASSPHRASE2),
   };
   try {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, token, values, step: state.step, passphrases }));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, token, values, step: state.step, intent: state.intent, passphrases }));
   } catch {
     clearDraft();
     state.storageUnavailable = true;
@@ -66,6 +66,7 @@ function restore() {
     if (value === "true" || value === "false") state.values[key] = value;
   }
   state.step = saved.step;
+  if (["first-reading", "existing-signalk", "home-assistant", "later"].includes(saved.intent)) state.intent = saved.intent;
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
   if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
 }
@@ -169,6 +170,13 @@ function boatPage() {
 function dataPage() {
   const v = state.values;
   return `<h2 tabindex="-1">Where your data comes from</h2>
+    <p class="lead">Choose the outcome you want first. Installation can finish without a reading, but VesselStack will never claim that it has one until a source reports a real value.</p>
+    <fieldset class="intent-choice"><legend>What are you setting up now?</legend>
+      <label class="choice"><input type="radio" name="setup-intent" value="first-reading"${state.intent==='first-reading'?' checked':''}><span><strong>Get my first reading</strong><span class="hint">I have a powered source ready to check.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="existing-signalk"${state.intent==='existing-signalk'?' checked':''}><span><strong>Use an existing Signal K server</strong><span class="hint">Keep its plugins and permissions unchanged.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="home-assistant"${state.intent==='home-assistant'?' checked':''}><span><strong>Read from Home Assistant</strong><span class="hint">Use sensors that already exist locally.</span></span></label>
+      <label class="choice"><input type="radio" name="setup-intent" value="later"${state.intent==='later'?' checked':''}><span><strong>Install now, connect instruments later</strong><span class="hint">The next step after install is to return to Boat data.</span></span></label>
+    </fieldset>
     <p>Signal K collects readings from your instruments for the apps on your boat.</p>
     ${selectField('SIGNALK_MODE','How do you want to run Signal K?',modeChoices,v.SIGNALK_MODE)}
     <p class="hint" id="signalk-mode-help">Let VesselStack run Signal K for you, use a server you already have, or install Signal K directly on your boat computer.</p>
@@ -255,10 +263,14 @@ function reviewPage() {
     : d ? `<div class="callout saved" role="status"><strong>Configuration saved</strong> to <code id="saved-config-path"></code>. Nothing has been installed yet. Run these commands from the VesselStack folder on your boat computer.
     <pre id="install-commands" class="command-list"></pre>
     The first command checks your settings. The second installs and starts the apps. The third checks your installation. The setup wizard may close automatically.</div>` : '';
+  const readingOutcome = state.intent === 'later'
+    ? '<strong>Installation complete is separate from data ready.</strong> No instrument reading is expected yet. Return to Boat data when a source is powered.'
+    : '<strong>After installation, verify a genuine reading.</strong> Compare its value, units, source and observation time with your instrument.';
   return `<h2 tabindex="-1">Review</h2>
     <p>The setup wizard saves your settings in a private file. The installer creates access tokens, including the one for Boat Chat.</p>
     ${!d ? '<p>' + (state.system?.installer ? 'After saving, return to the installer in your terminal.' : 'After saving, you will see the installation commands.') + '</p>' : ''}
     ${v.SECURE_APP_ACCESS === 'true' ? '<p class="callout"><strong>Secure app access is on.</strong> Scan the setup code after installation. Before trusting the certificate, compare its fingerprint with the one on the boat computer.</p>' : ''}
+    <p class="callout">${readingOutcome}</p>
     <div class="grid">
     <div class="card"><strong>Your boat</strong><p>Boat name: ${esc(v.BOAT_NAME)}.<br>Boat type: ${esc(v.BOAT_TYPE)}.<br>Time zone: ${esc(v.BOAT_TIMEZONE)}.<br>Display units: ${esc(labelOf(unitChoices,v.BOAT_UNITS).split(' (')[0])}.</p></div>
     <div class="card"><strong>Signal K</strong><p>${signalSummary} ${v.SIGNALK_MODE !== 'existing' && v.SIGNALK_MARINE_BUNDLE === 'true' ? 'Marine apps and an anchor alarm are selected. ' : ''}NMEA 2000 is ${v.SOCKETCAN_ENABLE === 'true' ? 'on' : 'off'}, and USB AIS is ${v.AIS_ENABLE === 'true' ? 'on' : 'off'}.</p></div>
@@ -302,6 +314,7 @@ function clearRejectedToken() {
   state.invalidToken = true;
   state.sysStatus = "none";
   state.step = 0;
+  state.intent = "first-reading";
   state.fieldErrors = {};
   state.advancedOpen = false;
   state.values = { ...defaults };
@@ -546,10 +559,19 @@ function draw() {
     document.querySelector("#plugin-note").hidden = mode.value === "existing";
     document.querySelector("#signalk-url-row").hidden = mode.value !== "existing";
   });
+  document.querySelectorAll?.('input[name="setup-intent"]')?.forEach((input) => input.addEventListener("change", () => {
+    state.intent = input.value;
+    // This convenience choice never enables NMEA or secure access implicitly.
+    if (state.intent === "existing-signalk") state.values.SIGNALK_MODE = "existing";
+    persist();
+    draw();
+  }));
 }
 
 function storeCurrentStep() {
   const storageUnavailable = state.storageUnavailable;
+  const intent = document.querySelector('input[name="setup-intent"]:checked');
+  if (intent) state.intent = intent.value;
   sync();
   persist();
   if (state.storageUnavailable && !storageUnavailable) showProgress();
