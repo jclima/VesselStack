@@ -289,8 +289,8 @@
           <h2 id="dc-h">Add your first display</h2>
           <p>Keep Wi-Fi passwords and other secrets on the boat computer. This guide gives you the exact command to copy; it never asks for a secret in the Control Panel.</p>
           <ol><li>Choose a supported board and give it a short name, such as <span class="mono">helm</span>.</li><li>Run the validated handoff below on the boat computer, then return here to preview and apply.</li></ol>
-          <div class="display-command-builder"><label for="display-first-board">Supported board<select id="display-first-board"><option value="waveshare-esp32-s3-touch-lcd-2.8c">Waveshare ESP32-S3 Touch LCD 2.8C</option></select></label><label for="display-first-id">Display ID<input id="display-first-id" value="helm" pattern="[a-z][a-z0-9-]{0,22}[a-z0-9]" maxlength="24" autocomplete="off" spellcheck="false"></label><label for="display-first-name">Display name<input id="display-first-name" value="Helm" maxlength="64" autocomplete="off"></label></div>
-          <code id="display-first-command" aria-live="polite">sudo vesselstackctl display add helm --board waveshare-esp32-s3-touch-lcd-2.8c --name "Helm"
+          <div class="display-command-builder"><label for="display-first-board">Supported board<select id="display-first-board"><option value="waveshare-esp32-s3-touch-lcd-2.8c">Waveshare ESP32-S3 Touch LCD 2.8C</option></select></label><label for="display-first-id">Display ID<input id="display-first-id" value="helm" pattern="[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?" maxlength="24" autocomplete="off" spellcheck="false"></label><label for="display-first-name">Display name<input id="display-first-name" value="Helm" maxlength="32" autocomplete="off"></label></div>
+          <code id="display-first-command" aria-live="polite">sudo vesselstackctl display add helm --board waveshare-esp32-s3-touch-lcd-2.8c --name='Helm'
 sudo vesselstackctl display wifi</code>
           <p id="display-first-error" class="field-err" role="alert"></p><p class="small">Wi-Fi setup opens on the boat computer and does not send credentials through this page.</p>
         </section>

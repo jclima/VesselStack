@@ -841,10 +841,17 @@ that was current when that older firmware was built; once the settings match, **
 **Builder image.** A missing ESPHome builder image does not block Apply: the checklist shows it as a to-do (about 250 MB, needs internet),
 and when the computer is offline the deploy fails with a `To fix:` hint. This is accepted behaviour.
 
-Adding a display (`sudo vesselstackctl display add ID [--board BOARD] [--name NAME]`) and entering Wi-Fi
-(`sudo vesselstackctl display wifi`) stay on the command line, so passwords never pass through this
-page. Nothing from the secrets file reaches the browser: the panel shows only yes/no for stored
-passwords. Rollback: nothing is changed by this tab, so there is nothing to roll back.
+Adding a display and entering Wi-Fi stay on the boat computer, so passwords never pass through this
+page. In **Displays → Add your first display**, choose the supported board and enter a display ID
+and name. The handoff accepts the same display IDs as `displays/schema.py`, allows one-character IDs,
+and limits names to 32 printable characters. It renders a POSIX single-quoted
+`sudo vesselstackctl display add ID --board BOARD --name='NAME'` command, including safe escaping for
+apostrophes, and refuses an unknown board before showing a command. Then run
+`sudo vesselstackctl display wifi` on the boat computer. Nothing from the secrets file reaches the
+browser: the panel shows only yes/no for stored passwords. Verify by running
+`node tests/test_control_panel_ui.cjs`, `node tests/test_control_panel_layout.cjs` and
+`node tests/test_owner_setup_integrations.cjs`. Rollback: nothing is changed by this tab, so there
+is nothing to roll back.
 
 ### Updates
 

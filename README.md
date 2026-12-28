@@ -80,7 +80,8 @@ for Settings, verification and rollback.
 
 Repair leads with the non-destructive Check setup; service restarts and
 reinstallation are under Advanced repair. Display setup gives a validated CLI
-handoff for the supported board and display name and never collects Wi-Fi
+handoff for the supported board and a printable display name of up to 32
+characters, safely quotes shell metacharacters, and never collects Wi-Fi
 secrets. To verify the panel layout, run `node tests/test_control_panel_ui.cjs`,
 `node tests/test_control_panel_layout.cjs` and `node tests/test_owner_setup_integrations.cjs`.
 Rollback is the normal source checkout restore or a verified pre-update backup;

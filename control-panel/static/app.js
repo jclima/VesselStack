@@ -2866,13 +2866,17 @@ function renderFirstDisplayCommand() {
   const board = $("#display-first-board")?.value || "";
   const id = $("#display-first-id")?.value.trim() || "";
   const name = $("#display-first-name")?.value.trim() || "";
+  const supportedBoard = "waveshare-esp32-s3-touch-lcd-2.8c";
   const validId = /^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(id);
-  const validName = name.length > 0 && name.length <= 64 && !/[\r\n]/.test(name);
+  const validName = name.length > 0 && Array.from(name).length <= 32
+    && Array.from(name).every((character) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u.test(character));
+  const validBoard = board === supportedBoard;
+  const shellQuote = (value) => `'${value.split("'").join("'\\''")}'`;
   const error = $("#display-first-error");
-  if (error) error.textContent = validId && validName ? "" : "Use a display ID like helm and a one-line display name.";
+  if (error) error.textContent = validId && validName && validBoard ? "" : "Choose the supported board, use a display ID like helm, and enter a printable name of at most 32 characters.";
   const command = $("#display-first-command");
-  if (command) command.textContent = validId && validName
-    ? `sudo vesselstackctl display add ${id} --board ${board} --name "${name.replaceAll('"', '\\"')}"\nsudo vesselstackctl display wifi`
+  if (command) command.textContent = validId && validName && validBoard
+    ? `sudo vesselstackctl display add ${id} --board ${board} --name=${shellQuote(name)}\nsudo vesselstackctl display wifi`
     : "Enter a valid display ID and name to show the exact command.";
 }
 
@@ -4235,7 +4239,7 @@ function renderDisplays() {
     if (d.loading) $("#displays-status").append(h("span", { text: "Loading displays…" }));
   }
   if (d.loaded && !d.error && !d.list.length) {
-    root.append(h("div", { class: "card flat empty" }, h("h2", { text: "No displays yet" }), h("p", { text: "Add your first display from the boat computer, then come back here to see its pages and preview." }), h("code", { text: "sudo vesselstackctl display add helm --board BOARD --name Helm" })));
+    root.append(h("div", { class: "card flat empty" }, h("h2", { text: "No displays yet" }), h("p", { text: "Add your first display from the boat computer, then come back here to see its pages and preview." }), h("p", { text: "Use the validated first-display command below." })));
   }
   d.list.forEach((entry) => root.append(displayCard(entry)));
   $("#displays-updated").textContent = d.loadedAt ? `Updated ${new Date(d.loadedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
@@ -5242,6 +5246,10 @@ $$("[data-open-chat]").forEach((button) => button.addEventListener("click", () =
 document.addEventListener("click", (event) => {
   if (!compactTabs?.matches || !tabsMore?.open) return;
   if (!event.target.closest(".tabs-more")) tabsMore.open = false;
+});
+document.addEventListener("click", (event) => {
+  const deviceMenu = $("#device-menu");
+  if (deviceMenu?.open && !event.target.closest("#device-menu")) deviceMenu.open = false;
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && $("#device-menu")?.open) {
