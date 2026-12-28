@@ -3217,7 +3217,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     data_dir = settings.get("VESSELSTACK_DATA", "")
                     if not data_dir:
                         raise ValueError("The local data directory is not configured.")
-                    self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations, env=child_environment()))
+                    registry = equipment_registry.public(equipment_registry.load(ROOT / "config"))
+                    self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations,
+                                                         env=child_environment(), pinned=registry.get("equipment", [])))
                 except ValueError as exc:
                     self.send_json(409, {"error": str(exc), "code": "owner_setup_state"})
                 except (OSError, http.client.HTTPException):

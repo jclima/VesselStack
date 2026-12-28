@@ -1,6 +1,8 @@
 let ownerSetupState = null;
 let ownerSetupBusy = false;
 let ownerSetupSession = null;
+let ownerReadingHistory = {};
+let ownerReadingPrevious = {};
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
   reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", automatic: "Automatic", optional: "Optional", available: "Source ready",
@@ -213,6 +215,38 @@ function renderReading(reading) {
   $("#owner-setup-measurement").innerHTML = markup;
   $("#home-measurement-title").textContent = sample ? what : "Latest boat reading";
   $("#owner-setup-measurement-title").textContent = sample ? what : "Latest boat reading";
+  renderPinnedReadings(reading);
+}
+
+function renderPinnedReadings(reading) {
+  const pinned = Array.isArray(reading?.pinned) ? reading.pinned : [];
+  const now = Date.now();
+  for (const item of pinned) {
+    const id = item.equipment_id || item.id;
+    const previous = ownerReadingPrevious[id];
+    item.changed = Boolean(previous && (previous.value !== item.value || previous.unit !== item.unit));
+    ownerReadingPrevious[id] = { value: item.value, unit: item.unit };
+    const history = ownerReadingHistory[id] || (ownerReadingHistory[id] = []);
+    const entry = { value: item.value, unit: item.unit, observed_at: item.observed_at, source: item.source, label: item.label };
+    if (!history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
+    ownerReadingHistory[id] = history.slice(-8);
+  }
+  const card = (item) => {
+    const id = item.equipment_id || item.id;
+    const age = Date.parse(item.observed_at || "");
+    const fresh = item.fresh && Number.isFinite(age) && now - age < OWNER_READING_EXPIRY_MS;
+    const status = fresh ? "Live at last check" : Number.isFinite(age) ? "Last known reading, source may be old or disconnected" : "Unavailable";
+    const trend = ownerReadingHistory[id]?.length > 1 ? " · Trend available below" : "";
+    const topic = item.equipment_kind === "generator-hours" ? "generator" : "battery";
+    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${item.changed ? " · Changed since your last Home visit" : ""}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${trend}</p><div class="row"><button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button><button type="button" data-tab-link="equipment" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
+  };
+  const featured = reading?.measurement;
+  const visible = pinned.filter((item) => !(featured && item.value === featured.value && item.unit === featured.unit && item.observed_at === featured.observed_at));
+  const section = $("#home-reading-history")?.closest?.(".home-reading-history");
+  if (section) section.hidden = visible.length === 0;
+  if ($("#home-reading-history")) $("#home-reading-history").innerHTML = visible.map(card).join("");
+  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; return `<article><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3><ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
+  if ($("#equipment-history")) $("#equipment-history").innerHTML = historyHtml;
 }
 
 function setOwnerSetupBusy(busy) {
@@ -276,6 +310,10 @@ function resetOwnerSetup() {
   ownerSetupState = null;
   ownerSetupSession = null;
   ownerSetupBusy = false;
+  ownerReadingHistory = {};
+  ownerReadingPrevious = {};
+  $("#home-reading-history")?.replaceChildren?.();
+  $("#equipment-history")?.replaceChildren?.();
 }
 
 function ownerSetting(field) {
@@ -316,6 +354,17 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
 $("#owner-setup-resume").addEventListener("click", () => loadOwnerSetup());
 $("#home-measurement").addEventListener("click", (event) => {
   if (event.target.closest?.("[data-owner-reading-check]")) loadOwnerSetup();
+});
+document.addEventListener("click", (event) => {
+  const ask = event.target.closest?.("[data-ask-instrument]");
+  if (ask && typeof openBoatChat === "function") openBoatChat(ask.dataset.askInstrument);
+  const grafana = event.target.closest?.("[data-history-grafana]");
+  if (grafana && typeof selectTab === "function") {
+    state.apps.view = "installed";
+    state.apps.selected = "grafana";
+    selectTab("apps", { focus: true });
+    if (typeof renderApps === "function") renderApps();
+  }
 });
 document.addEventListener?.("visibilitychange", () => {
   if (!document.hidden && ownerSetupState?.reading) renderReading(ownerSetupState.reading);
