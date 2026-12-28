@@ -88,6 +88,11 @@ Rollback is the normal source checkout restore or a verified pre-update backup;
 see [Updates and rollback](docs/UPDATING.md#rollback). No update or repair is
 run by browsing these sections.
 
+Settings topics are grouped by task: Your boat, Connections and Advanced. The
+grouping changes only the layout; saved values, field focus and Settings
+automation remain unchanged. Updates has one privacy note: GitHub is contacted
+only when you press **Check for updates**.
+
 **Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 
 **Verify**. Open **Apps → Installed** or run `sudo vesselstackctl apps list --json`. Check that the apps you use still respond.

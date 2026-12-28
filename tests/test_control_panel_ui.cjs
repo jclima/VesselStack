@@ -114,6 +114,11 @@ assert.match(appSource, /\[data-open-chat\][\s\S]*openBoatChat\(\)/);
 for (const id of ["home", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
 assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S]*<section id="maintenance"/, "restore commands live with Backups");
 assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
+assert.match(appSource, /const taskGroups = \[\["Your boat"/);
+assert.match(appSource, /\["Connections", \["Network & access"/);
+assert.doesNotMatch(html, /id="early-note"/);
+assert.doesNotMatch(appSource, /#early-note/);
+assert.doesNotMatch(appSource + html, /version-chip/);
 // First-display handoff is shell-safe, schema-aligned, and rejects unknown boards without running anything.
 node('#display-first-board').value = 'waveshare-esp32-s3-touch-lcd-2.8c';
 node('#display-first-id').value = 'a';
@@ -599,9 +604,11 @@ ui.state.configApply = null; ui.updateConfigStatus();
   }
   // Edits are never discarded and the panel never locks without asking.
   formControls[0].value = 'Edited'; ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
+  node('#device-menu').open = true;
   assert.equal((await askedFor(() => ui.discardEdits()))[0].title, 'Discard your edits?');
   const locked = await askedFor(() => ui.lock());
   assert.equal(locked[0].title, 'Sign out and forget this device?'); assert.equal(ui.state.token, 'test-token', 'cancelling the lock keeps the session');
+  assert.equal(node('#device-menu').open, false, 'sign out closes the device menu even when confirmation is needed');
   formControls[0].value = 'Original';
   // Starting everything, restarting one component and the safe actions.
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;

@@ -316,6 +316,7 @@ pre.log{margin:.4rem 0 0;padding:.9rem;max-height:16rem;overflow:auto;white-spac
 /* settings */
 .settings{display:block}
 .settings-topic-list{display:grid;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:1rem;overflow:hidden;box-shadow:var(--shadow)}
+.settings-task-group{display:grid;gap:0}.settings-task-group>h2{margin:0;padding:.85rem 1rem .35rem;color:var(--muted);font-size:.95rem}.settings-task-group+.settings-task-group{border-top:1px solid var(--line)}
 .sect{scroll-margin-top:6rem}
 .sect>h2,.sect>summary h2{margin:0 0 .25rem;color:var(--sea);font-size:1.25rem}
 .sect .lead{margin-bottom:1.1rem;font-size:.92rem}

@@ -480,6 +480,7 @@ async function confirmWithBackup(spec) {
 // ---------------------------------------------------------------- session
 
 function lock(force = false) {
+  $("#device-menu").open = false;
   if (!force && isConfigDirty()) {
     ask(LOCK_CONFIRM).then((ok) => { if (ok) lock(true); });
     return;
@@ -3592,8 +3593,16 @@ function renderConfiguration(config) {
   const common = names.filter((name) => !info[name]?.advanced && bySection(name).length);
   const advanced = names.filter((name) => info[name]?.advanced && bySection(name).length);
   const topic = (name, isAdvanced) => `<details class="sect${isAdvanced ? " advanced" : ""}" id="s-${slug(name)}" data-section="${escapeHtml(name)}" ${state.openSections.has(name) ? "open" : ""}><summary><h2>${escapeHtml(name)}</h2></summary><div class="body">${info[name]?.lead ? `<p class="lead">${escapeHtml(info[name].lead)}</p>` : ""}${body(name)}</div></details>`;
+  const taskGroups = [["Your boat", ["Vessel", "Homepage"]], ["Connections", ["Network & access", "Signal K & NMEA 2000", "Home Assistant", "Boat Chat", "AI provider", "Displays"]]];
+  const groupedCommon = taskGroups.map(([label, sectionNames]) => {
+    const items = common.filter((name) => sectionNames.includes(name));
+    return items.length ? `<section class="settings-task-group" aria-labelledby="settings-task-${slug(label)}"><h2 id="settings-task-${slug(label)}">${label}</h2>${items.map((name) => topic(name, false)).join("")}</section>` : "";
+  }).join("");
+  const groupedNames = taskGroups.flatMap(([, sectionNames]) => sectionNames);
+  const otherCommon = common.filter((name) => !groupedNames.includes(name));
+  const otherHtml = otherCommon.length ? `<section class="settings-task-group" aria-labelledby="settings-task-other"><h2 id="settings-task-other">Other settings</h2>${otherCommon.map((name) => topic(name, false)).join("")}</section>` : "";
   const advancedHtml = advanced.length ? `<div class="advwrap"><h2>Advanced</h2><p>Rarely needed. Open a topic only if you know you need it.</p>${advanced.map((name) => topic(name, true)).join("")}</div>` : "";
-  $("#config-form").innerHTML = `<div class="settings-body"><div class="settings-topic-list">${common.map((name) => topic(name, false)).join("")}</div>${advancedHtml}</div>`;
+  $("#config-form").innerHTML = `<div class="settings-body"><div class="settings-topic-list">${groupedCommon}${otherHtml}</div>${advancedHtml}</div>`;
   hydrateHelp($("#config-form"), config.fields);
   state.dimensionUnits = config.values.BOAT_UNITS || "us_customary";
   updateDimensionFields();
@@ -5418,7 +5427,6 @@ $("#include-lab").addEventListener("change", () => {
   state.releases = [];
   state.releaseChecked = false;
   state.releaseError = "";
-  $("#early-note").hidden = !$("#include-lab").checked;
   renderUpdates();
 });
 $("#lock").addEventListener("click", () => lock());

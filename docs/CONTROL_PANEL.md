@@ -628,6 +628,12 @@ even on another device. The
 save bar appears after you change a field or when a saved-settings reminder is pending in this tab.
 A reminder can survive a refresh, but it cannot tell you what another device applied.
 
+Topics are grouped by the task they support: **Your boat** contains vessel identity
+and Homepage choices, **Connections** contains network, Signal K, Home Assistant,
+Boat Chat, AI provider and Displays, and **Advanced** contains rarely needed
+service, receiver, storage and installation settings. The groups only change the
+layout; section names, field focus, deep links and saved values stay the same.
+
 - Ordinary topics start closed. The **Advanced** heading is always visible and
   each advanced topic starts closed. Deep links, setup
   shortcuts and validation errors open the relevant topic automatically, and
