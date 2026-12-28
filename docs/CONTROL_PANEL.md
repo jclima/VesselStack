@@ -411,7 +411,7 @@ The headline at the top answers whether the boat needs attention, from `GET /api
 | Headline | Meaning and next step |
 |---|---|
 | **Nothing needs attention** | The only green state. It says how many checks it is based on and when it was updated |
-| **N things need attention** | Up to three items with their reasons, then "and N more". The server returns at most ten, so ten reads "10 or more". **Open Boat Chat** goes to Boat Chat under Apps. The colour follows the most serious item, so an overdue job or a Signal K `alert` does not look like a boat fault |
+| **N things need attention** | Up to three items with their reasons, then an accessible **Show all checks** control. The server returns at most ten, so ten reads "10 or more". The expanded choice is remembered in the browser, including offline. **Open Boat Chat** goes to Boat Chat under Apps. The colour follows the most serious item, so an overdue job or a Signal K `alert` does not look like a boat fault |
 | **Some checks are not reporting** | Readings are missing or older than 10 minutes |
 | **Nothing is being checked yet** | **Set up boat data** |
 | **Checking your boat…** | The first answer has not arrived |
@@ -422,9 +422,9 @@ The headline at the top answers whether the boat needs attention, from `GET /api
 
 *Two things need attention, shown on a phone with fictional sample data.*
 
-A separate line below reports software on the boat computer: stopped or unknown services, an unfinished
-installation, a needed restart or a failed automatic backup, each with a link. Otherwise it says how many
-services are running and links to **Apps**. While Home is visible the headline refreshes every 60 s. The
+A separate line appears only for software problems on the boat computer: stopped or unknown services, an unfinished
+installation, a needed restart or a failed automatic backup, each with a link. Routine service counts,
+software version and backup summaries stay on their respective tabs. While Home is visible the headline refreshes every 60 s. The
 boat reading is read again when you open Home, come back to the page, press **Retry now** and every 5 minutes,
 because that check is much heavier. Nothing is read while the page is hidden.
 
@@ -457,7 +457,7 @@ a plain message in place of the technical error.
 - “This system is not installed.”
 - “This system has a problem. Open Repair for the details.”
 
-Home also shows your backup and software status. Equipment list freshness still uses its own 15-minute limit.
+Backup and software management stay on their respective tabs. Equipment list freshness still uses its own 15-minute limit.
 
 - **Backup** shows when the last backup was made and whether the backup drive is
   mounted (read-only; "unknown" when they cannot be read). It warns when there is no backup yet, when the drive is not mounted,
