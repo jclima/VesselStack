@@ -1,6 +1,9 @@
 let ownerSetupState = null;
 let ownerSetupBusy = false;
 let ownerSetupSession = null;
+let ownerReadingHistory = {};
+let ownerReadingBaseline = {};
+let ownerReadingChanges = {};
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
   reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", automatic: "Automatic", optional: "Optional", available: "Source ready",
@@ -94,14 +97,20 @@ function readingDisplayState(reading, now = Date.now()) {
 
 function scheduleOwnerReadingExpiry(reading, session) {
   cancelOwnerReadingExpiry();
-  if (readingDisplayState(reading) !== "fresh") return;
-  const observed = Date.parse(reading?.measurement?.observed_at || "");
-  if (!Number.isFinite(observed)) return;
-  const delay = Math.max(0, observed + OWNER_READING_EXPIRY_MS - Date.now());
+  const observedTimes = [reading?.measurement?.observed_at]
+    .concat(Array.isArray(reading?.pinned) ? reading.pinned.map((item) => item.observed_at) : [])
+    .map((value) => Date.parse(value || ""))
+    .filter((observed) => Number.isFinite(observed) && observed <= Date.now() + OWNER_READING_CLOCK_SKEW_MS);
+  if (!observedTimes.length) return;
+  const now = Date.now();
+  const delays = observedTimes.map((observed) => observed + OWNER_READING_EXPIRY_MS - now).filter((delay) => delay > 0);
+  if (!delays.length) return;
+  const delay = Math.min(...delays);
   ownerReadingExpiryTimer = setTimeout(() => {
     ownerReadingExpiryTimer = 0;
     if (session !== state.session || ownerSetupState?.reading !== reading) return;
     renderReading(reading);
+    scheduleOwnerReadingExpiry(reading, session);
   }, delay);
 }
 
@@ -215,6 +224,54 @@ function renderReading(reading) {
   $("#owner-setup-measurement").innerHTML = markup;
   $("#home-measurement-title").textContent = sample ? what : "Latest boat reading";
   $("#owner-setup-measurement-title").textContent = sample ? what : "Latest boat reading";
+  renderPinnedReadings(reading);
+}
+
+function renderPinnedReadings(reading) {
+  const pinned = Array.isArray(reading?.pinned) ? reading.pinned : [];
+  const now = Date.now();
+  for (const item of pinned) {
+    const id = item.equipment_id || item.id;
+    const numeric = typeof item.value === "number" && Number.isFinite(item.value);
+    const disconnected = typeof state !== "undefined" && state.connection === "disconnected";
+    const age = Date.parse(item.observed_at || "");
+    const stableFresh = !disconnected && item.available !== false && item.fresh && numeric && Number.isFinite(age)
+      && age <= now + OWNER_READING_CLOCK_SKEW_MS && now - age < OWNER_READING_EXPIRY_MS;
+    if (stableFresh && !ownerReadingBaseline[id]) ownerReadingBaseline[id] = { value: item.value, unit: item.unit };
+    const baseline = ownerReadingBaseline[id];
+    if (stableFresh && numeric && baseline && (baseline.value !== item.value || baseline.unit !== item.unit)) {
+      ownerReadingChanges[id] = { before: baseline.value, after: item.value, unit: item.unit };
+    } else if (stableFresh && baseline && baseline.value === item.value && baseline.unit === item.unit) {
+      delete ownerReadingChanges[id];
+    }
+    const history = ownerReadingHistory[id] || (ownerReadingHistory[id] = []);
+    const entry = { value: item.value, unit: item.unit, observed_at: item.observed_at, source: item.source, label: item.label };
+    if (stableFresh && item.available !== false && numeric && item.observed_at && !history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
+    ownerReadingHistory[id] = history.slice(-8);
+  }
+  const card = (item) => {
+    const id = item.equipment_id || item.id;
+    const age = Date.parse(item.observed_at || "");
+    const disconnected = typeof state !== "undefined" && state.connection === "disconnected";
+    const fresh = !disconnected && item.available !== false && item.fresh && Number.isFinite(age) && age <= now + OWNER_READING_CLOCK_SKEW_MS && now - age < OWNER_READING_EXPIRY_MS;
+    const status = fresh ? "Live at last check" : item.available === false || disconnected ? "Unavailable" : Number.isFinite(age) ? "Last known reading, source may be old or disconnected" : "Unavailable";
+    const change = ownerReadingChanges[id];
+    const changeText = change ? ` · Changed since first check: ${readingValue({ value: change.before, unit: change.unit })} → ${readingValue({ value: change.after, unit: change.unit })} ${change.unit || ""}` : "";
+    const rows = ownerReadingHistory[id] || [];
+    const trend = rows.length > 1 && (rows[0].value !== rows[rows.length - 1].value || rows[0].unit !== rows[rows.length - 1].unit) ? ` · Trend: ${readingValue(rows[0])} → ${readingValue(rows[rows.length - 1])} ${rows[rows.length - 1].unit || ""}` : "";
+    const topic = item.equipment_kind === "generator-hours" ? "generator" : "battery";
+    const ask = !disconnected ? `<button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button>` : `<button type="button" disabled>Ask Boat Chat</button>`;
+    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(item.value == null ? "—" : readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${escapeHtml(changeText)}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${escapeHtml(trend)}</p><div class="row">${ask}<button type="button" data-tab-link="history" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
+  };
+  const section = $("#home-reading-history")?.closest?.(".home-reading-history");
+  const featured = reading?.measurement;
+  const featuredIsPinned = Boolean(featured?.binding && pinned.some((item) => item.binding === featured.binding));
+  const measurementCard = $("#home-measurement")?.closest?.(".measurement-card");
+  if (measurementCard) measurementCard.hidden = featuredIsPinned;
+  if (section) section.hidden = pinned.length === 0;
+  if ($("#home-reading-history")) $("#home-reading-history").innerHTML = pinned.map(card).join("");
+  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; const trend = rows.length > 1 && (rows[0].value !== rows[rows.length - 1].value || rows[0].unit !== rows[rows.length - 1].unit) ? `<p class="small">Trend: ${escapeHtml(readingValue(rows[0]))} ${escapeHtml(rows[0].unit || "")} → ${escapeHtml(readingValue(rows[rows.length - 1]))} ${escapeHtml(rows[rows.length - 1].unit || "")}</p>` : ""; return `<article id="equipment-history-${escapeHtml(id)}" tabindex="-1"><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3>${trend}<ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
+  if ($("#equipment-history")) $("#equipment-history").innerHTML = historyHtml;
 }
 
 function setOwnerSetupBusy(busy) {
@@ -259,9 +316,16 @@ async function refreshOwnerSetup(quiet = false) {
     else {
       cancelOwnerReadingExpiry();
       const sample = ownerSetupState?.reading?.measurement;
-      const failed = { status: sample ? "last known" : "check failed", reason: "Check the connection to your boat computer.", ...(sample ? { measurement: sample } : {}) };
+      const pinned = ownerSetupState?.reading?.pinned;
+      const failed = {
+        status: sample ? "last known" : "check failed",
+        reason: "Check the connection to your boat computer.",
+        ...(sample ? { measurement: sample } : {}),
+        ...(pinned ? { pinned: pinned.map((item) => ({ ...item, fresh: false })) } : {}),
+      };
       ownerSetupState = ownerSetupState ? { ...ownerSetupState, reading: failed } : { reading: failed };
       renderReading(failed);
+      scheduleOwnerReadingExpiry(failed, session);
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
     }
     return false;
@@ -278,6 +342,13 @@ function resetOwnerSetup() {
   ownerSetupState = null;
   ownerSetupSession = null;
   ownerSetupBusy = false;
+  ownerReadingHistory = {};
+  ownerReadingBaseline = {};
+  ownerReadingChanges = {};
+  $("#home-reading-history")?.replaceChildren?.();
+  $("#equipment-history")?.replaceChildren?.();
+  const measurementCard = $("#home-measurement")?.closest?.(".measurement-card");
+  if (measurementCard) measurementCard.hidden = false;
 }
 
 function ownerSetting(field) {
@@ -318,6 +389,21 @@ $("#owner-setup-clear").addEventListener("click", () => runOwnerSetupOperation(a
 $("#owner-setup-resume").addEventListener("click", () => loadOwnerSetup());
 $("#home-measurement").addEventListener("click", (event) => {
   if (event.target.closest?.("[data-owner-reading-check]")) loadOwnerSetup();
+});
+document.addEventListener("click", (event) => {
+  const ask = event.target.closest?.("[data-ask-instrument]");
+  if (ask && typeof openBoatChat === "function") openBoatChat(ask.dataset.askInstrument);
+  const grafana = event.target.closest?.("[data-history-grafana]");
+  if (grafana && typeof selectTab === "function") {
+    state.apps.view = "installed";
+    state.apps.selected = "grafana";
+    selectTab("apps", { focus: true });
+    if (typeof renderApps === "function") renderApps();
+  }
+  const history = event.target.closest?.("[data-history-id]");
+  if (history) {
+    setTimeout(() => document.getElementById(`equipment-history-${history.dataset.historyId}`)?.focus?.(), 0);
+  }
 });
 document.addEventListener?.("visibilitychange", () => {
   if (!document.hidden && ownerSetupState?.reading) renderReading(ownerSetupState.reading);

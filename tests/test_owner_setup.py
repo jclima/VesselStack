@@ -65,6 +65,19 @@ class OwnerSetupTests(unittest.TestCase):
         self.assertEqual(owner_setup._equipment_evidence({}, stale)["status"], "last known")
         self.assertEqual(owner_setup._equipment_evidence({}, generator)["status"], "fresh")
 
+    def test_pinned_readings_match_source_binding_exactly_and_keep_featured_reading(self):
+        candidates = [
+            {"id": "a", "observed_at": "2026-12-27T10:00:00Z", "value": 12.4, "unit": "V", "source": "Signal K", "source_path": "electrical.batteries.house.voltage", "label": "house", "fresh": True},
+            {"id": "b", "observed_at": "2026-12-27T09:59:00Z", "value": 13.1, "unit": "V", "source": "Signal K", "source_path": "electrical.batteries.start.voltage", "label": "start", "fresh": True},
+        ]
+        pinned = [{"id": "1" * 32, "name": "House bank", "pinned": True,
+                   "source": {"binding": "a"}},
+                  {"id": "2" * 32, "name": "Retired", "pinned": True,
+                   "replaced_at": "2026-12-27T10:01:00Z", "source": {"binding": "b"}}]
+        result = owner_setup._equipment_evidence({}, lambda _settings: candidates, pinned)
+        self.assertEqual([item["equipment_name"] for item in result["pinned"]], ["House bank"])
+        self.assertEqual(result["measurement"]["value"], 12.4)
+
     def test_display_recommendation_follows_observed_source(self):
         state = {"reading": {"sources": []}, "history": {"status": "not verified"}}
         self.assertEqual(owner_setup._features({}, state)[0]["status"], "check-source")

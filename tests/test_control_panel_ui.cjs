@@ -95,6 +95,7 @@ const control = (name, value, extra = {}) => { const item = { name, value, type:
 // ---- static structure -------------------------------------------------------
 assert.doesNotMatch(appSource, /\bconfirm\s*\(/, 'no window.confirm (or any confirm call) is left in app.js');
 assert.doesNotMatch(appSource, /\balert\s*\(|\bprompt\s*\(/, 'no blocking native dialogs');
+assert.match(appSource, /function requireReauth\(message\) \{[\s\S]*?resetOwnerSetup\(\);/, 'reauth clears owner setup readings before the next sign-in');
 const versionRuleSource = appSource.match(/!\/(\^v\?.+?\$)\/\.test/)[1];
 const versionRule = new RegExp(versionRuleSource);
 assert.equal(versionRule.test('2026.6.5'), true, 'component versions accept a valid version');
@@ -107,12 +108,12 @@ assert.doesNotMatch(html, /Apply configuration|Apply now/, 'the duplicate Apply 
 assert.doesNotMatch(html, /Install &amp; start|Run preflight|Create backup|Your boat computer,/, 'old hero is gone');
 assert.match(html, /Reinstall &amp; start/); assert.match(html, /Check setup/);
 ['Home', 'Equipment', 'Boat data', 'Settings', 'Displays', 'Updates', 'Repair'].forEach((name) => assert.match(html, new RegExp(`data-tab="[^"]+"[^>]*>[\\s\\S]*?<span>${name}<\\/span>`), `${name} stays in the accessible shell navigation`));
-// The phone dock is Home, Equipment, Ask, More; deep links remain available in More.
-assert.deepEqual([...new Set([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/(?:id="tab-([a-z]+)"|data-tab="([a-z]+)")/g)].map((match) => match[1] || match[2]))], ["home", "equipment", "ask"]);
+// The phone dock is Home, History, Ask, More; equipment management remains in More.
+assert.deepEqual([...new Set([...html.slice(html.indexOf("nav-group-primary"), html.indexOf("tabs-more")).matchAll(/(?:id="tab-([a-z]+)"|data-tab="([a-z]+)")/g)].map((match) => match[1] || match[2]))], ["home", "history", "ask"]);
 assert.match(html, /<div class="nav-heading">Boat<\/div>[\s\S]*data-tab="setup"/);
 assert.match(html, /<div class="nav-heading system-heading">System<\/div>[\s\S]*data-tab="apps"/);
 assert.match(appSource, /\[data-open-chat\][\s\S]*openBoatChat\(\)/);
-for (const id of ["home", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
+for (const id of ["home", "history", "apps", "equipment", "setup", "settings", "displays", "backups", "updates", "maintenance"]) assert.match(html, new RegExp(`<section id="${id}" class="tab-panel"`), `${id} keeps its id`);
 assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S]*<section id="maintenance"/, "restore commands live with Backups");
 assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
 assert.match(appSource, /const taskGroups = \[\["Your boat"/);
@@ -916,7 +917,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
   // ---- updates --------------------------------------------------------------
   ui.state.busy = false; ui.state.installedVersion = '0.6.0'; ui.state.releaseChecked = false; ui.state.releases = [];
   ui.renderUpdates();
-  assert.match(node('#release-result').innerHTML, /Not checked yet\. Nothing is contacted/);
+  assert.match(node('#release-result').innerHTML, /Not checked yet\./);
+  assert.doesNotMatch(node('#release-result').innerHTML, /Nothing is contacted/);
   assert.equal(node('#update-badge').hidden, true);
   ui.renderReleases({ channel: 'stable', installed_version: '0.6.0', running_version: '0.6.0', releases: [] });
   assert.match(node('#release-result').innerHTML, /You're up to date on 0\.6\.0/); assert.equal(node('#update-badge').hidden, true);

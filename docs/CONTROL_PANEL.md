@@ -520,7 +520,7 @@ backup and restore set and need their own copies.
 ### Equipment
 
 *New in 0.11.0.* Equipment pins a reading you have checked (a battery bank voltage or a generator-hours
-counter) to the onboard Homepage, so the dashboard shows it with its name, value and time.
+counter) to Home, with an optional mirror to the onboard Homepage. If Homepage is installed, VesselStack syncs that mirror automatically.
 
 ![Control Panel Equipment tab for fictional Sea Glass sample data: a reading kind, configured feeds, candidate readings, an equipment name field and the Pin to Homepage and Save for later buttons](images/control-panel-equipment.png)
 
@@ -530,9 +530,10 @@ counter) to the onboard Homepage, so the dashboard shows it with its name, value
    `HOME_ASSISTANT_URL` and lists each feed's state and the candidate readings it found, each with its
    source, unit and observation time.
 2. When two feeds report the same reading, choose **Use this reading** on the candidate that belongs to your equipment.
-3. Type a name and select **Pin to Homepage**. The Homepage tile shows the saved value and its time
-   (in `BOAT_TIMEZONE`) until you check and pin a fresh reading. Pins are visible to anyone who can open
-   the local Homepage; nothing is sent to VesselTwin or any cloud service.
+3. Type a name and select **Pin to Home**. Home updates the named tile only when the exact source
+   binding reports a reading. If that source is stale, disconnected or unavailable, the tile says so and
+   keeps the last observation time. Pins are visible to anyone who can open the local Homepage; nothing
+   is sent to VesselTwin or any cloud service.
 
 Use **Settings** to change a feed address or your Home Assistant token.
 If Signal K asks you to sign in, VesselStack needs permission to read it.
@@ -552,14 +553,14 @@ Things to know:
   resolves to. Only local network and loopback addresses are checked. A secured Signal K server needs a read
   token: run `sudo vesselstackctl signalk-token request` on the boat computer and approve it in Signal K.
 - **Save for later** keeps a draft (not a pin) that Equipment restores the next time you open it.
-- **Remove from Homepage** hides a pinned reading's tile and keeps the record; choosing the same reading again
+- **Remove from Home** hides a pinned reading's tile and keeps the record; choosing the same reading again
   pins it back.
 - **Replace equipment** is for new hardware: the old record keeps its last observation and the replacement time.
 - **NMEA 2000 source addresses.** A pin is tied to the reading it was made from, including the Signal K source
   label (for example `can0.43`). If the NMEA 2000 source address behind that label changes (a device re-addresses
   after a power cycle or is replaced), the reading no longer matches: pin it again, or use Replace equipment to
   keep the history.
-- If a pin was saved but the Homepage could not refresh, retry **Pin to Homepage** or run
+- If an optional Homepage mirror was saved but could not refresh, retry **Pin to Home** or run
   `sudo vesselstackctl homepage sync`. Saving answers "VesselStack is busy" (409) only while another operation runs.
 - Mappings, pins and the draft live in `config/equipment.json` (included in the normal backup). At most 256
   active records; names and labels may not contain control, direction-changing or invisible characters.
