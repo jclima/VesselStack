@@ -250,16 +250,17 @@ function renderPinnedReadings(reading) {
     const change = ownerReadingChanges[id];
     const changeText = change ? ` · Changed since first check: ${readingValue({ value: change.before, unit: change.unit })} → ${readingValue({ value: change.after, unit: change.unit })} ${change.unit || ""}` : "";
     const rows = ownerReadingHistory[id] || [];
-    const trend = rows.length > 1 ? ` · Trend: ${readingValue(rows[0])} → ${readingValue(rows[rows.length - 1])} ${rows[rows.length - 1].unit || ""}` : "";
+    const trend = rows.length > 1 && (rows[0].value !== rows[rows.length - 1].value || rows[0].unit !== rows[rows.length - 1].unit) ? ` · Trend: ${readingValue(rows[0])} → ${readingValue(rows[rows.length - 1])} ${rows[rows.length - 1].unit || ""}` : "";
     const topic = item.equipment_kind === "generator-hours" ? "generator" : "battery";
-    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(item.value == null ? "—" : readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${escapeHtml(changeText)}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${escapeHtml(trend)}</p><div class="row"><button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button><button type="button" data-tab-link="equipment" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
+    const ask = !disconnected ? `<button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button>` : `<button type="button" disabled>Ask Boat Chat</button>`;
+    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(item.value == null ? "—" : readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${escapeHtml(changeText)}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${escapeHtml(trend)}</p><div class="row">${ask}<button type="button" data-tab-link="history" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
   };
   const section = $("#home-reading-history")?.closest?.(".home-reading-history");
   const featured = reading?.measurement;
   const visible = pinned.filter((item) => !(featured?.binding && item.binding && featured.binding === item.binding));
   if (section) section.hidden = visible.length === 0;
   if ($("#home-reading-history")) $("#home-reading-history").innerHTML = visible.map(card).join("");
-  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; const trend = rows.length > 1 ? `<p class="small">Trend: ${escapeHtml(readingValue(rows[0]))} ${escapeHtml(rows[0].unit || "")} → ${escapeHtml(readingValue(rows[rows.length - 1]))} ${escapeHtml(rows[rows.length - 1].unit || "")}</p>` : ""; return `<article id="equipment-history-${escapeHtml(id)}" tabindex="-1"><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3>${trend}<ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
+  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; const trend = rows.length > 1 && (rows[0].value !== rows[rows.length - 1].value || rows[0].unit !== rows[rows.length - 1].unit) ? `<p class="small">Trend: ${escapeHtml(readingValue(rows[0]))} ${escapeHtml(rows[0].unit || "")} → ${escapeHtml(readingValue(rows[rows.length - 1]))} ${escapeHtml(rows[rows.length - 1].unit || "")}</p>` : ""; return `<article id="equipment-history-${escapeHtml(id)}" tabindex="-1"><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3>${trend}<ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
   if ($("#equipment-history")) $("#equipment-history").innerHTML = historyHtml;
 }
 
@@ -382,8 +383,7 @@ document.addEventListener("click", (event) => {
     if (typeof renderApps === "function") renderApps();
   }
   const history = event.target.closest?.("[data-history-id]");
-  if (history && typeof selectTab === "function") {
-    selectTab("equipment", { focus: true });
+  if (history) {
     setTimeout(() => document.getElementById(`equipment-history-${history.dataset.historyId}`)?.focus?.(), 0);
   }
 });

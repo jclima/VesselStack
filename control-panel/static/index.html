@@ -76,13 +76,14 @@
       <nav class="tabs" aria-label="Control Panel sections">
         <div class="nav-group nav-group-primary" aria-label="Main">
           <button id="tab-home" class="active" aria-current="page" data-tab="home" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9H4zM9 20v-6h6v6"/></svg><span>Home</span></button>
-          <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
+          <button id="tab-history" data-tab="history" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 7v5l3 2M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg><span>History</span></button>
           <button id="tab-ask" data-open-chat type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 6h14v10H9l-4 3z"/><path d="M8 10h8M8 13h5"/></svg><span>Ask</span></button>
         </div>
         <details class="tabs-more" open>
           <summary id="tabs-more-label" aria-label="More sections"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></summary>
           <div class="tabs-more-menu">
             <div class="nav-heading">Boat</div>
+            <button id="tab-equipment" data-tab="equipment" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="8" cy="7" r="1.5"/><circle cx="16" cy="12" r="1.5"/><circle cx="10" cy="17" r="1.5"/></svg><span>Equipment</span></button>
             <button id="tab-setup" data-tab="setup" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 15c3-5 6-5 8-1s5 4 8-1M4 19h16"/></svg><span>Boat data</span></button>
             <button id="tab-displays" data-tab="displays" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Displays</span></button>
             <button id="nav-add-phone" type="button" data-tab-link="settings" data-anchor="add-phone-card"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M12 8v6M9 11h6"/></svg><span>Add a phone</span></button>
@@ -120,11 +121,15 @@
           <div class="measurement-head"><h2 id="home-measurement-title">Latest boat reading</h2><button type="button" class="quiet" data-tab-link="setup">Boat data <span aria-hidden="true">→</span></button></div>
           <div id="home-measurement"><p class="muted">Checking…</p></div>
         </section>
-        <section class="card home-reading-history" aria-labelledby="home-reading-history-title">
-          <div class="sechead"><h2 id="home-reading-history-title">Pinned readings</h2><button type="button" class="quiet" data-tab-link="equipment">History →</button></div>
+        <section class="card home-reading-history" aria-labelledby="home-reading-history-title" hidden>
+          <div class="sechead"><h2 id="home-reading-history-title">Pinned readings</h2><button type="button" class="quiet" data-tab-link="history">History →</button></div>
           <div id="home-reading-history" aria-live="polite"><p class="muted">No pinned readings yet.</p></div>
         </section>
-        <section id="band" class="band" aria-label="Status"></section>
+      </section>
+
+      <section id="history" class="tab-panel" hidden>
+        <div class="pagehead"><h1>History</h1><p>Readings collected while this panel is open. Use More → Equipment to manage pins and sources.</p></div>
+        <section class="card" aria-labelledby="equipment-history-title"><div class="sechead"><h2 id="equipment-history-title">Pinned instrument history</h2><span class="small muted">Current panel view</span></div><div id="equipment-history" aria-live="polite"><p class="muted">Open Home to collect readings.</p></div><p class="small muted">For retained history, open Grafana when it is available.</p><button type="button" data-tab-link="apps" data-history-grafana>Find Grafana in Apps</button> <button type="button" data-tab-link="equipment">Manage equipment</button></section>
       </section>
 
       <section id="apps" class="tab-panel" hidden>
@@ -152,10 +157,9 @@
       </section>
 
       <section id="equipment" class="tab-panel" hidden>
-        <div class="pagehead"><h1>Equipment</h1><p>This is your equipment library. Pins appear on VesselStack Home and, if you choose it, the optional Homepage dashboard.</p></div>
+        <div class="pagehead"><h1>Equipment library</h1><p>Pin readings to VesselStack Home. You can also mirror them to the optional Homepage dashboard.</p></div>
         <div id="equipment-notice" class="banner info" hidden role="status"></div>
         <section class="equipment-pinned" aria-labelledby="equipment-saved-title"><h2 id="equipment-saved-title">Pinned readings</h2><div id="equipment-list" class="grid" aria-live="polite"></div></section>
-        <section class="card" aria-labelledby="equipment-history-title"><div class="sechead"><h2 id="equipment-history-title">History</h2><span class="small muted">Collected while this panel is open</span></div><div id="equipment-history" aria-live="polite"><p class="muted">Open Home to collect readings.</p></div><p class="small muted">For retained history, open Grafana when it is available.</p><button type="button" data-tab-link="apps" data-history-grafana>Open Grafana</button></section>
         <details id="equipment-add-disclosure" class="card equipment-add-disclosure" aria-labelledby="equipment-add-title">
           <summary><h2 id="equipment-add-title">Add equipment</h2></summary>
           <div class="equipment-add-body">
@@ -172,10 +176,10 @@
           <div id="equipment-candidates" class="grid" aria-live="polite"></div>
           <div class="row">
             <label>Equipment name<input id="equipment-name" maxlength="80" autocomplete="off" placeholder="e.g. House battery"></label>
-            <button id="equipment-pin" type="button" class="primary" disabled>Pin to Homepage</button>
+            <button id="equipment-pin" type="button" class="primary" disabled>Pin to Home</button>
             <button id="equipment-save-later" type="button">Save for later</button>
           </div>
-          <p class="small muted">Homepage shows a snapshot with your chosen name and the time of the reading. Check the source for a new reading.</p>
+          <p class="small muted">Home shows the named reading. Homepage is an optional mirror. If a source goes quiet, the reading stays visible as unavailable until you reconnect or unpin it.</p>
           <p id="equipment-settings-help" class="small muted">Set the feed address or Home Assistant token in
             <span class="nowrap"><button type="button" class="equipment-settings-help-link quiet" data-tab-link="settings">Settings</button>.</span>
             If Signal K asks you to sign in, VesselStack needs permission to read it.

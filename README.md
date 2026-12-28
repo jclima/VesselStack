@@ -103,8 +103,9 @@ Home shows the featured boat reading and each active Equipment pin. A pin is
 updated only when its source reports the exact binding it was created from.
 Each card keeps the source, unit and observation time visible. A stale,
 disconnected or failed source is shown as last known or unavailable, never as
-live data. Use Equipment → History for the readings collected while the panel
-is open, or Grafana when it is available for retained history. Boat Chat
+live data. Use the primary **History** navigation item for readings collected
+while the panel is open; open **More → Equipment** to manage pins and sources.
+Grafana remains available for retained history. Boat Chat
 prompts contain the instrument name only, not raw readings.
 
 **Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.

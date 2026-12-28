@@ -2114,8 +2114,8 @@ async function pinEquipment() {
     const result = await api("/api/equipment/pin", { method: "POST",
       body: JSON.stringify({ ...selection, request_id: state.equipment.save.id }) });
     equipmentNotice(result.dashboard_pending
-      ? "Saved. Choose Pin to Homepage again to refresh it."
-      : "Reading pinned to Homepage.", "ok");
+      ? "Saved. Choose Pin to Home again to refresh it."
+      : "Reading pinned to Home.", "ok");
     if (!result.dashboard_pending) {
       state.equipment.save = null;
       state.equipment.replaces = "";
@@ -2161,7 +2161,7 @@ async function unpinEquipment(button) {
     const result = await api("/api/equipment/unpin", { method: "POST", body: JSON.stringify({ id: button.dataset.equipmentUnpin }) });
     equipmentNotice(result.dashboard_pending
       ? "Removed. The Homepage did not refresh yet; run sudo vesselstackctl homepage sync."
-      : "Removed from Homepage. The record is kept here.", "ok");
+      : "Removed from Home. The record is kept here and can be pinned again.", "ok");
     await loadEquipment();
   } catch (error) {
     if (error.status === 401) requireReauth("Your session ended.");
