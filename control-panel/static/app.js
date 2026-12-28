@@ -540,8 +540,8 @@ function lock(force = false) {
   sessionStorage.removeItem("vesselstack_control_token");
   $("#app").hidden = true;
   $("#lock").hidden = true;
+  $("#device-menu").hidden = true;
   $("#login").hidden = false;
-  $("#version-chip").hidden = true;
   $("#boat-name").textContent = "";
   $("#home-title").textContent = "Home";
   $("#token").value = "";
@@ -577,6 +577,7 @@ async function unlock() {
     loginError("");
     $("#login").hidden = true;
     $("#app").hidden = false;
+    $("#device-menu").hidden = false;
     $("#lock").hidden = false;
     setConnection("connected");
     if (state.reauthDirty) {
@@ -2615,8 +2616,6 @@ async function readStatus(seq, session, controller) {
     state.status = data;
     if (data.installed_version) state.installedVersion = data.installed_version;
     if (data.running_version) state.runningVersion = data.running_version;
-    $("#version-chip").textContent = state.installedVersion;
-    $("#version-chip").hidden = state.installedVersion === "unknown";
     $("#boat-name").textContent = data.boat_name || "";
     $("#home-title").textContent = data.boat_name || "Home";
     setNotice("install-incomplete", installIncompleteText(data.install_incomplete), "info", { tab: "backups", label: "Open Backup & recovery" });
@@ -2861,6 +2860,20 @@ async function openBoatChat(topic = "") {
   } catch (_) {
     popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true });
   }
+}
+
+function renderFirstDisplayCommand() {
+  const board = $("#display-first-board")?.value || "";
+  const id = $("#display-first-id")?.value.trim() || "";
+  const name = $("#display-first-name")?.value.trim() || "";
+  const validId = /^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(id);
+  const validName = name.length > 0 && name.length <= 64 && !/[\r\n]/.test(name);
+  const error = $("#display-first-error");
+  if (error) error.textContent = validId && validName ? "" : "Use a display ID like helm and a one-line display name.";
+  const command = $("#display-first-command");
+  if (command) command.textContent = validId && validName
+    ? `sudo vesselstackctl display add ${id} --board ${board} --name "${name.replaceAll('"', '\\"')}"\nsudo vesselstackctl display wifi`
+    : "Enter a valid display ID and name to show the exact command.";
 }
 
 function headlineAction() {
@@ -5222,11 +5235,20 @@ $$("[data-tab]").forEach((button) => button.addEventListener("click", () => {
   // keyboard handler below restores focus to the selected control afterward.
   selectTab(button.dataset.tab, { focus: true });
 }));
+$$("[data-open-chat]").forEach((button) => button.addEventListener("click", () => {
+  if (compactTabs?.matches && tabsMore) tabsMore.open = false;
+  openBoatChat();
+}));
 document.addEventListener("click", (event) => {
   if (!compactTabs?.matches || !tabsMore?.open) return;
   if (!event.target.closest(".tabs-more")) tabsMore.open = false;
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("#device-menu")?.open) {
+    $("#device-menu").open = false;
+    $("#device-menu summary")?.focus();
+    return;
+  }
   if (event.key === "Escape" && compactTabs?.matches && tabsMore?.open) {
     tabsMore.open = false;
     $("#tabs-more-label")?.focus();
@@ -5350,6 +5372,9 @@ $("#config-form").addEventListener("toggle", (event) => {
 $("#displays").addEventListener("click", onDisplaysClick);
 $("#displays").addEventListener("input", onDisplaysInput);
 $("#displays").addEventListener("change", onDisplaysInput);
+$("#display-first-board")?.addEventListener("change", renderFirstDisplayCommand);
+$("#display-first-id")?.addEventListener("input", renderFirstDisplayCommand);
+$("#display-first-name")?.addEventListener("input", renderFirstDisplayCommand);
 $("#history-panel").addEventListener("toggle", (event) => { if (event.target.open && signedIn()) loadHistory(); });
 $("#catalog-search").addEventListener("input", (event) => { state.displays.query = event.target.value; renderDataBrowser(); });
 $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; });

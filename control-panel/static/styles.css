@@ -68,6 +68,7 @@ label,.label{display:block;margin-bottom:.3rem;font-size:.88rem;font-weight:650}
 .brand small{display:none;color:var(--muted);font-size:.8125rem;letter-spacing:.06em;text-transform:uppercase}
 .conn{display:flex;align-items:center;gap:.5rem;font-size:.85rem;color:var(--secondary);white-space:nowrap}
 .conn button{min-height:44px}
+.device-menu{position:relative}.device-menu>summary{min-height:44px;display:flex;align-items:center;padding:.45rem .7rem;border:1px solid var(--strong);border-radius:8px;cursor:pointer}.device-menu>div{position:absolute;right:0;top:calc(100% + .4rem);z-index:30;min-width:10rem;padding:.45rem;background:var(--panel);border:1px solid var(--line);border-radius:.7rem;box-shadow:var(--shadow)}.device-menu button{width:100%;border:0}
 .dot{width:.6rem;height:.6rem;border-radius:50%;background:var(--success);box-shadow:0 0 0 .22rem var(--success-soft);flex:none}
 .tabs{display:flex;gap:.25rem;padding:0;background:var(--bg);border-bottom:1px solid var(--line)}
 .tabs button{display:inline-flex;align-items:center;min-height:48px;padding:0 1rem;color:var(--muted);font-weight:650;background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;white-space:nowrap}
@@ -77,9 +78,11 @@ label,.label{display:block;margin-bottom:.3rem;font-size:.88rem;font-weight:650}
 .tabs-more{display:contents}
 .tabs-more>summary{display:none}
 .tabs-more-menu{display:contents}
+.nav-heading{padding:.4rem .75rem .15rem;color:var(--muted);font-size:.75rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.system-heading{margin-top:.35rem}
 main{width:min(1180px,calc(100% - 2rem));margin:0 auto;padding:0 0 6rem}
 .quiet-footer{width:min(1180px,calc(100% - 2rem));margin:0 auto;padding:0 0 1.5rem}.quiet-footer p{margin:0;color:var(--muted);font-size:.8125rem}
 .tab-panel{padding-top:1.5rem}
+.repair-lead{padding:1.25rem;background:var(--sea-soft);border:1px solid var(--sea);border-radius:.9rem}.repair-lead p{margin-bottom:.8rem}.repair-advanced{margin-top:1rem}.repair-advanced>summary{min-height:48px;padding:.7rem 1rem;color:var(--sea);font-weight:700;cursor:pointer;border:1px solid var(--line);border-radius:.7rem;background:var(--panel)}.repair-advanced[open]>summary{border-radius:.7rem .7rem 0 0}.repair-advanced>.group{margin-top:.75rem}
 .pagehead{margin-bottom:1.25rem}
 
 /* banner */
@@ -808,7 +811,7 @@ label.choice input{width:auto;min-height:0;margin-top:.2rem;flex:none}
   #app>.tabs .tabs-more>summary{display:flex;align-items:center;min-height:44px;padding:.55rem .75rem;color:var(--muted);font-weight:650;cursor:default;list-style:none}
   #app>.tabs .tabs-more>summary::-webkit-details-marker{display:none}
   #app>.tabs .tabs-more-menu{display:grid;gap:.15rem}
-  #app>.tabs .tabs-more-menu button:nth-child(3){margin-top:.8rem}
+  #app>.tabs .tabs-more-menu .system-heading{margin-top:.8rem}
   #app>.tabs button,#app>.tabs .tabs-more>summary{width:100%;justify-content:flex-start;gap:.7rem;padding-inline:.75rem;border:0;border-radius:.65rem;text-align:left}
   #app>.tabs button{min-height:44px;color:var(--muted);font-weight:600}
   #app>.tabs button:hover,#app>.tabs .tabs-more>summary:hover{color:var(--ink);background:var(--hover-bg)}
@@ -838,7 +841,7 @@ label.choice input{width:auto;min-height:0;margin-top:.2rem;flex:none}
   #app>.tabs .tabs-more-menu{position:fixed;top:auto;right:.5rem;bottom:calc(4.8rem + env(safe-area-inset-bottom));display:none;min-width:12rem;max-width:calc(100vw - 1rem);max-height:calc(100dvh - 8rem);overflow:auto;padding:.45rem;background:var(--panel);border:1px solid var(--line);border-radius:.8rem;box-shadow:var(--shadow)}
   #app>.tabs .tabs-more[open]>.tabs-more-menu{display:grid}
   #app>.tabs .tabs-more-menu button{display:flex;flex-direction:row;justify-content:flex-start;gap:.65rem;padding:.45rem .65rem;font-size:.82rem}
-  #app>.tabs .tabs-more-menu button:nth-child(3){margin-top:.35rem}
+  #app>.tabs .tabs-more-menu .system-heading{margin-top:.35rem}
   #app>.tabs .badge{margin-left:auto}
   main{width:100%;padding-bottom:1rem}
   .login{margin-inline:1rem}

@@ -73,10 +73,19 @@ Run `sudo vesselstackctl doctor` to check the hardware watchdog. Some Raspberry 
 Choose **Apps → Installed** to check an app or **App Store** to see what you can add. The [Apps guide](docs/APPS.md) covers setup, private access, backups and recovery. Apps is included starting with 0.15.0.
 
 On wide screens the Control Panel uses a grouped sidebar. On a phone, Home,
-Apps and Equipment stay in the bottom bar and the other destinations are under
-**More**. Installed apps keep status and actions together, with apps needing
-attention first; App Store categories remain available. See the [Control Panel
-guide](docs/CONTROL_PANEL.md) for Settings, verification and rollback.
+Equipment, Ask and More stay in the bottom bar. Boat data, Displays and Add a
+phone are grouped under More → Boat; Apps, Settings, Backups, Updates and Repair
+are under More → System. Ask opens Boat Chat. See the [Control Panel guide](docs/CONTROL_PANEL.md)
+for Settings, verification and rollback.
+
+Repair leads with the non-destructive Check setup; service restarts and
+reinstallation are under Advanced repair. Display setup gives a validated CLI
+handoff for the supported board and display name and never collects Wi-Fi
+secrets. To verify the panel layout, run `node tests/test_control_panel_ui.cjs`,
+`node tests/test_control_panel_layout.cjs` and `node tests/test_owner_setup_integrations.cjs`.
+Rollback is the normal source checkout restore or a verified pre-update backup;
+see [Updates and rollback](docs/UPDATING.md#rollback). No update or repair is
+run by browsing these sections.
 
 **Operational impact**. Browsing works offline and leaves your settings alone. Changing Node-RED makes a verified backup and pauses managed services. Uptime Kuma and Dockge are off by default and require Docker Engine 28 or later. Install Uptime Kuma from Apps. Install Dockge from **App Store → Advanced → Dockge → Details → Install** after secure app access and a panel passphrase are ready; the guided flow requires explicit whole-computer access consent, then hands off to Dockge's native first administrator setup. Use a unique Dockge password. Custom projects need separate backups.
 

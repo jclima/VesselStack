@@ -182,6 +182,33 @@ and fill it after consent; do not put participant evidence in the repository.
 | 4 |  |  |  |  |  |  |  |
 | 5 |  |  |  |  |  |  |  |
 
+### Six-task owner protocol
+
+Run the same six tasks with each of five first-time owners, in this order, on
+the same prepared kit. The facilitator may repeat the task wording but may not
+teach, point, or operate the panel. Record completion, first action, wrong
+turns, help requests, time, and whether the owner can name the source and
+freshness. A retained, replayed, missing, or stale value is a mistake even if
+it looks plausible. The target is at least 4/5 owners with zero stale-value
+mistakes across the six tasks.
+
+1. Open the Control Panel and unlock it.
+2. Find the first genuine reading and explain its source and time.
+3. Open Boat data, choose the prepared source, and check again.
+4. Open Displays, preview a page, and identify where Apply to screen stops and
+   starts changing the physical display.
+5. Open More → System → Repair, run the non-destructive Check setup, and say
+   which actions are intentionally behind Advanced repair.
+6. Open More → System → Updates, explain the backup warning, then cancel
+   without installing anything.
+
+Repeat tasks 1–6 in each of these observation conditions: default text size,
+large text or browser zoom, phone glare or bright reflected light, dark theme,
+and offline WAN with the prepared local source. Record the condition, browser
+and viewport, and any accessibility setting privately. Do not count a helper
+changing zoom, theme, network, or page state as an unaided pass. Stop if an
+owner is about to touch live power, a boat LAN, or an unsafe connector.
+
 Summary: `__ / 5` unaided first genuine readings; target met: `Y / N / not run`.
 Do not convert “not run” or a substituted artifact into a pass.
 
