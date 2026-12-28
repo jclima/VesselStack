@@ -1712,7 +1712,7 @@ async function loadApps() {
   }
 }
 
-async function openSecureApp(id) {
+async function openSecureApp(id, topic = "") {
   const item = appById(id);
   const gateway = appGateway();
   if (!item || !secureAppLaunch(item) || state.busy) return;
@@ -1729,7 +1729,7 @@ async function openSecureApp(id) {
     popup.document.body.textContent = "Opening " + appName(item) + " securely…";
     const result = await api("/api/apps/open", { method: "POST", body: JSON.stringify({ app: id, passphrase }) });
     if (!result.ticket || !result.url) throw new Error("The secure app gateway did not return a complete launch reply. Try again.");
-    submitGatewayLaunch(popup, result, gateway, id);
+    submitGatewayLaunch(popup, result, gateway, id, topic);
   } catch (error) {
     popup.close?.();
     if (error.status === 401) requireReauth("Your session ended.");
@@ -1737,12 +1737,14 @@ async function openSecureApp(id) {
   }
 }
 
-function submitGatewayLaunch(popup, result, gateway, id) {
+function submitGatewayLaunch(popup, result, gateway, id, topic = "") {
   if (!result?.ticket || !result?.url) throw new Error("The secure app gateway did not return a complete launch reply. Try again.");
   const target = new URL(result.url);
   const expected = new URL("/__vs/open", gateway.url);
   expected.hostname = expected.hostname.replace(/\.local$/, `-${id}.local`);
   if (expected.protocol !== "https:" || expected.port !== "9443" || !expected.hostname.endsWith(".local") || target.href !== expected.href) throw new Error("The secure app gateway returned an unexpected launch address. Try again.");
+  const code = chatTopicCode(topic);
+  if (id === "boat-chat" && code) target.hash = `topic=${encodeURIComponent(code)}`;
   const form = popup.document.createElement("form"); form.method = "POST"; form.action = target.toString(); form.target = "_self"; form.hidden = true;
   const ticket = popup.document.createElement("input"); ticket.type = "hidden"; ticket.name = "ticket"; ticket.value = String(result.ticket); form.appendChild(ticket);
   popup.document.body.appendChild(form); form.submit();
@@ -2733,7 +2735,7 @@ const updatedAgo = (seconds) => (seconds < 60 ? "just now" : `${Math.floor(secon
 
 const boatItems = (data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => item && typeof item === "object")
   .map((item) => ({ label: String(item.label || "Boat check"), reason: String(item.reason || ""),
-    severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
+    topic: String(item.label || item.reason || ""), severity: item.severity in SEVERITY_RANK ? item.severity : "warning" }))
   .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 
 // The one answer at the top of Home. Only a current "clear" reply is ever shown as clear.
@@ -2779,7 +2781,7 @@ function headlineView(now = Date.now()) {
   // The server sends at most ten items, so ten means ten or more.
   const capped = items.length >= 10;
   const expanded = Boolean(state.homeIssuesExpanded);
-  const view = { rows: expanded ? items : items.slice(0, 3), detail: updated, action: openChat,
+  const view = { rows: expanded ? items : items.slice(0, 3), detail: updated, action: { ...openChat, topic: items[0]?.topic || "" },
     more: items.length > 3 ? { count: items.length, capped, expanded } : "" };
   if (data.state === "attention") {
     const title = !items.length ? "Something needs attention" : capped ? "10 or more things need attention"
@@ -2803,6 +2805,8 @@ function renderHeadline() {
   $("#headline-detail").textContent = view.detail || "";
   $("#headline-rows").replaceChildren(...(view.rows || []).map((row) => h("li", { class: row.severity },
     h("strong", { text: row.label }), h("span", { text: row.reason }))));
+    h("strong", { text: row.label }), h("span", { text: row.reason }),
+    ...(state.connection !== "disconnected" && chatTopicCode(row.topic) ? [h("button", { type: "button", class: "quiet headline-explain", text: "Explain", "data-headline-topic": row.topic })] : []))));
   const more = $("#headline-more");
   more.replaceChildren();
   if (view.more) {
@@ -2823,11 +2827,22 @@ function renderHeadline() {
   if (spoken && spoken !== boat.announced) { boat.announced = spoken; $("#headline-announce").textContent = spoken; }
 }
 
-function openBoatChat() {
-  state.apps.view = "installed";
-  state.apps.selected = "boat-chat";
-  state.apps.details = null;
-  selectTab("apps", { focus: true });
+const CHAT_TOPIC_CODES = Object.freeze({ battery: "battery", fuel: "fuel", engine: "engine", temperature: "temperature", bilge: "bilge", network: "network", maintenance: "maintenance", wind: "wind", depth: "depth", generator: "generator", water: "water", speed: "speed" });
+function chatTopicCode(topic) {
+  const value = String(topic || "").toLowerCase();
+  return Object.keys(CHAT_TOPIC_CODES).find((code) => value.includes(code)) || "";
+}
+async function openBoatChat(topic = "") {
+  const code = chatTopicCode(topic);
+  let item = appById("boat-chat");
+  if (!item && signedIn()) {
+    await loadApps();
+    item = appById("boat-chat");
+  }
+  if (!item) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
+  const raw = secureAppLaunch(item) ? appGateway()?.url : appLaunchUrl(item);
+  if (!raw || (item.status !== "running" && !secureAppLaunch(item))) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); return; }
+  try { const target = new URL(raw); if (!["http:", "https:"].includes(target.protocol)) throw new Error("unsafe launch address"); if (code) target.hash = `topic=${encodeURIComponent(code)}`; if (secureAppLaunch(item)) openSecureApp("boat-chat", code); else window.open(target.toString(), "_blank", "noopener,noreferrer"); } catch (_) { state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true }); }
 }
 
 function headlineAction() {
@@ -5330,6 +5345,11 @@ $("#headline").addEventListener("click", (event) => {
   try { localStorage.setItem(HOME_ISSUES_EXPANDED_KEY, state.homeIssuesExpanded ? "1" : "0"); } catch (_error) { /* storage blocked */ }
   boat.signature = "";
   renderHeadline();
+  return;
+});
+$("#headline-rows").addEventListener("click", (event) => {
+  const button = event.target.closest?.("[data-headline-topic]");
+  if (button) openBoatChat(button.dataset.headlineTopic || "");
 });
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);

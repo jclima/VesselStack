@@ -472,6 +472,10 @@ ui.state.configApply = null; ui.updateConfigStatus();
     posts.splice(0, posts.length, ...savedPosts);
     ui.updateConfigStatus();
   }
+  assert.match(appSource, /function openBoatChat\(topic = ""\)/);
+  assert.match(appSource, /CHAT_TOPIC_CODES/);
+  assert.match(appSource, /target\.hash = `topic=\$\{encodeURIComponent\(code\)\}`/);
+  assert.match(appSource, /submitGatewayLaunch\(popup, result, gateway, id, topic\)/);
   // ---- backup choice: the normal dialog when the backup works, a choice dialog when it does not ----------
   {
     const pre = (extra = {}) => ({ path: '/media/backup-drive/backups', mount: 'not_mounted', default_ok: false, fstab_mount: false, drives: [], refused: [], mounted_elsewhere: [],
@@ -2378,7 +2382,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
     assert.equal(title(), '4 things need attention');
-    assert.deepEqual(rows(), ['BilgeBilge reason', 'FuelFuel reason', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
+    assert.deepEqual(rows(), ['BilgeBilge reasonExplain', 'FuelFuel reasonExplain', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
     assert.match(node('#headline-more').children[0].textContent, /Show all 4 checks/);
     ui.state.homeIssuesExpanded = true;
     ui.renderHeadline();
@@ -2386,7 +2390,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.state.homeIssuesExpanded = false; ui.renderHeadline();
     assert.equal(node('#headline-rows').children.length, 3, 'show fewer checks collapses the issue list');
     assert.equal(node('#headline').className, 'card headline warning');
-    assert.equal(node('#headline-action').textContent, 'Open Boat Chat');
+    assert.equal(node('#headline-action').textContent, 'Ask Boat Chat');
     await answer(reply('attention', { items: [item('Oil change', 'notice')] }));
     assert.equal(title(), '1 thing needs attention');
     assert.equal(node('#headline').className, 'card headline notice', 'an overdue job does not look like a boat fault');
@@ -2402,7 +2406,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await answer(reply('incomplete'));
     assert.equal(title(), 'Some checks are not reporting'); assert.deepEqual(rows(), []);
     await answer(reply('incomplete', { items: [item('Depth', 'unknown')] }));
-    assert.deepEqual(rows(), ['DepthDepth reason']);
+    assert.deepEqual(rows(), ['DepthDepth reasonExplain']);
     view = await answer(reply('not_set_up', { reporting_count: null, age_seconds: null }));
     assert.equal(title(), 'Nothing is being checked yet');
     assert.equal(view.detail, 'No status checks are set up, so nothing here can warn you.'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');

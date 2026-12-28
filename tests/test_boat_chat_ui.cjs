@@ -400,6 +400,14 @@ const tests = {
     assert.match(html, /<details id="chat-more" class="chat-more">\s*<summary>Options<\/summary>/);
     assert.match(html, /<summary aria-label="More actions">More<\/summary>/);
   },
+  async 'focused launch topics stay editable and phone navigation is present'() {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'boat-chat', 'static', 'index.html'), 'utf8');
+    assert.match(source, /TOPIC_PROMPTS/);
+    assert.match(source, /prefillTopic\(TOPIC_FRAGMENT\)/);
+    assert.match(source, /showView\("chat"\)/);
+    assert.match(html, /id="phone-home"/); assert.match(html, /id="phone-ask"/); assert.match(html, /id="phone-more"/);
+    assert.match(html, /What changed overnight\?/); assert.match(html, /Why did it drop\?/); assert.match(html, /Last full charge/);
+  },
 };
 
 (async () => {

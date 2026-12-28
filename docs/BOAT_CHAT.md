@@ -119,6 +119,18 @@ Pairing links, rotation, throttle and the other sign-in details that apply to bo
 
 ## A tour of the interface
 
+### Open a focused question from the Control Panel
+
+The Control Panel can open Boat Chat directly from a status issue. It translates the issue label to a fixed topic code such as `battery`, `fuel`, `engine`, `wind`, `depth`, `generator`, `water` or `speed`; no telemetry, secret, or owner-entered text is placed in the URL. Boat Chat uses that code to prefill an editable question. Review it and press **Ask** when ready.
+
+On a phone, use the **Home**, **Ask** and **More** navigation at the bottom. **Overview**, trips, settings and Home Assistant embedded support remain available. Common follow-ups include **What changed overnight?**, **Why did it drop?** and **When was the last full charge?**.
+
+**Operational impact:** direct launch still requires the existing Boat Chat access and secure-network checks. A missing or unavailable app leaves you in the Control Panel so you can repair or start it.
+
+**Verify:** open a status issue from Home, confirm Boat Chat shows an editable question, and verify that no request is sent until **Ask** is pressed.
+
+**Rollback:** restore the prior `control-panel/static/app.js`, `boat-chat/static/app.js`, `boat-chat/static/index.html` and `boat-chat/static/styles.css` files.
+
 Every web answer shows the answer time, reading count and age of the oldest
 timed reading. Open **Sources and reading times** for up to eight readings,
 their sources and when each was taken. A missing time says **time not reported**.

@@ -1,10 +1,22 @@
 // A pairing link carries its code in the fragment. Remove it from the address bar and history before anything is requested.
+const TOPIC_PROMPTS = Object.freeze({battery:"Explain the battery reading and what changed.",fuel:"Explain the fuel reading and what changed.",engine:"Explain the engine reading and what changed.",temperature:"Explain the temperature reading and what changed.",bilge:"Explain the bilge alert and what changed.",network:"Explain the boat connection issue and what changed.",maintenance:"Explain the maintenance issue and what changed.",wind:"Explain the wind reading and what changed.",depth:"Explain the depth reading and what changed.",generator:"Explain the generator reading and what changed.",water:"Explain the water reading and what changed.",speed:"Explain the speed reading and what changed."});
 const PAIR_FRAGMENT = (() => {
   try {
     const match = /(?:^|[#&])pair=([^&]*)/.exec(location.hash || "");
     if (!match) return "";
-    history.replaceState(null, "", location.pathname + location.search);
+    const topic = /(?:^|[#&])topic=([^&]*)/.exec(location.hash || "");
+    history.replaceState(null, "", location.pathname + location.search + (topic ? `#topic=${topic[1]}` : ""));
     return decodeURIComponent(match[1]);
+  } catch { return ""; }
+})();
+const TOPIC_FRAGMENT = (() => {
+  try {
+    const match = /(?:^|[#&])topic=([^&]*)/.exec(location.hash || "");
+    if (!match) return "";
+    const code = decodeURIComponent(match[1]).toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(TOPIC_PROMPTS, code)) return "";
+    history.replaceState(null, "", location.pathname + location.search);
+    return TOPIC_PROMPTS[code];
   } catch { return ""; }
 })();
 if (new URLSearchParams(window.location.search).get("embedded") === "ha") {
@@ -347,6 +359,10 @@ function setBusy(isBusy) {
   cancelButton.hidden = !isBusy;
   sendButton.textContent = isBusy ? "Asking" : "Ask";
 }
+function prefillTopic(prompt) {
+  if (!prompt || conversation.length || input.value.trim()) return;
+  input.value = prompt; resizeInput(); showView("chat");
+}
 
 function addFollowups(messageElement, prompts) {
   if (!prompts?.length) return;
@@ -382,6 +398,8 @@ function showView(view) {
     button.setAttribute("aria-pressed", String(view === name));
     if (view === name) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   });
+  document.querySelector("#phone-home")?.setAttribute("aria-current", view === "overview" ? "page" : "false");
+  document.querySelector("#phone-ask")?.setAttribute("aria-current", view === "chat" ? "page" : "false");
 }
 function updateAccessControls() {
   const connectButton = document.querySelector("#connect-open");
@@ -1612,11 +1630,12 @@ function addWelcomeMessage() {
     });
     return;
   }
-  addMessage(
+  const welcome = addMessage(
     "assistant",
     "Ask about your boat, look into a change or review a trip.\n\n" +
     SAFETY_STATEMENT
   );
+  welcome.classList.add("welcome-message");
 }
 
 addWelcomeMessage();
@@ -1636,6 +1655,10 @@ function syncMoreMenu() {
 }
 syncMoreMenu();
 narrowHeader.addEventListener("change", syncMoreMenu);
+prefillTopic(TOPIC_FRAGMENT);
+document.querySelector("#phone-home")?.addEventListener("click", () => showView("overview"));
+document.querySelector("#phone-ask")?.addEventListener("click", () => { showView("chat"); input.focus(); });
+document.querySelector("#phone-more")?.addEventListener("click", () => moreMenu.querySelector("summary")?.click());
 moreItems.addEventListener("click", (event) => {
   if (narrowHeader.matches && event.target.closest("button")) moreMenu.open = false;
 });
