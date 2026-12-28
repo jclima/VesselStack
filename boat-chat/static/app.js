@@ -360,7 +360,7 @@ function setBusy(isBusy) {
   sendButton.textContent = isBusy ? "Asking" : "Ask";
 }
 function prefillTopic(prompt) {
-  if (!prompt || conversation.length || input.value.trim()) return;
+  if (!prompt || input.value.trim()) return;
   input.value = prompt; resizeInput(); showView("chat");
 }
 
@@ -1045,6 +1045,8 @@ function resizeInput() {
 async function ask(message) {
   message = String(message || "").trim();
   if (!message || activeController) return;
+  document.querySelector(".welcome-message")?.remove?.();
+  document.querySelector(".welcome-message")?.remove?.();
   showView("chat");
   const history = conversation.slice(-8).map(({role, content}) => ({role, content}));
   const requestSession = sessionId;
@@ -1639,6 +1641,7 @@ function addWelcomeMessage() {
 }
 
 addWelcomeMessage();
+if (TOPIC_FRAGMENT && !input.value.trim()) { input.value = TOPIC_FRAGMENT; resizeInput(); showView("chat"); }
 renderSavedQuestions();
 loadHealth();
 loadBoatStatus();
@@ -1658,15 +1661,19 @@ narrowHeader.addEventListener("change", syncMoreMenu);
 prefillTopic(TOPIC_FRAGMENT);
 document.querySelector("#phone-home")?.addEventListener("click", () => showView("overview"));
 document.querySelector("#phone-ask")?.addEventListener("click", () => { showView("chat"); input.focus(); });
-document.querySelector("#phone-more")?.addEventListener("click", () => moreMenu.querySelector("summary")?.click());
+document.querySelector("#phone-more")?.setAttribute("aria-expanded", "false");
+document.querySelector("#phone-more")?.addEventListener("click", () => { moreMenu.open = !moreMenu.open; syncMoreExpanded(); });
+const phoneMore = document.querySelector("#phone-more");
+function syncMoreExpanded() { phoneMore?.setAttribute("aria-expanded", String(Boolean(moreMenu.open))); }
+moreMenu.addEventListener("toggle", syncMoreExpanded);
 moreItems.addEventListener("click", (event) => {
-  if (narrowHeader.matches && event.target.closest("button")) moreMenu.open = false;
+  if (narrowHeader.matches && event.target.closest("button")) { moreMenu.open = false; syncMoreExpanded(); phoneMore?.focus(); }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && narrowHeader.matches && moreMenu.open) { moreMenu.open = false; moreMenu.querySelector("summary").focus(); }
+  if (event.key === "Escape" && narrowHeader.matches && moreMenu.open) { moreMenu.open = false; syncMoreExpanded(); phoneMore?.focus(); }
 });
 document.addEventListener("pointerdown", (event) => {
-  if (narrowHeader.matches && moreMenu.open && !moreMenu.contains(event.target)) moreMenu.open = false;
+  if (narrowHeader.matches && moreMenu.open && !moreMenu.contains(event.target) && !phoneMore?.contains(event.target)) { moreMenu.open = false; syncMoreExpanded(); }
 });
 showView(document.body.dataset.view || "overview");
 
