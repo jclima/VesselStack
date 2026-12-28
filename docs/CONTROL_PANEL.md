@@ -530,9 +530,10 @@ counter) to the onboard Homepage, so the dashboard shows it with its name, value
    `HOME_ASSISTANT_URL` and lists each feed's state and the candidate readings it found, each with its
    source, unit and observation time.
 2. When two feeds report the same reading, choose **Use this reading** on the candidate that belongs to your equipment.
-3. Type a name and select **Pin to Homepage**. The Homepage tile shows the saved value and its time
-   (in `BOAT_TIMEZONE`) until you check and pin a fresh reading. Pins are visible to anyone who can open
-   the local Homepage; nothing is sent to VesselTwin or any cloud service.
+3. Type a name and select **Pin to Homepage**. Home updates the named tile only when the exact source
+   binding reports a reading. If that source is stale, disconnected or unavailable, the tile says so and
+   keeps the last observation time. Pins are visible to anyone who can open the local Homepage; nothing
+   is sent to VesselTwin or any cloud service.
 
 Use **Settings** to change a feed address or your Home Assistant token.
 If Signal K asks you to sign in, VesselStack needs permission to read it.

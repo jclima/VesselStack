@@ -96,6 +96,29 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   await context.loadOwnerSetup(true);
   assert.match(home.innerHTML, /Last known reading/);
   assert.doesNotMatch(home.innerHTML, /Fresh at last check|data-owner-reading-check|Ask Boat Chat/, 'offline: nothing is current and there is nothing to press');
+
+  // A check cannot overlap, and a disconnected source remains visible as unavailable.
+  let releaseCheck;
+  const firstCheck = context.runOwnerSetupOperation(() => new Promise((resolve) => { releaseCheck = resolve; }));
+  assert.equal(await context.runOwnerSetupOperation(() => Promise.resolve(true)), false, 'the owner check lock rejects a concurrent check');
+  releaseCheck(true);
+  await firstCheck;
+  context.state.connection = 'connected';
+  fakeNow = Date.parse('2026-12-14T10:15:00Z');
+  result.reading = { status: 'fresh', measurement: { value: 12.3, raw_value: 12.3, unit: 'V', source: 'Signal K', label: 'Battery', observed_at: '2026-12-14T10:15:00Z' }, pinned: [
+    { equipment_id: 'pin-a', equipment_name: 'House bank', equipment_kind: 'battery', value: 12.3, unit: 'V', source: 'Signal K', observed_at: '2026-12-14T10:15:00Z', fresh: true, available: true },
+    { equipment_id: 'pin-b', equipment_name: 'Start bank', equipment_kind: 'battery', value: 12.3, unit: 'V', source: 'Signal K', observed_at: '2026-12-14T10:15:00Z', fresh: true, available: true },
+  ] };
+  context.renderReading(result.reading);
+  assert.match(node('#home-reading-history').innerHTML, /House bank/);
+  assert.match(node('#home-reading-history').innerHTML, /Start bank/, 'same-value distinct pins both remain visible');
+  result.reading.pinned[0] = { ...result.reading.pinned[0], value: 12.8, observed_at: '2026-12-14T10:16:00Z' };
+  context.renderReading(result.reading);
+  assert.match(node('#home-reading-history').innerHTML, /Changed since first check/, 'numeric change is compared with the first fresh sample');
+  context.state.connection = 'disconnected';
+  context.renderReading({ ...result.reading, pinned: result.reading.pinned.map((item) => ({ ...item, fresh: false, available: false })) });
+  assert.match(node('#home-reading-history').innerHTML, /Unavailable/);
+  assert.doesNotMatch(node('#home-reading-history').innerHTML, /Live at last check/);
   context.state.connection = 'connected';
   context.resetOwnerSetup();
   visibilityListeners.visibilitychange();

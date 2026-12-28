@@ -227,7 +227,7 @@ def _features(settings: dict[str, str], state: dict[str, Any]) -> list[dict[str,
 
 def _equipment_evidence(settings, discover, pinned=None):
     if discover is None:
-        return {"status": "not verified", "reason": "Check Equipment for available local readings.", "sources": [], "readings": [], "pinned": []}
+        return {"status": "not verified", "reason": "Check Equipment for available local readings.", "sources": [], "pinned": []}
     candidates = discover(settings)
     # Home retains the existing featured reading, and adds only exact matches for active pins.
     pinned = pinned or []
@@ -235,14 +235,20 @@ def _equipment_evidence(settings, discover, pinned=None):
                 if isinstance(row, dict) and isinstance(row.get("source"), dict)
                 and row.get("pinned") and not row.get("replaced_at")}
     pinned_readings = []
-    for item in candidates:
-        record = bindings.get(item.get("id"))
-        if record is not None:
-            reading = dict(item)
-            reading["equipment_id"] = record["id"]
-            reading["equipment_name"] = record["name"]
-            reading["equipment_kind"] = record.get("kind", "battery")
-            pinned_readings.append(reading)
+    for record in bindings.values():
+        item = next((candidate for candidate in candidates if candidate.get("id") == record["source"]["binding"]), None)
+        reading = dict(item) if item is not None else {
+            "value": record.get("value"), "unit": record.get("unit", ""),
+            "observed_at": record.get("observed_at"), "source": "Source unavailable",
+            "source_path": record["source"].get("source_path"), "label": record["source"].get("label"),
+            "fresh": False, "available": False,
+        }
+        reading["equipment_id"] = record["id"]
+        reading["equipment_name"] = record["name"]
+        reading["equipment_kind"] = record.get("kind", "battery")
+        reading["binding"] = record["source"]["binding"]
+        reading["available"] = item is not None
+        pinned_readings.append(reading)
     fresh = [item for item in candidates if item["fresh"]]
     sample = max(fresh or candidates, key=lambda item: datetime.fromisoformat(
         item["observed_at"].replace("Z", "+00:00")), default=None)
@@ -250,16 +256,19 @@ def _equipment_evidence(settings, discover, pinned=None):
     if sample:
         measurement = {key: sample[key] for key in ("value", "unit", "observed_at", "source", "source_path", "label")}
         measurement.update(raw_value=sample.get("raw_value", sample["value"]), raw_unit=sample.get("raw_unit", sample["unit"]))
-    readings = sorted(candidates, key=lambda item: item.get("observed_at", ""), reverse=True)
+        measurement["binding"] = sample.get("id")
+    # Do not expose an unbounded discovery list from the owner-setup endpoint.
+    # `measurement` is the unchanged featured reading; `pinned` is the exact
+    # active-pin projection above.
     if fresh:
-        return {"status": "fresh", "reason": "These readings arrived in the last 15 minutes.",
+        return {"status": "fresh", "reason": "This reading arrived in the last 15 minutes.",
                 "sources": sorted({item["source"] for item in fresh}), "measurement": measurement,
-                "readings": readings, "pinned": pinned_readings}
+                "pinned": pinned_readings}
     if candidates:
-        return {"status": "last known", "reason": "These are the last readings received. Nothing newer has arrived.",
-                "sources": [], "measurement": measurement, "readings": readings, "pinned": pinned_readings}
-    return {"status": "not verified", "reason": "No pinned readings are available. Check that your source is connected and turned on.",
-            "sources": [], "readings": [], "pinned": pinned_readings}
+        return {"status": "last known", "reason": "This is the last reading received. Nothing newer has arrived.",
+                "sources": [], "measurement": measurement, "pinned": pinned_readings}
+    return {"status": "not verified", "reason": "No readings yet. Check that your source is connected and turned on.",
+            "sources": [], "pinned": pinned_readings}
 
 
 def read(root: Path, data_dir: str, settings: dict[str, str] | None = None, *, discover=None, env: dict[str, str] | None = None, pinned=None) -> dict[str, Any]:

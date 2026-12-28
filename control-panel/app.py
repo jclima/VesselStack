@@ -3217,7 +3217,12 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     data_dir = settings.get("VESSELSTACK_DATA", "")
                     if not data_dir:
                         raise ValueError("The local data directory is not configured.")
-                    registry = equipment_registry.public(equipment_registry.load(ROOT / "config"))
+                    try:
+                        registry = equipment_registry.public(equipment_registry.load(ROOT / "config"))
+                    except (OSError, ValueError):
+                        # A damaged optional pin registry must not prevent the
+                        # owner from opening setup and repairing the registry.
+                        registry = {"equipment": []}
                     self.send_json(200, owner_setup_read(ROOT, data_dir, settings, discover=setup_observations,
                                                          env=child_environment(), pinned=registry.get("equipment", [])))
                 except ValueError as exc:

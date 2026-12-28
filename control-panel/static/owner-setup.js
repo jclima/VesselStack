@@ -2,7 +2,8 @@ let ownerSetupState = null;
 let ownerSetupBusy = false;
 let ownerSetupSession = null;
 let ownerReadingHistory = {};
-let ownerReadingPrevious = {};
+let ownerReadingBaseline = {};
+let ownerReadingChanges = {};
 const setupLabels = {
   discovered: "Adapter found", not_found: "No adapter found",
   reporting: "Reporting", "check-source": "Check source", enabled: "Enabled in settings", automatic: "Automatic", optional: "Optional", available: "Source ready",
@@ -223,29 +224,42 @@ function renderPinnedReadings(reading) {
   const now = Date.now();
   for (const item of pinned) {
     const id = item.equipment_id || item.id;
-    const previous = ownerReadingPrevious[id];
-    item.changed = Boolean(previous && (previous.value !== item.value || previous.unit !== item.unit));
-    ownerReadingPrevious[id] = { value: item.value, unit: item.unit };
+    const numeric = typeof item.value === "number" && Number.isFinite(item.value);
+    const disconnected = typeof state !== "undefined" && state.connection === "disconnected";
+    const age = Date.parse(item.observed_at || "");
+    const stableFresh = !disconnected && item.available !== false && item.fresh && numeric && Number.isFinite(age)
+      && age <= now + OWNER_READING_CLOCK_SKEW_MS && now - age < OWNER_READING_EXPIRY_MS;
+    if (stableFresh && !ownerReadingBaseline[id]) ownerReadingBaseline[id] = { value: item.value, unit: item.unit };
+    const baseline = ownerReadingBaseline[id];
+    if (stableFresh && numeric && baseline && (baseline.value !== item.value || baseline.unit !== item.unit)) {
+      ownerReadingChanges[id] = { before: baseline.value, after: item.value, unit: item.unit };
+    } else if (stableFresh && baseline && baseline.value === item.value && baseline.unit === item.unit) {
+      delete ownerReadingChanges[id];
+    }
     const history = ownerReadingHistory[id] || (ownerReadingHistory[id] = []);
     const entry = { value: item.value, unit: item.unit, observed_at: item.observed_at, source: item.source, label: item.label };
-    if (!history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
+    if (item.available !== false && numeric && item.observed_at && !history.some((old) => old.value === entry.value && old.unit === entry.unit && old.observed_at === entry.observed_at)) history.push(entry);
     ownerReadingHistory[id] = history.slice(-8);
   }
   const card = (item) => {
     const id = item.equipment_id || item.id;
     const age = Date.parse(item.observed_at || "");
-    const fresh = item.fresh && Number.isFinite(age) && now - age < OWNER_READING_EXPIRY_MS;
-    const status = fresh ? "Live at last check" : Number.isFinite(age) ? "Last known reading, source may be old or disconnected" : "Unavailable";
-    const trend = ownerReadingHistory[id]?.length > 1 ? " · Trend available below" : "";
+    const disconnected = typeof state !== "undefined" && state.connection === "disconnected";
+    const fresh = !disconnected && item.available !== false && item.fresh && Number.isFinite(age) && age <= now + OWNER_READING_CLOCK_SKEW_MS && now - age < OWNER_READING_EXPIRY_MS;
+    const status = fresh ? "Live at last check" : item.available === false || disconnected ? "Unavailable" : Number.isFinite(age) ? "Last known reading, source may be old or disconnected" : "Unavailable";
+    const change = ownerReadingChanges[id];
+    const changeText = change ? ` · Changed since first check: ${readingValue({ value: change.before, unit: change.unit })} → ${readingValue({ value: change.after, unit: change.unit })} ${change.unit || ""}` : "";
+    const rows = ownerReadingHistory[id] || [];
+    const trend = rows.length > 1 ? ` · Trend: ${readingValue(rows[0])} → ${readingValue(rows[rows.length - 1])} ${rows[rows.length - 1].unit || ""}` : "";
     const topic = item.equipment_kind === "generator-hours" ? "generator" : "battery";
-    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${item.changed ? " · Changed since your last Home visit" : ""}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${trend}</p><div class="row"><button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button><button type="button" data-tab-link="equipment" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
+    return `<article class="reading-tile"><h3>${escapeHtml(item.equipment_name || item.label || "Pinned instrument")}</h3><p class="measurement-value"><strong>${escapeHtml(item.value == null ? "—" : readingValue(item))}</strong> <span class="measurement-unit">${escapeHtml(item.unit || "")}</span></p><p class="reading-state ${fresh ? "fresh" : "last-known"}">${escapeHtml(status)}${escapeHtml(changeText)}</p><p class="small muted">${escapeHtml(item.source || "Source unavailable")} · ${escapeHtml(equipmentTime(item.observed_at))}${escapeHtml(trend)}</p><div class="row"><button type="button" data-ask-instrument="${topic}">Ask Boat Chat</button><button type="button" data-tab-link="equipment" data-history-id="${escapeHtml(id)}">History</button></div></article>`;
   };
-  const featured = reading?.measurement;
-  const visible = pinned.filter((item) => !(featured && item.value === featured.value && item.unit === featured.unit && item.observed_at === featured.observed_at));
   const section = $("#home-reading-history")?.closest?.(".home-reading-history");
+  const featured = reading?.measurement;
+  const visible = pinned.filter((item) => !(featured?.binding && item.binding && featured.binding === item.binding));
   if (section) section.hidden = visible.length === 0;
   if ($("#home-reading-history")) $("#home-reading-history").innerHTML = visible.map(card).join("");
-  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; return `<article><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3><ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
+  const historyHtml = pinned.length ? pinned.map((item) => { const id = item.equipment_id || item.id; const rows = ownerReadingHistory[id] || []; const trend = rows.length > 1 ? `<p class="small">Trend: ${escapeHtml(readingValue(rows[0]))} ${escapeHtml(rows[0].unit || "")} → ${escapeHtml(readingValue(rows[rows.length - 1]))} ${escapeHtml(rows[rows.length - 1].unit || "")}</p>` : ""; return `<article id="equipment-history-${escapeHtml(id)}" tabindex="-1"><h3>${escapeHtml(item.equipment_name || item.label || "Instrument")}</h3>${trend}<ol class="reading-history-list">${rows.slice().reverse().map((entry) => `<li><strong>${escapeHtml(readingValue(entry))} ${escapeHtml(entry.unit || "")}</strong> <time datetime="${escapeHtml(entry.observed_at)}">${escapeHtml(equipmentTime(entry.observed_at))}</time></li>`).join("")}</ol></article>`; }).join("") : `<p class="muted">Open Home to collect readings.</p>`;
   if ($("#equipment-history")) $("#equipment-history").innerHTML = historyHtml;
 }
 
@@ -291,7 +305,8 @@ async function refreshOwnerSetup(quiet = false) {
     else {
       cancelOwnerReadingExpiry();
       const sample = ownerSetupState?.reading?.measurement;
-      const failed = { status: sample ? "last known" : "check failed", reason: "Check the connection to your boat computer.", ...(sample ? { measurement: sample } : {}) };
+      const pinned = ownerSetupState?.reading?.pinned;
+      const failed = { status: sample ? "last known" : "check failed", reason: "Check the connection to your boat computer.", ...(sample ? { measurement: sample } : {}), ...(pinned ? { pinned } : {}) };
       ownerSetupState = ownerSetupState ? { ...ownerSetupState, reading: failed } : { reading: failed };
       renderReading(failed);
       ownerSetupMessage(`Couldn't refresh checks: ${error.message}`, "fail");
@@ -311,7 +326,8 @@ function resetOwnerSetup() {
   ownerSetupSession = null;
   ownerSetupBusy = false;
   ownerReadingHistory = {};
-  ownerReadingPrevious = {};
+  ownerReadingBaseline = {};
+  ownerReadingChanges = {};
   $("#home-reading-history")?.replaceChildren?.();
   $("#equipment-history")?.replaceChildren?.();
 }
@@ -364,6 +380,11 @@ document.addEventListener("click", (event) => {
     state.apps.selected = "grafana";
     selectTab("apps", { focus: true });
     if (typeof renderApps === "function") renderApps();
+  }
+  const history = event.target.closest?.("[data-history-id]");
+  if (history && typeof selectTab === "function") {
+    selectTab("equipment", { focus: true });
+    setTimeout(() => document.getElementById(`equipment-history-${history.dataset.historyId}`)?.focus?.(), 0);
   }
 });
 document.addEventListener?.("visibilitychange", () => {
