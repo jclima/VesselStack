@@ -50,6 +50,7 @@ const state = {
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
   secureAccess: { data: null, loading: false, request: 0, error: "" },
   backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
+  homeIssuesExpanded: null,
 };
 
 const IDLE_POLL_MS = 15000;
@@ -60,6 +61,7 @@ const BOAT_TIMEOUT_MS = 10000;
 const FRESH_MS = 10 * 60 * 1000; // the shared freshness rule: boat-chat/data_age.py FRESH_SECONDS
 const BUSY_POLL_MS = 1200;
 const RECENT_RESULT_SECONDS = 900;
+const HOME_ISSUES_EXPANDED_KEY = "vesselstack_home_issues_expanded";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -2210,75 +2212,6 @@ function formatNextRun(text) {
   return formatWhen(when.getTime() / 1000, "UTC");
 }
 
-// One line about scheduled backups (read-only; they are configured with VESSELSTACK_BACKUP_SCHEDULE).
-function scheduleNote(backup) {
-  if (!backup.schedule || backup.schedule === "off") return "Scheduled backups: off";
-  const parts = [`Scheduled backups: ${backup.schedule}`];
-  const last = backup.last_scheduled;
-  if (last) parts.push(last.result === "success" ? "last scheduled run succeeded" : last.result === "skipped_busy" ? "last scheduled run skipped (busy)" : "last scheduled run: Failed");
-  if (backup.next_run) parts.push(`next ${backupRunLabel(backup.next_run)}`);
-  return parts.join(", ");
-}
-
-function backupSummary() {
-  const backup = state.status?.backup;
-  if (!backup || !backup.path) return { tone: "warn", value: "Last backup: unknown", sub: "Backup status is not available yet." };
-  if (backup.last_backup_at) {
-    const sub = [backup.mount === "mounted" ? "Backup drive OK"
-      : backup.state === "read_only" ? "Backup folder is not writable"
-      : backup.mount === "system_disk" ? "Saved on this computer's own disk, not an external drive" : "", scheduleNote(backup)].filter(Boolean).join(" · ");
-    const scheduledBad = backup.last_scheduled && backup.last_scheduled.result !== "success";
-    return { tone: backup.state === "ok" && backup.mount !== "system_disk" && !scheduledBad ? "good" : "warn", value: `Last backup: ${formatWhen(backup.last_backup_at)}`, sub };
-  }
-  if (backup.mount === "not_mounted") return { tone: "warn", value: "Last backup: unknown", sub: "Backup drive not mounted, so it cannot be checked." };
-  if (backup.state === "none") return { tone: "warn", value: "No backup yet", sub: backup.mount === "mounted" ? "Backup drive OK" : "Press Back up now to make the first one." };
-  return { tone: "warn", value: "Last backup: unknown", sub: backup.message || "The backup folder could not be read." };
-}
-
-function softwareSummary() {
-  const version = state.installedVersion;
-  const available = state.releases.filter(releaseEligible);
-  if (available.length) return { tone: "warn", value: `${available[0].version} available`, sub: "" };
-  if (state.releaseChecked) return { tone: "good", value: `Up to date on ${version}`, sub: "Checked only when you ask" };
-  return { tone: "plain", value: `Version ${version}`, sub: "Updates are checked only when you ask" };
-}
-
-function renderBand() {
-  let backup = backupSummary();
-  let software = softwareSummary();
-  if (state.connection === "disconnected") {
-    // An unknown value was never known, so it is not labelled as last known.
-    const lastKnown = (item) => ({ ...item, tone: "plain", value: /\bunknown$/.test(item.value) ? item.value : `${item.value} (last known)` });
-    [backup, software] = [backup, software].map(lastKnown);
-  }
-  const icons = { backup: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM7 7V4h10v3M8 12h8M8 16h5"/></svg>', software: '<svg class="band-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h4"/></svg>' };
-  const actions = { backup: '<button type="button" class="linklike" data-action="backup">Back up now</button>', software: '<button type="button" class="linklike" data-tab-link="updates">Updates <span aria-hidden="true">→</span></button>' };
-  const cell = (id, key, item) => `<div data-band-cell="${id}"><span class="k">${icons[id] || ""}<span>${key}</span></span><span class="band-detail"><span class="v ${item.tone}">${escapeHtml(item.value)}</span><span class="sub">${escapeHtml(item.sub || "")}</span></span>${actions[id] || ""}</div>`;
-  const band = $("#band");
-  const desired = `${cell("backup", "Backup", backup)}${cell("software", "Software", software)}`;
-  const updateCell = (selector, item) => {
-    const current = band.querySelector?.(selector);
-    if (!current) return false;
-    const value = current.querySelector?.(".v");
-    const sub = current.querySelector?.(".sub");
-    const nextClass = `v ${item.tone}`;
-    const changed = value && (value.textContent !== item.value || value.className !== nextClass)
-      || sub && sub.textContent !== (item.sub || "");
-    if (changed) {
-      if (value) { value.textContent = item.value; value.className = nextClass; }
-      if (sub) sub.textContent = item.sub || "";
-    }
-    return true;
-  };
-  const existing = band.querySelector?.("[data-band-cell]");
-  if (!existing) band.innerHTML = desired;
-  else {
-    updateCell('[data-band-cell="backup"]', backup);
-    updateCell('[data-band-cell="software"]', software);
-  }
-  if (state.busy) setBusy(true);
-}
-
 function componentCard(component) {
   const status = component.status || "unknown";
   const external = component.kind === "external";
@@ -2323,7 +2256,6 @@ function renderComponents(components, force = false) {
   const list = visibleComponents();
   const signature = JSON.stringify([list, state.menuOpen]);
   renderServiceLine();
-  renderBand();
   if (signature === state.componentSignature && !force) return;
   state.componentSignature = signature;
   const active = document.activeElement?.dataset?.fk;
@@ -2807,9 +2739,16 @@ const boatItems = (data) => (Array.isArray(data?.items) ? data.items : []).filte
 // The one answer at the top of Home. Only a current "clear" reply is ever shown as clear.
 function headlineView(now = Date.now()) {
   if (state.connection === "disconnected") {
-    const rows = boatItems(boat.data).slice(0, 3).map((item) => ({ ...item, label: `Last known: ${item.label}`, severity: "unknown" }));
+    const items = boatItems(boat.data);
+    const expanded = Boolean(state.homeIssuesExpanded);
+    const rows = (expanded ? items : items.slice(0, 3)).map((item) => ({ ...item, label: `Last known: ${item.label}`, severity: "unknown" }));
+    const knownAge = Number.isFinite(boat.data?.age_seconds) && boat.data.age_seconds >= 0 ? boat.data.age_seconds : null;
+    const contactAt = Math.max(state.knownAt || 0, boat.receivedAt || 0);
+    const contact = contactAt ? clockTime(contactAt / 1000) : "unknown";
+    const observation = knownAge === null || !boat.receivedAt ? "unknown" : updatedAgo(knownAge + Math.max(0, (now - boat.receivedAt) / 1000));
     return { tone: "offline", title: "Can't reach your boat", retry: true, help: connectionHelp(), rows,
-      detail: state.knownAt ? `Showing what we knew at ${clockTime(state.knownAt / 1000)}.` : "" };
+      more: items.length > 3 ? { count: items.length, capped: items.length >= 10, expanded } : "",
+      detail: `Last computer contact ${contact}. Observation ${observation}.` };
   }
   const unavailable = (code) => {
     const [detail, action] = UNAVAILABLE[code] || UNAVAILABLE.invalid;
@@ -2839,8 +2778,9 @@ function headlineView(now = Date.now()) {
   }
   // The server sends at most ten items, so ten means ten or more.
   const capped = items.length >= 10;
-  const view = { rows: items.slice(0, 3), detail: updated, action: openChat,
-    more: items.length > 3 ? `and ${items.length - 3}${capped ? " or" : ""} more` : "" };
+  const expanded = Boolean(state.homeIssuesExpanded);
+  const view = { rows: expanded ? items : items.slice(0, 3), detail: updated, action: openChat,
+    more: items.length > 3 ? { count: items.length, capped, expanded } : "" };
   if (data.state === "attention") {
     const title = !items.length ? "Something needs attention" : capped ? "10 or more things need attention"
       : items.length === 1 ? "1 thing needs attention" : `${items.length} things need attention`;
@@ -2850,6 +2790,10 @@ function headlineView(now = Date.now()) {
 }
 
 function renderHeadline() {
+  const restoreExpandFocus = Boolean(document.activeElement?.hasAttribute?.("data-headline-expand"));
+  if (state.homeIssuesExpanded === null) {
+    try { state.homeIssuesExpanded = localStorage.getItem(HOME_ISSUES_EXPANDED_KEY) === "1"; } catch (_error) { state.homeIssuesExpanded = false; }
+  }
   const view = headlineView();
   const signature = JSON.stringify(view);
   if (signature === boat.signature) return;
@@ -2859,7 +2803,13 @@ function renderHeadline() {
   $("#headline-detail").textContent = view.detail || "";
   $("#headline-rows").replaceChildren(...(view.rows || []).map((row) => h("li", { class: row.severity },
     h("strong", { text: row.label }), h("span", { text: row.reason }))));
-  $("#headline-more").textContent = view.more || view.help || "";
+  const more = $("#headline-more");
+  more.replaceChildren();
+  if (view.more) {
+    const label = view.more.expanded ? "Show fewer checks" : `Show all ${view.more.count}${view.more.capped ? " available" : ""} checks`;
+    more.replaceChildren(h("button", { type: "button", class: "linklike", "data-headline-expand": "1", "aria-expanded": String(view.more.expanded), "aria-controls": "headline-rows" }, label));
+  } else if (view.help) more.textContent = view.help;
+  if (restoreExpandFocus) more.querySelector?.("[data-headline-expand]")?.focus?.();
   $("#headline-retry").hidden = !view.retry;
   const action = $("#headline-action");
   action.hidden = !view.action;
@@ -2915,15 +2865,11 @@ function renderServiceLine() {
   const { problems, running } = serviceProblems();
   const offline = state.connection === "disconnected";
   let lines = problems;
-  if (!lines.length) {
-    const text = !state.components.length ? "Checking services…" : !running ? "No services are turned on"
-      : running === 1 ? "1 service is running" : `All ${running} services are running`;
-    lines = [{ text, tab: "apps", link: "Apps" }];
-  }
+  if (!lines.length) { node.hidden = true; node.className = "service-line"; node.replaceChildren(); state.serviceSignature = "clear"; return; }
   if (offline) lines = lines.map((line) => ({ ...line, text: `Last known: ${line.text}` }));
   const tone = offline || !state.components.length ? "plain" : problems.length ? "warn" : running ? "good" : "plain";
   const signature = JSON.stringify([lines, tone]);
-  node.hidden = !state.status;
+  node.hidden = !state.status || !lines.length;
   if (signature === state.serviceSignature) return;
   state.serviceSignature = signature;
   node.className = `service-line ${tone}`;
@@ -2935,7 +2881,7 @@ function renderHome() {
   $("#app").classList.toggle("offline", state.connection === "disconnected");
   renderHeadline();
   renderServiceLine();
-  if (state.status) renderBand();
+  // Home keeps backup and software management on their own tabs.
   if (typeof rerenderOwnerReading === "function") rerenderOwnerReading();
 }
 
@@ -3014,7 +2960,6 @@ function renderUpdates() {
   }
   $("#release-result").innerHTML = html;
   updateReleaseControls();
-  renderBand();
 }
 
 function renderReleases(data) {
@@ -5378,6 +5323,14 @@ $("#toast-close").addEventListener("click", () => { $("#toast").className = ""; 
 $("#retry").addEventListener("click", retryNow);
 $("#headline-retry").addEventListener("click", retryNow);
 $("#headline-action").addEventListener("click", headlineAction);
+$("#headline").addEventListener("click", (event) => {
+  const button = event.target.closest?.("[data-headline-expand]");
+  if (!button) return;
+  state.homeIssuesExpanded = !state.homeIssuesExpanded;
+  try { localStorage.setItem(HOME_ISSUES_EXPANDED_KEY, state.homeIssuesExpanded ? "1" : "0"); } catch (_error) { /* storage blocked */ }
+  boat.signature = "";
+  renderHeadline();
+});
 $("#sb-save").addEventListener("click", () => saveConfiguration());
 $("#sb-apply").addEventListener("click", applyConfiguration);
 $("#sb-discard").addEventListener("click", discardEdits);

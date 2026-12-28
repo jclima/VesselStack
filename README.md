@@ -265,6 +265,11 @@ system. See [Alerts](docs/REFERENCE.md#alerts).
 - Home has one status headline, and says what is last known when the boat cannot
   be reached. It is a summary, not an alarm. The large boat reading refreshes
   every 5 minutes and the checks every minute.
+- Home expands the available attention items inline, up to the honest ten-item
+  server limit. The choice is remembered in the browser and remains available
+  offline. Each item keeps its severity and actionable reason. The headline
+  separates the last computer contact from the observation age, and treats an
+  unknown time as unknown.
 - Services moved from Home to **Apps**. On phones the bar is **Home**, **Boat
   data**, **Apps** and **More**, and **Add a phone** is under **More**.
 - **Maintenance** is now **Repair**, and backup jobs are under **Backups**.
@@ -461,7 +466,7 @@ restoring the previous provider settings.
 
 ## What you can do
 
-- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading. A reading is downgraded to **Over 15 minutes old** when its observation time reaches the 15-minute limit; missing or implausible timestamps are **Time unverified**. Home offers **Check again** without adding another polling loop. Last-known and failed checks stay distinct from having no observation.
+- **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading. A reading is downgraded to **Over 10 minutes old** when its observation time reaches the 10-minute limit; missing or implausible timestamps are **Time unverified**. Home offers **Check again** without adding another polling loop. Last-known and failed checks stay distinct from having no observation. Home expands up to ten available issues inline, remembers that choice in the browser and keeps actionable reasons visible offline. **Verify:** open Home with four or more fictional checks, choose **Show all checks**, refresh and disconnect. **Rollback:** restore the previous Control Panel static files.
 - **Spot changes over time.** Open **Boat Overview** in Grafana to review recorded battery voltage or tank levels.
 - **Check a Boat Chat answer.** On board, Boat Chat shows the readings it used and when they were taken. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed and off by default. Enable them with `TELEGRAM_ENABLE=true`.
 - **Check the safety limits.** Boat Chat's **About** dialog keeps the VesselStack safety statement word for word, even when the page title uses your boat name.

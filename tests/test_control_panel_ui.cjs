@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderBand, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel };';
 const nodes = new Map();
 
 // A promise that never settles would end the run early with status 0, so require reaching the end.
@@ -112,7 +112,7 @@ assert.match(html, /<section id="backups"[\s\S]*sudo vesselstackctl restore[\s\S
 assert.match(appSource, /COMPONENT_PROBLEM_ERROR = "This system has a problem\. Open Repair for the details\."/);
 assert.doesNotMatch(html + appSource, /role="tab(list|panel)?"|"tablist"/);
 assert.match(html, /aria-current="page" data-tab="home"/);
-assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"[\s\S]*id="band"/);
+assert.match(html, /id="headline"[\s\S]*id="service-line"[\s\S]*id="home-measurement"/);
 assert.doesNotMatch(html.slice(html.indexOf('<section id="home"'), html.indexOf('<section id="apps"')), /component-grid|id="systems"/, 'Home has no service grid');
 assert.match(html.slice(html.indexOf('<section id="apps"')), /id="other-services"[\s\S]*id="component-grid"/);
 // The fake page answers any selector, so check here that every id the scripts look up really exists.
@@ -125,7 +125,7 @@ assert.match(html.slice(html.indexOf('<section id="apps"')), /id="other-services
 assert.match(html, /id="home-title"[^>]*>Home<\/h1>/);
 assert.doesNotMatch(html, /home-apps-shortcut/);
 assert.match(appSource, /#home-title"\)\.textContent = data\.boat_name \|\| "Home"/);
-assert.match(appSource, /class="band-icon"/);
+assert.doesNotMatch(html.slice(html.indexOf('<section id="home"'), html.indexOf('<section id="apps"')), /id="band"|class="band"/);
 assert.doesNotMatch(html + appSource, /component-search|data-component-filter|component-note|lan all|—/);
 assert.match(html, /Sign out and forget this device/);
 assert.match(html, /<p>VesselTwin keeps your boat's long-term record. VesselStack never needs a VesselTwin account./);
@@ -609,7 +609,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   await ui.runComponent('grafana', 'remove'); await tick();
   assert.deepEqual(posts.at(-1), { path: '/api/component', body: { component: 'grafana', action: 'remove' } });
   assert.ok(ui.CONFIRMS.backup && ui.CONFIRMS.backup.ok === 'Back up now' && ui.CONFIRMS.backup.items.length > 0, 'a plain backup stops every service, so it needs its own confirmation');
-  assert.match(appSource, /class="linklike" data-action="backup">Back up now<\/button>/, 'the Home band keeps a direct backup action');
+  assert.doesNotMatch(html.slice(html.indexOf('<section id="home"'), html.indexOf('<section id="apps"')), /Back up now/);
   assert.equal(Object.keys(ui.CONFIRMS).sort().join(), ['apply', 'backup', 'install', 'restart', 'restart-panel', 'start', 'stop'].join());
   ui.state.pendingOperation = null; ui.state.busy = false;
 
@@ -706,8 +706,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.renderComponents([{ id: 'socketcan', label: 'SocketCAN', manageable: false, enabled: true, state: 'active', status: 'running' }], true);
   assert.doesNotMatch(node('#component-grid').innerHTML, /Add component|Remove|Retry removal|data-verb="add"/, 'hardware never offers membership actions');
   ui.renderComponents([{ id: 'a', label: 'A', status: 'running' }, { id: 'b', label: 'B', status: 'running' }], true);
-  assert.equal(node('#service-line').className, 'service-line good');
-  assert.match(serviceText(), /All 2 services are running/);
+  assert.equal(node('#service-line').hidden, true);
+  assert.equal(node('#service-line').hidden, true, 'healthy service counts stay off Home');
   ui.renderComponents(ui.state.components);
 
   // Existing Signal K is an external, read-only component. Its status is
@@ -723,7 +723,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(external, /Alerts[\s\S]*Turn on in Settings/);
   assert.match(external, /data-configure-section="Configure"/);
   assert.doesNotMatch(external, /data-verb="(?:start|stop|restart|add|remove|update)"|data-more=/);
-  assert.equal(node('#service-line').className, 'service-line good');
+  assert.equal(node('#service-line').hidden, true);
   assert.doesNotMatch(serviceText(), /stopped/);
   ui.renderComponents([{ id: 'signalk-existing', kind: 'external', label: 'Signal K', status: 'unknown', description: 'Signal K could not be verified.', section: 'Configure' }], true);
   external = node('#component-grid').innerHTML;
@@ -890,7 +890,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(node('#update-badge').hidden, true);
   ui.renderReleases({ channel: 'stable', installed_version: '0.6.0', running_version: '0.6.0', releases: [] });
   assert.match(node('#release-result').innerHTML, /You're up to date on 0\.6\.0/); assert.equal(node('#update-badge').hidden, true);
-  assert.match(node('#band').innerHTML, /Up to date on 0\.6\.0/);
   ui.renderReleases({ channel: 'stable', installed_version: '0.6.0', running_version: '0.6.0', releases: [
     { id: 42601, tag: 'v0.6.1', version: '0.6.1', name: 'Fixes', html_url: 'https://github.com/jclima/VesselStack/releases/tag/v0.6.1' },
     { id: 1, tag: 'v0.5.0', version: '0.5.0', name: 'Old', html_url: 'https://github.com/jclima/VesselStack/releases/tag/v0.5.0' },
@@ -898,7 +897,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.match(node('#release-result').innerHTML, /0\.6\.1 is available/); assert.match(node('#release-result').innerHTML, /Back up &amp; install 0\.6\.1/);
   assert.doesNotMatch(node('#release-result').innerHTML, /0\.5\.0|9\.0\.0|evil\.example/, 'older and unreviewable releases are never offered');
   assert.equal(node('#update-badge').hidden, false); assert.equal(node('#update-badge').textContent, '1');
-  assert.match(node('#band').innerHTML, /0\.6\.1 available/); assert.match(node('#band').innerHTML, /Updates/);
 
   // An unfinished installation: persistent notice (escaped), no restart note, and a resumable release row.
   const hostile = '/x/<img src=x onerror=alert(1)>.tar.gz';
@@ -1022,10 +1020,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
   await ui.refreshStatus();
   assert.equal(node('#connection-label').textContent, 'Connected'); assert.equal(node('#retry').hidden, true); assert.equal(ui.state.notices.offline, undefined);
   assert.equal(node('#boat-name').textContent, 'Example Vessel'); assert.equal(node('#version-chip').textContent, '0.6.0');
-  assert.match(node('#band').innerHTML, /Last backup: today/); assert.match(node('#band').innerHTML, /Backup drive OK/);
-  assert.equal(node('#band').innerHTML.includes('Back up now'), true);
-  ui.state.status = { backup: { path: '/media/backup', mount: 'not_mounted', state: 'unknown', last_backup_at: null, message: 'x' } }; ui.renderBand();
-  assert.match(node('#band').innerHTML, /Last backup: unknown/); assert.match(node('#band').innerHTML, /Backup drive not mounted/);
   // A restarted panel with unsaved edits is information, not an error.
   ui.state.bootId = 'b1'; formControls.length = 0; control('BOAT_NAME', 'Edited'); ui.state.config = { fields: [{ key: 'BOAT_NAME', kind: 'text', read_only: false }], values: { BOAT_NAME: 'Original' } };
   fetchImpl = () => Promise.resolve(ok({ components: [], operation: { state: 'idle' }, boot_id: 'b2' }));
@@ -2335,12 +2329,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#headline').hidden, false);
     assert.equal(node('#headline-title').textContent, "Can't reach your boat");
     assert.deepEqual(node('#headline-rows').children.map((row) => row.textContent), ['Last known: Boat watchAnchor: drift 41 ft'], 'a warning does not vanish with the link');
-    assert.match(node('#headline-detail').textContent, /^Showing what we knew at \d{1,2}:\d{2}.*\.$/);
+    assert.match(node('#headline-detail').textContent, /^Last computer contact .*\. Observation .*\.$/);
     assert.ok(marks.has('offline'), 'Home is marked offline');
-    assert.match(node('#band').innerHTML, />Last backup: [^<]+ \(last known\)</);
-    assert.match(node('#band').innerHTML, />Version [^<]+ \(last known\)</);
-    assert.doesNotMatch(node('#band').innerHTML, /Last known: |unknown \(last known\)/);
-    assert.doesNotMatch(node('#band').innerHTML, /class="v good"/, 'nothing is green while the boat cannot be reached');
     assert.match(css, /#app\.offline \.status,[^{]*\{color:var\(--muted\)/);
     assert.match(css, /#app\.offline \.backup-status \.status-dot\{background:var\(--muted\)\}/);
 
@@ -2389,14 +2379,23 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
     assert.equal(title(), '4 things need attention');
     assert.deepEqual(rows(), ['BilgeBilge reason', 'FuelFuel reason', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
-    assert.equal(node('#headline-more').textContent, 'and 1 more');
+    assert.match(node('#headline-more').children[0].textContent, /Show all 4 checks/);
+    ui.state.homeIssuesExpanded = true;
+    ui.renderHeadline();
+    assert.equal(node('#headline-rows').children.length, 4, 'show all checks expands every available issue');
+    ui.state.homeIssuesExpanded = false; ui.renderHeadline();
+    assert.equal(node('#headline-rows').children.length, 3, 'show fewer checks collapses the issue list');
     assert.equal(node('#headline').className, 'card headline warning');
     assert.equal(node('#headline-action').textContent, 'Open Boat Chat');
     await answer(reply('attention', { items: [item('Oil change', 'notice')] }));
     assert.equal(title(), '1 thing needs attention');
     assert.equal(node('#headline').className, 'card headline notice', 'an overdue job does not look like a boat fault');
     await answer(reply('attention', { items: Array.from({ length: 10 }, (_, i) => item(`Check ${i}`, 'warning')) }));
-    assert.equal(title(), '10 or more things need attention'); assert.equal(node('#headline-more').textContent, 'and 7 or more');
+    assert.equal(title(), '10 or more things need attention'); assert.equal(node('#headline-more').children[0].textContent, 'Show all 10 available checks');
+    ui.state.connection = 'disconnected';
+    const offline = ui.headlineView(Date.now() + 120 * 1000);
+    assert.match(offline.detail, /Observation 2 min ago\./, 'offline observation age includes known age and time since receipt');
+    ui.state.connection = 'connected';
     await answer(reply('attention'));
     assert.equal(title(), 'Something needs attention');
 
@@ -2437,7 +2436,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.state.status = { boat_name: 'Example' };
     const line = () => node('#service-line').textContent || node('#service-line').children.map((part) => part.textContent).join('|');
     ui.state.components = [{ id: 'grafana', label: 'Grafana', status: 'running' }, { id: 'influxdb', label: 'InfluxDB', status: 'running' }, { id: 'telegram', label: 'Telegram', status: 'disabled' }];
-    ui.renderServiceLine(); assert.equal(line(), 'All 2 services are runningApps →');
+    ui.renderServiceLine(); assert.equal(node('#service-line').hidden, true);
     ui.state.components[0].status = 'stopped'; ui.renderServiceLine(); assert.equal(line(), 'Grafana is stoppedApps →');
     assert.equal(node('#service-line').className, 'service-line warn');
     ui.state.status = { install_incomplete: {}, restart_needed: false, backup: { schedule: 'daily', last_scheduled: { result: 'failed' } } };
@@ -2462,7 +2461,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
     const utc = ui.backupRunLabel('Wed 2026-12-23 03:30:00 UTC');
     if (new RealDate(2026, 11, 22).getTimezoneOffset() === 0) assert.equal(utc, `tomorrow ${clock}`);
     else assert.ok(utc.includes(clock) && utc.endsWith(' UTC') && !utc.startsWith('tomorrow'), utc);
-    assert.match(ui.scheduleNote({ schedule: 'daily', next_run: 'Wed 2026-12-23 03:30:00 PST' }), new RegExp(`, next tomorrow ${clock}$`));
     context.Date = RealDate;
   }
   finished = true;
