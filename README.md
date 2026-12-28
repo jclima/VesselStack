@@ -134,7 +134,7 @@ or raw status text is sent by the Control Panel.
 
 ### Installing away from the internet
 
-The phone dock reserves space for the composer and keeps **More** above the dock. Press **More** again or `Escape` to close it.
+The phone dock reserves space for the composer and keeps **More** above the dock. Press **More** again or `Escape` to close it. **Verify:** at 480 px wide, open and close **More**, then confirm focus returns to the **More** button.
 
 For a new boat computer, [prepare the offline bundle](docs/UPDATING.md#offline-install-no-internet-on-the-boat) before leaving coverage. Include `--with-gateway` for secure access and `--with-apps` for Dockge and Uptime Kuma. Loading the bundle checks that Docker can use each image, even on a new Pi. The installer can recognize an unnamed image by the exact ID recorded for that platform in the release.
 
