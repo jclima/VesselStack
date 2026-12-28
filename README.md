@@ -344,6 +344,9 @@ check when they install this release and the new Control Panel starts.
 Physical lab, Home Assistant hardware and boat validation remain pending. Keep a
 verified backup and independent instruments available during maintenance.
 
+Run `node tests/test_owner_setup_integrations.cjs` to verify the fictional Home
+reading, Home-only Ask Boat Chat action, and offline behavior.
+
 Read the [release notes](CHANGELOG.md#0191---2026-12-23),
 [upgrade guide](docs/UPDATING.md#upgrading-to-0191) and
 [validation results](VALIDATION.md#0191-release-validation).
