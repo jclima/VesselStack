@@ -28,6 +28,7 @@ const context = {
   requireReauth: () => {},
   equipmentTime: (value) => value,
   readingValue: (sample) => sample.value.toFixed(sample.unit === 'V' ? 2 : 1),
+  chatTopicCode: (topic) => ({ 'Battery voltage': 'battery-voltage', 'Generator hours': 'generator-hours' }[topic] || ''),
   timers: [],
   setTimeout(callback, delay) { context.timers.push({ callback, delay }); return context.timers.length; },
   clearTimeout(id) { if (id && context.timers[id - 1]) context.timers[id - 1].cancelled = true; },
@@ -70,9 +71,11 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   await context.loadOwnerSetup();
   assert.deepEqual(requests, ['/api/owner-setup']);
   const home = node('#home-measurement'), setup = node('#owner-setup-measurement');
-  assert.equal(home.innerHTML.replace(/<button[^>]*data-owner-reading-check[^>]*>.*?<\/button>/, ''), setup.innerHTML);
+  assert.equal(home.innerHTML.replace(/<button[^>]*(?:data-owner-reading-check|data-ask-topic)[^>]*>.*?<\/button>/g, ''), setup.innerHTML);
   assert.match(home.innerHTML, /Fresh at last check/);
   assert.doesNotMatch(home.innerHTML, /data-owner-reading-check/);
+  assert.match(home.innerHTML, /Ask Boat Chat/);
+  assert.doesNotMatch(setup.innerHTML, /Ask Boat Chat/);
   assert.match(home.innerHTML, /12\.30[\s\S]*<span class="measurement-unit">V<\/span>[\s\S]*Signal K[\s\S]*2026-12-14T10:15:00Z/);
   assert.doesNotMatch(home.innerHTML, /12\.304/);
   const expiry = context.timers.find((timer) => !timer.cancelled);
@@ -92,7 +95,7 @@ assert.equal(context.homeAssistantIntegrationsUrl(), '');
   context.api = async () => result;
   await context.loadOwnerSetup(true);
   assert.match(home.innerHTML, /Last known reading/);
-  assert.doesNotMatch(home.innerHTML, /Fresh at last check|data-owner-reading-check/, 'offline: nothing is current and there is nothing to press');
+  assert.doesNotMatch(home.innerHTML, /Fresh at last check|data-owner-reading-check|Ask Boat Chat/, 'offline: nothing is current and there is nothing to press');
   context.state.connection = 'connected';
   context.resetOwnerSetup();
   visibilityListeners.visibilitychange();

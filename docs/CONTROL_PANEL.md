@@ -19,6 +19,22 @@ unavailable.
 
 If you chose **Secure app access**, join the boat’s Wi-Fi and use the installer’s QR code on each new device. Follow [the one-time certificate check](APPS.md#secure-app-access), then bookmark the HTTPS address. Use **Apps → Installed** to open local web apps. No tunnel is needed. The instructions below cover the default setup and recovery.
 
+### Open Boat Chat from Home
+
+Home can offer a fixed-topic **Ask** action when a boat check needs attention.
+It sends only the allowlisted topic code, such as `wind`, `depth` or `generator`.
+Boat Chat opens with that question editable; it is not sent until you choose
+**Ask**. Direct launch is available only when Boat Chat is installed and
+running. Otherwise the panel closes the temporary tab and opens **Apps →
+Installed** so you can inspect availability. Use **Apps → Installed → Open**
+when you want to open an app without a Home topic.
+
+The panel opens a blank tab immediately from your click, then checks the app
+metadata. If the browser blocks that tab, allow pop-ups for the Control Panel
+and try again. Secure app access submits a one-time launch ticket only to the
+validated HTTPS gateway; the panel never forwards a typed question or a boat
+reading.
+
 By default the panel answers only on the boat computer itself. From your laptop,
 open a secure tunnel (SSH), leave that window open, and browse to the local
 address:

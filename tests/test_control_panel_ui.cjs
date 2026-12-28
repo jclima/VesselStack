@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote };';
 const nodes = new Map();
 
 // A promise that never settles would end the run early with status 0, so require reaching the end.
@@ -68,12 +68,13 @@ backupDialog.showModal = function showModal() {
 };
 backupDialog.close = function close(value) { this.returnValue = value; this.open = false; if (this.onclose) this.onclose(); };
 let fetchImpl = async () => ({ ok: true, json: async () => ({ configuration: context.__ui.state.config, conflicts: [] }) });
+let popupFactory = () => null;
 const context = {
   console, location: { hash: '', pathname: '/', search: '' }, history: { calls: [], replaceState(...args) { this.calls.push(args); context.location.hash = ''; } },
   setTimeout: () => 0, clearTimeout() {},
   localStorage: { values: {}, getItem(key) { return this.values[key] || ''; }, setItem(key, value) { this.values[key] = value; }, removeItem(key) { delete this.values[key]; } },
   sessionStorage: { values: {}, getItem(key) { return this.values[key] || ''; }, setItem(key, value) { this.values[key] = value; }, removeItem(key) { delete this.values[key]; } },
-  window: { addEventListener() {}, confirm: () => { throw new Error('window.confirm must not be used'); }, location: { reload() {} } },
+  window: { addEventListener() {}, confirm: () => { throw new Error('window.confirm must not be used'); }, open: (...args) => popupFactory(...args), location: { reload() {} } },
   document: {
     createElement: (tag) => new FakeEl(tag), createElementNS: (ns, tag) => new FakeEl(tag, ns), createTextNode: (text) => new FakeText(text),
     hidden: false, activeElement: { dataset: {} }, addEventListener(type, callback) { documentListeners[type] = callback; },
@@ -84,7 +85,7 @@ const context = {
   fetch: (...args) => fetchImpl(...args),
 };
 vm.createContext(context);
-vm.runInContext(source, context);
+vm.runInContext('const scheduleNote = () => "";\n' + source, context);
 const ui = context.__ui;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const ok = (payload) => ({ ok: true, json: async () => payload });
@@ -472,6 +473,10 @@ ui.state.configApply = null; ui.updateConfigStatus();
     posts.splice(0, posts.length, ...savedPosts);
     ui.updateConfigStatus();
   }
+  assert.match(appSource, /function openBoatChat\(topic = ""\)/);
+  assert.match(appSource, /CHAT_TOPIC_CODES/);
+  assert.match(appSource, /target\.hash = `topic=\$\{encodeURIComponent\(code\)\}`/);
+  assert.match(appSource, /submitGatewayLaunch\(popup, result, gateway, id, topic\)/);
   // ---- backup choice: the normal dialog when the backup works, a choice dialog when it does not ----------
   {
     const pre = (extra = {}) => ({ path: '/media/backup-drive/backups', mount: 'not_mounted', default_ok: false, fstab_mount: false, drives: [], refused: [], mounted_elsewhere: [],
@@ -2378,7 +2383,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     await answer(reply('attention', { items: [item('Fuel', 'unknown'), item('Bilge', 'warning'), item('Oil change', 'notice'), item('<b>x</b>', 'notice')] }));
     assert.equal(title(), '4 things need attention');
-    assert.deepEqual(rows(), ['BilgeBilge reason', 'FuelFuel reason', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
+    assert.deepEqual(rows(), ['BilgeBilge reasonExplain', 'FuelFuel reasonExplain', 'Oil changeOil change reason'], 'three rows, most severe first, as text');
     assert.match(node('#headline-more').children[0].textContent, /Show all 4 checks/);
     ui.state.homeIssuesExpanded = true;
     ui.renderHeadline();
@@ -2386,7 +2391,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.state.homeIssuesExpanded = false; ui.renderHeadline();
     assert.equal(node('#headline-rows').children.length, 3, 'show fewer checks collapses the issue list');
     assert.equal(node('#headline').className, 'card headline warning');
-    assert.equal(node('#headline-action').textContent, 'Open Boat Chat');
+    assert.equal(node('#headline-action').textContent, 'Ask Boat Chat');
     await answer(reply('attention', { items: [item('Oil change', 'notice')] }));
     assert.equal(title(), '1 thing needs attention');
     assert.equal(node('#headline').className, 'card headline notice', 'an overdue job does not look like a boat fault');
@@ -2402,7 +2407,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await answer(reply('incomplete'));
     assert.equal(title(), 'Some checks are not reporting'); assert.deepEqual(rows(), []);
     await answer(reply('incomplete', { items: [item('Depth', 'unknown')] }));
-    assert.deepEqual(rows(), ['DepthDepth reason']);
+    assert.deepEqual(rows(), ['DepthDepth reasonExplain']);
     view = await answer(reply('not_set_up', { reporting_count: null, age_seconds: null }));
     assert.equal(title(), 'Nothing is being checked yet');
     assert.equal(view.detail, 'No status checks are set up, so nothing here can warn you.'); assert.equal(view.action.label, 'Set up boat data'); assert.equal(view.action.tab, 'setup');
@@ -2462,6 +2467,26 @@ ui.state.configApply = null; ui.updateConfigStatus();
     if (new RealDate(2026, 11, 22).getTimezoneOffset() === 0) assert.equal(utc, `tomorrow ${clock}`);
     else assert.ok(utc.includes(clock) && utc.endsWith(' UTC') && !utc.startsWith('tomorrow'), utc);
     context.Date = RealDate;
+  }
+  // A first-use Home Ask opens its gesture-owned tab before metadata loads, and a blocked tab fails visibly.
+  {
+    context.location.hostname = 'boat.test'; context.location.protocol = 'http:';
+    ui.state.token = 'token'; ui.state.device = ''; ui.state.connection = 'connected'; ui.state.busy = false;
+    ui.state.apps.items = [];
+    let resolveApps; let requests = 0;
+    const popup = { opener: 'panel', closed: false, document: { title: '', body: { textContent: '' } }, location: { replace(url) { this.url = url; } }, close() { this.closed = true; } };
+    popupFactory = () => { requests += 1; return popup; };
+    fetchImpl = async (path) => path === '/api/apps' ? new Promise(resolve => { resolveApps = resolve; }) : ok({});
+    const launch = ui.openBoatChat('wind');
+    assert.equal(requests, 1, 'the blank popup is opened synchronously on the Ask gesture');
+    assert.equal(popup.opener, null, 'the temporary popup has no opener');
+    resolveApps(ok({ apps: [{ id: 'boat-chat', label: 'Boat Chat', installed: true, status: 'running', launch_port: 8781 }], gateway: null }));
+    await launch;
+    assert.equal(popup.location.url, 'http://boat.test:8781/#topic=wind');
+    popupFactory = () => null; let blockedFetches = 0;
+    fetchImpl = async () => { blockedFetches += 1; return ok({}); };
+    await ui.openBoatChat('depth');
+    assert.equal(blockedFetches, 0, 'a blocked popup does not fetch app metadata');
   }
   finished = true;
   console.log('control-panel UI regression checks passed');
