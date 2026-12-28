@@ -27,6 +27,7 @@
   --danger: #b3382e;
   --danger-soft: #fae5e2;
   --backdrop: rgba(10, 35, 65, 0.45);
+  --phone-dock-clearance: 0px;
 }
 
 * {
@@ -642,7 +643,7 @@ html[data-embedded="ha"] .messages {
 
 html[data-embedded="ha"] .composer {
   gap: 8px;
-  padding: 9px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: 9px max(12px, env(safe-area-inset-right)) max(10px, var(--phone-dock-clearance), env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
 
 html[data-embedded="ha"] textarea {
@@ -842,11 +843,12 @@ input, select, textarea { font-size: 16px; }
   .phone-nav button[aria-current="page"] { color:var(--accent); font-weight:700; }
   .owner-overview { padding-bottom:max(var(--composer-height, 0px), calc(76px + env(safe-area-inset-bottom))); }
   .chat { min-height:0; }
-  .composer { padding-bottom:calc(70px + env(safe-area-inset-bottom)); }
+  :root { --phone-dock-clearance: calc(70px + env(safe-area-inset-bottom)); }
+  .composer { padding-bottom:var(--phone-dock-clearance); }
   .examples button { white-space:nowrap; }
 }
 @media (max-width:480px) {
-  html[data-embedded="ha"] .more-items { top:calc(100% + 4px); }
+  html[data-embedded="ha"] .more-items { bottom:calc(58px + env(safe-area-inset-bottom)); }
 }
 .messages:focus-visible { outline:3px solid var(--accent); outline-offset:-3px; }
 .count-hint { color:var(--muted); }
@@ -894,6 +896,6 @@ input, select, textarea { font-size: 16px; }
   body[data-view="chat"] .header-brand,
   body[data-view="chat"] .examples { display: none; }
   body[data-view="chat"] .status-stack { width: auto; }
-  body[data-view="chat"] .composer { padding-block: 6px max(6px, env(safe-area-inset-bottom)); }
+  body[data-view="chat"] .composer { padding-block: 6px max(6px, var(--phone-dock-clearance), env(safe-area-inset-bottom)); }
   body[data-view="chat"] textarea { max-height: 18dvh; }
 }

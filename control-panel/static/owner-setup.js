@@ -189,7 +189,9 @@ function renderOwnerSetup(state, preferredRoute = "") {
 function renderReading(reading) {
   const sample = reading?.measurement;
   const offline = typeof state !== "undefined" && state.connection === "disconnected";
-  const dockLater = !sample && ownerSetupState?.draft?.route === "dock_later";
+  // The dock-later message is valid only after a successful check returned no
+  // observation. Keep transport failures visible and retryable.
+  const dockLater = !sample && reading?.status === "not verified" && ownerSetupState?.draft?.route === "dock_later";
   const status = dockLater ? "dock later" : offline && sample ? "last known" : readingDisplayState(reading);
   const instruments = {
     "environment.wind.speedApparent": "Apparent wind speed",
