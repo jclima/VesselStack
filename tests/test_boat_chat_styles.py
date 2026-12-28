@@ -139,6 +139,19 @@ class BoatChatStyleRegressionTests(unittest.TestCase):
         self.assertIn('window.matchMedia("(max-width: 480px)")', APP)
         self.assertRegex(STYLES, r'@media \(max-width:\s*480px\)')
 
+    def test_phone_more_menu_and_composer_clear_the_fixed_dock(self) -> None:
+        phone = re.search(r"@media \(max-width:480px\) \{([\s\S]*?)\n\}", STYLES)
+        self.assertIsNotNone(phone)
+        phone_css = phone.group(1)
+        self.assertIn("--phone-dock-clearance: calc(70px + env(safe-area-inset-bottom))", phone_css)
+        self.assertIn(".composer { padding-bottom:var(--phone-dock-clearance); }", phone_css)
+        embedded = re.search(r"html\[data-embedded=\"ha\"\] \.more-items \{([^}]*)\}", STYLES)
+        self.assertIsNotNone(embedded)
+        self.assertIn("bottom:calc(58px + env(safe-area-inset-bottom))", embedded.group(1))
+        self.assertNotIn("top:calc(100%", embedded.group(1))
+        self.assertRegex(STYLES, r"html\[data-embedded=\"ha\"\] \.composer\s*\{[^}]*var\(--phone-dock-clearance\)")
+        self.assertRegex(STYLES, r"body\[data-view=\"chat\"\] \.composer\s*\{[^}]*var\(--phone-dock-clearance\)")
+
     @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
     def test_more_menu_interactions(self):
         script = """
