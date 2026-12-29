@@ -115,7 +115,9 @@ class OwnerDataImportQuiesceTests(unittest.TestCase):
             log = Path(td) / "log"
             log.write_text("")
             script = (f'set -euo pipefail\nLOG="{log}"\n'
-                      'systemctl() { if [ "$1" = show ]; then case "$3" in ActiveState) echo '
+                      'systemctl() { if [ "$1" = is-active ]; then '
+                      + ("return 0" if active else "return 3") + '; '
+                      'elif [ "$1" = show ]; then case "$3" in ActiveState) echo '
                       + ("active" if active else "inactive") + ' ;; *) echo loaded ;; esac; else echo "$*" >> "$LOG"; fi; }\n'
                       + body)
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
@@ -140,9 +142,10 @@ class OwnerDataImportQuiesceTests(unittest.TestCase):
         return self.shell(body, active)
 
     def test_running_chat_and_telegram_come_back_on_every_path(self):
-        both = ["start vesselstack-chat.service", "start vesselstack-chat-telegram.service"]
-        self.assertEqual(self.on_exit(start=1, status=1), (1, both))
-        self.assertEqual(self.on_exit(start=0, status=0), (0, both))
+        after_failure = ["start vesselstack-agent-write.service", "start vesselstack-chat.service", "start vesselstack-chat-telegram.service"]
+        after_success = ["start vesselstack-chat.service", "start vesselstack-chat-telegram.service"]
+        self.assertEqual(self.on_exit(start=1, status=1), (1, after_failure))
+        self.assertEqual(self.on_exit(start=0, status=0), (0, after_success))
         # With --start the normal start phase restarts them; stopped services stay stopped.
         self.assertEqual(self.on_exit(start=1, status=0), (0, []))
         self.assertEqual(self.on_exit(start=0, status=1, active=False), (1, []))

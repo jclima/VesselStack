@@ -10,6 +10,7 @@ import io
 import itertools
 import json
 import logging
+import errno
 import os
 import signal
 import socket
@@ -202,7 +203,11 @@ class RequestTests(SocketCase):
         self.serve()
         client = self.connect(ADMIN)
         client.sendall(b'{"v":1,"op":"health","args":{}}\n')
-        client.shutdown(socket.SHUT_WR)
+        try:
+            client.shutdown(socket.SHUT_WR)
+        except OSError as exc:
+            if exc.errno != errno.ENOTCONN:
+                raise
         self.assertTrue(self.read(client)["ok"])
         client = self.connect(ADMIN)
         client.sendall(b'{"v":1,"op"')

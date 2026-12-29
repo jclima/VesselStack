@@ -29,7 +29,8 @@ def installed_helpers():
 class RestoreHelperListTests(unittest.TestCase):
     def shell(self, body):
         script = ('set -euo pipefail\nSYSTEM_ROOT=/x\nSYSTEMD_DIR=/x/etc/systemd/system\nSBIN_DIR=SBIN_DIR\n'
-                  'LIBEXEC_DIR=LIBEXEC_DIR\n' + function("restore_known_units") + function("restore_helper_map")
+                  'LIBEXEC_DIR=LIBEXEC_DIR\nAGENT_STORE=/x/var/lib/vesselstack-agent-write/proposals.sqlite\n' +
+                  function("restore_known_units") + function("restore_helper_map")
                   + function("restore_external_candidates") + body)
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
 
@@ -47,6 +48,7 @@ class RestoreHelperListTests(unittest.TestCase):
         candidates = set(self.shell("restore_external_candidates\n").splitlines())
         for _, folder, name, _ in helpers:
             self.assertIn(f"{folder}/{name}", candidates)
+        self.assertIn("/x/var/lib/vesselstack-agent-write/proposals.sqlite", candidates)
 
 
 class RestoreHelperSyncTests(unittest.TestCase):
