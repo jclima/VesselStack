@@ -12,7 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "boat-chat"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app
+from owner_fixtures import isolate
 
 QUESTION = "when is my next engine maintenance?"
 TREE = {"propulsion": {"port": {"runTime": {"value": 4363200, "timestamp": "2026-12-23T14:10:00Z"}}}}
@@ -24,7 +26,7 @@ class Sources(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        db = Path(folder.name) / "store.sqlite3"
+        db = isolate(self, folder.name)
         self.run_rows = [{"running": "1440", "total": "2000"}]
         self.tree = TREE
         for patcher in (

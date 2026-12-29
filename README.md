@@ -232,9 +232,11 @@ older copy in place. If the copy cannot finish, Boat Chat still answers, shows
 maintenance as unavailable and tries again at its next start. A
 new optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
 service user can write, without spaces.
-Existing `boat_owner.sqlite` files are upgraded additively for engine-hour meters
-and repeating maintenance fields. Existing tasks, imports, snapshots, backups
-and restore operations are retained.
+When VesselStack opens an existing `boat_owner.sqlite`, it adds the engine-hour
+meter table and the repeating-maintenance fields in place. It keeps the tasks
+and readings already there, and older owner snapshots remain readable for
+recovery; it does not silently recreate missing extension data after a marked
+migration. Existing imports, backups and restore operations are retained.
 
 **Verify**
 
