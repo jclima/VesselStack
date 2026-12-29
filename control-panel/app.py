@@ -53,7 +53,7 @@ try:
     from common.setting_choices import FIELD_CHOICES
 except ImportError:  # An older installed tree without the module still starts; settings fall back to plain text boxes.
     FIELD_CHOICES = {}
-from common import apps_catalog as apps_catalog_module, gateway, port_plan, env_file
+from common import apps_catalog as apps_catalog_module, container_inventory, gateway, port_plan, env_file
 
 APP_GRANTS = gateway.Grants()
 
@@ -1705,7 +1705,7 @@ def describe_component(name: str, kind: str, enabled: bool, state: str) -> dict[
     return item
 
 
-def component_status() -> list[dict[str, Any]]:
+def component_status(*, containers_only: bool = False) -> list[dict[str, Any]]:
     vessel = parse_env(VESSEL_ENV)
     disabled = disabled_components(vessel)
     compose_state: dict[str, str] = {}
@@ -1765,6 +1765,8 @@ def component_status() -> list[dict[str, Any]]:
             if version is not None:
                 item["configured_version"] = version
         components.append(item)
+    if containers_only:
+        return components
     if signalk_mode == "existing":
         try:
             existing = discover_signalk(vessel)
@@ -1818,6 +1820,25 @@ def addon_status() -> dict[str, dict[str, Any]]:
     except (TypeError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# Docker stats samples for about a second. Never stack these up on a small Pi.
+_CONTAINER_SAMPLE = threading.Lock()
+
+
+def container_snapshot() -> dict[str, Any]:
+    if not _CONTAINER_SAMPLE.acquire(blocking=False):
+        raise RuntimeError("A sample is already in progress")
+    try:
+        settings = parse_env(VESSEL_ENV)
+        components = component_status(containers_only=True)
+        result = container_inventory.snapshot(settings, components, command_output)
+        if install_in_progress(ROOT):
+            for row in result["containers"]:
+                row["actions"] = []
+        return result
+    finally:
+        _CONTAINER_SAMPLE.release()
 
 
 def apps_catalog() -> dict[str, Any]:
@@ -3277,6 +3298,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self.send_json(200, payload)
             elif path == "/api/boat-status":
                 self.send_json(200, BOAT_STATUS_CACHE.get(read_boat_status))
+            elif path == "/api/containers":
+                try:
+                    inventory = container_snapshot()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    self.send_json(503, {"error": "Couldn’t check containers. Wait a moment and refresh."})
+                    return
+                self.send_json(200, inventory)
             elif path == "/api/apps":
                 catalog = apps_catalog()
                 cfg = gateway.configuration()

@@ -86,6 +86,8 @@ This installation flow is included in 0.17.0.
 
 Dockge lets you create your own Docker Compose projects. Anyone who controls Dockge can control the whole boat computer through the Docker socket, including VesselStack settings and data. A separate folder helps avoid mistakes but provides no security isolation. Use a separate host if you need isolation. Do not import VesselStack’s generated Compose project, run custom projects during managed changes to the same resources, or share administrator access.
 
+If Dockge shows “This stack is not managed by Dockge”, open **Control Panel → [Containers](CONTROL_PANEL.md#containers)** to see the individual services. Keep the VesselStack projects under VesselStack’s control so updates and recovery work as expected.
+
 With secure app access ready, use **Apps → App Store → Advanced → Dockge → Details → Install**. The Control Panel asks for the current panel passphrase and an explicit, unchecked consent: **I allow Dockge to control the whole boat computer.** If the install action is unavailable, follow the secure app access guidance above and set a panel passphrase under **Settings → Sign-in**. No SSH tunnel is needed for this flow. VesselStack requires Docker Engine 28 or later and the verified Dockge image; include Dockge in an offline bundle before leaving internet coverage.
 
 When installation succeeds, select **Set up Dockge**. Dockge opens through the secure gateway so its native first-run screen can create the first administrator. Use a new password that is different from the Control Panel password. If you close the tab or the handoff is interrupted, return to **Apps → Installed → Dockge → Open** and enter the panel passphrase again.

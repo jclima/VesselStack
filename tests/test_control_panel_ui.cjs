@@ -6,6 +6,7 @@ const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
 const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote };';
+const sourceWithContainers = source.replace('scheduleNote };', 'scheduleNote, containerCard, renderContainers, loadContainers, containerEvents };');
 const nodes = new Map();
 
 // A promise that never settles would end the run early with status 0, so require reaching the end.
@@ -39,6 +40,7 @@ const makeNode = () => ({
   querySelector() { return null; }, querySelectorAll() { return []; }, isConnected: true, children: [], replaceChildren(...items) { this.children = items; },
 });
 const node = (id) => nodes.get(id) || nodes.set(id, makeNode()).get(id);
+node('#containers').hidden = true;
 const fields = {};
 const formControls = [];
 const clearBoxes = [];
@@ -88,7 +90,7 @@ const context = {
   fetch: (...args) => fetchImpl(...args),
 };
 vm.createContext(context);
-vm.runInContext('const scheduleNote = () => "";\n' + source, context);
+vm.runInContext('const scheduleNote = () => "";\n' + sourceWithContainers, context);
 vm.runInContext('this.__renderFirstDisplayCommand = renderFirstDisplayCommand;', context);
 const ui = context.__ui;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -178,7 +180,7 @@ assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"
 assert.match(appSource, /input\.value === word/);
 assert.match(appSource, /VESSELSTACK_BACKUP_TIME/);
 assert.match(appSource, /item\.restorable === true/);
-assert.match(appSource, /\["displays", "equipment", "setup", "apps", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
+assert.match(appSource, /\["displays", "equipment", "setup", "apps", "containers", "backups", "settings", "updates", "maintenance"\]\.includes\(requestedTab\)/, 'deep links include every shell destination');
 assert.match(html, /data-app-view="installed"[^>]*>Installed/);
 assert.match(html, /data-app-view="store"[^>]*>App Store/);
 assert.match(appSource, /\/api\/apps\/plan/); assert.match(appSource, /\/api\/apps\/\$\{encodeURIComponent\(id\)\}\/details/);
@@ -686,6 +688,42 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await ui.applyConfiguration(); await tick();
     assert.equal(requests[2][0], '/api/action');
     assert.equal(node('#savebar').hidden, true);
+  }
+
+  // A service name must never authorize controls on an unrelated project.
+  {
+    const saved = ui.state.containers;
+    const svc = { id: 'grafana', label: 'Grafana', name: 'vesselstack-grafana', group: 'core',
+      state: 'running', health: 'healthy', actions: ['stop', 'restart', 'update'], uptime_seconds: 3600,
+      memory_mb: 16, cpu_percent: 0, restarts: 0, image: 'example/grafana:1' };
+    const addon = { ...svc, label: 'Dockge', id: 'dockge', group: 'addon', name: 'vesselstack-addon-dockge' };
+    const custom = { ...svc, name: 'custom', label: '<unsafe>', group: 'other', state: 'exited', health: null };
+    const disabled = { ...svc, name: 'disabled', state: 'exited', health: null, disabled: true };
+    const unhealthy = { ...svc, name: 'unhealthy', state: 'running', health: 'unhealthy' };
+    ui.state.containers = { ...saved, items: [svc, addon, custom, disabled, unhealthy], refreshedAt: '2026-01-01T00:00:00Z',
+      expanded: new Set([svc.name, addon.name, custom.name]), events: new Map() };
+    ui.renderContainers();
+    const html = node('#containers-list').innerHTML;
+    assert.match(html, /1h 0m/);
+    assert.match(html, /16 MB/);
+    assert.match(html, /0% CPU/);
+    assert.match(html, /Check recent events/);
+    assert.match(html, /Change version/);
+    assert.match(html, /&lt;unsafe&gt;/);
+    assert.doesNotMatch(ui.containerCard(custom), /data-container-action|data-container-events|<unsafe>/);
+    assert.doesNotMatch(ui.containerCard(addon), /data-container-action/);
+    ui.state.containers.filter = 'attention';
+    ui.renderContainers();
+    assert.match(node('#containers-list').innerHTML, /Unhealthy/);
+    assert.doesNotMatch(node('#containers-list').innerHTML, /Dockge|vesselstack-grafana|Stopped/);
+    ui.state.containers.filter = 'all';
+    ui.state.containers.query = 'DOCK';
+    ui.renderContainers();
+    assert.match(node('#containers-list').innerHTML, /Go to Apps/);
+    assert.doesNotMatch(node('#containers-list').innerHTML, /vesselstack-grafana/);
+    ui.state.containers.stale = true;
+    assert.doesNotMatch(ui.containerCard(svc), /data-container-action/);
+    ui.state.containers = saved;
   }
 
   // ---- components: names, statuses, menu, configure -----------------------
