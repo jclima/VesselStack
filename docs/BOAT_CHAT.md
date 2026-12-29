@@ -250,7 +250,7 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & j
   **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
   trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form. In the unreleased code, if **Boat Hub** cannot read Signal K for AIS, it
+  inline note form. In version 0.21.1, if **Boat Hub** cannot read Signal K for AIS, it
   says so in one sentence. The technical detail goes to the Boat Chat log
   (`sudo journalctl -u vesselstack-chat.service`), without credentials.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
