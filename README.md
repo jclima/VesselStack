@@ -685,6 +685,8 @@ signed tag and `origin/main` with:
 Verification checks both SHA-256 files and compares the archive contents and
 pinned installer with the signed tag. CI creates a draft release only; do not
 promote it until the release checks in [Development](docs/DEVELOPMENT.md) pass.
+The CI `test` job may run for up to 75 minutes; see
+[Developer validation](docs/REFERENCE.md#developer-validation).
 
 Preview delivery to an existing older Pi without connecting to it. With no
 action flag, the helper verifies the stable release and makes no SSH connection:
