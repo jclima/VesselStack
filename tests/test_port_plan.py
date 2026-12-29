@@ -91,7 +91,7 @@ class PortPlanTests(unittest.TestCase):
         self.assertIn("AIS_ENABLE=false", output)
         self.assertIn("retry", output)
         self.assertNotIn("both ports", output)
-        self.assertEqual(output.count("another copy may already be installed"), 1)
+        self.assertEqual(output.count("Another copy may already be installed"), 1)
 
     def test_recovery_metadata_covers_toggleable_apps_core_apps_and_unknown_listeners(self):
         ais = port_plan.recovery_metadata("ais-catcher", "duplicate")

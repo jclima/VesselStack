@@ -63,6 +63,8 @@ Before an install or update, VesselStack checks the TCP ports its services need.
 - If you already run AIS-catcher or Node-RED separately, choose **Review settings** to turn off VesselStack’s copy. At a terminal, set `AIS_ENABLE=false` or `NODERED_ENABLE=false` in the settings file. For an existing Signal K server, select **existing** (`SIGNALK_MODE=existing`) and check its URL.
 - For another copy of a core app, choose **Review Apps** to check which copy to keep. If VesselStack cannot identify the listener or suggest a safe change, run `sudo ss -ltnp` on the boat computer to see what is listening.
 
+Duplicate alerts are grouped by service. AIS-catcher can report both its web and data listeners, but one duplicate alert is enough. Both listeners do not need to be occupied.
+
 The same review options appear when an update fails these checks. Opening a review leaves settings and services untouched. Save any changes you choose, then retry the update.
 
 The interactive choice requires a Control Panel that includes this feature. On a fresh install or when upgrading from an older panel, the installer reports the affected setting and a suggested value when available. Port checks do not reserve sockets. [How port checks work](docs/CONTROL_PANEL.md#port-conflicts)

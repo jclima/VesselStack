@@ -115,7 +115,7 @@ def main() -> int:
             continue
         if row["kind"] == "duplicate":
             seen_duplicates.add(row["service"])
-            message = "another copy may already be installed. Check which copy to keep before continuing."
+            message = "Another copy may already be installed. Check which copy to keep before continuing."
         elif row["suggested"]:
             message = f"Try {row['key']}={row['suggested']} in Settings, then retry."
         else:
