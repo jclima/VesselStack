@@ -223,6 +223,16 @@ assert.equal(menu.inside, items);
 """
         subprocess.run(["node", "-e", script], check=True)
 
+    def test_trips_and_jobs_cards_stay_in_one_column(self) -> None:
+        # Every rule counts, including later ones that would win and those in media queries.
+        rules = re.findall(r"\.insights-content\s*\{([^}]*)\}", STYLES)
+        columns = [value.strip() for rule in rules for value in re.findall(r"grid-template-columns\s*:\s*([^;]+)", rule)]
+        self.assertTrue(columns)
+        for value in columns:
+            self.assertIn(value, {"1fr", "minmax(0,1fr)"})
+        # The dialog itself sets the width and scrolls; no older panel rules on top of it.
+        self.assertNotRegex(STYLES, r"\.(?:insights|capabilities)-panel\b")
+
 
 if __name__ == "__main__":
     unittest.main()

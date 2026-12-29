@@ -1125,6 +1125,7 @@ async function loadInsights() {
     const maintenance=hubCard(`Maintenance jobs · ${data.maintenance_counts?.open || 0} open${data.maintenance_counts?.overdue ? ` · ${data.maintenance_counts.overdue} overdue` : ""}`); const list=document.createElement("ul"); list.className="maintenance-list";
     const maintenanceError=document.createElement("p"); maintenanceError.className="form-error"; maintenanceError.setAttribute("role","alert"); maintenanceError.hidden=true;
     const showMaintenanceError=(error)=>{ maintenanceError.textContent=`Could not save: ${error.message}`; maintenanceError.hidden=false; if (error.status === 401) addConnectButton(maintenanceError); };
+    const engines=data.engines || [];
     if (!data.maintenance?.length) { const empty=document.createElement("li"); empty.className="empty-state"; empty.textContent="No maintenance tasks yet."; list.appendChild(empty); }
     [...(data.maintenance || [])].sort((a,b)=>(DUE_ORDER[a.due_status] ?? 3)-(DUE_ORDER[b.due_status] ?? 3) || String(a.due_date || "9999").localeCompare(String(b.due_date || "9999"))).forEach((task)=>{
       const row=document.createElement("li"); row.className="maintenance-row"; row.dataset.due=task.due_status;
@@ -1151,12 +1152,18 @@ async function loadInsights() {
       });
       row.append(check,copy,edit); list.appendChild(row);
     });
-    const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task"; addForm.append(title,due,add);
-    addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
+    const addForm=document.createElement("form"); addForm.className="maintenance-form"; const title=document.createElement("input"); title.required=true; title.placeholder="New maintenance task"; title.setAttribute("aria-label","New maintenance task"); const due=document.createElement("input"); due.type="date"; due.setAttribute("aria-label","Due date (optional)"); const add=document.createElement("button"); add.type="submit"; add.textContent="Add task";
+    const more=document.createElement("details"); const summary=document.createElement("summary"); summary.textContent="Engine hours and service interval (optional)"; const addSchedule=scheduleFields(engines); more.append(summary,addSchedule.box); addForm.append(title,due,add,more);
+    addForm.addEventListener("submit",async(event)=>{event.preventDefault(); maintenanceError.hidden=true; add.disabled=true; try { await saveMaintenance({title:title.value,due_date:due.value,...addSchedule.values()}); } catch(error) { showMaintenanceError(error); add.disabled=false; }});
+    if (maintenanceNotice) { const notice=document.createElement("p"); notice.className="empty-state"; notice.setAttribute("role","status"); notice.textContent=maintenanceNotice; maintenance.appendChild(notice); maintenanceNotice=""; }
     if (data.maintenance_available === false || !Array.isArray(data.maintenance)) {
       maintenance.querySelector("h3")?.replaceChildren("Maintenance jobs · unavailable");
       const unavailable=document.createElement("p"); unavailable.className="form-error"; unavailable.setAttribute("role","alert"); unavailable.textContent=data.maintenance_message || "Maintenance records cannot be opened right now, so tasks are not shown and cannot be saved. See Boat Chat's recovery steps."; maintenance.appendChild(unavailable);
-    } else maintenance.append(list,addForm,maintenanceError);
+    } else {
+      maintenance.append(list,addForm);
+      engines.filter((engine)=>engine.source !== "signalk").forEach((engine)=>maintenance.appendChild(meterForm(engine,showMaintenanceError)));
+      maintenance.appendChild(maintenanceError);
+    }
     insightsContent.append(maintenance,trip,ais,position);
   } catch(error) { insightsContent.textContent=`Trips and jobs are unavailable: ${error.message}`; if (error.status === 401) addConnectButton(insightsContent); }
 }

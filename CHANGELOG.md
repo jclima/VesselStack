@@ -9,6 +9,21 @@ No unreleased changes.
 
 ## 0.21.1 - 2026-12-29
 
+### Fixed
+
+- **Maintenance schedules in Trips & jobs.** A merge had dropped parts of this
+  page. **Edit** opens a task again. You can set a schedule when you add a task,
+  enter engine hours and see what a recorded service saved. The page is one
+  column again.
+  - **Operational impact:** none. No setting or stored data changes.
+  - **Verify:** with fictional data, open **Trips & jobs**, edit a task and add
+    one with a service interval.
+  - **Rollback:** the installer refuses downgrades. Follow
+    [Rollback](docs/UPDATING.md#rollback). On the older release, ticking a
+    repeating task closes it for good.
+- **Large replies.** The error for an oversized reply names the server again
+  in every case.
+
 ### Highlights
 
 - See running and stopped containers in **More → Containers**.

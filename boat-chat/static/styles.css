@@ -289,9 +289,6 @@ h2 {
 #capabilities-content { padding:0 16px 16px; }
 #insights-dialog { width:min(850px, calc(100vw - 16px)); max-width:calc(100vw - 16px); }
 .insights-content { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; padding:14px; overflow-wrap:anywhere; }
-.capabilities-panel { min-width:min(700px,92vw); padding:18px; }
-.insights-panel { max-height:86vh; overflow:auto; padding:18px; }
-.insights-content { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; }
 .hub-card { border:1px solid var(--border); border-radius:10px; padding:14px; background:var(--panel-soft); }
 .hub-card h3 { margin:0 0 10px; }
 .maintenance-list { display:grid; gap:7px; margin:0; padding:0; list-style:none; }
@@ -318,7 +315,6 @@ h2 {
 .schedule-fields label, .task-form label, .meter-form label { display:grid; gap:4px; min-width:0; font-size:13px; }
 .meter-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; align-items:end; margin-top:12px; }
 .meter-form p { grid-column:1 / -1; }
-.trip-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .empty-state { color:var(--muted); }
 .radar { display:block; width:100%; max-width:260px; margin:0 auto; color:var(--accent-strong); background:var(--panel); border:1px solid var(--border); border-radius:50%; }
 .ais-list { margin:10px 0 0; padding-left:20px; color:var(--muted); }

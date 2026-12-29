@@ -106,7 +106,91 @@ async function show(extra) {
 }
 const buttons = element => element.all(c => c.tagName === 'BUTTON').map(b => b.textContent);
 
+// Boat Hub maintenance, all fictional.
+const hubTask = {id: 7, title: 'Fictional oil change', due_date: '2030-05-01', notes: 'Fictional note', completed: false,
+  due_status: 'scheduled', engine: 'port', interval_hours: 100, interval_days: 365, last_done_date: '2029-05-01',
+  last_done_hours: 400, due_hours: null};
+const SCHEDULE = ['engine', 'interval_hours', 'interval_days', 'last_done_date', 'last_done_hours', 'due_hours'];
+const hubEngines = [{id: 'port', label: 'Port engine', hours: 450, source: 'meter', estimate: false, read_label: '1 May'},
+  {id: 'starboard', label: 'Starboard engine', hours: 460, source: 'signalk', read_label: '1 May'}];
+async function hub(extra = {}) {
+  const app = boot(); await settle();
+  app.replies['/api/insights'] = () => ({body: {status: status(), alerts: [], maintenance: [{...hubTask}], maintenance_available: true,
+    maintenance_counts: {open: 1, overdue: 0}, ais: {targets: []}, engines: hubEngines, ...extra}});
+  await app.ui.loadInsights();
+  app.content = app.node('#insights-content');
+  app.find = match => app.content.all(match);
+  app.one = (match, what) => { const found = app.find(match); assert.equal(found.length, 1, what); return found[0]; };
+  app.posts = url => app.requests.filter(r => r.url === url && r.init.method === 'POST').map(r => JSON.parse(r.init.body));
+  return app;
+}
+const field = (form, text) => {
+  const label = form.all(c => c.tagName === 'LABEL' && c.children[0].textContent === text);
+  assert.equal(label.length, 1, `one "${text}" field`);
+  return label[0].children[1];
+};
+const byClass = name => c => c.classList.contains(name);
+
 const tests = {
+  async 'Edit opens a task with its schedule and saves every field'() {
+    const app = await hub();
+    await app.one(c => c.attrs['aria-label'] === 'Edit task: Fictional oil change', 'one Edit button').fire('click');
+    const form = app.one(byClass('task-form'), 'the edit form');
+    assert.equal(field(form, 'Engine').value, 'port');
+    assert.equal(field(form, 'Service interval (engine hours)').value, 100);
+    field(form, 'Task').value = 'Fictional oil and filter';
+    field(form, 'Service interval (days)').value = '180';
+    field(form, 'Due at (engine hours)').value = '500';
+    await form.fire('submit'); await settle();
+    const [body, more] = app.posts('/api/maintenance');
+    assert.equal(more, undefined);
+    assert.equal(body.id, 7);
+    assert.equal(body.title, 'Fictional oil and filter');
+    assert.deepEqual(SCHEDULE.map(key => String(body[key])), ['port', '100', '180', '2029-05-01', '400', '500']);
+    assert.deepEqual([body.due_date, body.notes], ['2030-05-01', 'Fictional note']);
+  },
+  async 'a new task can carry an engine-hour schedule'() {
+    const app = await hub({maintenance: []});
+    const form = app.one(byClass('maintenance-form'), 'the add form');
+    const more = form.all(c => c.tagName === 'DETAILS');
+    assert.equal(more.length, 1, 'the optional schedule section');
+    assert.match(more[0].textContent, /Engine hours and service interval \(optional\)/);
+    form.all(c => c.attrs['aria-label'] === 'New maintenance task')[0].value = 'Fictional impeller';
+    field(more[0], 'Engine').value = 'starboard';
+    field(more[0], 'Service interval (engine hours)').value = '250';
+    await form.fire('submit'); await settle();
+    const [body] = app.posts('/api/maintenance');
+    assert.equal(body.title, 'Fictional impeller');
+    assert.deepEqual(SCHEDULE.map(key => body[key]), ['starboard', '250', '', '', '', '']);
+  },
+  async 'engine hours are asked for only where Signal K does not give them'() {
+    const app = await hub();
+    const form = app.one(byClass('meter-form'), 'one hour meter form, for the port engine');
+    field(form, 'Port engine hour meter').value = '455';
+    field(form, 'Read on').value = '2030-04-02';
+    await form.fire('submit'); await settle();
+    assert.deepEqual(app.posts('/api/maintenance/meter'), [{engine: 'port', hours: '455', read_date: '2030-04-02'}]);
+    const unavailable = await hub({maintenance: [], maintenance_available: false});
+    assert.equal(unavailable.find(byClass('meter-form')).length, 0, 'no saving while records are unavailable');
+  },
+  async 'recording a service asks for the hours and says what was recorded, once'() {
+    const app = await hub();
+    app.replies['/api/maintenance'] = () => app.posts('/api/maintenance').length === 1
+      ? {status: 409, body: {error: 'Enter the engine hours at this service.', needs_hours: true}}
+      : {body: {task: {...hubTask}, recorded: {date: '2030-04-02', hours: 455}}};
+    const check = app.one(c => c.attrs['aria-label'] === 'Mark done: Fictional oil change', 'one tick box');
+    check.checked = true; await check.fire('change'); await settle();
+    const form = app.one(byClass('task-form'), 'the hours form');
+    field(form, 'Engine hours at this service').value = '455';
+    await form.fire('submit'); await settle();
+    const bodies = app.posts('/api/maintenance');
+    assert.deepEqual(bodies.map(b => [b.id, b.completed, b.completion_hours]), [[7, true, undefined], [7, true, '455']]);
+    const notices = () => app.find(c => c.attrs.role === 'status' && /Recorded Fictional oil change/.test(c.textContent));
+    assert.equal(notices().length, 1, 'the service recorded notice');
+    assert.equal(notices()[0].textContent, 'Recorded Fictional oil change as done on 2030-04-02 at 455 engine hours. It stays open for the next service. Use Edit to correct this.');
+    await app.ui.loadInsights();
+    assert.equal(notices().length, 0, 'shown once');
+  },
   async 'browser alerts follow what is new or worse, not a changing number'() {
     const app = await show();
     const sent = [];
