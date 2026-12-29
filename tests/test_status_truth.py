@@ -424,6 +424,15 @@ class LimitTests(unittest.TestCase):
         self.assertNotIn("sensor.sample", str(caught.exception))
         with mock.patch.object(app.urllib.request, "urlopen", return_value=Response(b'{"ok": true}')):
             self.assertEqual({"ok": True}, app.http_get_json("http://boat.invalid/x"))
+        # The privacy readers set a deadline; the message there names the server too.
+        opener = mock.Mock(open=lambda *a, **k: Response(b'"123456789"'))
+        deadline = app._HTTP_GET_END.set(app.time.monotonic() + 30)
+        self.addCleanup(app._HTTP_GET_END.reset, deadline)
+        with mock.patch.object(app, "MAX_JSON_RESPONSE_BYTES", 8), \
+                mock.patch.object(app.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "boat.invalid:8123 is larger than") as caught:
+                app.http_get_json("http://boat.invalid:8123/api/states/sensor.sample")
+        self.assertNotIn("sensor.sample", str(caught.exception))
 
 
 class BatteryCardTests(unittest.TestCase):

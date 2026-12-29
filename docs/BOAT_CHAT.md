@@ -239,20 +239,12 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & j
   **Position age not reported** when a time is missing, unreadable or in the future. It also shows
   the age of the saved readings. If maintenance records cannot be read, it says so
   instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
+  In the unreleased code, if Boat Chat cannot read Signal K for AIS, **Trips & jobs** says so in
+  one sentence. The technical detail goes to the Boat Chat log
+  (`sudo journalctl -u vesselstack-chat.service`), without credentials.
   **Questions** lists what Boat Chat can
   do. Under each answer, **Helpful** records feedback. **Not right** asks
   whether something is missing or wrong, with an optional note.
-  Explain, Diagnose and Checklist. **Ask** sends, **Cancel** stops a running request (requests
-  time out after 3 minutes), and **Clear** is a two-step action that confirms before it clears
-  the conversation.
-
-- **More** holds **Connect** or **Manage connection**, **Boat Hub**, **Questions**, **About** and
-  **Settings**. **Boat Hub** shows safety, trip, position and maintenance at a glance, and the
-  trip report downloads as `vesselstack-trip-<date>.txt`. **Questions** lists what Boat Chat can
-  do. Under each answer, **Helpful**, **Incomplete** and **Wrong** record feedback, with an
-  inline note form. In the unreleased code, if **Boat Hub** cannot read Signal K for AIS, it
-  says so in one sentence. The technical detail goes to the Boat Chat log
-  (`sudo journalctl -u vesselstack-chat.service`), without credentials.
 - **About** keeps the VesselStack safety statement word for word, even when the page title is rendered with
   your boat name.
 - **Connect** lets you sign in. If you enter an **Access code**, it stays in
@@ -685,9 +677,11 @@ name, MMSI and call sign are then withheld even if you chose to share them.
 
 ### Maintenance schedule and engine hours
 
-Add tasks in Boat Chat under **Boat Hub**. Open **Engine hours and service
+Add tasks in Boat Chat under **Trips & jobs**. Open **Engine hours and service
 interval (optional)** to add an engine, an interval in engine hours or days, when
-it was last done, or the hours it is due at. **Edit** changes a saved task.
+it was last done, or the hours it is due at. **Edit** changes a saved task. For an
+engine whose hours do not come live from Signal K, the same page asks for its hour
+meter reading.
 
 Ask “when is my next engine maintenance?” Boat Chat answers from your tasks
 without an AI service. A task is **due soon** within 25 engine hours or 14 days.
@@ -696,7 +690,7 @@ Engine hours come from the first of these that exists:
 
 1. Signal K `runTime` for the engine.
 2. The last value Boat Chat saw from Signal K.
-3. Your own hour-meter reading, entered in Boat Hub, plus recorded running after
+3. Your own hour-meter reading, entered in **Trips & jobs**, plus recorded running after
    that day. The answer calls this an estimate.
 
 If Signal K reports more than 1 h less than before, Boat Chat keeps the last good
