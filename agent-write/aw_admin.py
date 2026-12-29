@@ -53,7 +53,9 @@ UNRECOGNISED = ("The automation %s was kept: VesselStack does not recognise it a
                 "Home Assistant what it switches.")
 READ_TRIES = 3
 READ_PAUSE = 1.0   # seconds between them
-CHILD_TIMEOUT = 90  # seconds: well above one read, three 10 s busy waits and the pauses between them
+# Seconds. A locked store takes at most three 10 s busy waits and the pauses between them (32 s), and one more
+# wait to record a `forget`. The Control Panel gives confirm-off, four reads, 300 s.
+CHILD_TIMEOUT = 70
 MAX_REPLY = 1 << 20
 ROW_ID = re.compile(r"[0-9a-f]{32}")
 KINDS = ("heater", "other")
@@ -238,6 +240,10 @@ def _child(owner, work, writing):
     """Never returns. Only the reply leaves it: a traceback could carry text from the store."""
     status = 1
     try:
+        # It must not outlive a caller that is killed: the default action of SIGALRM ends it.
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.alarm(CHILD_TIMEOUT)
         os.setsid()
         null = os.open(os.devnull, os.O_RDWR)
         for descriptor in (0, 1, 2):
@@ -703,6 +709,52 @@ def restore_prepare(db):
               "there, and check every heater.", file=sys.stderr)
 
 
+def _objects(connection):
+    return sorted(connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall(), key=repr)
+
+
+def _staged(db):
+    """The store of a backup, told not to trust what its own schema names (older SQLite ignores that)."""
+    connection = sqlite3.connect(_uri(db), uri=True, timeout=10)
+    try:
+        connection.execute("PRAGMA trusted_schema=OFF")
+    except sqlite3.Error:
+        connection.close()
+        raise
+    return connection
+
+
+def _check_objects(db):
+    """StoreError unless the store holds exactly what SCHEMA makes: a trigger, for one, could undo a latch."""
+    def read():
+        _regular(db)
+        reference = sqlite3.connect(":memory:")
+        try:
+            reference.executescript(aw_store.SCHEMA)
+            expected = _objects(reference)
+        finally:
+            reference.close()
+        connection = _staged(db)
+        try:
+            return _objects(connection) == expected
+        finally:
+            connection.close()
+
+    try:
+        expected = _retried(read, sqlite3.Error)
+    except sqlite3.Error:
+        expected = False
+    if not expected:
+        raise aw_store.StoreError("the proposal store does not hold what VesselStack makes")
+
+
+def _set_aside(db):
+    """Keep the damaged store and put an empty one in its place: no row, so no permit."""
+    _move_aside(db, _aside(db))
+    aw_store.Store(db).close()
+    return True
+
+
 def _prepare(db):
     """True if the store was damaged and an empty one took its place."""
     # A staged copy has no journal or log of its own. One found beside it is set aside unread.
@@ -710,12 +762,12 @@ def _prepare(db):
         if os.path.lexists(str(db) + suffix):
             os.rename(str(db) + suffix, "%s.unused-%d%s" % (db, int(time.time()), suffix))
     try:
+        _check_objects(db)  # before check_store: it writes, and anything added to the schema would run
         check_store(db)
     except aw_store.StoreError:
-        _move_aside(db, _aside(db))
-        aw_store.Store(db).close()  # an empty store takes the live one's place: no row, so no permit
-        return True
-    connection = sqlite3.connect(str(db), timeout=10)
+        return _set_aside(db)
+    connection = _staged(db)
+    heaters = []
     try:
         with connection:
             connection.execute("UPDATE proposals SET status='expired' WHERE status='pending'")
@@ -724,13 +776,16 @@ def _prepare(db):
             for ident, payload in connection.execute(
                     "SELECT id, payload_json FROM proposals WHERE status IN (%s)" % marks, aw_store.GUARDED).fetchall():
                 if json.loads(payload).get("target_kind") == "heater":
+                    heaters.append(ident)
                     connection.execute("UPDATE proposals SET latched_at=COALESCE(latched_at, ?), "
                                        "guard_note='restored' WHERE id=?", (time.time(), ident))
                     connection.execute("INSERT INTO events(at, proposal_id, op, peer_uid, outcome) "
                                        "VALUES(?,?,'latch',0,'restored')", (time.time(), ident))
+        latched = {row[0] for row in connection.execute(
+            "SELECT id FROM proposals WHERE latched_at IS NOT NULL AND status IN (%s)" % marks, aw_store.GUARDED)}
     finally:
         connection.close()
-    return False
+    return False if latched.issuperset(heaters) else _set_aside(db)
 
 
 def main(argv=None):

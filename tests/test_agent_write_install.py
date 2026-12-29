@@ -173,6 +173,158 @@ class StoreOwnerTests(AdminCase):
         aside = [name for name in os.listdir(str(self.state)) if ".unused-" in name]
         self.assertEqual([(self.state / name).read_bytes() for name in aside], [b"fictional planted journal"])
 
+    def heater_backup(self, *statements, pending=False):
+        """The store as a backup holds it, with a heater installed, then changed by statements."""
+        store = aw_store.Store(self.db)
+        heater = store.add_pending({"target_entity": rig.HEATER, "target_kind": "heater"}, {"fixed": []}, {}, {},
+                                   0)["id"]
+        store.transition(heater, "pending", "approved")
+        store.transition(heater, "approved", "applied")
+        if pending:
+            store.add_pending({"target_entity": "switch.third", "target_kind": "other"}, {"fixed": []}, {}, {}, 0)
+        store.close()
+        connection = sqlite3.connect(self.db)
+        with connection:
+            for statement in statements:
+                connection.execute(statement)
+        connection.close()
+        return heater
+
+    def prepared(self):
+        """(latched heater rows, all rows, set aside copies) after restore-prepare."""
+        code, _, err = self.run_admin("restore-prepare", "--db", self.db)
+        self.assertEqual(code, 0, err)
+        connection = sqlite3.connect(self.db)
+        self.addCleanup(connection.close)
+        found = connection.execute("SELECT count(latched_at), count(*) FROM proposals").fetchone()
+        aside = [name for name in os.listdir(str(self.state)) if ".damaged-" in name]
+        self.assertEqual("damaged" in err, bool(aside), err)
+        return found + (len(aside),)
+
+    UNLATCH = ("CREATE TRIGGER t AFTER UPDATE ON proposals WHEN NEW.latched_at IS NOT NULL BEGIN "
+               "UPDATE proposals SET latched_at=NULL WHERE id=NEW.id; END")
+
+    def test_a_normal_backed_up_store_is_latched_and_kept(self):
+        self.heater_backup()
+        self.assertEqual(self.prepared(), (1, 2, 0))
+
+    def test_a_backed_up_store_with_anything_added_is_set_aside_before_it_is_written(self):
+        added = {"trigger": (self.UNLATCH,),
+                 "trigger on expiry": ("UPDATE proposals SET expires_at=0 WHERE status='pending'",
+                                       "CREATE TRIGGER t AFTER UPDATE ON proposals BEGIN DELETE FROM proposals; END"),
+                 "view": ("CREATE VIEW v AS SELECT 1",),
+                 "index": ("CREATE INDEX extra ON events(at)",),
+                 "table": ("CREATE TABLE extra(n)",),
+                 "column": ("ALTER TABLE proposals ADD COLUMN extra TEXT",)}
+        for name, statements in added.items():
+            with self.subTest(name):
+                for left in os.listdir(str(self.state)):
+                    os.unlink(str(self.state / left))
+                aw_store.Store(self.db).close()
+                self.heater_backup(*statements, pending=name == "trigger on expiry")
+                before = Path(self.db).read_bytes()
+                self.assertEqual(self.prepared(), (0, 0, 1))
+                kept = [entry for entry in self.state.iterdir() if ".damaged-" in entry.name]
+                self.assertEqual([entry.read_bytes() for entry in kept], [before])
+
+    def test_a_heater_that_does_not_stay_latched_sets_the_store_aside(self):
+        self.heater_backup(self.UNLATCH)
+        with mock.patch.object(aw_admin, "_check_objects", lambda db: None):
+            self.assertEqual(self.prepared(), (0, 0, 1))
+
+    def test_a_child_does_not_outlive_a_killed_caller(self):
+        note = self.dir / "child"
+        program = ("import os, sys, time\n"
+                   "sys.path.insert(0, %r)\n"
+                   "import aw_admin\n"
+                   "aw_admin.CHILD_TIMEOUT = 2\n"
+                   "aw_admin._drop = lambda uid, gid: None\n"
+                   "def work():\n"
+                   "    with open(%r, 'w') as handle:\n"
+                   "        handle.write(str(os.getpid()))\n"
+                   "    time.sleep(60)\n"
+                   "aw_admin._in_child((os.getuid(), os.getgid()), work)\n") % (str(ROOT / "agent-write"), str(note))
+        caller = subprocess.Popen([sys.executable, "-B", "-c", program])
+        self.addCleanup(caller.wait)
+        self.addCleanup(caller.kill)
+        for _ in range(200):
+            if note.exists() and note.read_text():
+                break
+            time.sleep(0.05)
+        child = int(note.read_text())
+        caller.kill()
+        caller.wait()
+
+        def running():  # a zombie that nothing reaps has ended too
+            found = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True).stdout
+            return bool(found.strip()) and not found.strip().startswith("Z")
+
+        for _ in range(200):
+            if not running():
+                break
+            time.sleep(0.05)
+        self.assertFalse(running())
+
+    def test_a_store_that_is_not_a_file_stops_the_restore_before_anything_moves(self):
+        journal = self.dir / "journal"
+        for make in (os.mkdir, os.mkfifo):
+            with self.subTest(make.__name__):
+                if os.path.isfile(self.db):
+                    os.unlink(self.db)
+                elif os.path.isdir(self.db):
+                    os.rmdir(self.db)
+                make(self.db)
+                done = self.shell("agent_write_resnapshot '%s'" % journal, ["agent_write_resnapshot"])
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("is not a file", done.stderr)
+
+    def test_a_folder_in_place_of_a_journal_does_not_block_the_store(self):
+        kept = self.dir / "kept"
+        kept.mkdir()
+        (kept / "file").write_text("x")
+        os.mkdir(self.db + "-wal")
+        os.makedirs(self.db + "-journal/deeper")
+        os.symlink(str(kept), self.db + "-shm")
+        done = self.shell("python3() { :; }\nrestore_drop_store_leftovers journal \"$AGENT_STORE\"",
+                          ["restore_drop_store_leftovers"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(os.listdir(str(self.state)), ["proposals.sqlite"])
+        self.assertEqual((kept / "file").read_text(), "x")
+
+    def probe(self, before=""):
+        body = before + 'restore_probe_store_rename && echo PROBED || echo "REFUSED $restore_probe_error"'
+        done = self.shell(body, ["restore_probe_store_rename"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([name for folder in (self.dir, self.state) for name in os.listdir(str(folder))
+                          if name.startswith(".restore-probe")], [])
+        return done.stdout.strip()
+
+    def test_the_store_folder_is_probed_with_a_rename(self):
+        self.assertEqual(self.probe(), "PROBED")
+        # what a mount on the folder answers
+        refusing = self.dir / "refusing"
+        refusing.mkdir()
+        (refusing / "python3").write_text(
+            "#!%s\nimport errno, os, sys\n"
+            "def rename(*a, **k):\n    raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))\n"
+            "os.rename = rename\nsys.argv = sys.argv[sys.argv.index('-'):]\n"
+            "exec(compile(sys.stdin.read(), 'probe', 'exec'))\n" % sys.executable)
+        (refusing / "python3").chmod(0o755)
+        said = self.probe("PATH='%s':$PATH\n" % refusing)
+        self.assertTrue(said.startswith("REFUSED a file cannot be renamed"), said)
+        self.assertIn(os.strerror(18), said)
+        self.assertIn("unmount it", said)
+
+    def test_no_store_folder_needs_no_probe(self):
+        os.unlink(self.db)
+        os.rmdir(str(self.state))
+        done = self.shell('restore_probe_store_rename && echo PROBED', ["restore_probe_store_rename"])
+        self.assertEqual((done.returncode, done.stdout), (0, "PROBED\n"), done.stderr)
+
+    def test_the_probe_is_run_before_the_journal_is_written(self):
+        stack = CTL[CTL.index("\nrestore_stack() {"):]
+        self.assertLess(stack.index("! restore_probe_store_rename"), stack.index('restore_create_journal "$stage"'))
+
     def shell(self, body, functions):
         script = "set -u\nAGENT_STORE=%s\nSYSTEM_ROOT=%s\n" % (self.db, self.dir)
         script += "agent_admin() { '%s' -I -B '%s' \"$@\"; }\n" % (sys.executable, ROOT / "agent-write/aw_admin.py")

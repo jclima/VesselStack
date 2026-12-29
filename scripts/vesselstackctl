@@ -1556,10 +1556,14 @@ PY
 # it does: copy its store again once it has stopped, so a rollback does not lose a removal.
 agent_write_resnapshot() {
     local copy="$1/files/${AGENT_STORE#/}" suffix
-    if [ -L "$AGENT_STORE" ] || [ ! -f "$AGENT_STORE" ]; then
-        [ ! -L "$AGENT_STORE" ] && [ ! -e "$AGENT_STORE" ] ||
-            echo "WARN the proposal store is not a file, so it was not copied again. Check every heater after the restore." >&2
+    if [ -L "$AGENT_STORE" ]; then
+        echo "WARN the proposal store is not a file, so it was not copied again. Check every heater after the restore." >&2
         return 0
+    fi
+    [ -e "$AGENT_STORE" ] || return 0
+    if [ ! -f "$AGENT_STORE" ]; then  # nothing could be put in its place either
+        echo "The proposal store $AGENT_STORE is not a file. Move it away, check every heater, then restore again." >&2
+        return 1
     fi
     # A service that was killed leaves a hot journal, and the file alone is then half a change: recover it in
     # place before it is copied or replaced. A store too damaged for that does not block the restore.
@@ -7214,7 +7218,8 @@ restore_drop_store_leftovers() {
     local journal=$1 target=$2 suffix
     if [ "$target" != "$AGENT_STORE" ] || [ ! -d "${target%/*}" ]; then return 0; fi
     for suffix in -journal -wal -shm; do
-        rm -f -- "$target$suffix" || return 1
+        # Also a folder put there: it would block the restore. No trailing slash, so a link is not followed.
+        rm -rf -- "$target$suffix" || return 1
     done
     python3 -I "$journal/restore_journal.py" fsync-dir "${target%/*}"
 }
@@ -8203,6 +8208,46 @@ restore_probe_renames() {
     done
     rmdir -- "$probe" 2>/dev/null || true
     return "$rc"
+}
+# The proposal store is renamed from the folder above its own into it (restore_publish_externals and
+# restore_restore_externals). A mount on that folder, a bind mount of the same disk too, refuses that rename,
+# which would show only after the trees are swapped. So it is proved first with an empty file. The folder
+# belongs to the service user: the name it gets there is random and is not one seen before the rename, and no
+# link is followed. Fails with restore_probe_error.
+restore_probe_store_rename() {
+    local directory=${AGENT_STORE%/*}
+    restore_probe_error=''
+    [ -d "$directory" ] && [ ! -L "$directory" ] || return 0
+    restore_probe_error=$(python3 -I - "$directory" 2>&1 <<'PY'
+import os
+import secrets
+import signal
+import sys
+
+folder = sys.argv[1]
+source = os.path.join(os.path.dirname(folder), ".restore-probe-" + secrets.token_hex(16))
+target = ".restore-probe-" + secrets.token_hex(16)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGINT, signal.SIGTERM})  # cleanup always runs
+inside = made = None
+try:
+    inside = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.close(os.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    made = True
+    os.rename(source, target, dst_dir_fd=inside)
+except OSError as error:
+    print(error.strerror)
+    sys.exit(1)
+finally:
+    if made:
+        for name, descriptor in ((source, None), (target, inside)):
+            try:
+                os.unlink(name, dir_fd=descriptor)
+            except OSError:
+                pass  # renamed away, or changed by the owner of the folder
+PY
+) && return 0
+    restore_probe_error="a file cannot be renamed from ${directory%/*} into $directory: ${restore_probe_error:-unknown error}. If $directory is a separate mount (a bind mount too), unmount it and keep its files in that folder on the filesystem of ${directory%/*}"
+    return 1
 }
 # These units hold nothing open in ROOT or DATA. The Bluetooth proxies listen outside those directories.
 # vesselstack-firewall.service and vesselstack-firewall-early.service only load iptables rules (they
@@ -10277,7 +10322,7 @@ PY
             exit 1
         fi
     done
-    if ! restore_probe_renames "$stage" "$root" "$data"; then
+    if ! restore_probe_renames "$stage" "$root" "$data" || ! restore_probe_store_rename; then
         rm -rf -- "$stage"
         echo "Refusing to restore: $restore_probe_error. Nothing was changed." >&2
         exit 1

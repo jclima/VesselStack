@@ -43,6 +43,7 @@ GUARD_FIELDS = ("run_open", "on_seconds", "last_wall", "last_off", "off_fails", 
 BOOLEANS = ("run_open", "last_off", "off_failed")
 WORD = re.compile(r"[a-z_]{0,40}")
 
+# A change here must still accept the stores of earlier versions, also in aw_admin._check_objects.
 SCHEMA = """
 CREATE TABLE proposals(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
