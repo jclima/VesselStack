@@ -28,7 +28,7 @@ button:hover{border-color:var(--sea);background:var(--hover-bg)}
 button:disabled{color:var(--muted);border-color:var(--line);background:var(--panel-2);opacity:.75;cursor:not-allowed}
 button.primary{color:var(--on-sea);font-weight:700;background:var(--sea);border-color:var(--sea)}
 button.primary:hover{background:var(--sea-dark);border-color:var(--sea-dark)}
-button.primary:disabled{color:var(--muted);background:var(--panel-2);border-color:var(--line)}
+button.primary:disabled,button.danger.solid:disabled{color:var(--muted);background:var(--panel-2);border-color:var(--line)}
 button.danger{color:var(--red);border-color:var(--red)}
 button.danger.solid{color:var(--on-red);background:var(--red);font-weight:700}
 button.danger.solid:hover{filter:brightness(.92)}

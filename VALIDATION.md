@@ -255,9 +255,28 @@ any step fails.
     With the relay unreachable, the message must say the automation was kept.
 17. Check that another local user cannot open
     `/run/vesselstack-agent-write/`, and that Boat Chat still can propose.
-18. Only if every step passed, connect the real heater, with its own thermostat
+18. With the lamp as a heater and on, unplug its relay, then choose **Restart**
+    for Home Assistant in the Control Panel. Home Assistant must not restart, and
+    the panel must name the switch. Choose **Continue** and confirm that the
+    button works only after you tick the box. Plug the relay in again.
+19. After a run limit, unplug the relay and choose **Reset run limit**. It must
+    be refused. Plug the relay in again.
+20. Repeat step 15 (unplug the relay while the lamp is **on**) and wait 20
+    minutes. Then restart Home Assistant from the command line. The "cannot see
+    this heater" notification must return.
+21. With the lamp as a heater and on, unplug its relay. Choose **Stop all**,
+    then **Restart all**, then update a component and a release. None may run,
+    and each must name the switch. For the update, choose a backup option first
+    and confirm that **Continue** keeps it. Then plug the relay in, repeat one
+    update, and confirm that the lamp stays off until it ends and that
+    `vesselstack-agent-write.service` runs again. After **Stop all** it must stay
+    stopped until **Start all**.
+22. Only if every step passed, connect the real heater, with its own thermostat
     and cut-off, and repeat steps 8 to 14 while you watch.
-19. If any step fails, run `sudo vesselstackctl agent-write disable` and set
+    The rule for a temperature rule that was not filed as a heater (kept until
+    its switch reads off) is covered by automated tests only; it cannot be made
+    through the panel.
+23. If any step fails, run `sudo vesselstackctl agent-write disable` and set
     `AGENT_WRITE_LIMITED_LOADS="off"`.
 
 ## 0.19.1 release validation

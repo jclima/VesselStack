@@ -240,14 +240,16 @@ class Fixture(unittest.TestCase):
             return status, body, start
         status, _, start = post("absent")
         self.assertEqual(status, 202)
-        self.assertEqual(start.call_args.args[0], "update"); self.assertEqual(start.call_args.kwargs, {})
+        self.assertEqual(start.call_args.args[0], "update")
+        self.assertEqual(sorted(start.call_args.kwargs), ["after", "before", "retry"])  # the heater hold, no backup
+        self.assertNotIn("extra", start.call_args.kwargs)
         status, _, start = post({"mode": "mount_drive", "uuid": "AB12-CD34"})
         self.assertEqual(status, 202)
         self.assertEqual(start.call_args.kwargs["extra"], {"backup_mode": "mount_drive"})
         self.assertEqual(start.call_args.kwargs["before"]()[0][-2:], ["--uuid", "AB12-CD34"])
         status, _, start = post({"mode": "skip", "confirm": "install-without-backup"})
         self.assertEqual(start.call_args.kwargs["extra"], {"backup_mode": "skip", "backup_skipped": True})
-        self.assertEqual(start.call_args.kwargs["before"](), [])
+        self.assertFalse([step for step in start.call_args.kwargs["before"]() if "backup-drive" in step])  # no mount
         for bad in ({"mode": "skip"}, {"mode": "mount_drive", "uuid": "../x"}, {"mode": "nope"}):
             status, _, start = post(bad)
             self.assertEqual(status, 400)

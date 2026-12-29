@@ -5,6 +5,51 @@ Semantic Versioning.
 
 ## Unreleased
 
+Heater safety for approved changes (heater approvals stay off by default). Not
+tested on a real heater, Home Assistant installation or Pi.
+
+- A temperature rule that was not filed as a heater is deleted only after its
+  switch reads off. Until then it keeps sending off, alarms and holds.
+- Where changes were never turned on, Stop, Restart and updates check nothing.
+  A write service that is turned off is never started.
+- Alarms repeated because Home Assistant returned are sent at most every 5
+  minutes. A lost heater shows the `forget` command in the Control Panel.
+- **Reset run limit** is refused unless the switch reads exactly `off`, and no
+  longer clears a "cannot see this heater" or "did not switch off" alarm.
+- In the Control Panel, **Stop** and **Restart** for Home Assistant, **Stop
+  all**, **Restart all** and every update wait until every heater is confirmed
+  off. Otherwise the action does not run, the write service runs again and you
+  can continue after ticking that you checked the heater or switched it off at
+  the breaker. After a passed check the write service stays stopped until the
+  action is over. **Backup**, **Apply**, **Reinstall & start** and the command
+  line only warn. New: `sudo vesselstackctl agent-write confirm-off` (exit 40
+  when not confirmed).
+- Both heater alarms are sent again after Home Assistant comes back and every
+  15 minutes while they hold.
+- `forget --damaged-store` lists every VesselStack automation it keeps,
+  including ones it does not recognise.
+- Restore and rollback no longer let an old SQLite journal change the proposal
+  store. A store that only needs its journal replayed, or one busy read, is not
+  treated as damaged.
+- More sensor names and the spelling `celcius` count as temperature. A rule on
+  such a sensor that was not filed as a heater is now **removed** after the
+  upgrade. File it as a heater again.
+
+**Operational impact:** those actions can be held. With approved changes on, a
+heater is off and Boat Chat cannot propose a change while one of them runs. A
+folder or component update stops the write service before its own checks and
+downloads.
+**Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
+steps 18 to 21, with a lamp.
+**Rollback:** the installer refuses downgrades, so restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback). The older release
+has none of these checks. The restore can put back a misfiled rule that was
+removed after the update, with changes turned off, so nothing from VesselStack
+watches it. If it switches a heater, cut the power at the breaker before you
+restore, then delete that automation in Home Assistant.
+
+### Documentation
+
 - **0.21.1 documentation.** Released features are no longer called unreleased,
   and rollback steps restore the pre-update backup.
   - **Operational impact:** none. Documentation only.
