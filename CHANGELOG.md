@@ -57,6 +57,23 @@ restore, then delete that automation in Home Assistant.
     [Rollback](docs/UPDATING.md#rollback).
   - **Rollback:** revert this documentation change.
 
+### Security: the proposal store is no longer opened as root
+
+`vesselstackctl agent-write`, restore, rollback and the installer read and
+changed the write service's proposal store as root, in a folder that the write
+service's own account can write. Someone who already had control of that account
+could make root delete or change a file outside the folder. 0.21.1 has this too,
+through `agent-write forget`. Root now works on the store as the account that
+owns the folder, and does not follow a link there. Exit codes are unchanged.
+
+**Operational impact:** a store that is a link, or that the write service's own
+account cannot read, now counts as unreadable.
+**Verify:** run `tests/test-agent-write-linux.sh` as root in a disposable Linux
+container; it checks this. `sudo vesselstackctl doctor` only checks that the
+service runs.
+**Rollback:** restore the verified pre-update backup. The older release has the
+problem again.
+
 ## 0.21.1 - 2026-12-29
 
 ### Fixed

@@ -1284,7 +1284,7 @@ agent_admin() { python3 -I -B "$ROOT/agent-write/aw_admin.py" "$@"; }
 # listed (id, switch). 2: it cannot be told. $1 = the exit status of a service that was just stopped, else empty.
 agent_write_unconfirmed() {
     local status=${1:-} unconfirmed heaters
-    if [ ! -e "$AGENT_STORE" ]; then  # a service that did not stop cleanly may have had a store: it cannot be told
+    if [ ! -e "$AGENT_STORE" ] && [ ! -L "$AGENT_STORE" ]; then  # a service that did not stop cleanly may have had a store: it cannot be told
         case "$status" in ""|0|empty) return 0 ;; esac
         return 2
     fi
@@ -1358,7 +1358,7 @@ agent_write_list_heaters() {
 agent_write_release_check() {
     local tree=$1 found
     [ ! -f "$tree/agent-write/server.py" ] || return 0
-    [ -e "$AGENT_STORE" ] || return 0
+    [ -e "$AGENT_STORE" ] || [ -L "$AGENT_STORE" ] || return 0
     found=$(agent_admin installed --db "$AGENT_STORE") || return 1
     case "$found" in "heaters=0 "*) return 0 ;; esac
     echo "A heater automation that VesselStack guards is installed, and that release has no write service to guard it. First run: sudo vesselstackctl agent-write disable. If a heater cannot be removed, switch it off at the breaker and run: sudo vesselstackctl agent-write forget ID. Nothing was changed." >&2
@@ -1369,7 +1369,7 @@ agent_write_release_check() {
 # Removing the Home Assistant container would leave a heater automation that nothing can switch or remove.
 agent_write_component_check() {
     local found
-    [ -e "$AGENT_STORE" ] || return 0
+    [ -e "$AGENT_STORE" ] || [ -L "$AGENT_STORE" ] || return 0
     found=$(agent_admin installed --db "$AGENT_STORE") || return 1
     case "$found" in "heaters=0 "*) return 0 ;; esac
     echo "A heater automation that VesselStack guards is installed, so Home Assistant cannot be removed. First run: sudo vesselstackctl agent-write disable. If a heater cannot be removed, switch it off at the breaker and run: sudo vesselstackctl agent-write forget ID. Nothing was changed." >&2
@@ -1405,7 +1405,7 @@ agent_write_forget() {
 # other automations (uninstall leaves those).
 agent_write_remove() {
     local scope=${1:-all} found i rc=0
-    [ -e "$AGENT_STORE" ] || return 0
+    [ -e "$AGENT_STORE" ] || [ -L "$AGENT_STORE" ] || return 0
     found=$(agent_admin installed --db "$AGENT_STORE") || return 20
     case "$scope:$found" in
         "all:heaters=0 other=0 "*|"heaters:heaters=0 "*) return 0 ;;
@@ -1532,7 +1532,23 @@ agent_write_restore_ownership() {
     local directory=${AGENT_STORE%/*}
     [ -d "$directory" ] && [ ! -L "$directory" ] || return 0
     chmod 0700 "$directory" || return 1
-    [ ! -f "$AGENT_STORE" ] || chmod 0600 "$AGENT_STORE" || return 1
+    # The folder belongs to the service user: the mode is set on the file itself, never through a link.
+    python3 -I - "$AGENT_STORE" <<'PY' || return 1
+import errno
+import os
+import stat
+import sys
+
+try:
+    descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except OSError as error:
+    if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO):  # none, a link or a socket: nothing to set
+        sys.exit(0)
+    raise
+found = os.fstat(descriptor)
+if stat.S_ISREG(found.st_mode) and found.st_nlink == 1:
+    os.fchmod(descriptor, 0o600)
+PY
     [ -z "$SYSTEM_ROOT" ] && id vesselstack-write >/dev/null 2>&1 || return 0
     chown -hR vesselstack-write:vesselstack-write "$directory"
 }
@@ -1540,14 +1556,18 @@ agent_write_restore_ownership() {
 # it does: copy its store again once it has stopped, so a rollback does not lose a removal.
 agent_write_resnapshot() {
     local copy="$1/files/${AGENT_STORE#/}" suffix
-    [ -f "$AGENT_STORE" ] || return 0
+    if [ -L "$AGENT_STORE" ] || [ ! -f "$AGENT_STORE" ]; then
+        [ ! -L "$AGENT_STORE" ] && [ ! -e "$AGENT_STORE" ] ||
+            echo "WARN the proposal store is not a file, so it was not copied again. Check every heater after the restore." >&2
+        return 0
+    fi
     # A service that was killed leaves a hot journal, and the file alone is then half a change: recover it in
     # place before it is copied or replaced. A store too damaged for that does not block the restore.
     if [ -e "$AGENT_STORE-journal" ] || [ -e "$AGENT_STORE-wal" ]; then
         if ! agent_admin recover --db "$AGENT_STORE"; then
             echo "WARN could not recover the proposal store; its journal is kept in $1. Check every heater after the restore." >&2
             for suffix in -journal -wal; do
-                [ ! -f "$AGENT_STORE$suffix" ] || cp -a -- "$AGENT_STORE$suffix" "$1/proposals.sqlite$suffix.unrecovered" || return 1
+                [ -L "$AGENT_STORE$suffix" ] || [ ! -f "$AGENT_STORE$suffix" ] || cp -a -- "$AGENT_STORE$suffix" "$1/proposals.sqlite$suffix.unrecovered" || return 1
             done
         fi
     fi
@@ -7180,7 +7200,11 @@ restore_durable_rename() {
     if [ ! -L "$tmp" ]; then
         python3 -I "$journal/restore_journal.py" fsync-tree "$tmp" || return 1
     fi
-    mv -f -- "$tmp" "$target" || return 1
+    if [ "$target" = "${AGENT_STORE:-}" ]; then  # the service user's folder: a link there is replaced, never entered
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$target" || return 1
+    else
+        mv -f -- "$tmp" "$target" || return 1
+    fi
     python3 -I "$journal/restore_journal.py" fsync-dir "$(dirname -- "$target")"
 }
 # A journal or log left beside the proposal store belongs to the file that is there now: SQLite would replay it
@@ -7281,6 +7305,8 @@ restore_restore_externals() {
             dir=${p%/*}
             [ -n "$dir" ] || dir=/
             install -d -m 0755 "$dir" || { failed=1; continue; }
+            # The service user could swap a link in for a file root writes in its folder: one folder up.
+            [ "$p" != "$AGENT_STORE" ] || dir=${dir%/*}
             tmp=$(mktemp "$dir/.restore-recover.XXXXXX") || { failed=1; continue; }
             rm -f -- "$tmp"
             # A link that points at a directory would take the rename inside the directory.
@@ -7298,7 +7324,7 @@ restore_restore_externals() {
     return "$failed"
 }
 restore_publish_externals() {
-    local journal=$1 stage=$2 src rel target tmp staged_target
+    local journal=$1 stage=$2 src rel target tmp staged_target dir
     [ -r "$journal/staged-all" ] || return 1
     : > "$journal/publish-list" || return 1
     while IFS= read -r src; do
@@ -7313,7 +7339,9 @@ restore_publish_externals() {
         rel=${src#"$stage/vesselstack-backup"}; target=$rel
         restore_external_validate_path "$target" || return 1
         install -d -m 0755 "$(dirname "$target")" || return 1
-        tmp=$(mktemp "$(dirname "$target")/.restore-publish.XXXXXX") || return 1
+        dir=$(dirname "$target")
+        [ "$target" != "$AGENT_STORE" ] || dir=${dir%/*}  # as in restore_restore_externals
+        tmp=$(mktemp "$dir/.restore-publish.XXXXXX") || return 1
         rm -f -- "$tmp" || return 1
         if ! cp -a -- "$src" "$tmp" || ! restore_drop_store_leftovers "$journal" "$target" \
             || ! restore_durable_rename "$journal" "$tmp" "$target"; then
@@ -10549,7 +10577,7 @@ uninstall_stack() {
         echo "If it cannot be removed, switch the heater off at the breaker and run: sudo vesselstackctl agent-write forget ID" >&2
         exit 1
     fi
-    if [ -e "$AGENT_STORE" ]; then
+    if [ -e "$AGENT_STORE" ] || [ -L "$AGENT_STORE" ]; then
         local agent_found
         agent_found=$(agent_admin installed --db "$AGENT_STORE") || agent_found=''
         case "$agent_found" in *"other=0 "*) ;; *)

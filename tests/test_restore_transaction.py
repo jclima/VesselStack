@@ -851,9 +851,9 @@ exit "$rc"
         self.assertEqual(controller[-1], "controller %s start" % (r["journal_old"]), controller)
 
     def test_a_store_ownership_failure_after_publication_puts_store_and_link_back(self):
-        # chmod of the published store is made to fail; the function itself is the real one.
+        # chmod of the published store's folder is made to fail; the function itself is the real one.
         extra = (self.agent_helper("agent_write_restore_ownership")
-                 + 'chmod() { case "$*" in "0600 $AGENT_STORE") cat "$AGENT_STORE" > "$SYSTEM_ROOT/published"; return 1 ;; '
+                 + 'chmod() { case "$*" in "0700 ${AGENT_STORE%/*}") cat "$AGENT_STORE" > "$SYSTEM_ROOT/published"; return 1 ;; '
                    'esac; command chmod "$@"; }\n')
         r = self.run_sync(extra=extra, agent=True)
         self.assertNotEqual(r["result"].returncode, 0)
@@ -910,7 +910,7 @@ restore_run_controller() {
         self.assertEqual(self.latch_of(r), "latched")
 
     def test_a_hot_journal_at_the_stop_is_recovered_before_the_rollback_copy(self):
-        extra = self.hot_extra("stop") + 'chmod() { case "$*" in "0600 $AGENT_STORE") return 1 ;; esac; command chmod "$@"; }\n'
+        extra = self.hot_extra("stop") + 'chmod() { case "$*" in "0700 ${AGENT_STORE%/*}") return 1 ;; esac; command chmod "$@"; }\n'
         r = self.run_sync(extra=extra + self.agent_helper("agent_write_restore_ownership"), agent=True)
         self.assertNotEqual(r["result"].returncode, 0)
         self.assertEqual(self.latch_of(r), "unlatched")

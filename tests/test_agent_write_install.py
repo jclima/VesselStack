@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -24,8 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import agent_write_rig as rig
 import aw_admin
+import aw_store
 import aw_template
 import aw_server
+import hot_journal
 from agent_write_rig import Case
 
 fake = rig.fake
@@ -55,6 +59,169 @@ class AdminCase(Case):
     def save(self, token, url=None):
         return self.run_admin("token", "--url", url or self.r.ha.url, "--token-file", str(self.token),
                               stdin=token + "\n")
+
+
+def shell_function(name):
+    start = CTL.index("\n%s() {" % name)
+    return CTL[start:CTL.index("\n}\n", start)] + "\n}\n"
+
+
+class StoreOwnerTests(AdminCase):
+    """The store's folder belongs to the service user.  The root drop itself is proved on Linux by
+    test-agent-write-linux.sh; here the child runs as this user."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.dir / "state"
+        self.state.mkdir()
+        self.db = str(self.state / "proposals.sqlite")
+        store = aw_store.Store(self.db)
+        self.ident = store.add_pending({"target_entity": rig.LOAD, "target_kind": "other"}, {"fixed": []}, {}, {},
+                                       0)["id"]
+        store.transition(self.ident, "pending", "approved")
+        store.close()
+
+    def forked(self):
+        for name, value in (("_owner", lambda db: (os.getuid(), os.getgid())), ("_drop", lambda uid, gid: None)):
+            patch = mock.patch.object(aw_admin, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cannot_be_told(self):
+        code, out, err = self.run_admin("heaters", "--db", self.db)
+        self.assertEqual((code, out), (aw_admin.NOT_OFF, ""), err)
+        self.assertIn("cannot be read", err)
+
+    def test_a_linked_store_is_refused_and_not_touched(self):
+        real = self.dir / "elsewhere.sqlite"
+        os.rename(self.db, str(real))
+        real.chmod(0o644)
+        os.symlink(str(real), self.db)
+        before = real.read_bytes()
+        self.cannot_be_told()
+        self.assertEqual(self.run_admin("recover", "--db", self.db)[0], 1)
+        code, _, err = self.run_admin("forget", "--db", self.db, "--url", self.r.ha.url, "--token-file",
+                                      str(self.token), "--id", self.ident)
+        self.assertEqual(code, aw_admin.NO_ROW)
+        self.assertIn("damaged", err)
+        self.assertEqual((real.read_bytes(), stat.S_IMODE(real.stat().st_mode)), (before, 0o644))
+
+    def test_the_child_answers_as_a_direct_read_does(self):
+        direct = aw_admin.rows(self.db)
+        self.forked()
+        self.assertEqual(aw_admin.rows(self.db), direct)
+        self.assertEqual(direct, [("approved", "other", rig.LOAD)])
+
+    def test_an_unusable_reply_cannot_be_told(self):
+        good = ["approved", "other", rig.LOAD, "0" * 32, False, "", "vesselstack_agent_" + "0" * 12]
+        self.forked()
+        replies = [None, 5, "x" * (aw_admin.MAX_REPLY + 1), [good[:3]]]
+        for index, bad in ((2, "switch.a\x1b[2J"), (3, "0; reboot"), (4, 0), (6, "../x"), (1, ["heater"])):
+            replies.append([good[:index] + [bad] + good[index + 1:]])
+        for reply in replies:
+            with self.subTest(reply=str(reply)[:60]), mock.patch.object(aw_admin, "_read_rows", lambda db: reply):
+                self.cannot_be_told()
+
+    def test_a_child_that_crashes_fails_or_hangs_cannot_be_told(self):
+        self.forked()
+
+        def fail(db):
+            raise RuntimeError("x")
+
+        for work in (lambda db: os.kill(os.getpid(), signal.SIGKILL), fail, lambda db: time.sleep(30)):
+            with mock.patch.object(aw_admin, "_read_rows", work), mock.patch.object(aw_admin, "CHILD_TIMEOUT", 1):
+                self.cannot_be_told()
+
+    def test_a_killed_writers_journal_is_still_rolled_back(self):
+        connection = sqlite3.connect(self.db)
+        hot_journal.fill(connection)
+        connection.commit()
+        connection.close()
+        subprocess.run([sys.executable, hot_journal.__file__, self.db, "UPDATE proposals SET result='half'"],
+                       check=False)
+        self.assertTrue(os.path.getsize(self.db + "-journal"))
+        self.forked()
+        self.assertEqual(self.run_admin("recover", "--db", self.db)[0], 0)
+        self.assertFalse(os.path.lexists(self.db + "-journal"))
+
+    def test_the_token_is_read_only_after_the_last_child(self):
+        self.save(fake.ADMIN_TOKEN)
+        self.forked()
+        order, child, read = [], aw_admin._in_child, aw_admin.read_token
+        with mock.patch.object(aw_admin, "_in_child", lambda *a: order.append("child") or child(*a)), \
+                mock.patch.object(aw_admin, "read_token", lambda p: order.append("token") or read(p)):
+            code, out, err = self.run_admin("forget", "--db", self.db, "--url", self.r.ha.url, "--token-file",
+                                            str(self.token), "--id", self.ident, "--statement",
+                                            aw_admin.statement(rig.LOAD))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(order, ["child", "child", "token"])
+
+    def test_a_row_that_changed_while_the_owner_was_asked_is_not_recorded(self):
+        def answer(expected, given):
+            store = aw_store.Store(self.db)
+            store.forget(self.ident)
+            store.close()
+
+        with mock.patch.object(aw_admin, "_stated", answer):
+            code, out, err = self.run_admin("forget", "--db", self.db, "--url", self.r.ha.url, "--token-file",
+                                            str(self.token), "--id", self.ident)
+        self.assertEqual((code, out), (aw_admin.NO_ROW, ""), err)
+
+    def test_a_journal_beside_a_staged_store_is_set_aside_unread(self):
+        Path(self.db + "-journal").write_bytes(b"fictional planted journal")
+        self.assertEqual(self.run_admin("restore-prepare", "--db", self.db)[0], 0)
+        aside = [name for name in os.listdir(str(self.state)) if ".unused-" in name]
+        self.assertEqual([(self.state / name).read_bytes() for name in aside], [b"fictional planted journal"])
+
+    def shell(self, body, functions):
+        script = "set -u\nAGENT_STORE=%s\nSYSTEM_ROOT=%s\n" % (self.db, self.dir)
+        script += "agent_admin() { '%s' -I -B '%s' \"$@\"; }\n" % (sys.executable, ROOT / "agent-write/aw_admin.py")
+        script += "".join(shell_function(name) for name in functions) + body
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def test_the_mode_is_never_changed_through_a_link(self):
+        victim = self.dir / "victim"
+        victim.write_text("elsewhere")
+        victim.chmod(0o644)
+        self.state.chmod(0o755)
+        os.chmod(self.db, 0o640)
+        names = ["agent_write_restore_ownership"]
+        self.assertEqual(self.shell("agent_write_restore_ownership", names).returncode, 0)
+        self.assertEqual((stat.S_IMODE(os.stat(self.db).st_mode), stat.S_IMODE(self.state.stat().st_mode)),
+                         (0o600, 0o700))
+        os.unlink(self.db)
+        os.symlink(str(victim), self.db)
+        self.assertEqual(self.shell("agent_write_restore_ownership", names).returncode, 0)
+        self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o644)
+
+    def test_a_linked_store_is_not_read_or_copied_by_the_shell(self):
+        os.unlink(self.db)
+        os.symlink(str(self.dir / "nowhere"), self.db)  # to -e alone there is no store at all
+        found = self.shell("agent_write_unconfirmed", ["agent_write_unconfirmed"])
+        self.assertEqual(found.returncode, 2, found.stderr)
+        secret = self.dir / "secret"
+        secret.write_text("not the store")
+        os.unlink(self.db)
+        os.symlink(str(secret), self.db)
+        journal = self.dir / "journal"
+        copy = journal / "files" / self.db.lstrip("/")
+        copy.parent.mkdir(parents=True)
+        copy.write_text("the earlier copy")
+        done = self.shell("agent_write_resnapshot '%s'" % journal, ["agent_write_resnapshot"])
+        self.assertEqual((done.returncode, copy.read_text()), (0, "the earlier copy"), done.stderr)
+        self.assertIn("WARN", done.stderr)
+
+    def test_a_restored_store_replaces_a_link_to_a_folder(self):
+        folder = self.dir / "folder"
+        folder.mkdir()
+        os.unlink(self.db)
+        os.symlink(str(folder), self.db)
+        (self.dir / "new").write_text("restored")
+        (self.dir / "restore_journal.py").write_bytes((ROOT / "scripts/lib/restore_journal.py").read_bytes())
+        done = self.shell("restore_durable_rename '%s' '%s' \"$AGENT_STORE\"" % (self.dir, self.dir / "new"),
+                          ["restore_durable_rename"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((os.listdir(str(folder)), Path(self.db).read_text()), ([], "restored"))
 
 
 class TokenTests(AdminCase):
