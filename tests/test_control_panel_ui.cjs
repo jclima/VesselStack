@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote };';
 const nodes = new Map();
 
 // A promise that never settles would end the run early with status 0, so require reaching the end.
@@ -50,10 +50,13 @@ const dialog = node('#confirm-dialog');
 dialog.showModal = function showModal() {
   dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent,
     experimentalHidden: node('#confirm-experimental').hidden, recommendationHidden: node('#confirm-recommendation').hidden,
-    versionHint: node('#confirm-version-hint').textContent });
+    versionHint: node('#confirm-version-hint').textContent,
+    settingsAction: node('#confirm-settings-action').textContent,
+  });
   this.open = true;
   node('#confirm-version').value = typedVersion;
   this.returnValue = dialogAnswer;
+  if (dialogAnswer === 'settings' && node('#confirm-settings-action').onclick) node('#confirm-settings-action').onclick();
   this.open = false;
   if (this.onclose) this.onclose();
 };
@@ -994,13 +997,94 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(portPosts[2], ['/api/ports/resolve', { app: '', key: 'AIS_WEB_PORT', port: 8100, suggested: 8101 }]);
     assert.equal(ui.state.config.values.AIS_WEB_PORT, '8101');
     assert.equal(portPosts.length, 3, 'a changed port requires an explicit retry');
-    fetchImpl = async (path, options = {}) => path === '/api/ports/check'
-      ? ok({ conflicts: [{ service: 'ais-catcher', label: 'AIS-catcher', port: 8100, kind: 'duplicate', suggested: null } ] })
-      : ok({ operation: { id: 91, state: 'running' } });
+    const reviewPosts = [];
+    fetchImpl = async (path, options = {}) => {
+      if (options.method === 'POST') reviewPosts.push([path, JSON.parse(options.body || '{}')]);
+      return path === '/api/ports/check'
+        ? ok({ conflicts: [{ service: 'ais-catcher', label: 'AIS-catcher', port: 8100, kind: 'duplicate', suggested: null, recovery: { action: 'settings', section: 'AIS receiver' } } ] })
+        : ok({ operation: { id: 91, state: 'running' } });
+    };
     dialogAnswer = 'ok';
     const duplicatePrompt = await askedFor(() => ui.portPreflight({ app: 'ais-catcher' }));
     assert.equal(duplicatePrompt.length, 1, 'duplicate installations show guidance without a replacement action');
     assert.match(duplicatePrompt[0].items, /another AIS receiver/i);
+    dialogAnswer = 'settings';
+    reviewPosts.length = 0;
+    const section = { tagName: 'DETAILS', dataset: { section: 'AIS receiver' }, open: false, scrollIntoView() {}, querySelector: () => ({ focus() { section.focused = true; } }) };
+    const realAll = context.document.querySelectorAll;
+    context.document.querySelectorAll = (selector) => selector === '[data-section]' ? [section] : realAll(selector);
+    await ui.portPreflight({ app: 'ais-catcher' });
+    assert.equal(node('#confirm-settings-action').textContent, 'Review settings');
+    assert.deepEqual(reviewPosts, [['/api/ports/check', { app: 'ais-catcher' }]], 'reviewing AIS settings does not apply a port change');
+    assert.equal(section.open, true, 'reviewing AIS settings opens the AIS receiver section');
+    assert.equal(section.focused, true, 'reviewing AIS settings focuses Enable AIS-catcher');
+    context.document.querySelectorAll = realAll;
+
+    // Recovery targets use the exact field, including a field inside Advanced,
+    // rather than whichever control happens to be first in the section.
+    const advanced = { tagName: 'DETAILS', open: false };
+    const nodeSection = { tagName: 'DETAILS', dataset: { section: 'Services & ports' }, open: false, scrollIntoView() {}, querySelector: () => ({ focus() { nodeSection.firstFocused = true; } }) };
+    advanced.parentElement = nodeSection;
+    const nodeRed = { disabled: false, parentElement: advanced, focus() { nodeRed.focused = true; } };
+    const realGetElementById = context.document.getElementById;
+    context.document.getElementById = (id) => id === 'setting-NODERED_ENABLE' ? nodeRed : null;
+    context.document.querySelectorAll = (selector) => selector === '[data-section]' ? [nodeSection] : realAll(selector);
+    fetchImpl = async (path) => path === '/api/ports/check'
+      ? ok({ conflicts: [{ service: 'nodered', label: 'Node-RED', port: 1880, kind: 'duplicate', suggested: null,
+        recovery: { action: 'settings', section: 'Services & ports', field: 'NODERED_ENABLE', guidance: 'Choose one Node-RED instance.' } }] })
+      : ok({});
+    dialogAnswer = 'settings';
+    dialogTitles.length = 0;
+    await ui.portPreflight({ app: 'nodered' });
+    const nodeRedPrompt = dialogTitles.slice();
+    assert.equal(nodeRedPrompt.length, 1);
+    assert.equal(nodeSection.open, true, 'reviewing Node-RED settings opens its section');
+    assert.equal(advanced.open, true, 'reviewing Node-RED settings opens nested Advanced controls');
+    assert.equal(nodeRed.focused, true, 'reviewing Node-RED settings focuses the exact field');
+    ui.renderOperation({ id: 92, label: 'update', state: 'failed', finished_at: Date.now() / 1000,
+      summary: { reason: 'Node-RED could not restart', recovery: { action: 'settings', section: 'Services & ports', field: 'NODERED_ENABLE', guidance: 'Choose one Node-RED instance.' } } });
+    assert.match(node('#banner').innerHTML, /data-configure-field="NODERED_ENABLE"/);
+    const bannerTarget = { dataset: { configureSection: 'Services & ports', configureField: 'NODERED_ENABLE' }, closest() { return this; } };
+    nodeRed.focused = false;
+    documentListeners.click({ target: bannerTarget });
+    assert.equal(nodeRed.focused, true, 'failed update action focuses the exact field');
+    context.document.getElementById = realGetElementById;
+    context.document.querySelectorAll = realAll;
+
+    // Apps recovery opens Apps, while inspect recovery remains guidance only.
+    const appsPosts = [];
+    fetchImpl = async (path, options = {}) => {
+      if (options.method === 'POST') appsPosts.push([path, JSON.parse(options.body || '{}')]);
+      return path === '/api/ports/check'
+      ? ok({ conflicts: [{ service: 'thing', label: 'Thing', port: 1234, kind: 'unknown', suggested: null,
+        recovery: { action: 'apps', guidance: 'Review the installed apps.' } }] }) : ok({});
+    };
+    dialogAnswer = 'settings';
+    const appsPrompt = await askedFor(() => ui.portPreflight({ app: 'thing' }));
+    assert.equal(appsPrompt.length, 1);
+    assert.equal(node('#confirm-settings-action').textContent, 'Review Apps');
+    assert.deepEqual(appsPosts, [['/api/ports/check', { app: 'thing' }]], 'Apps recovery does not apply anything');
+    appsPosts.length = 0;
+    fetchImpl = async (path, options = {}) => {
+      if (options.method === 'POST') appsPosts.push([path, JSON.parse(options.body || '{}')]);
+      return path === '/api/ports/check'
+      ? ok({ conflicts: [{ service: 'thing', label: 'Thing', port: 1234, kind: 'unknown', suggested: null,
+        recovery: { action: 'inspect', guidance: 'Inspect which listener owns this port.' } }] }) : ok({});
+    };
+    dialogAnswer = 'ok';
+    const inspectPrompt = await askedFor(() => ui.portPreflight({ app: 'thing' }));
+    assert.match(inspectPrompt[0].items, /Inspect which listener/);
+    assert.equal(node('#confirm-settings-action').textContent, '', 'inspect recovery has no navigation action');
+    assert.deepEqual(appsPosts, [['/api/ports/check', { app: 'thing' }]], 'inspect recovery does not apply anything');
+
+    // A failed update uses the same settings target and does not offer Apply.
+    ui.state.watching.add('boot:92:update');
+    ui.renderOperation({ id: 92, label: 'update', state: 'failed', finished_at: Date.now() / 1000,
+      summary: { reason: 'Node-RED could not restart', recovery: { action: 'settings', section: 'Services & ports', field: 'NODERED_ENABLE', guidance: 'Choose one Node-RED instance.' } } });
+    assert.match(node('#banner').innerHTML, /data-configure-field="NODERED_ENABLE"/);
+    assert.doesNotMatch(node('#banner').innerHTML, /Apply/);
+    context.document.getElementById = realGetElementById;
+    dialogAnswer = 'ok';
   }
   ui.state.token = 'async-token'; ui.state.busy = false; ui.state.operationRunning = false; ui.state.pendingOperation = null;
   fetchImpl = (path, options = {}) => options.method === 'POST' && path !== '/api/ports/check'

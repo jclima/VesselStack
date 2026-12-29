@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import http.client
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1304,6 +1306,79 @@ class StatusFieldTests(unittest.TestCase):
         self.assertNotIn("fix", failed("ERROR: boom"))
         # A To fix line printed before the refusal belongs to something else.
         self.assertNotIn("fix", failed("To fix: earlier", "ERROR: boom"))
+
+    def test_operation_summary_offers_settings_for_native_ais_update_conflict(self) -> None:
+        summary = panel.summarize_operation({
+            "label": "update", "state": "failed", "output": [
+                "AIS-catcher: another copy may already be installed. Check which copy to keep before continuing.",
+                "To fix: To keep a native AIS receiver, open Settings → AIS receiver, turn off Enable AIS-catcher, save and retry. From a terminal, set AIS_ENABLE=false in the VesselStack settings file, then retry the same update. VesselStack changes nothing automatically.",
+                "Command '['/opt/vesselstack/install.sh', '--start']' returned non-zero exit status 1",
+            ],
+        })
+        self.assertEqual(summary["recovery"]["section"], "AIS receiver")
+        self.assertIn("AIS_ENABLE=false", summary["fix"])
+        self.assertEqual(summary["reason"], "VesselStack found a conflict for AIS-catcher")
+
+    def test_operation_summary_keeps_warning_only_ais_copy_out_of_recovery_action(self) -> None:
+        summary = panel.summarize_operation({
+            "label": "update", "state": "failed", "output": [
+                "WARNING: AIS-catcher: another copy seems to be installed on a different port. VesselStack keeps using its own; check which one you need.",
+                "Command '['/opt/vesselstack/install.sh', '--start']' returned non-zero exit status 1",
+            ],
+        })
+        self.assertNotIn("recovery", summary)
+        self.assertEqual(summary["reason"], "Command '['/opt/vesselstack/install.sh', '--start']' returned non-zero exit status 1")
+
+    def test_operation_summary_uses_allowlisted_generic_recovery_metadata(self) -> None:
+        cases = {
+            "nodered": "inspect",
+            "signalk": "inspect",
+            "grafana": "inspect",
+            "mystery": None,
+        }
+        for service, action in cases.items():
+            label = {"nodered": "Node-RED", "signalk": "Signal K", "grafana": "Grafana", "mystery": "Mystery"}[service]
+            summary = panel.summarize_operation({
+                "label": "update", "state": "failed", "output": [
+                    f"{label} (TCP 3000): Check which service uses this port before continuing.",
+                    "ERROR: port conflict",
+                ],
+            })
+            if action:
+                self.assertEqual(summary["recovery"]["action"], action)
+            else:
+                self.assertNotIn("recovery", summary)
+
+    def test_port_plan_cli_output_round_trips_to_generic_update_recovery(self) -> None:
+        issue = {"service": "nodered", "label": "Node-RED", "port": 1880, "kind": "duplicate",
+                 "key": "NODERED_PORT", "suggested": None}
+        output = io.StringIO()
+        with mock.patch.object(panel.port_plan.port_probe, "inspect_ports", return_value=[issue]), \
+             mock.patch.object(panel.port_plan.env_file, "load", return_value=[]), \
+             mock.patch.object(panel.port_plan.sys, "argv", ["port_plan.py", "/tmp", "/tmp/env"]), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(panel.port_plan.main(), 1)
+        summary = panel.summarize_operation({"label": "update", "state": "failed", "output": output.getvalue().splitlines()})
+        self.assertEqual(summary["reason"], "VesselStack found a conflict for Node-RED")
+        self.assertEqual(summary["recovery"]["field"], "NODERED_ENABLE")
+        self.assertIn("NODERED_ENABLE=false", summary["fix"])
+
+    def test_mixed_port_conflicts_keep_signal_k_inspect_and_do_not_use_ais_advice(self) -> None:
+        issues = [
+            {"service": "signalk", "label": "Signal K", "port": 3000, "kind": "unknown", "key": "", "suggested": None},
+            {"service": "ais-catcher", "label": "AIS-catcher", "port": 8100, "kind": "duplicate", "key": "", "suggested": None},
+        ]
+        output = io.StringIO()
+        with mock.patch.object(panel.port_plan.port_probe, "inspect_ports", return_value=issues), \
+             mock.patch.object(panel.port_plan.env_file, "load", return_value=[]), \
+             mock.patch.object(panel.port_plan.sys, "argv", ["port_plan.py", "/tmp", "/tmp/env"]), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(panel.port_plan.main(), 1)
+        summary = panel.summarize_operation({"label": "update", "state": "failed", "output": output.getvalue().splitlines()})
+        self.assertEqual(summary["reason"], "VesselStack found a conflict for Signal K")
+        self.assertEqual(summary["recovery"]["action"], "inspect")
+        self.assertIn("sudo ss -ltnp", summary["fix"])
+        self.assertNotIn("AIS receiver", summary["fix"])
 
     def test_component_update_backup_refusal_summary_preserves_each_reason_ending(self) -> None:
         fix = "mount the backup drive at /media/backup-drive and run again, or change the backup folder in Settings."

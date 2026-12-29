@@ -1082,7 +1082,8 @@ def port_review(payload: dict[str, Any], resolve: bool) -> dict[str, Any]:
         settings = {entry.key: entry.value for entry in env_file.load(VESSEL_ENV)}
         # Never send host addresses, process details or container metadata to the browser.
         fields = ("service", "label", "key", "port", "kind", "suggested")
-        return [{k: item[k] for k in fields} for item in port_plan.check(settings, ROOT, app)]
+        return [{**{k: item[k] for k in fields}, "recovery": port_plan.recovery_metadata(item["service"], item["kind"])}
+                for item in port_plan.check(settings, ROOT, app)]
 
     if not resolve:
         return {"conflicts": conflicts()}
@@ -2214,6 +2215,9 @@ def transient_unit_command(step: list[str], environment: dict[str, str], operati
 
 
 ERROR_LINE = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:ERROR|Error|error|FATAL|Refusing[^:]*|Backup[^:]*failed)[:\s]+(.*)$")
+LEGACY_RECOVERY_LABELS = {value[0]: key for key, value in apps_catalog_module.APPS.items()}
+LEGACY_RECOVERY_LABELS.update({"AIS-catcher data": "ais-catcher", "MQTT over TLS": "mosquitto",
+                               "Secure app access": "gateway", "Control Panel": "control-panel"})
 
 
 FIX_PREFIX = "To fix:"
@@ -2229,6 +2233,27 @@ def summarize_operation(operation: dict[str, Any]) -> dict[str, Any]:
                 summary["saved_path"] = line
                 break
     if operation.get("state") == "failed" and lines:
+        if operation.get("label") in {"update", "update-release"}:
+            for line in lines:
+                match = re.fullmatch(
+                    r"(.+?)(?: \(TCP \d+\))?: (another copy may already be installed\. Check which copy to keep before continuing\.|Check which service uses this port before continuing\.)",
+                    line,
+                    re.I,
+                )
+                if not match:
+                    continue
+                label = match[1]
+                service = LEGACY_RECOVERY_LABELS.get(label)
+                if not service:
+                    continue
+                kind = "duplicate" if match[2].lower().startswith("another copy") else "unknown"
+                recovery = port_plan.recovery_metadata(service, kind)
+                return {
+                    "reason": f"VesselStack found a conflict for {label}",
+                    "fix": recovery["guidance"],
+                    "recovery": recovery,
+                }
+
         reason = next((line for line in reversed(lines) if not line.startswith(FIX_PREFIX)), "")
         matched = None
         for index in range(len(lines) - 1, -1, -1):

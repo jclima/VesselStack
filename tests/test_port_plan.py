@@ -72,6 +72,39 @@ class PortPlanTests(unittest.TestCase):
             self.assertEqual(port_plan.main(), 0)
         self.assertIn("WARNING: Grafana", errors.getvalue())
 
+    def test_command_line_gives_native_ais_recovery_without_claiming_both_ports(self):
+        issues = [
+            {"service": "ais-catcher", "label": "AIS-catcher", "port": 8100,
+             "kind": "duplicate", "key": "AIS_WEB_PORT", "suggested": None},
+            {"service": "ais-catcher", "label": "AIS-catcher data", "port": 5011,
+             "kind": "duplicate", "key": "AIS_TCP_PORT", "suggested": None},
+        ]
+        errors = io.StringIO()
+        with mock.patch.object(port_plan.port_probe, "inspect_ports", return_value=issues), \
+             mock.patch.object(port_plan.env_file, "load", return_value=[]), \
+             mock.patch.object(port_plan.sys, "argv", ["port_plan.py", "/tmp", "/tmp/env"]), \
+             contextlib.redirect_stderr(errors):
+            self.assertEqual(port_plan.main(), 1)
+        output = errors.getvalue()
+        self.assertIn("Settings", output)
+        self.assertIn("Enable AIS-catcher", output)
+        self.assertIn("AIS_ENABLE=false", output)
+        self.assertIn("retry", output)
+        self.assertNotIn("both ports", output)
+        self.assertEqual(output.count("Another copy may already be installed"), 1)
+
+    def test_recovery_metadata_covers_toggleable_apps_core_apps_and_unknown_listeners(self):
+        ais = port_plan.recovery_metadata("ais-catcher", "duplicate")
+        self.assertEqual((ais["action"], ais["field"], ais["section"]), ("settings", "AIS_ENABLE", "AIS receiver"))
+        node_red = port_plan.recovery_metadata("nodered", "duplicate")
+        self.assertEqual((node_red["action"], node_red["field"], node_red["section"]), ("settings", "NODERED_ENABLE", "Services & ports"))
+        signalk = port_plan.recovery_metadata("signalk", "duplicate")
+        self.assertEqual((signalk["action"], signalk["field"]), ("settings", "SIGNALK_MODE"))
+        self.assertEqual(port_plan.recovery_metadata("grafana", "duplicate")["action"], "apps")
+        self.assertEqual(port_plan.recovery_metadata("grafana", "unknown")["action"], "inspect")
+        self.assertEqual(port_plan.recovery_metadata("mystery", "duplicate")["action"], "inspect")
+        self.assertIn("sudo ss -ltnp", port_plan.recovery_metadata("mystery", "unknown")["guidance"])
+
 
 if __name__ == "__main__":
     unittest.main()
