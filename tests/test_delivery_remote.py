@@ -134,5 +134,122 @@ class ApplyUpdateTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs["check"])
 
 
+class CandidateReplacementTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.root = base / "opt" / "vesselstack"
+        (self.root / "common").mkdir(parents=True)
+        self.bin = base / "bin"
+        self.bin.mkdir()
+        lock = self.root / "common" / "lifecycle_lock.py"
+        lock.write_text(
+            "import subprocess, sys\n"
+            "assert sys.argv[1] == 'run'\n"
+            "subprocess.run(sys.argv[sys.argv.index('--') + 1:], check=True)\n"
+        )
+        self.guard = (
+            "import pathlib, sys\n"
+            "action = sys.argv[3]\n"
+            "if action == 'apply':\n"
+            "    pathlib.Path(sys.argv[4] + '/guard-ran').write_text('ok')\n"
+            "    if pathlib.Path('/tmp/candidate-guard-fail').exists(): "
+            "raise SystemExit(7)\n"
+        )
+        doctor = self.bin / "vesselstackctl"
+        doctor.write_text(
+            '#!/bin/sh\n[ "$1" = doctor ] && [ "$2" = --wait ] && [ "$3" = 180 ]\n'
+        )
+        doctor.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        self.before = {
+            "common/lifecycle_lock.py": hashlib.sha256(lock.read_bytes()).hexdigest()
+        }
+        self.after = dict(self.before)
+        self.payload = self._payload("0.15.0")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _payload(self, version):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tf:
+            info = tarfile.TarInfo(f"vesselstack-{version}/VERSION")
+            body = version.encode() + b"\n"
+            info.size = len(body)
+            tf.addfile(info, io.BytesIO(body))
+        return out.getvalue()
+
+    def _run(self, apply=True):
+        script = deliver_remote._candidate_remote_script(
+            "0.15.0",
+            hashlib.sha256(self.payload).hexdigest(),
+            self.before,
+            self.after,
+            self.guard,
+            payload=apply,
+            root=str(self.root),
+        )
+        return subprocess.run(
+            ["bash", "-c", script],
+            input=self.payload if apply else None,
+            env=self.env,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_check_has_no_staging_or_archive(self):
+        result = self._run(apply=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(list(self.root.parent.glob(".vesselstack-candidate.*")), [])
+
+    def test_apply_runs_guard_under_lock_and_doctor_afterward(self):
+        result = self._run()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(list(self.root.parent.glob(".vesselstack-candidate.*")), [])
+
+    def test_guard_failure_preserves_stage_without_retry(self):
+        marker = Path("/tmp/candidate-guard-fail")
+        marker.write_text("fail")
+        try:
+            result = self._run()
+        finally:
+            marker.unlink()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"do not retry blindly", result.stderr)
+        self.assertEqual(
+            len(list(self.root.parent.glob(".vesselstack-candidate.*"))), 1
+        )
+
+    def test_replace_candidate_check_is_one_ssh_call_without_input(self):
+        with (
+            mock.patch.object(
+                deliver_remote.Path, "read_text", return_value=self.guard
+            ),
+            mock.patch.object(deliver_remote.subprocess, "run") as run,
+        ):
+            deliver_remote.replace_candidate(
+                "owner@boat-alias", self.before, self.after
+            )
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertIn("UpdateHostKeys=no", command)
+        self.assertNotIn("input", run.call_args.kwargs)
+        self.assertIn(" check", command[-1])
+
+    def test_replace_candidate_check_failure_has_no_replacement_message(self):
+        failure = subprocess.CalledProcessError(1, ["ssh", "...large command omitted"])
+        with (
+            mock.patch.object(
+                deliver_remote.Path, "read_text", return_value=self.guard
+            ),
+            mock.patch.object(deliver_remote.subprocess, "run", side_effect=failure),
+            self.assertRaisesRegex(
+                ValueError, "host readiness check failed; no replacement attempted"
+            ),
+        ):
+            deliver_remote.replace_candidate("boat-alias", self.before, self.after)
+
+
 if __name__ == "__main__":
     unittest.main()
