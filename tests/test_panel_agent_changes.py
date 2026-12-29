@@ -139,6 +139,16 @@ class FakeService:
         return [r["args"] for r in self.requests if r["op"] == name]
 
 
+def system_root(test, store):
+    """A system root for one test, with or without the proposal store."""
+    directory = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, str(directory), True)
+    if store:
+        (directory / "var/lib/vesselstack-agent-write").mkdir(parents=True)
+        (directory / "var/lib/vesselstack-agent-write/proposals.sqlite").write_bytes(b"fictional")
+    return directory
+
+
 class PanelCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="ac")
@@ -584,24 +594,38 @@ class FakeServiceTests(PanelCase):
 
 
 class HomeAssistantActionTests(unittest.TestCase):
-    """The panel's Start, Stop and Restart must not change Home Assistant under a running write service."""
+    """The panel's Start, Stop and Restart must not change Home Assistant under a running write service, and
+    Stop and Restart must not change it while a heater is not confirmed off."""
 
     UNIT = "vesselstack-agent-write.service"
+    SWITCH = "switch.fictional_heater"
 
-    def run_action(self, component, verb, active=True, fail=False):
+    def run_action(self, component, verb, active=True, fail=False, held=None, checked=False, store=True,
+                   enabled="enabled"):
+        """held: the exit status of the heater check, when it does not pass."""
         ran = []
+        switch = self.SWITCH
 
         class Process:
             def __init__(self, command, **kwargs):
                 ran.append(command)
-                self.stdout = iter(())
-                self.code = 1 if fail and command[0] == "docker" else 0
+                check = command[1:3] == ["agent-write", "confirm-off"]
+                self.stdout = iter(("WARNING: these heaters did not confirm off.\n", "a" * 32 + " " + switch + "\n")
+                                   if check and held else ())
+                self.code = held or 0 if check else 1 if fail and command[0] == "docker" else 0
 
             def wait(self):
                 return self.code
 
+        def answer(command, timeout=8):
+            if command[1] == "is-enabled":
+                return 0, enabled
+            return 0 if active else 3, ""
+
+        root = system_root(self, store)
         store = panel.OperationStore()
-        with mock.patch.object(panel, "command_output", return_value=(0 if active else 3, "")), \
+        with mock.patch.object(panel, "command_output", answer), \
+                mock.patch.object(panel, "system_root_path", return_value=root), \
                 mock.patch.object(panel, "compose_base", return_value=["docker", "compose"]), \
                 mock.patch.object(panel, "parse_env", return_value={}), \
                 mock.patch.object(panel, "take_lifecycle_slot", return_value=None), \
@@ -609,20 +633,81 @@ class HomeAssistantActionTests(unittest.TestCase):
                 mock.patch.object(panel, "transient_unit_command", side_effect=lambda step, *_: step), \
                 mock.patch.object(panel.subprocess, "Popen", Process):
             store.start(f"{verb} {component}", lambda: panel.component_command(component, verb),
-                        before=lambda: panel.write_service_steps(component, verb, "stop"),
+                        before=lambda: panel.write_service_steps(component, verb, "stop", checked),
                         after=lambda: panel.write_service_steps(component, verb, "start"))
             for _ in range(200):
                 if store.public()["state"] != "running":
                     break
                 time.sleep(0.01)
-        return [" ".join(command[:3]) for command in ran], store.public()["state"]
+        self.commands, self.operation = ran, store.public()
+        short = [" ".join(command[1:3] if command[0] == str(panel.CTL) else command[:3]) for command in ran]
+        return short, self.operation["state"]
+
+    CHECK = "agent-write confirm-off"
+
+    def test_a_service_that_is_turned_off_is_never_started(self):
+        for answer in ("disabled", "masked", "masked-runtime", "not-found"):
+            for verb in ("start", "stop", "restart"):
+                ran, state = self.run_action("homeassistant", verb, enabled=answer)
+                self.assertNotIn(f"systemctl start {self.UNIT}", ran, (answer, verb))
+        self.assertIn(f"systemctl start {self.UNIT}", self.run_action("homeassistant", "start", enabled="")[0])
+
+    def test_changes_never_turned_on_hold_nothing(self):
+        for verb in ("stop", "restart"):  # a broken env file, or a controller without confirm-off
+            ran, state = self.run_action("homeassistant", verb, active=False, store=False, held=1)
+            self.assertEqual((ran, state), ([f"docker compose {verb}"], "succeeded"))
 
     def test_write_service_stops_first_and_starts_after(self):
-        for verb, compose in (("start", "docker compose up"), ("stop", "docker compose stop"),
-                              ("restart", "docker compose restart")):
+        ran, state = self.run_action("homeassistant", "start")
+        self.assertEqual(ran, [f"systemctl stop {self.UNIT}", "docker compose up", f"systemctl start {self.UNIT}"])
+        self.assertEqual(state, "succeeded")
+        for verb in ("stop", "restart"):
             ran, state = self.run_action("homeassistant", verb)
-            self.assertEqual(ran, [f"systemctl stop {self.UNIT}", compose, f"systemctl start {self.UNIT}"])
+            self.assertEqual(ran, [f"systemctl stop {self.UNIT}", self.CHECK, f"docker compose {verb}",
+                                   f"systemctl start {self.UNIT}"])
+            self.assertEqual(self.commands[1][3:], ["--stopped"])
             self.assertEqual(state, "succeeded")
+            self.assertNotIn("heater_hold", self.operation)
+
+    def test_an_unconfirmed_heater_holds_home_assistant_and_the_service_starts_again(self):
+        for verb, held in (("stop", 40), ("restart", 40), ("restart", 1)):  # 1: the check could not be run
+            ran, state = self.run_action("homeassistant", verb, held=held)
+            self.assertEqual(ran, [f"systemctl stop {self.UNIT}", self.CHECK, f"systemctl start {self.UNIT}"])
+            self.assertEqual(state, "failed")
+            self.assertEqual(self.operation["heater_hold"], {"switches": [self.SWITCH]})
+
+    def test_a_check_that_cannot_be_started_holds_too(self):
+        def popen(command, **kwargs):
+            if command[1:3] == ["agent-write", "confirm-off"]:
+                raise OSError("no controller")
+            return mock.Mock(stdout=iter(()), wait=mock.Mock(return_value=0))
+
+        with mock.patch.object(panel.subprocess, "Popen", popen):
+            store = panel.OperationStore()
+            with mock.patch.object(panel, "take_lifecycle_slot", return_value=None), \
+                    mock.patch.object(panel, "release_lifecycle_slot"), \
+                    mock.patch.object(panel, "transient_unit_command", side_effect=lambda step, *_: step):
+                store.start("restart homeassistant", ["docker", "compose"],
+                            before=[[str(panel.CTL), "agent-write", "confirm-off"]])
+                for _ in range(200):
+                    if store.public()["state"] != "running":
+                        break
+                    time.sleep(0.01)
+        self.assertEqual((store.public()["state"], store.public()["heater_hold"]), ("failed", {"switches": []}))
+
+    def test_a_checked_heater_proceeds_with_the_service_still_stopped_first(self):
+        for verb in ("stop", "restart"):
+            ran, state = self.run_action("homeassistant", verb, held=40, checked=True)
+            self.assertEqual(ran, [f"systemctl stop {self.UNIT}", f"docker compose {verb}",
+                                   f"systemctl start {self.UNIT}"])
+            self.assertEqual(state, "succeeded")
+
+    def test_a_service_that_was_not_running_is_still_checked(self):
+        ran, state = self.run_action("homeassistant", "restart", active=False, held=40)
+        self.assertEqual(ran, [self.CHECK])  # the controller starts the service itself when it holds
+        self.assertEqual((self.commands[0][3:], state), ([], "failed"))
+        ran, state = self.run_action("homeassistant", "restart", active=False)
+        self.assertEqual((ran, state), ([self.CHECK, "docker compose restart"], "succeeded"))
 
     def test_it_is_started_again_when_compose_fails(self):
         ran, state = self.run_action("homeassistant", "start", fail=True)
@@ -631,6 +716,264 @@ class HomeAssistantActionTests(unittest.TestCase):
     def test_an_inactive_service_and_other_components_are_left_alone(self):
         self.assertEqual(self.run_action("homeassistant", "start", active=False)[0], ["docker compose up"])
         self.assertEqual(self.run_action("grafana", "start")[0], ["docker compose up"])
+        for verb in ("stop", "restart"):
+            ran, state = self.run_action("grafana", verb, held=40, checked=True)
+            self.assertEqual((ran, state), ([f"docker compose {verb}"], "succeeded"))
+
+
+class HeaterHoldRouteTests(PanelCase):
+    """POST /api/component: the server holds Home Assistant, whatever the page does."""
+
+    def act(self, component="homeassistant", verb="restart", **extra):
+        ran = []
+
+        class Process:
+            def __init__(self, command, **kwargs):
+                ran.append(command)
+                check = command[1:3] == ["agent-write", "confirm-off"]
+                self.stdout = iter(("a" * 32 + " switch.fictional_heater\n",) if check else ())
+                self.code = 40 if check else 0
+
+            def wait(self):
+                return self.code
+
+        store = panel.OperationStore()
+        with mock.patch.object(panel, "OPERATIONS", store), \
+                mock.patch.object(panel, "command_output", return_value=(0, "")), \
+                mock.patch.object(panel, "component_command",
+                                  side_effect=lambda c, v, *_: ["docker", "compose", v, c]), \
+                mock.patch.object(panel, "take_lifecycle_slot", return_value=None), \
+                mock.patch.object(panel, "release_lifecycle_slot"), \
+                mock.patch.object(panel, "transient_unit_command", side_effect=lambda step, *_: step), \
+                mock.patch.object(panel.subprocess, "Popen", Process):
+            status, body = self.request("POST", "/api/component",
+                                        dict({"component": component, "action": verb}, **extra))
+            self.assertEqual(status, 202, body)
+            for _ in range(200):
+                if store.public()["state"] != "running":
+                    break
+                time.sleep(0.01)
+        return [c[0] if c[0] != str(panel.CTL) else c[2] for c in ran], store.public()
+
+    def test_held_without_the_flag(self):
+        for extra in ({}, {"heater_checked": "true"}, {"heater_checked": 1}, {"heater_checked": False}):
+            ran, operation = self.act(**extra)
+            self.assertEqual(ran, ["systemctl", "confirm-off", "systemctl"], extra)
+            self.assertEqual(operation["heater_hold"], {"switches": ["switch.fictional_heater"],
+                                                        "retry": {"component": "homeassistant", "action": "restart"}})
+
+    def test_the_flag_proceeds_for_that_one_request(self):
+        ran, operation = self.act(heater_checked=True)
+        self.assertEqual((ran, operation["state"]), (["systemctl", "docker", "systemctl"], "succeeded"))
+        self.assertEqual(self.act()[0], ["systemctl", "confirm-off", "systemctl"])  # nothing is remembered
+
+    def test_the_flag_changes_nothing_for_other_components(self):
+        for extra in ({}, {"heater_checked": True}):
+            self.assertEqual(self.act("grafana", **extra)[0], ["docker"])
+
+
+class HeaterHoldActionTests(PanelCase):
+    """Stop all, Restart all and every update hold like Home Assistant's own Stop and Restart."""
+
+    UNIT = "vesselstack-agent-write.service"
+    SWITCH = "switch.fictional_heater"
+    RELEASE = "/var/lib/vesselstack/releases/vesselstack-9.9.9"
+    CASES = {
+        "stop": ("/api/action", {"action": "stop"}, "stop"),
+        "restart": ("/api/action", {"action": "restart"}, "restart"),
+        "update": ("/api/action", {"action": "update", "source_directory": RELEASE}, "update"),
+        "component": ("/api/component", {"component": "grafana", "action": "update", "version": "1.2.3",
+                                         "confirmed": True}, "update"),
+    }
+
+    def act(self, case, held=None, lines=True, active=True, enabled=True, fail=False, disable=False,
+            unit_state=None, extra=None, choice=None, enabled_answer=None, store=True):
+        """held: confirm-off's exit status. The fake unit is stopped and started like the real one."""
+        route, payload, verb = self.CASES[case]
+        payload = dict(payload, **(extra or {}))
+        ran = []
+        unit = {"active": active, "enabled": enabled}
+        self.unit = unit
+        test = self
+
+        def answer(command, timeout=8):
+            if command[1] == "is-active":
+                if unit_state:
+                    return 3, unit_state
+                return (0, "active") if unit["active"] else (3, "inactive")
+            if command[1] == "is-enabled":
+                if enabled_answer:
+                    return enabled_answer
+                return (0, "enabled") if unit["enabled"] else (1, "disabled")
+            return 0, ""
+
+        class Process:
+            def __init__(self, command, **kwargs):
+                ran.append(command)
+                self.code, out = 0, ()
+                if command[0] == "systemctl":
+                    unit["active"] = command[1] == "start"
+                elif command[1:3] == ["agent-write", "confirm-off"]:
+                    if held:
+                        self.code = held
+                        out = ("WARNING: these heaters did not confirm off.\n",)
+                        if lines:
+                            out += ("a" * 32 + " " + test.SWITCH + "\n",)
+                        if "--stopped" in command or unit["enabled"]:
+                            unit["active"] = True
+                elif command[0] != "systemd-run":
+                    test.assertFalse(unit["active"], "the write service runs during the main command")
+                    if disable:
+                        unit["enabled"] = False
+                    if fail:
+                        self.code = 1
+                    elif verb == "restart":
+                        unit["active"] = unit["enabled"]  # start_stack starts it
+                self.stdout = iter(out)
+
+            def wait(self):
+                return self.code
+
+        root = system_root(self, store)
+        store = panel.OperationStore()
+        with mock.patch.object(panel, "OPERATIONS", store), \
+                mock.patch.object(panel, "system_root_path", return_value=root), \
+                mock.patch.object(panel, "command_output", side_effect=answer), \
+                mock.patch.object(panel, "action_command",
+                                  side_effect=lambda a, *_: [str(panel.CTL), a]), \
+                mock.patch.object(panel, "component_command",
+                                  return_value=[str(panel.CTL), "component", "update"]), \
+                mock.patch.object(panel, "request_backup_choice", return_value=choice), \
+                mock.patch.object(panel, "restart_needed", return_value=False), \
+                mock.patch.object(panel, "take_lifecycle_slot", return_value=None), \
+                mock.patch.object(panel, "release_lifecycle_slot"), \
+                mock.patch.object(panel, "transient_unit_command", side_effect=lambda step, *_: step), \
+                mock.patch.object(panel.subprocess, "Popen", Process):
+            status, body = self.request("POST", route, payload)
+            self.assertEqual(status, 202, body)
+            for _ in range(200):
+                if store.public()["state"] != "running":
+                    break
+                time.sleep(0.01)
+        short = []
+        for command in ran:
+            if command[0] == "systemctl":
+                short.append(command[1])
+            elif command[0] == "systemd-run":
+                short.append("mount")
+            else:
+                short.append(command[2] if command[1] == "agent-write" else "main")
+        self.commands = ran
+        return short, store.public()
+
+    def test_changes_never_turned_on_hold_nothing(self):
+        for case in self.CASES:
+            ran, operation = self.act(case, held=1, active=False, enabled=False, store=False)
+            self.assertNotIn("confirm-off", [word for command in ran for word in command], case)
+            self.assertNotIn("heater_hold", operation)
+
+    def test_held_without_the_flag(self):
+        for case, (_, payload, _) in self.CASES.items():
+            ran, operation = self.act(case, held=40)
+            self.assertEqual(ran, ["stop", "confirm-off", "start"], case)
+            self.assertEqual(operation["state"], "failed")
+            self.assertEqual(operation["heater_hold"], {"switches": [self.SWITCH], "retry": payload})
+            self.assertTrue(self.unit["active"], case)
+
+    def test_passed(self):
+        for case in self.CASES:
+            ran, operation = self.act(case)
+            after = [] if case == "stop" else ["start"]
+            self.assertEqual(ran, ["stop", "confirm-off", "main", *after], case)
+            self.assertEqual(self.commands[1][3:], ["--stopped"])
+            self.assertEqual(operation["state"], "succeeded")
+            self.assertNotIn("heater_hold", operation)
+            self.assertEqual(self.unit["active"], case != "stop", case)
+
+    def test_only_true_itself_skips_the_check(self):
+        for case in self.CASES:
+            for value in ("true", 1, False, None, [True]):
+                ran, _ = self.act(case, held=40, extra={"heater_checked": value})
+                self.assertEqual(ran, ["stop", "confirm-off", "start"], (case, value))
+            ran, operation = self.act(case, held=40, extra={"heater_checked": True})
+            self.assertNotIn("confirm-off", ran)
+            self.assertEqual((ran[:2], operation["state"]), (["stop", "main"], "succeeded"), case)
+            self.assertEqual(self.unit["active"], case != "stop", case)
+
+    def test_a_check_that_names_no_switch_holds_too(self):
+        for case in self.CASES:
+            _, operation = self.act(case, held=40, lines=False)
+            self.assertEqual(operation["heater_hold"]["switches"], [], case)
+
+    def test_a_failed_command_leaves_the_service_running(self):
+        for case in self.CASES:
+            ran, operation = self.act(case, fail=True)
+            self.assertEqual(ran, ["stop", "confirm-off", "main", "start"], case)
+            self.assertEqual(operation["state"], "failed")
+            self.assertNotIn("heater_hold", operation)
+            self.assertTrue(self.unit["active"], case)
+
+    def test_a_service_that_was_not_running_is_checked_and_not_started(self):
+        for case in self.CASES:
+            for enabled in (True, False):
+                ran, operation = self.act(case, active=False, enabled=enabled, fail=True)
+                self.assertEqual(ran, ["confirm-off", "main"], case)
+                self.assertEqual(self.commands[0][3:], [])
+                ran, operation = self.act(case, active=False, enabled=enabled, held=40)
+                self.assertEqual((ran, operation["state"]), (["confirm-off"], "failed"), case)
+
+    def test_a_unit_turned_off_on_the_way_is_not_started(self):
+        for case in self.CASES:
+            for fail in (False, True):
+                ran, operation = self.act(case, disable=True, fail=fail)
+                self.assertNotIn("start", ran, case)
+                self.assertFalse(self.unit["active"], case)
+                self.assertEqual(operation["state"], "failed" if fail else "succeeded")
+
+    def test_a_slow_answer_about_the_unit_does_not_leave_it_stopped(self):
+        for case in self.CASES:
+            ran, _ = self.act(case, fail=True, enabled_answer=(1, "Command 'systemctl' timed out after 8 seconds"))
+            self.assertEqual(ran[-1], "start", case)
+            for off in ("disabled", "masked", "not-found"):
+                self.assertNotIn("start", self.act(case, fail=True, enabled_answer=(1, off))[0], (case, off))
+
+    def test_a_service_between_automatic_restarts_is_stopped(self):
+        ran, _ = self.act("component", unit_state="activating")
+        self.assertEqual(ran, ["stop", "confirm-off", "main", "start"])
+
+    def test_the_drive_is_mounted_before_the_check_and_the_choice_is_kept(self):
+        backup = {"mode": "mount_drive", "uuid": "1111-2222"}
+        ran, operation = self.act("update", held=40, choice=backup, extra={"backup": backup})
+        self.assertEqual(ran, ["mount", "stop", "confirm-off", "start"])
+        self.assertEqual(operation["heater_hold"]["retry"],
+                         {"action": "update", "source_directory": self.RELEASE, "backup": backup})
+        self.assertEqual(self.act("update", choice=backup, extra={"backup": backup})[0],
+                         ["mount", "stop", "confirm-off", "main", "start"])
+
+    def test_a_skipped_backup_choice_is_kept(self):
+        backup = {"mode": "skip", "confirm": "install-without-backup"}
+        _, operation = self.act("update", held=40, choice=backup, extra={"backup": backup})
+        self.assertEqual(operation["heater_hold"]["retry"]["backup"], backup)
+        self.assertEqual(operation["backup_mode"], "skip")
+
+    def test_other_actions_ignore_the_flag_and_are_not_checked(self):
+        for action in ("start", "apply", "backup"):
+            self.CASES = {action: ("/api/action", {"action": action}, action)}
+            for extra in ({}, {"heater_checked": True}):
+                ran, _ = self.act(action, held=40, active=False, extra=extra)
+                self.assertEqual(ran, ["main"], action)
+
+    def test_a_published_release_carries_the_flag_to_its_worker(self):
+        payload = {"action": "update-release", "release_id": 9, "channel": "stable"}
+        with mock.patch.object(panel, "release_snapshot", return_value={"version": "9.9.9"}), \
+                mock.patch.object(panel, "take_lifecycle_slot", return_value=None), \
+                mock.patch.object(panel, "release_lifecycle_slot"), \
+                mock.patch.object(panel, "start_detached", return_value={"state": "running"}) as started:
+            for value in (None, "true", 1, True):
+                extra = {} if value is None else {"heater_checked": value}
+                status, body = self.request("POST", "/api/action", dict(payload, **extra))
+                self.assertEqual(status, 202, body)
+                self.assertIs(started.call_args.kwargs.get("heater_checked", False), value is True)
 
 
 class RealServiceTests(PanelCase):

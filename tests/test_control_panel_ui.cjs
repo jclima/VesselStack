@@ -872,6 +872,99 @@ ui.state.configApply = null; ui.updateConfigStatus();
   assert.equal(node('#banner').innerHTML, '', 'a dismissed result stays dismissed across polls');
   ui.renderOperation({ id: 1, label: 'backup', state: 'succeeded', started_at: now - 7200, finished_at: now - 7100, output: [] });
   assert.equal(node('#banner').innerHTML, '', 'an old result from an earlier session is not shown');
+  // ---- heater hold: Home Assistant was left alone, and only a ticked box goes on -------------
+  {
+    const statement = 'I have checked this heater, or switched it off at the breaker.';
+    const componentPosts = [];
+    const before = fetchImpl;
+    fetchImpl = async (path, options = {}) => {
+      if (path === '/api/component') componentPosts.push(JSON.parse(options.body));
+      return { ok: true, json: async () => ({ id: 41, label: 'restart homeassistant', state: 'running', output: [] }) };
+    };
+    const held = (id, label, switches) => ({ id, label, state: 'failed', started_at: now, finished_at: now, output: ['WARNING: x'], summary: { reason: 'x' }, heater_hold: { switches, retry: { component: 'homeassistant', action: label.split(' ')[0] } } });
+    ui.state.busy = false; ui.state.pendingOperation = null; ui.state.operationRunning = false;
+    ui.renderOperation(held(40, 'restart homeassistant', ['switch.fictional_<heater>']));
+    const banner = node('#banner').innerHTML;
+    assert.match(banner, /Home Assistant was not restarted<\/strong>\. Not confirmed off: switch\.fictional_&lt;heater&gt;\. Check the heater, or switch it off at the breaker\./);
+    assert.match(banner, /data-heater-continue="restart"/);
+    assert.equal(componentPosts.length, 0, 'the hold sends nothing by itself');
+    ui.renderOperation(held(42, 'stop homeassistant', []));
+    assert.match(node('#banner').innerHTML, /Home Assistant was not stopped<\/strong>\. VesselStack could not tell whether every heater is off\./);
+    const show = dialog.showModal;
+    const seen = [];
+    let answer = 'cancel';
+    dialog.showModal = function showHold() {
+      seen.push({ title: node('#confirm-title').textContent, hidden: node('#confirm-checked-wrap').hidden, label: node('#confirm-checked-text').textContent, disabled: node('#confirm-ok').disabled, checked: node('#confirm-checked').checked });
+      node('#confirm-checked').checked = true; node('#confirm-checked').onchange();
+      seen.push({ disabled: node('#confirm-ok').disabled });
+      this.returnValue = answer;
+      this.onclose();
+    };
+    ui.renderOperation(held(43, 'restart homeassistant', ['switch.fictional_heater']));
+    const continueTarget = { dataset: { heaterContinue: 'restart' }, closest() { return this; } };
+    documentListeners.click({ target: continueTarget }); await tick();
+    assert.deepEqual(seen, [{ title: 'Restart Home Assistant?', hidden: false, label: statement, disabled: true, checked: false }, { disabled: false }]);
+    assert.equal(componentPosts.length, 0, 'cancelling sends nothing');
+    answer = 'ok';
+    documentListeners.click({ target: continueTarget }); await tick(); await tick();
+    assert.deepEqual(componentPosts, [{ component: 'homeassistant', action: 'restart', heater_checked: true }]);
+    // Stop all, Restart all and every update: the same banner, box and one-request flag.
+    const sent = [];
+    fetchImpl = async (path, options = {}) => {
+      if (path === '/api/component' || path === '/api/action') sent.push([path, JSON.parse(options.body)]);
+      if (path === '/api/ports/check') return ok({ conflicts: [] });
+      return ok({ id: 60, label: 'x', state: 'running', output: [] });
+    };
+    const uuid = '1111-2222';
+    const folder = '/var/lib/vesselstack/releases/vesselstack-9.9.9';
+    for (const [label, retry, banner, title, button, backupWords, extra] of [
+      ['stop', { action: 'stop' }, 'Stop all did not run', 'Stop all services?', 'Stop all', '', {}],
+      ['restart', { action: 'restart' }, 'Restart all did not run', 'Restart all services?', 'Restart all', '', {}],
+      ['update', { action: 'update', source_directory: folder }, 'The update did not start', 'Back up &amp; update from this folder?', 'Back up &amp; update', '', {}],
+      ['update', { action: 'update', source_directory: folder, backup: { mode: 'mount_drive', uuid } }, 'The update did not start', 'Back up &amp; update from this folder?', 'Back up &amp; update', ' The backup goes to the drive you chose.', {}],
+      ['update-release', { action: 'update-release', release_id: 9, channel: 'stable', backup: { mode: 'skip', confirm: 'install-without-backup' } }, 'The update did not start', 'Update to 9.9.9?', 'Update', ' No backup will be made, as you chose.', { target_version: '9.9.9' }],
+      ['update-release', { action: 'update-release', release_id: 9, channel: 'lab', backup: { mode: 'system_disk_once', confirm: 'system-disk-once' } }, 'The update did not start', 'Update to 9.9.9?', 'Update', ' The backup goes to the system disk this once, as you chose.', { target_version: '9.9.9' }],
+      ['update grafana', { component: 'grafana', action: 'update', version: '1.2.3', confirmed: true }, 'Grafana was not updated', 'Update Grafana?', 'Back up &amp; update', '', {}],
+    ]) {
+      const known = ui.state.components;
+      ui.state.components = [{ id: 'grafana', label: 'Grafana' }];
+      ui.state.busy = false; ui.state.pendingOperation = null; ui.state.operationRunning = false;
+      sent.length = 0; seen.length = 0; answer = 'cancel';
+      ui.renderOperation({ ...held(50 + seen.length, label, ['switch.fictional_heater']), ...extra, heater_hold: { switches: ['switch.fictional_heater'], retry } });
+      const shown = node('#banner').innerHTML;
+      assert.ok(shown.includes(`<strong>${banner}</strong>. Not confirmed off: switch.fictional_heater. Check the heater, or switch it off at the breaker.`), `${label}: ${shown}`);
+      assert.match(shown, /data-heater-continue/);
+      const target = { dataset: { heaterContinue: retry.action }, closest() { return this; } };
+      dialog.showModal = function showHold() {
+        seen.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, ok: node('#confirm-ok').textContent, label: node('#confirm-checked-text').textContent, disabled: node('#confirm-ok').disabled });
+        node('#confirm-checked').checked = true; node('#confirm-checked').onchange();
+        this.returnValue = answer;
+        this.onclose();
+      };
+      documentListeners.click({ target }); await tick();
+      const plain = (text) => text.replaceAll('&amp;', '&');
+      assert.deepEqual(seen, [{ title: plain(title), intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${backupWords}${retry.component && retry.action === 'update' ? ' Heaters stay off until the update ends, including the download.' : ''}`, ok: plain(button), label: statement, disabled: true }], label);
+      assert.equal(sent.length, 0, 'cancelling sends nothing');
+      answer = 'ok';
+      documentListeners.click({ target }); await tick(); await tick(); await tick();
+      assert.deepEqual(sent, [[retry.component ? '/api/component' : '/api/action', { ...retry, heater_checked: true }]], `${label} sends the same request with the flag`);
+      ui.state.components = known;
+    }
+    // A hold with no request to repeat offers nothing that would send one.
+    ui.state.busy = false; ui.state.pendingOperation = null; ui.state.operationRunning = false;
+    ui.renderOperation({ ...held(70, 'stop', []), heater_hold: { switches: [] } });
+    assert.match(node('#banner').innerHTML, /Stop all did not run<\/strong>\. VesselStack could not tell/);
+    assert.doesNotMatch(node('#banner').innerHTML, /data-heater-continue/);
+    dialog.showModal = show;
+    ui.state.busy = false; ui.state.pendingOperation = null; ui.state.operationRunning = false;
+    await ui.runComponent('grafana', 'remove'); await tick();
+    assert.equal(node('#confirm-checked-wrap').hidden, true, 'other confirmations have no box');
+    assert.equal(node('#confirm-ok').disabled, false);
+    assert.match(html, /<label id="confirm-checked-wrap" class="ack" hidden><input type="checkbox" id="confirm-checked">/);
+    fetchImpl = before;
+    ui.state.busy = false; ui.state.pendingOperation = null; ui.state.operationRunning = false;
+  }
+
   assert.match(ui.describeOperation({ label: 'remove grafana' }).done, /disabled/);
   assert.equal(ui.operationSucceeded({ label: 'backup', state: 'succeeded', output: [] }), true);
   assert.equal(ui.operationSucceeded({ label: 'restart grafana', state: 'succeeded' }), true);
@@ -3016,6 +3109,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(alarms().length, 0);
     await load(guarded({ guard_note: 'lost' }));
     assert.match(alarms()[0].textContent, /cannot see this heater/);
+    assert.ok(text('#ac-active').includes(`If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${'a'.repeat(32)}`));
     await load(guarded({}));
     assert.equal(alarms().length, 0);
     assert.doesNotMatch(text('#ac-active'), /State not known/);
@@ -3033,6 +3127,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     // A changed rule that was not filed as a heater is flagged.
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater_edited' })] }));
     assert.match(text('#ac-active'), /keeps switching it off and leaves the automation/);
+    await load(overview({ proposals: [heater({ target_kind: 'other', status: 'undoing', result: 'needs_heater', guard: { ...heater().guard, off_failed: true } })] }));
+    assert.equal(alarms()[0]?.textContent, 'The heater did not confirm off. Switch it off at the breaker.');
 
     // Another load may be left as it is or switched off.
     ui.resetAgentChanges(); await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', applied_at: 1800000000 })] })); calls.length = 0;

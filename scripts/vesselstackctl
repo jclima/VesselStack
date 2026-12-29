@@ -432,6 +432,9 @@ Approved Home Assistant changes (off by default):
   agent-write disable          Remove heater automations (heater confirmed off), then turn
                                changes off. Takes up to a few minutes. Exit 20 a heater did not
                                confirm off, 21 Home Assistant unreachable
+  agent-write confirm-off      Exit 0 when every heater read off, else 40; the write service
+                               is then started, unless it is turned off. The Control Panel
+                               asks before it stops Home Assistant
   agent-write forget ID|--damaged-store [--statement TEXT]
                                Only after the power is cut at the breaker: give up on an
                                automation that cannot be removed. Asks you to type a sentence
@@ -1277,20 +1280,52 @@ AGENT_PAUSED=0
 
 agent_admin() { python3 -I -B "$ROOT/agent-write/aw_admin.py" "$@"; }
 
-# A heater the stopped service did not see off may still be on. Stopping goes on, with a warning.
-# $1 = the exit status of a service that was just stopped, else empty.
-agent_write_warn_unconfirmed() {
+# Whether every heater read off. 0: it did, or none is installed. 1: some did not confirm off; they are
+# listed (id, switch). 2: it cannot be told. $1 = the exit status of a service that was just stopped, else empty.
+agent_write_unconfirmed() {
     local status=${1:-} unconfirmed heaters
-    [ -e "$AGENT_STORE" ] || return 0
+    if [ ! -e "$AGENT_STORE" ]; then  # a service that did not stop cleanly may have had a store: it cannot be told
+        case "$status" in ""|0|empty) return 0 ;; esac
+        return 2
+    fi
     if ! heaters=$(agent_admin heaters --db "$AGENT_STORE") || ! unconfirmed=$(agent_admin unconfirmed --db "$AGENT_STORE"); then
-        echo "WARNING: it is not known whether a heater is off. Check every heater, and switch it off at the breaker." >&2
-        return 0
+        return 2
     fi
     [ -n "$heaters" ] || return 0
     case "$status" in ""|0) [ -n "$unconfirmed" ] || return 0 ;; esac
-    [ -n "$unconfirmed" ] || unconfirmed=$heaters
-    echo "WARNING: these heaters did not confirm off. Switch them off at the breaker (id, switch):" >&2
-    printf '%s\n' "$unconfirmed" >&2
+    printf '%s\n' "${unconfirmed:-$heaters}"
+    return 1
+}
+# A heater the stopped service did not see off may still be on. Stopping goes on, with a warning.
+# $1 = as for agent_write_unconfirmed.
+agent_write_warn_unconfirmed() {
+    local found rc=0
+    found=$(agent_write_unconfirmed "${1:-}") || rc=$?
+    case "$rc" in
+        0) ;;
+        1) echo "WARNING: these heaters did not confirm off. Switch them off at the breaker (id, switch):" >&2
+           printf '%s\n' "$found" >&2 ;;
+        *) echo "WARNING: it is not known whether a heater is off. Check every heater, and switch it off at the breaker." >&2 ;;
+    esac
+}
+# For the Control Panel, before it stops or restarts Home Assistant. --stopped: it has just stopped the write
+# service. Exit 40 when a heater did not confirm off, or that cannot be told: Home Assistant is to be left alone,
+# and the service is started again, so that it keeps trying. A service that is turned off is not turned on.
+agent_write_confirm_off() {
+    local status='' rc=0
+    if [ "${1:-}" = --stopped ]; then
+        status=$(systemctl show --property=ExecMainStatus --value "$AGENT_UNIT" 2>/dev/null) || status=unknown
+        [ -n "$status" ] || status=empty
+    fi
+    agent_write_unconfirmed "$status" >/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    agent_write_warn_unconfirmed "$status"
+    case "$(systemctl is-enabled "$AGENT_UNIT" 2>/dev/null)" in  # no answer says nothing: it is started
+        disabled|masked|masked-runtime|not-found)
+            echo "WARNING: the write service is turned off, so nothing is trying to switch the heater off." >&2 ;;
+        *) systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; run: sudo systemctl start $AGENT_UNIT" >&2 ;;
+    esac
+    return 40
 }
 agent_write_pause() {
     if ! systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
@@ -1477,6 +1512,7 @@ agent_write_command() {
         enable) [ $# -eq 0 ] || { usage; return 2; }; agent_write_enable ;;
         disable) [ $# -eq 0 ] || { usage; return 2; }; agent_write_disable ;;
         forget) agent_write_forget "$@" ;;
+        confirm-off) if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != --stopped ]; }; then usage; return 2; fi; agent_write_confirm_off "$@" ;;
         *) usage >&2; return 2 ;;
     esac
 }
@@ -1503,8 +1539,19 @@ agent_write_restore_ownership() {
 # The snapshot of the system files is taken before anything stops, and the write service may commit until
 # it does: copy its store again once it has stopped, so a rollback does not lose a removal.
 agent_write_resnapshot() {
-    local copy="$1/files/${AGENT_STORE#/}"
-    [ -f "$copy" ] && [ -f "$AGENT_STORE" ] || return 0
+    local copy="$1/files/${AGENT_STORE#/}" suffix
+    [ -f "$AGENT_STORE" ] || return 0
+    # A service that was killed leaves a hot journal, and the file alone is then half a change: recover it in
+    # place before it is copied or replaced. A store too damaged for that does not block the restore.
+    if [ -e "$AGENT_STORE-journal" ] || [ -e "$AGENT_STORE-wal" ]; then
+        if ! agent_admin recover --db "$AGENT_STORE"; then
+            echo "WARN could not recover the proposal store; its journal is kept in $1. Check every heater after the restore." >&2
+            for suffix in -journal -wal; do
+                [ ! -f "$AGENT_STORE$suffix" ] || cp -a -- "$AGENT_STORE$suffix" "$1/proposals.sqlite$suffix.unrecovered" || return 1
+            done
+        fi
+    fi
+    [ -f "$copy" ] || return 0
     cp -a -- "$AGENT_STORE" "$copy.new" && mv -- "$copy.new" "$copy"
 }
 
@@ -7136,6 +7183,17 @@ restore_durable_rename() {
     mv -f -- "$tmp" "$target" || return 1
     python3 -I "$journal/restore_journal.py" fsync-dir "$(dirname -- "$target")"
 }
+# A journal or log left beside the proposal store belongs to the file that is there now: SQLite would replay it
+# into whatever is renamed there. Before the store is replaced or removed they are removed, and that is flushed,
+# so none can be found beside the next file after a power cut. Safe to repeat.
+restore_drop_store_leftovers() {
+    local journal=$1 target=$2 suffix
+    if [ "$target" != "$AGENT_STORE" ] || [ ! -d "${target%/*}" ]; then return 0; fi
+    for suffix in -journal -wal -shm; do
+        rm -f -- "$target$suffix" || return 1
+    done
+    python3 -I "$journal/restore_journal.py" fsync-dir "${target%/*}"
+}
 # Make an appended journal file, and its directory entry, durable.
 restore_sync_file() {
     local journal=$1 file=$2
@@ -7227,12 +7285,13 @@ restore_restore_externals() {
             rm -f -- "$tmp"
             # A link that points at a directory would take the rename inside the directory.
             if [ -L "$p" ] && [ -d "$p" ]; then rm -f -- "$p" || failed=1; fi
-            if ! cp -a -- "$journal/files/$rel" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$p"; then
+            if ! cp -a -- "$journal/files/$rel" "$tmp" || ! restore_drop_store_leftovers "$journal" "$p" \
+                || ! restore_durable_rename "$journal" "$tmp" "$p"; then
                 rm -f -- "$tmp"
                 failed=1
             fi
         else
-            rm -f -- "$p" || failed=1
+            restore_drop_store_leftovers "$journal" "$p" && rm -f -- "$p" || failed=1
         fi
     done < "$journal/manifest"
     [ "$failed" -eq 0 ] || restore_externals_error="some system files could not be put back from the snapshot"
@@ -7256,7 +7315,8 @@ restore_publish_externals() {
         install -d -m 0755 "$(dirname "$target")" || return 1
         tmp=$(mktemp "$(dirname "$target")/.restore-publish.XXXXXX") || return 1
         rm -f -- "$tmp" || return 1
-        if ! cp -a -- "$src" "$tmp" || ! restore_durable_rename "$journal" "$tmp" "$target"; then
+        if ! cp -a -- "$src" "$tmp" || ! restore_drop_store_leftovers "$journal" "$target" \
+            || ! restore_durable_rename "$journal" "$tmp" "$target"; then
             rm -f -- "$tmp"
             return 1
         fi

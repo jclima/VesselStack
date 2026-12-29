@@ -277,7 +277,8 @@ class BrowserUpdateTests(unittest.TestCase):
 
     # ---- one-shot backup choices (backup drive not mounted)
 
-    def _run_choice(self, backup, mount="not_mounted", env_text="", supports=True, fail_on=None):
+    def _run_choice(self, backup, mount="not_mounted", env_text="", supports=True, fail_on=None,
+                    service=None, checked=None, disable=False, enabled_answer=None, also_fail=None, store=True):
         """Runs run_update with a fake control binary; returns (operation, calls, error, mocks)."""
         directory = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, directory, True)
         root = Path(directory); archive, checksum, digest = self._release_fixture(directory)
@@ -288,6 +289,21 @@ class BrowserUpdateTests(unittest.TestCase):
         request = {"release_id": 9, "channel": "lab", "config": str(config), "old_boot_id": "old", "release_snapshot": snapshot}
         if backup is not None:
             request["backup"] = backup
+        if checked is not None:
+            request["heater_checked"] = checked
+        # The system root is not the application root.
+        request["system_root"] = str(root / "system")
+        if store:
+            (root / "system/var/lib/vesselstack-agent-write").mkdir(parents=True)
+            (root / "system/var/lib/vesselstack-agent-write/proposals.sqlite").write_bytes(b"fictional")
+        # The write service: stopped and started like the real unit, off unless a test says otherwise.
+        unit = service if service is not None else {"active": False, "enabled": False}
+        def answer(argv):
+            if argv[1] == "is-active":
+                return (0, "active") if unit["active"] else (3, "inactive")
+            if enabled_answer is not None:
+                return enabled_answer
+            return (0, "enabled") if unit["enabled"] else (1, "disabled")
         operation = {"id": 1, "state": "running", "phase": "queued", "backup_path": None}
         if isinstance(backup, dict):
             operation["backup_mode"] = backup.get("mode")  # as start_detached records it
@@ -299,6 +315,17 @@ class BrowserUpdateTests(unittest.TestCase):
                 self.start_env = dict(args[1]) if len(args) > 1 else {}
             if isinstance(op, dict):
                 op["output"] = ["output of " + Path(argv[0]).name]  # like the real runner, each command replaces the log
+            if argv[0] == "systemctl" and argv[1] in {"stop", "start"}:
+                unit["active"] = argv[1] == "start"
+            if argv[-1] == "--start" and disable:
+                unit["enabled"] = False
+            if fail_on and argv[1:3] == ["agent-write", "confirm-off"] and fail_on == argv[:3]:
+                op["output"] = ["a" * 32 + " switch.fictional_heater"]
+            if also_fail and argv == also_fail:
+                unit["active"] = False
+                raise RuntimeError("step failed")
+            if fail_on and argv == fail_on and argv[0] == "systemctl":
+                unit["active"] = False
             if fail_on and argv[:len(fail_on)] == fail_on:
                 raise RuntimeError("step failed")
             return mock.Mock(stdout="/backup/archive.tar.gz\n")
@@ -306,12 +333,115 @@ class BrowserUpdateTests(unittest.TestCase):
         with mock.patch.object(updates, "release_snapshot", side_effect=[snapshot, snapshot]), mock.patch.object(updates, "bounded_download", side_effect=download) as downloaded, \
                 mock.patch.object(updates, "verify_restart", return_value={"boot_id": "new", "running_version": "0.6.0"}), mock.patch.object(updates, "_validate_fixed_ctl"), \
                 mock.patch.object(updates, "backup_destination", return_value=("/media/backup/backups", mount)), \
-                mock.patch.object(updates, "ctl_supports", return_value=supports) as supported, mock.patch.object(updates, "run_command", side_effect=run):
+                mock.patch.object(updates, "ctl_supports", return_value=supports) as supported, mock.patch.object(updates, "run_command", side_effect=run), \
+                mock.patch.object(updates, "systemctl_answer", side_effect=answer, create=True):
             try:
                 updates.run_update(request, operation, root)
             except Exception as exc:  # the caller inspects it
                 error = exc
+                updates.keep_skip_warning(operation)  # as run_worker does
         return operation, calls, error, {"downloaded": downloaded, "supported": supported, "root": root}
+
+    # ---- heater hold in the release worker
+
+    @staticmethod
+    def _steps(calls):
+        names = []
+        for argv in calls:
+            if argv[0] == "systemctl":
+                names.append(argv[1] if argv[2].startswith("vesselstack-agent-write") else "panel")
+            elif argv[-1] in {"--dry-run", "--start"}:
+                names.append(argv[-1][2:])
+            else:
+                names.append(argv[2] if argv[1] == "agent-write" else argv[1])
+        return names
+
+    def test_the_worker_checks_the_heaters_after_the_mount_and_before_the_backup(self):
+        unit = {"active": True, "enabled": True}
+        operation, calls, error, _ = self._run_choice({"mode": "mount_fstab"}, service=unit)
+        self.assertIsNone(error)
+        self.assertEqual(self._steps(calls), ["dry-run", "backup-drive", "stop", "confirm-off", "backup",
+                                              "start", "start", "panel"])
+        self.assertIn("--stopped", calls[3])
+        self.assertTrue(unit["active"])
+        self.assertNotIn("heater_hold", operation)
+
+    def test_the_worker_checks_nothing_when_changes_were_never_on(self):
+        check = [updates.FIXED_CTL, "agent-write", "confirm-off"]
+        operation, calls, error, _ = self._run_choice(None, store=False, fail_on=check)
+        self.assertIsNone(error)
+        self.assertNotIn("confirm-off", self._steps(calls))
+        _, calls, _, _ = self._run_choice(None)  # the store is there, the service does not run
+        self.assertIn("confirm-off", self._steps(calls))
+
+    def test_a_store_that_cannot_be_examined_counts_as_there(self):
+        with mock.patch.object(updates.os, "lstat", side_effect=PermissionError):
+            self.assertEqual(len(updates.heater_check_steps("ctl", False, False, "/nowhere")), 1)
+        self.assertEqual(updates.heater_check_steps("ctl", False, False, "/nowhere"), [])
+
+    def test_the_worker_holds_before_any_backup(self):
+        check = [updates.FIXED_CTL, "agent-write", "confirm-off"]
+        for backup in (None, {"mode": "skip", "confirm": "install-without-backup"}):
+            unit = {"active": True, "enabled": True}
+            operation, calls, error, _ = self._run_choice(backup, service=unit, fail_on=check, checked="true")
+            self.assertIsNotNone(error)
+            self.assertEqual(self._steps(calls), ["dry-run", "stop", "confirm-off", "start"])
+            retry = {"action": "update-release", "release_id": 9, "channel": "lab"}
+            if backup:
+                retry["backup"] = backup
+            self.assertEqual(operation["heater_hold"],
+                             {"switches": ["switch.fictional_heater"], "retry": retry})
+            self.assertNotIn("backup_skipped", operation)
+            self.assertTrue(unit["active"])
+            self.assertIn("switch.fictional_heater", "\n".join(operation["output"]))
+
+    def test_the_worker_flag_skips_the_check_only(self):
+        unit = {"active": True, "enabled": True}
+        _, calls, error, _ = self._run_choice(None, service=unit, checked=True)
+        self.assertIsNone(error)
+        self.assertEqual(self._steps(calls), ["dry-run", "stop", "backup", "start", "start", "panel"])
+
+    def test_the_worker_starts_the_service_again_after_a_failure(self):
+        for fail_on in ([updates.FIXED_CTL, "backup"], None):
+            unit = {"active": True, "enabled": True}
+            if fail_on is None:
+                operation, calls, error, _ = self._run_choice(None, service=unit, fail_on=["systemctl", "restart"])
+            else:
+                operation, calls, error, _ = self._run_choice(None, service=unit, fail_on=fail_on)
+            self.assertIsNotNone(error)
+            self.assertIn("start", self._steps(calls))
+            self.assertTrue(unit["active"])
+            self.assertNotIn("heater_hold", operation)
+
+    def test_the_worker_says_when_the_service_could_not_be_started(self):
+        start = ["systemctl", "start", "vesselstack-agent-write.service"]
+        for fail_on in (start, [updates.FIXED_CTL, "backup"]):
+            unit = {"active": True, "enabled": True}
+            if fail_on is start:
+                operation, calls, error, _ = self._run_choice(None, service=unit, fail_on=start)
+                self.assertIsNone(error)
+                self.assertEqual(self._steps(calls)[-1], "panel")  # the update still finishes
+            else:
+                operation, calls, error, _ = self._run_choice(None, service=unit, fail_on=fail_on,
+                                                              also_fail=start)
+                self.assertIsNotNone(error)
+            self.assertIn("could not start vesselstack-agent-write.service", "\n".join(operation["output"]))
+
+    def test_the_worker_starts_the_service_when_it_cannot_tell_whether_it_is_turned_off(self):
+        for answer, started in (((1, ""), True), ((1, "disabled"), False), ((1, "masked"), False)):
+            unit = {"active": True, "enabled": True}
+            self._run_choice(None, service=unit, enabled_answer=answer)
+            self.assertEqual(unit["active"], started, answer)
+
+    def test_the_worker_does_not_start_a_service_that_is_off(self):
+        unit = {"active": False, "enabled": True}
+        _, calls, _, _ = self._run_choice(None, service=unit)
+        self.assertEqual(self._steps(calls), ["dry-run", "confirm-off", "backup", "start", "panel"])
+        self.assertFalse(unit["active"])
+        unit = {"active": True, "enabled": True}
+        _, calls, _, _ = self._run_choice(None, service=unit, disable=True)
+        self.assertEqual(self._steps(calls), ["dry-run", "stop", "confirm-off", "backup", "start", "panel"])
+        self.assertFalse(unit["active"])
 
     def test_default_run_never_probes_or_mounts(self):
         operation, calls, error, mocks = self._run_choice(None)

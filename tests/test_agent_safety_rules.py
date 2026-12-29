@@ -406,9 +406,17 @@ class PanelTimeoutTests(unittest.TestCase):
 
     def test_an_is_active_timeout_does_not_skip_the_pause(self):
         panel = self.load("aw_panel_app", "control-panel/app.py")
-        for code, steps in ((1, 1), (3, 0), (4, 0), (0, 1)):
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, str(root), True)
+        (root / "var/lib/vesselstack-agent-write").mkdir(parents=True)
+        (root / "var/lib/vesselstack-agent-write/proposals.sqlite").write_bytes(b"fictional")
+        panel.system_root_path = lambda: root
+        for code, stops in ((1, True), (3, False), (4, False), (0, True)):
             panel.command_output = lambda *args, code=code, **kwargs: (code, "")
-            self.assertEqual(len(panel.write_service_steps("homeassistant", "stop", "stop")), steps, code)
+            steps = panel.write_service_steps("homeassistant", "stop", "stop")
+            self.assertEqual(steps[0][:2] == ["systemctl", "stop"], stops, code)
+            self.assertEqual(steps[-1][1:3], ["agent-write", "confirm-off"], code)
 
 
 class TemplateEvaluationTests(unittest.TestCase):

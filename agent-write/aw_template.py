@@ -130,8 +130,8 @@ def same_measure(payload, snapshot, attributes):
 
 
 _DEGREE = re.compile(r"^(°|degrees?|deg)")
-_TEMPERATURE_SPELLINGS = frozenset(("c", "f", "k", "celsius", "fahrenheit", "kelvin"))
-_TEMPERATURE_TOKENS = frozenset(("temp", "temps", "temperature"))
+_TEMPERATURE_SPELLINGS = frozenset(("c", "f", "k", "celsius", "celcius", "fahrenheit", "kelvin"))
+_TEMPERATURE_PARTS = ("temperature", "thermometer", "thermostat")  # anywhere in a word
 
 
 def temperature_like(unit, device_class, *names):
@@ -141,7 +141,8 @@ def temperature_like(unit, device_class, *names):
     text = unicodedata.normalize("NFKC", str(unit or "").replace("º", "°"))  # NFKC would make "º" an "o"
     spelled = _DEGREE.sub("", re.sub(r"[\s._-]+", "", text).lower())
     return (spelled in _TEMPERATURE_SPELLINGS or device_class == "temperature"
-            or any(_words(name)[0] & _TEMPERATURE_TOKENS for name in names if name))
+            or any(word.endswith("temp") or any(part in word for part in _TEMPERATURE_PARTS)
+                   for name in names if name for word in _words(name)[0]))
 
 
 def parse_number(value):
