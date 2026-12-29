@@ -49,11 +49,11 @@ After a rollback:
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.1 checks](#upgrading-to-0211), the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.21.0 release. To pin another version, replace `v0.21.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.21.1 release. To pin another version, replace `v0.21.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 After publication, download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -61,7 +61,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.0/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.1/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -75,7 +75,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.21.0
+sudo vesselstackctl update /opt/vesselstack-release/0.21.1
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -117,6 +117,45 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.21.1
+
+0.21.1 adds optional AI services, read-only boat lookups, approved Home
+Assistant changes, container inventory, service conflict guidance,
+and owner-data maintenance extensions. Keep every opt-in off until you have
+read the linked safety checklist and verified the service on fictional data.
+
+- **Before.** Run `sudo vesselstackctl backup`, then verify the archive with
+  `sudo vesselstackctl verify-backup ARCHIVE`. Keep the archive available for
+  rollback. Do not rely on this release as certified navigation,
+  collision-avoidance, engine-control, alarm or life-safety equipment.
+- **AI providers.** `claude_cli` no longer accepts a claude.ai or Console
+  subscription login. Set an API key or cloud setup, or choose another
+  provider. Codex answers questions only. It cannot write. Boat lookups and
+  approved changes are off by default. Hosted lookups send only the readings
+  and context allowed by the privacy filter. Verify **Sources and reading
+  times** after an opt-in question.
+- **Approved changes.** Heater approvals remain off. Read the [owner
+  checklist](../VALIDATION.md#approved-changes-owner-checklist) before setting
+  `AGENT_WRITE_LIMITED_LOADS=on`. Run
+  `sudo vesselstackctl agent-write status` and verify the service on a test
+  Home Assistant. A real heater, Home Assistant and Pi have not been tested.
+- **Owner data.** The upgrade adds engine-hour meter storage and repeating
+  maintenance fields to an existing owner database. It preserves tasks,
+  readings, imports, backups and restores. Run
+  `sudo vesselstackctl owner-data status` and confirm the existing tasks in
+  **Trips & jobs**. The upgrade does not merge records from a backup.
+- **Service conflicts.** Use **Review settings** or **Review Apps** to
+  inspect the affected service. Review alone leaves the service running.
+  Save your choices and retry the update. The 0.15.0 candidate replacement
+  command is only for the pinned 0.15.0 build.
+- **Rollback.** If the update fails, use the verified pre-update archive with
+  the [rollback guide](#rollback). Restoring returns owner data and settings to
+  that backup. It does not merge newer records back into the restored database.
+
+Physical Raspberry Pi, phone, Home Assistant, instrument, heater and boat
+acceptance remain pending. Rebuild and checksum offline bundles for this
+version.
 
 ### Upgrading to 0.21.0
 

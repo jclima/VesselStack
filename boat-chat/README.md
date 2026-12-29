@@ -42,7 +42,7 @@ missing source time says **time not reported**, and an answer without readings s
 readings were used.** The route notice says **Answers are written on the boat.**
 for local providers. Hosted providers say **Answers are written by PROVIDER.
 Readings leave the boat. Position is withheld.** and require confirmation when
-you save them as primary or fallback. In the unreleased code, other vessels,
+you save them as primary or fallback. In version 0.21.1, other vessels,
 places and identity are filtered from every hosted request; see
 [answers without lookups](../docs/BOAT_CHAT.md#answers-without-lookups). No
 filter catches everything. A model outage returns HTTP `503` from
@@ -177,7 +177,7 @@ journalctl -u vesselstack-telemetry-indexer.service --since "1 hour ago"
 
 ## Environment
 
-- `BOAT_CHAT_PROVIDER` — optional; auto-detected when unset. Supported values: `codex_cli`, `claude_cli`, `openai`, `vercel`, `bedrock`, `google`, `ollama`, `openai_compatible`, `local`, and in the unreleased code `anthropic`, `xai`, `openrouter`. Auto-detection tries the last three after all others.
+- `BOAT_CHAT_PROVIDER` — optional; auto-detected when unset. Supported values: `codex_cli`, `claude_cli`, `openai`, `vercel`, `bedrock`, `google`, `ollama`, `openai_compatible`, `local`, and in version 0.21.1 `anthropic`, `xai`, `openrouter`. Auto-detection tries the last three after all others.
 - `BOAT_CHAT_MODEL` — provider model name. Defaults are provider-specific where a safe default exists.
 - `BOAT_CHAT_FALLBACK_PROVIDER` — optional secondary provider used when the primary LLM call fails. Uses the same provider names.
 - `BOAT_CHAT_FALLBACK_MODEL` — optional model name for the secondary provider. For Ollama fallback, defaults to `qwen2.5:3b`.
@@ -188,10 +188,10 @@ journalctl -u vesselstack-telemetry-indexer.service --since "1 hour ago"
 - `BOAT_CHAT_CODEX_MODEL` — optional model for `codex_cli`; defaults to `gpt-5.4-mini` for lighter subscription usage.
 - `BOAT_CHAT_CODEX_EFFORT` — optional Codex reasoning effort; defaults to `low`.
 - `BOAT_CHAT_CODEX_BIN` — optional Codex binary path; defaults to `codex`.
-- `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` — secret keys for `anthropic` (and `claude_cli`), `xai` and `openrouter`. Unreleased.
-- `BOAT_CHAT_AGENT_TOOLS` — boat lookups: `off` (default), `read`, or `propose` (reads, and can propose one Home Assistant automation that you approve in the Control Panel, only while [approved changes](../docs/BOAT_CHAT.md#approved-home-assistant-changes) are turned on). Heater approvals are off until checked on your boat. See [Boat lookups](../docs/BOAT_CHAT.md#boat-lookups). Unreleased.
-- `BOAT_CHAT_AGENT_MAX_STEPS` — 2 to 6, default 6. Unreleased.
-- `BOAT_CHAT_AGENT_DESTINATION` — written by Boat Chat or the Control Panel when you agree to lookups. Do not edit it. Unreleased.
+- `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` — secret keys for `anthropic` (and `claude_cli`), `xai` and `openrouter`. Available in version 0.21.1.
+- `BOAT_CHAT_AGENT_TOOLS` — boat lookups: `off` (default), `read`, or `propose` (reads, and can propose one Home Assistant automation that you approve in the Control Panel, only while [approved changes](../docs/BOAT_CHAT.md#approved-home-assistant-changes) are turned on). Heater approvals are off until checked on your boat. See [Boat lookups](../docs/BOAT_CHAT.md#boat-lookups). Available in version 0.21.1.
+- `BOAT_CHAT_AGENT_MAX_STEPS` — 2 to 6, default 6. Available in version 0.21.1.
+- `BOAT_CHAT_AGENT_DESTINATION` — written by Boat Chat or the Control Panel when you agree to lookups. Do not edit it. Available in version 0.21.1.
 - `BOAT_CHAT_CLAUDE_MODEL` — optional model for `claude_cli`; leave blank to use the Claude CLI default.
 - `BOAT_CHAT_CLAUDE_EFFORT` — optional Claude effort; defaults to `low`.
 - `BOAT_CHAT_CLAUDE_BIN` — optional Claude binary path; defaults to `claude`.
@@ -227,7 +227,7 @@ python3 boat-chat/app.py
 
 Uses the locally installed `claude` CLI. Boat Chat runs it in non-interactive print mode with JSON output, disabled tools, no session persistence, and the same supplied local context used by other providers. It does not use [boat lookups](../docs/BOAT_CHAT.md#boat-lookups).
 
-In the unreleased code it always runs `claude --bare -p`. Bare mode does not read claude.ai logins, Console logins or `CLAUDE_CODE_OAUTH_TOKEN`. It needs one of these:
+In version 0.21.1 it always runs `claude --bare -p`. Bare mode does not read claude.ai logins, Console logins or `CLAUDE_CODE_OAUTH_TOKEN`. It needs one of these:
 
 - `ANTHROPIC_API_KEY`, billed per token to your API account. Boat Chat passes it in the child process environment, never as an argument, and gives the CLI an empty configuration directory.
 - Claude Code set up for Amazon Bedrock (`CLAUDE_CODE_USE_BEDROCK`) or Google Cloud (`CLAUDE_CODE_USE_VERTEX`) in the service environment, with your own cloud credentials. No Anthropic key is needed. Saved `AWS_*` and Google settings for the other providers do not count. If a cloud variable and a key are both present, Claude Code uses the cloud.
@@ -294,7 +294,7 @@ python3 boat-chat/app.py
 
 ### Anthropic, xAI and OpenRouter
 
-Unreleased, and not tested with real accounts. Set the key in Settings, or use [Connect your AI](../docs/BOAT_CHAT.md#connect-your-ai) in the Control Panel.
+Available in version 0.21.1, and not tested with real accounts. Set the key in Settings, or use [Connect your AI](../docs/BOAT_CHAT.md#connect-your-ai) in the Control Panel.
 
 | Provider value | Key | Default model | Address |
 |---|---|---|---|
@@ -354,7 +354,7 @@ If `GOOGLE_CLOUD_ACCESS_TOKEN` is not set, the app tries `gcloud auth print-acce
 
 ### Ollama
 
-Uses a local or LAN Ollama HTTP API. In the unreleased code, a model whose tag ends in `cloud` counts as hosted: position is withheld from it even when Ollama runs on the boat computer. Default endpoint is `http://127.0.0.1:11434`; default model is `llama3.2`.
+Uses a local or LAN Ollama HTTP API. In version 0.21.1, a model whose tag ends in `cloud` counts as hosted: position is withheld from it even when Ollama runs on the boat computer. Default endpoint is `http://127.0.0.1:11434`; default model is `llama3.2`.
 `OLLAMA_HOST` can be set as a full URL or as `host:port`; Boat Chat normalizes a missing scheme to `http://`.
 
 First pull a model on the host running Ollama:
@@ -391,7 +391,7 @@ boat-chat/.venv/bin/python boat-chat/app.py
 
 ### Generic OpenAI-compatible
 
-For any provider exposing `/chat/completions`. In the unreleased code, a request refused with HTTP 400 is sent once more without `temperature`.
+For any provider exposing `/chat/completions`. In version 0.21.1, a request refused with HTTP 400 is sent once more without `temperature`.
 
 
 ```bash

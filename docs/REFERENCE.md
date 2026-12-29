@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-After publication, for an exact, checksum-verified installer, download the pinned 0.21.0
+After publication, for an exact, checksum-verified installer, download the pinned 0.21.1
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.0/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.0/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.1/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.1/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,7 +290,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. See the [0.21.0 release notes](../CHANGELOG.md#0210---2026-12-28).
+> follows GitHub Latest. See the [0.21.1 release notes](../CHANGELOG.md#0211---2026-12-29).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -919,15 +919,15 @@ nano vesselstack.env
 | `INFLUXDB_READY_TIMEOUT` | Seconds the InfluxDB bootstrap waits for InfluxDB to report healthy; default `120` |
 | `VESSELSTACK_DISK_WARN_PERCENT` | `doctor` warns when a VesselStack filesystem is fuller than this; default `80` |
 | `VESSELSTACK_BACKUP_ALLOW_UNMOUNTED` | Empty (default), `true` or `false`; whether a backup may be written to a destination that is not a mounted drive; see [Backups](#backups) |
-| `BOAT_CHAT_PROVIDER` | `local` works without an external LLM. The unreleased code adds `anthropic`, `xai` and `openrouter` |
-| `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | Unreleased. Secret keys for those providers; `claude_cli` can use the Anthropic key. Set in Boat Chat Settings, the Control Panel or `config/boat-chat.env`; the installer does not copy them from `vesselstack.env`. See [providers](../boat-chat/README.md#anthropic-xai-and-openrouter) |
-| `BOAT_CHAT_AGENT_TOOLS` | Unreleased. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
-| `AGENT_WRITE_ENABLE` | Unreleased. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
-| `AGENT_WRITE_LIMITED_LOADS` | Unreleased. `off` (default) refuses heater approvals. It is in `/opt/vesselstack/config/vesselstack.env`. Set `on` only after the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) passes, then run `agent-write enable` again |
+| `BOAT_CHAT_PROVIDER` | `local` works without an external LLM. Version 0.21.1 adds `anthropic`, `xai` and `openrouter` |
+| `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | Version 0.21.1. Secret keys for those providers; `claude_cli` can use the Anthropic key. Set in Boat Chat Settings, the Control Panel or `config/boat-chat.env`; the installer does not copy them from `vesselstack.env`. See [providers](../boat-chat/README.md#anthropic-xai-and-openrouter) |
+| `BOAT_CHAT_AGENT_TOOLS` | Version 0.21.1. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
+| `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
+| `AGENT_WRITE_LIMITED_LOADS` | Version 0.21.1. `off` (default) refuses heater approvals. It is in `/opt/vesselstack/config/vesselstack.env`. Set `on` only after the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) passes, then run `agent-write enable` again |
 
 Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
-| `BOAT_CHAT_AGENT_MAX_STEPS` | Unreleased. 2 to 6 lookup steps for each question; default 6 |
-| `BOAT_CHAT_AGENT_DESTINATION` | Unreleased. The service and address you agreed lookups with. Written by Boat Chat or the Control Panel. Do not edit it |
+| `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |
+| `BOAT_CHAT_AGENT_DESTINATION` | Version 0.21.1. The service and address you agreed lookups with. Written by Boat Chat or the Control Panel. Do not edit it |
 | `BOAT_CHAT_DAILY_TOKEN_BUDGET` | Optional cap on answer-model tokens per boat-local day, whole tokens; empty or `0` turns it off; see [Boat Chat](#boat-chat) |
 | `BOAT_CHAT_SHARE_IDENTITY` | `false` (default) withholds the boat’s MMSI and call sign from hosted models. `true` permits those identifiers and the boat’s name when web search is off. Boat coordinates and other vessels’ names are withheld from hosted models in either setting, as far as the [filters](BOAT_CHAT.md#answers-without-lookups) recognise them. Changed in Boat Chat Settings |
 | `TELEGRAM_ENABLE` | Run the optional Telegram chat bot worker ("Ask Boat Chat from Telegram" in the Control Panel); requires its token and allowed chat IDs in Boat Chat Settings. It does not send boat alerts; those are `ALERTS_ENABLE` ("Boat alerts to Telegram"). The allow-list is checked before every command; a chat that is not allowed gets at most one reply per hour, and `/id`, `/start` and `/help` answer once.
@@ -2074,7 +2074,7 @@ index is rebuilt (`sudo vesselstackctl reindex`). `/api/maintenance` answers 400
 when the store cannot be written, and never saves part of a request. Owner records are in
 `boat_owner.sqlite`; see [Owner data](BOAT_CHAT.md#owner-data).
 
-The unreleased code adds [AI services and boat lookups, maintenance by engine hours and clearer fuel periods](BOAT_CHAT.md#ai-services-and-boat-lookups).
+Version 0.21.1 adds [AI services and boat lookups, maintenance by engine hours and clearer fuel periods](BOAT_CHAT.md#ai-services-and-boat-lookups).
 The models and listed prices are in the [model catalogue](../boat-chat/model_catalog.json).
 
 ### Control Panel
