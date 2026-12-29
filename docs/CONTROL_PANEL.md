@@ -325,7 +325,7 @@ unencrypted, so keep the SSH tunnel. **Lost passphrase or locked out:** unlock w
 before the update; the installer refuses downgrades. Older versions ignore `control-panel-auth.json`
 and only the token works. **Verify:**
 `sudo vesselstackctl passphrase status` and a sign-in from a fresh browser.
-The Control Panel loads this shared auth module from its own install first (unreleased fix).
+The Control Panel loads this shared auth module from its own install first.
 
 **Sign-in hardening:** setting or changing a passphrase (panel or Boat Chat) also clears waiting pairing links. A Boat Chat admin device (`panel-link --for chat --admin`, or the panel pairing option) records a keyed marker of the admin code (`BOAT_CHAT_SETTINGS_TOKEN`; HMAC-SHA256 under a random key kept in the Boat Chat store, see the review follow-ups below) at pairing time and counts as admin only while that marker matches the current code; rotating or removing the code ends its admin rights (stale admin devices are pruned when the code is changed in Boat Chat settings), and without an admin code a device never overrides the loopback-only settings rule. Admin pairing is refused with a clear error while no admin code is set. Rollback: `sudo vesselstackctl devices revoke-all` and pair again.
 
@@ -990,7 +990,7 @@ Backup settings, **Back up now**, saved copies and the restore commands are unde
 
 ## Connect your AI
 
-Unreleased. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. Keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
+Available in version 0.21.1. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. Keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
 
 - **Operational impact, verify and rollback:** see [Connect your AI](BOAT_CHAT.md#connect-your-ai) and [Boat lookups](BOAT_CHAT.md#boat-lookups).
 

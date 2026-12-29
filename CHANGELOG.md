@@ -5,7 +5,12 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+- **0.21.1 documentation.** Released features are no longer called unreleased,
+  and rollback steps restore the pre-update backup.
+  - **Operational impact:** none. Documentation only.
+  - **Verify:** follow the changed links, including
+    [Rollback](docs/UPDATING.md#rollback).
+  - **Rollback:** revert this documentation change.
 
 ## 0.21.1 - 2026-12-29
 
@@ -20,7 +25,7 @@ No unreleased changes.
     one with a service interval.
   - **Rollback:** the installer refuses downgrades. Follow
     [Rollback](docs/UPDATING.md#rollback). On the older release, ticking a
-    repeating task closes it for good.
+    task you had set to repeat closes it for good.
 - **Large replies.** The error for an oversized reply names the server again
   in every case.
 
@@ -37,7 +42,7 @@ No unreleased changes.
 
 Nothing in this block was tested with a real AI service, a Claude CLI, a
 Raspberry Pi or real boat data. See
-[VALIDATION.md](VALIDATION.md#unreleased-ai-services-and-boat-lookups).
+[VALIDATION.md](VALIDATION.md#0211-ai-services-and-boat-lookups).
 
 - **Breaking: `claude_cli` needs an API key or a cloud account.** Boat Chat now
   always runs `claude --bare -p`, which does not use claude.ai or Console logins
@@ -118,23 +123,24 @@ Raspberry Pi or real boat data. See
     `agent-write forget` gives up on an automation after the power is cut at the
     breaker, and deletes a heater automation only if its switch reads off. A
     damaged record, or a damaged proposal list in a backup, is set aside.
-- **Plainer problems.** Boat Hub says "Boat Chat could not read Signal K."
+- **Plainer problems.** Trips & jobs says "Boat Chat could not read Signal K."
   instead of the technical error for AIS. On **Connect your AI**, turning lookups
   on is unavailable, with the reason, while the saved service is missing its API
   key.
   - **Operational impact:** the technical detail is in the Boat Chat log, without
     credentials.
   - **Verify:** stop Signal K, wait for the next telemetry refresh, then open
-    **Boat Hub**.
+    **Trips & jobs**.
   - **Rollback:** restore the verified pre-update backup.
 - **Maintenance by engine hours.** Tasks can have an engine, intervals and due
-  hours. Boat Hub takes hour-meter readings, repeating services stay open, and
+  hours. Trips & jobs takes hour-meter readings, repeating services stay open, and
   maintenance questions are answered from your schedule without an AI service.
   - **Operational impact:** new database columns and one table. A lower Signal K
     reading (more than 1 h) is not used until your meter settles it.
   - **Verify:** add a fictional task and ask when your next maintenance is.
-  - **Rollback:** restore the verified pre-update backup. It ignores the new fields, so
-    ticking a repeating task there closes it for good.
+  - **Rollback:** restore the verified pre-update backup. Engines, intervals and
+    hour-meter readings added after it are not in the restored data. On the older
+    release, ticking a task you had set to repeat closes it for good.
 - **Fix: fuel periods.** “This past month” is the last 30 days, and “last month”
   and “this month” fuel economy use the calendar month, not 365 days.
   - **Operational impact:** those answers change.

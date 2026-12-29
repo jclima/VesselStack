@@ -170,7 +170,7 @@ through a root-owned mirror (`--mirror-dir`, default
 `/var/lib/vesselstack/update-mirror` as root), never from inside the checkout.
 This requires a clean source checkout, pulls fast-forward only, checks public
 source and runs all unit tests. It lists changed tracked Python/static files
-(and, in the unreleased code, `boat-chat/model_catalog.json` and
+(and, in version 0.21.1, `boat-chat/model_catalog.json` and
 `boat-chat/knowledge/agent_tools.md`; the latter is skipped if the installation
 has no `knowledge` directory) without applying them. An advisory lock file is created in the live directory.
 
@@ -792,7 +792,7 @@ use the Disable (⋯ menu) and Enable controls on the Home tab's component cards
 be run one at a time because external CLI requests are not cross-process
 serialized.
 
-## Approved changes tests (unreleased)
+## Approved changes tests
 
 `tests/test_agent_write_*.py` run the write service against the fake Home Assistant in `tests/fixtures/fake_ha_rest.py`. `tests/test_agent_write_end_to_end.py` runs it as its own process. macOS has no `SO_PEERCRED`, so those tests give the peer UID themselves; `sudo bash tests/test-agent-write-linux.sh` checks real users on Linux and is not in CI. `tests/check_package_contents.py`, run by `tests/test-build-package.sh`, checks that every local import and every file `install.sh` reads is in the release package.
 

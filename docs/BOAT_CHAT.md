@@ -453,9 +453,9 @@ for hosted models.
 ## AI services and boat lookups
 
 > [!NOTE]
-> This section describes code that is not released yet. It has not been run
+> This section describes version 0.21.1. It has not been run
 > against a real AI service, a Claude CLI, a Raspberry Pi or real boat data. See
-> [VALIDATION.md](../VALIDATION.md#unreleased-ai-services-and-boat-lookups).
+> [VALIDATION.md](../VALIDATION.md#0211-ai-services-and-boat-lookups).
 
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
@@ -672,7 +672,8 @@ name, MMSI and call sign are then withheld even if you chose to share them.
 - **Verify:** with a hosted service and lookups off, ask “explain which AIS
   vessels are nearby”. The model is given counts, and **Sources and reading times** lists the vessels as not
   sent.
-- **Rollback:** reinstall the previous release. It sends vessel names and more
+- **Rollback:** [restore the verified pre-update backup](UPDATING.md#rollback);
+  the installer refuses downgrades. The older release sends vessel names and more
   detail to hosted services again. To stay private, choose **Local** instead.
 
 ### Maintenance schedule and engine hours
@@ -704,8 +705,10 @@ task closes it, as before.
 - **Operational impact:** the first start adds columns and a table to the chat
   database. A maintenance question now reads your schedule, not service health.
 - **Verify:** add a fictional task, then ask when your next maintenance is.
-- **Rollback:** reinstall the previous release. It ignores the new fields.
-  Ticking a repeating task there closes it for good.
+- **Rollback:** [restore the verified pre-update backup](UPDATING.md#rollback);
+  the installer refuses downgrades. Engines, intervals and hour-meter readings
+  added after the backup are not in the restored data. On the older release,
+  ticking a task you had set to repeat closes it for good.
 
 ### Fuel periods
 
@@ -720,7 +723,8 @@ task closes it, as before.
 - **Operational impact:** “this month” and “last month” fuel economy used to
   cover 365 days. Those answers change.
 - **Verify:** ask for fuel economy for last month and check the dates shown.
-- **Rollback:** reinstall the previous release.
+- **Rollback:** [restore the verified pre-update backup](UPDATING.md#rollback);
+  the installer refuses downgrades.
 
 ## Approved Home Assistant changes
 
@@ -740,7 +744,7 @@ task closes it, as before.
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 Boat Chat can propose one Home Assistant automation in an answer. You read it in
-the Control Panel and approve it there. Off by default, and not released yet.
+the Control Panel and approve it there. Off by default, and available in version 0.21.1.
 
 ### What it can and cannot change
 

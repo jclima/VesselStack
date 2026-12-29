@@ -55,7 +55,7 @@ Before updating an older installation, read [upgrade notes by release](#upgrade-
 
 The example below pins the 0.21.1 release. To pin another version, replace `v0.21.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
-After publication, download and run the pinned release installer over `ssh -t`.
+Download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
 which runs preflight, makes a verified backup and then installs and starts the
 release:

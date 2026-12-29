@@ -152,7 +152,7 @@ recipe covers tags only, and `v0.20.0` does not exist yet: check out the
 Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
-## Unreleased: AI services and boat lookups
+## 0.21.1: AI services and boat lookups
 
 **What was checked.** Unit tests with fictional data and fake services for the
 lookups, the tool loop, the adapters, consent, the privacy filter, maintenance,
@@ -181,7 +181,7 @@ browser engine with fictional data.
 service, with fictional data. It costs money, so CI does not run it. Start with
 `--dry-run`, which sends nothing and reads no key.
 
-## Unreleased: approved Home Assistant changes
+## 0.21.1: approved Home Assistant changes
 
 **What was checked.** Unit tests with fictional data and a fake Home Assistant,
 including an end-to-end run with the write service as its own process. The
