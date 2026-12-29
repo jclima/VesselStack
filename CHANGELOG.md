@@ -5,123 +5,6 @@ Semantic Versioning.
 
 ## Unreleased
 
-Nothing in this block was tested with a real AI service, a Claude CLI, a
-Raspberry Pi or real boat data. See
-[VALIDATION.md](VALIDATION.md#unreleased-ai-services-and-boat-lookups).
-
-- **Breaking: `claude_cli` needs an API key or a cloud account.** Boat Chat now
-  always runs `claude --bare -p`, which does not use claude.ai or Console logins
-  or `CLAUDE_CODE_OAUTH_TOKEN`.
-  - **Upgrade:** a subscription login stops working. Set `ANTHROPIC_API_KEY`
-    (billed per token), use Claude Code set up for Amazon Bedrock or Google
-    Cloud in the service environment, or choose another provider. The steps are
-    in [Claude CLI](boat-chat/README.md#claude-cli).
-  - **Operational impact:** with no key and no cloud setup, Boat Chat does not
-    start the CLI and says what is missing. If a backup service answers, its
-    provider note says so.
-  - **Verify:** ask a question with `claude_cli` selected. Both Settings pages
-    show the Anthropic key field when it is the primary or backup provider.
-  - **Rollback:** reinstall the previous release. Turning lookups off does not
-    undo this change.
-- **Connect your AI and new providers.** A Control Panel page to choose a
-  service, test a key and save it. Adds `anthropic`, `xai` and `openrouter`.
-  - **Operational impact:** nothing changes until you save a service. A hand
-    install with no `BOAT_CHAT_PROVIDER` and one of the three new keys set now
-    uses that service.
-  - **Verify:** test the connection, save, then ask a question.
-  - **Rollback:** choose **Local**, or a provider the older release knows, then
-    reinstall the previous release.
-- **Boat lookups, off by default.** The AI service can ask Boat Chat for
-  readings, read only. Lookups apply only to the service you agreed to.
-  - **Operational impact:** more data leaves the boat and each question can use
-    more tokens. One answer has 120 seconds in total, and the output limit is at
-    least 4096 tokens. Read
-    [what leaves the boat](docs/BOAT_CHAT.md#what-leaves-the-boat-with-lookups)
-    and [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
-  - **Verify:** turn lookups on, ask a question and check **Sources and reading
-    times**.
-  - **Rollback:** turn lookups off.
-- **Privacy: hosted answers without lookups are filtered like lookups.** With
-  lookups off or paused, an unagreed backup, or a model that cannot use lookups,
-  a hosted service no longer receives nearby vessels' names, distances or
-  bearings, position, place or sun-time items, or your boat's name, MMSI and
-  call sign (unless shared). With or without lookups, Boat Chat also looks for
-  other vessels' MMSI numbers, network names and public IP addresses, parts of
-  your home port, and coordinates in degrees and minutes. Local and on-board
-  Ollama receive what they did before. No filter catches everything: a boat named with an ordinary word is
-  not removed, and names inside notes or documents can slip through.
-  - **Operational impact:** hosted answers about nearby vessels, places or
-    weather are less specific. If Home Assistant or Signal K cannot be read,
-    readings, documents and earlier messages are not sent, and **Sources and
-    reading times** says so. The check reads them at the same time, waits at most
-    8 seconds and does not ask a source that timed out again for 60 seconds.
-  - **Upgrade:** if Signal K asks for a login and Boat Chat has no read token,
-    hosted answers carry no readings. Run
-    `sudo vesselstackctl signalk-token request` and approve the request in
-    Signal K.
-  - **Verify:** with a hosted service and lookups off, ask “explain which AIS
-    vessels are nearby” and check **Sources and reading times**.
-  - **Rollback:** reinstall the previous release, which sends that detail again.
-    To stay private instead, choose **Local**. See
-    [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
-- **Approved Home Assistant changes, off by default.** Boat Chat can propose one
-  automation; you approve it in the Control Panel. A new service,
-  `vesselstack-agent-write.service`, writes it and guards heaters. **Heater
-  approvals are off** (`AGENT_WRITE_LIMITED_LOADS`) until you check them on your
-  own Home Assistant. Never tested on a real heater, Home Assistant installation
-  or Pi. See [the description and limits](docs/BOAT_CHAT.md#approved-home-assistant-changes).
-  - **Upgrade:** creates the `vesselstack-write` user and unit. Nothing is turned
-    on.
-  - **Operational impact:** none until turned on. Then `automations.yaml` is
-    rewritten by Home Assistant (a copy is kept), and a stopped service means a
-    guarded heater stays off. The Control Panel's Home Assistant **Start**,
-    **Stop** and **Restart** stop the write service first.
-  - **Verify:** `sudo vesselstackctl agent-write status`, then the
-    [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
-  - **Rollback:** remove each change, then
-    `sudo vesselstackctl agent-write disable`. A release without the write
-    service is refused while a heater change exists.
-  - **Safety rules:** a rule on a temperature sensor is always a heater, with
-    bounded thresholds. Temperature sensors are recognised by unit, class or
-    name. A heater that cannot be seen is reported, and the notification is
-    taken back when it is seen again. Restored heaters are latched and say why.
-    `agent-write forget` gives up on an automation after the power is cut at the
-    breaker, and deletes a heater automation only if its switch reads off. A
-    damaged record, or a damaged proposal list in a backup, is set aside.
-- **Plainer problems.** **Trips & jobs** says "Boat Chat could not read
-  Signal K." instead of the technical error for AIS. On **Connect your AI**,
-  turning lookups on is unavailable, with the reason, while the saved service is
-  missing its API key.
-  - **Operational impact:** the technical detail is in the Boat Chat log, without
-    credentials.
-  - **Verify:** stop Signal K, wait for the next telemetry refresh, then open
-    **Trips & jobs**.
-  - **Rollback:** reinstall the previous release.
-- **Maintenance by engine hours.** Tasks can have an engine, intervals and due
-  hours. **Trips & jobs** takes hour-meter readings, repeating services stay
-  open, and maintenance questions are answered from your schedule without an AI
-  service.
-  - **Operational impact:** new database columns and one table. A lower Signal K
-    reading (more than 1 h) is not used until your meter settles it.
-  - **Verify:** add a fictional task and ask when your next maintenance is.
-  - **Rollback:** reinstall the previous release. It ignores the new fields, so
-    ticking a repeating task there closes it for good.
-- **Fix: fuel periods.** “This past month” is the last 30 days, and “last month”
-  and “this month” fuel economy use the calendar month, not 365 days.
-  - **Operational impact:** those answers change.
-  - **Verify:** ask for fuel economy for last month and check the dates.
-  - **Rollback:** reinstall the previous release.
-- **Changes to existing AI providers, with or without lookups.** Ollama models
-  whose tag ends in `cloud` are treated as hosted. An OpenAI-compatible request
-  refused with HTTP 400 is retried once without `temperature`. Provider replies
-  over 4 MiB are refused. A reply that reports zero tokens is estimated for the
-  daily budget. Anthropic answers have an output limit of at least 4096 tokens,
-  with or without lookups.
-  - **Operational impact:** a `cloud` Ollama model no longer receives your
-    position.
-  - **Verify:** ask a known, non-sensitive question with your provider.
-  - **Rollback:** reinstall the previous release.
-
 Heater safety for approved changes (heater approvals stay off by default). Not
 tested on a real heater, Home Assistant installation or Pi.
 
@@ -158,8 +41,14 @@ folder or component update stops the write service before its own checks and
 downloads.
 **Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
 steps 18 to 21, with a lamp.
-**Rollback:** install the previous release. It has none of these checks, and a
-removed misfiled rule is not put back.
+**Rollback:** the installer refuses downgrades, so restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback). The older release
+has none of these checks. The restore can put back a misfiled rule that was
+removed after the update, with changes turned off, so nothing from VesselStack
+watches it. If it switches a heater, cut the power at the breaker before you
+restore, then delete that automation in Home Assistant.
+
+## 0.21.1 - 2026-12-29
 
 ### Fixed
 
@@ -175,6 +64,154 @@ removed misfiled rule is not put back.
     repeating task closes it for good.
 - **Large replies.** The error for an oversized reply names the server again
   in every case.
+
+### Highlights
+
+- See running and stopped containers in **More → Containers**.
+- Review service conflicts during setup or an update without changing settings.
+- Schedule maintenance by engine hours or date. Boat Chat adds meters and
+  repeat intervals to your existing owner data file when it opens the file.
+- Boat lookups and approved Home Assistant changes are off by default.
+  Codex remains available for answers only.
+
+### Boat Chat and approved changes
+
+Nothing in this block was tested with a real AI service, a Claude CLI, a
+Raspberry Pi or real boat data. See
+[VALIDATION.md](VALIDATION.md#unreleased-ai-services-and-boat-lookups).
+
+- **Breaking: `claude_cli` needs an API key or a cloud account.** Boat Chat now
+  always runs `claude --bare -p`, which does not use claude.ai or Console logins
+  or `CLAUDE_CODE_OAUTH_TOKEN`.
+  - **Upgrade:** a subscription login stops working. Set `ANTHROPIC_API_KEY`
+    (billed per token), use Claude Code set up for Amazon Bedrock or Google
+    Cloud in the service environment, or choose another provider. The steps are
+    in [Claude CLI](boat-chat/README.md#claude-cli).
+  - **Operational impact:** with no key and no cloud setup, Boat Chat does not
+    start the CLI and says what is missing. If a backup service answers, its
+    provider note says so.
+  - **Verify:** ask a question with `claude_cli` selected. Both Settings pages
+    show the Anthropic key field when it is the primary or backup provider.
+  - **Rollback:** restore the verified pre-update backup. Turning lookups off does not
+    undo this change.
+- **Connect your AI and new providers.** A Control Panel page to choose a
+  service, test a key and save it. Adds `anthropic`, `xai` and `openrouter`.
+  - **Operational impact:** nothing changes until you save a service. A hand
+    install with no `BOAT_CHAT_PROVIDER` and one of the three new keys set now
+    uses that service.
+  - **Verify:** test the connection, save, then ask a question.
+  - **Rollback:** choose **Local**, or a provider the older release knows, then
+    restore the verified pre-update backup.
+- **Boat lookups, off by default.** The AI service can ask Boat Chat for
+  readings, read only. Lookups apply only to the service you agreed to.
+  - **Operational impact:** more data leaves the boat and each question can use
+    more tokens. One answer has 120 seconds in total, and the output limit is at
+    least 4096 tokens. Read
+    [what leaves the boat](docs/BOAT_CHAT.md#what-leaves-the-boat-with-lookups)
+    and [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
+  - **Verify:** turn lookups on, ask a question and check **Sources and reading
+    times**.
+  - **Rollback:** turn lookups off.
+- **Privacy: hosted answers without lookups are filtered like lookups.** With
+  lookups off or paused, an unagreed backup, or a model that cannot use lookups,
+  a hosted service no longer receives nearby vessels' names, distances or
+  bearings, position, place or sun-time items, or your boat's name, MMSI and
+  call sign (unless shared). With or without lookups, Boat Chat also looks for
+  other vessels' MMSI numbers, network names and public IP addresses, parts of
+  your home port, and coordinates in degrees and minutes. Local and on-board
+  Ollama receive what they did before. No filter catches everything: a boat named with an ordinary word is
+  not removed, and names inside notes or documents can slip through.
+  - **Operational impact:** hosted answers about nearby vessels, places or
+    weather are less specific. If Home Assistant or Signal K cannot be read,
+    readings, documents and earlier messages are not sent, and **Sources and
+    reading times** says so. The check reads them at the same time, waits at most
+    8 seconds and does not ask a source that timed out again for 60 seconds.
+  - **Upgrade:** if Signal K asks for a login and Boat Chat has no read token,
+    hosted answers carry no readings. Run
+    `sudo vesselstackctl signalk-token request` and approve the request in
+    Signal K.
+  - **Verify:** with a hosted service and lookups off, ask “explain which AIS
+    vessels are nearby” and check **Sources and reading times**.
+  - **Rollback:** restore the verified pre-update backup, which sends that detail again.
+    To stay private instead, choose **Local**. See
+    [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
+- **Approved Home Assistant changes, off by default.** Boat Chat can propose one
+  automation; you approve it in the Control Panel. A new service,
+  `vesselstack-agent-write.service`, writes it and guards heaters. **Heater
+  approvals are off** (`AGENT_WRITE_LIMITED_LOADS`) until you check them on your
+  own Home Assistant. Never tested on a real heater, Home Assistant installation
+  or Pi. See [the description and limits](docs/BOAT_CHAT.md#approved-home-assistant-changes).
+  - **Upgrade:** creates the `vesselstack-write` user and unit. Nothing is turned
+    on.
+  - **Operational impact:** none until turned on. Then `automations.yaml` is
+    rewritten by Home Assistant (a copy is kept), and a stopped service means a
+    guarded heater stays off. The Control Panel's Home Assistant **Start**,
+    **Stop** and **Restart** stop the write service first.
+  - **Verify:** `sudo vesselstackctl agent-write status`, then the
+    [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
+  - **Rollback:** remove each change, then
+    `sudo vesselstackctl agent-write disable`. A release without the write
+    service is refused while a heater change exists.
+  - **Safety rules:** a rule on a temperature sensor is always a heater, with
+    bounded thresholds. Temperature sensors are recognised by unit, class or
+    name. A heater that cannot be seen is reported, and the notification is
+    taken back when it is seen again. Restored heaters are latched and say why.
+    `agent-write forget` gives up on an automation after the power is cut at the
+    breaker, and deletes a heater automation only if its switch reads off. A
+    damaged record, or a damaged proposal list in a backup, is set aside.
+- **Plainer problems.** Boat Hub says "Boat Chat could not read Signal K."
+  instead of the technical error for AIS. On **Connect your AI**, turning lookups
+  on is unavailable, with the reason, while the saved service is missing its API
+  key.
+  - **Operational impact:** the technical detail is in the Boat Chat log, without
+    credentials.
+  - **Verify:** stop Signal K, wait for the next telemetry refresh, then open
+    **Boat Hub**.
+  - **Rollback:** restore the verified pre-update backup.
+- **Maintenance by engine hours.** Tasks can have an engine, intervals and due
+  hours. Boat Hub takes hour-meter readings, repeating services stay open, and
+  maintenance questions are answered from your schedule without an AI service.
+  - **Operational impact:** new database columns and one table. A lower Signal K
+    reading (more than 1 h) is not used until your meter settles it.
+  - **Verify:** add a fictional task and ask when your next maintenance is.
+  - **Rollback:** restore the verified pre-update backup. It ignores the new fields, so
+    ticking a repeating task there closes it for good.
+- **Fix: fuel periods.** “This past month” is the last 30 days, and “last month”
+  and “this month” fuel economy use the calendar month, not 365 days.
+  - **Operational impact:** those answers change.
+  - **Verify:** ask for fuel economy for last month and check the dates.
+  - **Rollback:** restore the verified pre-update backup.
+- **Changes to existing AI providers, with or without lookups.** Ollama models
+  whose tag ends in `cloud` are treated as hosted. An OpenAI-compatible request
+  refused with HTTP 400 is retried once without `temperature`. Provider replies
+  over 4 MiB are refused. A reply that reports zero tokens is estimated for the
+  daily budget. Anthropic answers have an output limit of at least 4096 tokens,
+  with or without lookups.
+  - **Operational impact:** a `cloud` Ollama model no longer receives your
+    position.
+  - **Verify:** ask a known, non-sensitive question with your provider.
+  - **Rollback:** restore the verified pre-update backup.
+
+### Containers and updates
+
+- **Containers** shows running and stopped Docker services, local resource
+  usage and image versions. Use existing service controls for managed apps.
+  Custom projects stay read-only. See the [Control Panel guide](docs/CONTROL_PANEL.md#containers).
+- **Service conflicts.** Review settings for a second copy of AIS-catcher,
+  Node-RED or Signal K, or open Apps for a core service. Opening the review
+  leaves services untouched. Save your choices and retry.
+- **Maintainer tools.** The optional replacement command accepts only the
+  pinned 0.15.0 candidate and its signed 0.15.0 release. Normal updates still
+  reject equal versions and downgrades.
+
+### Validation and recovery
+
+Fresh Raspberry Pi installs, offline upgrades, component rehearsals and
+physical instrument, heater and boat checks remain pending. Rebuild offline
+bundles for this release. Keep a verified pre-update backup and follow the
+[rollback guide](docs/UPDATING.md#rollback) if needed.
+
+VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 ## 0.21.0 - 2026-12-28
 
@@ -506,10 +543,6 @@ keep independent marine instruments and alarms available.
   release has been run on a Raspberry Pi, phone or boat yet; see
   [validation](VALIDATION.md#0180-release-validation). Rebuild offline bundles
   for this version.
-- **Containers** shows running and stopped Docker services, local resource
-  usage and image versions. Use existing service controls for managed apps.
-  Custom projects stay read-only. See the [Control Panel guide](docs/CONTROL_PANEL.md#containers).
-
 - **Settings offer choices instead of blank boxes.** Boat type, Boat Chat
   models (by provider), Ollama address, AWS region, low-battery voltage, alert
   repeat and stale-data times, Signal K and AIS-catcher versions, CAN speed,

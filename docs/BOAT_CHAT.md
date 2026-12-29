@@ -239,7 +239,7 @@ you can choose **Prepare for an outing**, **Review my last trip** or **Trips & j
   **Position age not reported** when a time is missing, unreadable or in the future. It also shows
   the age of the saved readings. If maintenance records cannot be read, it says so
   instead of showing an empty list. The trip report downloads as `vesselstack-trip-<date>.txt`.
-  In the unreleased code, if Boat Chat cannot read Signal K for AIS, **Trips & jobs** says so in
+  In version 0.21.1, if Boat Chat cannot read Signal K for AIS, **Trips & jobs** says so in
   one sentence. The technical detail goes to the Boat Chat log
   (`sudo journalctl -u vesselstack-chat.service`), without credentials.
   **Questions** lists what Boat Chat can
