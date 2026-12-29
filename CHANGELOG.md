@@ -337,6 +337,10 @@ keep independent marine instruments and alarms available.
   release has been run on a Raspberry Pi, phone or boat yet; see
   [validation](VALIDATION.md#0180-release-validation). Rebuild offline bundles
   for this version.
+- **Containers** shows running and stopped Docker services, local resource
+  usage and image versions. Use existing service controls for managed apps.
+  Custom projects stay read-only. See the [Control Panel guide](docs/CONTROL_PANEL.md#containers).
+
 - **Settings offer choices instead of blank boxes.** Boat type, Boat Chat
   models (by provider), Ollama address, AWS region, low-battery voltage, alert
   repeat and stale-data times, Signal K and AIS-catcher versions, CAN speed,

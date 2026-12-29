@@ -93,6 +93,7 @@
             <button id="tab-backups" data-tab="backups" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3M8 11v5M12 11v5M16 11v5"/></svg><span>Backups</span></button>
             <button id="tab-updates" data-tab="updates" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M7 10l5-5 5 5M5 21h14"/></svg><span>Updates</span><span id="update-badge" class="badge" hidden></span></button>
             <button id="tab-maintenance" data-tab="maintenance" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6 4 4M5 19l7-7M13 5a4 4 0 0 0 5 5l-9 9H5v-4z"/></svg><span>Repair</span></button>
+            <button id="tab-containers" data-tab="containers" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg><span>Containers</span></button>
           </div>
         </details>
       </nav>
@@ -140,6 +141,7 @@
             <button type="button" data-app-view="store" aria-pressed="false">App Store</button>
           </div>
         </div>
+        <p class="small">Looking for individual services? <button type="button" class="linklike" data-tab-link="containers">View containers</button></p>
         <div id="apps-toolbar" class="apps-toolbar">
           <p id="apps-view-note" role="status">Checking apps…</p>
           <label class="sr" for="apps-search">Search apps</label>
@@ -154,6 +156,33 @@
           <h2 id="other-services-title">Other services</h2>
           <div id="component-grid" class="grid"></div>
         </section>
+      </section>
+
+      <section id="containers" class="tab-panel" hidden>
+        <div class="pagehead containers-head">
+          <div>
+            <h1 tabindex="-1">Containers</h1>
+            <p>See which services are running on your boat computer.</p>
+          </div>
+          <button type="button" id="containers-refresh" class="primary">Refresh</button>
+        </div>
+        <section class="card containers-summary" aria-label="Container summary">
+          <div id="containers-summary-text" role="status">Checking containers…</div>
+          <div id="containers-refreshed" class="small muted"></div>
+        </section>
+        <div class="containers-toolbar">
+          <label class="sr" for="containers-search">Search containers</label>
+          <input id="containers-search" type="search" placeholder="Search containers" autocomplete="off">
+          <label class="container-filter">Show
+            <select id="containers-filter">
+              <option value="all">All containers</option>
+              <option value="running">Running</option>
+              <option value="attention">Needs attention</option>
+            </select>
+          </label>
+        </div>
+        <div id="containers-notice" class="banner info" hidden role="status"></div>
+        <div id="containers-list" class="containers-list"><p class="muted">Checking containers…</p></div>
       </section>
 
       <section id="equipment" class="tab-panel" hidden>
