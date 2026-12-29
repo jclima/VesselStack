@@ -224,6 +224,9 @@ older copy in place. If the copy cannot finish, Boat Chat still answers, shows
 maintenance as unavailable and tries again at its next start. A
 new optional setting, `BOAT_CHAT_OWNER_DB`, moves the file; it must be a path the
 service user can write, without spaces.
+Existing `boat_owner.sqlite` files are upgraded additively for engine-hour meters
+and repeating maintenance fields. Existing tasks, imports, snapshots, backups
+and restore operations are retained.
 
 **Verify**
 
@@ -539,8 +542,22 @@ restoring the previous provider settings.
 - **Check the latest reading.** Open **Home** in the Control Panel. Choose **Boat data** to connect a source or check for a reading. A reading is downgraded to **Over 10 minutes old** when its observation time reaches the 10-minute limit; missing or implausible timestamps are **Time unverified**. Home offers **Check again** without adding another polling loop. Last-known and failed checks stay distinct from having no observation. Home expands up to ten available issues inline, remembers that choice in the browser and keeps actionable reasons visible offline. If you chose **I will connect it at the dock**, Home says that a source is still expected and offers **Connect a source**; it does not treat installation as a reading. **Verify:** open Home with four or more fictional checks, choose **Show all checks**, refresh and disconnect. **Rollback:** restore the previous Control Panel static files.
 - **Spot changes over time.** Open **Boat Overview** in Grafana to review recorded battery voltage or tank levels.
 - **Check a Boat Chat answer.** On board, Boat Chat shows the readings it used and when they were taken. It tells you if a time is missing or no readings were used. [Telegram answers](boat-chat/README.md#telegram-bot) are less detailed and off by default. Enable them with `TELEGRAM_ENABLE=true`.
+- **Let your AI service look things up (not yet released).** Connect a service on the Control Panel's **Connect your AI** page, then turn on **boat lookups**. They are off by default and read only. A separate option, also off, lets it [propose a change you approve](docs/BOAT_CHAT.md#approved-home-assistant-changes). Read [what this means](#ai-services-and-boat-lookups) first.
 - **Check the safety limits.** Boat Chat's **About** dialog keeps the VesselStack safety statement word for word, even when the page title uses your boat name.
 - **Look after your boat computer.** Back up your settings, install updates and preview instrument displays in the Control Panel.
+
+### AI services and boat lookups
+
+These are in the unreleased code. Nothing was tested with a real AI service, a Raspberry Pi or real boat data.
+
+- **Connect your AI.** Pick a service, paste a key and test it in the Control Panel. [How to connect](docs/BOAT_CHAT.md#connect-your-ai).
+- **Boat lookups.** Off by default and read only. They send more of your boat's data to the service you agree to. Read [what leaves the boat](docs/BOAT_CHAT.md#what-leaves-the-boat-with-lookups) first. No filter catches everything.
+- **Without lookups.** A hosted service gets a summary filtered with the same privacy rules, so answers about nearby vessels, places and weather are less specific. No filter catches everything. If Signal K asks for a login, run `sudo vesselstackctl signalk-token request`, or hosted answers carry no readings. See [what it can include, how to verify and how to roll back](docs/BOAT_CHAT.md#answers-without-lookups).
+- **Maintenance by engine hours and fuel periods.** If you roll back to the previous release, ticking a repeating task there closes it for good. See [maintenance](docs/BOAT_CHAT.md#maintenance-schedule-and-engine-hours) and [fuel periods](docs/BOAT_CHAT.md#fuel-periods).
+- **Claude CLI users.** A claude.ai subscription login stops working. [Set up an API key or a cloud account](boat-chat/README.md#claude-cli). You can save the Anthropic key in Boat Chat **Settings** or the Control Panel.
+- **Clearer problems.** Lookups cannot be turned on while the saved service is missing its API key. Boat Hub says in plain words when it cannot read Signal K for AIS.
+- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes).
+- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the [changelog](CHANGELOG.md#unreleased).
 
 ## What it looks like
 
@@ -606,6 +623,7 @@ are removed when older automatic backups are pruned.
 | Update, back up, or recover an installation | [Updates and rollback](docs/UPDATING.md) · [Deployment](docs/DEPLOYMENT.md) |
 | Understand network access and remote connections | [Network guidance](docs/NETWORK.md) |
 | Design new features: concepts, stores, units and open decisions | [Ontology](docs/ONTOLOGY.md) |
+| Review the design to connect your own AI to Boat Chat (lookups and approved changes are in the unreleased code; later steps are not built) | [Boat Chat AI agents design](docs/superpowers/specs/2026-12-23-boat-chat-ai-agents-design.md) |
 | Look up commands, settings, or troubleshooting | [Technical reference](docs/REFERENCE.md) · [Documentation index](docs/README.md) |
 | Write documentation, or use the VesselStack name, icon or colours | [Brand, family tokens and writing rules](brand/README.md) |
 

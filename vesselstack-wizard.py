@@ -141,6 +141,8 @@ def validate(values):
             if not isinstance(value,str) or (value and not auth_module().valid_hash(value)): raise ValueError(f"Invalid value for {key}: it must be a hash made by this wizard")
             result[key]=value; continue
         if not isinstance(value,str) or "\n" in value or "\r" in value or not ALLOWED.fullmatch(value): raise ValueError(f"Invalid value for {key}")
+        if key in ("AGENT_WRITE_ENABLE", "AGENT_WRITE_LIMITED_LOADS") and value != DEFAULTS[key]:
+            raise ValueError(f"{key} is not set in this wizard")
         if key == "BOAT_UNITS": value = normalize_units(value)
         result[key]=registry_validate_value(key,value)
     result["VESSELSTACK_DISABLED_COMPONENTS"] = normalize_disabled_components(result["VESSELSTACK_DISABLED_COMPONENTS"])
@@ -382,7 +384,7 @@ NAME=_re(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}","Letters, digits, dot, underscore an
 URL=_re(r"https?://[A-Za-z0-9_.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_./-]*)?","Enter an address such as http://127.0.0.1:3000.")
 SECRET=_re(r"\S{12,128}","At least 12 characters, no spaces. (Press Enter to have one generated instead.)")
 TOKEN=_re(r"\S{1,2048}","No spaces.")
-BOATCHAT_PROVIDERS=[("local","built into your boat computer, no cloud account needed (recommended)"),("openai","OpenAI (API key added later in Boat Chat Settings)"),("vercel","Vercel AI Gateway"),("bedrock","Amazon Bedrock"),("google","Google Gemini"),("ollama","an Ollama server you run"),("openai_compatible","any OpenAI-compatible endpoint")]
+BOATCHAT_PROVIDERS=[("local","built into your boat computer, no cloud account needed (recommended)"),("openai","OpenAI (API key added later in Boat Chat Settings)"),("vercel","Vercel AI Gateway"),("bedrock","Amazon Bedrock"),("google","Google Gemini"),("ollama","an Ollama server you run"),("openai_compatible","any OpenAI-compatible endpoint"),("anthropic","Anthropic (API key added later in Boat Chat Settings)"),("xai","xAI (API key added later in Boat Chat Settings)"),("openrouter","OpenRouter (API key added later in Boat Chat Settings)"),("codex_cli","Codex CLI, already installed and signed in on this computer"),("claude_cli","Claude CLI, already installed, with an Anthropic API key, Bedrock or Google Cloud set up")]
 
 def F(key,label,help,kind="text",**extra):
     spec={"key":key,"label":label,"help":help,"kind":kind,"advanced":False,"optional":False,"required":False}
@@ -500,6 +502,8 @@ SECTIONS=[
   F("BOAT_CHAT_PROVIDER","Boat Chat language model","Boat Chat answers questions about your boat's data. local needs no account and sends nothing out. Other providers need an API key, which you add later in Boat Chat Settings.","choice",choices=BOATCHAT_PROVIDERS),
   F("BOAT_CHAT_SHARE_IDENTITY","Share boat identity with hosted AI providers","Set in Boat Chat Settings. This permits MMSI and call sign for hosted models when web search is off. Boat coordinates stay on the boat. Off by default.","bool",advanced=True,when=lambda s:False),
   F("BOAT_CHAT_DAILY_TOKEN_BUDGET","Boat Chat daily token budget","Set in Boat Chat Settings, not here: whole answer-model tokens per boat-local day; 0 or empty = off.",advanced=True,optional=True,check=lambda v: None if re.fullmatch(r"[0-9]{1,10}",v) else "Daily token budget: enter a whole number of tokens (0 = off).",when=lambda s:False),
+  F("BOAT_CHAT_AGENT_TOOLS","Boat Chat boat lookups","Set in Boat Chat Settings or the Control Panel, not here: on lets the answer model look up readings, read only. propose also lets it propose a Home Assistant automation, which you approve in the Control Panel. Off by default.","choice",choices=[("off","off (default)"),("read","on, read only"),("propose","propose changes for the owner to approve")],advanced=True,when=lambda s:False),
+  F("BOAT_CHAT_AGENT_MAX_STEPS","Most lookup steps in one Boat Chat answer","Set in Boat Chat Settings, not here: 2 to 6.",advanced=True,optional=True,check=lambda v: None if re.fullmatch(r"[2-6]",v) else "Lookup steps: enter a number from 2 to 6.",when=lambda s:False),
   F("TELEGRAM_ENABLE","Run the Telegram bot worker?","Lets you ask Boat Chat questions from Telegram. It also needs a bot token and allowed chat ids in Boat Chat Settings. Say no if unsure.","bool"),
   F("ALERTS_ENABLE","Send boat alerts to Telegram? (opt-in)","Off by default. When on, the boat computer sends Telegram messages for a low battery you set a limit for, stale Signal K data, stack components that stop, restarts and failed backups. It needs the Telegram bot token (Boat Chat Settings) and your chat id. It is a convenience, not a sole alarm system. Say no if unsure.","bool"),
   F("ALERT_TELEGRAM_CHAT_IDS","Telegram chat ids for alerts","Numeric chat ids, comma separated (message the bot, then send /id to Boat Chat's bot or use a bot such as @userinfobot). Alerts are only sent to these chats. Type - to clear.",optional=True,private=True,check=_re(r"-?[0-9]{1,20}(\s*,\s*-?[0-9]{1,20})*","Numeric chat ids separated by commas."),when=lambda s:s.values.get("ALERTS_ENABLE")=="true"),
@@ -520,6 +524,8 @@ SECTIONS=[
   F("NODERED_DASHBOARD_PASSWORD_HASH","Node-RED dashboard hash","Generated during installation from the dashboard passphrase.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
   F("NODERED_ADMIN_PASSWORD_HASH","Node-RED sign-in hash","Generated during installation from the passphrase.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
   F("NODERED_CREDENTIAL_SECRET","Node-RED credential secret","Generated during installation; encrypts credentials saved in flows.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
+  F("AGENT_WRITE_ENABLE","Approved Home Assistant changes","Set with sudo vesselstackctl agent-write enable or disable, not here: they run safety checks. Off by default.","bool",advanced=True,when=lambda s:False),
+  F("AGENT_WRITE_LIMITED_LOADS","Heater approvals","Changed by hand in the settings file only, after the real-hardware checklist has passed. Off by default.","choice",choices=[("off","off (default)"),("on","on")],advanced=True,when=lambda s:False),
   F("DISPLAYS_ENABLE","Run the instrument displays bridge?","Publishes the instruments configured in displays.json to MQTT for ESP32 displays (preview). Say no if you have no display. The displays themselves are managed with vesselstackctl display.","bool",advanced=True),
   F("DISPLAYS_BRIDGE_MQTT_USERNAME","Displays bridge MQTT user name","MQTT account the displays bridge uses; it must differ from the Home Assistant MQTT user name. Its password is generated during installation.",advanced=True,required=True,check=NAME,when=lambda s:s.values["DISPLAYS_ENABLE"]=="true"),
   F("DISPLAYS_SIGNALK_TOKEN","Signal K access token for the displays bridge (optional)","Only needed when your Signal K server requires a token to read data. Optional: press Enter to skip. Input is hidden and never printed.","secret",advanced=True,optional=True,check=TOKEN,generate=False,when=lambda s:s.values["DISPLAYS_ENABLE"]=="true"),

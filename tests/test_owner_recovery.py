@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owner data snapshots, status and recovery. Every database is built here, in a temporary folder."""
 import contextlib
+import datetime as dt
 import http.client
 import io
 import json
@@ -72,6 +73,17 @@ class Base(unittest.TestCase):
 
 
 class SnapshotTests(Base):
+    def test_recurrence_and_engine_meter_data_are_snapshotted(self):
+        session_store.save_maintenance({"title": "Oil", "engine": "port", "interval_days": 365,
+                                        "due_hours": 1250}, self.owner)
+        session_store.save_engine_meter({"engine": "port", "hours": 1200, "read_date": dt.date.today().isoformat()}, self.owner)
+        name = self.take()
+        with contextlib.closing(sqlite3.connect(self.folder / name)) as conn:
+            self.assertEqual((365, "port", 1250), conn.execute(
+                "select interval_days,engine,due_hours from maintenance_tasks").fetchone())
+            self.assertEqual(("port", 1200.0), conn.execute(
+                "select engine,hours from engine_meters").fetchone())
+
     def test_content_matches_while_another_connection_writes(self):
         self.add("before")
         with contextlib.closing(sqlite3.connect(self.owner)) as writer:
@@ -285,6 +297,23 @@ class RecoverTests(Base):
 
     def kept(self):
         return sorted(self.dir.glob("damaged-*"))
+
+    def test_pre_extension_snapshot_is_usable_and_migrates_on_restore(self):
+        # Simulate a v1 snapshot: remove the extension marker and columns while
+        # retaining the original owner tables and task data.
+        with contextlib.closing(sqlite3.connect(self.folder / self.old)) as conn:
+            conn.execute("delete from owner_meta where key='owner_extensions_v1'")
+            conn.execute("create table old_tasks (id integer primary key autoincrement, title text not null, due_date text, notes text not null default '', completed integer not null default 0, updated_at integer not null)")
+            conn.execute("insert into old_tasks select id,title,due_date,notes,completed,updated_at from maintenance_tasks")
+            conn.execute("drop table maintenance_tasks")
+            conn.execute("alter table old_tasks rename to maintenance_tasks")
+            conn.execute("drop table engine_meters")
+            conn.commit()
+        self.damage()
+        self.recover(self.old)
+        restored = session_store.list_maintenance(self.owner)
+        self.assertEqual(["one"], [task["title"] for task in restored])
+        self.assertTrue({"interval_days", "engine", "due_hours"} <= restored[0].keys())
 
     def refused(self, pattern, name=None):
         before = self.files()

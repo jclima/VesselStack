@@ -60,6 +60,10 @@ def build_installed_root(dest: Path) -> None:
     for name in ("scripts", "common", "displays", "ha-setup"):
         shutil.copytree(ROOT / name, dest / "installer" / name, ignore=ignore)
 
+# The write service's helpers have their own tests (test_agent_write_install.py).
+AGENT_STUBS = 'agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }\n'
+
+
 
 class FakeInflux:
     def __init__(self, buckets=("signalk", "homeassistant")):
@@ -342,7 +346,7 @@ class Base(unittest.TestCase):
     def sh(self, call, stdin="", **env):
         prelude = ("set -uo pipefail\numask 022\n"
                    f'SYSTEM_ROOT="{self.sysroot}"\nVESSELSTACK_ROOT="{self.root}"\nVESSELSTACK_DATA="{self.data}"\nENV_FILE="{self.env_file}"\n'
-                   "COMPOSE=(docker compose)\nHOMEASSISTANT_INFLUXDB=${HOMEASSISTANT_INFLUXDB:-false}\n")
+                   + AGENT_STUBS + "COMPOSE=(docker compose)\nHOMEASSISTANT_INFLUXDB=${HOMEASSISTANT_INFLUXDB:-false}\n")
         # set_env_key uses GNU chown --reference; the stand-in keeps its contract (replace or append KEY=value) portably.
         setter = 'set_env_key() { local f=$1 k=$2 v=$3; { grep -v "^$k=" "$f"; printf \'%s=%s\\n\' "$k" "$v"; } > "$f.new" && mv "$f.new" "$f"; }\n'
         script = prelude + setter + SECTION + "\n" + call + "\n"

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "prices_as_of": "2026-12-23",
+  "price_unit": "USD per million tokens",
+  "gateways": {
+    "anthropic": {"label": "Anthropic", "adapter": "anthropic", "key_setting": "ANTHROPIC_API_KEY", "default_model": "claude-sonnet-5-6"},
+    "openai": {"label": "OpenAI", "adapter": "openai_responses", "key_setting": "OPENAI_API_KEY", "default_model": "gpt-6.2-sol"},
+    "xai": {"label": "xAI", "adapter": "openai_chat", "key_setting": "XAI_API_KEY", "default_model": "grok-4.7"},
+    "openrouter": {"label": "OpenRouter", "adapter": "openai_chat", "key_setting": "OPENROUTER_API_KEY", "default_model": "anthropic/claude-sonnet-5.6"},
+    "vercel": {"label": "Vercel AI Gateway", "adapter": "openai_chat", "key_setting": "AI_GATEWAY_API_KEY", "default_model": "anthropic/claude-sonnet-5.6"}
+  },
+  "models": [
+    {"gateway": "anthropic", "id": "claude-opus-5-6", "tier": "best", "input_price": 4, "output_price": 20, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "anthropic", "id": "claude-sonnet-5-6", "tier": "balanced", "input_price": 2, "output_price": 10, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "anthropic", "id": "claude-haiku-5-5", "tier": "budget", "input_price": 0.1, "output_price": 0.5, "price_verified": true, "price_note": "Prompts above 100k tokens cost 0.50 in and 2.50 out.", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openai", "id": "gpt-6.3-astra", "tier": "best", "input_price": null, "output_price": null, "price_verified": false, "price_note": "", "context_tokens": 1050000, "temperature": false, "token_param": "max_output_tokens", "labels": [], "verified": []},
+    {"gateway": "openai", "id": "gpt-6.2-sol", "tier": "balanced", "input_price": null, "output_price": null, "price_verified": false, "price_note": "", "context_tokens": 1050000, "temperature": false, "token_param": "max_output_tokens", "labels": [], "verified": []},
+    {"gateway": "openai", "id": "gpt-6-luna", "tier": "budget", "input_price": null, "output_price": null, "price_verified": false, "price_note": "", "context_tokens": 1050000, "temperature": false, "token_param": "max_output_tokens", "labels": [], "verified": []},
+    {"gateway": "xai", "id": "grok-4.7", "tier": "balanced", "input_price": 2, "output_price": 6, "price_verified": true, "price_note": "Prompts of 200k tokens or more cost 4 in and 12 out.", "context_tokens": 500000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "anthropic/claude-opus-5.6", "tier": "best", "input_price": 4, "output_price": 20, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "anthropic/claude-sonnet-5.6", "tier": "balanced", "input_price": 2, "output_price": 10, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "anthropic/claude-haiku-5.5", "tier": "budget", "input_price": 0.1, "output_price": 0.5, "price_verified": true, "price_note": "Prompts from 100k tokens cost 0.50 in and 2.50 out.", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "openai/gpt-6.1-terra", "tier": "other", "input_price": 1, "output_price": 5, "price_verified": true, "price_note": "Prompts from 272k tokens cost 2.00 in and 7.50 out.", "context_tokens": 1050000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "x-ai/grok-4.7", "tier": "other", "input_price": 2, "output_price": 6, "price_verified": true, "price_note": "Prompts from 200k tokens cost 4.00 in and 12.00 out.", "context_tokens": 500000, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "google/gemini-helium", "tier": "other", "input_price": 1.5, "output_price": 7.5, "price_verified": true, "price_note": "", "context_tokens": 1048576, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "openai/gpt-6-luna", "tier": "other", "input_price": 0.1, "output_price": 0.5, "price_verified": true, "price_note": "Prompts from 272k tokens cost 0.20 in and 0.75 out.", "context_tokens": 1050000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "openrouter", "id": "qwen/qwen4-35b-a3b", "tier": "other", "input_price": 0.02, "output_price": 0.15, "price_verified": true, "price_note": "", "context_tokens": 1048576, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "anthropic/claude-opus-5.6", "tier": "best", "input_price": 4, "output_price": 20, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "anthropic/claude-sonnet-5.6", "tier": "balanced", "input_price": 2, "output_price": 10, "price_verified": true, "price_note": "", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "anthropic/claude-haiku-5.5", "tier": "budget", "input_price": 0.1, "output_price": 0.5, "price_verified": true, "price_note": "Prompts above 100k tokens cost 0.50 in and 2.50 out.", "context_tokens": 1000000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "openai/gpt-6.1-terra", "tier": "other", "input_price": 1, "output_price": 5, "price_verified": true, "price_note": "Prompts above 272k tokens cost 2.00 in and 7.50 out.", "context_tokens": 1050000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "spacexai/grok-4.7", "tier": "other", "input_price": 2, "output_price": 6, "price_verified": true, "price_note": "Prompts above 200k tokens cost 4.00 in and 12.00 out.", "context_tokens": 500000, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "zai/glm-5.4", "tier": "other", "input_price": 1.4, "output_price": 4.4, "price_verified": true, "price_note": "", "context_tokens": 1048576, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "openai/gpt-6-luna", "tier": "other", "input_price": 0.1, "output_price": 0.5, "price_verified": true, "price_note": "Prompts above 272k tokens cost 0.20 in and 0.75 out.", "context_tokens": 1050000, "temperature": false, "token_param": "max_tokens", "labels": [], "verified": []},
+    {"gateway": "vercel", "id": "alibaba/qwen4-35b-a3b", "tier": "other", "input_price": 0.06, "output_price": 0.36, "price_verified": true, "price_note": "", "context_tokens": 1048576, "temperature": true, "token_param": "max_tokens", "labels": [], "verified": []}
+  ]
+}

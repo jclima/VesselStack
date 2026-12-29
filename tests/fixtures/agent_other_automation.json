@@ -1,0 +1,106 @@
+{
+ "id": "vesselstack_agent_8d21f0a4c6b9",
+ "alias": "VesselStack: Example load below 40",
+ "description": "Written by VesselStack.",
+ "mode": "single",
+ "max_exceeded": "silent",
+ "triggers": [
+  {
+   "trigger": "numeric_state",
+   "entity_id": "sensor.cabin_temperature",
+   "below": 40,
+   "for": {
+    "seconds": 300
+   },
+   "id": "cold"
+  },
+  {
+   "trigger": "numeric_state",
+   "entity_id": "sensor.cabin_temperature",
+   "above": 45,
+   "id": "warm"
+  },
+  {
+   "trigger": "homeassistant",
+   "event": "start",
+   "id": "start"
+  },
+  {
+   "trigger": "state",
+   "entity_id": "sensor.cabin_temperature",
+   "to": [
+    "unavailable",
+    "unknown"
+   ],
+   "for": {
+    "minutes": 5
+   },
+   "id": "lost"
+  },
+  {
+   "trigger": "time_pattern",
+   "minutes": "/1",
+   "id": "tick"
+  }
+ ],
+ "conditions": [],
+ "actions": [
+  {
+   "variables": {
+    "sensor_ok": "{% set s = states['sensor.cabin_temperature'] %}{{ s is not none and s.state | is_number and (now() - s.last_reported).total_seconds() <= 1800 }}"
+   }
+  },
+  {
+   "choose": [
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ not sensor_ok and (trigger.id | default('') in ['start','lost'] or (states['sensor.cabin_temperature'] is not none and (now() - states['sensor.cabin_temperature'].last_changed).total_seconds() >= 300) or (states['sensor.cabin_temperature'] is not none and (now() - states['sensor.cabin_temperature'].last_reported).total_seconds() > 1800)) }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_off",
+       "target": {
+        "entity_id": "switch.example_load"
+       }
+      }
+     ]
+    },
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ sensor_ok and states('sensor.cabin_temperature') | float > 45 and is_state('switch.example_load','on') }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_off",
+       "target": {
+        "entity_id": "switch.example_load"
+       }
+      }
+     ]
+    },
+    {
+     "conditions": [
+      {
+       "condition": "template",
+       "value_template": "{{ sensor_ok and states('sensor.cabin_temperature') | float(999) < 40 and is_state('switch.example_load','off') and trigger.id | default('') == 'cold' }}"
+      }
+     ],
+     "sequence": [
+      {
+       "action": "switch.turn_on",
+       "target": {
+        "entity_id": "switch.example_load"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
