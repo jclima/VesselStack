@@ -248,6 +248,114 @@ class DeliveryTests(unittest.TestCase):
             deliver.deploy("v0.7.0", "pi.example;unexpected", apply=False)
         published.assert_not_called()
 
+    def test_replacement_matching_pair_builds_before_and_after_maps(self):
+        entries = {"VERSION": {"kind": "file", "mode": 0o644, "data": b"0.15.0\n"}}
+        with (
+            patch.object(deliver, "out", side_effect=["0.15.0", "0.15.0"]),
+            patch.object(deliver, "run"),
+            patch.object(deliver, "archive_tree", return_value=entries),
+            patch.object(
+                deliver,
+                "replacement_digest_map",
+                side_effect=[{"VERSION": "a"}, {"VERSION": "b"}],
+            ),
+        ):
+            before, after, target = deliver.verify_replacement_candidate(
+                "v0.15.0",
+                deliver.REPLACEMENT_TARGET,
+                {"vesselstack-0.15.0/VERSION": entries["VERSION"]},
+            )
+        self.assertEqual((before, after), ({"VERSION": "a"}, {"VERSION": "b"}))
+        self.assertIn("vesselstack-0.15.0/VERSION", target)
+
+    def test_replacement_rejects_wrong_source_sha_or_target(self):
+        for version, commit, candidate in (
+            ("v0.15.0", "0" * 40, deliver.REPLACEMENT_OLD),
+            ("v0.15.0", deliver.REPLACEMENT_TARGET, "f" * 40),
+            ("v0.14.1", deliver.REPLACEMENT_TARGET, deliver.REPLACEMENT_OLD),
+        ):
+            with (
+                self.subTest(version=version, commit=commit, candidate=candidate),
+                self.assertRaises(deliver.DeliveryError),
+            ):
+                deliver.verify_replacement_candidate(version, commit, {})
+
+    def test_replacement_preview_does_not_import_or_call_remote(self):
+        with (
+            patch.object(deliver, "require_published"),
+            patch.object(
+                deliver, "trusted_tag", return_value=deliver.REPLACEMENT_TARGET
+            ),
+            patch.object(deliver, "fetch_release"),
+            patch.object(deliver, "verify_assets", return_value=(None, {})),
+            patch.object(
+                deliver, "verify_replacement_candidate", return_value=({}, {}, {})
+            ),
+            patch.dict(sys.modules, {"deliver_remote": None}),
+        ):
+            deliver.deploy(
+                "v0.15.0", "pi.example", replace_candidate=deliver.REPLACEMENT_OLD
+            )
+
+    def test_replacement_check_and_apply_dispatch(self):
+        calls = []
+        remote = types.ModuleType("deliver_remote")
+        remote.replace_candidate = lambda *args: calls.append(args)
+        with (
+            patch.object(deliver, "require_published"),
+            patch.object(
+                deliver, "trusted_tag", return_value=deliver.REPLACEMENT_TARGET
+            ),
+            patch.object(deliver, "fetch_release"),
+            patch.object(deliver, "verify_assets", return_value=(None, {})),
+            patch.object(
+                deliver,
+                "verify_replacement_candidate",
+                return_value=({"a": "b"}, {"a": "c"}, {}),
+            ),
+            patch.dict(sys.modules, {"deliver_remote": remote}),
+        ):
+            deliver.deploy(
+                "v0.15.0",
+                "pi.example",
+                replace_candidate=deliver.REPLACEMENT_OLD,
+                check_host=True,
+            )
+            deliver.deploy(
+                "v0.15.0",
+                "pi.example",
+                replace_candidate=deliver.REPLACEMENT_OLD,
+                apply=True,
+            )
+        self.assertEqual(calls[0], ("pi.example", {"a": "b"}, {"a": "c"}, None))
+        self.assertEqual(calls[1][0:3], ("pi.example", {"a": "b"}, {"a": "c"}))
+        self.assertIsInstance(calls[1][3], bytes)
+
+    def test_replacement_conflicting_flags_and_check_host_do_not_call_remote(self):
+        with self.assertRaises(deliver.DeliveryError):
+            deliver.deploy(
+                "v0.15.0",
+                "pi.example",
+                apply=True,
+                check_host=True,
+                replace_candidate=deliver.REPLACEMENT_OLD,
+            )
+        with (
+            patch.object(deliver, "require_published"),
+            patch.object(
+                deliver, "trusted_tag", return_value=deliver.REPLACEMENT_TARGET
+            ),
+            patch.object(deliver, "fetch_release"),
+            patch.object(deliver, "verify_assets", return_value=(None, {})),
+            patch.object(
+                deliver, "verify_replacement_candidate", return_value=({}, {}, {})
+            ),
+            patch.dict(sys.modules, {"deliver_remote": None}),
+        ):
+            deliver.deploy(
+                "v0.15.0", "pi.example", replace_candidate=deliver.REPLACEMENT_OLD
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

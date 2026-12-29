@@ -53,6 +53,7 @@ for required in common/boat_profile.py common/boat_profile_cli.py common/config_
     boat-chat/agent_tools.py boat-chat/agent_loop.py boat-chat/agent_write_client.py boat-chat/agent_destination.py boat-chat/maintenance.py boat-chat/model_catalog.json boat-chat/knowledge/agent_tools.md \
     control-panel/agent_changes.py systemd/vesselstack-agent-write.service.in agent-write/server.py agent-write/aw_admin.py agent-write/aw_canonical.py agent-write/aw_card.py \
     agent-write/aw_guard.py agent-write/aw_ha.py agent-write/aw_server.py agent-write/aw_service.py agent-write/aw_store.py agent-write/aw_template.py \
+    common/container_inventory.py \
     boat-chat/profile_runtime.py scripts/reconcile-lifecycle.sh brand/icon.svg; do
     grep -q "^vesselstack-$VERSION/$required$" "$TEST_ROOT/listing" || {
         echo "Package is missing required runtime asset: $required" >&2
