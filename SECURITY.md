@@ -103,7 +103,7 @@ systemd, with a live firewall or against a real InfluxDB (see [VALIDATION.md](VA
 - Container logs are capped (10 MB, 3 files) and all ten services run with `no-new-privileges`. Root
   Python helpers run in isolated mode.
 
-## Boat Chat AI services and boat lookups (unreleased)
+## Boat Chat AI services and boat lookups
 
 Unit-tested with fictional data and fake services only. See [what leaves the boat](docs/BOAT_CHAT.md#what-leaves-the-boat-with-lookups).
 
@@ -115,7 +115,7 @@ Unit-tested with fictional data and fake services only. See [what leaves the boa
 - **Answers without lookups follow the same privacy rules.** Every request to a hosted model is filtered before it leaves the boat, and the home port and registration fields are removed. If Home Assistant or Signal K cannot be read, readings, documents and earlier messages are not sent. See [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
 - **Filters are not complete.** Free text can hold places, names and personal details that no filter recognises.
 
-## Approved Home Assistant changes (unreleased)
+## Approved Home Assistant changes
 
 Off by default. Unit-tested with fictional data and a fake Home Assistant. Never tested on a real heater, Home Assistant installation or Pi. **Heater approvals are off.** See [the full description](docs/BOAT_CHAT.md#approved-home-assistant-changes).
 
