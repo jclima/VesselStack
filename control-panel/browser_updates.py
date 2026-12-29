@@ -53,6 +53,76 @@ MAX_METADATA = 2 * 1024 * 1024
 MAX_MEMBERS = 10000
 MAX_ARCHIVE_EXPANDED = 1024 * 1024 * 1024
 FIXED_CTL = "/usr/local/sbin/vesselstackctl"
+
+# ---- the heater hold ----------------------------------------------------------------------------------
+# Kept here because the release worker runs a copy of this file alone; app.py imports it.
+# Before an action that takes Home Assistant down, the running write service is stopped (which switches its
+# heaters off), and `vesselstackctl agent-write confirm-off` says whether every heater read off. When it does not,
+# the action ends there. The service stays stopped until the action is over, so no heater is turned on again.
+AGENT_UNIT = "vesselstack-agent-write.service"
+# A line of confirm-off naming a heater: its id and switch.
+HEATER_LINE = re.compile(r"[0-9a-f]{32} (switch\.[a-z0-9_]+)")
+
+
+def is_heater_check(step: list[str]) -> bool:
+    return step[1:3] == ["agent-write", "confirm-off"]
+
+
+def systemctl_answer(argv: list[str]) -> tuple[int, str]:
+    try:
+        done = subprocess.run(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return done.returncode, done.stdout.strip()
+
+
+def write_service_active(answer) -> bool:
+    """`answer` runs a command and returns its exit status and output."""
+    code, text = answer(["systemctl", "is-active", AGENT_UNIT])
+    # 3 and 4 are systemd saying it does not run; "activating" is between two automatic restarts, and about to.
+    # A check that timed out says nothing, so it is stopped.
+    return code not in (3, 4) or text == "activating"
+
+
+def write_service_enabled(answer) -> bool:
+    """False only when systemd says the unit is off. A check that timed out says nothing, and it ran before."""
+    text = answer(["systemctl", "is-enabled", AGENT_UNIT])[1]
+    return text.strip().rsplit("\n", 1)[-1] not in {"disabled", "masked", "masked-runtime", "not-found"}
+
+
+AGENT_STORE = "var/lib/vesselstack-agent-write/proposals.sqlite"  # under the system root
+
+
+def changes_were_on(active: bool, system_root) -> bool:
+    """False only when the write service does not run and there is no proposal store: then nothing can be
+    installed, and there is nothing to check. A store that cannot be examined counts as there."""
+    if active:
+        return True
+    try:
+        os.lstat(Path(system_root or "/") / AGENT_STORE)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def heater_check_steps(ctl: str, active: bool, checked: bool, system_root) -> list[list[str]]:
+    """`checked` is the owner's word, for one request, that the heater was checked or switched off at the
+    breaker: the check is left out, so nothing can wedge them."""
+    steps = [["systemctl", "stop", AGENT_UNIT]] if active else []
+    if not checked and changes_were_on(active, system_root):
+        steps.append([ctl, "agent-write", "confirm-off", *(["--stopped"] if active else [])])
+    return steps
+
+
+def heater_hold_of(output, retry: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the page needs for the owner's second step: the switches named, and the request to send again."""
+    found = [HEATER_LINE.fullmatch(line.rstrip()) for line in output or []]
+    hold: dict[str, Any] = {"switches": [match.group(1) for match in found if match]}
+    if retry:
+        hold["retry"] = retry
+    return hold
 OPERATION_FILE_NAME = "browser-update.json"
 DEFAULT_BACKUP_DIR = "/var/backups/vesselstack"
 
@@ -473,7 +543,7 @@ def release_slot(fd) -> None:
     os.close(fd)
 
 
-def start_detached(action: str, root: Path, old_identity: dict[str, str], release_id: int | None = None, channel: str | None = None, ctl: str = FIXED_CTL, target_version: str | None = None, snapshot: dict[str, Any] | None = None, backup: dict[str, str] | None = None) -> dict[str, Any]:
+def start_detached(action: str, root: Path, old_identity: dict[str, str], release_id: int | None = None, channel: str | None = None, ctl: str = FIXED_CTL, target_version: str | None = None, snapshot: dict[str, Any] | None = None, backup: dict[str, str] | None = None, heater_checked: bool = False) -> dict[str, Any]:
     state = read_operation(root)
     if state.get("state") == "running":
         raise ValueError("Another operation is already running")
@@ -496,6 +566,8 @@ def start_detached(action: str, root: Path, old_identity: dict[str, str], releas
         request["release_snapshot"] = snapshot
         if backup is not None:
             request["backup"] = backup
+        if heater_checked is True:
+            request["heater_checked"] = True
     (job / "request.json").write_text(json.dumps(request, sort_keys=True)); os.chmod(job / "request.json", 0o600)
     shutil.copy2(Path(__file__), job / "runner.py"); os.chmod(job / "runner.py", 0o700)
     operation = {"id": request["id"], "label": action, "state": "running", "phase": "queued", "target_version": request["target_version"], "backup_path": None, "started_at": int(time.time()), "finished_at": None, "exit_code": None, "output": [], "boot_id": old_identity.get("boot_id"), "running_version": old_identity.get("running_version")}
@@ -765,6 +837,33 @@ def ctl_supports(token: str, ctl: str = FIXED_CTL) -> bool:
     return token in (result.stdout or "")
 
 
+def hold_for_heaters(request: dict[str, Any], operation: dict[str, Any], root: Path, active: bool,
+                     env: dict[str, str], pass_fds: tuple[int, ...]) -> None:
+    before = list(operation.get("output") or [])
+    system_root = request.get("system_root", os.environ.get("VESSELSTACK_SYSTEM_ROOT", ""))
+    for step in heater_check_steps(FIXED_CTL, active, request.get("heater_checked") is True, system_root):
+        try:
+            run_command(step, root, operation, 300, env, pass_fds)
+        except Exception:
+            if is_heater_check(step):
+                retry = {key: request[key] for key in ("release_id", "channel", "backup") if request.get(key) is not None}
+                operation["heater_hold"] = heater_hold_of(operation.get("output"), {"action": "update-release", **retry})
+            raise
+    operation["output"] = before  # nothing to say when it passes
+
+
+def start_write_service(operation: dict[str, Any], root: Path, env: dict[str, str], pass_fds: tuple[int, ...]) -> str:
+    """Empty, or a warning. The log of the step that just ran is kept."""
+    before = list(operation.get("output") or [])
+    try:
+        run_command(["systemctl", "start", AGENT_UNIT], root, operation, 60, env, pass_fds)
+        return ""
+    except Exception:
+        return f"WARN: could not start {AGENT_UNIT}; run: sudo systemctl start {AGENT_UNIT}"
+    finally:
+        operation["output"] = before
+
+
 def run_update(request: dict[str, Any], operation: dict[str, Any], root: Path, shared_lock=None) -> None:
     """Execute the reviewed update sequence for a detached worker request."""
     release_id = int(request["release_id"])
@@ -839,33 +938,44 @@ def run_update(request: dict[str, Any], operation: dict[str, Any], root: Path, s
             raise ValueError("The installed vesselstackctl is older than this Control Panel and cannot back up to the system disk this once. Mount the drive by hand, or run the update from a terminal.")
         if mode in {"skip", "system_disk_once"} and (backup_locked(Path(config)) or os.environ.get("VESSELSTACK_BACKUP_ALLOW_UNMOUNTED") == "false"):
             raise ValueError("This backup option is turned off: VESSELSTACK_BACKUP_ALLOW_UNMOUNTED=false is set. Nothing was changed.")
-        if mode == "skip":
-            # No backup is made and the backup command is never called.
-            operation.update(phase="backing-up", backup_skipped=True, backup_path=None,
-                             output=[BACKUP_SKIP_WARNING] + [line for line in operation.get("output") or [] if line != BACKUP_SKIP_WARNING])
-            write_operation(root, operation)
-        else:
-            operation.update(phase="backing-up"); write_operation(root, operation)
-            backup_argv = [FIXED_CTL, "backup", "--system-disk-once"] if mode == "system_disk_once" else [FIXED_CTL, "backup", "--require-mounted"]
-            backup_result = run_command(backup_argv, root, operation, 1800, child_env, child_pass_fds)
-            output = (backup_result.stdout or "").splitlines()
-            if not output or not output[-1].strip():
-                raise ValueError("backup did not report an archive path")
-            operation["backup_path"] = output[-1].strip()
-            if note:
-                operation["output"] = [note] + list(operation.get("output") or [])
-            write_operation(root, operation)
-        operation.update(phase="installing"); write_operation(root, operation)
-        install_env = dict(child_env)
-        install_env["VESSELSTACK_SKIP_PANEL_RESTART"] = "true"
-        install_env["VESSELSTACK_ROOT"] = str(root)
-        install_env["VESSELSTACK_ENV"] = config
-        recorded_backup = str(operation.get("backup_path") or "") if mode != "skip" else ""
-        if recorded_backup.startswith("/"):
-            install_env["VESSELSTACK_PREUPDATE_BACKUP"] = recorded_backup
-        else:
-            install_env.pop("VESSELSTACK_PREUPDATE_BACKUP", None)
-        run_command([str(installer), "--config", config, "--start"], root, operation, 1800, install_env, child_pass_fds)
+        # The last thing before the backup stops the stack: after the mount and every refusal above.
+        was_active = write_service_active(systemctl_answer)
+        try:
+            hold_for_heaters(request, operation, root, was_active, child_env, child_pass_fds)
+            if mode == "skip":
+                # No backup is made and the backup command is never called.
+                operation.update(phase="backing-up", backup_skipped=True, backup_path=None,
+                                 output=[BACKUP_SKIP_WARNING] + [line for line in operation.get("output") or [] if line != BACKUP_SKIP_WARNING])
+                write_operation(root, operation)
+            else:
+                operation.update(phase="backing-up"); write_operation(root, operation)
+                backup_argv = [FIXED_CTL, "backup", "--system-disk-once"] if mode == "system_disk_once" else [FIXED_CTL, "backup", "--require-mounted"]
+                backup_result = run_command(backup_argv, root, operation, 1800, child_env, child_pass_fds)
+                output = (backup_result.stdout or "").splitlines()
+                if not output or not output[-1].strip():
+                    raise ValueError("backup did not report an archive path")
+                operation["backup_path"] = output[-1].strip()
+                if note:
+                    operation["output"] = [note] + list(operation.get("output") or [])
+                write_operation(root, operation)
+            operation.update(phase="installing"); write_operation(root, operation)
+            install_env = dict(child_env)
+            install_env["VESSELSTACK_SKIP_PANEL_RESTART"] = "true"
+            install_env["VESSELSTACK_ROOT"] = str(root)
+            install_env["VESSELSTACK_ENV"] = config
+            recorded_backup = str(operation.get("backup_path") or "") if mode != "skip" else ""
+            if recorded_backup.startswith("/"):
+                install_env["VESSELSTACK_PREUPDATE_BACKUP"] = recorded_backup
+            else:
+                install_env.pop("VESSELSTACK_PREUPDATE_BACKUP", None)
+            run_command([str(installer), "--config", config, "--start"], root, operation, 1800, install_env, child_pass_fds)
+        finally:
+            # The write service goes back to how it was, unless the installer turned it off.
+            if was_active and write_service_enabled(systemctl_answer):
+                warning = start_write_service(operation, root, child_env, child_pass_fds)
+                if warning:  # kept on the record: every later command replaces the log
+                    operation["write_service_warning"] = warning
+                    keep_skip_warning(operation)
         keep_skip_warning(operation)
         operation.update(phase="restarting"); write_operation(root, operation)
         run_command(["systemctl", "restart", "vesselstack-control-panel.service"], root, operation, 60, child_env, child_pass_fds)
@@ -878,9 +988,11 @@ def run_update(request: dict[str, Any], operation: dict[str, Any], root: Path, s
 
 
 def keep_skip_warning(operation: dict[str, Any]) -> None:
-    """Every command replaces the logged output, so the skipped-backup warning is put back on top."""
-    if operation.get("backup_skipped"):
-        operation["output"] = [BACKUP_SKIP_WARNING] + [line for line in operation.get("output") or [] if line != BACKUP_SKIP_WARNING]
+    """Every command replaces the logged output, so the warnings are put back on top: a skipped backup, and a
+    write service that could not be started."""
+    for warning in (operation.get("write_service_warning"), BACKUP_SKIP_WARNING if operation.get("backup_skipped") else None):
+        if warning:
+            operation["output"] = [warning] + [line for line in operation.get("output") or [] if line != warning]
 
 
 def run_worker(request_path: Path) -> None:

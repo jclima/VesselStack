@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import agent_write_rig as rig
 import aw_admin
+import aw_template
 import aw_server
 from agent_write_rig import Case
 
@@ -249,18 +250,19 @@ class UnitTests(unittest.TestCase):
 class CtlCase(AdminCase):
     """The real shell functions with a stub systemctl."""
 
-    def shell(self, body, active=True, stdin="", **env):
+    def shell(self, body, active=True, stdin="", enabled=None, **env):
         calls = self.dir / "calls"
         script = """set -euo pipefail
 ROOT=%(root)s; SYSTEM_ROOT=%(dir)s; SYSTEMD_DIR=%(dir)s/systemd; VESSELSTACK_DATA=%(dir)s/data
 VESSELSTACK_ROOT=%(dir)s/app; ENV_FILE=%(dir)s/env; VESSELSTACK_USER=$(id -un)
 SBIN_DIR=%(dir)s/sbin
-systemctl() { echo "systemctl $*" >> %(calls)s; case "$1" in is-active|is-enabled) return %(rc)d ;; esac; }
+systemctl() { echo "systemctl $*" >> %(calls)s; case "$1" in is-active) return %(rc)d ;; is-enabled) [ "$2" = --quiet ] || echo "%(enabled)s"; return %(rc)d ;; esac; }
 usage() { echo usage; }
 # set_env_key uses GNU --reference, which macOS does not have.
 chown() { case $1 in --reference=*) ;; *) command chown "$@" ;; esac; }
 chmod() { case $1 in --reference=*) ;; *) command chmod "$@" ;; esac; }
-""" % {"root": ROOT, "dir": self.dir, "calls": calls, "rc": 0 if active else 1}
+""" % {"root": ROOT, "dir": self.dir, "calls": calls, "rc": 0 if active else 1,
+       "enabled": enabled if enabled is not None else "enabled" if active else "disabled"}
         script += function("set_env_key") + BLOCK + "\n" + body + "\n"
         result = subprocess.run(["bash", "-c", script], input=stdin, capture_output=True, text=True,
                                 env=dict(os.environ, **env))
@@ -279,6 +281,86 @@ class SafetyCtlTests(CtlCase):
         shutil.copy(str(self.r.path), str(store))
         return ident, store
 
+    def test_confirm_off_holds_until_every_heater_was_seen_off(self):
+        ident, store = self.heater()
+        result, log = self.shell("agent_write_command confirm-off --stopped", active=False, enabled="enabled")
+        self.assertEqual(result.returncode, 40, result.stderr)
+        self.assertIn(ident, result.stderr)
+        self.assertIn("systemctl start vesselstack-agent-write.service", log)  # it keeps trying
+        connection = sqlite3.connect(str(store))
+        with connection:
+            connection.execute("UPDATE proposals SET last_off=1")
+        connection.close()
+        for args in ("confirm-off", "confirm-off --stopped"):
+            result, _ = self.shell('systemctl() { case "$1" in show) echo 0 ;; esac; }\nagent_write_command ' + args)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), args)
+        # exit status 3 with nothing listed as unconfirmed, or a status that cannot be read, holds
+        for show in ("echo 3", "return 1", "true"):
+            body = 'systemctl() { case "$1" in show) %s ;; esac; }\nagent_write_command confirm-off --stopped' % show
+            result, _ = self.shell(body)
+            self.assertEqual(result.returncode, 40, (show, result.stderr))
+            self.assertIn(ident, result.stderr)
+
+    def test_confirm_off_does_not_turn_on_a_service_that_is_off(self):
+        ident, _ = self.heater()
+        result, log = self.shell("agent_write_command confirm-off", active=False)  # as after a restore
+        self.assertEqual(result.returncode, 40, result.stderr)
+        self.assertIn(ident, result.stderr)
+        self.assertIn("turned off", result.stderr)
+        self.assertFalse([line for line in log if " start " in line], log)
+        result, log = self.shell("agent_write_command confirm-off", enabled="enabled")  # though it did not run
+        self.assertEqual(result.returncode, 40, result.stderr)
+        self.assertIn("systemctl start vesselstack-agent-write.service", log)
+
+    def test_confirm_off_stopped_does_not_start_a_turned_off_service(self):
+        self.heater()
+        for answer in ("disabled", "masked", "masked-runtime", "not-found"):
+            result, log = self.shell("agent_write_command confirm-off --stopped", enabled=answer)
+            self.assertEqual(result.returncode, 40, result.stderr)
+            self.assertFalse([line for line in log if " start " in line], (answer, log))
+        result, log = self.shell("agent_write_command confirm-off --stopped", active=False, enabled="")  # no answer
+        self.assertIn("systemctl start vesselstack-agent-write.service", log)
+
+    def test_a_failed_stop_with_no_store_cannot_be_told(self):
+        show = 'systemctl() { case "$1" in show) %s ;; esac; }\nagent_write_command confirm-off --stopped'
+        for answer, code in (("echo 3", 40), ("return 1", 40), ("echo 0", 0), ("true", 0)):
+            result, _ = self.shell(show % answer)
+            self.assertEqual(result.returncode, code, (answer, result.stderr))
+
+    def test_a_misfiled_switch_not_read_off_holds_and_cannot_wedge(self):
+        # A temperature rule filed as "other", being removed, its switch not read off.
+        with mock.patch.object(aw_template, "check_entities"):  # as stored before the rule existed
+            ident = self.r.apply(rig.other_payload(sensor_entity=rig.SENSOR, unit="\u00b0F"))
+        self.r.store.transition(ident, "applied", "undoing", result="needs_heater")
+        target = self.r.row(ident)["target_entity"]
+        store = self.dir / "var/lib/vesselstack-agent-write/proposals.sqlite"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        self.r.store.close()
+        shutil.copy(str(self.r.path), str(store))
+        (self.dir / "env").write_text("AGENT_WRITE_ENABLE=true\n")
+        result, _ = self.shell("agent_write_command confirm-off")
+        self.assertEqual(result.returncode, 40, result.stderr)
+        self.assertIn(ident, result.stderr)
+        for body in ("agent_write_remove heaters", "agent_write_disable"):  # uninstall, then disable
+            result, _ = self.shell("require_root() { :; }\n" + body)
+            self.assertEqual(result.returncode, 0, (body, result.stderr))
+        result, _ = self.shell("require_root() { :; }\nagent_write_command forget %s --statement 'I have switched off what %s powers "
+                               "at the breaker.'" % (ident, target))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, _ = self.shell("agent_write_command confirm-off")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_confirm_off_holds_when_it_cannot_be_told_and_is_silent_without_a_heater(self):
+        store = self.dir / "var/lib/vesselstack-agent-write/proposals.sqlite"
+        result, log = self.shell("agent_write_command confirm-off --stopped", active=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertFalse([line for line in log if " start " in line], log)
+        store.parent.mkdir(parents=True)
+        store.write_text("not a database, and long enough to be read as one" * 20)
+        result, _ = self.shell("agent_write_command confirm-off")
+        self.assertEqual(result.returncode, 40, result.stderr)
+        self.assertIn("not known", result.stderr)
+
     def test_pause_warns_until_the_heater_was_seen_off(self):
         ident, store = self.heater()
         result, log = self.shell("agent_write_pause")
@@ -294,6 +376,12 @@ class SafetyCtlTests(CtlCase):
         # an exit status other than 0 counts even when the store still says off
         body = ('systemctl() { case "$1" in show) echo 3 ;; esac; }\nagent_write_pause')
         self.assertIn("breaker", self.shell(body)[0].stderr)
+
+    def test_a_service_that_was_already_stopped_is_not_started_by_the_pause_and_resume(self):
+        # As under the Control Panel's hold: start, backup and component update leave the start to the panel.
+        result, log = self.shell("AGENT_PAUSED=0\nagent_write_pause; agent_write_resume", active=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse([line for line in log if " start " in line or " stop " in line], log)
 
     def test_removing_home_assistant_is_refused_with_a_heater(self):
         self.heater()

@@ -435,7 +435,8 @@ class Store:
 
     def reset_limit(self, ident, peer_uid=None):
         with self._tx() as db:
-            done = self._guarded_update(db, ident, "latched_at=NULL, run_open=0, on_seconds=0, guard_note=''", [],
+            done = self._guarded_update(db, ident, "latched_at=NULL, run_open=0, on_seconds=0, guard_note="
+                                        "CASE WHEN guard_note IN ('lost','off_failed') THEN guard_note ELSE '' END", [],
                                         "AND latched_at IS NOT NULL")
             if done:
                 self._log(db, "reset_limit", "reset", ident, peer_uid)

@@ -46,6 +46,10 @@ KEPT = ("Home Assistant keeps the automation %s, because %s. Without a permit fr
         "switching the heater off, while it is enabled and unchanged. Delete it only after the heater is removed "
         "or confirmed off.")
 OFF_TRIES = 5
+UNRECOGNISED = ("The automation %s was kept: VesselStack does not recognise it as a heater automation. Check in "
+                "Home Assistant what it switches.")
+READ_TRIES = 3
+READ_PAUSE = 1.0   # seconds between them
 
 
 class Stop(Exception):
@@ -185,35 +189,65 @@ def check_enable(url, token_file, env_files, mcp_files, groups):
     return []
 
 
-# -- the store, read only -------------------------------------------------------------
+# -- the store ------------------------------------------------------------------------
+def _retried(function, errors):
+    """A busy file or one failed read is not damage: try again briefly before saying that it is."""
+    for _ in range(READ_TRIES - 1):
+        try:
+            return function()
+        except errors:
+            time.sleep(READ_PAUSE)
+    return function()
+
+
+def recover(db):
+    """Roll back the hot journal a killed writer left, so that the file alone holds the whole store."""
+    def read():
+        connection = sqlite3.connect("file:%s?mode=rw" % pathname2url(str(Path(db).resolve())), uri=True, timeout=10)
+        try:
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        finally:
+            connection.close()
+
+    _retried(read, sqlite3.Error)
 def rows(db):
     """(status, target kind, target) of every row whose automation may exist.  Never creates the file."""
-    return [(status, kind, target) for status, kind, target, _, _ in _guarded_rows(db)]
+    return [(status, kind, target) for status, kind, target, _, _, _ in _guarded_rows(db)]
+
+
+def _not_off(kind, result, last_off):
+    """A heater, or a temperature rule filed as "other" that is being removed, not last recorded as off."""
+    return (kind == "heater" or result == "needs_heater") and not last_off
 
 
 def unconfirmed(db):
-    """(id, target) of every heater row not last recorded as off."""
-    return [(ident, target) for _, kind, target, ident, last_off in _guarded_rows(db)
-            if kind == "heater" and not last_off]
+    return [(ident, target) for _, kind, target, ident, last_off, result in _guarded_rows(db)
+            if _not_off(kind, result, last_off)]
 
 
 def heaters(db):
-    return [(ident, target) for _, kind, target, ident, _ in _guarded_rows(db) if kind == "heater"]
+    return [(ident, target) for _, kind, target, ident, last_off, result in _guarded_rows(db)
+            if kind == "heater" or _not_off(kind, result, last_off)]
 
 
 def _guarded_rows(db):
     if not os.path.lexists(str(db)):
         return []
     marks = ",".join("?" * len(aw_store.GUARDED))
-    try:
-        connection = sqlite3.connect("file:%s?mode=ro" % pathname2url(str(Path(db).resolve())), uri=True, timeout=10)
+
+    def read():
+        # rw, never rwc: a hot journal can then be rolled back, which a read-only open cannot do.
+        connection = sqlite3.connect("file:%s?mode=rw" % pathname2url(str(Path(db).resolve())), uri=True, timeout=10)
         try:
-            found = connection.execute("SELECT status, payload_json, target_entity, id, last_off FROM proposals "
-                                       "WHERE status IN (%s)" % marks, aw_store.GUARDED).fetchall()
+            return connection.execute("SELECT status, payload_json, target_entity, id, last_off, result FROM proposals "
+                                      "WHERE status IN (%s)" % marks, aw_store.GUARDED).fetchall()
         finally:
             connection.close()
-        return [(status, json.loads(payload)["target_kind"], target, ident, bool(last_off))
-                for status, payload, target, ident, last_off in found]
+
+    try:
+        found = _retried(read, (sqlite3.Error, OSError))
+        return [(status, json.loads(payload)["target_kind"], target, ident, bool(last_off), result)
+                for status, payload, target, ident, last_off, result in found]
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
         raise Stop(NOT_OFF, "The proposal store cannot be read, so it is not known whether a heater automation "
                             "is installed. Check Home Assistant and the heaters by hand. Then run: "
@@ -348,10 +382,17 @@ def forget(db, url, token_file, ident, given=None):
     """Give up on one row after the owner has cut the power.  The write service must be stopped."""
     if not os.path.lexists(str(db)):
         raise Stop(NO_ROW, "There is no proposal store.")
-    try:
+    def opened():
         store = aw_store.Store(db)
         try:
-            row = store.get(ident)
+            return store, store.get(ident)
+        except aw_store.StoreError:
+            store.close()
+            raise
+
+    try:
+        store, row = _retried(opened, aw_store.StoreError)  # not inside: the owner is asked only once
+        try:
             if row is None or row["status"] not in aw_store.GUARDED:
                 raise Stop(NO_ROW, "There is no installed automation with that id.")
             _stated(statement(row["target_entity"]), given)
@@ -373,11 +414,14 @@ def forget(db, url, token_file, ident, given=None):
 
 def check_store(db):
     """Every read that `forget ID`, `installed`, `heaters` and `remove` depend on.  StoreError if one fails."""
-    store = aw_store.Store(db)
-    try:
-        store.check(HISTORY)
-    finally:
-        store.close()
+    def read():
+        store = aw_store.Store(db)
+        try:
+            store.check(HISTORY)
+        finally:
+            store.close()
+
+    _retried(read, aw_store.StoreError)
     try:
         _guarded_rows(db)
     except Stop:
@@ -447,15 +491,16 @@ def forget_damaged(db, url, token_file, given=None):
         if not state["entity_id"].startswith("automation.") or not isinstance(automation_id, str) \
                 or not aw_ha.AUTOMATION_ID.fullmatch(automation_id):
             continue
+        found = True  # any automation with a VesselStack id: it is reported, whatever it turns out to be
         try:
             config = ha.get_config(automation_id) or {}
         except aw_ha.HAError:
-            found = True
             print("The automation %s could not be read, so it was kept. Check it in Home Assistant." % automation_id)
             continue
         if HEATER_DESCRIPTION in str(config.get("description")):
-            found = True
             _remove_heater_automation(ha, automation_id, _only_switch(config))
+        else:
+            print(UNRECOGNISED % automation_id)
     if not found:
         print("No VesselStack heater automation was found in Home Assistant.")
 
@@ -498,7 +543,8 @@ def main(argv=None):
     for name, flags in (("token", ("url", "token-file")),
                         ("check-enable", ("url", "token-file", "groups")),
                         ("installed", ("db",)), ("stays", ("db",)), ("remove", ("socket",)), ("restore-prepare", ("db",)),
-                        ("unconfirmed", ("db",)), ("heaters", ("db",)), ("forget", ("db", "url", "token-file"))):
+                        ("unconfirmed", ("db",)), ("heaters", ("db",)),
+                        ("recover", ("db",)), ("forget", ("db", "url", "token-file"))):
         command = commands.add_parser(name)
         for flag in flags:
             command.add_argument("--" + flag, required=True)
@@ -537,6 +583,8 @@ def main(argv=None):
                 forget_damaged(args.db, args.url, args.token_file, args.statement)
             else:
                 forget(args.db, args.url, args.token_file, args.id, args.statement)
+        elif args.command == "recover":
+            recover(args.db)
         else:
             restore_prepare(args.db)
     except Stop as error:

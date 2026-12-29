@@ -824,8 +824,10 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   first.
 - **Any rule on a temperature sensor is a heater**, whatever the switch is
   called. A temperature sensor is one whose unit is a spelling of °F, °C or K,
-  whose class is temperature, or whose entity id or name has the word `temp`,
-  `temps` or `temperature`. A heater is accepted only with a sensor that
+  whose class is temperature, or whose entity id or name has a word that ends in
+  `temp` or `temps` (such as `cabintemp`) or contains `temperature`,
+  `thermometer` or `thermostat`. The spelling `celcius` counts as a unit of
+  temperature. A heater is accepted only with a sensor that
   reports °F or °C. A heater must turn off at 86 °F (30 °C) or below, turn on at
   32 °F (0 °C) or above, and leave a gap of 2 °F (1 °C) or more. Sensors named
   for a fridge, freezer, outdoors, engine, coolant, exhaust, water or battery are
@@ -833,7 +835,10 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
 - A heater runs at most N minutes at a time (1 to 1440). **After 5 minutes off,
   the count starts again**, so this is not a daily limit. A run that reaches N
   turns off and stays off until you choose **Reset run limit** and give your
-  passphrase. Switching it on by hand counts too.
+  passphrase. Switching it on by hand counts too. The reset reads the switch
+  first and is refused unless it reads `off`. If it reads anything else, or Home
+  Assistant does not answer, check the heater or use the breaker, then try again
+  when the switch reads off. A reset never clears a heater alarm.
 - After it turns off, a heater stays off at least 7 minutes (longer if the wait
   before turning on is longer). **If you switch it off by hand it can come back
   on after that.** To keep it off, remove the automation or use the breaker.
@@ -846,6 +851,12 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   and, when Home Assistant takes it, a notification. An open panel shows and
   clears this without a reload. When the heater is seen again, the service takes
   the notification back.
+- **If you cut its power at the breaker and the relay has none**, it cannot read
+  `off` and this stays. To end it, run `sudo vesselstackctl agent-write forget ID`.
+  The Control Panel shows that command with the ID.
+- While a heater cannot be seen, or did not switch off, the notification is sent
+  again every 15 minutes, and after Home Assistant comes back (at most once every
+  5 minutes for that).
 - The service notes when you edit its automation in Home Assistant.
 - A heater turns off when the reading is above the value, the sensor is
   unavailable or has not reported for 30 minutes, the run limit is used up, its
@@ -856,7 +867,17 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
 
 ### Remove a change and turn changes off
 
-- A rule on a temperature sensor that was not filed as a heater is removed. If
+- A rule on a temperature sensor that was not filed as a heater is removed. Its
+  switch is turned off first, and nothing is deleted until the switch reads
+  `off`. Until then the automation and the change stay, VesselStack keeps sending
+  off, a Home Assistant notification names the switch (again every 15 minutes),
+  the card shows it in red, and Stop, Restart and updates are held as for a
+  heater. Switch it off at the breaker. The removal finishes by itself once the
+  switch reads `off`. If the relay then has no power, or you turned changes off,
+  use `forget ID`. The tick covers one action only. Turning changes off and
+  uninstalling do not wait for this switch, and nothing sends off afterwards. So
+  before you uninstall, cut the power at the breaker and use `forget ID`, or
+  delete the automation in Home Assistant yourself afterwards. If
   you edited it in Home Assistant, VesselStack keeps switching its switch off,
   leaves the automation and tells you. Delete it in Home Assistant, then remove
   it in **Changes**.
@@ -896,8 +917,11 @@ Chat cannot ask for it.
 If the proposal list itself is damaged, run
 `sudo vesselstackctl agent-write forget --damaged-store`. One altered or
 unreadable record is enough. The list is moved aside, not deleted. Each heater
-automation is deleted only if the switch named in it reads `off`. Run limits and
-history start again from nothing.
+automation is deleted only if the switch named in it reads `off`. Any other
+automation with a VesselStack ID is kept and listed, including one whose
+description you changed. Check each one in Home Assistant. A list that only has
+an unfinished journal, or is briefly busy, is not treated as damaged. Run limits
+and history start again from nothing.
 
 **Verify:** `sudo vesselstackctl agent-write status`, and check Home Assistant's
 automation list. **Roll back:** there is none; propose the change again.
@@ -918,6 +942,31 @@ automation list. **Roll back:** there is none; propose the change again.
 - After turning changes off or uninstalling, **revoke the administrator token in
   Home Assistant** (your profile, Security). Uninstall deletes the token file.
 - Only root and the Boat Chat user's group can reach the service's socket.
+- These Control Panel actions first stop the write service and check every
+  heater:
+  - **Stop** and **Restart** for Home Assistant, also from **Containers**;
+  - **Stop all** and **Restart all**;
+  - every update: **Back up & install**, update from a folder, and **Update
+    version…** for any component, because its backup stops Home Assistant too.
+- If you never turned changes on (the write service does not run and it has no
+  proposal list), nothing is checked.
+- If a heater is not confirmed off, or that cannot be told, the action does not
+  run. The write service runs again (one that is turned off, for example after a
+  restore, stays off) and the panel names the switches. A backup drive that was
+  mounted for an update stays mounted. Check the heater or switch it off at the
+  breaker. Then choose **Continue**, tick "I have checked this heater, or
+  switched it off at the breaker." and confirm. The tick counts for that one
+  request, and your backup choice is sent again.
+- After a passed check the write service stays stopped until the action is over,
+  so it turns no heater on. Heaters stay off until the action ends. For a
+  component update that includes the download. The service then runs again if it
+  ran before and is still turned on. A service that is turned off is never
+  started. After a successful **Stop all** it stays stopped. If the Control
+  Panel or the Pi stops midway, the service starts at the next boot.
+- **Backup**, **Apply saved settings**, **Reinstall & start**, **Start all**,
+  **Start** for Home Assistant, adding or removing a component, turning secure
+  app access on, **Restore** on the Backups page and the command line are not
+  held. They can stop or recreate Home Assistant and only warn.
 - `vesselstackctl` and the Control Panel's Home Assistant buttons stop the write
   service before they stop or recreate Home Assistant. Stopping the container any
   other way, for example with `docker stop`, skips this: a heater that is on
@@ -939,6 +988,7 @@ automation list. **Roll back:** there is none; propose the change again.
 | `sudo vesselstackctl agent-write status [--json]` | 0, or 2 for wrong usage |
 | `sudo vesselstackctl agent-write token [--stdin]` | 3 not an administrator token, 4 Home Assistant unreachable, 5 bad format |
 | `sudo vesselstackctl agent-write enable` | 10 no token or token refused, 11 Home Assistant not on this computer, 12 Boat Chat holds an administrator token, 13 Boat Chat user in a root-level group, 14 Home Assistant unreachable |
+| `sudo vesselstackctl agent-write confirm-off` | 40 a heater is not confirmed off, or that cannot be told; the write service is then started again, unless it is turned off |
 | `sudo vesselstackctl agent-write disable` | 20 a heater did not confirm off, 21 Home Assistant or the service unreachable |
 
 For all of them: 0 done, 1 failed, 2 wrong usage. All but `status` can also

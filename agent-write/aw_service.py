@@ -45,10 +45,15 @@ ON_OFF = ("on", "off")
 MISFILED_EDITED = ("A VesselStack rule on a temperature sensor was not filed as a heater and was then changed. "
                    "VesselStack keeps switching it off. Delete the automation. Switch: %s")
 AT_THE_BREAKER = "The heater did not confirm off. Switch it off at the breaker."
+MISFILED_STUCK = ("A VesselStack rule on a temperature sensor is being removed, but its switch does not read off. "
+                  "Switch it off at the breaker. Switch: %s")
+REPEAT = 900  # an alarm that still holds is said again this often, under the same notification id
 NOT_LOADED = "Home Assistant saved it but did not load it. Check that configuration.yaml includes automations.yaml."
 EDITED = ("That automation was changed in Home Assistant, so VesselStack left it alone. Delete it in Home "
           "Assistant, then undo it here again.")
 STILL_THERE = "Home Assistant has not confirmed the removal. VesselStack keeps trying."
+NOT_READ_OFF = ("The run limit was not reset: the switch %s does not read off, or could not be read. Check the "
+                "heater, or switch it off at the breaker. Try again when the switch reads off.")
 TOO_SLOW = "Home Assistant is too slow just now. Nothing was changed. Check the status, then try again."
 
 
@@ -137,6 +142,11 @@ def is_heater(row):
     return row["payload"].get("target_kind") == "heater"
 
 
+def _removed_as_misfiled(row):
+    """A temperature rule filed as "other" that is being removed for it. Its switch is held to the heater rule."""
+    return row["status"] == "undoing" and row["result"] == "needs_heater"
+
+
 class Service:
     def __init__(self, store, ha, limited_loads=False, clock=time.time, monotonic=time.monotonic,
                  sleep=time.sleep):
@@ -146,6 +156,8 @@ class Service:
         self.clock, self.monotonic, self.sleep = clock, monotonic, sleep
         self.stopping = threading.Event()
         self.guard = None  # set by aw_guard.Guard
+        self._told_stuck = {}  # row id: when the owner was last told that its switch does not read off
+        self._take_back = set()  # notification ids still to dismiss
         self._locks = {}
         self._locks_lock = threading.Lock()
         self._local = threading.local()
@@ -414,17 +426,18 @@ class Service:
 
     def _finish(self, row, final, peer_uid):
         automation_id, target = row["automation_id"], row["target_entity"]
+        must_read_off = is_heater(row) or _removed_as_misfiled(row)
         config = self.ha.get_config(automation_id)
         if config is not None:
             self._quiet.pop(row["id"], None)
             if row["status"] == "undoing" and aw_canonical.sha(config) != row["applied_config_sha256"]:
                 return "edited"
-            if is_heater(row) and self.ha.get_state(target) != "off":
+            if must_read_off and self.ha.get_state(target) != "off":
                 return "on"  # an automation is never deleted unless its heater reads off
             self.ha.delete_config(automation_id)
             if self.ha.get_config(automation_id) is not None:
                 return "present"
-        if is_heater(row) and self.ha.get_state(target) != "off":
+        if must_read_off and self.ha.get_state(target) != "off":
             return "on"
         if final == "failed" and not self._settled(row["id"]):
             return "waiting"
@@ -543,6 +556,19 @@ class Service:
             state = None
         return self._record(row["id"], state if state in ON_OFF else "unknown")
 
+    def _remove_misfiled(self, row):
+        """Remove, pressed while the removal above is still waiting for the switch."""
+        self.confirm_off(row["target_entity"], max(0.0, min(OFF_WAIT, self._left() - REMOVE_RESERVE)))
+        self.reconcile_step(row)
+        fresh = self.store.get(row["id"])
+        if fresh["status"] not in aw_store.GUARDED:
+            return self._record(row["id"], "off")
+        if fresh["result"] == "needs_heater_edited":
+            raise ServiceError("edited", EDITED)
+        if fresh["off_failed"]:
+            raise ServiceError("off_unconfirmed", AT_THE_BREAKER)
+        raise ServiceError("ha_unreachable", STILL_THERE)
+
     @_guarded
     @_budgeted(CHANGE_BUDGET)
     def undo(self, ident, turn_target_off=None, peer_uid=None):
@@ -553,6 +579,8 @@ class Service:
                 if turn_target_off is not None:
                     raise ServiceError("bad_request", "A heater is always turned off when it is removed.")
                 return self._remove_heater(row, peer_uid)
+            if _removed_as_misfiled(row):
+                return self._remove_misfiled(row)
             return self._remove_other(row, turn_target_off is True, peer_uid)
 
     @_guarded
@@ -568,12 +596,24 @@ class Service:
     @_budgeted(OTHER_BUDGET)
     def reset_limit(self, ident, peer_uid=None):
         with self._row(ident) as row:
-            if not is_heater(row) or not self.store.reset_limit(row["id"], peer_uid):
-                if self.guard is None or not self.guard.latched_in_memory(row["id"]):
-                    raise ServiceError("precondition", "That heater has not reached its run limit.")
+            held = self.guard is not None and self.guard.latched_in_memory(row["id"])
+            stored = row["latched_at"] is not None and row["status"] in aw_store.GUARDED
+            if not (is_heater(row) and (held or stored)):
+                raise ServiceError("precondition", "That heater has not reached its run limit.")
+            self._require_off(row["target_entity"])  # before anything is written: a refusal changes nothing
+            self.store.reset_limit(row["id"], peer_uid)
             if self.guard is not None:
                 self.guard.forget_run(row["id"])
             return public(self.store.get(row["id"]))
+
+    def _require_off(self, target):
+        """A reset forgets the run, so the switch is read now.  Only exactly "off" will do."""
+        try:
+            state = self.ha.get_state(target, timeout=3)  # leaves time of the request for the write
+        except aw_ha.HAError:
+            state = None
+        if state != "off":
+            raise ServiceError("precondition", NOT_READ_OFF % target)
 
     # -- reconcile ------------------------------------------------------------------
     def _look_for_restored(self, row):
@@ -610,6 +650,39 @@ class Service:
                 return
         self.store.transition(row["id"], "applied", "undoing", expect=self._expect(row), op="misfiled",
                               result="needs_heater")
+        self._send_off(row["target_entity"])  # at once, so that a polled switch has settled by the next look
+
+    def _send_off(self, target):
+        try:
+            self.ha.turn_off(target)
+        except aw_ha.HAError:
+            pass  # what the switch reads decides
+
+    def _note_misfiled(self, row, outcome):
+        """Keep on record whether the switch of a row being removed has read off, and alarm until it has.
+
+        `last_off` is what holds the Control Panel and `aw_admin unconfirmed`; `off_failed` is what the page shows."""
+        ident, automation_id = row["id"], row["automation_id"]
+        off = outcome != "on"
+        if (row["last_off"], row["off_failed"]) != (off, not off):
+            self.store.guard_update(ident, last_off=off, off_failed=not off)  # nothing to write once it is closed
+        if off:
+            if self._told_stuck.pop(ident, None) is not None or row["off_failed"]:
+                self._take_back.add(automation_id)
+            return
+        self._take_back.discard(automation_id)
+        told = self._told_stuck.get(ident)
+        if told is None or self.monotonic() - told >= REPEAT:
+            self.ha.notify(automation_id, MISFILED_STUCK % row["target_entity"])
+            self._told_stuck[ident] = self.monotonic()
+
+    def _dismiss_pending(self):
+        for automation_id in list(self._take_back):
+            try:
+                self.ha.dismiss(automation_id)
+            except aw_ha.HAError:
+                return  # the next reconcile tries again
+            self._take_back.discard(automation_id)
 
     def reconcile_step(self, row):
         """One non-blocking step for an unfinished row.  The caller holds its lock.
@@ -635,17 +708,19 @@ class Service:
             self._misfiled(row)
         elif row["status"] == "undoing":
             since = self._undoing_seen.setdefault(ident, now)
-            wrong_kind = row["result"] == "needs_heater"  # nothing guards it, so it is switched off here
+            wrong_kind = _removed_as_misfiled(row)  # nothing guards it, so it is switched off here
             if wrong_kind:
-                self.ha.turn_off(row["target_entity"])
+                self._send_off(row["target_entity"])
             outcome = self._finish_removal(row, "undone")
             if wrong_kind and outcome == "done":
-                self.ha.turn_off(row["target_entity"])
+                self._send_off(row["target_entity"])
+            if wrong_kind and outcome != "edited":
+                self._note_misfiled(row, outcome)
             if outcome == "done":
                 self._undoing_seen.pop(ident, None)
             elif outcome == "edited":
                 self._keep_applied(row, "needs_heater_edited" if wrong_kind else "edited")
-            elif now - since >= OFF_WAIT and self.ha.get_config(row["automation_id"]) is not None:
+            elif not wrong_kind and now - since >= OFF_WAIT and self.ha.get_config(row["automation_id"]) is not None:
                 self._keep_applied(row, "off_unconfirmed" if outcome == "on" else "")
 
     def reconcile(self):
@@ -678,3 +753,5 @@ class Service:
                 LOG.error("reconcile failed (%s)", type(error).__name__)
             finally:
                 lock.release()
+        with self.ha.limit(lambda: max(0.0, end - self.monotonic())):
+            self._dismiss_pending()

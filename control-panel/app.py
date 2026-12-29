@@ -131,6 +131,7 @@ except ImportError:
 try:
     from browser_updates import installed_version, install_in_progress, release_catalog, read_operation, public_operation, release_snapshot, running_identity, acquire_slot, release_slot, start_detached
     from browser_updates import normalize_backup_choice, effective_backup_choice, backup_locked, ctl_supports
+    from browser_updates import AGENT_UNIT, HEATER_LINE, is_heater_check, write_service_active, write_service_enabled, heater_check_steps, heater_hold_of
 except ImportError:
     import importlib.util
     _spec = importlib.util.spec_from_file_location("browser_updates", Path(__file__).with_name("browser_updates.py"))
@@ -144,6 +145,9 @@ except ImportError:
     release_snapshot = _updates.release_snapshot
     normalize_backup_choice = _updates.normalize_backup_choice; effective_backup_choice = _updates.effective_backup_choice
     backup_locked = _updates.backup_locked; ctl_supports = _updates.ctl_supports
+    AGENT_UNIT = _updates.AGENT_UNIT; HEATER_LINE = _updates.HEATER_LINE; is_heater_check = _updates.is_heater_check
+    write_service_active = _updates.write_service_active; write_service_enabled = _updates.write_service_enabled
+    heater_check_steps = _updates.heater_check_steps; heater_hold_of = _updates.heater_hold_of
 
 
 try:
@@ -1555,15 +1559,40 @@ def component_command(component: str, verb: str, version: Any = None, confirmed:
     raise ValueError("Unknown component")
 
 
-def write_service_steps(component: str, verb: str, action: str) -> list[list[str]]:
+def write_service_steps(component: str, verb: str, action: str, checked: bool = False) -> list[Any]:
     """Around Start, Stop and Restart of Home Assistant: the running write service is stopped first, which
-    switches its heaters off while Home Assistant still answers, and started again afterwards."""
-    unit = "vesselstack-agent-write.service"
-    if component != "homeassistant" or verb not in {"start", "stop", "restart"} \
-            or command_output(["systemctl", "is-active", "--quiet", unit], timeout=3)[0] in (3, 4):
-        # 3 and 4 are systemd saying it does not run. A check that timed out says nothing, so it is stopped.
+    switches its heaters off while Home Assistant still answers, and started again afterwards.
+
+    Stop and Restart also hold when a heater is not confirmed off (see browser_updates.heater_check_steps)."""
+    if component != "homeassistant" or verb not in {"start", "stop", "restart"}:
         return []
-    return [["systemctl", action, unit]]
+    active = write_service_active(command_output)
+    if action == "stop" and verb != "start":
+        return heater_check_steps(str(CTL), active, checked, system_root_path())
+    if not active:
+        return []
+    if action == "start":  # looked at when the action is over: a service that is turned off is never started
+        return [lambda succeeded: ["systemctl", "start", AGENT_UNIT] if write_service_enabled(command_output) else None]
+    return [["systemctl", action, AGENT_UNIT]]
+
+
+def heater_hold_hooks(checked: bool, mounts: Any = None, stays_stopped: bool = False) -> dict[str, Any]:
+    """The same hold for Stop all, Restart all and updates, as OperationStore.start's `before` and `after`.
+
+    Afterwards the write service runs again if it ran before and is still turned on, except after a Stop all
+    that succeeded. `mounts` are the steps that come first."""
+    ran: list[bool] = []
+
+    def before() -> list[list[str]]:
+        ran.append(write_service_active(command_output))
+        return [*(mounts() if mounts else []), *heater_check_steps(str(CTL), ran[0], checked, system_root_path())]
+
+    def start_again(succeeded: bool) -> list[str] | None:
+        if (succeeded and stays_stopped) or not write_service_enabled(command_output):
+            return None
+        return ["systemctl", "start", AGENT_UNIT]
+
+    return {"before": before, "after": lambda: [start_again] if ran[0] else []}
 
 
 def verify_release_path(path: Path) -> None:
@@ -2583,8 +2612,10 @@ class OperationStore:
         self.current: dict[str, Any] | None = None
         self.counter = 0
 
-    def start(self, label: str, command_or_factory: list[str] | Any, before: Any = None, extra: dict[str, Any] | None = None, after: Any = None) -> dict[str, Any]:
-        """`before` steps stop the operation when one fails; `after` steps always run, under the same lock."""
+    def start(self, label: str, command_or_factory: list[str] | Any, before: Any = None, extra: dict[str, Any] | None = None, after: Any = None, retry: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`before` steps stop the operation when one fails; `after` steps always run, under the same lock. An
+        `after` step may be a function of whether the operation succeeded so far, giving the step or None.
+        `retry` is the request a held heater check offers to send again."""
         slot_fd = take_lifecycle_slot()
         operation = None
         try:
@@ -2604,7 +2635,7 @@ class OperationStore:
                 }
                 self.current = operation
             invalidate_status_caches()
-            threading.Thread(target=self._run, args=(operation, command, slot_fd, steps, closing),
+            threading.Thread(target=self._run, args=(operation, command, slot_fd, steps, closing, retry),
                              daemon=True).start()
             return self.public()
         except Exception:
@@ -2619,12 +2650,20 @@ class OperationStore:
             raise
 
     def _run(self, operation: dict[str, Any], command: list[str], slot_fd, steps: list[list[str]] | None = None,
-             closing: list[list[str]] | None = None) -> None:
+             closing: list[Any] | None = None, retry: dict[str, Any] | None = None) -> None:
         environment = slot_fd.child_env(child_environment()) if isinstance(slot_fd, LifecycleSlot) else child_environment()
         environment["VESSELSTACK_SKIP_PANEL_RESTART"] = "true"
         environment["VESSELSTACK_NONINTERACTIVE"] = "true"  # the panel cannot answer prompts; scripts print "To fix:" guidance instead
         exit_code = 1
         succeeded = False
+        current: list[str] = []
+
+        def heater_hold() -> None:
+            # The page offers the owner's second step for this; the lines only name the switches.
+            if is_heater_check(current):
+                with self.lock:
+                    operation["heater_hold"] = heater_hold_of(operation["output"], retry)
+
         try:
             # Steps (for example mounting the backup drive) run first; the first failure stops everything.
             exit_code = 0
@@ -2635,6 +2674,7 @@ class OperationStore:
             # on Popen; only a step without the shared lock runs in a transient unit.
             holds_lock = isinstance(slot_fd, LifecycleSlot)
             for index, step in enumerate([*(steps or []), command]):
+                current = step
                 if not holds_lock:
                     step = transient_unit_command(step, environment, f"{operation.get('id', 0)}-{index}")
                 process = subprocess.Popen(step, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2655,17 +2695,24 @@ class OperationStore:
                             operation["output"].append(line.rstrip())
                 exit_code = process.wait()
                 if exit_code != 0:
+                    heater_hold()
                     break
             succeeded = exit_code == 0
             with self.lock:
                 if succeeded and operation["label"] in {"apply", "install", "update"} and restart_needed():
                     operation["output"].append("A newer Control Panel is installed than the one running. Open Repair and choose Restart Control Panel.")
         except Exception as exc:
+            exit_code = exit_code or 1
             with self.lock:
                 operation["output"].append("Operation failed")
+            heater_hold()
         finally:
             for index, step in enumerate(closing or []):
                 try:
+                    if callable(step):
+                        step = step(succeeded)
+                        if step is None:
+                            continue
                     if not isinstance(slot_fd, LifecycleSlot):
                         step = transient_unit_command(step, environment, f"{operation.get('id', 0)}-after{index}")
                     done = subprocess.Popen(step, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2678,7 +2725,7 @@ class OperationStore:
                     operation["output"].extend(lines)
                     if failed:
                         succeeded, exit_code = False, exit_code or 1
-                        operation["output"].append("Could not run: " + " ".join(step[-3:]))
+                        operation["output"].append("Could not run: " + " ".join(["systemctl", "start", AGENT_UNIT] if callable(step) else step[-3:]))
             release_lifecycle_slot(slot_fd)
             invalidate_status_caches()  # before "finished" is visible, so whoever sees it gets fresh states
             with self.lock:
@@ -3914,11 +3961,17 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     try:
                         snapshot = release_snapshot(release_id, channel, ROOT)
                         extra_args = {"backup": choice} if choice else {}
+                        if payload.get("heater_checked") is True:
+                            extra_args["heater_checked"] = True
                         result = start_detached("update-release", ROOT, RUNNING_IDENTITY, release_id, channel, target_version=snapshot["version"], snapshot=snapshot, **extra_args)
                         invalidate_status_caches()
                     finally:
                         release_lifecycle_slot(slot)
                     self.send_json(202, result); return
+                # Stop all, Restart all and updates hold for a heater. Only true itself counts.
+                held = action in {"stop", "restart", "update"}
+                checked = payload.get("heater_checked") is True
+                retry = {key: payload[key] for key in ("action", "source_directory", "backup") if payload.get(key) is not None}
                 if action in {"backup", "update"} and payload.get("backup") is not None:
                     if action == "backup" and isinstance(payload["backup"], dict) and payload["backup"].get("mode") == "skip":
                         raise ValueError("A manual backup cannot be skipped.")
@@ -3927,9 +3980,12 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                         info: dict[str, Any] = {"backup_mode": choice["mode"]}
                         if choice["mode"] == "skip":
                             info["backup_skipped"] = True
-                        self.send_json(202, OPERATIONS.start(action, lambda: action_command(action, payload, choice), before=lambda: folder_update_steps(choice), extra=info))
+                        mounts = lambda: folder_update_steps(choice)
+                        hooks = heater_hold_hooks(checked, mounts) if held else {"before": mounts}
+                        self.send_json(202, OPERATIONS.start(action, lambda: action_command(action, payload, choice), extra=info, retry=retry, **hooks))
                         return
-                self.send_json(202, OPERATIONS.start(action, lambda: action_command(action, payload)))
+                hooks = heater_hold_hooks(checked, stays_stopped=action == "stop") if held else {}
+                self.send_json(202, OPERATIONS.start(action, lambda: action_command(action, payload), retry=retry, **hooks))
                 return
             if path == "/api/restart-panel":
                 slot = take_lifecycle_slot()
@@ -3953,11 +4009,20 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if path == "/api/component":
                 component = str(payload.get("component", ""))
                 verb = str(payload.get("action", ""))
+                # Only true itself counts; only Home Assistant's Stop and Restart and every update read it. An
+                # update's backup stops the whole stack, Home Assistant included.
+                checked = payload.get("heater_checked") is True
+                retry = {"component": component, "action": verb}
+                if verb == "update":
+                    retry.update(version=payload.get("version"), confirmed=True)
+                    hooks = heater_hold_hooks(checked)
+                else:
+                    hooks = {"before": lambda: write_service_steps(component, verb, "stop", checked),
+                             "after": lambda: write_service_steps(component, verb, "start")}
                 self.send_json(202, OPERATIONS.start(
                     f"{verb} {component}",
                     lambda: component_command(component, verb, payload.get("version"), payload.get("confirmed")),
-                    before=lambda: write_service_steps(component, verb, "stop"),
-                    after=lambda: write_service_steps(component, verb, "start")))
+                    retry=retry, **hooks))
                 return
             self.send_json(404, {"error": "Not found"})
         except FieldErrors as exc:
