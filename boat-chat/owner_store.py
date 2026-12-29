@@ -202,6 +202,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
                 _checked.add(key)
         conn = sqlite3.connect(_uri(target, "rw"), uri=True, timeout=BUSY_TIMEOUT_SECONDS)
         conn.row_factory = sqlite3.Row
+        _migrate_schema(conn)
         conn.execute("pragma journal_mode=wal")
         conn.execute("pragma synchronous=full")
         return conn
@@ -212,6 +213,36 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         if error is exc:
             raise
         raise error from exc
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Add owner-owned recurrence fields exactly once, transactionally."""
+    expected = {"interval_hours", "interval_days", "engine", "last_done_date", "last_done_hours", "due_hours"}
+    marker = conn.execute("select value from owner_meta where key = 'owner_extensions_v1'").fetchone()
+    columns = {row[1] for row in conn.execute("pragma table_info(maintenance_tasks)")}
+    has_meters = conn.execute("select 1 from sqlite_master where type='table' and name='engine_meters'").fetchone()
+    if marker and (not expected <= columns or not has_meters):
+        raise OwnerStoreDamaged("owner extension data is missing after migration")
+    if marker:
+        return
+    conn.execute("begin immediate")
+    # Another starter may have completed the migration while this connection
+    # was opening; the transaction makes the check and first DDL atomic.
+    if conn.execute("select 1 from owner_meta where key = 'owner_extensions_v1'").fetchone():
+        conn.commit()
+        return
+    additions = (
+        ("interval_hours", "real"), ("interval_days", "integer"),
+        ("engine", "text not null default ''"), ("last_done_date", "text"),
+        ("last_done_hours", "real"), ("due_hours", "real"),
+    )
+    for name, declaration in additions:
+        if name not in columns:
+            conn.execute(f"alter table maintenance_tasks add column {name} {declaration}")
+    conn.execute("create table if not exists engine_meters (engine text primary key, hours real not null, read_date text not null, updated_at integer not null)")
+    conn.execute("insert or ignore into owner_meta(key,value) values('owner_extensions_v1', ?)",
+                 (json.dumps({"columns": sorted(expected), "engine_meters": True}),))
+    conn.commit()
 
 
 @contextlib.contextmanager
@@ -645,6 +676,13 @@ def _snapshot_tasks(snapshot: Path) -> int | None:
             tables = {row[0] for row in conn.execute("select name from sqlite_master where type = 'table'")}
             if not set(REQUIRED_TABLES) <= tables:
                 return None
+            marker = conn.execute("select 1 from owner_meta where key = 'owner_extensions_v1'").fetchone()
+            if marker:
+                columns = {row[1] for row in conn.execute("pragma table_info(maintenance_tasks)")}
+                if not {"interval_hours", "interval_days", "engine", "last_done_date", "last_done_hours", "due_hours"} <= columns:
+                    return None
+                if "engine_meters" not in tables:
+                    return None
             return int(conn.execute("select count(*) from maintenance_tasks").fetchone()[0])
     except (sqlite3.Error, OSError):
         return None

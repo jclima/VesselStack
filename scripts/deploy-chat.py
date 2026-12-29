@@ -380,6 +380,9 @@ def deploy_files(tree):
     for pattern,suffixes in (('boat-chat/*',{'.py'}),('boat-chat/static/*',{'.html','.js','.css','.svg'})):
         candidates+=[p for p in sorted(tree.glob(pattern)) if p.suffix in suffixes]
     allowed=[str(p.relative_to(tree)) for p in candidates]
+    # Two named data files. A wider suffix list would ship boat_facts.json.
+    allowed+=[n for n in ('boat-chat/model_catalog.json','boat-chat/knowledge/agent_tools.md')
+              if (tree/n).exists() or (tree/n).is_symlink()]
     if not {'boat-chat/app.py','boat-chat/cruise_efficiency.py'}<=set(allowed):
         raise RuntimeError('Source checkout is missing required application files')
     for name in allowed:
@@ -545,6 +548,11 @@ def main():
             run_unprivileged(source,['python3','-m','unittest','discover','-s','tests','-p','test_*.py'],{'PYTHONPATH':str(tree/'boat-chat')},cwd=tree)
             assert_unchanged(source,sha,trust,tree,manifest)
             files=deploy_files(tree)
+            rules='boat-chat/knowledge/agent_tools.md'
+            if rules in files and not (target/rules).parent.is_dir():
+                # agent_tools.py has the same rules built in; one optional file must not block the update.
+                print('SKIP',rules,'(this installation has no boat-chat/knowledge directory)')
+                files.remove(rules)
             changed=[name for name in files if digest(tree/name)!=digest(target/name)]
             for name in changed:print('UPDATE',name)
             print(f'{len(changed)} changed code/static files; local configuration/data/infrastructure excluded')

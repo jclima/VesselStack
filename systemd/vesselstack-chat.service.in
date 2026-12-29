@@ -11,6 +11,7 @@ WorkingDirectory=@VESSELSTACK_ROOT@
 EnvironmentFile=@VESSELSTACK_ROOT@/config/boat-chat.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=BOAT_CHAT_SERVICE_NAME=vesselstack-chat.service
+Environment=BOAT_CHAT_AGENT_WRITE_SOCKET=/run/vesselstack-agent-write/agent-write.sock
 ExecStart=@VESSELSTACK_ROOT@/boat-chat/.venv/bin/python @VESSELSTACK_ROOT@/boat-chat/app.py
 Restart=on-failure
 RestartSec=10

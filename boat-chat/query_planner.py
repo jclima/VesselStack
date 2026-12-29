@@ -43,10 +43,19 @@ def detect_signals(message: str) -> set[str]:
     lower = " ".join(message.lower().split())
     return {signal for signal, terms in SIGNAL_TERMS.items() if any(_contains(lower, term) for term in terms)}
 
+_PAST_PERIOD_RE = re.compile(r"\b(?:(?:this|the) )?past (month|week|year)\b")
+_PAST_PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
+
+
+def rolling_periods(lower: str) -> str:
+    """Read "past month/week/year" as the same number of days everywhere ("this past month" is 30 days)."""
+    return _PAST_PERIOD_RE.sub(lambda match: f"last {_PAST_PERIOD_DAYS[match.group(1)]} days", lower)
+
+
 def resolve_time_window(message: str, now: dt.datetime | None = None) -> dict[str, Any] | None:
     current = now or dt.datetime.now(LOCAL_TZ)
     current = current.replace(tzinfo=LOCAL_TZ) if current.tzinfo is None else current.astimezone(LOCAL_TZ)
-    lower = " ".join(message.lower().split()); start = None; stop = current; label = ""
+    lower = rolling_periods(" ".join(message.lower().split())); start = None; stop = current; label = ""
     match = re.search(r"\b(?:last|past)\s+(\d+)\s*(hours?|hrs?|days?|weeks?|months?|years?)\b", lower)
     if match:
         amount, unit = min(int(match.group(1)[:12]), 10**9), match.group(2)
