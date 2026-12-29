@@ -1066,7 +1066,9 @@ def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int 
         with urllib.request.build_opener(*watchdog.handlers()).open(req, timeout=timeout) as response:
             body = response.read(MAX_JSON_RESPONSE_BYTES + 1)
             if len(body) > MAX_JSON_RESPONSE_BYTES:
-                raise ValueError("The response was too large and was not used.")
+                # Name the server only: paths and queries can hold entity names.
+                raise ValueError(f"The response from {urllib.parse.urlsplit(url).netloc.rpartition('@')[2]} is larger than "
+                                 f"{MAX_JSON_RESPONSE_BYTES // (1024 * 1024)} MiB and was not used.")
             return json.loads(body.decode("utf-8"))
     finally:
         watchdog.timer.cancel()
