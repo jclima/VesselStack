@@ -872,7 +872,8 @@ sudo vesselstackctl agent-mcp disable
   backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
   mode stays on without a tailnet address: `status` then shows it as local only.
 - **When keys stop working.** `access strict`, a Control Panel passphrase or boat code set or cleared with
-  `vesselstackctl`, a restore (which also leaves connected apps off) and uninstall remove the keys. `remote disable`
+  `vesselstackctl`, a restore (which also leaves connected apps off; the adapter is in the restore's list of
+  units) and uninstall remove the keys. `remote disable`
   removes the tailnet address. Backups never hold keys.
 - **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.
 - **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
