@@ -16,6 +16,9 @@ Semantic Versioning.
   recognised in indexed boat facts. The document index is rebuilt once after the
   update. If that rebuild fails, the old index stays and hosted searches still
   leave the boat facts out.
+- A hosted service that asks for the history of an entity it may not read now
+  gets the same reply as for an entity that does not exist. An entity whose ID
+  holds a hidden detail is read only by the stand-in ID Boat Chat gave.
 - **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
   The older release has the earlier behaviour again.
 

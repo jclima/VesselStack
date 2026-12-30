@@ -9761,18 +9761,24 @@ def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
                           "readings[].unit", "readings[].label"]}
 
 
+_NO_HOSTED_HISTORY = "That entity's history is not available to a hosted model."
+
+
 def _tool_ha_entity_history(args: dict, caller: agent_tools.Caller) -> dict:
-    entity_id = (_AGENT_ALIASES.get() or {}).get(args["entity_id"], args["entity_id"])
+    aliases = _AGENT_ALIASES.get() or {}
+    requested = args["entity_id"]
+    entity_id = aliases.get(requested, requested)
     days = args.get("days") or 1
-    shown_id = _agent_alias(entity_id, caller)
     if caller.cloud:
         states = _agent_source("Home Assistant", get_ha_all_states)
         state = next((item for item in states if item.get("entity_id") == entity_id), None)
-        # An entity that is not listed now cannot be checked for place data.
-        if state is None:
-            return {"ok": False, "summary": "That entity is not in Home Assistant now, so its history is not read."}
-        if _agent_location_entity(state):
-            return {"ok": False, "summary": "Location history is not shared with a hosted model.", "withheld": ["position"]}
+        # A real id that would be redacted was never given to the model: only its alias works.
+        guessed = requested not in aliases and _agent_scrub_text(requested, _agent_seed(), caller.share_identity) != requested
+        # One answer for all three, so that asking cannot show which ids exist.  An entity that is
+        # not listed now cannot be checked for place data.
+        if state is None or guessed or _agent_location_entity(state):
+            return {"ok": False, "summary": _NO_HOSTED_HISTORY, "withheld": ["position"]}
+    shown_id = _agent_alias(entity_id, caller)  # after the checks: a refusal must not use up an alias
     history = _agent_source("Home Assistant", lambda: ha_state_history(entity_id, days))
     points = [{"time": item.get("last_changed") or item.get("last_updated"), "value": item.get("state")}
               for item in reversed(history)]

@@ -210,6 +210,8 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   hosted service can come in a different order, and a search for a fact may
   return nothing; the boat overview lookup still gives the permitted fields. A
   model on the boat computer is not affected.
+- **Home Assistant history.** A hosted service gets one reply for a missing
+  entity and for one it may not read.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
   `python3 tests/test_agent_doc_privacy.py`, which uses fictional data. To roll

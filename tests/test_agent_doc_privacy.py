@@ -130,5 +130,40 @@ class EscapeAndRebuildTests(Base):
         self.assertEqual({"notes.md"}, {row["file"] for row in found["data"]["results"]})
 
 
+BOAT_SENSOR = "sensor.etoile_fictive_voltage"
+STATES = [{"entity_id": "device_tracker.phone", "state": "home", "attributes": {}},
+          {"entity_id": BOAT_SENSOR, "state": "12.6", "attributes": {}},
+          {"entity_id": "sensor.depth", "state": "3", "attributes": {}}]
+
+
+class EntityHistoryTests(Base):
+    def setUp(self):
+        super().setUp()
+        for name, value in (("get_ha_all_states", lambda: [dict(item) for item in STATES]),
+                            ("ha_state_history", lambda entity, days=1: [{"state": "1", "last_changed": "t"}])):
+            patcher = mock.patch.object(app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def history(self, entity_id, cloud=True):
+        caller = agent_tools.Caller(mode="m1", cloud=cloud, share_identity=False)
+        return agent_tools.dispatch("ha_entity_history", {"entity_id": entity_id}, caller)
+
+    def test_refusals_are_identical_and_use_no_alias(self):
+        with app._agent_seed_scope():
+            absent = self.history("sensor.no_such_thing")
+            self.assertFalse(absent["ok"])
+            for entity in ("device_tracker.phone", BOAT_SENSOR, "sensor.etoile_fictive_guess", "sensor.boat_alias_9"):
+                self.assertEqual(absent, self.history(entity), entity)
+            caller = agent_tools.Caller(mode="m1", cloud=True, share_identity=False)
+            alias = app._agent_alias(BOAT_SENSOR, caller)
+            self.assertEqual("sensor.boat_alias_1", alias)
+            self.assertTrue(self.history(alias)["ok"])
+            self.assertTrue(self.history("sensor.depth")["ok"])
+
+    def test_local_model_reads_the_real_id(self):
+        self.assertTrue(self.history(BOAT_SENSOR, cloud=False)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
