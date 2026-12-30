@@ -26,12 +26,17 @@ PATH = "/mcp"
 HEADER_CAP = 16 * 1024
 HEADER_LINES = 64
 BODY_CAP = 64 * 1024
-SLOTS = 8                  # connections being handled
-IN_FLIGHT = 4              # of those, requests being answered
+SLOTS = 16                 # signed-in connections being handled
+UNSIGNED_SLOTS = 8         # connections that have not signed in; the oldest makes way when they are full
+THREADS = 28               # all of them, with those only being drained; the unit allows 32 tasks
+EVICT_WAIT = 0.5
+IN_FLIGHT = 4              # of the signed in, requests being answered
+SLOT_WAIT = 4.0            # how long one waits for its turn
+WIRE_CAP = BODY_CAP + 16 * 1024  # a chunked body with its framing
 PER_MINUTE = 30            # per token
 PER_DAY = 600
 FAILURES_PER_MINUTE = 10   # refused tokens, together
-HEADER_TIMEOUT = 10.0
+HEADER_TIMEOUT = 3.0
 BODY_TIMEOUT = 10.0
 WRITE_TIMEOUT = 10.0
 DRAIN = 1.0
@@ -165,7 +170,7 @@ class Gone(Exception):
 
 
 def parse_head(head: bytes):
-    """(method, target, {name: [values]}) or Refuse."""
+    """(method, target, {name: [values]}) or Refuse.  Chunked bodies are refused on HTTP/1.0."""
     lines = head.decode("latin-1").split("\r\n")
     bad = Refuse(400, "That request is not valid.")
     if len(lines) - 1 > HEADER_LINES:
@@ -181,7 +186,27 @@ def parse_head(head: bytes):
         if not colon or not TOKEN_CHARS.fullmatch(name):  # also refuses folded lines and "Name :"
             raise bad
         headers.setdefault(name.lower(), []).append(value.strip(" \t"))
+    if first[2] == "HTTP/1.0" and "transfer-encoding" in headers:
+        raise bad
     return first[0], first[1], headers
+
+
+class Connection:
+    def __init__(self, sock):
+        self.sock, self.thread = sock, None
+        self.stage = "unsigned"  # then "signed", and "draining" once it holds no slot
+        self.heard = False       # the whole header block has arrived
+
+    def has_headers(self):
+        """Without taking anything from the connection's own thread."""
+        if self.heard:
+            return True
+        try:
+            # Not sock.dup(): that would change the blocking mode the two descriptors share.
+            with socket.socket(fileno=os.dup(self.sock.fileno())) as view:
+                return b"\r\n\r\n" in view.recv(HEADER_CAP + 4, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except OSError:
+            return False
 
 
 class Server:
@@ -202,12 +227,12 @@ class Server:
         self.write_timeout = write_timeout
         self._listener = None
         self._lock = threading.Lock()
-        self._threads = set()
+        self._connections = []  # oldest first
         self._flight = threading.BoundedSemaphore(IN_FLIGHT)
 
     def in_use(self):
         with self._lock:
-            return len(self._threads)
+            return len(self._connections)
 
     # -- listening ----------------------------------------------------------------
     def open(self):
@@ -215,7 +240,7 @@ class Server:
         try:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind((BIND, self.port))
-            listener.listen(16)
+            listener.listen(32)
             listener.setblocking(False)
         except BaseException:
             listener.close()
@@ -243,27 +268,54 @@ class Server:
                 LOG.error("a connection was dropped (%s)", type(error).__name__)
                 connection.close()
 
-    def _admit(self, connection):
+    def _victim(self):
+        """The connection to close so that a new one can be heard, or None.  Call with the lock held."""
+        unsigned = [c for c in self._connections if c.stage == "unsigned"]
+        if len(self._connections) >= THREADS:
+            draining = [c for c in self._connections if c.stage == "draining"]
+            if draining:
+                return draining[0]
+        elif len(unsigned) < UNSIGNED_SLOTS:
+            return None
+        # One whose headers are here is about to be judged, so an idle one goes first.
+        return next((c for c in unsigned if not c.has_headers()), unsigned[0] if unsigned else None)
+
+    def _admit(self, sock):
         with self._lock:
-            full = len(self._threads) >= SLOTS
-            if not full:
-                thread = threading.Thread(target=self._handle, args=(connection,), daemon=True)
-                self._threads.add(thread)
-        if full:
-            connection.setblocking(False)
-            try:
-                connection.send(self._encode(503, {"Retry-After": "5", "Content-Type": "text/plain"},
-                                             (BUSY + "\n").encode()))
-            except OSError:
-                pass
-            connection.close()
-            return
+            victim = self._victim()
+            if victim is not None:
+                victim.stage = "draining"
+                try:
+                    victim.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        if victim is not None:
+            victim.thread.join(EVICT_WAIT)
+        entry = Connection(sock)
+        entry.thread = threading.Thread(target=self._handle, args=(entry,), daemon=True)
+        with self._lock:
+            if len(self._connections) >= THREADS:
+                sock.close()
+                return
+            self._connections.append(entry)
         try:
-            thread.start()
+            entry.thread.start()
         except RuntimeError:
-            with self._lock:
-                self._threads.discard(thread)
+            self._forget(entry)
             raise
+
+    def _forget(self, entry):
+        with self._lock:
+            if entry in self._connections:
+                self._connections.remove(entry)
+
+    def _promote(self, entry):
+        with self._lock:
+            if entry.stage != "unsigned":
+                raise Gone()
+            if sum(c.stage == "signed" for c in self._connections) >= SLOTS:
+                raise Refuse(503, BUSY, {"Retry-After": "5"}, audit="busy")
+            entry.stage = "signed"
 
     # -- one connection -----------------------------------------------------------
     @staticmethod
@@ -301,8 +353,8 @@ class Server:
                 hosts.add(name if ":" in name else "%s:%d" % (name, self.port))
         return hosts
 
-    def _check(self, method, target, headers):
-        """(client, body length), after every check that comes before reading the body."""
+    def _check(self, method, target, headers, entry):
+        """(client, body length or None when chunked), after every check that comes before reading the body."""
         if target != PATH:
             raise Refuse(404, "There is nothing here.")
         host = headers.get("host", [])
@@ -313,18 +365,24 @@ class Server:
         if "origin" in headers:
             raise Refuse(403, "Web pages may not connect.", audit="bad_origin")
         client = self._sign_in(headers.get("authorization", []))
+        self._promote(entry)
         ident = client["id"]
         if method != "POST":
             raise Refuse(405, "Only POST is accepted.", {"Allow": "POST"})
-        if "transfer-encoding" in headers:
-            raise Refuse(400, "Send the body with a Content-Length.")
         lengths = headers.get("content-length", [])
-        if not lengths:
-            raise Refuse(411, "Send the body with a Content-Length.")
-        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
-            raise Refuse(400, "That request is not valid.")
-        if int(lengths[0]) > BODY_CAP:
-            raise Refuse(413, "The request is too large.", audit="too_large", client=ident)
+        encodings = headers.get("transfer-encoding", [])
+        length = None
+        if encodings:  # exactly one plain "chunked", never beside a length
+            if lengths or len(encodings) != 1 or encodings[0].lower() != "chunked":
+                raise Refuse(400, "That request is not valid.")
+        else:
+            if not lengths:
+                raise Refuse(411, "Send the body with a Content-Length.")
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
+                raise Refuse(400, "That request is not valid.")
+            length = int(lengths[0])
+            if length > BODY_CAP:
+                raise Refuse(413, "The request is too large.", audit="too_large", client=ident)
         kind = headers.get("content-type", [])
         if len(kind) != 1 or kind[0].split(";")[0].strip().lower() != "application/json":
             raise Refuse(415, "Send JSON.")
@@ -333,7 +391,7 @@ class Server:
         wait = self.rate.take(ident)
         if wait:
             raise Refuse(429, TOO_MANY, {"Retry-After": str(wait)}, audit="rate_limited", client=ident)
-        return client, int(lengths[0])
+        return client, length
 
     def _sign_in(self, values):
         if len(values) > 1:
@@ -371,36 +429,74 @@ class Server:
         while taken < DRAIN_CAP:
             taken += len(self._receive(connection, deadline))
 
-    def _answer(self, connection):
+    def _read_chunked(self, connection, rest, deadline, client):
+        """(body, whether something was left unread).  No extensions and no trailers."""
+        data, body, at = bytearray(rest), bytearray(), 0
+        bad = Refuse(400, "That request is not valid.")
+        large = Refuse(413, "The request is too large.", audit="too_large", client=client)
+
+        def more():
+            if len(data) > WIRE_CAP:
+                raise large
+            data.extend(self._receive(connection, deadline))
+
+        while True:
+            while data.find(b"\r\n", at) < 0:
+                if len(data) - at > 8:
+                    raise bad
+                more()
+            end = data.find(b"\r\n", at)
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,5}", bytes(data[at:end])):
+                raise bad
+            size, at = int(data[at:end], 16), end + 2
+            if len(body) + size > BODY_CAP:
+                raise large
+            while len(data) < at + size + 2:
+                more()
+            if data[at + size:at + size + 2] != b"\r\n":
+                raise bad
+            body += data[at:at + size]
+            at += size + 2
+            if not size:
+                return bytes(body), len(data) > at
+
+    def _answer(self, entry):
         """(bytes to send, whether something may be left unread)."""
+        connection = entry.sock
         head, rest = self._read_head(connection)
+        entry.heard = True
         method, target, headers = parse_head(head)
-        client, length = self._check(method, target, headers)
-        if "100-continue" in [v.lower() for v in headers.get("expect", [])] and len(rest) < length:
+        client, length = self._check(method, target, headers, entry)
+        if "100-continue" in [v.lower() for v in headers.get("expect", [])] and (length is None or len(rest) < length):
             self._send(connection, b"HTTP/1.1 100 Continue\r\n\r\n")
-        body = bytearray(rest)
         deadline = time.monotonic() + self.body_timeout
-        while len(body) < length:
-            body += self._receive(connection, deadline)
+        if length is None:
+            body, unread = self._read_chunked(connection, rest, deadline, client["id"])
+        else:
+            body = bytearray(rest)
+            while len(body) < length:
+                body += self._receive(connection, deadline)
+            body, unread = bytes(body[:length]), len(body) > length
         self.last_used.seen(client["id"])
-        if not self._flight.acquire(blocking=False):
+        if not self._flight.acquire(timeout=SLOT_WAIT):
             raise Refuse(503, BUSY, {"Retry-After": "5"}, audit="busy", client=client["id"])
         started = time.monotonic()
         try:
             version = headers.get("mcp-protocol-version", [None])[0]
-            response = self.protocol.handle(bytes(body[:length]), version, client)
+            response = self.protocol.handle(body, version, client)
         finally:
             self._flight.release()
         if response.event:
             self.audit.record(response.event, client["id"], response.tool, response.ok,
                               (time.monotonic() - started) * 1000, len(response.body))
-        return self._encode(response.status, response.headers, response.body), len(body) > length
+        return self._encode(response.status, response.headers, response.body), unread
 
-    def _handle(self, connection):
+    def _handle(self, entry):
+        connection = entry.sock
         try:
             connection.setblocking(True)
             try:
-                data, unread = self._answer(connection)
+                data, unread = self._answer(entry)
             except Refuse as refused:
                 if refused.audit:
                     self.audit.refusal(refused.audit, refused.client)
@@ -408,6 +504,8 @@ class Server:
                 data, unread = self._encode(refused.status, headers, (refused.message + "\n").encode()), True
             self._send(connection, data)
             if unread:
+                with self._lock:
+                    entry.stage = "draining"  # the slot is free while the rest is read away
                 self._drain(connection)
         except (Gone, OSError):
             pass  # the client went away or was too slow
@@ -418,6 +516,5 @@ class Server:
             except OSError:
                 pass
         finally:
-            with self._lock:
-                self._threads.discard(threading.current_thread())
+            self._forget(entry)
             connection.close()

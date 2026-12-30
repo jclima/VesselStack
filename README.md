@@ -201,6 +201,28 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### Unreleased
+
+Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased).
+
+- **Hosted document search.** Hidden details are removed before passages are
+  matched and ranked, and the boat facts file is not searched. Results for a
+  hosted service can come in a different order, and a search for a fact may
+  return nothing; the boat overview lookup still gives the permitted fields. A
+  model on the boat computer is not affected.
+- **Home Assistant history.** A hosted service gets one reply for a missing
+  entity and for one it may not read.
+- **Network details.** A hosted service no longer gets Wi-Fi names, MAC or IP
+  addresses from Home Assistant, or addresses and `*.ts.net` names from document
+  excerpts. Version numbers, times and NMEA PGNs are kept. No filter catches
+  everything. A state that only holds an address, such as one with a port, is
+  withheld too.
+- **Operational impact, verify and rollback.** The document index is rebuilt once
+  after the update (`sudo vesselstackctl reindex` repeats it). Verify with
+  `python3 tests/test_agent_doc_privacy.py` and
+  `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
+  back, restore the verified pre-update backup.
+
 ### 0.22.0
 
 #### Sign-in mode
@@ -907,6 +929,12 @@ sudo vesselstackctl agent-mcp disable
   boat's clock was set wrong, removing all connected apps clears that.
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
+- **Limits.** Connections that have not signed in are capped apart, and the oldest makes way for a new one.
+  Lookups wait a few seconds for a free place. A request body may be chunked (64 KiB, no trailers). Protocol
+  versions `2025-11-25` and `2025-06-18` are offered. Connected apps use the change service one request at a
+  time, and their slow sources do not pause Boat Chat's own lookups. Two lookups run at once, so several
+  asked together succeed only while each takes about 2 seconds or less. The unit does not restart after a
+  configuration error; it does after other start failures.
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
   running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps),
   `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and

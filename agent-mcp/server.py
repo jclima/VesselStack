@@ -4,7 +4,8 @@
 Environment: AGENT_MCP_CHAT_UID (required: the account that owns Boat Chat's tools socket),
 AGENT_MCP_TOOLS_SOCKET, AGENT_MCP_PORT, AGENT_MCP_DIR (the root-owned client list and host names) and
 STATE_DIRECTORY (set by systemd).  The listening address is 127.0.0.1 and cannot be set.
-Exit codes: 0 stopped on request, 2 the settings do not allow a start.
+Exit codes: 0 stopped on request, 1 the system refused (a taken port, say; worth another try), 2 the settings
+do not allow a start.
 """
 from __future__ import annotations
 
@@ -72,7 +73,7 @@ def main():
         return 2
     except OSError as error:
         LOG.error("cannot start (%s)", type(error).__name__)
-        return 2
+        return 1
     LOG.info("listening on 127.0.0.1 port %d", server.port)
     try:
         server.serve(stop)

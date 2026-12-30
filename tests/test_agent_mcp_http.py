@@ -213,7 +213,8 @@ class MalformedTests(Case):
         for lines in (("Content-Length: 2", "Content-Length: 2"), ("Content-Length: 2", "Content-Length: 3"),
                       ("Content-Length: -1",), ("Content-Length: +2",), ("Content-Length: 2, 2",),
                       ("Content-Length: 0x2",), ("Content-Length: ",),
-                      ("Content-Length: 2", "Transfer-Encoding: chunked"), ("Transfer-Encoding: chunked",),
+                      ("Content-Length: 2", "Transfer-Encoding: chunked"), ("Transfer-Encoding: chunked, gzip",),
+                      ("Transfer-Encoding: chunked", "Transfer-Encoding: chunked"),
                       ("Transfer-Encoding: identity", "Content-Length: 2")):
             self.assertEqual(self.code(self.head(*lines) + b"{}"), 400, lines)
         self.assertEqual(self.code(self.head("Content-Length: 999999999999")), 413)
@@ -277,23 +278,115 @@ class MalformedTests(Case):
             connection.sendall(body)
             self.assertIn(b" 200 ", connection.recv(1000))
 
-    def test_more_connections_than_the_cap(self):
-        self.server.header_timeout = 1.0
+    PING = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+    def chunked(self, wire, *lines):
+        return self.code(self.head("Transfer-Encoding: chunked", *lines) + wire, finish=True)
+
+    def test_a_chunked_body(self):
+        body = self.PING
+        whole = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+        split = b"".join(b"1\r\n%c\r\n" % byte for byte in body) + b"0\r\n\r\n"
+        for wire in (whole, split):
+            self.assertEqual(self.chunked(wire), 200, wire[:40])
+
+    def test_ambiguous_or_oversize_chunked_bodies(self):
+        for wire in (b"2;a=b\r\n{}\r\n0\r\n\r\n", b"0x2\r\n{}\r\n0\r\n\r\n", b" 2\r\n{}\r\n0\r\n\r\n",
+                     b"2\n{}\n0\n\n\n", b"2\r\n{}XX0\r\n\r\n", b"2\r\n{}\r\n0\r\nX-Trailer: a\r\n\r\n",
+                     b"-1\r\n\r\n", b"\r\n", b"000000002\r\n{}\r\n0\r\n\r\n"):
+            self.assertEqual(self.chunked(wire), 400, wire)
+        self.assertEqual(self.chunked(b"10001\r\n"), 413)
+        self.assertEqual(self.chunked(b"8000\r\n" + b"a" * 0x8000 + b"\r\n8001\r\n"), 413)
+        self.assertEqual(self.chunked(b"1\r\na\r\n" * 15000), 413)
+        self.assertIsNone(self.chunked(b"5\r\n{}"))
+        self.assertEqual(self.chunked(b"0\r\n\r\n", "Content-Length: 0"), 400)
+        self.wait_idle()
+        self.assertEqual(self.fake.requests, [])
+
+    def test_a_chunked_body_needs_http_1_1(self):
+        wire = self.head("Transfer-Encoding: chunked", start="POST /mcp HTTP/1.0") + b"2\r\n{}\r\n0\r\n\r\n"
+        self.assertEqual(self.code(wire), 400)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_looking_at_a_connection_leaves_its_blocking_mode_alone(self):
+        mine, theirs = socket.socketpair()
+        with mine, theirs:
+            entry = mcp_http.Connection(mine)
+            self.assertFalse(entry.has_headers())
+            self.assertTrue(os.get_blocking(mine.fileno()))
+            theirs.sendall(b"a\r\n\r\n")
+            self.assertTrue(entry.has_headers())
+            self.assertEqual(mine.recv(10), b"a\r\n\r\n")
+
+    def test_a_full_unsigned_pool_closes_the_oldest(self):
         held = [socket.create_connection(("127.0.0.1", self.server.port), 5) for _ in range(30)]
         try:
-            time.sleep(0.3)
-            self.assertLessEqual(self.server.in_use(), mcp_http.SLOTS)
-            held[-1].settimeout(2)
-            self.assertIn(b" 503 ", held[-1].recv(1000))
+            time.sleep(0.5)
+            self.assertLessEqual(self.server.in_use(), mcp_http.THREADS)
+            held[0].settimeout(2)
+            self.assertEqual(held[0].recv(100), b"")
+            self.assertEqual(self.status(), 200)
         finally:
             for connection in held:
                 connection.close()
         self.wait_idle()
-        self.assertEqual(self.status(), 200)
+
+    def test_signed_in_clients_succeed_beside_twelve_looping_bad_peers(self):
+        stop, most = threading.Event(), [0]
+        starts = [b"", b"POST /mcp HTTP/1.1\r\n", b"POST /nowhere HTTP/1.1\r\nHost: x\r\n\r\n"]
+
+        def peer(start):
+            while not stop.is_set():
+                try:
+                    with socket.create_connection(("127.0.0.1", self.server.port), 5) as connection:
+                        connection.sendall(start)
+                        connection.settimeout(0.2)
+                        while not stop.is_set():
+                            try:
+                                if not connection.recv(1000):
+                                    break
+                            except socket.timeout:
+                                pass
+                except OSError:
+                    pass
+
+        peers = [threading.Thread(target=peer, args=(starts[n % 3],), daemon=True) for n in range(12)]
+        for thread in peers:
+            thread.start()
+        try:
+            time.sleep(0.3)
+            for _ in range(20):
+                self.assertEqual(self.status(), 200)
+                most[0] = max(most[0], self.server.in_use())
+        finally:
+            stop.set()
+            for thread in peers:
+                thread.join(5)
+        self.assertLessEqual(most[0], mcp_http.THREADS)
+        self.assertLess(mcp_http.THREADS, 32)
+
+    def test_five_simultaneous_requests_wait_for_their_turn(self):
+        handle = self.server.protocol.handle
+
+        def slow(*args):
+            time.sleep(0.5)
+            return handle(*args)
+
+        self.server.protocol.handle = slow
+        found = []
+        threads = [threading.Thread(target=lambda: found.append(self.status())) for _ in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(found, [200] * 5)
 
     def test_only_four_requests_are_answered_at_once(self):
         for _ in range(mcp_http.IN_FLIGHT):
             self.server._flight.acquire()
+        waits = mock.patch.object(mcp_http, "SLOT_WAIT", 0.2)
+        waits.start()
+        self.addCleanup(waits.stop)
         try:
             self.assertEqual(self.status(), 503)
         finally:

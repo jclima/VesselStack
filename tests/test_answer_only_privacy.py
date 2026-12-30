@@ -143,7 +143,9 @@ class Base(registration.Registered):
     def ask(self, provider, ctx=None, message="how is the boat?", env=None):
         self.sent.clear()
         ctx = context() if ctx is None else ctx
-        with mock.patch.dict(os.environ, {**HOSTED.get(provider, {}), **(env or {})}):
+        docs = ctx.get("local_docs") or []  # what the hosted document search is taken to have found
+        with mock.patch.dict(os.environ, {**HOSTED.get(provider, {}), **(env or {})}), \
+                mock.patch.object(app, "search_hosted_docs", lambda query, limit, seed, share: list(docs)):
             name = provider.split(" ")[0]
             os.environ["BOAT_CHAT_PROVIDER"] = name
             if name == "bedrock":

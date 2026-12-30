@@ -13,7 +13,7 @@ import secrets
 
 import mcp_tools_client as tools_client
 
-VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+VERSIONS = ("2025-11-25", "2025-06-18")  # 2025-03-26 requires batches, which are refused
 LATEST = VERSIONS[0]
 INSTRUCTIONS_CAP = 4000
 # The first part of the instructions stands alone: some clients read only the first 512 characters.
