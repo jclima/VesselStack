@@ -38,6 +38,14 @@ if verb == "show":
     unit = words[-1]
     if "LoadState" in args:
         print("loaded" if os.path.exists("/etc/systemd/system/" + unit) else "not-found")
+    if "--property=MainPID" in args:
+        saved = os.environ.get("FAKE_MAINPID") or fake + "/adapter.pid"
+        proofs = os.environ.get("FAKE_MAINPID_ONCE")
+        if proofs:  # the first answer is the adapter, later ones are another process
+            if os.path.exists(proofs):
+                saved = os.path.join(os.path.dirname(proofs), "not-the-adapter")
+            open(proofs, "w").close()
+        print(open(saved).read() if os.path.exists(saved) else 0)
     sys.exit(0)
 units = words[1:]
 step = "%s %s" % (verb, " ".join(units))
@@ -392,16 +400,76 @@ token=$(field token | tr -d '"')
 cp "$ROOT/agent-mcp/mcp_admin.py" "$T/helper"
 printf 'raise SystemExit(3)\n' > "$ROOT/agent-mcp/mcp_admin.py"
 printf 'example-passphrase-2\n' > "$T/pass"
-ok passphrase set panel --stdin < "$T/pass"
+rc=0; run passphrase set panel --stdin < "$T/pass" || rc=$?
+[ "$rc" -eq 5 ] || fail "a failed removal exited $rc"
 said "may still be connected"
 refused access strict --stdin < "$T/pass"
 said "Connected AI apps were NOT removed"
+[ -e "$STORE/apps-to-be-removed" ] || fail "no removal marker"
+[ "$(http "$token")" = 401 ] || fail "a key worked while its removal was waiting"
 [ -e "$ROOT/config/.strict-signout-pending" ] || fail "a failed revoke cleared the marker"
 cp "$T/helper" "$ROOT/agent-mcp/mcp_admin.py"
 ok access strict --stdin < "$T/pass"
 [ ! -e "$ROOT/config/.strict-signout-pending" ] || fail "marker left"
 [ "$(http "$token")" = 401 ] || fail "access strict kept the key"
+[ ! -e "$STORE/apps-to-be-removed" ] || fail "removal marker left"
 echo "ok - sign-in changes"
+
+# The adapter's port: proven to be its own, on a rerun and again right before publishing.
+ok agent-mcp disable
+printf '%s' "$$" > "$T/not-the-adapter"
+: > "$LOG"
+FAKE_MAINPID="$T/not-the-adapter" refused agent-mcp enable
+said "Nothing was changed"
+if grep -q 'tailscale serve --bg' "$LOG"; then fail "published without proof of the listener"; fi
+assert_off "unproven listener"
+ok agent-mcp enable
+FAKE_MAINPID="$T/not-the-adapter" ok agent-mcp status --json
+grep -q 'agent-mcp disable' "$T/out" || fail "status did not report a foreign listener"
+: > "$LOG"
+FAKE_MAINPID="$T/not-the-adapter" refused agent-mcp enable
+[ "$(serve)" = '{}' ] && [ ! -f "$RECORD" ] || fail "an address stayed on a port that is not the adapter's"
+
+# A listener replaced between the restart and `tailscale serve` is caught.
+ok agent-mcp disable
+: > "$LOG"
+rm -f "$T/proofs"
+FAKE_MAINPID_ONCE="$T/proofs" refused agent-mcp enable
+said "is not held by the connected-apps service"
+if grep -q 'tailscale serve --bg' "$LOG"; then fail "published after the listener was replaced"; fi
+assert_off "replaced listener"
+
+# Stopping: the handler is removed first.
+ok agent-mcp enable
+: > "$LOG"
+ok agent-mcp disable
+order=$(grep -E 'serve --https=8791 off|disable --now vesselstack-agent-mcp' "$LOG" | head -n 1)
+case "$order" in tailscale*) ;; *) fail "the adapter stopped before the handler went" ;; esac
+
+# A publish cut off before its record: disable and enable both finish it.
+ok agent-mcp enable
+mv "$RECORD" "$RECORD.intent"
+ok agent-mcp disable
+assert_off "intent only, disable"
+[ ! -e "$RECORD.intent" ] || fail "intent left"
+ok agent-mcp enable
+mv "$RECORD" "$RECORD.intent"
+ok agent-mcp enable
+[ -f "$RECORD" ] && [ ! -e "$RECORD.intent" ] || fail "enable did not finish the publish"
+
+# A recorded name that is no longer this boat's: the old handler goes and the new name is published.
+sed -i 's/boat\.example-tailnet/old.example-tailnet/' "$FAKE/serve.json" "$STORE/hosts" "$RECORD"
+cat > "$T/rename-off" <<'EOT'
+import json, sys
+path = sys.argv[1]
+json.dump({}, open(path, "w"))
+EOT
+refused agent-mcp enable
+said "tailnet name has changed"
+python3 "$T/rename-off" "$FAKE/serve.json"
+ok agent-mcp enable
+[ "$(cat "$RECORD")" = boat.example-tailnet.ts.net:8791 ] && [ "$(cat "$STORE/hosts")" = boat.example-tailnet.ts.net:8791 ] || fail "rename"
+echo "ok - listener, intent, rename"
 
 # A backup stops the adapter before Boat Chat and starts it again after it; one that was stopped stays stopped.
 : > "$LOG"

@@ -38,7 +38,7 @@ def mcp_functions(root) -> str:
     """The controller's real revocation of connected AI apps, over a store and a helper stand-in under ROOT."""
     return "\n".join([f'MCP_STORE_DIR="{root}/mcp-store"', f'mcp_admin() {{ echo "$*" >> "{root}/mcp.log"; }}',
                       *(shell_function(CTL, name)
-                        for name in ("mcp_no_store", "mcp_revoke_all"))])
+                        for name in ("mcp_no_store", "mcp_revoke_all", "auth_store_step"))])
 
 
 def shell_function(source: str, name: str) -> str:

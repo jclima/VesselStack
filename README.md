@@ -898,11 +898,24 @@ sudo vesselstackctl agent-mcp disable
 - **Known limit.** Turning **Boat lookups** on in the Control Panel still needs a tested and saved AI service.
 - **What leaves the boat.** When an app holding a key asks, the boat sends it what Boat lookups returns, within the
   privacy limits for a cloud AI service, and the app passes that to the company behind it. Boat lookups must be on;
-  VesselStack never changes that setting for you. A proposal changes nothing until you approve it.
+  VesselStack never changes that setting for you. A proposal changes nothing until you approve it. A connected app
+  follows Boat lookups but not Boat Chat's pause for lookups agreed for a different AI service: turning connected
+  apps on is its own agreement.
 - **Publishing.** Your tailnet only, `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`.
   If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
   `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
   and says what is left if it cannot, including a Boat Chat that was not running before.
+- **Proof of the port.** `enable` publishes only while the single listener on port 8791 is the adapter's own socket
+  (checked after the restart and again just before `tailscale serve`); otherwise it undoes and refuses, and removes an
+  address it had already published. `status` and `doctor` report a foreign or stopped listener and name
+  `agent-mcp disable`. **Limit:** while the address is published and the adapter is down, another program on the boat
+  computer could take the port and receive keys. `disable`, uninstall and restore remove the address first;
+  `vesselstackctl stop` leaves it, so use `agent-mcp disable` for a long stop.
+- **Interrupted publishing and renames.** The intent is recorded before `tailscale serve`, so `disable` or `enable`
+  can finish after a power cut. After a tailnet rename, `enable` removes the old handler and publishes the new name.
+  If Tailscale will not remove it: rename the machine back in the Tailscale admin console, run
+  `sudo vesselstackctl agent-mcp disable`, then rename again. This was tested with a stand-in, not a real rename.
+- **Restore** also writes this computer's adapter account number into Boat Chat's unit, not the backup's.
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
   backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
   mode stays on without a tailnet address: `status` then shows it as local only.
