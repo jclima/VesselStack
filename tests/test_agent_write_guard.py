@@ -392,7 +392,7 @@ class TurnOffTests(GuardCase):
 
     def test_leave_and_notify_rows_are_never_touched(self):
         for choice in ("leave", "notify"):
-            r = self.rig()
+            r = self.rig(allowed=())
             ident = r.apply(rig.other_payload(when_sensor_unavailable=choice))
             r.on(rig.LOAD)
             r.ha.set_state(rig.SENSOR, "unavailable")
@@ -425,6 +425,7 @@ class TurnOffTests(GuardCase):
     def test_one_rows_error_does_not_stop_the_others(self):
         r = self.rig()
         r.ha.set_state("switch.saloon_heater", "off", {"friendly_name": "Saloon heater"})
+        r.allow("switch.saloon_heater")
         r.apply()
         r.clocks.advance(1)
         r.apply(rig.heater_payload(name="Saloon heater below 40", target_entity="switch.saloon_heater"))
@@ -491,6 +492,7 @@ class ThreadTests(GuardCase):
         names = ["switch.cabin_heater"] + ["switch.heater_%d" % n for n in range(2)]
         for number, name in enumerate(names):
             r.ha.set_state(name, "off", {"friendly_name": "Heater %d" % number})
+            r.allow(name)
             r.apply(rig.heater_payload(name="Heater %d" % number, target_entity=name))
             r.clocks.advance(1)
         for name in names:

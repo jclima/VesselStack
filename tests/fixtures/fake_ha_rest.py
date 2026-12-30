@@ -19,6 +19,8 @@ ADMIN_TOKEN = "fictional-admin-token"
 USER_TOKEN = "fictional-user-token"
 READONLY_TOKEN = "fictional-read-only-token"
 CONFIG_PREFIX = "/api/config/automation/config/"
+DEVICE_PART = re.compile(r"'(switch\.[a-z0-9_]+)': \[device_id\('\1'\), states\['\1'\]\.state if states\['\1'\] "
+                         r"else none\]")
 FRESHNESS = re.compile(
     r"\{% set s = states\['(sensor\.[a-z0-9_]+)'\] %\}\{% if s %\}"
     r"\{\{ s\.state \}\}\|\{\{ \(now\(\)-s\.last_reported\)\.total_seconds\(\) \}\}\{% endif %\}")
@@ -33,6 +35,7 @@ class FakeHA:
         self.version = "2026.6.4"
         self.calls = []
         self.configs = {}
+        self.devices = {}  # entity id: device id.  An entity not named here has no device.
         self.notifications = []
         self.reload_delay = 0
         self.include_automations = True
@@ -248,7 +251,13 @@ class FakeHA:
         if method == "POST" and path == "/api/template":
             if not admin:
                 return unauthorized
-            match = FRESHNESS.fullmatch(str(body.get("template")) if isinstance(body, dict) else "")
+            template = str(body.get("template")) if isinstance(body, dict) else ""
+            parts = list(DEVICE_PART.finditer(template))
+            if parts and template == "{{ {%s} | to_json }}" % ", ".join(part.group(0) for part in parts):
+                asked = [(part.group(1), self.state(part.group(1))) for part in parts]
+                return 200, json.dumps({name: [None if state is None else self.devices.get(name), state]
+                                        for name, state in asked})
+            match = FRESHNESS.fullmatch(template)
             if not match:
                 return 400, {"message": "Error rendering template: not supported by the fake"}
             entry = self._states.get(match.group(1))

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, renderAddress, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, renderSecureAccess, secureAccessOperation, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
 const sourceWithContainers = source.replace('leaveAgentChanges };', 'leaveAgentChanges, containerCard, renderContainers, loadContainers, containerEvents };');
 const nodes = new Map();
 
@@ -50,7 +50,7 @@ let dialogAnswer = 'ok';
 let typedVersion = '';
 const dialog = node('#confirm-dialog');
 dialog.showModal = function showModal() {
-  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent,
+  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, note: node('#confirm-note').textContent, ok: node('#confirm-ok').textContent,
     experimentalHidden: node('#confirm-experimental').hidden, recommendationHidden: node('#confirm-recommendation').hidden,
     versionHint: node('#confirm-version-hint').textContent,
     settingsAction: node('#confirm-settings-action').textContent,
@@ -173,8 +173,11 @@ assert.match(html, /data-tab="apps"[^>]*>[\s\S]*?<span>Apps<\/span>/);
 assert.match(html, /data-tab="backups"[^>]*>[\s\S]*?<span>Backups<\/span>/);
 assert.match(html, /id="backups"/);
 assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
-assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 of each kind: automatic, manual and before-update\. The default is 2\. After a new verified backup, older copies of that kind made by this computer are permanently deleted\. Remove other copies by hand\.</);
 assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+// The backup made before a restore must not prune the copy chosen for it.
+assert.match(appSource, /performBackupAction\("before-restore"/);
+assert.match(appSource, /action === "before-restore" \? \{ keep_older: true \}/);
 assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
@@ -630,6 +633,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;
   const backupAsked = await askedFor(() => ui.runAction('backup'));
   assert.equal(backupAsked.length, 1, 'a plain backup asks exactly once'); assert.equal(backupAsked[0].title, 'Back up now?');
+  assert.match(backupAsked[0].note, /permanently deleted/);
+  assert.doesNotMatch(backupAsked[0].note, /not secure/, 'easy mode may delete over plain HTTP, so the dialog must not promise otherwise');
+  assert.match((await askedFor(() => ui.backupAction('now')))[0].note, /permanently deleted/, 'the Backups tab button warns too');
   assert.equal(posts.length, 0, 'cancelling the backup confirmation starts nothing');
   dialogAnswer = 'ok'; await ui.runAction('backup'); await tick();
   assert.equal(posts.at(-1).body.action, 'backup', 'confirming starts the backup');
@@ -943,7 +949,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
       };
       documentListeners.click({ target }); await tick();
       const plain = (text) => text.replaceAll('&amp;', '&');
-      assert.deepEqual(seen, [{ title: plain(title), intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${backupWords}${retry.component && retry.action === 'update' ? ' Heaters stay off until the update ends, including the download.' : ''}`, ok: plain(button), label: statement, disabled: true }], label);
+      assert.deepEqual(seen, [{ title: plain(title), intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${backupWords}${retry.component && retry.action === 'update' ? ' VesselStack gives heaters no permit until the update ends, including the download.' : ''}`, ok: plain(button), label: statement, disabled: true }], label);
       assert.equal(sent.length, 0, 'cancelling sends nothing');
       answer = 'ok';
       documentListeners.click({ target }); await tick(); await tick(); await tick();
@@ -2024,6 +2030,19 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(svg.children[1].getAttribute('d'), 'M0 0h1v1h-1zM1 1h1v1h-1z');
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
     assert.doesNotMatch(hostText(), /null|undefined/);
+    // Your boat's address: name first, then the number, with a QR code and no secret anywhere.
+    const address = new FakeEl('div');
+    nodes.set('#address-body', address);
+    ui.renderAddress({ urls: ['http://raspberrypi.local:8780/', 'http://192.0.2.20:8780/'], modules: [[1, 0], [0, 1]] });
+    assert.equal(node('#address-card').hidden, false);
+    const anchors = address.find((el) => el.tagName === 'a').map((el) => el.href || el.getAttribute('href'));
+    assert.deepEqual(anchors, ['http://raspberrypi.local:8780/', 'http://192.0.2.20:8780/']);
+    assert.equal(address.find((el) => el.tagName === 'svg').length, 1);
+    assert.match(address.textContent, /Add to Home Screen/);
+    assert.doesNotMatch(address.textContent, /null|undefined|#pair/);
+    ui.renderAddress({ urls: [], modules: [] });
+    assert.equal(node('#address-card').hidden, true);
+    assert.equal(address.textContent, '');
     const link = { code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1]], for: 'panel', admin: false };
     for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: true, url: 'http://boat.local:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
       ui.renderPairing(local);
@@ -2038,6 +2057,23 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#signin-root').children.map((child) => child.textContent).join(''), 'No devices are signed in with a passphrase.');
     ui.lock(true);
   }
+  // A restore that changes the sign-in mode says so before it is confirmed.
+  {
+    const row = { id: 'b'.repeat(64), kind: 'scheduled', location: 'drive', created_at: 1700000000, restorable: true, size_bytes: 123456 };
+    ui.state.token = 'fixture';
+    ui.state.busy = false;
+    ui.state.saving = false;
+    for (const [mode, expected] of [['easy', /brings back easy sign-in/], ['strict', /brings back strict sign-in/], ['unknown', /may change how you sign in/]]) {
+      fetchImpl = async (path) => path === '/api/backups'
+        ? ok({ secure: true, status: { state: 'ok', mount: 'mounted' }, archives: [row], free_bytes: 300000, total_bytes: 400000 })
+        : ok({ ok: true, restore_sign_in_mode: mode });
+      await ui.loadBackups();
+      await tick();
+      await ui.backupAction('restore-open', row.id);
+      assert.match(node('#backup-history').innerHTML, expected);
+      await ui.backupAction('restore-cancel', row.id);
+    }
+  }
   // A copy can only be recovered after verification on a protected connection.
   {
     const row = { id: 'a'.repeat(64), kind: 'scheduled', location: 'drive', created_at: 1700000000, restorable: true, size_bytes: 123456 };
@@ -2050,7 +2086,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     fetchImpl = async (path, options = {}) => {
       if (path === '/api/backups') return ok(listing);
       requests.push([path, options.method, JSON.parse(options.body)]);
-      return ok({ ok: true });
+      return ok({ ok: true, predates_sign_in_mode: true });
     };
     await ui.loadBackups();
     await tick();
@@ -2074,6 +2110,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#toast-text').textContent, '', 'no toast over the next step of a restore');
     assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
     assert.match(history(), /data-backup-action="restore-backup"/);
+    assert.match(history(), /made before sign-in modes/, 'an older copy is named as such before restoring');
     assert.doesNotMatch(history(), /data-backup-action="restore"/, 'a fresh backup comes before the restore');
     // Not awaited: without the gate this would sit in the typed confirmation.
     const realCreate = context.document.createElement;
@@ -2120,9 +2157,12 @@ ui.state.configApply = null; ui.updateConfigStatus();
       const flow = ui.state.backups.restore, realFetch = fetchImpl, dialog = node('#confirm-dialog'), realShow = dialog.showModal, realValue = dialog.returnValue;
       Object.assign(flow, { step: 'backup', error: '' });
       fetchImpl = async (path) => (path === '/api/action' ? { ok: false, status: 409, json: async () => ({ error: 'Another job is running.' }) } : ok({ default_ok: true }));
-      dialog.showModal = () => { dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
+      let restoreNote = null;
+      dialog.showModal = () => { restoreNote = node('#confirm-note').textContent; dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
       node('#toast-text').textContent = '';
       await ui.backupAction('restore-backup', row.id); await tick(); await tick();
+      assert.match(restoreNote, /Services start again/);
+      assert.doesNotMatch(restoreNote, /deleted/, 'the backup before a restore deletes nothing and does not warn');
       assert.equal(flow.step, 'backup');
       assert.equal(flow.error, 'Another job is running.');
       assert.equal(node('#toast-text').textContent, '');
@@ -2737,6 +2777,110 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await ui.openBoatChat('depth');
     assert.equal(blockedFetches, 0, 'a blocked popup does not fetch app metadata');
   }
+  // ---- easy sign-in: one boat code, Boat Chat opens signed in, the stored device survives everything but 401 ----
+  {
+    context.location.hostname = 'boat.test'; context.location.protocol = 'http:';
+    const reply = (status, payload) => ({ ok: status < 400, status, json: async () => payload });
+    fetchImpl = async () => reply(200, { passphrase_set: true, access_mode: 'easy' });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.accessMode, 'easy');
+    assert.equal(node('#passphrase-label').textContent, 'Boat code');
+    assert.equal(node('#remember-row').hidden, true);
+    assert.equal(node('#device-label-row').hidden, true);
+    assert.equal(node('#other-signin-summary').hidden, false);
+    assert.equal(node('#other-signin').open, false);
+    ui.loginError('Wrong token.', 'token');
+    await ui.refreshAuthStatus();
+    assert.equal(node('#other-signin').open, true, 'a late status reply does not hide the field with the error');
+    ui.loginError(''); node('#token-disclosure').open = false;
+    // Status unknown (the page still thinks strict, box unticked): the server's answer decides where the device is kept.
+    ui.state.accessMode = 'strict'; node('#passphrase').value = 'kettle42wave'; node('#remember-device').checked = false;
+    delete context.localStorage.values.vesselstack_device_token;
+    fetchImpl = async (path) => (path === '/api/auth/login' ? reply(200, { device_token: 'remembered', device_id: 'd0', remember: true }) : reply(503, { access_mode: 'easy' }));
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'remembered');
+    fetchImpl = async () => reply(503, { error: 'cannot read', access_mode: 'easy' });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.passphraseSet, null, 'a failed status is not "no boat code"');
+    assert.equal(node('#passphrase-form').hidden, false);
+
+    const sent = [];
+    node('#passphrase').value = 'kettle42wave'; node('#remember-device').checked = false;
+    delete context.localStorage.values.vesselstack_device_token;
+    fetchImpl = async (path, options = {}) => { if (options.method === 'POST') sent.push(JSON.parse(options.body)); return path === '/api/auth/login' ? reply(200, { device_token: 'kept-device', device_id: 'd1' }) : reply(503, { error: 'cannot read', access_mode: 'easy' }); };
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(sent[0].remember, true, 'easy sign-in always remembers the device');
+    const plainLogin = fetchImpl;
+    node('#passphrase').value = 'kettle42wave'; node('#toast-text').textContent = '';
+    fetchImpl = async (path) => (path === '/api/auth/login' ? reply(200, { device_token: 'kept-device', device_id: 'd1', note: 'Change the crew passphrase.' }) : reply(503, { error: 'cannot read', access_mode: 'easy' }));
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(node('#toast-text').textContent, 'Change the crew passphrase.');
+    fetchImpl = plainLogin;
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'kept-device', 'a 503 keeps the stored device');
+    assert.equal(ui.state.device, 'kept-device');
+
+    // Boat Chat opens with a one-time access link; if none can be made, the plain link opens.
+    const popup = { opener: null, document: { body: {} }, location: { replace(url) { this.url = url; } }, close() {} };
+    popupFactory = () => popup;
+    ui.state.connection = 'connected'; ui.state.busy = false;
+    ui.state.apps.items = [{ id: 'boat-chat', label: 'Boat Chat', installed: true, status: 'running', launch_port: 8781 }]; ui.state.apps.gateway = null;
+    let asked = null;
+    fetchImpl = async (path, options = {}) => { if (path === '/api/auth/pairing') { asked = JSON.parse(options.body); return reply(200, { code: 'ABCDE-FGHJK' }); } return reply(200, {}); };
+    await ui.openBoatChat('depth');
+    assert.deepEqual([asked.for, asked.admin, asked.ask], ['chat', false, true]);
+    assert.equal(popup.location.url, 'http://boat.test:8781/#pair=ABCDEFGHJK&topic=depth');
+    fetchImpl = async (path) => reply(path === '/api/auth/pairing' ? 500 : 200, {});
+    await ui.openBoatChat();
+    assert.equal(popup.location.url, 'http://boat.test:8781/');
+    popupFactory = () => null;
+
+    // A link opened on a signed-in device keeps that device and stores nothing new.
+    const linked = [];
+    fetchImpl = async (path, options = {}) => { if (path === '/api/auth/pair') { linked.push(JSON.parse(options.body)); return reply(200, { already_signed_in: true }); } return reply(503, { error: 'cannot read', access_mode: 'easy' }); };
+    assert.equal(await ui.redeemPairing('abcde-fghjk', true), true); await tick();
+    assert.equal(linked[0].from_link, true);
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'kept-device');
+    assert.equal(ui.state.device, 'kept-device');
+
+    // Enabling Secure app access from an easy boat says on screen that it switches to strict sign-in.
+    const secure = { state: 'ready', secure: true, mode: 'docker', passphrase_set: true, addresses: [['192', '168', '50', '2'].join('.')] };
+    ui.state.secureAccess.data = secure; ui.state.secureAccess.error = ''; ui.state.accessMode = 'easy';
+    ui.renderSecureAccess();
+    assert.match(node('#secure-access-root').innerHTML, /switches your boat to strict sign-in/);
+    assert.match(node('#secure-access-root').innerHTML, /Every device, this one included, is signed out/);
+    ui.state.accessMode = 'strict'; ui.renderSecureAccess();
+    assert.doesNotMatch(node('#secure-access-root').innerHTML, /strict sign-in/);
+    ui.state.secureAccess.data = null; ui.state.accessMode = 'easy';
+
+    // Enabling signs this device out before the panel moves: the sign-in screen keeps the secure address.
+    ui.state.secureAccess.data = { ...secure, url: 'https://boat.test:9443/', mode: 'existing' };
+    node('#secure-access-passphrase').value = 'fictional-code';
+    ui.state.busy = false; ui.state.device = 'kept-device';
+    fetchImpl = async (path) => reply(200, path === '/api/secure-access/enable' ? { id: 'fictional', status: 'running' } : {});
+    await ui.secureAccessOperation('enable');
+    assert.match(node('#secure-access-root').innerHTML, /reopen the secure Control Panel/);
+    fetchImpl = async (path) => path === '/api/auth/status' ? reply(200, { passphrase_set: true, access_mode: 'easy' }) : reply(401, { error: 'signed out' });
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(node('#secure-switch-note').hidden, false);
+    assert.match(node('#secure-switch-note').innerHTML, /href="https:\/\/boat\.test:9443\/\?tab=settings#secure-app-access"/);
+    assert.match(node('#secure-switch-note').innerHTML, /Sign in here only if the switch failed/);
+    assert.equal(node('#login').hidden, false, 'signing in is still possible after a failed switch');
+    ui.loginError("That boat code wasn't accepted.", 'passphrase');
+    assert.equal(node('#secure-switch-note').hidden, false, 'a wrong code keeps the address on screen');
+    ui.state.secureSwitchUrl = '';
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(node('#secure-switch-note').hidden, true);
+    ui.state.device = 'kept-device';
+
+    fetchImpl = async () => reply(401, { error: 'no' });
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(context.localStorage.values.vesselstack_device_token, undefined);
+    fetchImpl = async () => reply(200, { passphrase_set: true });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.accessMode, 'strict', 'a reply that names no mode is strict');
+    assert.equal(node('#passphrase-label').textContent, 'Passphrase');
+    assert.equal(node('#other-signin').open, true);
+  }
   finished = true;
   {
     // ---- Connect your AI ------------------------------------------------------
@@ -2993,7 +3137,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
         live: { reading: '50 °F', read_at: '2027-01-15T08:00:00Z' } },
       guard: { latched_at: null, on_seconds: 0, run_open: false, off_failed: false, guard_note: '' }, ...extra });
     const overview = (extra = {}) => ({
-      service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: { limited_loads: 'on' } },
+      service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: {} },
       secure: true, token_allowed: true, passphrase_set: true, now: 1800000010, complete: true, problems: [], job: null,
       lookups: { tools: 'propose', paused: false }, proposals: [heater()], ...extra });
     let next = overview();
@@ -3063,7 +3207,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(node('#ac-status').textContent, /Read it again/);
 
     // Without a secure page or a passphrase there is no approval.
-    for (const [extra, why] of [[{ secure: false }, /secure Control Panel/], [{ passphrase_set: false }, /passphrase in Settings/], [{ service: { ...overview().service, health: { limited_loads: 'off' } } }, /Heater approvals are off/]]) {
+    for (const [extra, why] of [[{ secure: false }, /secure Control Panel/], [{ passphrase_set: false }, /passphrase in Settings/], [{ proposals: [heater({ heater_allowed: false })] }, /This heater is not allowed\. Allow it under Allowed heaters first\./]]) {
       ui.resetAgentChanges(); await load(overview(extra)); tick();
       assert.equal(button('#ac-pending', 'Approve').disabled, true, String(why));
       assert.match(text('#ac-pending'), why);
@@ -3109,6 +3253,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(alarms().length, 0);
     await load(guarded({ guard_note: 'lost' }));
     assert.match(alarms()[0].textContent, /cannot see this heater/);
+    assert.match(text('#ac-active'), /State not known\. While its write service can reach Home Assistant, VesselStack tries to switch it off\. Check the heater now\./);
     assert.ok(text('#ac-active').includes(`If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${'a'.repeat(32)}`));
     await load(guarded({}));
     assert.equal(alarms().length, 0);
@@ -3118,7 +3263,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     // A row from a backup says so, not that it reached its run limit.
     await load(guarded({ latched_at: 1800000000, guard_note: 'restored', restored: true }));
-    assert.match(text('#ac-active'), /This came back from a backup, so it stays off until you reset it\./);
+    assert.match(text('#ac-active'), /This came back from a backup\. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off until you reset it\. Check the heater\./);
     assert.doesNotMatch(text('#ac-active'), /Run limit reached/);
     assert.ok(secret('#ac-active'), 'reset still takes the passphrase');
     await load(guarded({ latched_at: 1800000000, guard_note: 'run_limit', restored: false }));
@@ -3126,7 +3271,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     // A changed rule that was not filed as a heater is flagged.
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater_edited' })] }));
-    assert.match(text('#ac-active'), /keeps switching it off and leaves the automation/);
+    assert.match(text('#ac-active'), /leaves the automation and, while its write service can reach Home Assistant, tries to switch it off\. Check the switch now\./);
+    await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater' })] }));
+    assert.match(text('#ac-active'), /so VesselStack tries to switch it off and remove it while its write service can reach Home Assistant\./);
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'undoing', result: 'needs_heater', guard: { ...heater().guard, off_failed: true } })] }));
     assert.equal(alarms()[0]?.textContent, 'The heater did not confirm off. Switch it off at the breaker.');
 
@@ -3169,7 +3316,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(posts(), [{ path: '/api/agent/changes/token', method: 'POST', body: { token: 'fictional-token' } }]);
     node('#ac-token').value = 'left-behind'; ui.leaveAgentChanges();
     assert.equal(node('#ac-token').value, '');
-    for (const phrase of [/approve it here/i, /administrator/, /turns off and stays off/, /own thermostat and over-temperature cut-off/, /AGENT_WRITE_LIMITED_LOADS/, /automations\.yaml/]) {
+    for (const phrase of [/approve it here/i, /administrator/, /should turn off within about 4 minutes/, /own thermostat and over-temperature cut-off/, /No heater is allowed until you choose it under Allowed heaters/, /automations\.yaml/]) {
       assert.match(html.slice(html.indexOf('id="ac-off"'), html.indexOf('id="ac-enable"')), phrase, 'explained before the button');
     }
     assert.match(html, /id="ac-status"[^>]*role="status"/);
@@ -3214,5 +3361,351 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(html, /id="ac-disable-confirm"[^>]*hidden[\s\S]*?removes every heater automation/);
     ui.resetAgentChanges(); ui.state.token = '';
   }
+
+  // ------------------------------------------------ Allowed heaters
+  {
+    const ui = context.__ui;
+    const calls = [];
+    const entry = (extra = {}) => ({ entity_id: 'switch.example_heater', name: 'Example heater', allowed_at: 1800000000, allowed: true,
+      changed: false, held: false, device: true, waiting: false, found: true, automation: null, ...extra });
+    const statements = ['First statement.', 'Second statement.', 'Third statement.'];
+    const list = (allowed = [], extra = {}) => ({ list: 'ok', max: 12, statements, statement_sha256: 'e'.repeat(64), notice: 'the safety statement', allowed, automations_known: true, ...extra });
+    const overview = (extra = {}) => ({ service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: {} },
+      secure: true, allow_secure: true, token_allowed: true, passphrase_set: true, now: 1800000010, complete: true, problems: [], job: null,
+      lookups: { tools: 'propose', paused: false }, proposals: [], heaters: list(), ...extra });
+    const candidate = (extra = {}) => ({ entity_id: 'switch.cabin', name: 'Cabin <img src=x onerror=alert(1)>', state: 'off', allowed: false, automation: null, ...extra });
+    let next = overview();
+    let found = { ok: true, statements, statement_sha256: 'e'.repeat(64), notice: 'the safety statement', list: 'ok', truncated: false,
+      candidates: [candidate(), candidate({ entity_id: 'switch.done', name: 'Already', allowed: true })] };
+    const good = (body) => ({ ok: true, json: async () => body });
+    const bad = (status, body) => ({ ok: false, status, json: async () => body });
+    let reply = good({ ok: true, message: 'Cabin is allowed. You still approve each automation for it.', heater: entry() });
+    fetchImpl = async (path, options = {}) => {
+      calls.push({ path, body: options.body ? JSON.parse(options.body) : null, method: options.method || 'GET' });
+      if (path === '/api/agent/changes') return good(next);
+      if (path === '/api/agent/changes/heater-candidates') return good(found);
+      return reply;
+    };
+    const posts = () => calls.filter((item) => item.method === 'POST');
+    ui.state.token = 'x';
+    const load = async (value) => { next = value || next; await ui.loadAgentChanges(); };
+    const start = async (value) => { ui.resetAgentChanges(); await load(value); calls.length = 0; };
+    const under = (id, predicate) => node(id).children.flatMap((child) => (child.find ? child.find(predicate) : []));
+    const text = (id) => node(id).children.map(allText).join(' ');
+    const onScreen = (element) => (element.hidden ? [] : [element, ...(element.children || []).flatMap(onScreen)]);
+    const press = (label) => node('#ah-list').children.flatMap(onScreen).filter((el) => el.tagName === 'button' && el.textContent === label).at(-1);
+    const ticks = () => under('#ah-statements', (el) => el.tagName === 'input');
+    const tickAll = () => ticks().forEach((box) => { box.checked = true; box.onchange(); });
+    const secret = () => under('#ah-secret', (el) => el.tagName === 'input')[0];
+    const submit = () => node('#ah-form').onsubmit({ preventDefault() {} });
+    const choose = (value) => { node('#ah-switch').value = value; node('#ah-switch').onchange(); };
+
+    await start(overview());
+    assert.equal(node('#ac-heaters').hidden, false);
+    assert.equal(node('#ah-empty').hidden, false);
+    assert.equal(node('#ah-secure').hidden, true);
+    assert.equal(node('#ah-add').disabled, false);
+
+    // Without a secure connection it is explained before any form is filled in.
+    for (const [mode, note] of [['strict', false], ['easy', true]]) {
+      ui.state.accessMode = mode;
+      await start(overview({ allow_secure: false }));
+      assert.equal(node('#ah-add').disabled, true);
+      assert.equal(node('#ah-secure').hidden, false);
+      assert.match(node('#ah-secure').textContent, /needs a secure connection\. Use Secure app access, or the Control Panel on the boat computer itself\./);
+      assert.equal(/switches this boat to strict sign-in/.test(node('#ah-secure').textContent), note, mode);
+      await node('#ah-add').onclick();
+      assert.equal(calls.length, 0, 'nothing is fetched');
+    }
+    await start(overview({ passphrase_set: false }));
+    assert.match(node('#ah-secure').textContent, /Set a boat code/);
+    ui.state.accessMode = 'strict';
+
+    // The form: names as text, three ticks, and a poll leaves it alone.
+    await start(overview());
+    await node('#ah-add').onclick();
+    assert.equal(node('#ah-form').hidden, false);
+    assert.deepEqual(node('#ah-switch').children.map((option) => option.getAttribute('value')), ['', 'switch.cabin'], 'an allowed switch is not offered');
+    assert.match(text('#ah-switch'), /<img src=x onerror=alert\(1\)>/);
+    assert.equal(node('#ah-notice').textContent, 'the safety statement');
+    assert.equal(ticks().length, 3);
+    assert.equal(secret().getAttribute('type'), 'password');
+    assert.equal(node('#ah-submit').disabled, true);
+    assert.match(node('#ah-why').textContent, /Choose a switch/);
+    choose('switch.cabin');
+    assert.match(node('#ah-why').textContent, /Tick all three statements first\./);
+    ticks().slice(0, 2).forEach((box) => { box.checked = true; box.onchange(); });
+    assert.equal(node('#ah-submit').disabled, true, 'two ticks are not enough');
+    await submit();
+    assert.equal(posts().length, 0);
+    tickAll();
+    assert.equal(node('#ah-submit').disabled, false);
+    const boxes = ticks();
+    const field = secret();
+    field.value = 'example passphrase';
+    await load(overview({ now: 1800000020 }));
+    assert.equal(ticks()[0], boxes[0], 'the form was not rebuilt');
+    assert.equal(boxes.every((box) => box.checked), true);
+    assert.equal(secret(), field);
+    assert.equal(field.value, 'example passphrase');
+    assert.equal(node('#ah-switch').value, 'switch.cabin');
+
+    // Changed statements are shown again, unticked.
+    const changed = ['First statement.', 'Second statement, reworded.', 'Third statement.'];
+    await load(overview({ heaters: list([], { statements: changed, statement_sha256: 'f'.repeat(64) }) }));
+    assert.match(text('#ah-statements'), /reworded/);
+    assert.equal(ticks().some((box) => box.checked), false);
+    assert.equal(node('#ah-submit').disabled, true);
+
+    // Sent once, exactly, and the secret does not stay.
+    await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll();
+    secret().value = 'example passphrase';
+    calls.length = 0;
+    const typed = secret();
+    const first = submit();
+    const second = submit();
+    assert.equal(typed.value, '');
+    await first; await second;
+    assert.deepEqual(posts(), [{ path: '/api/agent/changes/allow-heater', method: 'POST', body: { entity_id: 'switch.cabin', name: candidate().name, statement_sha256: 'e'.repeat(64), attested: true, confirmation: 'ALLOW', passphrase: 'example passphrase' } }]);
+    assert.doesNotMatch(JSON.stringify(ui.state.agent), /example passphrase/);
+    assert.equal(node('#ah-form').hidden, true);
+    assert.match(node('#ah-status').textContent, /is allowed/);
+    assert.equal(under('#ah-secret', () => true).length, 0);
+
+    // A refusal keeps the form, with the secret cleared; leaving clears it too.
+    await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'wrong';
+    reply = bad(403, { error: 'Check your Control Panel passphrase and try again.' });
+    await submit();
+    assert.equal(node('#ah-form').hidden, false);
+    assert.equal(secret().value, '');
+    assert.match(text('#ah-alert'), /Check your Control Panel passphrase/);
+    const left = secret(); left.value = 'left behind';
+    ui.leaveAgentChanges();
+    assert.equal(left.value, '');
+    assert.equal(node('#ah-form').hidden, true);
+
+    // Cancel clears it.
+    await start(overview()); await node('#ah-add').onclick(); secret().value = 'typed';
+    const cancelled = secret(); node('#ah-cancel').onclick();
+    assert.equal(cancelled.value, '');
+    assert.equal(node('#ah-form').hidden, true);
+
+    // An existing automation on the chosen switch, known or not.
+    found = { ...found, candidates: [candidate({ automation: { id: 'a', name: 'Cabin below 40', status: 'applied' } }), candidate({ entity_id: 'switch.other', name: 'Other' })] };
+    await start(overview()); await node('#ah-add').onclick();
+    choose('switch.cabin');
+    assert.equal(node('#ah-existing').textContent, 'An approved automation for this switch exists: Cabin below 40. It can run again when you allow the heater.');
+    choose('switch.other');
+    assert.equal(node('#ah-existing').hidden, true);
+    await load(overview({ heaters: list([], { automations_known: false }) }));
+    assert.match(node('#ah-existing').textContent, /cannot tell whether an automation exists/);
+
+    // One known to have been changed in Home Assistant is not passed off as what was approved.
+    const linkedRow = (extra) => ({ id: 'a', status: 'applied', created_at: 1800000000, expires_at: 1800000900, target_kind: 'heater', target_entity: 'switch.cabin', name: 'Cabin below 40',
+      payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), card: { fixed: { lines: [] }, live: {} }, guard: {}, result: '', ...extra });
+    for (const [extra, edited] of [[{}, false], [{ result: 'edited' }, true], [{ guard: { guard_note: 'edited' } }, true]]) {
+      await start(overview({ proposals: [linkedRow(extra)] })); await node('#ah-add').onclick(); choose('switch.cabin');
+      assert.equal(node('#ah-existing').textContent.endsWith('It was changed in Home Assistant. Check it there first.'), edited, JSON.stringify(extra));
+    }
+
+    // May be allowed all the same: stopping is offered although it is not listed.
+    for (const [body, keeps] of [[{ error: 'could not be confirmed saved', reason: 'precondition', maybe_allowed: true }, 'unsaved'], [{ error: 'did not answer', reason: 'unknown', maybe_allowed: true }, 'ok']]) {
+      found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+      await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'x';
+      next = overview({ heaters: list([], { list: keeps }) });
+      reply = bad(502, body);
+      await submit();
+      assert.equal(node('#ah-form').hidden, true);
+      assert.match(text('#ah-list'), /Cabin \(switch\.cabin\)\.\s*It may still be allowed/);
+      assert.ok(press('Stop allowing'));
+    }
+    await load(overview());
+    assert.match(text('#ah-list'), /may still be allowed/, 'an unanswered allow can still take effect');
+    await load(overview({ heaters: list([entry({ entity_id: 'switch.cabin', name: 'Cabin' })]) }));
+    assert.doesNotMatch(text('#ah-list'), /may still be allowed/);
+
+    // Entries say what state they are in.
+    await start(overview({ heaters: list([entry({ name: '<b>Aft</b>' })]) }));
+    assert.match(text('#ah-list'), /<b>Aft<\/b> \(switch\.example_heater\)\. Allowed /);
+    assert.equal(node('#ah-empty').hidden, true);
+    for (const [extra, words] of [
+      [{ waiting: true }, /Allowed, but not confirmed yet\. It will not run until Home Assistant confirms the device, which VesselStack checks at least every 15 minutes\./],
+      [{ found: false }, /Home Assistant has no switch with this id now\./],
+      [{ device: false }, /reports no device for this switch/]]) {
+      await start(overview({ heaters: list([entry(extra)]) }));
+      assert.match(text('#ah-list'), words);
+      if (extra.allowed === false) assert.doesNotMatch(text('#ah-list'), /Allowed \w/);
+      assert.ok(press('Stop allowing'), 'every entry can be stopped');
+    }
+
+    // A changed or held heater: what VesselStack does depends on whether an automation is known to exist.
+    const linked = { id: 'a'.repeat(32), name: 'Cabin below 40', status: 'applied', result: '' };
+    const tries = 'VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off.';
+    const nothing = 'VesselStack permits no automation to run it. VesselStack is not switching it off.';
+    const said = (extra, known) => start(overview({ heaters: list([entry({ allowed: false, ...extra })], { automations_known: known }) })).then(() => text('#ah-list'));
+    for (const [extra, head, tail] of [
+      [{ changed: true }, 'Home Assistant now reports a different device for this switch. It is no longer allowed.', ' Check what it powers, then allow it again.'],
+      [{ held: true }, 'Home Assistant did not confirm this is the same device.', '']]) {
+      for (const [automation, known, middle] of [[linked, true, ` ${tries}`], [linked, false, ` ${tries}`], [null, true, ` ${nothing}`], [null, false, '']]) {
+        const shown = await said({ ...extra, automation }, known);
+        assert.ok(shown.includes(`${head}${middle}${tail}`), shown);
+        if (!middle) assert.doesNotMatch(shown, /switching it off|switch it off\.|permits no automation/);
+        assert.doesNotMatch(shown, /keeps it off|keeps the heater off|stays off|held off|Allowed \w/);
+      }
+    }
+
+    // While a stop is running it says so, in the polite live region.
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    let answer;
+    reply = new Promise((resolve) => { answer = resolve; });
+    const stopping = press('Stop allowing').onclick();
+    assert.equal(node('#ah-status').textContent, 'Stopping. This can take up to a minute.');
+    assert.equal(node('#ah-alert').children.length, 0);
+    answer(good({ ok: true, outcome: 'none', saved: true, list: null, message: 'Example heater is no longer allowed.' }));
+    await stopping;
+    assert.equal(node('#ah-status').textContent, 'Example heater is no longer allowed.');
+
+    // The words do not outlast an error, an ended session or a reset.
+    for (const [ending, alerts] of [['error', 1], ['401', 0], ['reset', 0]]) {
+      await start(overview({ heaters: list([entry()]) }));
+      press('Stop allowing').onclick();
+      let finish;
+      reply = new Promise((resolve) => { finish = resolve; });
+      const pending = press('Stop allowing').onclick();
+      assert.equal(node('#ah-status').textContent, 'Stopping. This can take up to a minute.');
+      if (ending === 'reset') {
+        ui.resetAgentChanges();
+        assert.equal(node('#ah-status').textContent, '', ending);
+      }
+      finish(ending === 'reset' ? good({ ok: true, outcome: 'none', saved: true, list: null, message: 'Late.' })
+        : bad(ending === '401' ? 401 : 502, { error: 'Refused.', reason: 'x' }));
+      await pending;
+      assert.equal(node('#ah-status').textContent, '', ending);
+      assert.equal(node('#ah-alert').children.length, alerts, ending);
+      if (ending === '401') ui.state.token = 'token';
+    }
+
+    // Stopping is one confirmed press, with no passphrase.
+    const automation = { id: 'a'.repeat(32), name: 'Cabin below 40', status: 'applied' };
+    for (const [heaters, question, yes] of [
+      [list([entry({ automation })]), /This switches Example heater off, removes its automation and stops allowing it\./, 'Switch off and stop allowing'],
+      [list([entry()]), /Boat Chat can no longer propose an automation for Example heater\./, 'Stop allowing'],
+      [list([entry()], { automations_known: false }), /cannot tell whether Example heater has an automation/, 'Switch off and stop allowing']]) {
+      await start(overview({ heaters }));
+      press('Stop allowing').onclick();
+      assert.match(text('#ah-list'), question);
+      assert.equal(posts().length, 0, 'a second press is needed');
+      assert.ok(press('Keep it allowed'));
+      await load(overview({ heaters, now: 1800000030 }));
+      assert.ok(press('Keep it allowed'), 'a poll keeps the question');
+      reply = good({ ok: true, outcome: 'none', saved: true, list: null, message: 'Example heater is no longer allowed.' });
+      await press(yes).onclick();
+      assert.deepEqual(posts(), [{ path: '/api/agent/changes/disallow-heater', method: 'POST', body: { entity_id: 'switch.example_heater', confirmation: 'STOP' } }]);
+      assert.equal(node('#ah-status').textContent, 'Example heater is no longer allowed.');
+      assert.equal(node('#ah-alert').children.length, 0);
+    }
+
+    // A result the owner has to act on is an alert, and an unsaved stop can be sent again.
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    next = overview({ heaters: list([], { list: 'unsaved' }) });
+    reply = good({ ok: true, outcome: 'off_unconfirmed', saved: false, list: 'unsaved', message: 'Switch it off at the breaker. Not saved.' });
+    await press('Stop allowing').onclick();
+    assert.match(text('#ah-alert'), /breaker/);
+    assert.match(text('#ah-list'), /may still be allowed/);
+    assert.ok(press('Stop allowing'));
+    await load(overview());
+    assert.equal(text('#ah-list'), '', 'saved on a later try');
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    next = overview({ heaters: list([], { list: 'error' }) });
+    reply = good({ ok: true, outcome: 'none', saved: false, list: 'error', message: 'Example heater is no longer allowed.' });
+    await press('Stop allowing').onclick();
+    assert.equal(text('#ah-list'), '', 'an unreadable list allows nothing');
+
+    // A list that cannot be read hides nothing else; the last one is kept and marked.
+    await start(overview({ heaters: list([entry()]) }));
+    await load(overview({ heaters: null }));
+    assert.match(node('#ah-unavailable').textContent, /last one read/);
+    assert.match(text('#ah-list'), /Example heater/);
+    await start(overview({ heaters: null }));
+    assert.equal(node('#ah-empty').hidden, true, 'not read is not none');
+    assert.equal(node('#ah-add').disabled, true);
+    await load(overview({ service: { ...overview().service, state: 'off' }, heaters: null }));
+    assert.equal(node('#ac-heaters').hidden, true);
+
+    // Cards for a heater that is not allowed.
+    const row = { id: 'a'.repeat(32), status: 'applied', created_at: 1800000000, expires_at: 1800000900, target_kind: 'heater', target_entity: 'switch.example_heater', name: 'Held', applied_at: 1800000000,
+      payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), card: { fixed: { lines: [] }, live: {} }, guard: {}, heater_allowed: false };
+    await start(overview({ proposals: [row] }));
+    assert.match(text('#ac-active'), /This heater is not allowed\. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off\. Check the heater\. Allow it under Allowed heaters, or remove this automation\./);
+    await load(overview({ proposals: [{ ...row, heater_allowed: true }] }));
+    assert.doesNotMatch(text('#ac-active'), /not allowed/);
+    // Held does not mean off: edited, unconfirmed and unseen heaters are to be checked, and none "runs".
+    for (const [extra, words, alarm] of [
+      [{ result: 'edited' }, /changed in Home Assistant\. Check the heater now\. Delete the automation in Home Assistant, then remove it here\./],
+      [{ guard: { off_failed: true } }, /This heater is not allowed\. Check the heater now\./, /Switch it off at the breaker/],
+      [{ guard: { guard_note: 'lost' } }, /This heater is not allowed\. Check the heater now\./, /cannot see this heater/]]) {
+      await start(overview({ proposals: [{ ...row, ...extra }] }));
+      assert.match(text('#ac-active'), words);
+      assert.doesNotMatch(text('#ac-active'), /keeps it off|stays off|held off|Running in Home Assistant/);
+      if (alarm) assert.match(text('#ac-active'), alarm);
+    }
+    await start(overview({ proposals: [row] }));
+    assert.match(text('#ac-active'), /installed in Home Assistant, but this heater is not permitted to run/);
+    assert.doesNotMatch(text('#ac-active'), /Running in Home Assistant/);
+
+    // No reply from the boat computer is not a failure: both ways the result is unknown.
+    const dropped = () => Promise.reject(new TypeError('Failed to fetch'));
+    for (const broken of [dropped, () => bad(502, {}), () => ({ ok: true, json: async () => null })]) {
+      const normal = fetchImpl;
+      found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+      await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'x';
+      fetchImpl = async (path, options) => (path.endsWith('/allow-heater') ? broken() : normal(path, options));
+      await submit();
+      assert.match(text('#ah-alert'), /not known whether the heater is allowed/);
+      assert.equal(node('#ah-form').hidden, true);
+      assert.match(text('#ah-list'), /may still be allowed/);
+      assert.ok(press('Stop allowing'));
+      fetchImpl = normal;
+      await start(overview({ heaters: list([entry()]) }));
+      press('Stop allowing').onclick();
+      next = overview();  // by the next read it has gone from the list
+      fetchImpl = async (path, options) => (path.endsWith('/disallow-heater') ? broken() : normal(path, options));
+      await press('Stop allowing').onclick();
+      assert.match(text('#ah-alert'), /not known whether the heater is still allowed\..*Check the heater now\./);
+      fetchImpl = normal;
+    }
+    // The boat computer unreachable altogether: stopping is still offered for what was asked to be allowed.
+    found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+    await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll();
+    const normal = fetchImpl;
+    fetchImpl = dropped;
+    await submit();
+    assert.ok(press('Stop allowing'));
+    fetchImpl = normal;
+
+    // A poll that rebuilds a card leaves the keyboard on the same button.
+    await start(overview({ heaters: list([entry({ waiting: true })]) }));
+    press('Stop allowing').onclick();
+    const before = press('Keep it allowed');
+    context.document.activeElement = before;
+    let focusedNode = null;
+    const create = context.document.createElement;
+    context.document.createElement = (tag) => { const made = create(tag); made.focus = () => { focusedNode = made; }; return made; };
+    await load(overview({ heaters: list([entry()]) }));
+    context.document.createElement = create;
+    context.document.activeElement = { dataset: {} };
+    assert.notEqual(press('Keep it allowed'), before, 'the card was rebuilt');
+    assert.equal(focusedNode, press('Keep it allowed'));
+    assert.doesNotMatch(appSource + html, /LIMITED_LOADS|limited_loads|Heater approvals are off/);
+    assert.doesNotMatch(appSource + html, /VesselStack keeps it off|keeps the heater off|keeps every heater off|heaters? (it runs )?(turns off and )?stays? off|held off|so it stays off/i);
+    assert.match(html, /id="ah-status"[^>]*role="status"/);
+    assert.match(html, /id="ah-alert" role="alert"/);
+    assert.match(html, /<label for="ah-switch">Switch<\/label>/);
+    ui.resetAgentChanges(); ui.state.token = '';
+  }
+
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

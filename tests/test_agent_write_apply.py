@@ -7,6 +7,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import agent_write_rig as rig
@@ -156,6 +157,26 @@ class ApproveTests(Case):
         self.assertEqual(r.row(row["id"])["status"], "pending")
         self.assertEqual(r.calls("POST", rig.CONFIG), [])
 
+    def test_a_proposal_stored_with_the_earlier_card_wording_still_approves(self):
+        r = self.rig()
+        earlier = ("If VesselStack's service stops, the heater turns off within about 4 minutes, if Home Assistant "
+                   "is running, and stays off. Do not rely on it for frost protection.")
+        build = aw_service.aw_card.build
+
+        def old_build(*args, **kwargs):
+            card = build(*args, **kwargs)
+            lines = card["fixed"]["lines"]
+            at = [n for n, line in enumerate(lines) if line.startswith("If VesselStack's service stops")]
+            lines[at[0]] = earlier
+            return card
+
+        with mock.patch.object(aw_service.aw_card, "build", old_build):
+            row = r.submit()
+        self.assertIn(earlier, row["card"]["fixed"]["lines"])
+        ident = r.approve(row)["id"]
+        self.assertEqual(r.row(ident)["status"], "applied")
+        self.assertEqual(r.row(ident)["card_sha256"], row["card_sha256"])
+
     def test_body_cannot_supply_config(self):
         r = self.rig()
         row = r.submit()
@@ -172,10 +193,11 @@ class ApproveTests(Case):
         for value in (False, None, 1, "true"):
             self.refused("not_attested", r.approve, row, attested=value)
 
-    def test_limited_loads_off_refuses_a_heater_only(self):
-        r = self.rig(limited=False)
+    def test_a_heater_that_is_not_on_the_list_is_refused_but_another_rule_is_not(self):
+        r = self.rig()
         row = r.submit()
-        self.refused("limited_loads_off", r.approve, row)
+        r.heaters.remove(rig.HEATER)
+        self.refused("heater_not_allowed", r.approve, row)
         self.assertEqual(r.row(row["id"])["status"], "pending")
         self.assertEqual(r.row(r.apply(rig.other_payload()))["status"], "applied")
 

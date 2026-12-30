@@ -78,11 +78,14 @@ def endpoints(settings: dict[str, str], app: str = "") -> list[dict]:
     return sorted(result, key=lambda row: (row["service"] == app, bool(row["key"])))
 
 
-def check(settings: dict[str, str], root: Path, app: str = "", warnings: list | None = None) -> list[dict]:
+def check(settings: dict[str, str], root: Path, app: str = "", warnings: list | None = None,
+          repairing: bool = False) -> list[dict]:
     """The conflicts that must stop the work. Those that only deserve a warning
-    (another copy on another port) are added to ``warnings`` when it is given."""
+    (another copy on another port) are added to ``warnings`` when it is given.
+    ``repairing``: the installer is about to rewrite config/boat-chat.env (see load_effective_chat_endpoint)."""
     cfg = settings.copy()
-    chat = config_registry.load_effective_chat_endpoint(root, data=settings.get("VESSELSTACK_DATA"))
+    chat = config_registry.load_effective_chat_endpoint(root, data=settings.get("VESSELSTACK_DATA"),
+                                                        repairing=repairing)
     cfg.setdefault("BOAT_CHAT_PORT", str(chat["port"]))
     cfg.setdefault("BOAT_CHAT_HOST", chat["host"])
     rows = port_probe.inspect_ports(endpoints(cfg, app), root)
@@ -97,11 +100,12 @@ def main() -> int:
     parser.add_argument("root", type=Path)
     parser.add_argument("env_file", type=Path)
     parser.add_argument("app", nargs="?", default="")
+    parser.add_argument("--repairing", action="store_true", help="the installer is about to rewrite boat-chat.env")
     args = parser.parse_args()
     try:
         settings = {row.key: row.value for row in env_file.load(args.env_file)}
         warnings = []
-        conflicts = check(settings, args.root, args.app, warnings)
+        conflicts = check(settings, args.root, args.app, warnings, args.repairing)
     except (OSError, env_file.EnvFileError):
         parser.error("Could not read the settings to check ports.")
     except ValueError as exc:

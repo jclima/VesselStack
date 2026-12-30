@@ -7,10 +7,72 @@ Semantic Versioning.
 
 No unreleased changes.
 
-## 0.21.2 - 2026-12-29
+## 0.22.0 - 2026-12-30
+
+> **Network warning:** Easy sign-in is the default only for boats with no
+> recorded sign-in mode. A Control Panel limited to the boat computer moves to
+> the boat network over unencrypted HTTP on every network the boat computer
+> joins, including marina Wi-Fi and a Tailscale tailnet. An explicit non-loopback
+> address is preserved; Secure app access stays strict. Use `sudo vesselstackctl access strict`
+> and `sudo vesselstackctl panel-access local` before using an untrusted network.
+
+**Not done before this release, accepted by the owner:**
+
+- No install on a physical Raspberry Pi.
+- No offline upgrade.
+- No lifecycle checks (start, stop, update, restore, uninstall) on a real boat
+  computer.
+
+The automated checks ran in Linux containers or against fake services. They are
+separate from those checks and do not replace them. See
+[VALIDATION.md](VALIDATION.md).
+
+> **Heater warning:** heater control has never been tried with a real heater,
+> switch or installed Home Assistant. Every heater stays blocked until you allow
+> it under [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters). After the
+> update, existing heater automations get no permit until you allow their
+> heaters. Check every heater that has one. Do not rely on VesselStack for frost
+> protection.
+
+**Before you update from 0.21.1 or earlier, check that every heater is off.** The
+panel that performs that update has no heater hold, and the command line only
+warns. Check any switch that a temperature rule drives too.
+
+To stay on strict sign-in from the start, follow the
+[opt-out](docs/UPDATING.md#stay-strict-when-you-update) before you update. After
+any restore to 0.21.1, add its line again before the next update.
+
+0.21.2 was tagged but never published, so 0.22.0 follows 0.21.1 and includes its
+changes.
 
 ### Highlights
 
+- Easy sign-in is the default for new boats and existing boats with no recorded
+  mode. The Control Panel uses one boat code, remembers signed-in devices and
+  opens Boat Chat already signed in. Existing explicit modes and non-loopback addresses are
+  preserved; Secure app access remains strict. In easy mode the Control Panel
+  opens over unencrypted HTTP on the boat network.
+- Boat Chat can propose a heater automation only for an electric heater you have
+  allowed. None is allowed by default. See [Allowed heaters](#allowed-heaters).
+- **Backups:** new backups **permanently delete** older ones. VesselStack keeps
+  the newest 2 of each kind (scheduled, manual and before-update) made by this
+  computer. See [Backup retention](#backup-retention).
+- Added `sudo vesselstackctl access status|easy|strict`. Strict mode restores
+  long passphrases and signs every device out. If strict sign-out fails, the
+  marker is retained: rerun the same installer after an installer failure, or
+  rerun `sudo vesselstackctl access strict` after a CLI failure. Do not delete
+  the marker by hand.
+- The Control Panel and, in easy mode, Boat Chat answer 503, not 401, when they
+  cannot read their sign-in records, so a browser keeps its sign-in.
+- Boat Chat sign-in links, crew invites and passphrase changes now follow the
+  selected access mode without exposing the boat code.
+- Added an optional inline Home Assistant Boat Chat custom component: a sidebar
+  panel for the existing service, with the same retention, approval and
+  data-sharing rules as ordinary Boat Chat. In easy mode it exchanges the boat
+  code or crew passphrase for a browser device token over plain HTTP; strict mode
+  uses `BOAT_CHAT_ACCESS_TOKEN` through HTTPS or loopback. The panel never exposes
+  the service token. It cannot sign in or ask while a strict sign-out is pending.
+  It has not been tried on an installed Home Assistant, a Pi or a phone.
 - With approved changes on, Control Panel **Stop all**, **Restart all**, updates
   and Home Assistant **Stop** and **Restart** wait until heaters are confirmed
   off, unless you tick that you checked them.
@@ -18,12 +80,104 @@ No unreleased changes.
   as the account that owns its folder, not as root.
 - With approved changes on, a rule on a newly recognised temperature sensor that
   was not filed as a heater is removed after the upgrade, once its switch reads
-  off. One you edited in Home Assistant is kept and its switch is held off.
-- Heater approvals stay off by default. None of this was tested on a real heater,
-  Home Assistant installation or Pi.
-- 0.21.2 adds an optional inline Home Assistant Boat Chat custom component.
-  It provides a sidebar panel for the existing service, with the same access
-  code, retention, approval and data-sharing rules as ordinary Boat Chat.
+  off. One you edited in Home Assistant is kept, and VesselStack tries to switch
+  its switch off while its write service can reach Home Assistant.
+
+### Interrupted sign-in changes and restores
+
+- A strict switch that stopped part way now signs every device out before its
+  pending marker is cleared, also when the boat stays on easy sign-in (the next
+  install or update, or `sudo vesselstackctl access easy`). If that fails, the
+  marker stays.
+- If recording strict mode fails, the command says that the passphrase did
+  change. It clears its own marker only when every settings file still says easy.
+- `sudo vesselstackctl access status` reports settings files that disagree, for
+  example after a power cut during `access easy`. A switch to strict then signs
+  everyone out if any file says easy.
+- While a strict sign-out is pending, Boat Chat `/health` gives only the
+  anonymous detail.
+- Ctrl-C, a termination signal or a closed terminal stops `access easy` or
+  `access strict` while it stores the passphrase or boat code (Boat Chat is kept
+  as the recorded mode says) or writes the settings files (they are put back). A
+  termination signal sent only to the `vesselstackctl` shell during that write is
+  held, and the switch completes. A failed `access strict` on a strict boat no
+  longer suggests `access easy`.
+- A reinstall keeps the Boat Chat tokens, and their devices, when another line of
+  `boat-chat.env` cannot be parsed or the token line starts with `export`. It writes
+  the Boat Chat address, port and provider back as plain lines (the service ignores
+  `export` lines, which could open a loopback-only Boat Chat to the network). An
+  unusable address becomes `127.0.0.1`, with a message, and so does a file whose
+  `export` and plain addresses differ when one is loopback; otherwise the address
+  the service used is kept. `lan dashboards` shares Boat Chat again but limits
+  MQTT, InfluxDB and Prometheus to this computer: preview with `--dry-run`.
+  Windows line endings no longer reset these settings or replace tokens. A
+  sign-in mode line spelled with `export` or spaces no longer signs devices out at
+  every install. It stops with the file's name if a Boat Chat settings file is not
+  UTF-8, and no longer removes owner copies such as `.vesselstack.env.original`.
+  A configuration without `VESSELSTACK_DATA` is now named as such.
+- A damaged sign-in file is named, with the recovery: delete it, then run
+  `sudo vesselstackctl access strict` on a strict boat, or
+  `sudo vesselstackctl access easy` on an easy one.
+- `access status`, `easy` and `strict` name a settings file that is not UTF-8
+  instead of failing part way.
+- A line in a settings file that the parser refuses no longer signs a strict boat
+  out, unless it sets the sign-in mode.
+- `vesselstackctl restore` and the Control Panel warn when a restore will or may
+  change the sign-in mode.
+- `access easy` also updates the home page tiles.
+
+**Operational impact:** a boat with an unfinished strict switch signs everyone
+out at the next install or update. **Verify:**
+`sudo vesselstackctl access status`. **Rollback:** restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback).
+
+### Backup retention
+
+> **Upgrade warning: older manual and pre-update backups are permanently
+> deleted.** 0.21.1 and earlier never deleted them. Manual and pre-update copies
+> made by those releases share one name (`vesselstack-<date>.tar.gz`), so
+> 0.22.0 treats them all as manual. The first manual backup after upgrading keeps
+> itself and the newest older copy this computer made in that folder and deletes
+> its other older ones, old pre-update copies included. To keep them, first copy
+> each archive and its `.sha256` to a folder you never back up to, or raise
+> **Backups to keep of each kind** (`VESSELSTACK_BACKUP_KEEP`) before you back
+> up. Copies with no record on this computer (made by releases before 0.16.0, on
+> another computer or before a reinstall) are not counted or deleted; remove them
+> by hand.
+
+- `VESSELSTACK_BACKUP_KEEP` (default `2`, 1 to 365) now applies to each kind:
+  scheduled, manual and pre-update. It was scheduled backups only. A value you
+  already set now applies to all three.
+- A kind is pruned only after a new backup of that kind is written and verified,
+  and only in the folder that backup was written to, including a folder you name
+  or the system disk "this once". Each removal is printed.
+- Before-update backups are now named `vesselstack-pre-update-<date>.tar.gz`.
+  Component version updates and adding or removing Node-RED use the same kind.
+- The upgrade to 0.22.0 is backed up by the 0.21.1 controller, which uses the old
+  name and deletes nothing. Pruning first happens at the first backup that 0.22.0
+  makes. Your upgrade backup counts as manual: it usually survives the first
+  manual backup and is deleted by the second. Copy it elsewhere if you may roll
+  back.
+- The backup made by the Control Panel **Restore** steps deletes nothing. From a
+  terminal, use `sudo vesselstackctl backup --no-prune` before restoring an older
+  copy.
+- A backup that an unfinished restore or installation names is kept. If such a
+  record cannot be read, nothing is deleted. A copy without a valid `.sha256`,
+  without this computer's matching record, or that fails its check, is neither
+  counted nor deleted.
+- Over a connection that may not delete saved copies, **Back up now** deletes
+  nothing and lowering the number is refused. Updates and scheduled backups still
+  delete.
+- Adding or removing Node-RED now tells the installer which backup it just made,
+  so recovery guidance names it.
+- **Operational impact:** a backup folder needs room for up to 3 x `KEEP` + 1
+  of this computer's archives, plus any other copies you have not removed. Checking the older copy takes extra time after the services have
+  restarted. A pruning error is a warning and never fails the backup or update.
+- **Verify:** `sudo vesselstackctl backup` prints `Removed old manual backup ...`
+  for each deleted copy and how many copies without a record it left; **Backups**
+  shows what remains.
+- **Rollback:** a deleted archive cannot be recovered. Restoring the pre-update
+  backup returns to 0.21.1, which prunes only scheduled archives.
 
 ### Security: the proposal store is no longer opened as root
 
@@ -55,13 +209,44 @@ also as root in a disposable one that may mount, checks the refusal for a mount.
 **Rollback:** restore the verified pre-update backup. The older release has the
 problem again.
 
+### Allowed heaters
+
+- **Operational impact:** after the update, every existing heater automation
+  gets no permit until you allow its heater. While its write service can reach
+  Home Assistant, VesselStack tries to switch off such a heater, even one you
+  switched on by hand. **Do not rely on it for frost protection.** More fuel
+  words are now refused, among them petroleum, ethanol, wood, coal and pellet.
+  Fuel names written as one word or spaced out (also beside another single
+  letter), and common fuel-heater makes,
+  are refused too. A name list cannot be complete. An existing automation on a
+  switch with such a name cannot be allowed. A refused switch that is not a
+  heater, such as "Wood shop light", can be renamed (its name and entity id).
+- No heater is allowed by default. Allow one in the Control Panel under **Connect
+  your AI**, **Changes**, **Allowed heaters**, with three statements about the
+  heater. You still approve each automation. Fuel-burning heaters are always
+  refused. Names are screened, which cannot prove what a switch powers.
+- Allowing needs Secure app access or a browser on the boat computer, plus your
+  passphrase (the boat code in easy mode). Stopping needs no passphrase.
+- A permit needs a recent check that Home Assistant reports the same device for
+  the switch.
+- `AGENT_WRITE_LIMITED_LOADS` is retired. It is accepted and has no effect, and
+  the installer prints a notice when it is `on`.
+- The list is not in backups.
+
+**Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
+with a lamp. Not tried on a real heater, switch, Pi or installed Home Assistant.
+**Rollback:** the installer refuses downgrades, so restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback). 0.21.1 uses the old
+setting again. The list is kept and applies again after a later update.
+
 ### Heater safety
 
-Heater safety for approved changes (heater approvals stay off by default). Not
+Heater safety for approved changes (no heater is allowed by default). Not
 tested on a real heater, Home Assistant installation or Pi.
 
 - A temperature rule that was not filed as a heater is deleted only after its
-  switch reads off. Until then it keeps sending off, alarms and holds.
+  switch reads off. Until then it alarms and holds, and tries to switch it off
+  while its write service can reach Home Assistant.
 - Where changes were never turned on, Stop, Restart and updates check nothing.
   A write service that is turned off is never started.
 - Alarms repeated because Home Assistant returned are sent at most every 5
@@ -85,10 +270,11 @@ tested on a real heater, Home Assistant installation or Pi.
   treated as damaged.
 - More sensor names and the spelling `celcius` count as temperature. A rule on
   such a sensor that was not filed as a heater is now **removed** after the
-  upgrade. File it as a heater again.
+  upgrade. To file it as a heater, allow its switch first.
 
-**Operational impact:** those actions can be held. With approved changes on, a
-heater is off and Boat Chat cannot propose a change while one of them runs. A
+**Operational impact:** those actions can be held. With approved changes on,
+heaters get no permit and Boat Chat cannot propose a change while one of them
+runs. A
 folder or component update stops the write service before its own checks and
 downloads.
 **Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
@@ -115,8 +301,8 @@ restore, then delete that automation in Home Assistant.
 
 ### Validation and recovery
 
-Raspberry Pi, installed Home Assistant, heater, phone and boat acceptance remain
-pending. Rebuild and checksum offline bundles for this release. Keep a verified
+Raspberry Pi, offline upgrade, lifecycle, installed Home Assistant, heater,
+phone and boat acceptance remain pending. Rebuild and checksum offline bundles for this release. Keep a verified
 pre-update backup and follow the [rollback guide](docs/UPDATING.md#rollback) if
 needed.
 

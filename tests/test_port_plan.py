@@ -1,5 +1,6 @@
 import contextlib
 import io
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -61,6 +62,25 @@ class PortPlanTests(unittest.TestCase):
             self.assertEqual(port_plan.check({}, Path("/tmp")), issues[1:])
             self.assertEqual(port_plan.check({}, Path("/tmp"), warnings=warnings), issues[1:])
         self.assertEqual(warnings, issues[:1])
+
+    def test_installer_repair_probes_the_port_a_broken_boat_chat_file_becomes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); (root / "config").mkdir()
+            chat = root / "config" / "boat-chat.env"
+            (root / "env").write_text("")
+            for text, port in ((b"BOAT_CHAT_PORT=8799\r\nBOAT_CHAT_HOST=127.0.0.1\r\n", 8799),
+                               (b"BOAT_CHAT_PORT=8799\nBOAT_CHAT_PORT =9000\n", 8765),
+                               (b"BOAT_CHAT_PORT=8799\nexport BOAT_CHAT_HOST=boat.local\n", 8799),
+                               (b'BOAT_CHAT_PORT="9000\n', 8765)):
+                chat.write_bytes(text)
+                with mock.patch.object(port_plan.port_probe, "inspect_ports", return_value=[]) as probe, \
+                     mock.patch.object(port_plan.sys, "argv",
+                                       ["port_plan.py", "--repairing", str(root), str(root / "env")]):
+                    self.assertEqual(port_plan.main(), 0)
+                self.assertEqual([row["port"] for row in probe.call_args.args[0] if row["service"] == "boat-chat"],
+                                 [port], text)
+            chat.write_bytes(b"BOAT_CHAT_PORT=8799\r\n")
+            with self.assertRaises(ValueError): port_plan.check({}, root)
 
     def test_command_line_warns_and_succeeds_for_a_copy_on_another_port(self):
         issue = {"service": "grafana", "label": "Grafana", "port": 3001, "kind": "copy", "key": "", "suggested": None}

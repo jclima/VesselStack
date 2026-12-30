@@ -15,6 +15,149 @@ unavailable.
 
 *Home says whether anything needs attention, then shows your latest boat reading, last backup and version. Fictional sample data.*
 
+## Daily use and sign-in modes
+
+Every boat uses **easy** sign-in unless you choose **strict**, or turn on Secure app
+access. Easy sign-in ships in VesselStack 0.22.0. It has not been tried on a
+Raspberry Pi or a phone yet.
+
+### Every day (easy mode)
+
+1. Join the boat's Wi-Fi.
+2. Open your bookmark, usually `http://raspberrypi.local:8780/` (your boat computer's
+   name may differ).
+3. The first time on each phone or computer, type the boat code. After that you are
+   signed in until 180 days pass without use.
+
+**Your boat's address** on Home shows the address to bookmark, a QR code for another
+phone, and the IP address to try if the `.local` name does not open. The QR code holds
+only the address, never the code or a sign-in link. On a phone, open the address and
+choose **Add to Home Screen** from the browser menu. The browser keeps a sign-in for
+each address separately, so always use the same one. A Home Screen icon may ask for the
+code once more. The IP address can change when your router restarts.
+
+The installer tries to install `avahi-daemon`, which makes the `.local` name work. It
+skips this on an offline install, and a failure does not stop the installation. Install
+it later with `sudo apt-get install avahi-daemon`, or use the IP address. If you turned on
+the VesselStack firewall, it can still block port 8780 on the untrusted interface.
+
+- **New phone:** open the address and type the boat code, or choose **Add a phone**
+  (under **More**) on a signed-in device and scan the code.
+- **Crew:** choose **Add a phone**, then **Invite crew to Boat Chat**. Crew get Boat
+  Chat only, not the Control Panel and not admin rights. Do not share the boat code
+  with them.
+- **Forgot the code:** on the boat computer run
+  `sudo vesselstackctl passphrase set boat`. It signs every Control Panel device out.
+- **Lost phone:** open **Settings → Sign-in** and revoke it, or run
+  `sudo vesselstackctl devices revoke-all` and
+  `sudo vesselstackctl devices revoke-all chat`.
+- **Ask** on Home opens Boat Chat already signed in.
+
+A 21st device replaces the least recently used one.
+
+### What easy mode risks
+
+> [!WARNING]
+> Easy mode uses plain HTTP. The boat code, the sign-in and everything you do cross
+> the boat network unencrypted. Use it only on a network you trust.
+
+- The panel listens on **every** network the boat computer joins, not only your boat's
+  Wi-Fi. That includes marina Wi-Fi and a Tailscale tailnet.
+- Tailscale addresses count as private. A signed-in device that connects
+  directly over your tailnet can use backups, AI keys and approvals.
+- Anyone on that network who learns the code gets the Control Panel and Boat Chat.
+- A signed-in device can download and restore backups (the code is asked again), change
+  AI keys and approve changes. Downloads contain passwords and private data.
+- A phone stays signed in for a long time. Revoke it if you lose it.
+- Anyone on the network can pause code sign-in for 15 minutes with repeated wrong
+  guesses.
+- Public internet addresses are refused. Do not forward a port to the boat.
+
+### Strict mode
+
+Strict mode is the earlier behaviour: passphrases of at least 12 characters, sign-ins of
+30 days at most, pairing links for phones, and the protected actions only on the boat
+computer or through Secure app access.
+
+```bash
+sudo vesselstackctl access status
+sudo vesselstackctl access strict         # asks for a new passphrase and signs every device out
+sudo vesselstackctl panel-access local    # optional: answer only on the boat computer
+sudo vesselstackctl access easy           # back again; --dry-run shows the change first
+```
+
+`access strict` does not change the address the panel listens on. `access easy` is
+refused while Secure app access is on. Turning Secure app access on switches an easy
+boat to strict mode, and the screen says so first. It also signs every device of the
+Control Panel and Boat Chat out and cancels waiting pairing links.
+
+Strict sign-out is a completion gate. The CLI records a pending marker before changing
+the mode, then revokes Control Panel and Boat Chat devices and pairing links. If any
+revocation or the Boat Chat passphrase sync fails, the command fails and the marker is
+retained: the boat does not claim successful strict activation. Rerun
+`sudo vesselstackctl access strict`; `sudo vesselstackctl devices revoke-all panel`
+and `sudo vesselstackctl devices revoke-all chat` can help clean up devices, but
+they do not clear the marker. The Control Panel and Boat Chat APIs report HTTP
+503 until the pending sign-out is completed, and Boat Chat `/health` gives only
+the anonymous detail. Do not delete the marker by hand.
+
+If the switch stopped before the mode was recorded, the boat is still easy. The
+next install or update, or `sudo vesselstackctl access easy`, then signs every
+device out, cancels waiting pairing links and clears the marker. If the settings
+cannot be written, the command says that the passphrase did change. It clears its
+own marker only when every settings file still says easy.
+
+If a sign-in file (`config/control-panel-auth.json` or Boat Chat's `auth.json`) is
+damaged, retrying cannot finish and both apps keep refusing sign-ins while the
+marker is there. The installer, `access easy` and `access strict` name the file.
+Delete that file (this removes its passphrase and signed-in devices). Then:
+
+- on a boat on strict sign-in, run `sudo vesselstackctl access strict`, which takes a
+  new passphrase, signs every device out and clears the marker. The Control Panel
+  address does not change;
+- on an easy boat, run `sudo vesselstackctl access easy`. It asks at a hidden
+  prompt for a new boat code when the Control Panel has none (an existing one is
+  kept), signs every device out and clears the marker.
+
+`access easy` on a strict boat turns easy sign-in on and opens the Control Panel to
+the boat network over plain HTTP. It is refused with Secure app access on.
+
+Ctrl-C, a termination signal or a closed terminal stops `access easy` or `access
+strict` while it stores the passphrase or boat code, and the command says that it
+may have changed and how to finish. During the settings write it puts the files
+back. A termination signal sent only to the `vesselstackctl` shell during that
+write is held until the write ends, and the switch then completes.
+A kill or power cut during `access easy` can leave the settings files saying
+different things. `sudo vesselstackctl access status` names them. Run
+`sudo vesselstackctl access strict` or `sudo vesselstackctl access easy` to make
+them agree.
+
+### Updating an existing boat
+
+An update makes a boat with no recorded mode **easy**, without asking:
+
+- A panel that answered only on the boat computer now answers on the boat network over
+  plain HTTP. A specific address you had set is kept.
+- Existing passphrases and signed-in devices are kept. The Control Panel passphrase also
+  becomes your boat code for Boat Chat.
+- A boat with Secure app access stays strict and keeps its address.
+- A mode already recorded is never changed by a later update.
+
+The step is `scripts/migrations/0.22.0.sh`. It belongs to release 0.22.0, and the
+installer also runs it directly. To stay private, run the strict commands above after
+updating.
+
+**Verify:** `sudo vesselstackctl access status`, then open the printed address on a
+phone, type the code, close the page and open the bookmark again.
+
+**Rollback** has two paths:
+
+- **Stay on this release but go private:** run `sudo vesselstackctl access strict`, then
+  `sudo vesselstackctl panel-access local`.
+- **Return to the older release:** [restore the pre-update backup](UPDATING.md#rollback).
+  The installer refuses downgrades. Then check the panel address with
+  `sudo vesselstackctl panel-access` and check that you can sign in.
+
 ## Open the panel
 
 If you chose **Secure app access**, join the boat’s Wi-Fi and use the installer’s QR code on each new device. Follow [the one-time certificate check](APPS.md#secure-app-access), then bookmark the HTTPS address. Use **Apps → Installed** to open local web apps. No tunnel is needed. The instructions below cover the default setup and recovery.
@@ -35,8 +178,9 @@ and try again. Secure app access submits a one-time launch ticket only to the
 validated HTTPS gateway; the panel never forwards a typed question or a boat
 reading.
 
-By default the panel answers only on the boat computer itself. From your laptop,
-open a secure tunnel (SSH), leave that window open, and browse to the local
+In easy mode, open the [boat's address](#daily-use-and-sign-in-modes). In strict mode, or
+when the panel is set to **This computer only**, it answers only on the boat computer. From
+your laptop, open a secure tunnel (SSH), leave that window open, and browse to the local
 address:
 
 ```bash
@@ -44,10 +188,10 @@ ssh -L 8780:127.0.0.1:8780 YOUR_USER@YOUR_PI.local
 ```
 
 Then open `http://127.0.0.1:8780`. If you changed the panel port in Settings,
-use that number instead of 8780. The tunnel keeps the token off the boat
-network and is the recommended way in.
+use that number instead of 8780. The tunnel keeps the sign-in off the boat
+network.
 
-To open the panel directly from a laptop or phone on a trusted boat network,
+To open a local-only panel from a laptop or phone on a trusted boat network,
 preview and then apply only the panel listener:
 
 ```bash
@@ -61,7 +205,7 @@ on a network you trust. It exposes the panel listener only, not the rest of the
 stack. With `VESSELSTACK_FIREWALL_ENABLE=true` the firewall drops the panel port on the
 untrusted interface (default mode always; strict mode unless the port is in
 `VESSELSTACK_FIREWALL_ALLOW_TCP`). `sudo vesselstackctl
-panel-access local` restores the loopback-only default.
+panel-access local` limits it to the boat computer again.
 
 ### Enable secure app access from an existing installation
 
@@ -104,9 +248,17 @@ that ports `9442` and `9443` are closed.
 If both activation and automatic rollback fail, or power is lost during
 activation, the panel blocks another attempt. A trusted administrator can
 recover from the root-only `/etc/vesselstack-gateway/pre-activation.env` using
-the same installed release’s `install.sh --config /etc/vesselstack-gateway/pre-activation.env --start`
-as root. For offline recovery, also pass `--offline` with
-`VESSELSTACK_WHEELHOUSE=/var/lib/vesselstack/offline-bundle/wheelhouse`.
+the same installed release:
+
+```bash
+sudo env VESSELSTACK_ACCESS_ROLLBACK=1 /opt/vesselstack/installer/install.sh \
+  --config /etc/vesselstack-gateway/pre-activation.env --start
+```
+
+`VESSELSTACK_ACCESS_ROLLBACK=1` puts back the sign-in mode from that file; without
+it a boat already recorded strict stays strict. For offline recovery, also pass
+`--offline` and add `VESSELSTACK_WHEELHOUSE=/var/lib/vesselstack/offline-bundle/wheelhouse`
+after `sudo env`.
 Keep this file private. After verifying the recovered settings and
 access, remove only that recovery file to clear the block.
 
@@ -133,15 +285,24 @@ third-party applications may still require internet access.
 
 ![Control Panel sign-in page with the choices Have a pairing code?, Use the long token instead and On the boat computer](images/control-panel-login.png)
 
-If you have a code, open **Have a pairing code?**, enter it and choose
-**Pair this device**. If you set a passphrase, enter it and choose **Unlock**.
+In easy mode, type the **Boat code** and choose **Unlock**. Pairing codes and the long token are
+under **Other ways to sign in**.
+
+In strict mode: if you have a code, open **Pair an additional phone or computer**, enter it and
+choose **Pair this device**. If you set a passphrase, enter it and choose **Unlock**.
 For the long token, open **Use the long token instead** and choose **Unlock with token**.
+The picture above shows an earlier release.
 
 Open **On the boat computer** for commands to make a pairing code, set a
-passphrase, find the token or connect from your laptop. Keep the SSH tunnel
-for private access. Plain HTTP sends your passphrase and device token unencrypted.
+passphrase or boat code, find the token or connect from your laptop. Plain HTTP sends
+what you type and the device token unencrypted.
 
-### Passphrase (easiest)
+### Boat code or passphrase
+
+The rules in this subsection are for **strict** mode. In easy mode the code needs at least
+6 characters (8 if it is only digits), all devices share one limit for typing it again
+(for a backup download or a code change), every device stays signed in until 180 days pass without use, and you set it with
+`sudo vesselstackctl passphrase set boat`.
 
 Set one once, on the boat computer, or after unlocking with the token (see
 **Settings, Sign-in** below):
@@ -175,7 +336,7 @@ it arrives, so a burst of simultaneous guesses cannot slip past the limit.
 > global (so a shared tunnel address cannot be used to guess slowly), anyone who
 > can reach the panel can pause passphrase sign-in: the 21st wrong passphrase within
 > 15 minutes, from any addresses, pauses it for everyone for 15 minutes (or until the
-> panel restarts). The long token keeps working during it. This is an accepted trade-off; keep the panel on the SSH tunnel.
+> panel restarts). The long token keeps working during it. This is an accepted trade-off; strict mode with the SSH tunnel avoids it.
 > A correct sign-in does not clear an address's growing wait (it only withdraws its own attempt); an hour of
 > quiet does.
 
@@ -191,7 +352,7 @@ sudo vesselstackctl panel-link --for chat --admin --label Skipper   # Boat Chat 
 
 It prints the link (for example, `http://raspberrypi.local:PORT/#pair=CODE`), the
 code to type as `XXXXX-XXXXX`, the expiry time and a QR code you can scan with the phone camera. When the
-panel only listens on this computer (the default) it prints the tunnel form
+panel only listens on this computer it prints the tunnel form
 `http://127.0.0.1:8780/#pair=CODE` with an `ssh -L` hint; pairing a phone directly needs
 `sudo vesselstackctl panel-access lan` first. In an unlocked panel choose **Add a phone** (under **More**, or in
 **Settings**), then **Add to the Control Panel** or **Add to Boat Chat** (optionally with admin rights). It shows
@@ -213,7 +374,7 @@ code. A service bound to one boat-network address keeps that address in its link
 On systemd 256 or later systems, including Debian 13 and Raspberry Pi OS trixie, every release from 0.6.3 through 0.13.0, including stable 0.12.0, failed to create a Boat Chat link from the Control Panel. Explicit `User=root` combined with a seccomp-backed directive dropped `CAP_SETUID` before the helper launch. `NoNewPrivileges=true` keeps it dropped. VesselStack 0.14.0 fixes this by keeping the service's implicit root identity. Debian 12 (bookworm) and systemd 252 are unaffected. On an older release, run `sudo vesselstackctl panel-link --for chat` on the boat computer.
 
 A pairing is single use, expires after 10 minutes, and at most three can be waiting at once. Opening the link
-signs that browser in as a remembered device (30 days) and removes the code from the address bar. Wrong codes
+signs that browser in as a remembered device (30 days in strict mode; in easy mode until 180 days pass without use) and removes the code from the address bar. Wrong codes
 count against the same throttle as passphrases. **Treat the QR code as a password for 10 minutes**: whoever
 scans it first gets in. The link is plain HTTP on your boat network; the code sits in the URL fragment, which
 browsers never send to the server, so it is not logged.
@@ -271,9 +432,9 @@ boat computer does not have. For a custom name, add it to `CONTROL_PANEL_ALLOWED
 `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. These settings allow requests under
 that name without adding it to pairing links.
 
-> **Plain HTTP on the boat network.** If you opened the panel with
-> `panel-access lan`, the passphrase and device token cross the network
-> unencrypted, exactly as the token does. Prefer the SSH tunnel (the default).
+> **Plain HTTP on the boat network.** In easy mode, or after `panel-access lan`, the
+> code or passphrase and the device token cross the network unencrypted, exactly as the
+> token does. For privacy use strict mode with the SSH tunnel or Secure app access.
 
 ### Token
 
@@ -297,7 +458,7 @@ because signing out discards them.
 
 Operator and reviewer details for sign-in on the Control Panel and Boat Chat: storage, limits, operational impact, rollback and verification. The steps to sign in are above.
 
-**Passphrase sign-in details:** choose a passphrase once with `sudo vesselstackctl passphrase set panel`
+**Passphrase sign-in details (strict mode; see [Daily use and sign-in modes](#daily-use-and-sign-in-modes) for what easy mode changes):** choose a passphrase once with `sudo vesselstackctl passphrase set panel`
 (hidden prompt, at least 12 characters; `--stdin` reads one line for scripts and never takes it as an
 argument), or set it in the panel under Settings, Sign-in after unlocking with the token. The unlock
 screen then takes the passphrase, with **Remember this device (30 days)** (otherwise 12 hours). Settings
@@ -320,7 +481,7 @@ require an `Origin` matching `Host` whatever the credential. **Known trade-off:*
 anyone on the network can pause passphrase sign-in for 15 minutes (or until the panel restarts) with 21 wrong
 passphrases within 15 minutes; the token keeps working during it.
 **Limitation:** on plain HTTP (`panel-access lan`) the passphrase and device token cross the network
-unencrypted, so keep the SSH tunnel. **Lost passphrase or locked out:** unlock with the token or run
+unencrypted, so use strict mode with the SSH tunnel on a network you do not trust. **Lost passphrase or locked out:** unlock with the token or run
 `passphrase set panel` / `passphrase clear panel` on the boat. **Rollback:** restore a backup made
 before the update; the installer refuses downgrades. Older versions ignore `control-panel-auth.json`
 and only the token works. **Verify:**
@@ -485,7 +646,11 @@ Backup and software management stay on their respective tabs. Equipment list fre
 - **Software** shows the installed version, or the newer version found by the
   last update check, with a link to the Updates tab. It never checks by itself.
 - **Back up now** asks for confirmation first, because a backup stops every
-  service until it finishes. It runs `sudo vesselstackctl backup`.
+  service until it finishes. It runs `sudo vesselstackctl backup`. After the new
+  copy is verified, older manual copies made by this computer beyond **Backups to
+  keep of each kind** (default 2) are [permanently deleted](REFERENCE.md#backup-retention).
+  The dialog says so. Over a connection that may not delete saved copies, nothing
+  is deleted.
 
 In the expanded list, each component has a card with its plain name, a status
 word (Running, Stopped, Disabled or Unknown) and what it does. Running
@@ -986,24 +1151,25 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 | History storage | **Provision history** | Creates the places where history is kept and the small job that builds one-minute averages. Safe to run again. | `installer/scripts/bootstrap-influx.sh` |
 | Panel | **Restart Control Panel** | Restarts only the panel. Boat services keep running and the page reconnects in a few seconds. | detached `systemctl restart` of the panel service |
 
-From version 0.21.2, with approved changes on, **Stop all** and **Restart all** wait until every heater is confirmed off. See [Changes](#changes).
+From version 0.22.0, with approved changes on, **Stop all** and **Restart all** wait until every heater is confirmed off. See [Changes](#changes).
 
 Backup settings, **Back up now**, saved copies and the restore commands are under **Backups**.
 
 ## Connect your AI
 
-Available in version 0.21.1. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. Keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
+Available in version 0.21.1. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. In easy mode, a device signed in on a private network can enter keys, over unencrypted HTTP. In strict mode, as in 0.21.1, keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
 
 - **Operational impact, verify and rollback:** see [Connect your AI](BOAT_CHAT.md#connect-your-ai) and [Boat lookups](BOAT_CHAT.md#boat-lookups).
 
 ### Changes
 
-The **Changes** section of **Connect your AI** is where you approve, reject and remove automations that Boat Chat proposed, reset a heater's run limit, enter the Home Assistant administrator token and turn changes on or off. It is off by default. **Heater approvals are off** until you check them on your own Home Assistant.
+The **Changes** section of **Connect your AI** is where you approve, reject and remove automations that Boat Chat proposed, reset a heater's run limit, enter the Home Assistant administrator token and turn changes on or off. It is off by default. **No heater is allowed** until you choose it under **Allowed heaters**.
 
-- Approve, remove, reset and the token need the secure panel or the boat computer itself. A heater approval and a run limit reset also need your passphrase. Any paired panel device is an administrator.
-- **Start**, **Stop** and **Restart** for Home Assistant stop the write service first and start it again, so its heaters are switched off while Home Assistant still answers. A heater can turn off when you use these buttons.
-- From version 0.21.2, **Stop** and **Restart** then check that every heater is off. So do **Stop all**, **Restart all** and every update, including **Update version…** for any component. If one is not, the action does not run, the write service runs again (unless it is turned off) and a red message names the switches. Check the heater, or switch it off at the breaker. To go on anyway, choose **Continue** and tick **I have checked this heater, or switched it off at the breaker.** It counts for that one request and keeps your backup choice. With no heater installed nothing is held, and if you never turned changes on nothing is checked. Heaters stay off until a held action ends; for a component update that includes the download. A rule being removed because it acts on a temperature sensor is held in the same way until its switch reads `off`. **Backup**, **Apply saved settings** and **Reinstall & start** are not held. See [Stop, backup, restore, update and uninstall](BOAT_CHAT.md#stop-backup-restore-update-and-uninstall).
-- From version 0.21.2, **Reset run limit** is refused unless the switch reads `off` at that moment.
+- In easy mode, a device signed in on a private network can approve, remove, reset and enter the token, over unencrypted HTTP. In strict mode these need the secure panel or the boat computer itself. A heater approval and a run limit reset also need your passphrase (the boat code in easy mode). Any paired panel device is an administrator.
+- **Allowed heaters** (new in 0.22.0). You allow each electric heater here before Boat Chat can propose an automation for it. Allowing is stricter than approving: it needs [Secure app access](APPS.md) or a browser on the boat computer, plus your passphrase, so ordinary boat Wi-Fi is refused even in easy mode. **Stop allowing** needs no passphrase and follows the connection rule above. If it is refused or unconfirmed, use the breaker. See [Allowed heaters](BOAT_CHAT.md#allowed-heaters) for the statements, outcomes and limits.
+- **Start**, **Stop** and **Restart** for Home Assistant stop the write service first and start it again, so it can tell its heaters to switch off while Home Assistant still answers. A heater can turn off when you use these buttons.
+- From version 0.22.0, **Stop** and **Restart** then check that every heater is off. So do **Stop all**, **Restart all** and every update, including **Update version…** for any component. If one is not, the action does not run, the write service runs again (unless it is turned off) and a red message names the switches. Check the heater, or switch it off at the breaker. To go on anyway, choose **Continue** and tick **I have checked this heater, or switched it off at the breaker.** It counts for that one request and keeps your backup choice. With no heater installed nothing is held, and if you never turned changes on nothing is checked. Heaters get no permit until a held action ends; for a component update that includes the download. A rule being removed because it acts on a temperature sensor is held in the same way until its switch reads `off`. **Backup**, **Apply saved settings** and **Reinstall & start** are not held. See [Stop, backup, restore, update and uninstall](BOAT_CHAT.md#stop-backup-restore-update-and-uninstall).
+- From version 0.22.0, **Reset run limit** is refused unless the switch reads `off` at that moment.
 - Each change shows the switch's own name beside the title that Boat Chat chose. Values Boat Chat reports you did not give are named in the card.
 - A heater that cannot be seen is shown in red: **VesselStack cannot see this heater. It was last on. Check it now.** It appears and clears without a reload. The card also gives the `forget` command, for a relay that has no power because you switched it off at the breaker. The card also says when a heater came back from a backup, or its automation was edited.
 - There is no button to give up on an automation. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
@@ -1012,19 +1178,19 @@ The **Changes** section of **Connect your AI** is where you approve, reject and 
 
 ## Backup & recovery
 
-Open **Backups** from Home or the **More** menu on your phone. The page works without internet. To use saved copies, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required.
+Open **Backups** from Home or the **More** menu on your phone. The page works without internet. In easy mode, any device signed in on the boat network can use saved copies, over unencrypted HTTP. In strict mode, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required. On a connection that may not delete saved copies, **Back up now** also deletes nothing, and saving a smaller number to keep, or replacing an invalid one, is refused.
 
 1. **Check storage.** Connect a trusted external drive and mount it under `/media` or `/mnt`. Select its backup folder or enter a folder. Changing the folder leaves existing files in place. Switch back to see those copies again. A copy on the boot disk cannot protect you from disk failure. Backups on a missing drive remain unavailable until you reconnect it.
-2. **Choose a plan.** Scheduling starts off. Choose every day or every Sunday, the boat computer’s local time and how many automatic copies to keep. The default is 2 and the range is 1–365. Manual and update copies are kept separately. Save and apply when services can restart. Applying also puts other previously saved settings into effect. Check the next run. The timer can start up to 15 minutes late. A missed run while the computer is off is skipped.
-3. **Make a copy.** Choose **Back up now** when you can pause services. If the drive is missing, reconnect it and check again. You can mount a listed drive or explicitly choose a one-time copy on the boot disk when permitted. This does not change scheduling. Each backup stops dashboards and logging for several minutes. Older scheduled copies are removed only after a new scheduled copy verifies. The limit never removes manual or pre-update copies. Leave enough space for one extra copy.
-4. **Check saved copies.** History lists up to 500 recent archive and checksum pairs in the chosen folder and the default local backup folder. Manual and pre-update copies share a filename format. Only private folders and files owned by the system are eligible. Verification reads the archive and runs the same checks as the recovery command. It cannot prove the hardware will boot. **Download** creates a ZIP with the original archive and its checksum. The ZIP is unencrypted and contains credentials and private data. Store it securely. **Delete** permanently removes the selected archive and checksum. Keep a separate verified copy.
+2. **Choose a plan.** Scheduling starts off. Choose every day or every Sunday, the boat computer’s local time and how many backups of each kind to keep. The default is 2 and the range is 1–365. The number applies to scheduled, manual and before-update copies. Save and apply when services can restart. Applying also puts other previously saved settings into effect. Check the next run. The timer can start up to 15 minutes late. A missed run while the computer is off is skipped.
+3. **Make a copy.** Choose **Back up now** when you can pause services. If the drive is missing, reconnect it and check again. You can mount a listed drive or explicitly choose a one-time copy on the boot disk when permitted. This does not change scheduling. Each backup stops dashboards and logging for several minutes. After a new copy verifies, older copies of the same kind made by this computer beyond that number are [permanently deleted](REFERENCE.md#backup-retention); remove other copies yourself with **Delete**. The backup made during **Restore…** deletes nothing. Leave room for three times that number, plus one.
+4. **Check saved copies.** History lists up to 500 recent archive and checksum pairs in the chosen folder and the default local backup folder. Manual copies and pre-update copies from 0.21.1 or earlier share a filename format. Only private folders and files owned by the system are eligible. Verification reads the archive and runs the same checks as the recovery command. It cannot prove the hardware will boot. **Download** creates a ZIP with the original archive and its checksum. The ZIP is unencrypted and contains credentials and private data. Store it securely. **Delete** permanently removes the selected archive and checksum. Keep a separate verified copy.
 
 ### Recover a saved copy
 
 Choose **Restore…** on the copy you want to recover (for a copy recorded locally by this version). The panel
 takes you through four steps: it checks the copy, you make a fresh backup, you type `RESTORE`, and the restore
 starts. The restore stays unavailable until the check passes and the fresh backup finishes. **Verify**,
-**Download** and **Delete** are under **More**. On an unprotected connection **Restore…** explains why it is
+**Download** and **Delete** are under **More**. In strict mode, on an unprotected connection **Restore…** explains why it is
 unavailable and offers **Set up secure access**. The server checks the copy again against a separate local
 record, stages it privately on the system disk and starts the existing transactional restore. You need room for
 both the compressed copy and the restored installation. Services restart. Reconnect using the restored settings
@@ -1113,7 +1279,8 @@ probes and the Signal K connectivity check still gate installer actions.
   recognises. Use `localhost` through the SSH tunnel, or add the name to
   `CONTROL_PANEL_ALLOWED_HOSTS` (see Host names above).
 - **This device is no longer signed in.** The 12-hour or 30-day period ended, or
-  the device was revoked. Enter the passphrase again.
+  the device was revoked. In easy mode the period is 180 days without use. Enter the
+  boat code or passphrase again.
 - **That token wasn't accepted.** Re-read the token on the Pi. A leftover space
   or an old token from before a reinstall is the usual cause.
 - **Can't reach the boat computer.** For `127.0.0.1` or `localhost`, check

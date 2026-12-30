@@ -165,11 +165,13 @@ const {state, pages, problem, persist} = load();
 state.step = 2;
 Object.assign(state.values, {VESSELSTACK_ROOT:"/opt/vesselstack", VESSELSTACK_DATA:"/opt/vesselstack-data",
   VESSELSTACK_BACKUP:"/media/vesselstack-backup/backups", SOCKETCAN_INTERFACE:"can0"});
-assert.equal(state.values.CONTROL_PANEL_HOST, "127.0.0.1");
-assert.equal(problem(), "");
-state.values.CONTROL_PANEL_HOST = "0.0.0.0";
+assert.equal(state.values.CONTROL_PANEL_HOST, "0.0.0.0");
+assert.equal(problem(), "");  // easy sign-in: the boat code is optional, the installer can make one
 assert.ok(pages[2]().includes("unencrypted"));
-assert.match(problem(), /passphrase/);
+assert.ok(pages[2]().includes("Boat code"));
+state.secrets.PANEL_PASSPHRASE = state.secrets.PANEL_PASSPHRASE2 = "abc";
+assert.match(problem(), /6 to 256 characters for your boat code/);
+state.secrets.PANEL_PASSPHRASE2 = "";
 const secret = require("node:crypto").randomUUID();
 state.secrets.PANEL_PASSPHRASE = secret;
 assert.match(problem(), /differ/);
@@ -182,10 +184,10 @@ const restored = load();
 assert.equal(restored.state.step, 2);
 assert.equal(restored.state.values.CONTROL_PANEL_HOST, "0.0.0.0");
 assert.ok(Object.values(restored.state.secrets).every(value => value === ""));
-assert.match(restored.problem(), /passphrase/);
+assert.match(restored.problem(), /boat code again/);
 """)
 
-    def test_older_draft_preserves_answers_and_requires_network_sign_in(self):
+    def test_older_draft_preserves_answers(self):
         self.run_node(r"""
 for (const [step, target] of [0, 0, 0, 2, 1, 2, 3].entries()) {
   draft = JSON.stringify({version:1, token:"test-token", step, values:{BOAT_UNITS:"metric"}});
@@ -194,6 +196,8 @@ for (const [step, target] of [0, 0, 0, 2, 1, 2, 3].entries()) {
   assert.equal(state.values.BOAT_UNITS, "metric");
 }
 draft = JSON.stringify({version:1, token:"test-token", step:6, values:{CONTROL_PANEL_HOST:"0.0.0.0"}});
+assert.equal(load().state.step, 3);
+draft = JSON.stringify({version:1, token:"test-token", step:6, values:{SECURE_APP_ACCESS:"true"}});
 assert.equal(load().state.step, 2);
 """)
 

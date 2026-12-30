@@ -23,11 +23,13 @@ import socket
 import socketserver
 import stat
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
 import traceback
 import urllib.parse
+import zlib
 import zoneinfo
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -226,13 +228,39 @@ _AUTH_STORES: dict[str, Any] = {}
 _UNSET: Any = object()
 
 
+def current_access_mode() -> str:
+    """The recorded sign-in mode, read at each use so `vesselstackctl access` takes effect without a restart."""
+    return vsauth.access_mode(parse_env(PANEL_ENV).get(vsauth.ACCESS_MODE_KEY, ""))
+
+
+def easy_sign_in() -> bool:
+    return current_access_mode() == vsauth.EASY_MODE
+
+
+class SignInStoreUnreadable(Exception):
+    """The sign-in store cannot be read, so whether a device is signed in is unknown (503, never 401)."""
+
+
+def require_readable_store(store: Any) -> None:
+    """Raise before saying "no" when the store cannot be read (see ``AuthStore.require_readable``)."""
+    try:
+        store.require_readable()
+    except (vsauth.StoreError, OSError) as exc:
+        raise SignInStoreUnreadable() from exc
+
+
+STORE_UNREADABLE = "The boat computer cannot read its sign-in records right now. Your sign-in is kept. Try again shortly."
+FORWARDING_HEADERS = frozenset({"forwarded", "x-real-ip", "via"})
+
+
 def chat_passphrase_hash() -> str | None:
     """Boat Chat's passphrase hash (root can read the service user's file); None when unset or unreadable."""
     try:
         data_dir = parse_env(VESSEL_ENV).get("VESSELSTACK_DATA") or ""
         if not data_dir:
             return None
-        return vsauth.AuthStore(Path(data_dir) / "boat-chat" / vsauth.CHAT_STORE_NAME).snapshot()["passphrase_hash"]
+        return vsauth.AuthStore(Path(data_dir) / "boat-chat" / vsauth.CHAT_STORE_NAME,
+                                access_mode=current_access_mode).snapshot()["passphrase_hash"]
     except (OSError, vsauth.StoreError, ValueError, TypeError, AttributeError, KeyError):
         return None  # an unreadable or corrupt store reads as "no passphrase" (fail closed), never as a 500
 
@@ -260,14 +288,14 @@ def chat_auth_store() -> Any:
     if not data_dir:
         raise vsauth.StoreError("VESSELSTACK_DATA is not configured")
     return vsauth.AuthStore(Path(data_dir) / "boat-chat" / vsauth.CHAT_STORE_NAME, min_passphrase=vsauth.CHAT_MIN_PASSPHRASE_LENGTH,
-                            expose_role=True, inherit_owner=True)
+                            expose_role=True, inherit_owner=True, access_mode=current_access_mode)
 
 
 def auth_store() -> Any:
     path = ROOT / "config" / vsauth.STORE_NAME
     key = str(path)
     if key not in _AUTH_STORES:
-        _AUTH_STORES[key] = vsauth.AuthStore(path, differs_from=chat_passphrase_hash,
+        _AUTH_STORES[key] = vsauth.AuthStore(path, differs_from=chat_passphrase_hash, access_mode=current_access_mode,
                                              differs_message="Choose a passphrase different from the Boat Chat one.")
     return _AUTH_STORES[key]
 
@@ -485,7 +513,7 @@ FIELDS = [
     field("VESSELSTACK_BACKUP", "Backup folder", SEC_STORAGE, kind="path", description="Where backups are saved. Use a mounted external drive under /media or /mnt so a failed SD card does not take the backups with it."),
     field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_BACKUP_TIME", "Preferred backup time", SEC_STORAGE, description="Use the boat computer’s local time (HH:MM). Defaults to 03:30. Backups can start up to 15 minutes later."),
-    field("VESSELSTACK_BACKUP_KEEP", "Scheduled backups to keep", SEC_STORAGE, kind="number", description="Keep 1–365 automatic copies. The default is 2. After a verified scheduled backup, older scheduled archives (vesselstack-scheduled-*) beyond this many are deleted; manual and pre-update backups are never deleted."),
+    field("VESSELSTACK_BACKUP_KEEP", "Backups to keep of each kind", SEC_STORAGE, kind="number", description="Keep 1–365 backups of each kind: scheduled, manual and before-update. The default is 2. After a verified backup, older ones of the same kind that this computer made in that folder are permanently deleted."),
     field("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK", "Allow scheduled backups on the system disk", SEC_STORAGE, kind="boolean", description="Normally a scheduled backup is refused unless the backup folder is on a mounted external drive. Turn this on only if the folder is on this computer's own disk on purpose."),
     field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. Automatic turns it on only on a Raspberry Pi that has a watchdog device; On turns it on for any computer with one. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_JOURNAL_MAX_USE", "System log size limit", SEC_STORAGE, description="Caps the disk space the system log may use. Off leaves the system log settings alone. Other accepts a size such as 300M or 2G. Takes effect when you choose Save and apply."),
@@ -1345,6 +1373,23 @@ def port_review(payload: dict[str, Any], resolve: bool) -> dict[str, Any]:
         release_lifecycle_slot(slot)
 
 
+def lowers_backup_keep(updates: dict[str, Any]) -> bool:
+    """A smaller number deletes more at the next backup. A missing or blank number means 2."""
+    key = "VESSELSTACK_BACKUP_KEEP"
+    if key not in updates:
+        return False
+    spec = FIELD_BY_KEY[key]
+    try:
+        new = validate_value(spec, updates[key])
+    except ValueError:
+        return False  # saving refuses it
+    try:
+        stored = validate_value(spec, parse_env(VESSEL_ENV).get(key) or "2")
+    except ValueError:
+        return True  # an invalid stored number deletes nothing, so replacing it can only delete more
+    return int(new) < int(stored)
+
+
 def update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     slot_fd = take_lifecycle_slot()
     try:
@@ -1625,14 +1670,16 @@ def action_command(action: str, parameters: dict[str, Any], backup_choice: dict[
         elif action in {"apply", "install"}:
             command.append("--start")
         return command
+    # The backup made just before a restore prunes nothing: it could remove the copy about to be restored.
+    keep_older = ["--no-prune"] if action == "backup" and parameters.get("keep_older") is True else []
     if action == "backup" and backup_choice:
         if backup_choice["mode"] == "system_disk_once":
-            return [str(CTL), "backup", "--system-disk-once"]
+            return [str(CTL), "backup", "--system-disk-once", *keep_older]
         if backup_choice["mode"] in {"mount_fstab", "mount_drive"}:
-            return [str(CTL), "backup", "--require-mounted"]
+            return [str(CTL), "backup", "--require-mounted", *keep_older]
         raise ValueError("Choose a drive or cancel the backup.")
     if action in {"start", "stop", "restart", "backup"}:
-        return [str(CTL), action]
+        return [str(CTL), action, *keep_older]
     if action == "bootstrap-history":
         return [str(ROOT / "installer/scripts/bootstrap-influx.sh"), str(VESSEL_ENV)]
     if action == "update":
@@ -2277,6 +2324,46 @@ def verify_for_recovery(archive) -> bool:
     return checked.returncode == 0
 
 
+def backup_sign_in_mode(archive) -> str | None:
+    """"easy" or "strict" as the backup's vesselstack.env records it, "" if it records none, None if that cannot
+    be read. Only this leaves the archive."""
+    wanted = "vesselstack-backup/" + str(VESSEL_ENV).lstrip("/")
+    tree = wanted.rsplit("/", 2)[0] + "/"
+    inside = False
+    try:
+        archive.file.seek(0)
+        with tarfile.open(fileobj=archive.file, mode="r|gz") as bundle:  # streamed: stops at the settings file
+            for member in bundle:
+                if member.name == wanted and member.isfile():
+                    text = bundle.extractfile(member).read(1024 * 1024).decode("utf-8", "replace")
+                    found = re.findall(r"^\s*(?:export\s+)?VESSELSTACK_ACCESS_MODE=['\"]?(easy|strict)", text, re.M)
+                    return found[-1] if found else ""
+                if member.name.startswith(tree):
+                    inside = True
+                elif inside:
+                    break
+    except (tarfile.TarError, OSError, EOFError, zlib.error):
+        pass
+    finally:
+        archive.file.seek(0)
+    return None
+
+
+def predates_sign_in_mode(archive) -> bool:
+    """Whether the backup records no sign-in mode."""
+    return backup_sign_in_mode(archive) == ""
+
+
+def restore_sign_in_warning(archive) -> dict[str, Any]:
+    """What a verify reply adds when restoring this backup will or may change how the owner signs in."""
+    recorded = backup_sign_in_mode(archive)
+    if recorded == "":
+        return {"predates_sign_in_mode": True}
+    if recorded == current_access_mode():
+        return {}
+    return {"restore_sign_in_mode": recorded or "unknown"}
+
+
 def backup_destinations() -> list[str]:
     """Offer only mounted drives in the locations the backup controller checks."""
     choices = []
@@ -2371,6 +2458,20 @@ def remote_status_uncached() -> dict[str, Any] | None:
     return {"enabled": data.get("BackendState") not in {None, "NoState", "Stopped"},
             "online": online, "name": name,
             "panel_url": f"https://{name}:{REMOTE_SERVE_PORT}" if name and online and serve else ""}
+
+
+def step_up_key(subject: str, easy: bool) -> str:
+    """Throttle key for typing the passphrase again while signed in. Easy mode shares one among all devices: pairing
+    another device must not give a fresh set of guesses."""
+    return "device:step-up" if easy else "device:" + subject
+
+
+def is_crew_passphrase(code: str) -> bool:
+    """Whether the code is also Boat Chat's crew passphrase. A Boat Chat problem never affects sign-in here."""
+    try:
+        return vsauth.verify_passphrase(code, chat_auth_store().current_hash())
+    except (vsauth.StoreError, OSError):
+        return False
 
 
 def backup_status(vessel: dict[str, str] | None = None) -> dict[str, Any]:
@@ -2842,6 +2943,7 @@ def first_run_status() -> dict[str, Any]:
 
     return panel_first_run.build(
         passphrase_set=lambda: bool(auth_store().passphrase_set()),
+        easy=easy_sign_in(),
         backup=lambda: backup_status(vessel),
         claim=claim,
         signalk=lambda: panel_first_run.probe_signalk(
@@ -2944,7 +3046,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         else:
             device_token = (self.headers.get("X-VesselStack-Device") or "").strip()
             if device_token:
-                device = auth_store().verify_device_token(device_token)
+                store = auth_store()
+                device = store.verify_device_token(device_token)
+                if not device:
+                    require_readable_store(store)
+                    device = store.verify_device_token(device_token)
                 if device:
                     context = {"kind": "device", "device": device}
         return context
@@ -2954,7 +3060,12 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
 
     def require_auth(self) -> bool:
         """Authenticate once and remember the answer for the rest of this request (see ``auth_context``)."""
-        self._auth_cached = self._evaluate_auth()
+        try:
+            self._auth_cached = self._evaluate_auth()
+        except SignInStoreUnreadable:
+            self._auth_cached = None
+            self.send_json(503, {"error": STORE_UNREADABLE})
+            return False
         if self._auth_cached is not None:
             return True
         self.send_json(401, {"error": "Sign in with the passphrase, or send a valid X-VesselStack-Token header"})
@@ -2974,6 +3085,24 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
         return False
+
+    def peer_allowed(self) -> bool:
+        """Easy mode listens on the boat network only: refuse public peer addresses. This never grants anything."""
+        if not easy_sign_in() or vsauth.peer_scope(self.client_address[0]) != "public":
+            return True
+        self.send_json(403, {"error": "This Control Panel only answers on the boat network."})
+        return False
+
+    def forwarded(self) -> bool:
+        """A proxy or tunnel added forwarding headers. Only their presence is used, never their values."""
+        return any(name.lower() in FORWARDING_HEADERS or name.lower().startswith("x-forwarded") for name in self.headers.keys())
+
+    def boat_network_device(self) -> bool:
+        """A signed-in device (not the long token) on this computer or a private network, with an allowed Host."""
+        context = self.auth_context()
+        return bool(context and context["kind"] == "device"
+                    and vsauth.peer_scope(self.client_address[0]) != "public"
+                    and host_allowlist(self.server.server_address).allowed(self.headers.get("Host")))
 
     def gateway_subject(self) -> str:
         return self.current_device_id() or self.gateway_token_id()
@@ -3072,14 +3201,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
 
     def _check_secure_access_passphrase(self, payload: dict[str, Any], subject: str, *, missing: str = "Set a Control Panel passphrase before enabling secure access.") -> bool:
         store = auth_store()
+        easy = store.easy
         if not store.passphrase_set():
-            raise ValueError(missing)
-        allowed, wait, attempt = LOGIN_THROTTLE.begin("device:" + subject, scope="device")
+            raise ValueError("Set a boat code in Settings, under Sign-in, first." if easy else missing)
+        allowed, wait, attempt = LOGIN_THROTTLE.begin(step_up_key(subject, easy), scope="device")
         if not allowed:
             self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
             return False
         if not isinstance(payload.get("passphrase"), str) or not store.check_passphrase(payload["passphrase"]):
-            self.send_json(403, {"error": "Check your Control Panel passphrase and try again."})
+            self.send_json(403, {"error": "Check your boat code and try again." if easy else "Check your Control Panel passphrase and try again."})
             return False
         LOGIN_THROTTLE.success(attempt)
         return True
@@ -3226,8 +3356,11 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         ip = self.client_ip()
         try:
             payload = self.read_payload()
+            require_readable_store(store)
             if not store.passphrase_set():
-                self.send_json(409, {"error": "Passphrase sign-in is off until a passphrase is set. Use the long token, then set one in Settings."})
+                self.send_json(409, {"error": "No boat code is set yet. On the boat computer run: sudo vesselstackctl passphrase set boat"
+                                     if store.easy else
+                                     "Passphrase sign-in is off until a passphrase is set. Use the long token, then set one in Settings."})
                 return
             passphrase, remember = payload.get("passphrase"), payload.get("remember", False)
             if not isinstance(passphrase, str) or not passphrase or not isinstance(remember, bool):
@@ -3237,11 +3370,19 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
                 return
             if not store.check_passphrase(passphrase):
-                self.send_json(401, {"error": "That passphrase was not accepted."})
+                self.send_json(401, {"error": "That boat code was not accepted." if store.easy else "That passphrase was not accepted."})
                 return
             LOGIN_THROTTLE.success(attempt)
+            remember = remember or store.easy  # easy mode always remembers the device
             token, device = store.create_device(payload.get("label"), remember)
-            self.send_json(200, {"device_token": token, "device_id": device["id"], "expires_at": device["expires"], "remember": remember})
+            result = {"device_token": token, "device_id": device["id"], "expires_at": device["expires"], "remember": remember}
+            if store.easy and is_crew_passphrase(passphrase):
+                result["note"] = ("Your boat code is also the Boat Chat crew passphrase, so anyone on the crew can open this "
+                                  "Control Panel. Change the crew passphrase in Boat Chat, or on the boat computer run: "
+                                  "sudo vesselstackctl passphrase set chat")
+            self.send_json(200, result)
+        except SignInStoreUnreadable:
+            self.send_json(503, {"error": STORE_UNREADABLE})
         except vsauth.DeviceLimitError as exc:
             self.send_json(409, {"error": str(exc)})
         except (ValueError, json.JSONDecodeError) as exc:
@@ -3258,10 +3399,15 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             code_text, label = payload.get("code"), payload.get("label")
             if not isinstance(code_text, str) or not code_text:
                 raise ValueError("code (text) is required")
+            # Easy mode: opening a link on a device that is already signed in uses nothing up and adds no device.
+            if payload.get("from_link") is True and easy_sign_in() and self._evaluate_auth() is not None:
+                self.send_json(200, {"already_signed_in": True})
+                return
             allowed, wait, attempt = LOGIN_THROTTLE.begin(ip, scope="pairing")
             if not allowed:
                 self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
                 return
+            require_readable_store(store)
             code = vsauth.normalize_pairing_code(code_text)
             result = store.redeem_pairing(code, label) if code else None
             if result is None:
@@ -3270,6 +3416,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             LOGIN_THROTTLE.success(attempt)
             token, device = result
             self.send_json(200, {"device_token": token, "device_id": device["id"], "expires_at": device["expires"], "remember": True})
+        except SignInStoreUnreadable:
+            self.send_json(503, {"error": STORE_UNREADABLE})
         except vsauth.DeviceLimitError as exc:
             self.send_json(409, {"error": str(exc)})
         except (ValueError, json.JSONDecodeError) as exc:
@@ -3291,12 +3439,14 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             store = chat_auth_store()
             endpoint = load_effective_chat_endpoint(ROOT, data=parse_env(VESSEL_ENV).get("VESSELSTACK_DATA"), env=os.environ)
             bind, port = endpoint["host"], endpoint["port"]
+        # "ask": a link made only to open Boat Chat; a newer one from the same sign-in replaces it.
+        ask = (self.current_device_id() or "panel-token") if payload.get("ask") is True and target == "chat" and not admin else ""
         try:
             admin_code = effective_chat_token("BOAT_CHAT_SETTINGS_TOKEN") if admin else ""
             if admin and not admin_code:
                 raise ValueError("Admin pairing needs an admin code: set BOAT_CHAT_SETTINGS_TOKEN in the Boat Chat settings first.")
             binding = store.admin_binding(admin_code, create=True) if admin else ""
-            code, expires = store.create_pairing("admin" if admin else "access", label or "", binding)
+            code, expires = store.create_pairing("admin" if admin else "access", label or "", binding, ask)
         except vsauth.HelperLaunchError:
             if target != "chat":
                 raise
@@ -3348,24 +3498,33 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     # counts toward the global passphrase lockout that guards sign-in for everyone.
                     signed_in = context.get("device") if context.get("kind") == "device" else None
                     if signed_in and signed_in.get("id"):
-                        allowed, wait, attempt = LOGIN_THROTTLE.begin(f"device:{signed_in['id']}", scope="device")
+                        allowed, wait, attempt = LOGIN_THROTTLE.begin(step_up_key(signed_in["id"], store.easy), scope="device")
                     else:
                         allowed, wait, attempt = LOGIN_THROTTLE.begin(self.client_ip())
                     if not allowed:
                         self.send_json(429, {"error": "Too many attempts. Try again later.", "retry_after": wait}, {"Retry-After": str(wait)})
                         return
                     if not store.check_passphrase(payload.get("current")):
-                        self.send_json(401, {"error": "The current passphrase was not accepted."})
+                        self.send_json(401, {"error": "The current boat code was not accepted.", "reason": "current_passphrase"}
+                                       if store.easy else {"error": "The current passphrase was not accepted."})
                         return
                     LOGIN_THROTTLE.success(attempt)
                 try:
-                    revoked = store.set_passphrase(vsauth.check_new_passphrase(new), keep_device=current, expect_hash=before)
+                    checked = vsauth.check_new_code(new) if store.easy else vsauth.check_new_passphrase(new)
+                    revoked = store.set_passphrase(checked, keep_device=current, expect_hash=before)
                 except vsauth.PassphraseChanged:
                     self.send_json(409, {"error": "passphrase changed, try again"})
                     return
                 APP_GRANTS.revoke()
                 _clear_dockge_setup()
-                self.send_json(200, {"ok": True, "revoked_others": revoked})
+                result: dict[str, Any] = {"ok": True, "revoked_others": revoked}
+                if store.easy:
+                    try:
+                        chat_auth_store().set_owner_hash(store.current_hash())
+                    except (vsauth.AuthError, vsauth.StoreError, OSError):
+                        result["note"] = ("The boat code changed here, but Boat Chat did not get it. On the boat computer run: "
+                                          "sudo vesselstackctl passphrase sync boat")
+                self.send_json(200, result)
             else:
                 self.send_json(404, {"error": "Not found"})
         except (vsauth.AuthError, ValueError) as exc:
@@ -3394,6 +3553,27 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON object required")
         return payload
 
+    def address_payload(self) -> dict[str, Any]:
+        """The addresses to bookmark, and a QR code of the first. Address only: never a code or token."""
+        cfg = gateway.configuration()
+        if gateway.trusted(cfg, self):
+            urls = [f"https://{cfg['prefix']}.local:9443/"]
+        else:
+            host, port = str(self.server.server_address[0]), int(self.server.server_address[1])
+            bind = host.strip().lower()
+            addresses = _pairing_addresses(self.connection, bind) if vsauth.is_wildcard(bind) else []
+            links = vsauth.pairing_urls("x", host, port, addresses=addresses)
+            # A listener on this computer only has no address another device could open.
+            urls = [] if links["tunnel"] else [url.split("#", 1)[0] for url in links["urls"]
+                                               if not url.startswith("http://127.")]
+        return {"urls": urls, "modules": vsauth.qr_matrix(urls[0]) if urls else []}
+
+    def configuration_payload(self) -> dict[str, Any]:
+        result = public_configuration()
+        if easy_sign_in():
+            result.update(access_mode=vsauth.EASY_MODE, transport_allowed=self.provider_transport_allowed())
+        return result
+
     def provider_edit_allowed(self, updates: dict[str, Any]) -> bool:
         if not PROVIDER_EDIT_KEYS.intersection(updates):
             return True
@@ -3405,6 +3585,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             loopback = ipaddress.ip_address(str(self.client_address[0])).is_loopback
         except (ValueError, IndexError):
             loopback = False
+        if easy_sign_in():
+            if gateway.trusted(gateway.configuration(), self):
+                return True
+            return not self.forwarded() and (loopback or self.boat_network_device())
         return loopback or gateway.trusted(gateway.configuration(), self)
 
     def static_target(self, path: str) -> Path | None:
@@ -3483,7 +3667,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def ai_test(self, payload: dict[str, Any]) -> None:
         """POST /api/ai/test: check the request, then let Boat Chat try it. Saves nothing and logs nothing typed."""
         if not self.provider_transport_allowed():
-            self.send_json(403, {"error": "AI keys may be tested only from the boat computer or its trusted secure Control Panel."})
+            self.send_json(403, {"error": self.locked_message("AI keys may be tested only from the boat computer or its trusted secure Control Panel.")})
             return
         try:
             request = ai_test_request(payload)
@@ -3582,14 +3766,24 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self._auth_cached = _UNSET
-        if not self.host_allowed():
+        if not self.host_allowed() or not self.peer_allowed():
             return
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
+            return
         if path == "/health":
             self.send_json(200, {"ok": True, "version": RUNNING_IDENTITY["running_version"], "boot_id": RUNNING_IDENTITY["boot_id"]})
             return
         if path == "/api/auth/status":
-            self.send_json(200, {"passphrase_set": auth_store().passphrase_set()})
+            # Strict replies keep their old shape: a missing access_mode means strict.
+            mode = {"access_mode": vsauth.EASY_MODE} if easy_sign_in() else {}
+            try:
+                require_readable_store(auth_store())
+            except SignInStoreUnreadable:
+                self.send_json(503, {"error": STORE_UNREADABLE, **mode})
+                return
+            self.send_json(200, {"passphrase_set": auth_store().passphrase_set(), **mode})
             return
         if path.startswith("/api/"):
             if not self.require_auth():
@@ -3607,10 +3801,17 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 if isinstance(setup_url, str) and setup_url:
                     result["modules"] = vsauth.qr_matrix(setup_url)
                 self.send_json(200, result)
+            elif path == "/api/address":
+                try:
+                    self.send_json(200, self.address_payload())
+                except (vsauth.StoreError, OSError, ValueError):
+                    self.send_json(503, {"error": "The boat’s address could not be read."})
             elif path == "/api/agent/changes":
                 self.get_agent_changes()
+            elif path == "/api/agent/changes/heater-candidates":
+                self.send_json(*agent_changes.heater_candidates(AGENT_WRITE_SOCKET))
             elif path == "/api/config":
-                self.send_json(200, public_configuration())
+                self.send_json(200, self.configuration_payload())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
                 try:
                     if path.endswith("/discover"):
@@ -3728,25 +3929,54 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         # Forwarded headers are not evidence of TLS. Trust only our authenticated
         # gateway or a direct browser on loopback (including a local SSH tunnel).
         host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
-        return (host in {"localhost", "127.0.0.1", "::1"} and
-                self.client_address[0] in {"::1", "127.0.0.1"}) or gateway.trusted(gateway.configuration(), self)
+        local = host in {"localhost", "127.0.0.1", "::1"} and self.client_address[0] in {"::1", "127.0.0.1"}
+        if easy_sign_in():
+            if gateway.trusted(gateway.configuration(), self):
+                return True
+            return not self.forwarded() and (local or self.boat_network_device())
+        return local or gateway.trusted(gateway.configuration(), self)
 
     def changes_secure(self) -> bool:
         """Approvals and tokens travel only where backups may."""
         return self.backup_secure()
 
+    def heater_allow_secure(self) -> bool:
+        """Allowing a heater: the trusted secure Control Panel, or a browser on the boat computer itself.
+        Narrower than changes_secure(): easy sign-in does not open it to the boat network."""
+        if gateway.trusted(gateway.configuration(), self):
+            return True
+        if self.headers.get("X-VesselStack-Gateway") is not None:
+            return False  # a preview or stale gateway reaches us over loopback: it is not the boat computer
+        try:
+            host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
+        except ValueError:
+            return False
+        return (not self.forwarded() and host in {"localhost", "127.0.0.1", "::1"}
+                and self.client_address[0] in {"::1", "127.0.0.1"})
+
+    def locked_message(self, strict: str) -> str:
+        if easy_sign_in():
+            return "Sign in with your boat code on the boat network, or use the Control Panel on the boat computer itself."
+        return strict
+
     def get_agent_changes(self) -> None:
         result = agent_changes.overview(AGENT_WRITE_SOCKET, CTL, child_environment())
         state = ai_page_state()
         result.update(secure=self.changes_secure(), token_allowed=self.provider_transport_allowed(),
+                      allow_secure=self.heater_allow_secure(),
                       passphrase_set=bool(auth_store().passphrase_set()), job=AGENT_JOB.state(),
                       lookups={"tools": state["tools"], "paused": state["paused"]})
         self.send_json(200, result)
 
     def post_agent_changes(self, route: str, payload: dict[str, Any]) -> None:
         """POST /api/agent/changes/...: an Origin header and a secure page, then an exact body."""
+        # Before the passphrase is read or anything is asked of the write service.
+        if route == "allow-heater" and not (self.headers.get("Origin") and self.heater_allow_secure()):
+            note = agent_changes.ALLOW_EASY_NOTE if easy_sign_in() else ""
+            self.send_json(403, {"error": agent_changes.ALLOW_NOT_SECURE + note, "reason": "not_secure"})
+            return
         if not self.headers.get("Origin") or not self.changes_secure():
-            self.send_json(403, {"error": agent_changes.NOT_SECURE})
+            self.send_json(403, {"error": self.locked_message(agent_changes.NOT_SECURE)})
             return
 
         def confirm(missing: str) -> bool:
@@ -3763,9 +3993,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             answer = agent_changes.undo(payload, AGENT_WRITE_SOCKET)
         elif route == "reset-limit":
             answer = agent_changes.reset_limit(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "allow-heater":
+            answer = agent_changes.allow_heater(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "disallow-heater":
+            answer = agent_changes.disallow_heater(payload, AGENT_WRITE_SOCKET)
         elif route == "token":
             if not self.provider_transport_allowed():
-                answer = 403, {"error": "Enter the token only on the boat computer or its trusted secure Control Panel."}
+                answer = 403, {"error": self.locked_message("Enter the token only on the boat computer or its trusted secure Control Panel.")}
             else:
                 answer = agent_changes.save_token(payload, CTL, child_environment())
         elif route in {"enable", "disable"}:
@@ -3773,6 +4007,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         else:
             answer = 404, {"error": "Not found"}
         if answer is not None:
+            if easy_sign_in() and "error" in answer[1]:
+                answer = answer[0], {**answer[1], "error": answer[1]["error"].replace("Control Panel passphrase", "boat code")}
             self.send_json(*answer)
 
     def get_backups(self) -> None:
@@ -3798,14 +4034,19 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "Unknown backup action."})
             return
         if not self.headers.get("Origin") or not self.backup_secure():
-            self.send_json(403, {"error": "Use the secure Control Panel on boat Wi-Fi or open it on the boat computer."})
+            self.send_json(403, {"error": self.locked_message("Use the secure Control Panel on boat Wi-Fi or open it on the boat computer.")})
             return
-        if not isinstance(payload.get("id"), str) or set(payload) - {"id", "confirmation"}:
+        needs_code = action in {"download", "restore"} and easy_sign_in()
+        allowed_keys = {"id", "confirmation"} | ({"passphrase"} if needs_code else set())
+        if not isinstance(payload.get("id"), str) or set(payload) - allowed_keys:
             raise ValueError("Choose one backup from the list.")
         if action != "verify" and payload.get("confirmation") != action.upper():
             raise ValueError("Confirm this action before continuing.")
+        if needs_code and not self._check_secure_access_passphrase(payload, self.gateway_subject()):
+            return
         slot = take_lifecycle_slot()
         streaming = False
+        sign_in_warning: dict[str, Any] = {}
         try:
             with backup_archives.open_archive(*backup_locations(backup_status()), payload["id"]) as archive:
                 if action == "delete":
@@ -3842,6 +4083,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     return
                 else:
                     message = "Checksum and archive contents checked."
+                    sign_in_warning = restore_sign_in_warning(archive)
         except OSError as exc:
             if streaming:
                 self.close_connection = True
@@ -3851,13 +4093,16 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if slot is not None:
                 release_lifecycle_slot(slot)
         invalidate_status_caches()  # a deleted backup changes the backup summary
-        self.send_json(200, {"ok": True, "message": message})
+        self.send_json(200, {"ok": True, "message": message, **sign_in_warning})
 
     def do_POST(self) -> None:
         self._auth_cached = _UNSET
-        if not self.host_allowed():
+        if not self.host_allowed() or not self.peer_allowed():
             return
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
+            return
         origin = self.headers.get("Origin")
         if path in {"/api/auth/login", "/api/auth/passphrase", "/api/auth/pair", "/api/auth/pairing"} and not origin:
             # Sign-in changes must come from a page that names its origin, whichever credential it carries.
@@ -3929,11 +4174,14 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 if not isinstance(updates, dict):
                     raise ValueError("settings object required")
                 if not self.provider_edit_allowed(updates):
-                    self.send_json(403, {"error": "AI provider settings may be changed only from the boat computer or its trusted secure Control Panel."})
+                    self.send_json(403, {"error": self.locked_message("AI provider settings may be changed only from the boat computer or its trusted secure Control Panel.")})
+                    return
+                if not self.backup_secure() and lowers_backup_keep(updates):
+                    self.send_json(403, {"error": self.locked_message("Lower the number of backups to keep only on the boat computer or its trusted secure Control Panel.")})
                     return
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
-                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": public_configuration(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Repair and choose Restart Control Panel."})
+                self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": self.configuration_payload(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Repair and choose Restart Control Panel."})
                 return
             if path in {"/api/owner-setup/draft", "/api/owner-setup/clear"}:
                 self.post_owner_setup(path, payload)
@@ -3972,6 +4220,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 held = action in {"stop", "restart", "update"}
                 checked = payload.get("heater_checked") is True
                 retry = {key: payload[key] for key in ("action", "source_directory", "backup") if payload.get(key) is not None}
+                # A connection that may not delete a copy may not delete one by backing up either.
+                if action == "backup" and not self.backup_secure():
+                    payload = {**payload, "keep_older": True}
                 if action in {"backup", "update"} and payload.get("backup") is not None:
                     if action == "backup" and isinstance(payload["backup"], dict) and payload["backup"].get("mode") == "skip":
                         raise ValueError("A manual backup cannot be skipped.")
@@ -4039,6 +4290,19 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 frames,
             )
             self.send_json(500, {"error": "The Control Panel could not complete your request. Please try again."})
+
+    def do_HEAD(self) -> None:
+        self._auth_cached = _UNSET
+        if not self.host_allowed() or not self.peer_allowed():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_response(503)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_error(501, "Unsupported method ('HEAD')")
 
 
 # The secure gateway alone may hold 64 upstream connections plus its app-session checks, and a refused check ends

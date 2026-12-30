@@ -65,8 +65,9 @@ VesselStack shows what is happening on your boat now. VesselTwin keeps your boat
 From another computer on the boat LAN, use the addresses printed by the
 installer for Grafana, Home Assistant, and Boat Chat. Retrieve the Boat Chat
 token on the Pi when needed; do not paste it into chat, tickets, or the
-repository. The administration Control Panel listens on loopback by default and
-should be reached through an SSH tunnel:
+repository. In the default easy sign-in mode the Control Panel is on the boat network
+over plain HTTP: see [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+When it is limited to the boat computer (strict mode), reach it through an SSH tunnel:
 
 ```bash
 ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER

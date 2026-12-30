@@ -784,6 +784,166 @@ if grep -R 'GENERATE' "$APP_ROOT/config"; then
     exit 1
 fi
 
+# One unrelated bad line in boat-chat.env and an `export` token line must not rotate either Boat Chat token or
+# sign any device out; a mode line with a space before `=` must not sign devices out again at every install.
+CHAT_ENV=$APP_ROOT/config/boat-chat.env
+chat_token() { sed -nE "s/^(export )?$1=//p" "$CHAT_ENV" | tail -n 1; }
+boat_devices() { # add: signs one device into each store; count: prints both numbers
+    python3 -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from common import vesselstack_auth as auth
+stores = (auth.AuthStore(sys.argv[2] + "/config/" + auth.STORE_NAME),
+          auth.AuthStore(sys.argv[3] + "/boat-chat/" + auth.CHAT_STORE_NAME, min_passphrase=8, expose_role=True))
+for store in stores:
+    if sys.argv[4] == "add":
+        store.create_device("Fictional phone", True)
+if sys.argv[4] == "count":
+    print(*(len(store.list_devices()) for store in stores))' "$REPO_ROOT" "$APP_ROOT" "$DATA_ROOT" "$1"
+    # Boat Chat's account owns its sign-in files; the ones just written as root are handed to it.
+    find "$DATA_ROOT/boat-chat" -maxdepth 1 -name '*auth*' -exec chown --reference="$DATA_ROOT/boat-chat" {} +
+}
+reinstall() {
+    env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+        "$REPO_ROOT/install.sh" --config "$CONFIG" >/dev/null
+}
+sed -i 's/^BOAT_CHAT_ACCESS_TOKEN=/export BOAT_CHAT_ACCESS_TOKEN=/' "$CHAT_ENV"
+echo 'MY_NOTE=two words' >> "$CHAT_ENV"
+boat_devices add
+devices_before=$(boat_devices count)
+for _ in 1 2; do
+    reinstall
+    test "$(chat_token BOAT_CHAT_ACCESS_TOKEN)" = "$access_token_before" || { echo "Boat Chat access token rotated" >&2; exit 1; }
+    test "$(chat_token BOAT_CHAT_SETTINGS_TOKEN)" = "$settings_token_before" || { echo "Boat Chat settings token rotated" >&2; exit 1; }
+    test "$(boat_devices count)" = "$devices_before" || { echo "a reinstall signed devices out" >&2; exit 1; }
+done
+# The three installed env files, saved here and put back after the two cases below.
+env_files=("$APP_ROOT/config/vesselstack.env" "$APP_ROOT/config/control-panel.env" "$CHAT_ENV")
+for file in "${env_files[@]}"; do cp "$file" "$TEST_ROOT/${file##*/}.before"; done
+restore_env_files() { for file in "${env_files[@]}"; do cat "$TEST_ROOT/${file##*/}.before" > "$file"; done; }
+# Only a strict boat signs devices out for an unreadable mode line, so this case runs on one.
+sed -i 's/^VESSELSTACK_ACCESS_MODE=.*/VESSELSTACK_ACCESS_MODE=strict/' "${env_files[@]}"
+reinstall
+grep -qx 'VESSELSTACK_ACCESS_MODE=strict' "$CHAT_ENV"
+echo 'VESSELSTACK_ACCESS_MODE =easy' >> "$CHAT_ENV"
+reinstall
+boat_devices add
+devices_before=$(boat_devices count)
+reinstall
+test "$(boat_devices count)" = "$devices_before" || { echo "the second reinstall signed devices out" >&2; exit 1; }
+if grep -q '^VESSELSTACK_ACCESS_MODE =' "$CHAT_ENV"; then echo "spaced mode line was kept" >&2; exit 1; fi
+restore_env_files
+# Boat Chat's address, port and provider: systemd ignores `export` lines, so each comes out as one plain line.
+# The installed configuration names none of them, so the lines in boat-chat.env decide.
+chat_case() { # KEY EXPECTED_LINE INPUT_LINE...: two installs from the installed configuration
+    local key=$1 expected=$2 run
+    shift 2
+    restore_env_files
+    sed -i -E "/^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=/d" "$CHAT_ENV"
+    [ $# -eq 0 ] || printf '%s\n' "$@" >> "$CHAT_ENV"
+    for run in 1 2; do
+        env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+            "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" \
+            >/dev/null 2>"$TEST_ROOT/chat-case-$run.err" \
+            || { cat "$TEST_ROOT/chat-case-$run.err" >&2; echo "install failed for: $*" >&2; exit 1; }
+        if [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$CHAT_ENV")" != 1 ] \
+            || ! grep -qx "$expected" "$CHAT_ENV"; then
+            echo "run $run, wanted only $expected from: $*" >&2
+            grep "$key" "$CHAT_ENV" >&2 || true
+            exit 1
+        fi
+    done
+}
+# The first run of the last case, which had to say that Boat Chat is now loopback-only.
+loopback_warned() {
+    grep -q "BOAT_CHAT_HOST in $CHAT_ENV .*only on the boat computer.*sudo vesselstackctl lan dashboards" \
+        "$TEST_ROOT/chat-case-1.err" || { echo "no loopback message" >&2; exit 1; }
+}
+loopback=BOAT_CHAT_HOST=127.0.0.1
+chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST=127.0.0.1'
+chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST="127.0.0.1"'
+chat_case BOAT_CHAT_HOST "$loopback" "  export BOAT_CHAT_HOST='127.0.0.1'"
+chat_case BOAT_CHAT_HOST "$loopback" '  BOAT_CHAT_HOST=127.0.0.1'
+# systemd read the plain line, the owner may have meant the `export` one. When they differ and either address is
+# loopback, Boat Chat stays on the boat computer; otherwise the plain line, which the service used, is kept.
+conflict_warned() {
+    grep -q "$CHAT_ENV holds two different addresses.*only on the boat computer.*sudo vesselstackctl lan dashboards.*MQTT.*lan dashboards --dry-run" \
+        "$TEST_ROOT/chat-case-1.err" || { echo "no two-addresses message" >&2; cat "$TEST_ROOT/chat-case-1.err" >&2; exit 1; }
+}
+silent() {
+    if grep -q BOAT_CHAT_HOST "$TEST_ROOT/chat-case-1.err"; then cat "$TEST_ROOT/chat-case-1.err" >&2; exit 1; fi
+}
+for pair in 'BOAT_CHAT_HOST=0.0.0.0|export BOAT_CHAT_HOST=127.0.0.1' \
+    'BOAT_CHAT_HOST=127.0.0.1|export BOAT_CHAT_HOST=0.0.0.0' \
+    'BOAT_CHAT_HOST =127.0.0.1|export BOAT_CHAT_HOST=0.0.0.0' \
+    'BOAT_CHAT_HOST=127.0.0.2|export BOAT_CHAT_HOST=0.0.0.0'; do
+    chat_case BOAT_CHAT_HOST "$loopback" "${pair%|*}" "${pair#*|}"
+    conflict_warned
+done
+chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=192.0.2.45' 'export BOAT_CHAT_HOST=boat.local'
+loopback_warned
+chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=boat.local' 'export BOAT_CHAT_HOST=0.0.0.0'
+loopback_warned
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=192.0.2.45 'BOAT_CHAT_HOST=192.0.2.45' 'export BOAT_CHAT_HOST=0.0.0.0'
+silent
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0 'export BOAT_CHAT_HOST=127.0.0.1' 'BOAT_CHAT_HOST=0.0.0.0'
+silent
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=127.0.0.2 'BOAT_CHAT_HOST=127.0.0.2'
+silent
+# systemd accepts a space before `=`.
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0 'BOAT_CHAT_HOST =0.0.0.0'
+silent
+for bad in 'BOAT_CHAT_HOST =boat.local' 'BOAT_CHAT_HOST="0.0.0.0' 'export BOAT_CHAT_HOST=boat.local'; do
+    chat_case BOAT_CHAT_HOST "$loopback" "$bad"
+    loopback_warned
+done
+chat_case BOAT_CHAT_HOST "BOAT_CHAT_HOST=''" 'export BOAT_CHAT_HOST='
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0
+chat_case BOAT_CHAT_PORT BOAT_CHAT_PORT=8799 'export BOAT_CHAT_PORT="8799"'
+chat_case BOAT_CHAT_PORT BOAT_CHAT_PORT=8765 'BOAT_CHAT_PORT=nope'
+grep -q "BOAT_CHAT_PORT in $CHAT_ENV could not be used" "$TEST_ROOT/chat-case-1.err"
+chat_case BOAT_CHAT_PROVIDER BOAT_CHAT_PROVIDER=ollama '  export BOAT_CHAT_PROVIDER=ollama'
+chat_case BOAT_CHAT_PROVIDER BOAT_CHAT_PROVIDER=local 'BOAT_CHAT_PROVIDER="ollama'
+grep -q "BOAT_CHAT_PROVIDER in $CHAT_ENV could not be used" "$TEST_ROOT/chat-case-1.err"
+# A value the configuration gives wins over every spelling in the file.
+restore_env_files
+echo 'export BOAT_CHAT_HOST =0.0.0.0' >> "$CHAT_ENV"
+cp "$APP_ROOT/config/vesselstack.env" "$TEST_ROOT/chat-given.env"
+echo "$loopback" >> "$TEST_ROOT/chat-given.env"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$APP_ROOT/installer/install.sh" --config "$TEST_ROOT/chat-given.env" >/dev/null
+test "$(grep -E 'BOAT_CHAT_HOST[[:space:]]*=' "$CHAT_ENV")" = "$loopback" \
+    || { echo "the configured Boat Chat address did not win" >&2; exit 1; }
+restore_env_files
+# A boat-chat.env saved with Windows line endings keeps its address, port, provider and tokens.
+sed -i -E '/^BOAT_CHAT_(HOST|PORT|PROVIDER)=/d' "$CHAT_ENV"
+printf '%s\n' BOAT_CHAT_HOST=192.0.2.45 BOAT_CHAT_PORT=8799 BOAT_CHAT_PROVIDER=ollama >> "$CHAT_ENV"
+token_before=$(grep '^BOAT_CHAT_ACCESS_TOKEN=' "$CHAT_ENV")
+sed -i 's/$/\r/' "$CHAT_ENV"
+for _ in 1 2; do
+    env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+        "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" >/dev/null
+    for line in BOAT_CHAT_HOST=192.0.2.45 BOAT_CHAT_PORT=8799 BOAT_CHAT_PROVIDER=ollama "$token_before"; do
+        grep -qx "$line" "$CHAT_ENV" || { echo "CRLF boat-chat.env lost ${line%%=*}" >&2; exit 1; }
+    done
+done
+restore_env_files
+# A configuration without VESSELSTACK_DATA is named as such.
+grep -v '^VESSELSTACK_DATA=' "$CONFIG" > "$TEST_ROOT/no-data.env"
+if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$REPO_ROOT/install.sh" --config "$TEST_ROOT/no-data.env" >/dev/null 2>"$TEST_ROOT/no-data.err"; then
+    echo "a configuration without VESSELSTACK_DATA was accepted" >&2; exit 1
+fi
+grep -qx 'Required setting is empty: VESSELSTACK_DATA' "$TEST_ROOT/no-data.err" \
+    || { cat "$TEST_ROOT/no-data.err" >&2; exit 1; }
+# A boat-chat.env that is not UTF-8 stops the installer with a message that names it.
+cp "$CHAT_ENV" "$TEST_ROOT/boat-chat.env.saved"
+printf 'MY_NOTE=caf\351\n' >> "$CHAT_ENV"
+if reinstall 2>"$TEST_ROOT/utf8.err"; then echo "a non-UTF-8 boat-chat.env was accepted" >&2; exit 1; fi
+grep -q "$CHAT_ENV is not UTF-8" "$TEST_ROOT/utf8.err"
+if grep -q Traceback "$TEST_ROOT/utf8.err"; then cat "$TEST_ROOT/utf8.err" >&2; exit 1; fi
+cat "$TEST_ROOT/boat-chat.env.saved" > "$CHAT_ENV"
+sed -i '/^MY_NOTE=/d; /^export BOAT_CHAT_ACCESS_TOKEN=/d' "$CHAT_ENV"
+
 # Boat Chat's memory index: built by the installer (nothing else builds it), as the
 # service user with a minimal environment, idempotent, and a failure is loud but never
 # aborts the installation.
@@ -1520,15 +1680,15 @@ test -z "$(find "$TEST_ROOT" -maxdepth 1 -name '.*.fix.*' -print -quit)"
 
 # 1c. Stale env temp files (exact mktemp names) are removed by a real run; a dry run
 # leaves them, and similarly named files are never touched.
-for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000; do : > "$X_APP/config/$stale"; done
-for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123; do : > "$X_APP/config/$keep"; done
+for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000 .access-env.vesselstack.env.a_b3d9z_; do : > "$X_APP/config/$stale"; done
+for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123 .vesselstack.env.original .boat-chat.env.previous; do : > "$X_APP/config/$keep"; done
 xinstall "$X_APP/installer/install.sh" --config "$XENV" --dry-run >/dev/null
 test -e "$X_APP/config/.vesselstack.env.AbC123"
 xinstall "$X_APP/installer/install.sh" --config "$XENV" >/dev/null
-for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000; do
+for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000 .access-env.vesselstack.env.a_b3d9z_; do
     test ! -e "$X_APP/config/$stale" || { echo "stale temp $stale was not removed" >&2; exit 1; }
 done
-for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123; do
+for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123 .vesselstack.env.original .boat-chat.env.previous; do
     test -e "$X_APP/config/$keep" || { echo "$keep should not have been removed" >&2; exit 1; }
     rm -f "$X_APP/config/$keep"
 done

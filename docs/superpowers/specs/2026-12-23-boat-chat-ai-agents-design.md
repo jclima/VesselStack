@@ -473,3 +473,14 @@ Open the Control Panel, then Connect your AI, then Changes (3f9a1c2e)
 - Socket directory 0750 with Boat Chat's group, made by `ExecStartPre=+install`, not `RuntimeDirectory=`.
 - `origin.unstated` (known field names only) adds a warning line to the hashed card.
 - Residual risks: names are not proof of what a switch powers; a welded relay or wrong sensor is not detected; the count restarts after 5 minutes off; relay power-on state must be off.
+
+## Amendment (2026-12-30): owner-allowed heaters, 0.22.0
+
+This replaces the text above where it differs. The description for owners is
+[Allowed heaters](../../BOAT_CHAT.md#allowed-heaters).
+
+- `AGENT_WRITE_LIMITED_LOADS` is retired: accepted and ignored. No heater is allowed by default.
+- The write service keeps the list in `/var/lib/vesselstack-agent-write/allowed-heaters.json`, at most 12 entries, not in backups. There is no SQLite schema change.
+- New socket operations, root only: `heaters`, `allow_heater`, `disallow_heater`. In the Control Panel, allowing needs Secure app access or the boat computer, plus the passphrase. Stopping needs no passphrase.
+- Submit, approve, install and run-limit reset refuse a heater that is not allowed. The guard posts a positive permit only for an allowed switch whose device was matched in the last 15 minutes (checked about every 300 s), and sends off to a guarded heater that is not allowed.
+- The statement that heater proposals stay off until the checks pass is replaced by the list: the owner is asked to do the checks before allowing a real heater. Nothing has run on a real heater, switch, Pi or installed Home Assistant.

@@ -78,8 +78,8 @@ on the boat computer. **Display units** defaults to US customary. Both presets
 use knots for speed and nautical miles for distance.
 
 At the end, the installer prints the service addresses to use from another
-computer (Grafana, Home Assistant, and Boat Chat), how to sign in, and the SSH tunnel hint for the
-Control Panel (`ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER`).
+computer (Grafana, Home Assistant, and Boat Chat), the Control Panel address and how to sign in. For a
+panel limited to the boat computer it prints an SSH tunnel hint.
 
 When missing owner accounts are the only failed check, the installer exits
 with status `0`. "Installed. One step left." means you need to create owner
@@ -88,32 +88,28 @@ both are pending. [Finish those steps](GETTING_STARTED.md#finish-setup) and run
 `sudo vesselstackctl doctor`. This standalone check still fails for missing
 accounts. Other health check failures give installer status `3` after a retry.
 
-**Sign-in questions.** After a successful install or update the guided installer asks, when a terminal
-is available and neither `--yes` nor `--defaults` is used: "Set a Control Panel passphrase now?" and
-"Set a Boat Chat crew passphrase now?" (each typed twice with hidden input, up to three tries, policy
-errors are shown; Enter skips), then "Pair this phone/laptop with Boat Chat now?" (default no), which
-prints `vesselstackctl panel-link --for chat` with its QR code. Passphrases go to `vesselstackctl` on
-standard input only; they are never in arguments, environment variables or logs. Both setup wizards require a confirmed Control Panel passphrase of at least
-12 characters when you first choose boat-network access interactively. It is
-optional for local access. The Boat Chat passphrase is optional. The wizards
-hash passphrases with the same scrypt code and write only `CONTROL_PANEL_PASSPHRASE_HASH` / `BOAT_CHAT_PASSPHRASE_HASH`, which `install.sh`
-imports into the sign-in stores and then removes from the env file (never kept in `vesselstack.env`). Each
-is imported only when no passphrase is stored yet, so a re-install never overwrites one you changed later; a
-note says so and points to `sudo vesselstackctl passphrase set panel|chat`.
-Skipped or scripted installs can do it later: `sudo vesselstackctl passphrase set panel`,
-`sudo vesselstackctl passphrase set chat`, `sudo vesselstackctl panel-link [--for chat]`.
+**Sign-in.** A new boat uses easy sign-in: the Control Panel is on the boat network over unencrypted
+HTTP and one **boat code** opens it and Boat Chat. The setup wizards let you choose a code of at least 6
+characters (8 if only digits); leave it blank and the installer makes one and shows it, only when the output is a terminal.
+Otherwise run `sudo vesselstackctl passphrase set boat`. With `--set VESSELSTACK_ACCESS_MODE=strict`, or
+with Secure app access, the guided installer asks for a Control Panel passphrase (12 or more characters)
+and a Boat Chat crew passphrase, and offers a pairing link. Secrets go to `vesselstackctl` on standard
+input only, never in arguments, environment variables or logs. The wizards hash them with scrypt and
+write only `CONTROL_PANEL_PASSPHRASE_HASH` / `BOAT_CHAT_PASSPHRASE_HASH`, which `install.sh` imports into
+the sign-in stores and removes from the settings file. It never overwrites a stored one. See
+[Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
 
-The administration panel remains loopback-only unless explicitly changed. To
-make only that panel reachable on a trusted LAN, use
-`sudo vesselstackctl panel-access lan` (HTTP is unencrypted and a strict
-firewall may block it); restore the default with
-`sudo vesselstackctl panel-access local`. Add `--dry-run` to preview either
-change. The command requires the existing root-owned config files and a
-non-empty panel token, and restarts only the control-panel service.
+The installer also tries to install `avahi-daemon` so the `.local` name works. It skips this offline and
+never fails the installation over it.
 
-**First sign-in.** Run the tunnel command above on your own computer, open
-`http://127.0.0.1:8780`, and enter the Control Panel passphrase you chose (or use a pairing link from
-`sudo vesselstackctl panel-link`). No passphrase yet? `sudo vesselstackctl passphrase set panel`. The
+To limit the panel to the boat computer, use `sudo vesselstackctl panel-access local`; to share it
+again, `sudo vesselstackctl panel-access lan` (a strict firewall may block it). Add `--dry-run` to
+preview either change. The command requires the existing root-owned config files and a non-empty panel
+token, and restarts only the control-panel service.
+
+**First sign-in.** Open the printed address on the boat network and type the boat code. For a panel
+limited to the boat computer, run the tunnel command on your own computer and open
+`http://127.0.0.1:8780`. The
 long token remains as a fallback for scripts. Expand **Use the long token instead** before pasting it: `sudo grep '^CONTROL_PANEL_TOKEN='
 /opt/vesselstack/config/control-panel.env` (paste into **Control Panel token**, then **Unlock with token**). If you
 changed the panel port in Settings, use that number. See the
@@ -311,9 +307,10 @@ These images show the browser wizard (`--web-wizard`). The terminal questions ar
 
 The browser draft survives a refresh. Passphrases are never restored into a draft. If a required
 access value is missing, the wizard returns you to **Who can open it**. Choosing **Devices on your
-boat network** for Control Panel access requires a confirmed passphrase of at least 12 characters.
-The browser warns that this passphrase travels over plain HTTP, so use it only on a trusted boat
-network. **This computer only** keeps the SSH tunnel as the recommended default.
+boat network** for Control Panel access, the default, offers an optional boat code of at least 6
+characters (8 if only digits). The browser warns that it travels over plain HTTP, so use it only on a trusted boat
+network. **This computer only** needs an SSH tunnel from other devices. Secure app access requires a
+confirmed passphrase of at least 12 characters.
 
 When you rerun the interactive terminal wizard with `--base FILE`, existing network access is kept and you
 are not asked for another Control Panel passphrase. Non-interactive commands keep their existing
@@ -510,8 +507,8 @@ SSH tunnel), `dashboards` (recommended: Grafana, the Homepage front door and Boa
 InfluxDB, Prometheus and MQTT stay on the Pi) or `all` (also MQTT, InfluxDB and Prometheus,
 which has no login). Unattended: `--set LAN_ACCESS=dashboards`. Change it later with
 `sudo vesselstackctl lan [local|dashboards|all] [--dry-run]` (`all` needs `--yes`). The
-LAN presets leave the Control Panel setting unchanged; it remains loopback by default unless
-you explicitly use `vesselstackctl panel-access lan`. `local` also limits Home Assistant (8123) to the
+LAN presets leave the Control Panel setting unchanged. It is on the boat network in easy sign-in
+mode; `vesselstackctl panel-access local` limits it to the boat computer. `local` also limits Home Assistant (8123) to the
 Pi through a delimited `http:` block the installer manages in its `configuration.yaml` (it never
 touches an `http:` section you wrote yourself and prints the manual step instead). Signal K (3000)
 has no bind-address setting, so no preset restricts it; with `VESSELSTACK_FIREWALL_ENABLE=true` both the

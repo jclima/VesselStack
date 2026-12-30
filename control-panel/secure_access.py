@@ -357,6 +357,8 @@ def _cli(argv: list[str]) -> int:
             try:
                 install(candidate, "--start")
             except (OSError, subprocess.CalledProcessError):
+                # The failed attempt recorded strict sign-in; put back the mode the boat had.
+                child_env["VESSELSTACK_ACCESS_ROLLBACK"] = "1"
                 install(recovery, "--start")
                 recovery.unlink()
                 raise

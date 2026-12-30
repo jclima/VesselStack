@@ -250,6 +250,32 @@ class ConfigRegistryTests(unittest.TestCase):
             bad = root / "bad.env"; bad.write_text("BOAT_CHAT_PORT=70000\n")
             with self.assertRaises(ValueError): registry.load_effective_chat_endpoint(root, env={"BOAT_CHAT_ENV": str(bad)})
 
+    def test_installer_repair_ignores_only_the_file_it_rewrites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); (root / "config").mkdir()
+            chat = root / "config" / "boat-chat.env"
+            for text in ('BOAT_CHAT_HOST="0.0.0.0\n', "BOAT_CHAT_HOST=boat.local\nBOAT_CHAT_PORT=nope\n"):
+                chat.write_text(text)
+                with self.assertRaises(ValueError): registry.load_effective_chat_endpoint(root)
+                self.assertEqual(registry.load_effective_chat_endpoint(root, repairing=True)["port"], 8765)
+            bad = root / "bad.env"; bad.write_text("BOAT_CHAT_PORT=70000\n")
+            with self.assertRaises(ValueError):
+                registry.load_effective_chat_endpoint(root, env={"BOAT_CHAT_ENV": str(bad)}, repairing=True)
+
+    def test_installer_repair_reads_the_port_the_installer_will_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); (root / "config").mkdir()
+            chat = root / "config" / "boat-chat.env"
+            # The last assignment decides, also when it is refused or spaced: the installer writes 8765 then.
+            for last in ('BOAT_CHAT_PORT="9000', "BOAT_CHAT_PORT =9000", "export BOAT_CHAT_PORT = 9000",
+                         "BOAT_CHAT_PORT=nine thousand"):
+                chat.write_text("BOAT_CHAT_PORT=8799\n" + last + "\n")
+                self.assertEqual(registry.load_effective_chat_endpoint(root, repairing=True)["port"], 8765, last)
+            chat.write_bytes(b"BOAT_CHAT_PORT=8799\r\nBOAT_CHAT_HOST=127.0.0.1\r\nexport BOAT_CHAT_PORT=8800\r")
+            found = registry.load_effective_chat_endpoint(root, repairing=True)
+            self.assertEqual((found["host"], found["port"]), ("127.0.0.1", 8800))
+            with self.assertRaises(ValueError): registry.load_effective_chat_endpoint(root)
+
 
 class SharedEnvGrammarTests(unittest.TestCase):
     def read(self, text):

@@ -1,4 +1,4 @@
-const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},intent:'first-reading',accessMode:'custom',invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'127.0.0.1',SECURE_APP_ACCESS:'false'}};
+const state={secrets:{PANEL_PASSPHRASE:'',PANEL_PASSPHRASE2:'',CHAT_PASSPHRASE:'',CHAT_PASSPHRASE2:''},passphraseTyped:{panel:false,chat:false},intent:'first-reading',accessMode:'custom',invalidToken:false,step:0,system:null,sysStatus:'none',saving:false,done:null,advancedOpen:false,invalidSecret:null,fieldErrors:{},signalkChoiceTouched:false,signalkAutoSelected:false,values:{BOAT_NAME:'My Boat',BOAT_TYPE:'Motor vessel',BOAT_TIMEZONE:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',BOAT_UNITS:'us_customary',VESSELSTACK_USER:'boat',SIGNALK_MODE:'docker',SIGNALK_URL:'http://127.0.0.1:3000',SIGNALK_VESSELTWIN_PRELOAD:'true',SIGNALK_DATAPATH_AUTOCONFIG:'true',SOCKETCAN_ENABLE:'false',AIS_ENABLE:'false',VESSELSTACK_FIREWALL_ENABLE:'false',VESSELSTACK_UNTRUSTED_INTERFACE:'wlan0',LAN_ACCESS:'dashboards',CONTROL_PANEL_HOST:'0.0.0.0',SECURE_APP_ACCESS:'false'}};
 const SESSION_KEY = "vesselstack-wizard-v1";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -70,7 +70,7 @@ function restore() {
   if (["secure", "local", "custom"].includes(saved.accessMode)) state.accessMode = saved.accessMode;
   else state.accessMode = state.values.SECURE_APP_ACCESS === "true" ? "secure" : (state.values.CONTROL_PANEL_HOST === "127.0.0.1" && state.values.LAN_ACCESS === "local" ? "local" : "custom");
   state.passphraseTyped = { panel: saved.passphrases?.panel === true, chat: saved.passphrases?.chat === true };
-  if (state.step === pages.length - 1 && (needsPassphrase() || networkPanel() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
+  if (state.step === pages.length - 1 && (needsPassphrase() || state.values.SECURE_APP_ACCESS === 'true')) state.step = 2;
 }
 
 function needsPassphrase() {
@@ -196,7 +196,10 @@ function dataPage() {
 }
 
 function panelPassphrases(required) {
-  return `<p>${required ? 'Choose a Control Panel passphrase' : 'You can set a Control Panel passphrase'} with at least 12 characters.</p>
+  if (!required) return `<p>You can choose a boat code with at least 6 characters, or 8 if it is only digits. It opens the Control Panel and Boat Chat. Leave it blank and one is made for you and shown during installation.</p>
+    <div class="grid"><div>${pwField('PANEL_PASSPHRASE','Boat code')}</div>
+    <div>${pwField('PANEL_PASSPHRASE2','Repeat boat code')}</div></div>`;
+  return `<p>Choose a Control Panel passphrase with at least 12 characters.</p>
     <div class="grid"><div>${pwField('PANEL_PASSPHRASE','Control Panel passphrase',required)}</div>
     <div>${pwField('PANEL_PASSPHRASE2','Repeat Control Panel passphrase',required)}</div></div>`;
 }
@@ -210,7 +213,7 @@ function advancedSettings() {
     <p>Choose a different passphrase for Boat Chat with at least 8 characters.</p>
     <div class="grid"><div>${pwField('CHAT_PASSPHRASE','Boat Chat crew passphrase')}</div>
     <div>${pwField('CHAT_PASSPHRASE2','Repeat Boat Chat passphrase')}</div></div>
-    <p class="hint">For private access from another device, use an SSH tunnel. You can change passphrases later with <code>sudo vesselstackctl passphrase set panel</code> and <code>sudo vesselstackctl passphrase set chat</code>. The setup wizard never saves the text of your passphrases.</p>
+    <p class="hint">For private access from another device, use an SSH tunnel. You can change passphrases later with <code>sudo vesselstackctl passphrase set boat</code> and <code>sudo vesselstackctl passphrase set chat</code>. The setup wizard never saves the text of your passphrases.</p>
     ${managed ? `<h3>Signal K plugins</h3>
     ${checkChoice('SIGNALK_VESSELTWIN_PRELOAD','Include the VesselTwin for Signal K plugin, switched off.',"Nothing is sent until you pair it and turn sending on. VesselTwin keeps your boat's long-term record. You do not need a VesselTwin account to use VesselStack.")}
     ${checkChoice('SIGNALK_DATAPATH_AUTOCONFIG','Save readings for your history and dashboard','Let VesselStack connect Signal K to InfluxDB and set up your NMEA 2000 adapter if you selected one.')}
@@ -234,7 +237,7 @@ function advancedSettings() {
 
 function accessPage() {
   const v = state.values;
-  const required = networkPanel() || secureAccess();
+  const required = secureAccess();
   return `<h2 tabindex="-1">Who can open it</h2>
     <fieldset class="preset-choice"><legend>Primary access</legend>
       <label class="choice"><input type="radio" name="access-mode" value="secure"${state.accessMode==='secure'?' checked':''}><span><strong>Secure phone access</strong><span class="hint">Private HTTPS access on boat Wi-Fi, with certificate verification.</span></span></label>
@@ -243,8 +246,8 @@ function accessPage() {
     </fieldset>
     ${state.accessMode==='secure' ? '<p class="callout">Choose a passphrase below. After installation, scan the code on the boat computer to set up your device. Before trusting the certificate, compare its fingerprint with the one on the boat computer. Existing direct dashboard links will stop working. Clients using port 3000 on this computer will need a new connection. External Signal K servers stay unchanged.</p>' : ''}
     <div id="access-custom"${state.accessMode==='custom'?'':' hidden'}><span class="vh">Who should be able to reach the dashboards?</span>${accessChoice('CONTROL_PANEL_HOST','Control Panel access',[["127.0.0.1","This computer only"],["0.0.0.0","Boat network"]],v.CONTROL_PANEL_HOST)}${accessChoice('LAN_ACCESS','Dashboard access',[["local","This computer only"],["dashboards","Boat network"],["all","Boat network + data services"]],v.LAN_ACCESS)}</div>
-    ${secureAccess() ? panelPassphrases(true) : required ? `<p class="callout">A passphrase is required. Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(true)}`
-      : '<p class="hint">A passphrase is optional. You can add one under Advanced.</p>'}
+    ${secureAccess() ? panelPassphrases(true) : networkPanel() ? `<p class="callout">Your boat code travels unencrypted on the boat network. Use this option only on a network you trust. This shares the Control Panel on every connected network unless your firewall blocks access.</p>${panelPassphrases(false)}`
+      : '<p class="hint">A boat code is optional here. You can add one under Advanced.</p>'}
     ${needsPassphrase() ? `<div class="callout"><p>Enter your passphrases again after refreshing. Your other answers are saved.</p>
       ${!required || state.passphraseTyped.chat ? '<button type="button" id="skip-passphrases">Skip optional passphrases</button>' : ''}</div>` : ''}
     <p id="lan-note" class="hint${v.LAN_ACCESS==='all'?' warn':''}">${lanText()}</p>
@@ -449,18 +452,19 @@ function problem() {
   if (issue || state.step < 2) return issue;
   const c = state.secrets;
   for (const [key, name, min, required, reenter] of [
-    ["PANEL_PASSPHRASE", "Control Panel", 12, networkPanel() || secureAccess(), state.passphraseTyped.panel],
+    ["PANEL_PASSPHRASE", "Control Panel", secureAccess() ? 12 : 6, secureAccess(), state.passphraseTyped.panel],
     ["CHAT_PASSPHRASE", "Boat Chat", 8, false, state.passphraseTyped.chat],
   ]) {
     const value = c[key], repeat = c[key+"2"];
+    const what = key === "PANEL_PASSPHRASE" && !secureAccess() ? "boat code" : `${name} passphrase`;
     if (!required && !reenter && !value && !repeat) continue;
     state.invalidSecret = key;
-    if (!value && reenter) return `Enter your ${name} passphrase again after refreshing.`;
-    if (!value && required) return "Enter a Control Panel passphrase to allow access from your boat network.";
-    if ([...value].length < min || [...value].length > 256) return `Use ${min} to 256 characters for your ${name} passphrase.`;
+    if (!value && reenter) return `Enter your ${what} again after refreshing.`;
+    if (!value && required) return "Enter a Control Panel passphrase for secure phone access.";
+    if ([...value].length < min || [...value].length > 256) return `Use ${min} to 256 characters for your ${what}.`;
     if (value !== repeat) {
       state.invalidSecret = key+"2";
-      return `The two ${name} passphrases differ.`;
+      return `The two ${what} entries differ.`;
     }
   }
   if (c.PANEL_PASSPHRASE && c.PANEL_PASSPHRASE === c.CHAT_PASSPHRASE) return "Choose different passphrases for the Control Panel and Boat Chat.";
@@ -488,12 +492,12 @@ function showProgress() {
 
 function skipPassphrases() {
   for (const key of Object.keys(state.secrets)) {
-    if ((!networkPanel() && !secureAccess()) || key.startsWith("CHAT_")) state.secrets[key] = "";
+    if (!secureAccess() || key.startsWith("CHAT_")) state.secrets[key] = "";
   }
-  state.passphraseTyped = { panel: (networkPanel() || secureAccess()) && state.passphraseTyped.panel, chat: false };
+  state.passphraseTyped = { panel: secureAccess() && state.passphraseTyped.panel, chat: false };
   persist();
   draw();
-  document.querySelector(networkPanel() || secureAccess() ? "#PANEL_PASSPHRASE" : "#CONTROL_PANEL_HOST").focus();
+  document.querySelector(secureAccess() ? "#PANEL_PASSPHRASE" : "#CONTROL_PANEL_HOST").focus();
 }
 
 function draw() {

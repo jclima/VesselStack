@@ -143,14 +143,14 @@ class WizardTests(unittest.TestCase):
             self.assertTrue(field["when"](state), mode)
 
     def test_control_panel_access_defaults_and_lan_independence(self):
-        self.assertEqual(wizard.DEFAULTS["CONTROL_PANEL_HOST"], "127.0.0.1")
+        self.assertEqual(wizard.DEFAULTS["CONTROL_PANEL_HOST"], "0.0.0.0")
         for preset in wizard.LAN_PRESETS:
             values = wizard.DEFAULTS.copy()
             wizard.apply_settings(values, ["CONTROL_PANEL_HOST=0.0.0.0", f"LAN_ACCESS={preset}"])
             self.assertEqual(values["CONTROL_PANEL_HOST"], "0.0.0.0")
 
     def test_terminal_network_selection_warns_and_retries_required_panel_secret(self):
-        values = wizard.DEFAULTS.copy()
+        values = {**wizard.DEFAULTS, "VESSELSTACK_ACCESS_MODE": "strict", "CONTROL_PANEL_HOST": "127.0.0.1"}
         script = Scripted(["2", "", "-", "short", SignInPassphraseTests.PANEL, SignInPassphraseTests.PANEL], strict=True)
         session = wizard.Session(script.console(), values, {})
         self.assertIsNone(wizard.ask_field(session, wizard.FIELD_INDEX["CONTROL_PANEL_HOST"]))
@@ -163,7 +163,7 @@ class WizardTests(unittest.TestCase):
         self.assertNotIn(SignInPassphraseTests.PANEL, script.text)
 
     def test_terminal_network_selection_can_back_to_access_choice(self):
-        values = wizard.DEFAULTS.copy()
+        values = {**wizard.DEFAULTS, "VESSELSTACK_ACCESS_MODE": "strict", "CONTROL_PANEL_HOST": "127.0.0.1"}
         script = Scripted(["2", "b", "1"], strict=True)
         session = wizard.Session(script.console(), values, {})
         self.assertIsNone(wizard.ask_field(session, wizard.FIELD_INDEX["CONTROL_PANEL_HOST"]))
@@ -190,9 +190,10 @@ class WizardTests(unittest.TestCase):
             with self.assertRaises(ValueError): wizard.apply_settings(wizard.DEFAULTS.copy(), [f"CONTROL_PANEL_HOST={invalid}"])
 
     def test_network_control_panel_gate_handles_normalized_host_values(self):
-        self.assertTrue(wizard.panel_passphrase_required({"CONTROL_PANEL_HOST": " 0.0.0.0 "}))
+        values = {"CONTROL_PANEL_HOST": " 0.0.0.0 ", "VESSELSTACK_ACCESS_MODE": "strict"}
+        self.assertTrue(wizard.panel_passphrase_required(values))
         with self.assertRaisesRegex(ValueError, "passphrase is required"):
-            wizard.require_panel_passphrase({"CONTROL_PANEL_HOST": " 0.0.0.0 "}, typed=True)
+            wizard.require_panel_passphrase(values, typed=True)
 
     def test_component_membership_defaults_empty_and_canonicalizes(self):
         self.assertEqual(wizard.DEFAULTS["VESSELSTACK_DISABLED_COMPONENTS"], "")
@@ -281,7 +282,7 @@ class WizardHttpTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
 
     def test_network_control_panel_requires_typed_panel_passphrase(self):
-        values = {"CONTROL_PANEL_HOST": "0.0.0.0"}
+        values = {"CONTROL_PANEL_HOST": "0.0.0.0", "VESSELSTACK_ACCESS_MODE": "strict"}
         status, body = self.request("POST", "/api/save", {"values": values}, self.good())
         self.assertEqual(status, 400)
         self.assertIn(b"passphrase is required", body)
@@ -309,7 +310,7 @@ class WizardHttpTests(unittest.TestCase):
                 self.assertEqual(saved["BOAT_CHAT_HOST"], chat)
                 self.assertNotIn("LAN_ACCESS", saved)
                 self.assertNotIn("LAN_ACCESS", self.output.read_text())
-                self.assertEqual(saved["CONTROL_PANEL_HOST"], "127.0.0.1")
+                self.assertEqual(saved["CONTROL_PANEL_HOST"], "0.0.0.0")
 
     def test_lan_access_preset_overrides_explicit_binds_and_matches_the_cli_mapping(self):
         status, _ = self.request("POST", "/api/save", {"values": {
@@ -780,8 +781,8 @@ class CliWizardTests(unittest.TestCase):
             self.assertEqual(wizard.lan_preset_of(values), name)
             self.assertNotIn("LAN_ACCESS", values)
             self.assertNotIn("LAN_ACCESS", wizard.render(values))
-            # The control panel is in no preset: it stays on loopback, port untouched.
-            self.assertEqual((values["CONTROL_PANEL_HOST"], values["CONTROL_PANEL_PORT"]), ("127.0.0.1", "8780"))
+            # The control panel is in no preset: it keeps its default (the boat network), port untouched.
+            self.assertEqual((values["CONTROL_PANEL_HOST"], values["CONTROL_PANEL_PORT"]), ("0.0.0.0", "8780"))
         # The default answer is the recommended preset and equals the plain defaults.
         self.assertEqual(wizard.lan_preset_of(wizard.DEFAULTS), wizard.LAN_DEFAULT)
         self.assertEqual(wizard.LAN_DEFAULT, "dashboards")
@@ -865,7 +866,7 @@ class CliWizardTests(unittest.TestCase):
             self.assertIn("The firewall is ON and treats wlan0 as untrusted", result.stdout)
             saved = wizard.load_env(out)
             self.assertEqual((saved["VESSELSTACK_WEB_BIND_ADDRESS"], saved["VESSELSTACK_DATA_BIND_ADDRESS"], saved["BOAT_CHAT_HOST"], saved["CONTROL_PANEL_HOST"]),
-                             ("0.0.0.0", "0.0.0.0", "0.0.0.0", "127.0.0.1"))
+                             ("0.0.0.0", "0.0.0.0", "0.0.0.0", "0.0.0.0"))
             self.assertNotIn("LAN_ACCESS", out.read_text())
 
     def test_timezone_detection(self):

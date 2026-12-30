@@ -36,6 +36,8 @@ def stores_for(auth: Any, root: str | None = None, data: str | None = None) -> d
     panel_path = base / "config" / auth.STORE_NAME
     chat_path = data_dir / "boat-chat" / auth.CHAT_STORE_NAME
 
+    mode = os.environ.get(auth.ACCESS_MODE_KEY)
+
     def other_hash(path: Path):
         def read() -> str | None:
             try:
@@ -44,9 +46,9 @@ def stores_for(auth: Any, root: str | None = None, data: str | None = None) -> d
                 return None
         return read
     return {
-        "panel": auth.AuthStore(panel_path, differs_from=other_hash(chat_path),
+        "panel": auth.AuthStore(panel_path, access_mode=mode, differs_from=other_hash(chat_path),
                                 differs_message="Choose a passphrase different from the Boat Chat one."),
-        "chat": auth.AuthStore(chat_path, min_passphrase=auth.CHAT_MIN_PASSPHRASE_LENGTH, expose_role=True, inherit_owner=True,
+        "chat": auth.AuthStore(chat_path, access_mode=mode, min_passphrase=auth.CHAT_MIN_PASSPHRASE_LENGTH, expose_role=True, inherit_owner=True,
                                differs_from=other_hash(panel_path),
                                differs_message="Choose a passphrase different from the Control Panel one."),
     }
@@ -56,7 +58,10 @@ def usage() -> str:
     return (
         "Usage:\n"
         "  vesselstackctl passphrase set panel|chat [--stdin]\n"
+        "  vesselstackctl passphrase set boat [--stdin]   (easy sign-in mode: one boat code for the Control Panel and Boat Chat)\n"
         "  vesselstackctl passphrase clear panel|chat\n"
+        "  vesselstackctl passphrase generate boat   (easy sign-in mode: make a boat code when none is set; else exits 3)\n"
+        "  vesselstackctl passphrase sync boat       (give Boat Chat the current boat code; strict mode removes it there)\n"
         "  vesselstackctl passphrase set-hash panel|chat [--if-unset]   (scrypt hash line on stdin; used by the installer;\n"
         "                                       --if-unset stores it only when no passphrase exists, else exits 3)\n"
         "  vesselstackctl passphrase status [panel|chat]\n"
@@ -90,12 +95,22 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
         err.write(usage())
         return 2
     group, verb, rest = args[0], args[1], args[2:]
+    if (group, verb, rest) == ("addresses", "panel", []):
+        host, port = listener("panel")
+        for url in auth.pairing_urls("x", host, port)["urls"]:
+            out.write(url.split("/#", 1)[0] + "\n")
+        return 0
     try:
         stores = stores_for(auth)
         if group == "passphrase":
             return passphrase_command(auth, stores, verb, rest, stdin, out, err)
         if group == "devices":
             return devices_command(auth, stores, verb, rest, out, err)
+        if (group, verb, rest) == ("store", "check", []):
+            return store_check(auth, stores, err)
+    except KeyboardInterrupt:  # Ctrl-C at a passphrase prompt
+        err.write("\n")
+        return 130
     except auth.AuthError as exc:
         err.write(f"{exc}\n")
         return 1
@@ -104,6 +119,39 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
         return 1
     err.write(usage())
     return 2
+
+
+EXIT_DAMAGED = 4
+
+
+def store_check(auth: Any, stores: dict[str, Any], err: TextIO) -> int:
+    """``store check``: 4 when a sign-in file is damaged (names it, with the recovery), 1 when the Control Panel's
+    cannot be read for another reason, else 0. ``passphrase status`` reads a damaged file as empty."""
+    result = 0
+    for scope, store in stores.items():
+        if not store.path.parent.is_dir():
+            continue
+        try:
+            store.require_readable()
+        except auth.DamagedStore as exc:
+            err.write(f"The {NAMES[scope]} sign-in file is damaged ({exc}): {store.path}\n")
+            result = EXIT_DAMAGED
+        except (auth.StoreError, OSError) as exc:
+            # Boat Chat's file is changed by its own account, which may manage where this read cannot: it is
+            # named (a hard link, say, stops both), but does not fail the check.
+            if scope == "panel" or isinstance(exc, auth.StoreError):
+                err.write(f"Sign-in store problem: {store.path}: {exc}\n")
+            if scope == "panel":
+                result = result or 1
+    if result == EXIT_DAMAGED:
+        # The mode is the caller's: the boat's recorded one, or the one `access` is switching to.
+        advice = ("sudo vesselstackctl access easy\n" if stores["panel"].easy else
+                  "sudo vesselstackctl access strict\n(To use easy sign-in instead, not possible with Secure app access: "
+                  "sudo vesselstackctl access easy. It opens the Control Panel to the boat network over "
+                  "plain HTTP.)\n")
+        err.write("To recover, delete the damaged file named above (this removes its passphrase and signed-in devices), "
+                  "then run: " + advice)
+    return result
 
 
 def scope_ok(rest: list[str], err: TextIO, *, required: bool) -> bool:
@@ -116,6 +164,36 @@ def scope_ok(rest: list[str], err: TextIO, *, required: bool) -> bool:
 
 
 NAMES = {"panel": "Control Panel", "chat": "Boat Chat"}
+
+
+def sync_owner_code(stores: dict[str, Any]) -> int:
+    """Copy the Control Panel's passphrase hash into Boat Chat as the owner boat code (no plaintext needed).
+
+    Returns the number of Boat Chat devices signed out. An unset (or unreadable) panel store changes nothing;
+    removing the owner code is a separate, explicit ``set_owner_hash(None)``. In strict mode Boat Chat holds no
+    copy of the panel's hash, so a code it has is removed instead."""
+    chat = stores["chat"]
+    if not chat.easy:
+        return chat.set_owner_hash(None, revoke_devices=False) if chat.owner_code_set() else 0
+    encoded = stores["panel"].current_hash()
+    if encoded is None:
+        return 0
+    return stores["chat"].set_owner_hash(encoded, revoke_devices=stores["chat"].easy)
+
+
+def follow_panel_change(stores: dict[str, Any], out: TextIO, *, cleared: bool = False) -> None:
+    """After the panel passphrase changes, keep an owner code Boat Chat already has from going stale."""
+    chat = stores["chat"]
+    if not chat.owner_code_set():
+        return
+    try:
+        revoked = chat.set_owner_hash(None, revoke_devices=chat.easy) if cleared else sync_owner_code(stores)
+    except OSError as exc:
+        raise OSError(f"the Control Panel changed, but Boat Chat still has the old boat code: {exc}") from exc
+    except Exception as exc:
+        raise type(exc)(f"the Control Panel changed, but Boat Chat still has the old boat code: {exc}") from exc
+    done = "removed from Boat Chat too" if cleared or not chat.easy else "updated in Boat Chat"
+    out.write(f"The boat code was {done}; {revoked} Boat Chat device(s) signed out.\n")
 
 
 def listener(scope: str) -> tuple[str, int]:
@@ -200,7 +278,7 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
         store = stores[scope]
         if (group, verb) == ("pairing", "create"):
             code, expires = store.create_pairing(str(payload.get("role") or "access"), payload.get("label") or "",
-                                                 str(payload.get("binding") or ""))
+                                                 str(payload.get("binding") or ""), str(payload.get("ask") or ""))
             return reply({"ok": True, "code": code, "expires": expires})
         if (group, verb) == ("binding-key", "ensure"):
             return reply({"ok": True, "key": store.ensure_binding_key()})
@@ -208,6 +286,11 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
             extra = {"expect_hash": payload["expect_hash"]} if "expect_hash" in payload else {}
             keep = payload.get("keep_device")
             revoked = store.set_passphrase_hash(payload.get("hash"), keep_device=keep if isinstance(keep, str) else None, **extra)
+            return reply({"ok": True, "revoked": revoked})
+        if (group, verb) == ("owner-hash", "set") and scope == "chat" and "hash" in payload:
+            keep = payload.get("keep_device")
+            revoked = store.set_owner_hash(payload["hash"], revoke_devices=payload.get("revoke_devices") is not False,
+                                           keep_device=keep if isinstance(keep, str) else None)
             return reply({"ok": True, "revoked": revoked})
         if (group, verb) == ("passphrase", "clear"):
             return reply({"ok": True, "revoked": store.clear_passphrase()})
@@ -229,6 +312,28 @@ def json_command(auth: Any, stores: dict[str, Any], args: list[str], stdin: Text
         return reply({"ok": False, "kind": "store", "message": str(exc)}, 2)
 
 
+def boat_command(auth: Any, stores: dict[str, Any], verb: str, out: TextIO, err: TextIO) -> int:
+    """``passphrase generate|sync boat`` for the installer and ``vesselstackctl access``. ``generate`` is easy mode
+    only; in strict mode ``sync`` removes the owner code from Boat Chat."""
+    panel = stores["panel"]
+    if not panel.easy and verb != "sync":
+        err.write("The boat code is only used in easy sign-in mode. In strict mode use: passphrase set panel|chat\n")
+        return 1
+    if verb == "generate":
+        if panel.current_hash() is not None:
+            err.write("A boat code is already set; nothing was changed. To change it: vesselstackctl passphrase set boat\n")
+            return 3
+        code = auth.new_boat_code()
+        panel.set_passphrase(code, expect_hash=None)
+        # Shown before Boat Chat is updated: a failure there must not lose the only copy.
+        out.write(f"\nBoat code: {code}\nWrite it down. It opens the Control Panel and Boat Chat.\n"
+                  "Change it with: sudo vesselstackctl passphrase set boat\n\n")
+        out.flush()
+    if stores["chat"].path.parent.is_dir():
+        sync_owner_code(stores)
+    return 0
+
+
 def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[str], stdin: TextIO, out: TextIO, err: TextIO) -> int:
     if verb == "status":
         if not scope_ok(rest[:1], err, required=False) or len(rest) > 1:
@@ -237,33 +342,52 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
             out.write(f"{scope} passphrase: {'set' if stores[scope].passphrase_set() else 'not set'}\n")
             out.write(f"{scope} signed-in devices: {len(stores[scope].list_devices())}\n")
         return 0
+    if verb in ("generate", "sync"):
+        if rest != ["boat"]:
+            err.write(usage())
+            return 2
+        return boat_command(auth, stores, verb, out, err)
     if verb == "clear":
         if len(rest) != 1 or rest[0] not in SCOPES:
             err.write(usage())
             return 2
         revoked = stores[rest[0]].clear_passphrase()
         extra = " The long token still works." if rest[0] == "panel" else " The Access code still works."
+        if rest[0] == "chat" and stores["chat"].easy and stores["chat"].owner_code_set():
+            out.write(f"Boat Chat crew passphrase removed; {revoked} signed-in device(s) revoked. The owner's boat code still works.\n")
+            return 0
         out.write(f"{NAMES[rest[0]]} passphrase sign-in is off; {revoked} signed-in device(s) revoked.{extra}\n")
+        if rest[0] == "panel":
+            follow_panel_change(stores, out, cleared=True)
         return 0
     if verb == "set":
         flags = [item for item in rest if item.startswith("--")]
         positional = [item for item in rest if not item.startswith("--")]
-        if len(positional) != 1 or positional[0] not in SCOPES or any(flag != "--stdin" for flag in flags):
+        if len(positional) != 1 or positional[0] not in (*SCOPES, "boat") or any(flag != "--stdin" for flag in flags):
             err.write(usage())
             return 2
         scope = positional[0]
+        if scope == "boat" and not stores["panel"].easy:
+            err.write("The boat code is only used in easy sign-in mode. In strict mode use: passphrase set panel|chat\n")
+            return 1
+        name = "boat code" if scope == "boat" else f"{NAMES[scope]} passphrase"
         if flags:
             first = stdin.readline().rstrip("\r\n")
         else:
             if not stdin.isatty():
                 err.write("Refusing to read a passphrase from a pipe without --stdin.\n")
                 return 2
-            first = getpass.getpass(f"New {NAMES[scope]} passphrase: ")
+            first = getpass.getpass(f"New {name}: ")
             if getpass.getpass("Repeat it: ") != first:
-                err.write("The two passphrases differ; nothing was changed.\n")
+                err.write("The two entries differ; nothing was changed.\n" if scope == "boat" else
+                          "The two passphrases differ; nothing was changed.\n")
                 return 1
+        if scope == "boat":
+            return set_boat_code(auth, stores, first, out, err)
         revoked = stores[scope].set_passphrase(first)
         out.write(f"{NAMES[scope]} passphrase set; {revoked} previously signed-in device(s) revoked.\n")
+        if scope == "panel":
+            follow_panel_change(stores, out)
         return 0
     if verb == "set-hash":
         flags = [item for item in rest if item.startswith("--")]
@@ -281,9 +405,26 @@ def passphrase_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[
         else:
             revoked = stores[scope].set_passphrase_hash(hash_line)
         out.write(f"{NAMES[rest[0]]} passphrase set from a prepared hash; {revoked} previously signed-in device(s) revoked.\n")
+        if scope == "panel":
+            follow_panel_change(stores, out)
         return 0
     err.write(usage())
     return 2
+
+
+def set_boat_code(auth: Any, stores: dict[str, Any], code: str, out: TextIO, err: TextIO) -> int:
+    revoked = stores["panel"].set_passphrase(code)
+    out.write(f"Control Panel boat code set; {revoked} previously signed-in device(s) revoked.\n")
+    if not stores["chat"].path.parent.is_dir():
+        out.write("Boat Chat has no sign-in directory here, so only the Control Panel was changed.\n")
+        return 0
+    try:
+        revoked = sync_owner_code(stores)
+    except (auth.AuthError, auth.StoreError, OSError) as exc:
+        err.write(f"The Control Panel code changed, but Boat Chat was NOT updated: {exc}\nRun the same command again.\n")
+        return 1
+    out.write(f"The same code now opens Boat Chat; {revoked} Boat Chat device(s) signed out.\n")
+    return 0
 
 
 def devices_command(auth: Any, stores: dict[str, Any], verb: str, rest: list[str], out: TextIO, err: TextIO) -> int:

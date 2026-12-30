@@ -71,7 +71,10 @@ SETTINGS: dict[str, Setting] = {
     # Optional Node-RED (README "Node-RED (optional)"). Local-only (127.0.0.1) by default; it no longer follows VESSELSTACK_WEB_BIND_ADDRESS.
     "NODERED_ENABLE": _s("false", kind="boolean", component="nodered"), "NODERED_PORT": _s("1880", kind="port", minimum=1, maximum=65535, required=True, component="nodered"), "NODERED_BIND_ADDRESS": _s("127.0.0.1", component="nodered"),
     "NODERED_ADMIN_PASSWORD": _s("GENERATE", owner="installer", component="nodered"), "NODERED_ADMIN_PASSWORD_HASH": _s("GENERATE", owner="installer", component="nodered"), "NODERED_DASHBOARD_PASSWORD": _s("GENERATE", owner="installer", component="nodered"), "NODERED_DASHBOARD_PASSWORD_HASH": _s("GENERATE", owner="installer", component="nodered"), "NODERED_CREDENTIAL_SECRET": _s("GENERATE", owner="installer", component="nodered"),
-    "GRAFANA_PORT": _s("43000", kind="port", minimum=1, maximum=65535, required=True, component="grafana"), "HOMEPAGE_PORT": _s("80", kind="port", minimum=1, maximum=65535, required=True, component="homepage"), "PROMETHEUS_PORT": _s("9090", kind="port", minimum=1, maximum=65535, required=True, component="prometheus"), "PROMETHEUS_RETENTION": _s("30d", required=True), "VESSELSTACK_UNTRUSTED_INTERFACE": _s("wlan0"), "VESSELSTACK_FIREWALL_ENABLE": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_STRICT": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_TCP": _s("22", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_UDP": _s("", component="firewall"), "CONTROL_PANEL_HOST": _s("127.0.0.1", required=True, component="control-panel"), "CONTROL_PANEL_PORT": _s("8780", kind="port", minimum=1, maximum=65535, required=True, component="control-panel"),
+    "GRAFANA_PORT": _s("43000", kind="port", minimum=1, maximum=65535, required=True, component="grafana"), "HOMEPAGE_PORT": _s("80", kind="port", minimum=1, maximum=65535, required=True, component="homepage"), "PROMETHEUS_PORT": _s("9090", kind="port", minimum=1, maximum=65535, required=True, component="prometheus"), "PROMETHEUS_RETENTION": _s("30d", required=True), "VESSELSTACK_UNTRUSTED_INTERFACE": _s("wlan0"), "VESSELSTACK_FIREWALL_ENABLE": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_STRICT": _s("false", kind="boolean", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_TCP": _s("22", component="firewall"), "VESSELSTACK_FIREWALL_ALLOW_UDP": _s("", component="firewall"), "CONTROL_PANEL_HOST": _s("0.0.0.0", required=True, component="control-panel"), "CONTROL_PANEL_PORT": _s("8780", kind="port", minimum=1, maximum=65535, required=True, component="control-panel"),
+    # Sign-in mode. Blank means "not decided yet": install.sh makes a new boat easy, and the 0.22.0 migration decides
+    # for an existing one, so no default may be filled in ahead of it. Changed with `vesselstackctl access`.
+    "VESSELSTACK_ACCESS_MODE": _s("", enum=("easy", "strict")),
     "AGENT_WRITE_ENABLE": _s("false", kind="boolean"), "AGENT_WRITE_LIMITED_LOADS": _s("off", enum=("off", "on")), "DISPLAYS_ENABLE": _s("false", kind="boolean", component="displays-bridge"), "DISPLAYS_BRIDGE_MQTT_USERNAME": _s("vesselstack-bridge", required=True, component="displays-bridge"), "DISPLAYS_SIGNALK_TOKEN": _s(), "DISPLAYS_HA_TOKEN": _s(), "VESSELSTACK_DISABLED_COMPONENTS": _s(), "HOMEPAGE_ALLOWED_HOSTS": _s(), "HOMEPAGE_ALLOWED_HOSTS_EXTRA": _s(), "CONTROL_PANEL_PASSPHRASE_HASH": _s(owner="panel"), "BOAT_CHAT_PASSPHRASE_HASH": _s(owner="chat"),
     "VESSELSTACK_WATCHDOG": _s("auto", enum=("auto", "true", "false")), "VESSELSTACK_BACKUP_ALLOW_UNMOUNTED": _s("", enum=("", "true", "false")), "VESSELSTACK_DISK_WARN_PERCENT": _s("80", kind="number", minimum=1, maximum=100), "BOAT_CHAT_SHARE_IDENTITY": _s("false", kind="boolean", owner="chat"), "BOAT_CHAT_DAILY_TOKEN_BUDGET": _s("", kind="number", minimum=0, maximum=1000000000, owner="chat", component="boat-chat"), "VESSELSTACK_RESTORE_AT_BOOT": _s("rollback", enum=("rollback", "hold")), "VESSELSTACK_RESTORE_TIMEOUT": _s("2700", kind="number", minimum=0, maximum=86400), "VESSELSTACK_JOURNAL_MAX_USE": _s("200M", required=True),
     "VESSELSTACK_BACKUP_SCHEDULE": _s("off", enum=("off", "daily", "weekly")), "VESSELSTACK_BACKUP_TIME": _s("03:30", kind="time", required=True), "VESSELSTACK_BACKUP_KEEP": _s("2", kind="number", minimum=1, maximum=365, required=True), "VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK": _s("false", kind="boolean"),
@@ -186,6 +189,8 @@ def effective_chat_port(env: dict[str, Any] | None = None, override: dict[str, A
     return default
 
 _ENV_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+# Also `KEY =value`, which the grammar refuses: the installer still counts it as that key's last assignment.
+_ENV_SPACED_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
 def _env_lines(text):
@@ -201,26 +206,42 @@ def _env_lines(text):
         else:
             yield number, key, (records[0] if records else None), None
 
-def _read_env_file(path: Any) -> dict[str, str]:
+def _read_env_file(path: Any, *, skip_invalid: bool = False) -> dict[str, str]:
     """The allowed settings of an env file (shared env_file grammar, last assignment wins). A missing file gives {}.
-    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError, as before."""
+    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError. With skip_invalid
+    (a file the installer is about to rewrite) such a line unsets the earlier value and CRLF line endings are accepted."""
     allowed = {"VESSELSTACK_DATA", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT", "BOAT_CHAT_ENV"}
     values: dict[str, str] = {}
     try:
         with open(path, "rb") as handle: text = handle.read().decode("utf-8")
     except OSError: return values
+    if skip_invalid: text = re.sub(r"\r(?=\n|\Z)", "", text)
+    lines = text.split("\n")
     for number, key, record, error in _env_lines(text):
         if error is not None:
-            if key in allowed:
+            if skip_invalid:
+                found = _ENV_SPACED_KEY_RE.match(lines[number - 1])
+                if found: values.pop(found.group(1), None)
+            elif key in allowed:
                 detail = "; ".join(f"{code}: {hint}" for _, _, code, hint in error.errors)
                 raise ValueError(f"invalid env quoting in {path}: line {number}: {detail}") from None
         elif record is not None and record.key in allowed:
             values[record.key] = record.value
     return values
 
-def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dict[str, str] | None = None) -> dict[str, Any]:
+def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dict[str, str] | None = None,
+                                 repairing: bool = False) -> dict[str, Any]:
+    """repairing (the installer, which is about to rewrite config/boat-chat.env): an unusable Boat Chat address or port
+    in that one file counts as unset. A bad Settings-page override still raises."""
     base = _read_env_file(str(root) + "/config/vesselstack.env")
-    base.update(_read_env_file(str(root) + "/config/boat-chat.env"))
+    chat = _read_env_file(str(root) + "/config/boat-chat.env", skip_invalid=repairing)
+    if repairing:
+        for key in ("BOAT_CHAT_HOST", "BOAT_CHAT_PORT"):
+            try:
+                if chat.get(key): validate_value(key, chat[key])
+            except ValueError:
+                del chat[key]
+    base.update(chat)
     data_root = data or base.get("VESSELSTACK_DATA")
     explicit = (env or {}).get("BOAT_CHAT_ENV")
     if explicit:
@@ -233,9 +254,9 @@ def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dic
     return {"host": host, "port": port, "url": f"http://{host}:{port}"}
 
 def _main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("key", nargs="?"); parser.add_argument("--effective-chat-port", nargs=2, metavar=("BASE", "OVERRIDE")); parser.add_argument("--endpoint-root"); parser.add_argument("--core-components", action="store_true"); args = parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("key", nargs="?"); parser.add_argument("--effective-chat-port", nargs=2, metavar=("BASE", "OVERRIDE")); parser.add_argument("--endpoint-root"); parser.add_argument("--repairing", action="store_true"); parser.add_argument("--core-components", action="store_true"); args = parser.parse_args()
     if args.endpoint_root:
-        print(json.dumps(load_effective_chat_endpoint(args.endpoint_root, env=os.environ), sort_keys=True)); return 0
+        print(json.dumps(load_effective_chat_endpoint(args.endpoint_root, env=os.environ, repairing=args.repairing), sort_keys=True)); return 0
     if args.core_components:
         print("\n".join(CORE_COMPONENTS)); return 0
     if args.effective_chat_port:

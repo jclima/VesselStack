@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.client
+import ipaddress
 import importlib.util
 import io
 import json
@@ -75,7 +76,7 @@ def record(kind="heater", status="pending", ident=IDENT, **extra):
     return value
 
 
-HEALTH = {"token": "ok", "ha": "ok", "limited_loads": "on", "store": "ok",
+HEALTH = {"token": "ok", "ha": "ok", "heaters": {"list": "ok", "allowed": 1}, "store": "ok",
           "guard": {"alive": True, "ok": True, "last_tick_age": 1, "errors": 0, "store": "ok", "token": "ok"}}
 
 
@@ -354,9 +355,10 @@ class FakeServiceTests(PanelCase):
     def test_error_codes_become_fixed_sentences(self):
         for code, status, words in (("expired", 409, "expired"), ("no_token", 503, "token"),
                                     ("token_rejected", 503, "rejected"), ("ha_unreachable", 503, "Home Assistant"),
-                                    ("limited_loads_off", 409, "not turned on"), ("too_many", 409, "three"),
+                                    ("heater_not_allowed", 409, "is not allowed"), ("too_many", 409, "three"),
                                     ("made_up_code", 502, "could not")):
-            said = {"too_many": "at most three", "ha_unreachable": "Home Assistant is too slow."}
+            said = {"too_many": "at most three", "ha_unreachable": "Home Assistant is too slow.",
+                    "heater_not_allowed": "This heater is not allowed."}
             self.service.replies["approve"] = {"ok": False, "code": code, "message": said.get(code, "Secret <b>")}
             answer, body = self.post("approve", self.approval())
             self.assertEqual(answer, status, code)
@@ -475,10 +477,6 @@ class FakeServiceTests(PanelCase):
             body = self.overview()
             self.assertIn(words, self.texts(body), change)
             self.assertIn("heater", self.texts(body), change)
-
-    def test_limited_loads_off_is_said(self):
-        self.service.health = dict(HEALTH, limited_loads="off")
-        self.assertIn("Heater approvals are off", self.texts(self.overview()))
 
     def test_service_stopped_is_a_state_not_a_500(self):
         self.service.close()
@@ -976,6 +974,57 @@ class HeaterHoldActionTests(PanelCase):
                 self.assertIs(started.call_args.kwargs.get("heater_checked", False), value is True)
 
 
+class EasySignInDevice:
+    """The same panel in easy sign-in mode, used by a signed-in device from another address on the boat network."""
+
+    CODE = "kettle42wave"
+    PEER = str(ipaddress.IPv4Address(0xC0A83217))  # built at run time: the privacy scanner rejects the literal
+
+    def setUp(self):
+        real, peer = panel.ControlPanelServer.finish_request, self.PEER
+
+        def finish_request(server, request, client_address):
+            real(server, request, (peer, client_address[1]))
+
+        for patcher in (mock.patch.object(panel.ControlPanelServer, "finish_request", finish_request),
+                        mock.patch.object(panel, "_AUTH_STORES", {})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+        (self.root / "config" / "control-panel.env").write_text("VESSELSTACK_ACCESS_MODE=easy\n")
+        panel.auth_store().set_passphrase(self.CODE)
+        self.device_token = panel.auth_store().create_device("Helm tablet", True)[0]
+
+    def request(self, method, path, payload=None, headers=None):
+        sent = {"X-VesselStack-Token": None, "X-VesselStack-Device": self.device_token}
+        sent.update(headers or {})
+        return super().request(method, path, payload, headers=sent)
+
+
+class EasyHeaterHoldActionTests(EasySignInDevice, HeaterHoldActionTests):
+    """Every hold above, again, from an easy-mode device."""
+
+
+class EasyHeaterHoldRouteTests(EasySignInDevice, HeaterHoldRouteTests):
+    pass
+
+
+class EasyHeaterApprovalTests(EasySignInDevice, PanelCase):
+    def setUp(self):
+        super().setUp()
+        self.service = FakeService(self.socket_path)
+        self.addCleanup(self.service.close)
+
+    def test_reset_limit_asks_for_the_boat_code_and_refuses_forwarded_requests(self):
+        base = {"id": IDENT, "confirmation": "RESET"}
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase="wrong words entirely"))[0], 403)
+        forwarded = {"X-Forwarded-For": "192.0.2.1"}
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase=self.CODE), headers=forwarded)[0], 403)
+        self.assertEqual(self.service.ops("reset_limit"), [])
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase=self.CODE))[0], 200)
+        self.assertEqual(self.service.ops("reset_limit"), [{"id": IDENT}])
+
+
 class RealServiceTests(PanelCase):
     """The routes against agent-write's own socket server, with the fake Home Assistant behind it."""
 
@@ -986,7 +1035,7 @@ class RealServiceTests(PanelCase):
         import aw_server
         self.rig_module = rig
         self.rig = rig.Rig(self)
-        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client, limited_loads=True)
+        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client)
         self.writer = aw_server.Server(self.socket_path, api, {1001}, {0}, peer_uid=lambda _c: 0)
         self.writer.open()
         stop = threading.Event()

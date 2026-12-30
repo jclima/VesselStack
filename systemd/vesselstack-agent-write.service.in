@@ -14,7 +14,6 @@ Environment=AGENT_WRITE_HA_URL=@HA_URL@
 Environment=AGENT_WRITE_SOCKET=/run/vesselstack-agent-write/agent-write.sock
 Environment=AGENT_WRITE_SUBMIT_UIDS=@CHAT_UID@
 Environment=AGENT_WRITE_APPROVE_UIDS=0
-Environment=AGENT_WRITE_LIMITED_LOADS=@LIMITED_LOADS@
 LoadCredential=ha-token:@TOKEN_FILE@
 ExecStart=/usr/bin/python3 @VESSELSTACK_ROOT@/agent-write/server.py
 Restart=always

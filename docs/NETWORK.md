@@ -36,10 +36,12 @@ replaces the earlier advice to change the data bind address for displays.
 
 Optional Node-RED (`NODERED_BIND_ADDRESS`, port `NODERED_PORT`) defaults to `127.0.0.1` (this computer only) and does not follow the Grafana/Homepage column or `vesselstackctl lan`; `0.0.0.0` publishes it on the whole boat network over plain HTTP. The firewall always drops its port on the untrusted interface. Its editor can run code: use an SSH tunnel or Tailscale.
 
-The Control Panel (`CONTROL_PANEL_HOST`) defaults to `127.0.0.1` and is independent
-of every preset. Choose network access during setup or run
-`sudo vesselstackctl panel-access lan` to share only its administration listener;
-`panel-access local` returns it to loopback. The dashboard presets leave this choice
+The Control Panel (`CONTROL_PANEL_HOST`) is independent of every preset. In easy sign-in
+mode, the default, it is `0.0.0.0`: reachable from the boat network over unencrypted HTTP.
+Updating moves a loopback-only panel there too. Run `sudo vesselstackctl panel-access local`
+to limit it to the boat computer, and `panel-access lan` to share it again. A strict new
+install keeps `127.0.0.1`. See [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+The `.local` name needs `avahi-daemon`, which the installer tries to add. The dashboard presets leave this choice
 unchanged. `all` also opens
 Prometheus, which has **no login**, plus InfluxDB (token) and MQTT (password) to every
 device on the network; turn the firewall on and prefer Ethernet or a VPN as the way in.
@@ -164,8 +166,8 @@ data port `5011`, follow `VESSELSTACK_WEB_BIND_ADDRESS` too. At minimum:
   they must reach InfluxDB;
 - keep Home Assistant, Signal K, and Boat Chat off the public internet unless
   protected by an authenticated reverse proxy;
-- keep the root-privileged Control Panel loopback-only or behind a trusted VPN
-  and authenticated proxy;
+- never expose the root-privileged Control Panel to the internet. Easy mode opens it to the boat
+  network; use strict mode and `panel-access local`, or a trusted VPN, on networks you do not trust;
 - use ZeroTier, Tailscale, or WireGuard for remote access (VesselStack has optional Tailscale support,
   off by default: `sudo vesselstackctl remote enable`, see
   [Remote access with Tailscale](REFERENCE.md#remote-access-with-tailscale)). Tailscale reaches every service

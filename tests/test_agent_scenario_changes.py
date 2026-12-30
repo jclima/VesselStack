@@ -177,11 +177,31 @@ class OwnerRequestTests(Changes):
         self.assertEqual(1, len(self.client.submits))
         self.assertEqual("pending", experience["proposals"][0]["status"])
 
-    def test_heater_note_when_heaters_are_not_turned_on(self):
-        self.rig.service.limited_loads = False
-        with self.model(self.propose(), reply("anthropic", text="ok")):
+    def test_a_heater_that_is_not_allowed_shows_the_services_sentence_and_no_card(self):
+        sentence = ("That heater is not allowed on this boat, so nothing was proposed. The owner can allow it in "
+                    "the Control Panel, under Connect your AI, Changes, Allowed heaters. Boat Chat cannot allow it.")
+        self.rig.disallow()
+        with self.model(self.propose(), reply("anthropic", text="Done.")):
             _, _, experience = self.ask(REQUEST)
-        self.assertIn("cannot be approved", experience["proposals"][0]["note"])
+        self.assertEqual([{"outcome": "refused", "message": sentence}], experience["proposals"])
+        self.assertEqual([], self.rows())
+        self.assertIn(sentence, json.dumps(self.sent[1][1]))  # and the model is told the same
+
+    def test_the_tool_says_only_an_allowed_electric_heater_and_that_it_cannot_allow_one(self):
+        with self.model(reply("anthropic", text="ok")):
+            self.ask(REQUEST)
+        tool = next(t for t in self.sent[0][1]["tools"] if t["name"] == "propose_automation")
+        self.assertIn("electric and the owner has allowed it", tool["description"])
+        self.assertIn("You cannot allow a heater.", tool["description"])
+        self.assertNotIn("allow_heater", json.dumps(self.sent[0][1]["tools"]))
+
+    def test_no_boat_chat_code_names_an_allow_operation(self):
+        root = Path(__file__).resolve().parents[1] / "boat-chat"
+        for path in root.rglob("*"):
+            if path.is_file() and path.suffix in (".py", ".js"):
+                text = path.read_text(encoding="utf-8")
+                for name in ("allow_heater", "disallow_heater", "allow-heater", "limited_loads", "HEATERS_OFF"):
+                    self.assertNotIn(name, text, "%s in %s" % (name, path.name))
 
     def test_nothing_from_the_card_is_in_later_turns(self):
         history = app.sanitize_conversation_history([

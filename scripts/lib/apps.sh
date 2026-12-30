@@ -26,7 +26,7 @@ apps_node_red() {
         trap 'rm -f -- "$candidate"' EXIT
         cat "$ENV_FILE" > "$candidate"
         set_env_key "$candidate" NODERED_ENABLE "$enabled"
-        "$installer" --config "$candidate" --start
+        VESSELSTACK_PREUPDATE_BACKUP="$LAST_BACKUP_ARCHIVE" "$installer" --config "$candidate" --start
     )
 }
 

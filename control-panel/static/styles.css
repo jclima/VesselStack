@@ -405,6 +405,8 @@ details.sect>.body{padding:0 1.25rem 1.25rem}
 #add-phone-card{margin-bottom:0}
 #pair-result:not(:empty){margin-top:.8rem}
 #pair-result svg.qr{display:block;max-width:100%}
+#address-card{margin-top:1rem}
+#address-card a{overflow-wrap:anywhere}
 .apply-disclosure{margin-top:.8rem;max-width:34rem}
 .apply-disclosure>summary{display:inline-flex;align-items:center;min-height:44px;padding:.35rem .75rem;color:var(--sea);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:650}
 .apply-disclosure[open]>summary{border-color:var(--sea);background:var(--sea-soft)}

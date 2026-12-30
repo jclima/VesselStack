@@ -189,6 +189,8 @@ load_env_file() {
 # The ten component version settings come from the settings file (and explicit installer options) only. An
 # exported variable would win over --env-file in Docker Compose and would also hide that a file predates the
 # feature, so a value inherited from the caller (for example the Control Panel) is dropped before loading.
+# The sign-in mode likewise: an inherited value must not stand in for one the settings file does not have.
+unset VESSELSTACK_ACCESS_MODE
 COMPONENT_VERSION_KEYS=(SIGNALK_VERSION AIS_IMAGE NODERED_VERSION HOMEASSISTANT_VERSION INFLUXDB_VERSION GRAFANA_VERSION
                         PROMETHEUS_VERSION NODE_EXPORTER_VERSION MOSQUITTO_VERSION HOMEPAGE_VERSION)
 for component_key in "${COMPONENT_VERSION_KEYS[@]}"; do unset "$component_key"; done
@@ -367,7 +369,56 @@ unset HEIMDALL_PORT HEIMDALL_HTTPS_PORT
 : "${VESSELSTACK_FIREWALL_ALLOW_UDP=}"
 : "${CONTROL_PANEL_PASSPHRASE_HASH:=}"
 : "${BOAT_CHAT_PASSPHRASE_HASH:=}"
-: "${CONTROL_PANEL_HOST:=127.0.0.1}"
+# BEGIN access-mode
+# Sign-in mode (README "Sign-in mode") and the Control Panel address that goes with it.
+#   mode: the installed one, else the input, else easy on a new installation. An existing installation with
+#         neither stays blank here; scripts/migrations/0.22.0.sh decides it after the files are rendered.
+#         Secure app access always means strict. Change an installed mode with `vesselstackctl access`.
+#         VESSELSTACK_ACCESS_ROLLBACK=1 (a failed Secure app access activation) restores the input's mode.
+#   address: the input, else the installed one, else 0.0.0.0 for a new easy boat and 127.0.0.1 otherwise.
+access_installed_value() {
+    local file="$VESSELSTACK_ROOT/config/vesselstack.env"
+    python3 -I "$SCRIPT_DIR/common/env_file.py" get "$file" "$1"
+}
+access_stop() {
+    echo "ERROR: the installed settings file $VESSELSTACK_ROOT/config/vesselstack.env could not be read, so the sign-in mode is unknown. Nothing was changed." >&2
+    exit 1
+}
+: "${VESSELSTACK_ACCESS_MODE:=}"
+ACCESS_UPGRADE=0
+ACCESS_NEW=1
+ACCESS_TO_STRICT=0
+installed_access_mode=
+if [ -e "$VESSELSTACK_ROOT/config/vesselstack.env" ] || [ -L "$VESSELSTACK_ROOT/config/vesselstack.env" ]; then
+    ACCESS_NEW=0
+    [ -f "$VESSELSTACK_ROOT/config/vesselstack.env" ] || access_stop
+    installed_access_mode=$(access_installed_value VESSELSTACK_ACCESS_MODE) || access_stop
+    if [ -z "$installed_access_mode" ]; then
+        ACCESS_UPGRADE=1
+    elif [ "${VESSELSTACK_ACCESS_ROLLBACK:-}" != 1 ] || [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
+        if [ -n "$VESSELSTACK_ACCESS_MODE" ] && [ "$VESSELSTACK_ACCESS_MODE" != "$installed_access_mode" ]; then
+            echo "Note: the installed sign-in mode ($installed_access_mode) is kept. Change it with: sudo vesselstackctl access $VESSELSTACK_ACCESS_MODE" >&2
+        fi
+        VESSELSTACK_ACCESS_MODE=$installed_access_mode
+    fi
+    [ -n "${CONTROL_PANEL_HOST:-}" ] || CONTROL_PANEL_HOST=$(access_installed_value CONTROL_PANEL_HOST) || access_stop
+elif [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
+    VESSELSTACK_ACCESS_MODE=easy
+fi
+[ "${SECURE_APP_ACCESS:-false}" != true ] || VESSELSTACK_ACCESS_MODE=strict
+# Sign-ins made under easy sign-in (plain HTTP, 180 days) must not outlive it.
+# Any one installed file saying easy counts: an interrupted `access easy` can leave them disagreeing, and each
+# app reads its own file. A file that cannot be read counts too.
+if [ "$ACCESS_NEW" = 0 ] && [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
+    access_report=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/access_env.py" "$VESSELSTACK_ROOT/config/vesselstack.env" report) \
+        || access_report="vesselstack.env unreadable"
+    case "$access_report" in *" easy"*|*" unreadable"*) ACCESS_TO_STRICT=1 ;; esac
+fi
+if [ -z "${CONTROL_PANEL_HOST:-}" ]; then
+    CONTROL_PANEL_HOST=127.0.0.1
+    if [ "$ACCESS_NEW" = 1 ] && [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then CONTROL_PANEL_HOST=0.0.0.0; fi
+fi
+# END access-mode
 : "${CONTROL_PANEL_PORT:=8780}"
 # Whether the INPUT configuration really sets BOAT_CHAT_HOST: the installed vesselstack.env
 # never carries it (it lives in config/boat-chat.env), so a re-render from it must keep
@@ -399,10 +450,18 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 # Optional, only with Bluetooth: NET_ADMIN/NET_RAW so Home Assistant can reset a stuck adapter itself.
 : "${HOMEASSISTANT_BLUETOOTH_RECOVERY:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
+# Boat Chat's settings are read as UTF-8 below and by the apps: say which file is not, before anything changes.
+for boat_chat_file in "$VESSELSTACK_ROOT/config/boat-chat.env" "${VESSELSTACK_DATA:-}/boat-chat/boat-chat.env"; do
+    [ -f "$boat_chat_file" ] && [ -r "$boat_chat_file" ] || continue
+    python3 -I -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$boat_chat_file" 2>/dev/null || {
+        echo "ERROR: $boat_chat_file is not UTF-8 text (or cannot be read). Repair or restore it, then run the installer again. Nothing was changed." >&2
+        exit 1
+    }
+done
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
 if [ -z "${BOAT_CHAT_PORT_FROM_CONFIG:-}" ] && [ -r "$SOURCE_ROOT/common/config_registry.py" ]; then
-    BOAT_CHAT_PORT=$(python3 -I "$SOURCE_ROOT/common/config_registry.py" --endpoint-root "$VESSELSTACK_ROOT" 2>/dev/null | \
+    BOAT_CHAT_PORT=$(python3 -I "$SOURCE_ROOT/common/config_registry.py" --endpoint-root "$VESSELSTACK_ROOT" --repairing 2>/dev/null | \
         python3 -I -c 'import json,sys; print(json.load(sys.stdin)["port"])') || exit 1
 fi
 : "${VESSELSTACK_BACKUP:=/var/backups/vesselstack}"
@@ -879,7 +938,7 @@ fi
 # lifecycle lock on the actual install. An alternate system root stages
 # another machine's files and must not inspect this machine's sockets.
 if [ -z "$SYSTEM_ROOT" ]; then
-    python3 -B -I "$SOURCE_ROOT/common/port_plan.py" "$VESSELSTACK_ROOT" "$CONFIG_FILE"
+    python3 -B -I "$SOURCE_ROOT/common/port_plan.py" --repairing "$VESSELSTACK_ROOT" "$CONFIG_FILE"
 fi
 
 COMPOSE_PROFILES=()
@@ -1231,6 +1290,7 @@ VESSELSTACK_FIREWALL_ALLOW_TCP
 VESSELSTACK_FIREWALL_ALLOW_UDP
 CONTROL_PANEL_HOST
 CONTROL_PANEL_PORT
+VESSELSTACK_ACCESS_MODE
 TELEGRAM_ENABLE
 ALERTS_ENABLE
 REMOTE_ACCESS
@@ -1629,6 +1689,12 @@ secret_token_ok() {
     env_value_problem "$value" >/dev/null && return 1
     return 0
 }
+# last_assignment FILE KEY: the last line of FILE that assigns KEY (`export` allowed), or nothing. A service env file
+# is read one assignment at a time, so that an unrelated line the parser refuses does not hide a stored value.
+last_assignment() {
+    # A trailing CR (a file saved on Windows) is dropped: the parser refuses it, which would replace a kept token.
+    grep -aE "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -n 1 | sed 's/\r$//' || true
+}
 preserve_secret() {
     # $2 optionally names a fallback app env file. Those files are writable by
     # the service user: they are read by the safe parser (never executed) and a
@@ -1639,7 +1705,7 @@ preserve_secret() {
     fi
     kept=$(installed_value "$key") || exit 1
     if [ -z "$kept" ] && [ -n "$file" ] && [ -r "$file" ]; then
-        kept=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get "$file" "$key" 2>/dev/null) || kept=
+        kept=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(last_assignment "$file" "$key") "$key" 2>/dev/null) || kept=
         secret_token_ok "$kept" || kept=
     fi
     if [ -n "$kept" ]; then
@@ -1896,14 +1962,19 @@ fi
 # Remove temp files left in config/ by an earlier run that was killed between
 # creating and renaming an env file. Only the exact names new_env_temp creates
 # (.vesselstack.env.XXXXXX, .boat-chat.env.XXXXXX, .control-panel.env.XXXXXX with
-# six alphanumeric characters); nothing else is touched.
+# six alphanumeric characters) and the ones scripts/lib/access_env.py creates
+# (.access-env. before the file name, then eight of a-z, 0-9 or _); nothing else is
+# touched, so an owner's copy such as .vesselstack.env.original stays.
 remove_stale_env_temps() {
     local dir="$VESSELSTACK_ROOT/config" name file
     [ -d "$dir" ] || return 0
     for name in vesselstack.env boat-chat.env control-panel.env; do
-        for file in "$dir/.$name."??????; do
+        for file in "$dir/.$name."?????? "$dir/.access-env.$name."????????; do
             if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
-            [[ ${file##*/."$name".} =~ ^[A-Za-z0-9]{6}$ ]] || continue
+            case "${file##*/}" in
+                .access-env.*) [[ ${file##*."env".} =~ ^[abcdefghijklmnopqrstuvwxyz0123456789_]{8}$ ]] || continue ;;
+                *) [[ ${file##*/."$name".} =~ ^[A-Za-z0-9]{6}$ ]] || continue ;;
+            esac
             rm -f -- "$file"
         done
     done
@@ -2818,6 +2889,12 @@ while IFS= read -r key; do
 done <<< "$env_keys_text"
 # Same flush pattern as the recovery conf below: file before the rename, directory entry after it.
 sync -- "$vs_env_tmp" 2>/dev/null || sync
+# Recorded before the mode is: a run that stops after this rename reads "strict" next time, and the late
+# strict step still has to sign the easy devices out.
+if [ "$ACCESS_TO_STRICT" = 1 ]; then
+    : > "$VESSELSTACK_ROOT/config/.strict-signout-pending"
+    sync -- "$VESSELSTACK_ROOT/config/.strict-signout-pending" "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
+fi
 mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"
 sync -- "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
 # Optional Node-RED: data directory, settings.js (only when absent) and the root-only nodered.env
@@ -2836,9 +2913,11 @@ fi
 # Tokens as installed before this run, to notice a rotation afterwards (plain text compare, never evaluated;
 # the app env files are writable by the service user).
 previous_env_value() {
-    local value
-    value=$(sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1) || value=
-    value=${value#[\'\"]}; value=${value%[\'\"]}
+    local line value
+    line=$(last_assignment "$1" "$2")
+    # printf is a shell builtin, so the value never appears on a command line.
+    value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$line") "$2" 2>/dev/null) || {
+        value=${line#*=}; value=${value#[\'\"]}; value=${value%[\'\"]}; }
     printf '%s' "$value"
 }
 PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS=$(previous_env_value "$VESSELSTACK_ROOT/config/control-panel.env" CONTROL_PANEL_ALLOWED_HOSTS)
@@ -2861,23 +2940,88 @@ for key in BOAT_NAME BOAT_TIMEZONE VESSELSTACK_VERSION BOAT_CHAT_SETTINGS_TOKEN 
     ALERTS_ENABLE ALERT_TELEGRAM_CHAT_IDS ALERT_BATTERY_LOW_V ALERT_BILGE_ENTITY ALERT_SHORE_POWER_ENTITY \
     ALERT_HEARTBEAT_URL ALERT_REPEAT_MINUTES ALERT_STALE_DATA_MINUTES VESSELSTACK_BACKUP_SCHEDULE \
     SIGNALK_MODE SIGNALK_DATAPATH_AUTOCONFIG SIGNALK_MARINE_BUNDLE VESSELSTACK_DISABLED_COMPONENTS SOCKETCAN_ENABLE DISPLAYS_ENABLE \
-    AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS; do
+    AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS VESSELSTACK_ACCESS_MODE; do
     sed -i "/^${key}=/d" "$boat_chat_temp"
 done
+# The mode line also in the other spellings the apps read (`export`, spaces): a leftover one reads as unreadable,
+# which would sign every device out at every install.
+sed -i -E "/^[[:space:]]*(export[[:space:]]+)?VESSELSTACK_ACCESS_MODE[[:space:]]*=/d" "$boat_chat_temp"
+# systemd's EnvironmentFile ignores `export KEY=` lines, so these three are read with the project's parser and written
+# back as one plain line each. An address that cannot be used becomes 127.0.0.1, never the whole network.
+# chat_line_value KEY LINE: prints the value of one assignment line; fails when it cannot be used.
+chat_line_value() {
+    local key=$1 line=${2%$'\r'} value
+    # systemd accepts `KEY =value`, but not after `export`.
+    if [ "$key" = BOAT_CHAT_HOST ] && [[ $line =~ ^([[:space:]]*$key)[[:space:]]+(=.*)$ ]]; then
+        line=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+    fi
+    value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$line") "$key" 2>/dev/null) || return 1
+    ! env_value_problem "$value" >/dev/null || return 1
+    # An empty value keeps its meaning (the app's default).
+    if [ -n "$value" ]; then
+        case "$key" in
+            BOAT_CHAT_HOST)
+                python3 -I -c 'import ipaddress, sys; sys.exit(ipaddress.ip_address(sys.argv[1]).version != 4)' \
+                    "$value" 2>/dev/null || return 1 ;;
+            BOAT_CHAT_PORT)
+                [[ $value =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= 1 && 10#$value <= 65535 )) || return 1 ;;
+        esac
+    fi
+    printf '%s' "$value"
+}
+CHAT_SHARE_ADVICE="To share it on the boat network again: sudo vesselstackctl lan dashboards (this also shares the Home page, Grafana and Home Assistant, and limits MQTT, InfluxDB and Prometheus to this computer, which could cut off a display that uses MQTT). Preview first: sudo vesselstackctl lan dashboards --dry-run"
+[ -z "$(tail -c 1 "$boat_chat_temp")" ] || echo >> "$boat_chat_temp"
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
     key_given=${!key+x}
     [ "$key" != BOAT_CHAT_HOST ] || key_given=$BOAT_CHAT_HOST_FROM_CONFIG
     [ "$key" != BOAT_CHAT_PORT ] || key_given=$BOAT_CHAT_PORT_FROM_CONFIG
+    case "$key" in
+        BOAT_CHAT_PROVIDER) chat_default=local ;;
+        BOAT_CHAT_HOST) chat_default=0.0.0.0 ;;
+        BOAT_CHAT_PORT) chat_default=8765 ;;
+    esac
+    assignment="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*="
     if [ -n "$key_given" ]; then
-        sed -i "/^${key}=/d" "$boat_chat_temp"
-        env_line "$key" "${!key}" >> "$boat_chat_temp"
-    elif ! grep -q "^${key}=" "$boat_chat_temp"; then
-        case "$key" in
-            BOAT_CHAT_PROVIDER) env_line "$key" local >> "$boat_chat_temp" ;;
-            BOAT_CHAT_HOST) env_line "$key" 0.0.0.0 >> "$boat_chat_temp" ;;
-            BOAT_CHAT_PORT) env_line "$key" 8765 >> "$boat_chat_temp" ;;
-        esac
+        chat_value=${!key}
+    else
+        chat_line=$(grep -aE "$assignment" "$boat_chat_temp" | tail -n 1 || true)
+        chat_value=$chat_default
+        if [ -n "$chat_line" ]; then
+            chat_usable=1
+            chat_conflict=0
+            chat_value=$(chat_line_value "$key" "$chat_line") || chat_usable=0
+            # The service used the last line without `export`; the last line in any spelling may say otherwise.
+            if [ "$key" = BOAT_CHAT_HOST ]; then
+                plain_line=$(grep -aE "^[[:space:]]*${key}[[:space:]]*=" "$boat_chat_temp" | tail -n 1 || true)
+                if [ -n "$plain_line" ]; then
+                    if ! plain_value=$(chat_line_value "$key" "$plain_line"); then
+                        chat_usable=0
+                    elif [ "$chat_usable" = 1 ] && [ "$plain_value" != "$chat_value" ]; then
+                        if python3 -I -c 'import ipaddress, sys; sys.exit(not any(a and ipaddress.ip_address(a).is_loopback for a in sys.argv[1:]))' \
+                            "$plain_value" "$chat_value"; then
+                            chat_conflict=1
+                        else
+                            chat_value=$plain_value
+                        fi
+                    fi
+                fi
+            fi
+            if [ "$chat_conflict" = 1 ]; then
+                chat_value=127.0.0.1
+                echo "WARNING: $VESSELSTACK_ROOT/config/boat-chat.env holds two different addresses for $key, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). $CHAT_SHARE_ADVICE" >&2
+            elif [ "$chat_usable" = 0 ]; then
+                chat_value=$chat_default
+                if [ "$key" = BOAT_CHAT_HOST ]; then
+                    chat_value=127.0.0.1
+                    echo "WARNING: BOAT_CHAT_HOST in $VESSELSTACK_ROOT/config/boat-chat.env is not a usable IPv4 address line, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). $CHAT_SHARE_ADVICE" >&2
+                else
+                    echo "WARNING: $key in $VESSELSTACK_ROOT/config/boat-chat.env could not be used, so it was set to the default, $chat_default." >&2
+                fi
+            fi
+        fi
     fi
+    sed -i -E "/$assignment/d" "$boat_chat_temp"
+    env_line "$key" "$chat_value" >> "$boat_chat_temp"
 done
 {
     env_line BOAT_NAME "$BOAT_NAME"
@@ -2918,6 +3062,7 @@ done
     env_line VESSELSTACK_DISABLED_COMPONENTS "$VESSELSTACK_DISABLED_COMPONENTS"
     env_line SOCKETCAN_ENABLE "$SOCKETCAN_ENABLE"
     env_line DISPLAYS_ENABLE "$DISPLAYS_ENABLE"
+    env_line VESSELSTACK_ACCESS_MODE "$VESSELSTACK_ACCESS_MODE"
 } >> "$boat_chat_temp"
 chown "$VESSELSTACK_USER:$VESSELSTACK_USER" "$boat_chat_temp"
 mv -f -- "$boat_chat_temp" "$VESSELSTACK_ROOT/config/boat-chat.env"
@@ -2927,6 +3072,7 @@ new_env_temp control-panel.env; control_panel_temp=$NEW_ENV_TEMP
     env_line CONTROL_PANEL_HOST "$CONTROL_PANEL_HOST"
     env_line CONTROL_PANEL_PORT "$CONTROL_PANEL_PORT"
     env_line CONTROL_PANEL_TOKEN "$CONTROL_PANEL_TOKEN"
+    env_line VESSELSTACK_ACCESS_MODE "$VESSELSTACK_ACCESS_MODE"
     # Written by `vesselstackctl remote enable` (the tailnet name); kept across reinstalls and updates.
     [ -z "$PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS" ] || env_line CONTROL_PANEL_ALLOWED_HOSTS "$PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS"
 } >> "$control_panel_temp"
@@ -2990,7 +3136,7 @@ scrub_signin_hash() {
 import_signin_hash() {
     local key=$1 scope=$2 label=$3 hash=${!1:-} status=0
     [ -n "$hash" ] || return 0
-    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" \
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" VESSELSTACK_ACCESS_MODE="$VESSELSTACK_ACCESS_MODE" \
         python3 -I "$VESSELSTACK_ROOT/common/vesselstack_authctl.py" passphrase set-hash "$scope" --if-unset <<<"$hash" >/dev/null 2>&1 || status=$?
     case $status in
         0) echo "$label passphrase from the wizard stored (hash only)."; scrub_signin_hash "$key" ;;
@@ -3107,9 +3253,12 @@ sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@HA_URL@|$agent_write_url|g" \
     -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
     -e "s|@CHAT_GROUP@|$(id -gn "$VESSELSTACK_USER")|g" \
-    -e "s|@LIMITED_LOADS@|$AGENT_WRITE_LIMITED_LOADS|g" \
     "$SCRIPT_DIR/systemd/vesselstack-agent-write.service.in" > "$SYSTEMD_DIR/vesselstack-agent-write.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-write.service"
+# Retired: still accepted in vesselstack.env, and read by nothing.
+if [ "$AGENT_WRITE_LIMITED_LOADS" = on ]; then
+    echo "AGENT_WRITE_LIMITED_LOADS is no longer used. No heater is allowed until you choose it in the Control Panel, under Connect your AI, Changes, Allowed heaters. A heater automation that already exists gets no permit until you allow its heater. Check every heater that has one."
+fi
 # END agent-write unit
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-control-panel.service.in" \
@@ -3335,6 +3484,10 @@ compose config --quiet
 # Everything rendered and validated: record the new schema version last.
 "$SCRIPT_DIR/scripts/migrate.sh" "$VESSELSTACK_ROOT/config/vesselstack.env" \
     "$(<"$SCRIPT_DIR/VERSION")"
+# A boat still without a sign-in mode (VERSION below 0.22.0, so migrate.sh ran no such step) gets it now.
+"$SCRIPT_DIR/scripts/migrations/0.22.0.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
+VESSELSTACK_ACCESS_MODE=$(access_installed_value VESSELSTACK_ACCESS_MODE)
+CONTROL_PANEL_HOST=$(access_installed_value CONTROL_PANEL_HOST)
 
 if [ "$SIGNALK_MODE" = native ]; then
     "$SCRIPT_DIR/scripts/install-signalk-native.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
@@ -3665,10 +3818,34 @@ PY_GATEWAY
         -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \
         "$gateway_builder" go build -trimpath -o /out/vesselstack-gateway main.go
 else
-    echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
+    case "$CONTROL_PANEL_HOST" in
+        127.*) echo "Control panel (this computer only): http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT" ;;
+        *)
+            echo "Control panel:"
+            env VS_PANEL_HOST="$CONTROL_PANEL_HOST" VS_PANEL_PORT="$CONTROL_PANEL_PORT" \
+                python3 -I -B "$VESSELSTACK_ROOT/common/vesselstack_authctl.py" addresses panel </dev/null | sed 's/^/  /' || true ;;
+    esac
 fi
 VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/installer/scripts/secure-app-gateway.sh" \
     "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config/vesselstack.env"
+
+# shellcheck source=scripts/lib/access-mode.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/scripts/lib/access-mode.sh"
+if [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
+    if ! vs_strict_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA"; then
+        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Follow any step named above, then retry the same install command." >&2
+        exit 1
+    fi
+fi
+if [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then
+    vs_mdns_step "$OFFLINE" "$SYSTEM_ROOT"
+    if ! vs_easy_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$ACCESS_UPGRADE" \
+        "$CONTROL_PANEL_HOST" "$CONTROL_PANEL_PORT"; then
+        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Follow any step named above, then retry the same install command." >&2
+        exit 1
+    fi
+fi
 
 # With InfluxDB failed the run is unfinished: the marker stays and the script fails at the end.
 if [ "$influx_failed" -eq 0 ]; then

@@ -2,6 +2,14 @@
 (() => {
   const TAG = 'vesselstack-boat-chat';
   const API_PATH = '/api/vesselstack_boat_chat/ask';
+  const STATUS_PATH = '/api/vesselstack_boat_chat/status';
+  const SIGN_IN_PATH = '/api/vesselstack_boat_chat/signin';
+  const SIGN_OUT_PATH = '/api/vesselstack_boat_chat/signout';
+  const DEVICE_HEADER = 'X-Boat-Chat-Device';
+  const STORAGE_PREFIX = 'vesselstack-boat-chat:device:';
+  const SECURE_NOTICE = 'Boat Chat access codes require a secure Home Assistant connection, or HTTP on this computer.';
+  // The installer's access code: 64 hex characters. Never a boat code, so it is not sent.
+  const ACCESS_CODE_SHAPE = /^[0-9a-f]{64}$/i;
 
   const loopbackHost = (hostname) => {
     const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
@@ -16,6 +24,10 @@
       this._hass = null;
       this._userKey = null;
       this._code = '';
+      // Sign-in mode: null before the first check, then 'easy', 'strict' or 'unknown' (check failed).
+      this._mode = null;
+      this._probe = null;
+      this._device = '';
       this._conversationId = this._randomConversationId();
       this._requestId = 0;
       this._mounted = false;
@@ -27,7 +39,11 @@
       this._userKey = value && value.user
         ? (value.user.id || value.user.name || value.user.email || null)
         : null;
-      if (oldKey !== this._userKey) this._lock();
+      if (oldKey !== this._userKey) {
+        // Memory only: a stored sign-in belongs to its user and survives page loads.
+        this._reset(oldKey === null ? '' : 'Boat Chat is locked.');
+        if (this._mounted) this._refreshMode();
+      }
     }
 
     get hass() { return this._hass; }
@@ -36,12 +52,14 @@
       if (this._mounted) return;
       this._mounted = true;
       this._render();
+      this._refreshMode();
     }
 
     disconnectedCallback() {
       this._mounted = false;
       this._requestId += 1;
       this._code = '';
+      this._device = '';
       this._conversationId = this._randomConversationId();
       if (this._els) {
         this._els.code.value = '';
@@ -105,6 +123,7 @@
             <div class="access">
               <label for="access-code">Boat Chat access code</label>
               <input id="access-code" type="password" autocomplete="off" spellcheck="false" inputmode="text">
+              <p class="subtle unencrypted" hidden>Easy sign-in is not encrypted: what you type here travels in the clear over boat Wi-Fi.</p>
             </div>
             <label for="question">Your question</label>
             <textarea id="question" maxlength="2000" placeholder="How are the batteries looking?" aria-describedby="loading"></textarea>
@@ -115,6 +134,7 @@
       this._els = {
         conversation: this.shadowRoot.querySelector('.conversation'), notice: this.shadowRoot.querySelector('.notice'),
         access: this.shadowRoot.querySelector('.access'), code: this.shadowRoot.querySelector('#access-code'),
+        codeLabel: this.shadowRoot.querySelector('label[for="access-code"]'), unencrypted: this.shadowRoot.querySelector('.unencrypted'),
         question: this.shadowRoot.querySelector('#question'), ask: this.shadowRoot.querySelector('.ask'),
         clear: this.shadowRoot.querySelector('.clear'), lock: this.shadowRoot.querySelector('.lock'), loading: this.shadowRoot.querySelector('#loading')
       };
@@ -126,8 +146,9 @@
       this._els.question.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') this._ask(); });
       if (!this._safeToSendCode()) {
         this._els.code.disabled = true;
-        this._setNotice('Boat Chat access codes require a secure Home Assistant connection, or HTTP on this computer.', '');
+        this._setNotice(SECURE_NOTICE, '');
       }
+      this._applyMode();
     }
 
     _setNotice(text, kind) { this._els.notice.textContent = text || ''; this._els.notice.dataset.kind = kind || ''; }
@@ -151,8 +172,18 @@
     }
 
     _lock() {
+      const easy = this._mode === 'easy';
+      // Also with the mode unknown (Boat Chat down): signing out must not leave the token behind.
+      const device = this._device || this._readDevice();
+      this._removeDevice();
+      this._reset(easy ? 'Signed out of Boat Chat.' : 'Boat Chat is locked.');
+      if (device) this._revoke(device);
+    }
+
+    _reset(notice) {
       this._requestId += 1;
       this._code = '';
+      this._device = '';
       this._conversationId = this._randomConversationId();
       if (!this._els) return;
       this._els.code.value = '';
@@ -161,7 +192,85 @@
       this._els.question.value = '';
       this._els.loading.textContent = '';
       this._els.ask.disabled = false;
-      this._setNotice('Boat Chat is locked.', 'info');
+      this._setNotice(notice, 'info');
+    }
+
+    _storageKey() {
+      const id = this._hass && this._hass.user && this._hass.user.id;
+      return id ? STORAGE_PREFIX + id : null;
+    }
+
+    _readDevice() {
+      const key = this._storageKey();
+      try { return (key && globalThis.localStorage.getItem(key)) || ''; } catch (error) { return ''; }
+    }
+
+    _saveDevice(device) {
+      this._device = device;
+      const key = this._storageKey();
+      // Without storage the sign-in lasts until the panel is left.
+      try { if (key) globalThis.localStorage.setItem(key, device); } catch (error) { /* keep in memory */ }
+    }
+
+    _removeDevice(only) {
+      if (!only || this._device === only) this._device = '';
+      const key = this._storageKey();
+      // ``only``: leave a newer sign-in made in another tab alone.
+      try { if (key && (!only || globalThis.localStorage.getItem(key) === only)) globalThis.localStorage.removeItem(key); }
+      catch (error) { /* nothing was stored */ }
+    }
+
+    _revoke(device) {
+      try {
+        Promise.resolve(this._hass.fetchWithAuth(SIGN_OUT_PATH, { method:'POST', headers:{ [DEVICE_HEADER]:device } })).catch(() => {});
+      } catch (error) { /* best effort: the token is already gone from this browser */ }
+    }
+
+    _refreshMode() {
+      if (!this._hass || typeof this._hass.fetchWithAuth !== 'function') return Promise.resolve('unknown');
+      const userKey = this._userKey;
+      const probe = (async () => {
+        let mode = 'unknown';
+        try {
+          const response = await this._hass.fetchWithAuth(STATUS_PATH);
+          const data = response.ok ? await response.json() : null;
+          if (data && (data.mode === 'easy' || data.mode === 'strict')) mode = data.mode;
+        } catch (error) { /* unknown */ }
+        if (userKey === this._userKey) this._setMode(mode);
+        return mode;
+      })();
+      this._probe = probe;
+      probe.finally(() => { if (this._probe === probe) this._probe = null; });
+      return probe;
+    }
+
+    _setMode(mode) {
+      // A failed check never changes a known mode and never drops a stored sign-in.
+      if (mode === 'unknown') { if (this._mode === null) this._mode = mode; return; }
+      const wasEasy = this._mode === 'easy';
+      this._mode = mode;
+      if (mode === 'easy') this._device = this._device || this._readDevice();
+      else {
+        this._removeDevice(); // strict sign-in signed every device out
+        if (wasEasy && this._els) { this._els.code.value = ''; this._els.access.hidden = false; }
+      }
+      this._applyMode();
+    }
+
+    _applyMode() {
+      if (!this._els || (this._mode !== 'easy' && this._mode !== 'strict')) return;
+      const easy = this._mode === 'easy';
+      const safe = this._safeToSendCode();
+      if (this._els.codeLabel) this._els.codeLabel.textContent = easy ? 'Boat code' : 'Boat Chat access code';
+      if (this._els.unencrypted) this._els.unencrypted.hidden = !easy || safe;
+      this._els.lock.textContent = easy ? 'Sign out' : 'Lock';
+      this._els.code.disabled = !easy && !safe;
+      if (easy) {
+        this._els.access.hidden = Boolean(this._device);
+        if (this._els.notice.textContent === SECURE_NOTICE) this._setNotice('', ''); // strict-only warning
+      } else if (!safe) {
+        this._setNotice(SECURE_NOTICE, '');
+      }
     }
 
     _appendMessage(role, text, answeredAt, evidence) {
@@ -210,6 +319,14 @@
       if (!this._hass || typeof this._hass.fetchWithAuth !== 'function') { this._setNotice('Home Assistant is not ready.', ''); return; }
       const message = this._els.question.value.trim();
       if (!message) { this._setNotice('Enter a question first.', ''); this._els.question.focus(); return; }
+      if (this._probe || this._mode === 'unknown') {
+        const waiting = this._requestId;
+        this._els.ask.disabled = true;
+        await (this._probe || this._refreshMode());
+        if (waiting !== this._requestId) return;
+        this._els.ask.disabled = false;
+      }
+      if (this._mode === 'easy') { await this._askEasy(message); return; }
       if (!this._safeToSendCode()) {
         this._setNotice('Boat Chat needs a secure Home Assistant connection before sending an access code.', '');
         return;
@@ -220,20 +337,100 @@
       const requestId = ++this._requestId;
       this._els.ask.disabled = true; this._els.loading.textContent = 'Boat Chat is thinking…'; this._setNotice('', '');
       try {
-        const response = await this._hass.fetchWithAuth(API_PATH, { method:'POST', headers:{ 'X-Boat-Chat-Token':code, 'Content-Type':'application/json' }, body:JSON.stringify({ message, conversation:this._conversationId }) });
+        const response = await this._post({ 'X-Boat-Chat-Token':code }, message);
         if (requestId !== this._requestId || !this._mounted) return;
-        if (response.status === 403) { this._code = ''; this._els.code.value = ''; this._showAccess(); this._setNotice('That access code was not accepted.', ''); return; }
+        if (response.status === 403) { this._code = ''; this._els.code.value = ''; this._showAccess(); this._setNotice('That access code was not accepted.', ''); this._refreshMode(); return; }
         if (!response.ok) throw new Error('request failed');
         const data = await response.json();
         if (requestId !== this._requestId || !this._mounted) return;
-        const answer = data && data.answer != null ? String(data.answer) : 'No answer was returned.';
-        this._appendMessage('question', message); this._appendMessage('answer', answer, data.answered_at, data.evidence);
-        if (this._els.question.value.trim() === message) this._els.question.value = '';
-        this._els.code.value = ''; this._els.access.hidden = true;
-        this._setNotice('', '');
+        this._showAnswer(message, data);
       } catch (error) {
         if (requestId === this._requestId && this._mounted) this._setNotice('Boat Chat could not answer that. Check the connection and try again.', '');
       } finally { if (requestId === this._requestId) { this._els.ask.disabled = false; this._els.loading.textContent = ''; } }
+    }
+
+    async _askEasy(message) {
+      let device = this._device || this._readDevice();
+      const code = device ? '' : this._els.code.value.trim();
+      if (!device && !code) { this._showAccess(); this._setNotice('Enter your boat code.', ''); return; }
+      if (ACCESS_CODE_SHAPE.test(code)) {
+        this._els.code.value = '';
+        this._setNotice('That looks like the long access code. Enter the boat code or crew passphrase.', '');
+        return;
+      }
+      const requestId = ++this._requestId;
+      const current = () => requestId === this._requestId && this._mounted;
+      this._els.ask.disabled = true; this._els.loading.textContent = 'Boat Chat is thinking…'; this._setNotice('', '');
+      try {
+        if (!device) {
+          device = await this._signIn(code, current);
+          if (!device) return;
+        }
+        const response = await this._post({ [DEVICE_HEADER]:device }, message);
+        if (!current()) return;
+        if (response.status === 403 && (await this._errorCode(response)) === 'signed_out') {
+          if (!current()) return;
+          this._removeDevice(device); this._showAccess(); this._setNotice('Your sign-in ended. Enter your boat code again.', '');
+          this._refreshMode();
+          return;
+        }
+        if (!response.ok) throw new Error('request failed');
+        const data = await response.json();
+        if (!current()) return;
+        this._showAnswer(message, data);
+      } catch (error) {
+        if (current()) this._setNotice('Boat Chat could not answer that. Check the connection and try again.', '');
+      } finally { if (requestId === this._requestId) { this._els.ask.disabled = false; this._els.loading.textContent = ''; } }
+    }
+
+    async _signIn(code, current) {
+      // Ask again right before sending: a boat that turned strict must not receive the code.
+      const mode = await this._refreshMode();
+      if (!current()) return '';
+      if (mode !== 'easy') {
+        this._els.code.value = '';
+        this._setNotice(mode === 'strict' ? 'This boat now asks for the Boat Chat access code.' : 'Boat Chat could not be reached. Try again.', '');
+        return '';
+      }
+      const response = await this._hass.fetchWithAuth(SIGN_IN_PATH, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ code }) });
+      if (!response.ok) {
+        const reason = await this._errorCode(response);
+        if (!current()) return '';
+        if (reason === 'rejected') this._els.code.value = '';
+        this._setNotice({
+          rejected: 'That boat code or passphrase was not accepted.',
+          tries: 'Too many tries. Wait at least an hour, then try again.',
+          wait: 'Boat Chat is refusing sign-ins for now. Try again in 15 minutes.',
+          no_code: 'No boat code is set yet. On the boat computer run: sudo vesselstackctl passphrase set boat',
+          device_limit: 'Boat Chat has no room for another signed-in device. Revoke one in Boat Chat.',
+        }[reason] || 'Boat Chat could not sign you in. Try again.', '');
+        return '';
+      }
+      const data = await response.json();
+      const device = data && typeof data.device_token === 'string' ? data.device_token : '';
+      if (!device) throw new Error('no device token');
+      // Signed out, cleared or switched user meanwhile: do not keep it.
+      if (!current()) { this._revoke(device); return ''; }
+      this._els.code.value = '';
+      this._els.access.hidden = true;
+      this._saveDevice(device);
+      return device;
+    }
+
+    _post(credential, message) {
+      return this._hass.fetchWithAuth(API_PATH, { method:'POST', headers:{ ...credential, 'Content-Type':'application/json' }, body:JSON.stringify({ message, conversation:this._conversationId }) });
+    }
+
+    async _errorCode(response) {
+      try { const data = await response.json(); return (data && data.code) || ''; } catch (error) { return ''; }
+    }
+
+    _showAnswer(message, data) {
+      const answer = data && data.answer != null ? String(data.answer) : 'No answer was returned.';
+      this._appendMessage('question', message); this._appendMessage('answer', answer, data.answered_at, data.evidence);
+      if (this._els.question.value.trim() === message) this._els.question.value = '';
+      this._els.code.value = ''; this._els.access.hidden = true;
+      this._setNotice('', '');
     }
   }
 

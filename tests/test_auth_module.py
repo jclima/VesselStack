@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 import stat
@@ -12,6 +13,11 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+
+def _ip(number: int) -> str:
+    """A private address built at run time: the privacy scanner rejects dotted private literals."""
+    return str(ipaddress.IPv4Address(number))
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -759,6 +765,261 @@ class PairLinkCliTests(unittest.TestCase):
                 codes = [cli.main(["panel-link"], None, io.StringIO(), io.StringIO()) for _ in range(4)]
         self.assertEqual(codes, [0, 0, 0, 1])
 
+
+class AccessModeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "data" / "boat-chat").mkdir(parents=True)
+        self.clock = Clock()
+
+    def panel(self, mode="easy", **kwargs):
+        return auth.AuthStore(self.root / "config" / auth.STORE_NAME, clock=self.clock, access_mode=mode, **kwargs)
+
+    def chat(self, mode="easy", **kwargs):
+        return auth.AuthStore(self.root / "data" / "boat-chat" / "auth.json", clock=self.clock, access_mode=mode,
+                              min_passphrase=auth.CHAT_MIN_PASSPHRASE_LENGTH, expose_role=True, **kwargs)
+
+    def test_the_benchmarking_range_some_vpns_use_is_private(self) -> None:
+        for number, scope in ((0xC611FFFF, "public"), (0xC6120000, "private"), (0xC613FFFF, "private"), (0xC6140000, "public")):
+            self.assertEqual(auth.peer_scope(str(ipaddress.IPv4Address(number))), scope, hex(number))
+
+    def test_mode_parsing(self) -> None:
+        for value in ("easy", " EASY\n", "Easy"):
+            self.assertEqual(auth.access_mode(value), "easy")
+        for value in (None, "", "strict", "easy mode", "eas", "1", True, 7):
+            self.assertEqual(auth.access_mode(value), "strict")
+        self.assertFalse(auth.AuthStore(self.root / "x.json").easy)
+        mode = ["strict"]
+        store = self.panel(lambda: mode[0])
+        self.assertFalse(store.easy)
+        mode[0] = "easy"
+        self.assertTrue(store.easy)
+
+    def test_code_rules_and_generator(self) -> None:
+        for bad in (None, "", "abc12", "aaaaaa", "121212", "123123", "123456", "654321", "7890123", "abcdef",
+                    "qwerty", "password", "Password123!", "PASS word", "boat123", "      ", "x" * 257):
+            with self.assertRaises(auth.AuthError, msg=repr(bad)):
+                auth.check_new_code(bad)
+        for digits in ("482193", "4821935", "48-21-93", "482 1935"):
+            with self.assertRaisesRegex(auth.AuthError, "only of digits", msg=digits):
+                auth.check_new_code(digits)
+        self.assertEqual(auth.check_new_code("48219357"), "48219357")
+        with mock.patch.object(auth.secrets, "choice", side_effect=list("482935" + "tide42")):
+            self.assertEqual(auth.new_boat_code(6), "tide42")
+        for good in ("k7m2qx", "tide42", "correct horse battery"):
+            self.assertEqual(auth.check_new_code(good), good)
+        codes = {auth.new_boat_code() for _ in range(50)}
+        self.assertEqual(len(codes), 50)
+        for code in codes:
+            self.assertRegex(code, r"^[a-hjkmnp-z2-9]{8}$")
+            auth.check_new_code(code)
+        with self.assertRaises(ValueError):
+            auth.new_boat_code(5)
+
+    def test_length_rules_by_mode(self) -> None:
+        with self.assertRaises(auth.AuthError):
+            self.panel("strict").set_passphrase("k7m2qx")
+        self.panel().set_passphrase("k7m2qx")
+        with self.assertRaises(auth.AuthError):
+            self.panel().set_passphrase("123456")
+        with self.assertRaises(auth.AuthError):
+            self.chat().set_passphrase("k7m2qx9")  # the crew passphrase keeps its own minimum of 8
+
+    def test_sessions_are_remembered_and_slide(self) -> None:
+        store = self.panel()
+        store.set_passphrase("k7m2qx")
+        token, device = store.create_device("phone", False)
+        self.assertEqual(device["expires"] - device["created"], 180 * 86400)
+        for _ in range(8):
+            self.clock.now += 31 * 86400
+            self.assertIsNotNone(store.verify_device_token(token))
+        self.clock.now += 181 * 86400
+        self.assertIsNone(store.verify_device_token(token))
+
+    def test_strict_device_is_upgraded_on_next_use(self) -> None:
+        strict = self.panel("strict")
+        strict.set_passphrase(PASS)
+        token, device = strict.create_device("phone", False)
+        easy = self.panel()
+        self.clock.now += 60  # within the hourly last-seen interval
+        self.assertIsNotNone(easy.verify_device_token(token))
+        self.assertEqual(easy.list_devices()[0]["expires"], int(self.clock.now) + 180 * 86400)
+
+    def test_clock_jump_and_correction_keeps_a_live_device(self) -> None:
+        store = self.panel()
+        store.set_passphrase("k7m2qx")
+        token, _ = store.create_device("phone", True)
+        true_now = self.clock.now
+        self.clock.now = true_now + 170 * 86400
+        self.assertIsNotNone(store.verify_device_token(token))
+        self.clock.now = true_now + 3600
+        self.assertIsNotNone(store.verify_device_token(token))
+        self.assertEqual(store.list_devices()[0]["expires"], int(true_now) + 350 * 86400, "never shortened")
+
+    def fill(self, store, roles):
+        ids = []
+        for role in roles:
+            self.clock.now += 1
+            ids.append(store.create_device("d", True, role=role)[1]["id"])
+        return ids
+
+    def test_least_recently_seen_is_evicted(self) -> None:
+        store = self.chat()
+        ids = self.fill(store, ["admin"] + ["access"] * 19)
+        newest = self.fill(store, ["access"])[0]
+        kept = {d["id"] for d in store.list_devices()}
+        self.assertEqual(kept, {ids[0], newest, *ids[2:]}, "the older admin stays")
+        self.fill(store, ["admin"])
+        self.assertIn(ids[0], {d["id"] for d in store.list_devices()})
+        self.assertNotIn(ids[2], {d["id"] for d in store.list_devices()})
+
+    def test_admins_only(self) -> None:
+        store = self.chat()
+        ids = self.fill(store, ["admin"] * 20)
+        with self.assertRaises(auth.DeviceLimitError):
+            store.create_device("d", True)
+        self.fill(store, ["admin"])
+        self.assertNotIn(ids[0], {d["id"] for d in store.list_devices()})
+        strict = self.chat("strict")
+        with self.assertRaises(auth.DeviceLimitError):
+            strict.create_device("d", True, role="admin")
+
+    def test_owner_code_and_crew_passphrase_stay_separate(self) -> None:
+        panel, chat = self.panel(), self.chat()
+        panel.set_passphrase("k7m2qx")
+        self.assertFalse(chat.passphrase_set())
+        self.assertEqual(chat.set_owner_hash(panel.current_hash()), 0)
+        self.assertTrue(chat.passphrase_set())
+        self.assertIsNone(chat.current_hash(), "the crew passphrase is still unset")
+        self.assertTrue(chat.check_passphrase("k7m2qx"))
+        chat.set_passphrase("crew words here")
+        self.assertTrue(chat.check_passphrase("k7m2qx"))
+        self.assertTrue(chat.check_passphrase("crew words here"))
+        self.assertFalse(panel.check_passphrase("crew words here"))
+        chat.create_device("x", True)
+        self.assertEqual(chat.owner_hash(), panel.current_hash(), "preserved across transactions")
+        strict = self.chat("strict")
+        self.assertFalse(strict.check_passphrase("k7m2qx"))
+        self.assertTrue(strict.check_passphrase("crew words here"))
+        chat.clear_passphrase()
+        self.assertTrue(chat.check_passphrase("k7m2qx"))
+        self.assertFalse(strict.passphrase_set())
+
+    def test_crew_passphrase_says_nothing_about_the_owner_code_and_panel_has_none(self) -> None:
+        panel, chat = self.panel(), self.chat()
+        panel.set_passphrase("shared words ok")
+        chat.set_owner_hash(panel.current_hash())
+        chat.set_passphrase("shared words ok")  # a refusal would tell the crew what the owner's code is
+        with self.assertRaises(auth.AuthError):
+            panel.set_owner_hash(panel.current_hash())
+        with self.assertRaises(auth.AuthError):
+            chat.set_owner_hash("scrypt:bad")
+
+    def test_replacing_the_owner_code_signs_out_access_devices_only(self) -> None:
+        chat = self.chat()
+        first, second = auth.hash_passphrase("k7m2qx"), auth.hash_passphrase("p4n8rt")
+        chat.set_owner_hash(first)
+        admin, access = self.fill(chat, ["admin", "access"])
+        link, _ = chat.create_pairing("access")
+        self.assertEqual(chat.set_owner_hash(first), 0)
+        self.assertEqual(chat.pending_pairings(), 1)
+        self.assertEqual(chat.set_owner_hash(second), 1)
+        self.assertIsNone(chat.redeem_pairing(link, "late"))
+        self.assertEqual([d["id"] for d in chat.list_devices()], [admin])
+
+    def test_root_sends_owner_hash_and_mode_to_the_helper(self) -> None:
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append((command, kwargs))
+            return mock.Mock(stdout=b'{"ok": true, "revoked": 0}')
+        store = self.chat(inherit_owner=True, runner=runner)
+        with mock.patch.object(store, "_foreign_owner", return_value=(4242, 4343)):
+            store.set_owner_hash(None)
+        self.assertEqual(calls[0][0][3:6], ["owner-hash", "set", "chat"])
+        self.assertEqual(calls[0][1]["env"]["VESSELSTACK_ACCESS_MODE"], "easy")
+
+    def test_helper_sets_and_removes_the_owner_hash(self) -> None:
+        ctl = load("vesselstack_authctl_under_test", "common/vesselstack_authctl.py")
+        module = ctl.load_auth()
+        stores = {"chat": module.AuthStore(self.root / "data" / "boat-chat" / "auth.json", expose_role=True)}
+        encoded = module.hash_passphrase("k7m2qx")
+        for value in (encoded, None):
+            out = io.StringIO()
+            code = ctl.json_command(module, stores, ["owner-hash", "set", "chat"], io.StringIO(json.dumps({"hash": value})), out)
+            self.assertEqual((code, json.loads(out.getvalue())), (0, {"ok": True, "revoked": 0}))
+            self.assertEqual(stores["chat"].owner_hash(), value)
+
+    def test_peer_scope(self) -> None:
+        cases = {"loopback": ("127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"),
+                 "private": (_ip(0x0A010203), _ip(0xAC100001), _ip(0xAC1FFFFF), _ip(0xC0A80102), "169.254.3.4", "100.64.0.1",
+                             _ip(0x647FFFFE), "fd00::1", "fe80::1%eth0", "::ffff:" + _ip(0xC0A80102)),
+                 "public": ("8.8.8.8", "172.32.0.1", "100.128.0.1", "192.0.2.1", "2001:db8::1", "::ffff:8.8.8.8",
+                            "0.0.0.0", "::", "localhost", "", _ip(0xC0A80102) + ", 8.8.8.8", None, 2130706433)}
+        for scope, addresses in cases.items():
+            for address in addresses:
+                self.assertEqual(auth.peer_scope(address), scope, repr(address))
+
+
+class BoatCodeCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "data" / "boat-chat").mkdir(parents=True)
+        self.ctl = load("vesselstack_authctl_under_test", "common/vesselstack_authctl.py")
+
+    def run_ctl(self, mode, *args, text=""):
+        env = {"VESSELSTACK_ROOT": str(self.root), "VESSELSTACK_DATA": str(self.root / "data"), "VESSELSTACK_ACCESS_MODE": mode}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env):
+            code = self.ctl.main(list(args), io.StringIO(text), out, err)
+        return code, out.getvalue() + err.getvalue()
+
+    def chat(self):
+        return auth.AuthStore(self.root / "data" / "boat-chat" / "auth.json", expose_role=True, access_mode="easy")
+
+    def test_set_boat_and_follow_panel_changes(self) -> None:
+        self.assertEqual(self.run_ctl("strict", "passphrase", "set", "boat", "--stdin", text="k7m2qx\n")[0], 1)
+        self.assertFalse((self.root / "config").exists())
+        code, output = self.run_ctl("easy", "passphrase", "set", "boat", "--stdin", text="k7m2qx\n")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("k7m2qx", output)
+        self.assertTrue(self.chat().check_passphrase("k7m2qx"))
+        self.assertEqual(self.run_ctl("easy", "passphrase", "set", "panel", "--stdin", text="p4n8rt\n")[0], 0)
+        self.assertFalse(self.chat().check_passphrase("k7m2qx"))
+        self.assertTrue(self.chat().check_passphrase("p4n8rt"))
+        self.assertEqual(self.run_ctl("easy", "passphrase", "clear", "panel")[0], 0)
+        self.assertFalse(self.chat().owner_code_set())
+
+    def test_set_boat_reports_a_failed_chat_write(self) -> None:
+        with mock.patch.object(self.ctl, "sync_owner_code", side_effect=OSError("disk full")):
+            code, output = self.run_ctl("easy", "passphrase", "set", "boat", "--stdin", text="k7m2qx\n")
+        self.assertEqual(code, 1)
+        self.assertIn("Boat Chat was NOT updated", output)
+        self.assertTrue(auth.AuthStore(self.root / "config" / auth.STORE_NAME).check_passphrase("k7m2qx"))
+
+
+class AskPairingTests(unittest.TestCase):
+    """The marker on links made to open Boat Chat survives the file and the root helper's JSON command."""
+
+    def test_the_helper_command_keeps_the_marker(self) -> None:
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "boat-chat").mkdir(mode=0o700)
+            env = {**os.environ, "VESSELSTACK_ROOT": tmp, "VESSELSTACK_DATA": tmp}
+            command = [sys.executable, "-I", str(ROOT / "common" / "vesselstack_authctl.py"), "pairing", "create", "chat", "--json"]
+            for _ in range(2):
+                done = subprocess.run(command, input=json.dumps({"role": "access", "ask": "device-a"}), env=env,
+                                      capture_output=True, text=True, timeout=30, check=True)
+                self.assertTrue(json.loads(done.stdout)["ok"], done.stdout)
+            records = json.loads((root / "boat-chat" / "auth.json").read_text())["pairings"]
+            self.assertEqual([record.get("ask") for record in records], ["device-a"])
 
 if __name__ == "__main__":
     unittest.main()

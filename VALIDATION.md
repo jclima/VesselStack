@@ -152,6 +152,79 @@ recipe covers tags only, and `v0.20.0` does not exist yet: check out the
 Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
+
+## 0.22.0: easy sign-in, the boat address and allowed heaters
+
+**What was checked**, on a development Mac with fictional data, at `99b7d70`
+(2026-12-30), the merge of the sign-in and allowed-heaters work:
+
+- `tests/run-python.sh`: 5448 tests, 43 skipped, none failed.
+- The five `tests/*.cjs` checks, the public tree check, `shellcheck -S error` on
+  the CI file set and `git diff --check`. Relative links and anchors in the
+  changed Markdown files.
+- In throwaway Ubuntu 24.04 containers with no network, some allowed to mount:
+  `test-agent-write-linux.sh` (75 checks), `test-clean-install.sh`,
+  `test-lifecycle.sh`, `test-build-package.sh`, `test-get-vesselstack.sh`,
+  `test-migrations.sh`, `test-offline-install.sh`, `test-offline-addons.sh`,
+  `test-apps-controller.sh`, `test-update-launcher.sh`, `test-remote.sh`,
+  `test-socketcan.sh`, `test-verify-release-tag.sh`,
+  `test-secure-app-gateway.sh` and `test-secure-signalk.sh`.
+
+**Static distribution check, corrected.** The earlier run of
+`test-distribution.sh` on `99b7d70` set ShellCheck to `--severity=warning`. That
+hid an `SC2015` note in `test-clean-install.sh`. CI on `6fb92ba` (run
+52749876671) failed on it and skipped the rest of the `test` job. In the same run
+`readme-policy`, `displays-esphome-config` and `service-integration` passed,
+including `test-ha-chat-integration.sh` and the agent-write Linux test.
+
+The line was then rewritten. With that change, `test-distribution.sh` passed on
+this Mac with ShellCheck 0.11.0, with no severity override and no exclusions.
+`test-clean-install.sh` passed as root in a throwaway Linux container with no
+network. `test_apps_addons.sh` passed the same way. The two `docker compose
+config --quiet` steps of CI passed on this Mac with Docker Compose 5.5.0. CI has
+not passed on the changed line in this record.
+
+These are container and simulated checks. Docker, `systemctl`, Home Assistant and
+other services are stand-ins in most of them. They are not an install, an upgrade
+or a lifecycle check on a boat computer.
+
+**Not done before this release, accepted by the owner:** an install on a physical
+Raspberry Pi, an offline upgrade, and lifecycle checks on a real boat computer.
+
+**Not run on this Mac:** `test-ha-chat-integration.sh` (the Home Assistant Boat Chat
+panel in a disposable Home Assistant container; its pinned image was not on
+this Mac and was not downloaded), so only
+`tests/test-ha-chat-panel.cjs` and the unit tests cover that panel in this
+record of local runs. Also not run on this Mac: the service, Mosquitto,
+displays, Node-RED, real systemd, old Compose release, image manifest and Go
+gateway tests. CI on `6fb92ba` passed the Home Assistant, service, Mosquitto,
+displays, Node-RED and real systemd tests. It skipped the old Compose release,
+image manifest and Go gateway steps.
+
+The easy sign-in screen and the boat address card (light and dark) were viewed
+earlier, before the merge, at 375 px in a desktop browser engine against a local
+panel with fictional addresses.
+
+Not verified:
+
+- [ ] An install and an update on a real Raspberry Pi, under real systemd.
+- [ ] A real `avahi-daemon` install, an offline install and an offline upgrade.
+- [ ] Start, stop, update, restore and uninstall on a real boat computer.
+- [ ] Heater control with a real heater, switch or installed Home Assistant.
+- [ ] The inline Boat Chat panel on an installed Home Assistant or a phone.
+- [ ] The `.local` address from an iPhone, an Android phone and a computer on boat Wi-Fi.
+- [ ] Add to Home Screen, and whether the icon keeps the sign-in.
+- [ ] Scanning the address QR code with a phone camera.
+- [ ] Signing in once and still being signed in days later on a phone.
+- [ ] `access strict` and `access easy` on a real boat computer.
+- [ ] A Secure app access activation and rollback on a real boat computer (the Boat Chat
+      code copy is tested only through the sign-in steps).
+- [ ] The older-backup warning against a real backup from an earlier release.
+
+Stale pictures (they show the earlier sign-in and Home):
+`docs/images/control-panel-login.png`, `control-panel-home.png`,
+`control-panel-home-attention-phone.png` and the setup wizard pictures.
+
 ## 0.21.1: AI services and boat lookups
 
 **What was checked.** Unit tests with fictional data and fake services for the
@@ -192,22 +265,30 @@ Assistant with fictional devices before the product was built.
 **Not checked.** No real heater, Home Assistant installation, Raspberry Pi or
 phone. No real AI model has passed the changes check. The systemd unit
 (`LoadCredential`, `StateDirectory`, sandbox settings), stop order at shutdown,
-memory use and clock behaviour after a cold boot are unproven. Heater approvals
-stay off until the checklist below passes.
+memory use and clock behaviour after a cold boot are unproven. Do not allow a
+real heater until the checklist below passes.
+
+**Allowed heaters (new in 0.22.0).** Automated tests use a simulated Home
+Assistant and fictional data. They cover the list, the rules at each step, the
+Control Panel routes and the interface script. `tests/test-agent-write-linux.sh`
+ran in a disposable Linux container: only root can use the new socket operations,
+and the list survives a service restart. Nothing was tried on a real heater,
+switch, Raspberry Pi or installed Home Assistant. In particular, what Home
+Assistant reports as a switch's device is unproven.
 
 ### Approved changes owner checklist
 
 Do this on your own boat, while you are aboard and can reach the breaker. Use a
 **lamp** and a sensor that does not measure temperature (humidity, for example)
-for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
+for steps 4 to 7. From step 8 to step 28 the lamp **stands in for the heater**: it is
 filed as a heater with a temperature sensor, and it heats nothing. Record the
-date, Home Assistant version and results. Steps 18 to 21 need version 0.21.2 or
-later.
+date, Home Assistant version and results. Step 8 and every later step need
+version 0.22.0 or later; step 28 starts on a test Pi with 0.21.1.
 
-Keep `AGENT_WRITE_LIMITED_LOADS="off"` in
-`/opt/vesselstack/config/vesselstack.env` until every step has passed. The one
-exception is these lamp tests: step 8 turns it on, and you turn it off again if
-any step fails.
+Do not allow a real heater until every step has passed. The one exception to
+"electric heater" is these lamp tests: from step 8 the lamp stands in for the
+heater when you tick the statements. Do not allow the lamp before step 8,
+because an allowed switch cannot have another kind of rule.
 
 1. Check the relay. It must report its real state (not "assumed"), show
    `unavailable` when unplugged, and have its power-on state set to **off**.
@@ -225,8 +306,11 @@ any step fails.
 6. Remove the change. Confirm the automation is gone in Home Assistant.
 7. If you can create a read-only Home Assistant user, give Boat Chat its token
    and confirm Boat Chat still answers questions about your readings.
-8. Set `AGENT_WRITE_LIMITED_LOADS="on"` and run
-   `sudo vesselstackctl agent-write enable`. Propose the **lamp** as a heater
+8. With the rule from step 4 removed, open the Control Panel with Secure app
+   access or on the boat computer. Under **Changes**, **Allowed heaters**,
+   allow the **lamp's** switch. In easy mode, also check that a phone on ordinary
+   boat Wi-Fi cannot allow one (do this before turning on Secure app access,
+   which switches the boat to strict sign-in). Propose the lamp as a heater
    with a run limit of 2 minutes. Confirm it turns off at the limit, stays off
    after a Home Assistant restart and a Pi reboot, and turns on again only after
    **Reset run limit**. Then remove it.
@@ -272,13 +356,41 @@ any step fails.
     update, and confirm that the lamp stays off until it ends and that
     `vesselstack-agent-write.service` runs again. After **Stop all** it must stay
     stopped until **Start all**.
-22. Only if every step passed, connect the real heater, with its own thermostat
-    and cut-off, and repeat steps 8 to 14 while you watch.
+22. In Home Assistant, **Developer tools**, **Template**, render
+    `{{ device_id('switch.example_lamp') }}` with your lamp's id. Confirm the
+    value is the same after a Home Assistant restart and after renaming the
+    entity id (then rename it back). If you have a plug with no device that
+    powers something safe to switch off, allow it, confirm the panel says no
+    device is reported, then stop allowing it.
+23. With the lamp allowed, installed as a heater and on, choose **Stop
+    allowing** and confirm. The lamp must go off and the automation must be gone.
+24. Allow the lamp and install it again. With it on, unplug its relay, then stop
+    allowing it. The panel must say to use the breaker or that Home Assistant did
+    not answer, and the automation must stay. Plug the relay in again. The lamp
+    must not come back on. Remove the change.
+25. Allow and install it again. With the lamp off, rename its entity id in Home
+    Assistant. Within about 5 minutes the panel must say there is no switch with
+    the old id, and Boat Chat must refuse to propose the new one. Rename it
+    back.
+26. Swap the entity ids of the lamp's plug and a second plug that powers
+    something safe to switch off. Within about 5 minutes the panel must report a
+    different device, and the plug now behind the lamp's id must be off. Swap the
+    ids back and allow the lamp again.
+27. Reboot the Pi. The lamp must still be listed. Run
+    `sudo ls -l /var/lib/vesselstack-agent-write/allowed-heaters.json`: the owner
+    must be `vesselstack-write` and the mode `-rw-------`.
+28. On a test Pi with 0.21.1 only, with `AGENT_WRITE_LIMITED_LOADS="on"` there,
+    run `sudo vesselstackctl agent-write enable` and install the lamp as a
+    heater. Update to 0.22.0. The lamp must get no permit
+    and stay off until you allow it, and then run again.
+29. Only if every step passed, stop allowing the lamp. Connect the real heater,
+    with its own thermostat and cut-off, allow its switch, and repeat steps 8 to
+    14 with it while you watch.
     The rule for a temperature rule that was not filed as a heater (kept until
     its switch reads off) is covered by automated tests only; it cannot be made
     through the panel.
-23. If any step fails, run `sudo vesselstackctl agent-write disable` and set
-    `AGENT_WRITE_LIMITED_LOADS="off"`.
+30. If any step fails, stop allowing every heater, then run
+    `sudo vesselstackctl agent-write disable`.
 
 ## 0.19.1 release validation
 

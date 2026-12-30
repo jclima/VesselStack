@@ -72,6 +72,8 @@ test "$2" != "$VESSELSTACK_ROOT/config/vesselstack.env"
 test "$(stat -c %a "$2")" = 600
 test -n "$VESSELSTACK_LIFECYCLE_LOCK_FD"
 test -n "$(find "$APP_TEST_DIR/backups" -name '*.tar.gz.sha256' -print -quit)"
+case "${VESSELSTACK_PREUPDATE_BACKUP:-}" in "$APP_TEST_DIR"/backups/vesselstack-pre-update-*.tar.gz) ;; *) exit 1 ;; esac
+test -f "$VESSELSTACK_PREUPDATE_BACKUP"
 cp "$2" "$VESSELSTACK_ROOT/config/vesselstack.env"
 EOF
 chmod +x "$temp/bin/systemctl" "$temp/bin/curl" "$VESSELSTACK_ROOT/installer/install.sh"
