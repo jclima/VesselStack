@@ -850,8 +850,16 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 
 ### Connecting your own AI app (not usable yet)
 
-Groundwork only, after 0.22.0: **an owner cannot connect an AI app to the boat yet.** There is no command or Control
-Panel switch that turns it on, makes a client token or publishes it on your tailnet.
+Groundwork only, after 0.22.0: **an owner cannot connect an AI app to the boat yet.** The `vesselstackctl agent-mcp`
+and `vesselstackctl agent client` commands that turn it on, make a client token and publish it on your tailnet are not
+in VesselStack yet, so the Control Panel section below reports that it cannot check or change anything.
+
+- **Control Panel routes.** `GET /api/agent/mcp` needs sign-in. `POST /api/agent/mcp/add` and turning access on
+  (`/switch` to `read` or `propose`) need sign-in, a same-origin `Origin` header, the trusted secure Control Panel or
+  a browser on the boat computer, and your passphrase (boat code). `/revoke` and turning off need an `Origin` header
+  and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
+  Changing the Control Panel passphrase now removes every connected app; if that fails, the change stands and you are
+  told how to remove them.
 
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
   `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
