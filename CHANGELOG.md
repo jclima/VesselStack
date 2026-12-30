@@ -38,6 +38,15 @@ Semantic Versioning.
   address only, and an Add to Home Screen hint.
 - The installer tries to install `avahi-daemon` so the `.local` name works. It
   skips offline installs and never fails the installation over it.
+- The optional Home Assistant Boat Chat panel follows the sign-in mode. In easy
+  mode it takes the boat code or crew passphrase once, stores only an ordinary
+  device sign-in token in the browser, and works over plain HTTP, which is not
+  encrypted. **Sign out** removes and revokes it. Each Home Assistant user gets 3
+  wrong codes. Anyone with Home Assistant access, remote access included, who
+  knows the code can use it. Strict boats are unchanged. The VesselStack updater
+  does not refresh the panel: copy the new folder by hand, as the
+  [guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat) says. Not tried on an
+  installed Home Assistant, a Pi or a phone.
 - **Upgrade and rollback:** the upgrade step must ship as release 0.22.0. To stay
   on this release but go private, run `access strict` then `panel-access local`.
   To return to an older release, restore the pre-update backup, then check the panel

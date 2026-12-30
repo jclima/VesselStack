@@ -151,10 +151,22 @@ or raw status text is sent by the Control Panel.
 ### Optional inline Home Assistant Boat Chat
 
 Version 0.21.2 includes an optional Home Assistant custom component. It adds a
-sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
-by default and does not change normal Boat Chat retention, approvals or data
+sidebar **Boat Chat** panel. It is off by default. It is ask-only, not the full
+Boat Chat, and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
-for safe copy, configuration, access-code and rollback steps.
+for safe copy, configuration, sign-in and rollback steps.
+
+Not yet released: in easy sign-in mode the panel asks for the **boat code** (or
+crew passphrase) once, keeps only a sign-in token in that browser, and works
+over plain HTTP, unencrypted on boat Wi-Fi. Strict boats keep the Boat Chat
+access code, not stored, over HTTPS or on the boat computer only. **Sign out**
+removes the token; **Clear** is local only. Anyone with access to your Home
+Assistant, remote access included, who knows the code can use it. After
+updating, copy the panel folder again as the guide describes. **Verify:**
+`node tests/test-ha-chat-panel.cjs` and, with Docker,
+`bash tests/test-ha-chat-integration.sh`. It has not been tried on an installed
+Home Assistant, a Pi or a phone. **Rollback:** sign out, then restore the
+previous panel folder and restart Home Assistant.
 
 ### Installing away from the internet
 

@@ -356,19 +356,65 @@ protection.
 ### Inline Home Assistant Boat Chat
 
 Version 0.21.2 includes an optional Home Assistant custom component. It adds a
-**Boat Chat** item to the Home Assistant sidebar and opens the existing Boat
-Chat service in a panel. It does not create a second chat service, change
-ordinary Boat Chat retention, add approvals, or change what data Boat Chat
-shares. The panel requires Home Assistant authentication and the Boat Chat
-access code. Enter the Boat Chat access code, never the admin code. Keep the
-default `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an
-untrusted Home Assistant instance.
+**Boat Chat** item to the Home Assistant sidebar. It is an ask-only panel, not
+the full Boat Chat: it asks a question and shows the answer with the readings
+used. It has no Settings, maintenance, approvals or device list. It does not
+create a second chat service, change ordinary Boat Chat retention, add
+approvals, or change what data Boat Chat shares. It requires a Home Assistant
+sign-in as well as the boat's own secret. Keep the default
+`BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an untrusted Home
+Assistant instance.
 
-The service must remain reachable only through the secure HTTPS gateway or from
-the loopback address. The default is port `8765` on the Home Assistant host
-network, and the component always proxies to `127.0.0.1`. Do not expose
-port `8765` on the boat LAN or the internet. The host-network requirement means
-that `127.0.0.1` is the boat computer where Home Assistant runs, not a separate
+**Anyone with access to your Home Assistant who knows the code can use it,
+including over remote access to Home Assistant.** Boat Chat sees every request
+as coming from the boat computer itself, so its refusal of public addresses in
+easy mode does not apply to the panel.
+
+What you enter depends on the boat's [sign-in mode](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+The changes for easy mode below are unreleased: they need the panel files from
+a release that includes them.
+
+**Easy mode.** The panel has one field, **Boat code**, which also accepts the
+crew passphrase. The panel sends it once, through Home Assistant, to Boat Chat's
+sign-in on the boat computer. Boat Chat returns a sign-in token for an ordinary
+(never admin) device, listed in Boat Chat as `Home Assistant: <user name>`. The
+browser stores only that token, for that Home Assistant user. The code is not
+stored. Other scripts running in Home Assistant in that browser, such as custom
+cards, can read the token, as can anyone who can open the browser's storage.
+
+- **Sign out** removes the token from the browser and asks Boat Chat to revoke
+  it. If Boat Chat or Home Assistant cannot be reached at that moment, revoke
+  the device in Boat Chat or with `sudo vesselstackctl devices list`.
+- A revoked or expired token is removed and the panel asks for the code again.
+  An outage does not remove it.
+- You can use the panel over plain HTTP. The panel then says: easy sign-in is
+  not encrypted, and what you type travels in the clear over boat Wi-Fi. That
+  also covers the stored token and your Home Assistant sign-in, and any network
+  between you and a remote Home Assistant address. Use HTTPS for remote access.
+- Each Home Assistant user gets 3 wrong codes. After that, the panel refuses
+  that user until nobody has tried to sign in through it for an hour, or Home
+  Assistant restarts. This keeps one user below Boat Chat's own backoff, which
+  starts at the fifth wrong try from the boat computer and is shared by everyone
+  there. Several users guessing wrong together can still reach it, and so can
+  wrong tries made directly on the boat computer. Boat Chat's limits are
+  unchanged.
+- Do not enter the long access code. The panel refuses the installer's
+  64-character code; it cannot recognise a custom one.
+
+**Strict mode.** Enter the Boat Chat access code, never the admin code. The
+panel keeps it only while it is open. **Lock** clears it, and so does leaving
+the panel. The panel sends it only over HTTPS, or over HTTP on the boat computer
+itself, so you need HTTPS from any other device.
+
+**Clear** empties the panel and starts a new conversation. It is local only: it
+does not delete the chat Boat Chat has already stored.
+
+Boat Chat must stay reachable only from the boat computer or through a setup you
+chose for Boat Chat itself. The panel does not need port `8765` opened: the
+component always proxies to `127.0.0.1`, port `8765` by default. Never expose
+that port to the internet. In strict mode, do not expose it on the boat LAN
+either; use the secure HTTPS gateway. The host-network requirement means that
+`127.0.0.1` is the boat computer where Home Assistant runs, not a separate
 container network namespace.
 
 #### Install the component
@@ -411,15 +457,15 @@ restart. Then use the normal Home Assistant **Restart** action. Do not use an
 unattended restart while a heater's state is unknown.
 
 After Home Assistant returns, sign in to Home Assistant, open the **Boat Chat**
-sidebar item and enter the Boat Chat access code. **Lock** clears the code and
-conversation from the panel; leaving the panel also clears them. A normal Boat
-Chat session remains subject to the ordinary retention and access rules; the
-panel does not grant admin access.
+sidebar item and enter the boat code (easy mode) or the Boat Chat access code
+(strict mode) with your first question. The panel does not grant admin access,
+and ordinary Boat Chat retention and access rules apply.
 
-**Verify:** confirm the sidebar item opens the existing Boat Chat service, ask a
-read-only question, and check the automatically shown **Readings used** details
-and observation times. Confirm the panel uses HTTPS through the secure
-gateway, or loopback only, and that `ss -ltn` does not show port `8765` on a
+**Verify:** ask a read-only question and check the automatically shown
+**Readings used** details and observation times. In easy mode, reload the page:
+the panel should not ask for the code again. Choose **Sign out**, ask again, and
+check that it does. In strict mode, confirm Home Assistant uses HTTPS, or that
+you are on the boat computer, and that `ss -ltn` does not show port `8765` on a
 public or boat-LAN address. Check Home Assistant logs for a successful custom
 component load.
 
@@ -438,7 +484,9 @@ above, run **Check configuration**, confirm heaters are off, and restart Home
 Assistant. Do not overwrite a changed file in place or mix files from two
 releases.
 
-**Rollback:** stop using the sidebar, remove the `vesselstack_boat_chat:` block
+**Rollback:** choose **Sign out** in the panel on each browser, or revoke the
+`Home Assistant:` devices in Boat Chat. To go back to an earlier copy of the
+panel, follow the **Update** steps with its folder. To remove the panel, remove the `vesselstack_boat_chat:` block
 and the complete `/config/custom_components/vesselstack_boat_chat` folder, then
 run **Check configuration** and restart Home Assistant after confirming heaters
 are off. Reinstall the previously verified complete folder only if its release

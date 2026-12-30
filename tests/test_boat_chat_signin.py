@@ -497,6 +497,17 @@ class EasyModeTests(SignInCase):
         self.assertEqual(self.sign_in("neither of them")[0], 401)
         self.assertEqual(self.call("GET", "/api/auth/status"), (200, {"passphrase_set": True, "access_mode": "easy"}))
 
+    def test_the_home_assistant_panel_exchange(self):
+        """The requests ha-setup/custom_components/vesselstack_boat_chat sends, against the real handler."""
+        status, body = self.call("POST", "/api/auth/login",
+                                 {"passphrase": CREW, "remember": True, "label": "Home Assistant: Crew"})
+        self.assertEqual((status, body["role"]), (200, "access"), body)
+        headers = self.device(body["device_token"])
+        self.assertRegex(body["device_token"], r"^[A-Za-z0-9_-]{20,128}$")
+        self.assertEqual(self.call("POST", "/api/chat", {"message": "battery?", "answer_mode": "concise"}, headers)[0], 200)
+        self.assertEqual(self.call("POST", "/api/auth/logout", {}, headers)[0], 200)
+        self.assertEqual(self.call("POST", "/api/chat", {"message": "battery?"}, headers)[0], 401)
+
     def test_the_device_is_still_signed_in_after_31_days(self):
         headers = self.device(self.sign_in()[1]["device_token"])
         later = self.store.clock() + 31 * 24 * 3600
