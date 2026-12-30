@@ -938,7 +938,19 @@ nano vesselstack.env
 | `BOAT_CHAT_AGENT_TOOLS` | Version 0.21.1. `off` (default), `read` or `propose` (also lets the model propose an automation while approved changes are on). See [Boat lookups](BOAT_CHAT.md#boat-lookups) |
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | No longer used from 0.22.0. Still accepted, with no effect; the installer prints a notice when it is `on`. Allow each heater under [Allowed heaters](BOAT_CHAT.md#allowed-heaters). 0.21.1 used it to permit heater approvals |
-| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Not usable yet: nothing turns it on. The installer keeps the installed value and ignores the one in its input file. See [Connecting your own AI app](../README.md#connecting-your-own-ai-app-not-usable-yet) |
+| `AGENT_MCP_MODE` | `off` (default), `read` or `propose`: what an AI app on your own computer may ask of the boat. Set by `sudo vesselstackctl agent-mcp enable` and `disable`, not by hand. The installer keeps the installed value and ignores the one in its input file. See [Connecting your own AI app](../README.md#connecting-your-own-ai-app-not-usable-yet) |
+
+Connected AI apps, command line (run with `sudo vesselstackctl`):
+
+| Command | What it does |
+|---|---|
+| `agent-mcp status [--json]` | Mode, Boat lookups, what apps get, service, address and each app's key. Takes no lifecycle lock and never prints a key |
+| `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
+| `agent-mcp disable` | Turns it off and removes the recorded tailnet handler. Keys are kept |
+| `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
+| `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
+
+`logs mcp` shows the service's log.
 
 Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.22.0. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 | `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |

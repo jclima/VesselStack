@@ -848,15 +848,37 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **A test that failed when run alone.** `tests/run-python.sh -k test_propose_approve_and_undo` now registers its own boat tools. Test setup only; nothing changes on a boat.
 - **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
-### Connecting your own AI app (not usable yet)
+### Connecting your own AI app (command line, after 0.22.0)
 
-Groundwork only, after 0.22.0: **an owner cannot connect an AI app to the boat yet.** There is no command or Control
-Panel switch that turns it on, makes a client token or publishes it on your tailnet.
+An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default. There
+is no Control Panel page for it yet.
 
+```bash
+sudo vesselstackctl agent-mcp enable            # read-only; --propose also allows proposals, --local skips the tailnet
+sudo vesselstackctl agent client add laptop     # shows the access key once, with the two client commands
+sudo vesselstackctl agent-mcp status
+sudo vesselstackctl agent client revoke --all
+sudo vesselstackctl agent-mcp disable
+```
+
+- **What leaves the boat.** When an app holding a key asks, the boat sends it what Boat lookups returns, within the
+  privacy limits for a cloud AI service, and the app passes that to the company behind it. Boat lookups must be on;
+  VesselStack never changes that setting for you. A proposal changes nothing until you approve it.
+- **Publishing.** Your tailnet only, `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`.
+  If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
+  `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
+  and says what is left if it cannot.
+- **When keys stop working.** `access strict`, a Control Panel passphrase or boat code set or cleared with
+  `vesselstackctl`, a restore (which also leaves connected apps off) and uninstall remove the keys. `remote disable`
+  removes the tailnet address. Backups never hold keys.
+- **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.
+- **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
+  `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted
+  folder, and exits non-zero if something could not be removed.
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
   `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
   group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of connected apps. Nothing new is downloaded.
-- **Switch.** `AGENT_MCP_MODE` is `off`. The installer keeps the installed value, ignores the one in its input file,
+- **Switch.** `AGENT_MCP_MODE` is `off` until `agent-mcp enable`. The installer keeps the installed value, ignores the one in its input file,
   and never enables the unit. It removes the unit's socket settings from `config/boat-chat.env`, which would
   otherwise override them. A reinstall or update keeps the mode, the list of apps and the host names.
 - **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
@@ -867,11 +889,12 @@ Panel switch that turns it on, makes a client token or publishes it on your tail
   boat's clock was set wrong, removing all connected apps clears that.
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
-- **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
-  `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
-- **Roll back.** Nothing to turn off. An older installer leaves the unit and `agent-mcp/` in place, still not
-  enabled. Remove them with `sudo rm -r /opt/vesselstack/agent-mcp /etc/systemd/system/vesselstack-agent-mcp.service
-  && sudo systemctl daemon-reload`. Uninstall does not remove this unit or account yet.
+- **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
+  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`, and
+  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container.
+- **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
+  remove the handler with `sudo tailscale serve --https=8791 off` and the service with
+  `sudo systemctl disable --now vesselstack-agent-mcp`.
 
 ## What it looks like
 
