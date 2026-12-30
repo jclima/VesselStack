@@ -270,12 +270,12 @@ ssh -t YOUR_USER@BOAT_COMPUTER
 curl -fsSL https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh | sudo bash
 ```
 
-For an exact, checksum-verified installer, download the pinned 0.21.2
+For an exact, checksum-verified installer, download the pinned 0.22.0
 asset and its manifest before running it:
 
 ```bash
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.2/get-vesselstack.sh
-curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.21.2/get-vesselstack.sh.sha256
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.0/get-vesselstack.sh
+curl -fsSLO https://github.com/jclima/VesselStack/releases/download/v0.22.0/get-vesselstack.sh.sha256
 sha256sum -c get-vesselstack.sh.sha256
 sudo bash get-vesselstack.sh
 ```
@@ -290,7 +290,7 @@ curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.11.1/get-v
 > [!NOTE]
 > The pinned URL names the release explicitly, so it installs exactly the version in the URL,
 > whatever GitHub marks as Latest. The form `https://github.com/jclima/VesselStack/releases/latest/download/get-vesselstack.sh`
-> follows GitHub Latest. See the [0.21.2 release notes](../CHANGELOG.md#0212---2026-12-29).
+> follows GitHub Latest. See the [0.22.0 release notes](../CHANGELOG.md#0220---2026-12-29).
 > For a boat, see the status note at the top of this page.
 
 The installer checks the host before changing it. It may install Debian
@@ -357,22 +357,32 @@ turn on SSH. Boot the Pi, then connect once from your laptop with
 not resolve). You do not need a screen, keyboard or SSH tunnel on the Pi.
 
 Run the guided installer in that terminal. Under **Who can open the Control Panel?**,
-keep **This computer only**. On your laptop, run the tunnel command the installer prints.
+keep **Devices on your boat network** (the default) and, if you like, choose a boat code.
+Then open the address the installer prints on your laptop. Plain HTTP is not encrypted; see
+[Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+
+For a panel limited to **This computer only**, run the tunnel command the installer prints.
 
 ```bash
 ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
 ```
 
-Open `http://127.0.0.1:8780` and [sign in](CONTROL_PANEL.md#sign-in).
-For direct access on a trusted network, choose **Devices on your boat network**.
-When you first enable it in interactive setup, confirm a passphrase of at least
-12 characters. Plain HTTP sends the passphrase unencrypted. To change access
+Open `http://127.0.0.1:8780` and [sign in](CONTROL_PANEL.md#sign-in). To change access
 after installation, run the following commands on the boat computer.
 
 ```bash
 sudo vesselstackctl panel-access lan
 sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env
 ```
+
+To leave easy sign-in, run `sudo vesselstackctl access strict`, then
+`sudo vesselstackctl panel-access local`. Strict sign-out revokes Control Panel
+and Boat Chat devices and pairing links before it reports success. If a revoke
+or Boat Chat passphrase sync fails, the pending marker remains, the installation
+is incomplete and the affected APIs answer HTTP `503`. Rerun the same installer
+to complete an installation failure. For a CLI failure, rerun
+`sudo vesselstackctl access strict`; `devices revoke-all` alone does not clear
+the marker. Do not delete the marker by hand.
 
 The command restarts only the Control Panel. It preserves its token and port and
 does not change any other service's listener or firewall rules. Use the address it
@@ -605,7 +615,9 @@ below applies to an update to 0.9.1 or newer from 0.8.0 or earlier; from 0.9.0 t
   `--offline` installs skip the Signal K data path step. Tailscale is installed from Tailscale's apt
   repository and is not in the offline bundle.
 - **A scheduled backup stops the whole stack while it runs.** The backup drive needs room for
-  `VESSELSTACK_BACKUP_KEEP` plus one archives. Scheduled backups stay off when you upgrade.
+  `VESSELSTACK_BACKUP_KEEP` plus one archives of that kind made by this computer, plus any other copies
+  on the drive (see [Backup retention](#backup-retention)).
+  Scheduled backups stay off when you upgrade.
 - **Telegram alerts.** If you turned on the old "Send alerts to Telegram" switch expecting boat
   alerts, you were not receiving any: turn on "Boat alerts to Telegram" (`ALERTS_ENABLE`). If
   `ALERT_BILGE_ENTITY` or `ALERT_SHORE_POWER_ENTITY` is set without a valid `HOME_ASSISTANT_TOKEN`,
@@ -757,7 +769,7 @@ internet access is required.
 
 1. Back up existing Home Assistant, InfluxDB, Grafana, MQTT, and Signal K data.
 2. Confirm ports `80`, `443`, `1883`, `8086`, `8123`, `8765`, `8780`, `9090`,
-   and `43000` are free. Port `8780` binds to loopback by default. Two optional features add
+   and `43000` are free. Port `8780` is on the boat network in easy sign-in mode. Two optional features add
    `1880` (Node-RED, bound to this device only by default) and `10110` (NMEA 0183 from the
    marine essentials bundle).
 3. If using `SIGNALK_MODE=existing`, confirm Signal K responds:
@@ -925,7 +937,7 @@ nano vesselstack.env
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | Version 0.21.1. `off` (default) refuses heater approvals. It is in `/opt/vesselstack/config/vesselstack.env`. Set `on` only after the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) passes, then run `agent-write enable` again |
 
-Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.21.2. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
+Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.22.0. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 | `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |
 | `BOAT_CHAT_AGENT_DESTINATION` | Version 0.21.1. The service and address you agreed lookups with. Written by Boat Chat or the Control Panel. Do not edit it |
 | `BOAT_CHAT_DAILY_TOKEN_BUDGET` | Optional cap on answer-model tokens per boat-local day, whole tokens; empty or `0` turns it off; see [Boat Chat](#boat-chat) |
@@ -935,7 +947,7 @@ Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or 
 | `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes; a plain installer rerun on a running system stops these timers when off, and starts them when it finishes when on |
 | `NODE_EXPORTER_ENABLE` | Optional private host metrics exporter; disabled by default; available in the wizard's advanced settings |
 | `REMOTE_ACCESS`, `REMOTE_PANEL_SERVE` | `off` (default) or `tailscale`, and whether to publish the Control Panel on the tailnet (`true` by default); only record the choice, Tailscale is installed by `sudo vesselstackctl remote enable`; see [Remote access with Tailscale](#remote-access-with-tailscale) |
-| `CONTROL_PANEL_HOST`, `CONTROL_PANEL_PORT` | Administration listener; defaults to loopback on `8780` |
+| `CONTROL_PANEL_HOST`, `CONTROL_PANEL_PORT` | Administration listener on `8780`; `0.0.0.0` in easy sign-in mode, loopback on a new strict install |
 | `CONTROL_PANEL_ALLOWED_HOSTS` | Extra `Host` names the panel accepts (comma separated `name` or `name:port`); loopback and, in LAN mode, the machine's own names and addresses are always allowed |
 | `MQTT_USERNAME`, `MQTT_PASSWORD` | Mosquitto administrator account; the username may contain letters, numbers, `.`, `_` and `-` (1-64), and a custom password must not contain `:` or leading/trailing whitespace |
 | `DISPLAYS_ENABLE` | `false` by default; `true` adds the displays bridge and per-display MQTT accounts (see [MQTT access control](#mqtt-access-control)) |
@@ -2080,11 +2092,13 @@ The models and listed prices are in the [model catalogue](../boat-chat/model_cat
 ### Control Panel
 
 The Control Panel is the browser page for looking after VesselStack: status, backups, settings,
-updates and repairs. It listens on loopback by default (`http://127.0.0.1:8780` through an SSH
-tunnel); `sudo vesselstackctl panel-access lan|local` changes only that bind. Sign in with the token
+updates and repairs. In the default easy sign-in mode it is on the boat network and one boat code
+opens it ([daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes));
+`sudo vesselstackctl panel-access lan|local` changes only its bind. You can also sign in with the token
 from `sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env`; pasting the whole
 `CONTROL_PANEL_TOKEN=...` line works too. **Limitation:** on plain HTTP (`panel-access lan`) the
-passphrase and device token cross the network unencrypted, so keep the SSH tunnel.
+code or passphrase and device token cross the network unencrypted. For privacy use strict mode
+with the SSH tunnel.
 
 Choose a passphrase once (`sudo vesselstackctl passphrase set panel`) or pair a phone with a link or
 QR code (`sudo vesselstackctl panel-link`); the token keeps working. Boat Chat has its own crew
@@ -2349,8 +2363,9 @@ a notification not yet heard stays `unknown` until a delta arrives, and a repeat
 ## Reaching VesselStack from other devices
 
 The installer asks who should reach the dashboards (`local`, `dashboards` (default) or `all`);
-change it later with `sudo vesselstackctl lan`. The Control Panel is independent and stays on
-loopback unless you run `sudo vesselstackctl panel-access lan`. The full preset table and the
+change it later with `sudo vesselstackctl lan`. The Control Panel is independent: it is on the
+boat network in easy sign-in mode, and `sudo vesselstackctl panel-access local` limits it to the boat
+computer. The full preset table and the
 limits for host-networked containers are in [Network access and security](NETWORK.md).
 For access from anywhere without opening router ports, see [Remote access with Tailscale](#remote-access-with-tailscale)
 (optional, off by default).
@@ -2515,7 +2530,7 @@ installer; run `sudo vesselstackctl doctor` afterwards to see each one.
 | `VESSELSTACK_JOURNAL_MAX_USE` | `200M` | Cap for the persistent system journal (`SystemMaxUse`), a size such as `200M` or `1G`; `off` writes no VesselStack journald drop-in and removes an existing one. |
 | `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly`. Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
 | `VESSELSTACK_BACKUP_TIME` | `03:30` | Local 24-hour time (`HH:MM`) for a daily backup or the weekly Sunday backup. The timer adds up to 15 minutes of random delay. |
-| `VESSELSTACK_BACKUP_KEEP` | `2` | Automatic scheduled archives to keep (a whole number from 1 to 365, no leading zero). Manual and update copies are kept separately. The backup drive needs room for `KEEP`+1 archives. |
+| `VESSELSTACK_BACKUP_KEEP` | `2` | Backups to keep of each kind: scheduled, manual and pre-update (a whole number from 1 to 365, no leading zero). Older ones made by this computer are permanently deleted: see [Backup retention](#backup-retention). The backup drive needs room for up to 3 x `KEEP` + 1 of them, plus any other copies. |
 | `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK` | `false` | Allow scheduled backups to a folder on the system disk (not recommended). |
 
 Wi-Fi is not managed by VesselStack. If the Pi joins the boat's network over Wi-Fi, how it reconnects
@@ -3503,6 +3518,59 @@ A restore still requires `--yes`, sufficient same-filesystem space,
 and a verified archive; inspect and remove `*.pre-restore-*` only after health
 checks pass.
 
+### Backup retention
+
+VesselStack keeps the newest `VESSELSTACK_BACKUP_KEEP` backups (default 2) of **each kind** made by
+this computer and **permanently deletes** its older ones. Older files it has no record of are removed
+by hand. Change it under **Control Panel → Backups → Backups to keep of
+each kind**, or in `vesselstack.env`; a saved value applies to the next backup.
+
+| Kind | Made by | Name |
+| --- | --- | --- |
+| Scheduled | the backup timer | `vesselstack-scheduled-<date>.tar.gz` |
+| Manual | **Back up now**, `vesselstackctl backup` | `vesselstack-<date>.tar.gz` |
+| Pre-update | updates, component version updates, adding or removing Node-RED | `vesselstack-pre-update-<date>.tar.gz` |
+
+> **Upgrading from 0.21.1 or earlier:** manual and pre-update copies made there are both named
+> `vesselstack-<date>.tar.gz` and count as **manual**. The first manual backup afterwards keeps
+> itself and the newest older copy this computer made in that folder, and deletes its other older
+> ones. To keep them, copy each archive with its `.sha256` to a folder you never back up to, or raise
+> the number first. Copies with no record on this computer (made by releases before 0.16.0, on
+> another computer or before a reinstall) are not counted or deleted.
+
+- A kind is pruned only after a new backup of that kind has been written and verified, and only
+  directly in the folder it was written to, including a `DIRECTORY` you name and the
+  `--system-disk-once` folder. The new archive is never removed. Copies in other folders are left
+  alone.
+- Only regular files with exactly these names, a regular `.sha256` holding a SHA-256 and this
+  computer's record of having made and verified them (in `/var/lib/vesselstack/backup-receipts/`)
+  are counted or removed, with their checksum and record. Symbolic links and other files are left
+  alone.
+- A copy without that record, or whose checksum differs from it, is neither counted nor deleted. The
+  run prints how many it left. This covers copies from another computer, from before a reinstall or
+  a `--purge`, from releases before 0.16.0, and any whose record could not be saved. Remove them by
+  hand: **Delete** under **Backups**, or delete the archive with its `.sha256`. One exception is not
+  new: a scheduled run also removes a `vesselstack-scheduled-*.tar.gz` that has no `.sha256` at all
+  (an interrupted run), wherever it was made.
+- An older copy counts toward the number only when it matches its checksum. The first older one is
+  read again each time; with a number above 2, further ones count on the record alone, so damage to
+  those is not detected here. Copies older than the kept ones are deleted without being read.
+- A backup named by an unfinished restore or installation is kept and does not count. If that
+  record, or the folder listing, cannot be read, nothing is deleted.
+- `vesselstackctl backup --no-prune` deletes nothing. The backup made by the Control Panel
+  **Restore** steps uses it, so the copy you chose stays. Use it before restoring an older copy
+  from a terminal.
+- Over a connection that may not delete saved copies, the Control Panel's **Back up now** uses
+  `--no-prune`, and saving a smaller number is refused. In strict mode that is any connection except
+  the secure Control Panel or the computer itself. Updates and scheduled backups still delete.
+- An invalid number (including `08` or `010`) warns and deletes nothing. A removal that fails is a
+  warning and never fails the backup or update. Each removal is printed.
+- The new archive is written before old ones go, so allow for up to 3 x `KEEP` + 1 of this
+  computer's archives, plus any copies it does not delete. Two
+  component updates in a row can replace the backup made before your last release update.
+- Not covered: the `*.pre-restore-*` and `*.failed-restore-*` folders a restore leaves, and the
+  Control Panel, Home Assistant and display-editor copies of single settings files.
+
 ### Scheduled backups
 
 Scheduled backups are **off by default** (and stay off when you upgrade). Set
@@ -3535,15 +3603,10 @@ What a scheduled run does (`vesselstackctl backup --scheduled`, run by `vesselst
   anything and the run is recorded as failed. A folder on the system disk is refused unless you set
   `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK="true"`. `--scheduled` cannot be combined with
   `--allow-unmounted`, `--system-disk-once` or a directory.
-- After the new archive has been written and verified it keeps the newest `VESSELSTACK_BACKUP_KEEP`
-  (default 2) and deletes older ones, each with its `.sha256`. Only files named
-  `vesselstack-scheduled-<UTC stamp>-<pid>.tar.gz` (regular files, no symbolic links) that have a
-  regular `.sha256` beside them, directly in the configured folder, are considered, and the archive
-  just written is never removed. Scheduled archives carry that own name on purpose: manual backups
-  (`vesselstack-<stamp>.tar.gz`), pre-update backups and every other file in the folder are **never**
-  pruned. An invalid `VESSELSTACK_BACKUP_KEEP` (including `08` or `010`) prints a warning and prunes nothing.
-  Because the new archive is written before old ones are removed, the drive needs room for `KEEP`+1
-  archives. A run that fails removes the partial archive it was writing.
+- After the new archive has been written and verified, older scheduled archives made by this computer
+  are pruned as
+  described in [Backup retention](#backup-retention). A run that fails removes the partial archive
+  it was writing.
 - If another VesselStack lifecycle operation (an update, a restore) holds the lifecycle lock, the run
   exits with status 75 and is recorded as `skipped_busy`. Exit 75 leaves `vesselstack-backup.service`
   in the failed state, so it shows up in `systemctl --failed` until the next successful run.
@@ -3599,7 +3662,7 @@ interrupted run, and record restarting as well as running containers so both are
 Further backup and restore checks: a manual backup to a mounted drive under `/media` or `/mnt` is refused unless
 the path is root-owned, has no group or world write and no symlinks; a FAT or exFAT drive auto-mounted for a
 non-root user is refused until it is remounted root-owned with mode 755. An existing backup folder keeps its
-permissions; a missing one is created `0700`. Scheduled-backup retention goes by file modification time (name as
+permissions; a missing one is created `0700`. Backup retention goes by file modification time (name as
 tie-break), so archives copied without preserving times count as the newest. Backup verification resolves link
 chains (including link-through-link chains from npm links and workspaces under `node_modules`) and refuses only when
 a resolved path leaves the install, loops or is more than 40 deep, when `..` climbs above the archive root, for an

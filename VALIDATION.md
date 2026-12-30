@@ -152,6 +152,42 @@ recipe covers tags only, and `v0.20.0` does not exist yet: check out the
 Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
+
+## 0.22.0: easy sign-in and the boat address
+
+Checked on a development Mac with fictional data, after merging `main` at
+`2ec2533`: the Python test runner (5148 tests, 43 skipped), the four
+`tests/*.cjs` checks, `test-migrations.sh`, `test-distribution.sh`, the public
+tree check and `git diff --check`. In throwaway Linux containers with no network:
+`test-get-vesselstack.sh`, `test-lifecycle.sh` (allowed to mount),
+`test-clean-install.sh`, `test-offline-install.sh`, `test-remote.sh`,
+`test-update-launcher.sh`, `test-agent-write-linux.sh` and `test-socketcan.sh`.
+Tests added after that full run repeat the heater hold from an easy-mode device
+on another boat network address; `test_panel_agent_changes.py` was run again
+(84 tests).
+The probe inside `test-panel-pairing-systemd.sh` passed as root in a container,
+but not under systemd. The easy sign-in screen and the boat address card (light
+and dark) were viewed at 375 px in a desktop browser engine against a local panel
+with fictional addresses. The `avahi-daemon` step ran only against a stand-in
+`apt-get`.
+
+Not verified:
+
+- [ ] An install and an update on a real Raspberry Pi, under real systemd.
+- [ ] A real `avahi-daemon` install, and an offline install.
+- [ ] The `.local` address from an iPhone, an Android phone and a computer on boat Wi-Fi.
+- [ ] Add to Home Screen, and whether the icon keeps the sign-in.
+- [ ] Scanning the address QR code with a phone camera.
+- [ ] Signing in once and still being signed in days later on a phone.
+- [ ] `access strict` and `access easy` on a real boat computer.
+- [ ] A Secure app access activation and rollback on a real boat computer (the Boat Chat
+      code copy is tested only through the sign-in steps).
+- [ ] The older-backup warning against a real backup from an earlier release.
+
+Stale pictures (they show the earlier sign-in and Home):
+`docs/images/control-panel-login.png`, `control-panel-home.png`,
+`control-panel-home-attention-phone.png` and the setup wizard pictures.
+
 ## 0.21.1: AI services and boat lookups
 
 **What was checked.** Unit tests with fictional data and fake services for the
@@ -201,7 +237,7 @@ Do this on your own boat, while you are aboard and can reach the breaker. Use a
 **lamp** and a sensor that does not measure temperature (humidity, for example)
 for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
 filed as a heater with a temperature sensor, and it heats nothing. Record the
-date, Home Assistant version and results. Steps 18 to 21 need version 0.21.2 or
+date, Home Assistant version and results. Steps 18 to 21 need version 0.22.0 or
 later.
 
 Keep `AGENT_WRITE_LIMITED_LOADS="off"` in

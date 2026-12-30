@@ -11,7 +11,7 @@ import shutil
 import stat
 import zipfile
 
-_NAME = re.compile(r"vesselstack-(scheduled-)?[0-9]{8}T[0-9]{6}(?:[0-9]{9})?Z(?:-[0-9]+){0,2}\.tar\.gz")
+_NAME = re.compile(r"vesselstack-(scheduled-|pre-update-)?[0-9]{8}T[0-9]{6}(?:[0-9]{9})?Z(?:-[0-9]+){0,2}\.tar\.gz")
 _MAX_ARCHIVES = 500
 
 
@@ -64,7 +64,7 @@ def _rows(fd, location):
                 identity = _identity(fd, entry.name, pair)
             except OSError:
                 continue
-            yield dict(id=identity, filename=entry.name, kind="scheduled" if match[1] else "manual",
+            yield dict(id=identity, filename=entry.name, kind=(match[1] or "manual-").rstrip("-"),
                        created_at=int(pair[0].st_mtime), size_bytes=pair[0].st_size, location=location)
 
 

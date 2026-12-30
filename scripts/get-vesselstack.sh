@@ -25,7 +25,7 @@ set -euo pipefail
 umask 022
 
 # Baked from VERSION by build-package.sh (and checked by tests/test-distribution.sh).
-DEFAULT_VERSION="0.21.2"
+DEFAULT_VERSION="0.22.0"
 GITHUB_RELEASES="https://github.com/jclima/VesselStack/releases/download"
 APT_PACKAGES=(ca-certificates curl jq openssl python3 python3-venv rsync tar gzip)
 
@@ -135,7 +135,8 @@ Options:
                       rules; on top of --config, a saved configuration or the defaults.
                       Avoid secrets here (they show in the process list): leave them to be
                       generated. Example: --set BOAT_NAME=Foo --set SOCKETCAN_ENABLE=true
-  --panel-lan         Bind the Control Panel to all interfaces (token required; firewall unchanged).
+  --panel-lan         Bind the Control Panel to all interfaces (sign-in required; firewall unchanged).
+                      This is already the default for easy sign-in.
   --config FILE       Existing vesselstack.env to use (copied to a root-only location)
   --no-wizard         Skip the wizard; use --config FILE
   --cli, --terminal   Ask the configuration questions in this terminal (the default)
@@ -1626,7 +1627,8 @@ step_install() {
             sleep "$DOCTOR_WAIT"
         fi
     done
-    offer_signin "$ctl"
+    # The installed settings: install.sh resolves the sign-in mode there, not in the staged file.
+    offer_signin "$ctl" "$(env_get "$report_cfg" VESSELSTACK_ROOT 2>/dev/null || printf '%s' "$INSTALL_ROOT")/config/vesselstack.env"
     say ""
     say "  Where to find things:"
     if [ "$(env_get "$report_cfg" SECURE_APP_ACCESS 2>/dev/null || true)" != true ]; then
@@ -1668,9 +1670,11 @@ signin_is_set() {
 # Reads a passphrase twice without echo and hands it to the controller on its standard input: it is never put
 # in an argument, an environment variable or a log. Up to three tries; an empty answer skips.
 set_signin_passphrase() {
-    local ctl=$1 scope=$2 label=$3 attempt first second out
+    local ctl=$1 scope=$2 label=$3 attempt first second out what
+    what="$label passphrase"
+    [ "$scope" != boat ] || what="boat code"
     for attempt in 1 2 3; do
-        printf '  New %s passphrase (typing is hidden; just Enter skips): ' "$label" >&2
+        printf '  New %s (typing is hidden; just Enter skips): ' "$what" >&2
         IFS= read -rs first <&3 || { printf '\n' >&2; return 1; }
         printf '\n' >&2
         if [ -z "$first" ]; then say "  Skipped."; return 1; fi
@@ -1683,19 +1687,35 @@ set_signin_passphrase() {
         fi
         if out=$(printf '%s\n' "$first" | "$ctl" passphrase set "$scope" --stdin 2>&1); then
             first=; second=
-            ok "$label passphrase set"
+            ok "$what set"
             return 0
         fi
         first=; second=
-        warn "${out:-The passphrase was not accepted.} ($attempt of 3)"
+        warn "${out:-The $what was not accepted.} ($attempt of 3)"
     done
     say "  Skipped. Set it later with: sudo vesselstackctl passphrase set $scope"
     return 1
 }
 
+# True when the installed boat uses easy sign-in (one boat code); CFG is the settings file to ask.
+signin_easy() {
+    [ -n "${1:-}" ] && [ "$(env_get "$1" VESSELSTACK_ACCESS_MODE 2>/dev/null || true)" = easy ]
+}
+
 # After a successful install or update: offer to set the sign-in passphrases and a pairing link.
 offer_signin() {
-    local ctl=$1 asked=0
+    local ctl=$1 cfg_file=${2:-} asked=0
+    if signin_easy "$cfg_file"; then
+        # install.sh makes a boat code and shows it when it has a terminal; ask only if there is still none.
+        if signin_is_set "$ctl" panel; then return 0; fi
+        say ""
+        if signin_questions_allowed && ask_yn "Choose your boat code now? (at least 6 characters, 8 if only digits; it opens the Control Panel and Boat Chat)" y; then
+            set_signin_passphrase "$ctl" boat "boat code" && changed "boat code set"
+        else
+            info "Choose your boat code with: sudo vesselstackctl passphrase set boat"
+        fi
+        return 0
+    fi
     if ! signin_questions_allowed; then
         say ""
         say "  Sign-in passphrases were not asked (no terminal questions with --yes, --defaults or a script). Set them later:"
@@ -1727,13 +1747,23 @@ offer_signin() {
 print_signin_lines() {
     local ctl=$1 app_root=$2
     say "  Signing in:"
-    if [ -n "$ctl" ] && signin_is_set "$ctl" panel; then
+    if signin_easy "$app_root/config/vesselstack.env"; then
+        if [ -n "$ctl" ] && signin_is_set "$ctl" panel; then
+            info "Control Panel and Boat Chat: enter your boat code. The device then stays signed in."
+            info "Forgot it? Choose a new one with  sudo vesselstackctl passphrase set boat"
+        else
+            info "Choose your boat code with  sudo vesselstackctl passphrase set boat"
+        fi
+        info "For the stricter sign-in (long passphrases, device pairing):  sudo vesselstackctl access strict"
+    elif [ -n "$ctl" ] && signin_is_set "$ctl" panel; then
         info "Control Panel: enter the passphrase you chose (tick Remember this device to skip it for 30 days)."
     else
         info "Control Panel: set a passphrase with  sudo vesselstackctl passphrase set panel"
         info "or get a one-time link and QR code for a phone or laptop with  sudo vesselstackctl panel-link"
     fi
-    if [ -n "$ctl" ] && signin_is_set "$ctl" chat; then
+    if signin_easy "$app_root/config/vesselstack.env"; then
+        :
+    elif [ -n "$ctl" ] && signin_is_set "$ctl" chat; then
         info "Boat Chat: enter the crew passphrase you chose."
     else
         info "Boat Chat: set a crew passphrase with  sudo vesselstackctl passphrase set chat"

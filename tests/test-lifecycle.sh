@@ -24,6 +24,7 @@ cat > "$APP_ROOT/config/vesselstack.env" <<EOF
 VESSELSTACK_ROOT=$APP_ROOT
 VESSELSTACK_DATA=$DATA_ROOT
 VESSELSTACK_BACKUP=$BACKUP_ROOT
+VESSELSTACK_BACKUP_KEEP=365
 VESSELSTACK_USER=$(id -un)
 SIGNALK_URL=http://127.0.0.1:3000
 HOME_ASSISTANT_URL=http://127.0.0.1:8123
@@ -495,7 +496,8 @@ grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
 # Never ready: bounded, a WARN on stderr, and the timers are still started (the start itself succeeds).
 history_reset
 VESSELSTACK_HA_READY_TIMEOUT=1 FAKE_HA_HISTORY_CODES=404 run_ctl start >"$TEST_ROOT/ready.out" 2>"$TEST_ROOT/ready.err"
-test "$(history_probes)" -ge 2
+# SECONDS is integer-valued, so the first probe can consume the first tick before the timeout is measured.
+test "$(history_probes)" -ge 1
 grep -q "WARN: Home Assistant's history API did not answer within 1 s (last HTTP status: 404)" "$TEST_ROOT/ready.err"
 grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
 # Home Assistant disabled as a component, or the wait set to 0: no probe at all.
@@ -834,6 +836,8 @@ if run_ctl update "$FAIL_SOURCE" >/dev/null 2>"$TEST_ROOT/update-fail.err"; then
 fi
 new_archive=$(comm -13 <(printf '%s\n' "$backups_before") <(find "$BACKUP_ROOT" -maxdepth 1 -name 'vesselstack-*.tar.gz' | sort))
 test "$(wc -l <<<"$new_archive")" -eq 1
+# The backup an update makes has its own name, so it is pruned only against other pre-update backups.
+case "${new_archive##*/}" in vesselstack-pre-update-*) ;; *) echo "pre-update backup has the wrong name: $new_archive" >&2; exit 1 ;; esac
 test "$(cat "$TEST_ROOT/preupdate-env")" = "$new_archive"
 grep -Fxq 'The update to 9.9.9 did not finish (see above). Your data is kept.' "$TEST_ROOT/update-fail.err"
 grep -Fxq "Try again (for example once the network is back): sudo vesselstackctl update $FAIL_SOURCE" "$TEST_ROOT/update-fail.err"
@@ -1763,7 +1767,8 @@ trap 'rm -rf -- "$TEST_ROOT" "$unmounted" "$SCHED_DIR"' EXIT
 write_sched_env() {  # folder [extra lines...]
     local folder=$1
     shift
-    sed -e "s|^VESSELSTACK_BACKUP=.*|VESSELSTACK_BACKUP=$folder|" "$APP_ROOT/config/vesselstack.env" > "$SCHED_ENV"
+    sed -e "s|^VESSELSTACK_BACKUP=.*|VESSELSTACK_BACKUP=$folder|" -e '/^VESSELSTACK_BACKUP_KEEP=/d' \
+        "$APP_ROOT/config/vesselstack.env" > "$SCHED_ENV"
     printf 'VESSELSTACK_BACKUP_SCHEDULE=weekly\nVESSELSTACK_BACKUP_KEEP=2\n' >> "$SCHED_ENV"
     [ $# -eq 0 ] || printf '%s\n' "$@" >> "$SCHED_ENV"
 }
@@ -1917,13 +1922,31 @@ if [ "$(id -u)" -eq 0 ]; then
     printf '%s\n' "$SCHED_DIR" > "$TEST_ROOT/mounts"
     for n in 1 2 3 4; do
         printf 'old\n' > "$SCHED_DIR/backups/vesselstack-scheduled-2020010${n}T000000000000000Z-1.tar.gz"
-        printf 'sum\n' > "$SCHED_DIR/backups/vesselstack-scheduled-2020010${n}T000000000000000Z-1.tar.gz.sha256"
+        sha256sum "$SCHED_DIR/backups/vesselstack-scheduled-2020010${n}T000000000000000Z-1.tar.gz" \
+            > "$SCHED_DIR/backups/vesselstack-scheduled-2020010${n}T000000000000000Z-1.tar.gz.sha256"
     done
-    # Manual and pre-update backups (same folder, same checksum layout) are never pruned.
-    printf 'manual\n' > "$SCHED_DIR/backups/vesselstack-20190301T000000000Z-5.tar.gz"
-    printf 'sum\n' > "$SCHED_DIR/backups/vesselstack-20190301T000000000Z-5.tar.gz.sha256"
-    printf 'pre-update\n' > "$SCHED_DIR/backups/vesselstack-20190302T000000000Z-7-3.tar.gz"
-    printf 'sum\n' > "$SCHED_DIR/backups/vesselstack-20190302T000000000Z-7-3.tar.gz.sha256"
+    # A scheduled run never prunes manual or pre-update backups (same folder, same checksum layout).
+    # Two of each, oldest first, so a later manual or pre-update run has something to prune.
+    for name in vesselstack-20190301T000000Z-5 vesselstack-20190303T000000Z-5 \
+        vesselstack-pre-update-20190302T000000Z-7-3 vesselstack-pre-update-20190304T000000Z-7-3; do
+        printf '%s\n' "$name" > "$SCHED_DIR/backups/$name.tar.gz"
+        sha256sum "$SCHED_DIR/backups/$name.tar.gz" > "$SCHED_DIR/backups/$name.tar.gz.sha256"
+    done
+    touch -d 2019-03-01 "$SCHED_DIR/backups/vesselstack-20190301T000000Z-5.tar.gz"
+    touch -d 2019-03-03 "$SCHED_DIR/backups/vesselstack-20190303T000000Z-5.tar.gz"
+    touch -d 2019-03-02 "$SCHED_DIR/backups/vesselstack-pre-update-20190302T000000Z-7-3.tar.gz"
+    touch -d 2019-03-04 "$SCHED_DIR/backups/vesselstack-pre-update-20190304T000000Z-7-3.tar.gz"
+    # Retention counts and removes only what this computer has a receipt for.
+    receipts="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts"
+    install -d -m 0700 "$receipts"
+    for file in "$SCHED_DIR/backups"/vesselstack-*.tar.gz; do
+        awk '{print $1}' "$file.sha256" > "$receipts/${file##*/}"
+    done
+    # A copy from another computer or an earlier installation, older than everything else: it stays.
+    foreign=vesselstack-scheduled-20180101T000000000000000Z-1.tar.gz
+    printf 'foreign\n' > "$SCHED_DIR/backups/$foreign"
+    sha256sum "$SCHED_DIR/backups/$foreign" > "$SCHED_DIR/backups/$foreign.sha256"
+    touch -d 2018-01-01 "$SCHED_DIR/backups/$foreign"
     printf 'no checksum\n' > "$SCHED_DIR/backups/vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz"   # no .sha256: KEEP pruning never touches it; orphan cleanup removes it once a newer verified scheduled archive exists
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz"                             # not a stamped name
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz.sha256"
@@ -1933,8 +1956,11 @@ if [ "$(id -u)" -eq 0 ]; then
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-bad name.tar.gz"
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-bad name.tar.gz.sha256"
     write_sched_env "$SCHED_DIR/backups"
-    mounted_archive=$(sched_ctl backup --scheduled 2>/dev/null | tail -n 1)
+    mounted_archive=$(sched_ctl backup --scheduled 2>"$TEST_ROOT/prune.err" | tail -n 1)
     test -s "$mounted_archive"
+    test -e "$SCHED_DIR/backups/$foreign"
+    test -e "$SCHED_DIR/backups/$foreign.sha256"
+    grep -q 'Left 1 older scheduled backup(s) with no record on this computer' "$TEST_ROOT/prune.err"
     # KEEP=2: the new archive and the newest old one remain; the three older pairs are gone.
     case "${mounted_archive##*/}" in vesselstack-scheduled-*.tar.gz) ;; *) echo "scheduled archive has the wrong name: $mounted_archive" >&2; exit 1 ;; esac
     test ! -e "$SCHED_DIR/backups/vesselstack-scheduled-20200101T000000000000000Z-1.tar.gz"
@@ -1946,8 +1972,8 @@ if [ "$(id -u)" -eq 0 ]; then
     test -e "$mounted_archive.sha256"
     # The scheduled archive still verifies, so restore and verify accept the new name.
     sched_ctl verify-backup "$mounted_archive" >/dev/null
-    for kept in vesselstack-20190301T000000000Z-5.tar.gz vesselstack-20190301T000000000Z-5.tar.gz.sha256 \
-        vesselstack-20190302T000000000Z-7-3.tar.gz vesselstack-20190302T000000000Z-7-3.tar.gz.sha256 \
+    for kept in vesselstack-20190301T000000Z-5.tar.gz vesselstack-20190303T000000Z-5.tar.gz \
+        vesselstack-pre-update-20190302T000000Z-7-3.tar.gz vesselstack-pre-update-20190304T000000Z-7-3.tar.gz \
         vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz vesselstack-scheduled-latest.tar.gz vesselstack-scheduled-latest.tar.gz.sha256 other-20190101.tar.gz other-20190101.tar.gz.sha256 notes.txt \
         "vesselstack-bad name.tar.gz" "vesselstack-bad name.tar.gz.sha256"; do
         test -e "$SCHED_DIR/backups/$kept"
@@ -1999,6 +2025,32 @@ TAREOF
         cat "$TEST_ROOT/failtar.err" >&2
         exit 1
     fi
+    # The same for a manual run, which would otherwise have an older manual backup to remove.
+    listing_before=$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)
+    rc=0
+    (cd "$TEST_ROOT/failtar" && PATH="$TEST_ROOT/failtar:$PATH" sched_ctl backup >/dev/null 2>&1) || rc=$?
+    test "$rc" -ne 0
+    test "$(find "$SCHED_DIR/backups" -mindepth 1 | LC_ALL=C sort)" = "$listing_before"
+    # A manual backup with --no-prune, or with an invalid KEEP, removes nothing.
+    sched_archives() { find "$SCHED_DIR/backups" -maxdepth 1 -name 'vesselstack-*.tar.gz' | LC_ALL=C sort; }
+    for args in "--no-prune|VESSELSTACK_BACKUP_KEEP=2" "|VESSELSTACK_BACKUP_KEEP=08"; do
+        write_sched_env "$SCHED_DIR/backups" "${args#*|}"
+        before=$(sched_archives)
+        # shellcheck disable=SC2086  # an empty option must disappear
+        sched_ctl backup ${args%|*} >/dev/null 2>&1
+        test -z "$(comm -23 <(printf '%s\n' "$before") <(sched_archives))"
+    done
+    write_sched_env "$SCHED_DIR/backups"
+    # A manual backup keeps itself and the newest other manual one, and touches no other kind.
+    before=$(sched_archives)
+    manual_archive=$(sched_ctl backup 2>"$TEST_ROOT/prune.err" | tail -n 1)
+    after=$(sched_archives)
+    test "$(printf '%s\n' "$after" | grep -cE '/vesselstack-[0-9]')" -eq 2
+    grep -qxF "$manual_archive" <<<"$after"
+    test ! -e "$SCHED_DIR/backups/vesselstack-20190301T000000Z-5.tar.gz"
+    test ! -e "$SCHED_DIR/backups/vesselstack-20190303T000000Z-5.tar.gz.sha256"
+    grep -q 'Removed old manual backup vesselstack-20190301T000000Z-5.tar.gz' "$TEST_ROOT/prune.err"
+    test "$(grep -E -- '-(scheduled|pre-update)-' <<<"$after")" = "$(grep -E -- '-(scheduled|pre-update)-' <<<"$before")"
     # A mounted drive whose folder can be changed by other users is refused.
     chmod 0777 "$SCHED_DIR"
     rc=0

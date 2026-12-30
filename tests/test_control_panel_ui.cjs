@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const appSource = fs.readFileSync('control-panel/static/app.js', 'utf8');
 const html = fs.readFileSync('control-panel/static/index.html', 'utf8');
 const css = fs.readFileSync('control-panel/static/styles.css', 'utf8');
-const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
+const source = appSource + '\nthis.__ui = { api, loginError, refreshAuthStatus, signalAdminUrl, renderVesselTwin, sectionFields, updateProviderFields, syncWebVisibility, applyConfiguration, saveConfiguration, readingValue, normalizePairingCode, takePairFragment, redeemPairing, renderPairing, renderAddress, passphraseLogin, deviceLabel, freshAi, signedIn, renderSignIn, savePassphrase, revokeDevices, state, normalizeToken, isConfigDirty, dirtyKeys, currentSettings, lock, setBusy, renderComponents, checkReleases, startOperation, portPreflight, renderOperation, operationSucceeded, refreshStatus, renderReleases, runComponent, runAction, installRelease, discardEdits, toast, fieldMarkup, hydrateHelpSpan, hydrateHelp, optionLabel, updateConfigStatus, renderUpdates, requireReauth, CONFIRMS, describeOperation, askBackupChoice, confirmWithBackup, backupOptions, setNotice, showFieldErrors, renderConfiguration, jumpToConfiguration, selectTab, loadEquipment, discoverEquipment, saveEquipmentDraft, pinEquipment, firmwareChip, readinessItems, previewModel, newDraft, draftDirty, draftProblems, titleProblem, addCheck, addRowToDraft, removeItem, removePage, addPage, moveWithin, savePayload, draftShow, geometryFor, otaTargetProblem, serialProblem, uploadRequest, isNewOtaTarget, parseStages, applyBlock, defaultOtaTarget, defaultMethod, deployPanel, saveDraft, startEditing, stopEditing, applyToScreen, runDisplayAction, onDisplaysInput, openApplyDialog, renderHistory, loadHistory, restoreBackup, formatStamp, pageEditor, saveBar, rowAddControls, entryById, displaysDirty, layoutChoices, previewSvg, themeVars, itemInfo, liveRowsByPath, liveValue, rowBadges, rowValueText, filterCatalogRows, groupCatalogRows, loadDisplays, renderDisplays, renderDataBrowser, displayCard, resetDisplays, onDisplaysClick, h, sv, loadBoatStatus, headlineView, renderHeadline, renderServiceLine, retryNow, renderHome, refreshHome, scheduleHomePoll, homePoll, renderApps, renderAppDetail, appLaunchUrl, formatAppUptime, runAppAction, openBoatChat, openSecureApp, dimensionFromMetres, dimensionToMetres, updateDimensionFields, loadBackups, renderBackups, backupAction, retentionShortens, refreshChoiceField, onChoiceChange, exposedAddresses, mergePendingOptions, refetchPendingOptions, pendingOptionKeys, selectTab, rebuildChoiceField, protectAiProviderFields, syncBindChoice, formatWhen, backupRunLabel, scheduleNote, renderSecureAccess, secureAccessOperation, loadAgentChanges, renderAgentChanges, resetAgentChanges, leaveAgentChanges };';
 const sourceWithContainers = source.replace('leaveAgentChanges };', 'leaveAgentChanges, containerCard, renderContainers, loadContainers, containerEvents };');
 const nodes = new Map();
 
@@ -50,7 +50,7 @@ let dialogAnswer = 'ok';
 let typedVersion = '';
 const dialog = node('#confirm-dialog');
 dialog.showModal = function showModal() {
-  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent,
+  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, note: node('#confirm-note').textContent, ok: node('#confirm-ok').textContent,
     experimentalHidden: node('#confirm-experimental').hidden, recommendationHidden: node('#confirm-recommendation').hidden,
     versionHint: node('#confirm-version-hint').textContent,
     settingsAction: node('#confirm-settings-action').textContent,
@@ -173,8 +173,11 @@ assert.match(html, /data-tab="apps"[^>]*>[\s\S]*?<span>Apps<\/span>/);
 assert.match(html, /data-tab="backups"[^>]*>[\s\S]*?<span>Backups<\/span>/);
 assert.match(html, /id="backups"/);
 assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
-assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 of each kind: automatic, manual and before-update\. The default is 2\. After a new verified backup, older copies of that kind made by this computer are permanently deleted\. Remove other copies by hand\.</);
 assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+// The backup made before a restore must not prune the copy chosen for it.
+assert.match(appSource, /performBackupAction\("before-restore"/);
+assert.match(appSource, /action === "before-restore" \? \{ keep_older: true \}/);
 assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
@@ -630,6 +633,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;
   const backupAsked = await askedFor(() => ui.runAction('backup'));
   assert.equal(backupAsked.length, 1, 'a plain backup asks exactly once'); assert.equal(backupAsked[0].title, 'Back up now?');
+  assert.match(backupAsked[0].note, /permanently deleted/);
+  assert.doesNotMatch(backupAsked[0].note, /not secure/, 'easy mode may delete over plain HTTP, so the dialog must not promise otherwise');
+  assert.match((await askedFor(() => ui.backupAction('now')))[0].note, /permanently deleted/, 'the Backups tab button warns too');
   assert.equal(posts.length, 0, 'cancelling the backup confirmation starts nothing');
   dialogAnswer = 'ok'; await ui.runAction('backup'); await tick();
   assert.equal(posts.at(-1).body.action, 'backup', 'confirming starts the backup');
@@ -2024,6 +2030,19 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(svg.children[1].getAttribute('d'), 'M0 0h1v1h-1zM1 1h1v1h-1z');
     assert.equal(svg.find((el) => 'style' in el.attrs).length, 0, 'no inline style on the QR');
     assert.doesNotMatch(hostText(), /null|undefined/);
+    // Your boat's address: name first, then the number, with a QR code and no secret anywhere.
+    const address = new FakeEl('div');
+    nodes.set('#address-body', address);
+    ui.renderAddress({ urls: ['http://raspberrypi.local:8780/', 'http://192.0.2.20:8780/'], modules: [[1, 0], [0, 1]] });
+    assert.equal(node('#address-card').hidden, false);
+    const anchors = address.find((el) => el.tagName === 'a').map((el) => el.href || el.getAttribute('href'));
+    assert.deepEqual(anchors, ['http://raspberrypi.local:8780/', 'http://192.0.2.20:8780/']);
+    assert.equal(address.find((el) => el.tagName === 'svg').length, 1);
+    assert.match(address.textContent, /Add to Home Screen/);
+    assert.doesNotMatch(address.textContent, /null|undefined|#pair/);
+    ui.renderAddress({ urls: [], modules: [] });
+    assert.equal(node('#address-card').hidden, true);
+    assert.equal(address.textContent, '');
     const link = { code: 'ABCDE-FGHJK', expires_at: Math.floor(Date.now() / 1000) + 600, modules: [[1]], for: 'panel', admin: false };
     for (const local of [{ ...link, tunnel: true, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: false, url: 'http://127.0.0.1:8780/#pair=ABCDEFGHJK' }, { ...link, tunnel: true, url: 'http://boat.local:8780/#pair=ABCDEFGHJK' }, { ...link, for: 'chat', tunnel: true, url: 'http://127.0.0.1:8765/#pair=ABCDEFGHJK' }]) {
       ui.renderPairing(local);
@@ -2050,7 +2069,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     fetchImpl = async (path, options = {}) => {
       if (path === '/api/backups') return ok(listing);
       requests.push([path, options.method, JSON.parse(options.body)]);
-      return ok({ ok: true });
+      return ok({ ok: true, predates_sign_in_mode: true });
     };
     await ui.loadBackups();
     await tick();
@@ -2074,6 +2093,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#toast-text').textContent, '', 'no toast over the next step of a restore');
     assert.deepEqual(requests, [['/api/backups/verify', 'POST', { id: row.id }]]);
     assert.match(history(), /data-backup-action="restore-backup"/);
+    assert.match(history(), /made before sign-in modes/, 'an older copy is named as such before restoring');
     assert.doesNotMatch(history(), /data-backup-action="restore"/, 'a fresh backup comes before the restore');
     // Not awaited: without the gate this would sit in the typed confirmation.
     const realCreate = context.document.createElement;
@@ -2120,9 +2140,12 @@ ui.state.configApply = null; ui.updateConfigStatus();
       const flow = ui.state.backups.restore, realFetch = fetchImpl, dialog = node('#confirm-dialog'), realShow = dialog.showModal, realValue = dialog.returnValue;
       Object.assign(flow, { step: 'backup', error: '' });
       fetchImpl = async (path) => (path === '/api/action' ? { ok: false, status: 409, json: async () => ({ error: 'Another job is running.' }) } : ok({ default_ok: true }));
-      dialog.showModal = () => { dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
+      let restoreNote = null;
+      dialog.showModal = () => { restoreNote = node('#confirm-note').textContent; dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
       node('#toast-text').textContent = '';
       await ui.backupAction('restore-backup', row.id); await tick(); await tick();
+      assert.match(restoreNote, /Services start again/);
+      assert.doesNotMatch(restoreNote, /deleted/, 'the backup before a restore deletes nothing and does not warn');
       assert.equal(flow.step, 'backup');
       assert.equal(flow.error, 'Another job is running.');
       assert.equal(node('#toast-text').textContent, '');
@@ -2736,6 +2759,110 @@ ui.state.configApply = null; ui.updateConfigStatus();
     fetchImpl = async () => { blockedFetches += 1; return ok({}); };
     await ui.openBoatChat('depth');
     assert.equal(blockedFetches, 0, 'a blocked popup does not fetch app metadata');
+  }
+  // ---- easy sign-in: one boat code, Boat Chat opens signed in, the stored device survives everything but 401 ----
+  {
+    context.location.hostname = 'boat.test'; context.location.protocol = 'http:';
+    const reply = (status, payload) => ({ ok: status < 400, status, json: async () => payload });
+    fetchImpl = async () => reply(200, { passphrase_set: true, access_mode: 'easy' });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.accessMode, 'easy');
+    assert.equal(node('#passphrase-label').textContent, 'Boat code');
+    assert.equal(node('#remember-row').hidden, true);
+    assert.equal(node('#device-label-row').hidden, true);
+    assert.equal(node('#other-signin-summary').hidden, false);
+    assert.equal(node('#other-signin').open, false);
+    ui.loginError('Wrong token.', 'token');
+    await ui.refreshAuthStatus();
+    assert.equal(node('#other-signin').open, true, 'a late status reply does not hide the field with the error');
+    ui.loginError(''); node('#token-disclosure').open = false;
+    // Status unknown (the page still thinks strict, box unticked): the server's answer decides where the device is kept.
+    ui.state.accessMode = 'strict'; node('#passphrase').value = 'kettle42wave'; node('#remember-device').checked = false;
+    delete context.localStorage.values.vesselstack_device_token;
+    fetchImpl = async (path) => (path === '/api/auth/login' ? reply(200, { device_token: 'remembered', device_id: 'd0', remember: true }) : reply(503, { access_mode: 'easy' }));
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'remembered');
+    fetchImpl = async () => reply(503, { error: 'cannot read', access_mode: 'easy' });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.passphraseSet, null, 'a failed status is not "no boat code"');
+    assert.equal(node('#passphrase-form').hidden, false);
+
+    const sent = [];
+    node('#passphrase').value = 'kettle42wave'; node('#remember-device').checked = false;
+    delete context.localStorage.values.vesselstack_device_token;
+    fetchImpl = async (path, options = {}) => { if (options.method === 'POST') sent.push(JSON.parse(options.body)); return path === '/api/auth/login' ? reply(200, { device_token: 'kept-device', device_id: 'd1' }) : reply(503, { error: 'cannot read', access_mode: 'easy' }); };
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(sent[0].remember, true, 'easy sign-in always remembers the device');
+    const plainLogin = fetchImpl;
+    node('#passphrase').value = 'kettle42wave'; node('#toast-text').textContent = '';
+    fetchImpl = async (path) => (path === '/api/auth/login' ? reply(200, { device_token: 'kept-device', device_id: 'd1', note: 'Change the crew passphrase.' }) : reply(503, { error: 'cannot read', access_mode: 'easy' }));
+    await ui.passphraseLogin(); await tick(); await tick();
+    assert.equal(node('#toast-text').textContent, 'Change the crew passphrase.');
+    fetchImpl = plainLogin;
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'kept-device', 'a 503 keeps the stored device');
+    assert.equal(ui.state.device, 'kept-device');
+
+    // Boat Chat opens with a one-time access link; if none can be made, the plain link opens.
+    const popup = { opener: null, document: { body: {} }, location: { replace(url) { this.url = url; } }, close() {} };
+    popupFactory = () => popup;
+    ui.state.connection = 'connected'; ui.state.busy = false;
+    ui.state.apps.items = [{ id: 'boat-chat', label: 'Boat Chat', installed: true, status: 'running', launch_port: 8781 }]; ui.state.apps.gateway = null;
+    let asked = null;
+    fetchImpl = async (path, options = {}) => { if (path === '/api/auth/pairing') { asked = JSON.parse(options.body); return reply(200, { code: 'ABCDE-FGHJK' }); } return reply(200, {}); };
+    await ui.openBoatChat('depth');
+    assert.deepEqual([asked.for, asked.admin, asked.ask], ['chat', false, true]);
+    assert.equal(popup.location.url, 'http://boat.test:8781/#pair=ABCDEFGHJK&topic=depth');
+    fetchImpl = async (path) => reply(path === '/api/auth/pairing' ? 500 : 200, {});
+    await ui.openBoatChat();
+    assert.equal(popup.location.url, 'http://boat.test:8781/');
+    popupFactory = () => null;
+
+    // A link opened on a signed-in device keeps that device and stores nothing new.
+    const linked = [];
+    fetchImpl = async (path, options = {}) => { if (path === '/api/auth/pair') { linked.push(JSON.parse(options.body)); return reply(200, { already_signed_in: true }); } return reply(503, { error: 'cannot read', access_mode: 'easy' }); };
+    assert.equal(await ui.redeemPairing('abcde-fghjk', true), true); await tick();
+    assert.equal(linked[0].from_link, true);
+    assert.equal(context.localStorage.values.vesselstack_device_token, 'kept-device');
+    assert.equal(ui.state.device, 'kept-device');
+
+    // Enabling Secure app access from an easy boat says on screen that it switches to strict sign-in.
+    const secure = { state: 'ready', secure: true, mode: 'docker', passphrase_set: true, addresses: [['192', '168', '50', '2'].join('.')] };
+    ui.state.secureAccess.data = secure; ui.state.secureAccess.error = ''; ui.state.accessMode = 'easy';
+    ui.renderSecureAccess();
+    assert.match(node('#secure-access-root').innerHTML, /switches your boat to strict sign-in/);
+    assert.match(node('#secure-access-root').innerHTML, /Every device, this one included, is signed out/);
+    ui.state.accessMode = 'strict'; ui.renderSecureAccess();
+    assert.doesNotMatch(node('#secure-access-root').innerHTML, /strict sign-in/);
+    ui.state.secureAccess.data = null; ui.state.accessMode = 'easy';
+
+    // Enabling signs this device out before the panel moves: the sign-in screen keeps the secure address.
+    ui.state.secureAccess.data = { ...secure, url: 'https://boat.test:9443/', mode: 'existing' };
+    node('#secure-access-passphrase').value = 'fictional-code';
+    ui.state.busy = false; ui.state.device = 'kept-device';
+    fetchImpl = async (path) => reply(200, path === '/api/secure-access/enable' ? { id: 'fictional', status: 'running' } : {});
+    await ui.secureAccessOperation('enable');
+    assert.match(node('#secure-access-root').innerHTML, /reopen the secure Control Panel/);
+    fetchImpl = async (path) => path === '/api/auth/status' ? reply(200, { passphrase_set: true, access_mode: 'easy' }) : reply(401, { error: 'signed out' });
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(node('#secure-switch-note').hidden, false);
+    assert.match(node('#secure-switch-note').innerHTML, /href="https:\/\/boat\.test:9443\/\?tab=settings#secure-app-access"/);
+    assert.match(node('#secure-switch-note').innerHTML, /Sign in here only if the switch failed/);
+    assert.equal(node('#login').hidden, false, 'signing in is still possible after a failed switch');
+    ui.loginError("That boat code wasn't accepted.", 'passphrase');
+    assert.equal(node('#secure-switch-note').hidden, false, 'a wrong code keeps the address on screen');
+    ui.state.secureSwitchUrl = '';
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(node('#secure-switch-note').hidden, true);
+    ui.state.device = 'kept-device';
+
+    fetchImpl = async () => reply(401, { error: 'no' });
+    ui.requireReauth('Your session ended.'); await tick();
+    assert.equal(context.localStorage.values.vesselstack_device_token, undefined);
+    fetchImpl = async () => reply(200, { passphrase_set: true });
+    await ui.refreshAuthStatus();
+    assert.equal(ui.state.accessMode, 'strict', 'a reply that names no mode is strict');
+    assert.equal(node('#passphrase-label').textContent, 'Passphrase');
+    assert.equal(node('#other-signin').open, true);
   }
   finished = true;
   {

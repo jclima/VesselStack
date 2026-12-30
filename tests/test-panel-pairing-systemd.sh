@@ -75,9 +75,12 @@ path = ROOT / "data" / "boat-chat" / auth.CHAT_STORE_NAME
 store = auth.AuthStore(path, min_passphrase=auth.CHAT_MIN_PASSPHRASE_LENGTH,
                        expose_role=True, inherit_owner=True,
                        helper_path=ROOT / "common" / "vesselstack_authctl.py")
-store.create_pairing()
+store.create_pairing(ask="probe")  # the Control Panel's Boat Chat link, through the privilege-dropping helper
 data = json.loads(path.read_text())
 assert len(data["pairings"]) == 1
+assert data["pairings"][0]["ask"] == "probe"
+store.set_owner_hash(auth.hash_passphrase("fictional-probe-boat-code"))  # the owner's boat code, same helper
+assert store.owner_code_set()
 for item in (path, path.with_name(path.name + ".lock")):
     info = item.stat()
     assert info.st_uid == os.stat(ROOT / "data" / "boat-chat").st_uid

@@ -22,11 +22,11 @@ system disk once or install without a backup), installs, restarts the Control Pa
 for it to report the new version. The page reconnects by itself. See
 [Control Panel](CONTROL_PANEL.md#updates).
 
-New in 0.21.2: with approved changes on, **Back up & install**, update from a folder
+New in 0.22.0: with approved changes on, **Back up & install**, update from a folder
 and **Update version…** wait until every heater is confirmed off. If one is not, nothing is updated
 and the panel names the switches. You can continue after you tick that you checked it. See
 [Changes](CONTROL_PANEL.md#changes). The command line only warns. A 0.21.1 panel does not have this
-hold, including for its update to 0.21.2.
+hold, including for its update to 0.22.0.
 
 If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned-installer).
 
@@ -36,6 +36,10 @@ Downgrades are refused. Rolling back a completed or half-finished upgrade is a r
 the pre-update backup that `vesselstackctl update` takes automatically. Records added after
 that backup are not in the restored version. They stay in the `*.pre-restore-STAMP` folders
 and are not merged back.
+
+Keep a copy of that backup, with its `.sha256`, in a folder you never back up to:
+later backups made on this computer [delete its older copies](REFERENCE.md#backup-retention). If you back up
+again before restoring an older copy, use `sudo vesselstackctl backup --no-prune`.
 
 ```bash
 sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
@@ -55,11 +59,11 @@ After a rollback:
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.2 checks](#upgrading-to-0212), the [0.21.1 checks](#upgrading-to-0211), the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.22.0 checks](#upgrading-to-0220), the [0.21.1 checks](#upgrading-to-0211), the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.21.2 release. To pin another version, replace `v0.21.2` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.22.0 release. To pin another version, replace `v0.22.0` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -67,7 +71,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.2/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.22.0/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -81,7 +85,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.21.2
+sudo vesselstackctl update /opt/vesselstack-release/0.22.0
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -124,20 +128,64 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
-### Upgrading to 0.21.2
+### Upgrading to 0.22.0
 
-0.21.2 adds an optional inline Home Assistant Boat Chat panel, heater safety for approved changes and stops reading and changing
-the write service's live proposal store as root. The VesselStack updater adds
-no managed setting, port or service. Heater approvals stay off by default.
+> **Backup warning: older backups are permanently deleted.** 0.22.0 keeps the
+> newest 2 of each kind (scheduled, manual, before-update) made by this computer.
+> Manual and pre-update copies from 0.21.1 and earlier share one name and count as
+> manual. The first manual backup after upgrading deletes all but itself and the
+> newest older copy this computer made in that folder, old pre-update copies
+> included. Copies with no record on this computer (made by releases before 0.16.0,
+> on another computer or before a reinstall) are not deleted; remove them by hand. To keep them, first copy each
+> archive and its `.sha256` to a folder you never back up to, or raise **Backups to
+> keep of each kind** (`VESSELSTACK_BACKUP_KEEP`, saved under **Backups**) before
+> backing up. The upgrade itself is backed up by 0.21.1 and deletes nothing; that
+> copy counts as manual and is usually deleted by your second manual backup, so
+> copy it elsewhere if you may roll back. See [Backup
+> retention](REFERENCE.md#backup-retention).
 
-The inline panel is not installed or refreshed by the VesselStack updater. If
-you use it, follow the [manual component install, verification and rollback
-guide](BOAT_CHAT.md#inline-home-assistant-boat-chat). After each release, copy
-the complete matching folder only when its destination is absent, validate
-Home Assistant configuration, confirm heaters are off, and restart Home
-Assistant safely. Do not replace a conflicting `boat-chat` pilot package or
-edit a VesselStack-managed configuration block.
+0.21.2 was never published. Its changes are below, and upgrades are from 0.21.1.
 
+> **Network warning:** 0.22.0 makes **easy** sign-in the default, including on existing boats.
+> The Control Panel listens over unencrypted HTTP on every network the boat computer
+> joins, including marina Wi-Fi and a Tailscale tailnet. Secure app access stays strict.
+> Before using an untrusted network, run `sudo vesselstackctl access strict` and
+> `sudo vesselstackctl panel-access local`.
+
+This applies only to a boat with no recorded sign-in mode. A boat with an explicit
+mode keeps it, and a Control Panel with an explicit non-loopback address keeps
+that address. A loopback-only address follows the easy-mode migration described
+below.
+
+The upgrade step
+is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
+
+- **Operational impact.** A boat with no recorded mode becomes easy. A Control Panel that
+  answered only on the boat computer now answers over unencrypted HTTP on every network
+  the boat computer joins, including marina Wi-Fi and a Tailscale tailnet. A signed-in
+  device connecting directly over the tailnet can use backups, AI keys and approvals. A specific non-loopback address is kept. Existing passphrases and signed-in devices are kept,
+  and the Control Panel passphrase also opens Boat Chat. Boats with Secure app access
+  stay strict. The installer tries to add `avahi-daemon`, except offline.
+- **Older backups.** A backup made before 0.22.0 records no mode. Restoring it brings back
+  the older release, possibly with the Control Panel on this computer only; a later update
+  switches it to easy and opens it on the boat network. Restore says so before you confirm.
+- **To stay private,** after updating run `sudo vesselstackctl access strict`, then
+  `sudo vesselstackctl panel-access local`.
+- If strict sign-out is interrupted, `sudo vesselstackctl access status` reports
+  the pending recovery. Retry `sudo vesselstackctl access strict`; the marker is
+  cleared only after both services have been signed out and restarted. If the
+  installer itself failed, rerun the same installer command. Do not delete the
+  marker by hand.
+- **Verify.** Run `sudo vesselstackctl access status` and sign in from a phone. See
+  [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+- **Inline Home Assistant Boat Chat.** The optional panel is not installed or
+  refreshed by the updater. Follow the [manual component install, verification
+  and rollback guide](BOAT_CHAT.md#inline-home-assistant-boat-chat). It requires
+  `BOAT_CHAT_ACCESS_TOKEN` behind its proxy and must use HTTPS or loopback in
+  strict mode. In easy mode it accepts the boat code or
+  crew passphrase once, keeps only a browser device token and uses unencrypted
+  HTTP. Sign out revokes that token. Do not expose port `8765` on the boat LAN
+  or internet.
 - **Before.** Run `sudo vesselstackctl backup`, then verify the archive with
   `sudo vesselstackctl verify-backup ARCHIVE`. Keep the archive available for
   rollback. If approved changes are on, check yourself that every heater is off

@@ -124,7 +124,7 @@ the panel is open; open **More → Equipment** to manage pins and sources.
 Grafana remains available for retained history. Boat Chat
 prompts contain the instrument name only, not raw readings.
 
-**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase (12 or more characters; this switches to strict sign-in) and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
 
 To test without touching an installed gateway, run `python3 -B -m unittest tests.test_secure_access tests.test_secure_access_api` in the source checkout. The tests use disposable settings and simulated network checks. Run `bash tests/test-secure-app-gateway.sh` to verify the unprivileged gateway service and its startup checks. Use the [offline migration checklist](docs/CONTROL_PANEL_TESTING.md#qualify-secure-access-on-an-existing-installation) for full lab and phone testing.
 
@@ -150,11 +150,24 @@ or raw status text is sent by the Control Panel.
 
 ### Optional inline Home Assistant Boat Chat
 
-Version 0.21.2 includes an optional Home Assistant custom component. It adds a
+Version 0.22.0 includes an optional Home Assistant custom component. It adds a
 sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
 by default and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
 for safe copy, configuration, access-code and rollback steps.
+In easy mode the panel accepts the boat code or crew passphrase once, stores only
+an ordinary browser device token and works over unencrypted HTTP. **Sign out**
+revokes that token. Anyone with Home Assistant access, including remote access,
+who knows the code can ask Boat Chat. If Boat Chat is offline when you sign out,
+revoke the `Home Assistant:` device later in Boat Chat or with
+`sudo vesselstackctl devices revoke ID chat`. Strict boats keep HTTPS or loopback
+behavior. The updater does not refresh the panel; copy the matching folder manually.
+The release check `tests/test-ha-chat-integration.sh` runs against the pinned
+Home Assistant image in an isolated Docker network. It waits for Home Assistant
+to report `RUNNING`, then polls the authenticated WebSocket panel list with
+bounded, timed requests before checking the panel asset and proxy. The lifecycle
+test keeps three history probes and checks the bounded warning when Home
+Assistant does not answer; its one-second timeout allows for integer clock ticks.
 
 ### Installing away from the internet
 
@@ -173,7 +186,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 Open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
 
-**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and 1–365 automatic copies to keep (default 2). Manual and update copies are kept separately. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
+**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and how many backups of each kind to keep (1–365, default 2). After a new verified backup, older scheduled, manual or before-update copies of that kind made by this computer are [permanently deleted](docs/REFERENCE.md#backup-retention). Remove other copies by hand. Over a connection that may not delete saved copies, **Back up now** deletes nothing and you cannot lower the number. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
 
 **Verify**. Check the next run and verify a saved copy. Download the ZIP to a trusted device and keep it private. It includes passwords and boat data. Unzip it before using the archive and checksum on another computer.
 
@@ -187,7 +200,132 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
-### 0.21.2
+### 0.22.0
+
+#### Sign-in mode
+
+**Easy** sign-in is now the default for every boat, new and updated. One short
+**boat code** opens the Control Panel, and the Control Panel is on the boat
+network. The previous behaviour is the opt-in **strict** mode. The Control Panel
+and Boat Chat both follow the mode.
+
+- **New install:** `VESSELSTACK_ACCESS_MODE=easy` and
+  `CONTROL_PANEL_HOST=0.0.0.0`. The setup wizard takes a boat code (at least 6
+  characters, at least 8 if only digits) or, left blank, the installer makes one and shows it. A code is
+  only made and shown when the output is a terminal. Otherwise run
+  `sudo vesselstackctl passphrase set boat`.
+- **Update:** a boat with no recorded mode becomes easy. A Control Panel limited
+  to the boat computer moves to the boat network. An explicit non-local address
+  is preserved. A boat with an explicit mode is not changed.
+  Existing passphrases, the crew passphrase and signed-in devices are kept, and
+  the Control Panel passphrase also becomes the owner's boat code for Boat Chat.
+  A boat with **Secure app access** becomes strict and keeps its address. A mode
+  that is already recorded is never changed by an update or rerun.
+- **Plain HTTP:** in easy mode the code and everything you do travel unencrypted
+  on the boat network. Use it only on a network you trust. Firewall rules are not
+  changed and may still block port 8780.
+- **Check or change it:**
+
+  ```bash
+  sudo vesselstackctl access status
+  sudo vesselstackctl access easy      # --dry-run shows the change first
+  sudo vesselstackctl access strict    # new 12+ passphrase, every device signed out
+  ```
+
+  `access strict` leaves the address alone. To limit the Control Panel to the
+  boat computer: `sudo vesselstackctl panel-access local`. `access easy` is
+  refused while Secure app access is on.
+- **In easy mode** signed-in devices stay signed in until 180 days without use, a
+  21st device replaces the least recently used one, and Boat Chat also accepts
+  the boat code. The crew passphrase does not open the Control Panel.
+- **Boat Chat in easy mode:** the sign-in screen has one field for the boat code
+  or the crew passphrase, and always remembers the device. Both give crew access
+  only; settings still need the admin code or an admin device. Changing the crew
+  passphrase in Boat Chat never changes or removes the boat code. Opening a
+  sign-in link on a device that is already signed in uses nothing up and adds no
+  device. That includes admin links: to give a signed-in device admin rights,
+  type the code under **Have a pairing code?** instead. The same applies to
+  Control Panel links.
+- **Where the mode is read:** Boat Chat reads `VESSELSTACK_ACCESS_MODE` from the
+  root-managed `config/boat-chat.env`. Its Settings page cannot change it.
+- **Every day:** bookmark the Control Panel. On a new phone or computer, type the
+  boat code once; the device is remembered. Pairing codes and the long token are
+  under **Other ways to sign in**. **Ask** opens Boat Chat already signed in
+  with a one-time crew link, or the plain page if no link can be made. **Settings
+  → Add a phone → Invite crew to Boat Chat** makes a link without admin rights
+  and never shows the boat code. Links that **Ask** makes never block an invite:
+  a new one replaces that device's unused one, and the oldest makes room when
+  three links are waiting. For an admin Boat Chat link:
+  `sudo vesselstackctl panel-link --for chat --admin`.
+- **Changing the code** in Settings → Sign-in also changes it for Boat Chat and
+  signs other devices out. If Boat Chat did not get it, run
+  `sudo vesselstackctl passphrase sync boat`.
+- **What a signed-in device can do:** backup download and restore, AI keys, and
+  change and heater approvals work from a device signed in on this computer or
+  a private network, without Secure app access. Download and restore ask for the
+  boat code again; heater approvals also still do, and stay off by default. All
+  of it travels unencrypted. Requests that carry forwarding headers (a proxy or
+  Tailscale Serve) and long-token sign-ins from another computer are refused
+  these actions. Public addresses are refused entirely, by the Control Panel and
+  by Boat Chat. In strict mode these
+  actions still need the boat computer or Secure app access.
+- **Secure app access:** enabling it from an easy boat switches to strict mode,
+  and the screen says so first. The boat code stays the Control Panel
+  passphrase, a new one needs at least 12 characters, and the boat code stops
+  opening Boat Chat. Use the Boat Chat access code or passphrase there. Secure
+  app access moves both services to HTTPS, so plain HTTP bookmarks stop working.
+  The device that enabled it is signed out too; its sign-in screen keeps the
+  secure address. A boat that leaves easy sign-in this way signs every device of both services
+  out and cancels waiting pairing links, as `access strict` does; reruns and
+  updates of a strict boat do not. If activation fails and the boat returns to
+  easy, devices stay signed out and the boat code still signs you in. If the
+  sign-out itself fails, the installer stops and keeps the marker
+  `config/.strict-signout-pending`; rerun the same installer command. For a CLI
+  failure, run `sudo vesselstackctl access strict`. Run
+  `sudo vesselstackctl access status` to see incomplete recovery. The marker is
+  cleared only after both services are signed out and restarted.
+  **Verify:** after enabling, a previously signed-in phone asks you to sign in,
+  and `sudo vesselstackctl devices list panel` shows no older device.
+- **If the sign-in records cannot be read** the Control Panel and Boat Chat
+  answer 503 and the browser keeps its sign-in. Check the drive, then reload.
+- **Your boat's address:** Home shows the address to bookmark (the `.local` name
+  first, then the IP address), a QR code holding only that address, and an Add to Home
+  Screen hint. It is hidden when the panel answers only on the boat computer. The
+  installer tries to install `avahi-daemon` for the `.local` name; it skips offline
+  installs and a failure does not stop the installation.
+- **Not verified:** a real Raspberry Pi, phones, `.local` names on iOS and Android,
+  Home Screen behaviour and a real `avahi-daemon` install.
+- Daily use, crew, strict mode and risks:
+  [Control Panel guide](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+- **Verify:** `sudo vesselstackctl access status`, open the printed address from a
+  phone on the boat network, type the boat code, close the page and open the
+  bookmark again. Then choose **Ask** and check that Boat Chat opens signed in,
+  and scan a crew invite from another phone.
+- **Rollback:** to stay on this release but go private, run
+  `sudo vesselstackctl access strict`, then `sudo vesselstackctl panel-access local`.
+  To return to an older release, restore the pre-update backup, then check the panel
+  address and sign-in.
+- **Crew cannot learn the boat code from Boat Chat:** changing the crew passphrase
+  in Boat Chat asks for the current *crew* passphrase (or the admin code), and no
+  longer refuses a new one that equals the boat code. `vesselstackctl passphrase set
+  chat` still refuses it. After a Control Panel sign-in with a code that is also the
+  crew passphrase, the panel says to change the crew passphrase.
+- **Guesses and codes:** in easy mode all signed-in devices share one limit for
+  typing the code again, so pairing another device gives no new tries. A code made
+  only of digits needs at least 8.
+- **Strict boats keep no copy of the panel's hash in Boat Chat.** `access strict`,
+  a passphrase change in strict mode and Secure app access remove it;
+  `access easy` and a rolled-back activation copy it back.
+- **Older backups:** after checking a copy made before sign-in modes, the Restore
+  steps warn that restoring it may limit the Control Panel to the boat computer
+  and that a later update will open it to the boat network in easy mode.
+- **Setup wizard:** the saved file always names the mode, so "this computer only"
+  is kept by an update.
+- **Installer:** if the installed settings file cannot be read or parsed, it stops
+  and changes nothing. Addresses in 198.18.0.0/15 (used by some VPNs) count as
+  private.
+- **For maintainers:** the decision for existing boats is in
+  `scripts/migrations/0.22.0.sh`. `install.sh` also runs it directly.
 
 - With approved changes on, the Control Panel holds **Stop all**, **Restart
   all**, updates and Home Assistant **Stop** and **Restart** until heaters are
@@ -200,9 +338,21 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
   off. One you edited in Home Assistant is kept and its switch is held off.
 - Heater approvals stay off by default. Keep them off until you complete the
   [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
+- **Upgrade warning: backups are now deleted.** VesselStack keeps the newest 2 of
+  each kind (scheduled, manual, before-update) made by this computer and
+  permanently deletes its older ones. Manual and pre-update copies it made before
+  0.22.0 count as manual and go at your first manual backups after upgrading.
+  Copies it has no record of are left for you to remove. Copy any you want to a folder you
+  never back up to, or raise **Backups to keep of each kind**, before backing up.
+  See [Backup retention](docs/REFERENCE.md#backup-retention).
+- The optional inline Home Assistant Boat Chat panel is installed by hand. It
+  cannot sign in or ask while a strict sign-out is pending. See the [panel
+  guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat).
+- 0.21.2 was never published. Its changes are part of 0.22.0, and upgrades are
+  from 0.21.1.
 
-Read the [release notes](CHANGELOG.md#0212---2026-12-29) and the [0.21.2
-upgrade guide](docs/UPDATING.md#upgrading-to-0212). Keep a verified backup. If
+Read the [release notes](CHANGELOG.md#0220---2026-12-29) and the [0.22.0
+upgrade guide](docs/UPDATING.md#upgrading-to-0220). Keep a verified backup. If
 the upgrade fails, follow the recovery steps in the guide.
 
 ### 0.21.1
@@ -606,10 +756,10 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **Maintenance by engine hours and fuel periods.** The installer refuses downgrades. If you [restore the verified pre-update backup](docs/UPDATING.md#rollback), engines, intervals and hour-meter readings added after it are gone, and on the older release ticking a task you had set to repeat closes it for good. Set schedules and engine hours under **Trips & jobs**. See [maintenance](docs/BOAT_CHAT.md#maintenance-schedule-and-engine-hours) and [fuel periods](docs/BOAT_CHAT.md#fuel-periods).
 - **Claude CLI users.** A claude.ai subscription login stops working. [Set up an API key or a cloud account](boat-chat/README.md#claude-cli). You can save the Anthropic key in Boat Chat **Settings** or the Control Panel.
 - **Clearer problems.** Lookups cannot be turned on while the saved service is missing its API key. **Trips & jobs** says in plain words when it cannot read Signal K for AIS.
-- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.21.2](CHANGELOG.md#0212---2026-12-29): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
-- **The proposal store and root.** [New in 0.21.2](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
+- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.22.0](CHANGELOG.md#heater-safety): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
+- **The proposal store and root.** [New in 0.22.0](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
 - **Owner-data import and approved changes.** Boat Chat and Telegram pause while owner data is copied, then start again even after a failure. If the approved agent-write service was already active, a failed copy starts it before the chat services. An inactive service stays inactive. Verify the order with the installer test suite.
-- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.21.2](CHANGELOG.md#0212---2026-12-29).
+- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-29).
 
 ## What it looks like
 
@@ -646,7 +796,7 @@ Boat Chat history counts only your own boat. It reads the InfluxDB points that t
 
 The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default. Start with `sudo vesselstackctl ha-setup plan` to preview the actual dashboard views. Add `--json` for scripts. Boat shows a compact comfort summary when readings exist, a coverage count that points to System when readings are missing, and a primary battery value that falls back from charge to voltage. System lists live coverage gaps and gives the setup command when no core readings are configured. Battery detail stays in Energy & comfort rather than being duplicated in Aboard. Apply only when the preview is right with `sudo vesselstackctl ha-setup apply`. Use `sudo vesselstackctl ha-setup status` to check generated files and `sudo vesselstackctl ha-setup remove` to remove the managed setup. Engine status says running when any valid RPM is above 300, otherwise it needs every configured engine RPM. Fuel totals, endurance and range stay unavailable when their inputs are incomplete, invalid or negative. The map shows a position only while it is fresh. Keep independent marine instruments and alarms available.
 
-**Pair a phone.** Use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
+**Pair a phone.** In easy sign-in you can simply type the boat code once on each device ([daily use](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes)). You can also use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 
 **Use a custom network name.** By default, both apps reject addresses found only through a name lookup. Add the custom name to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. This does not add the name to pairing links. The [0.14.0 notes](CHANGELOG.md#0140---2026-12-16) cover startup, `/etc/hosts` and how buttons fit on small screens.
 
@@ -662,8 +812,9 @@ Sending is off by default. A managed Signal K installation can preload the plugi
 
 Run `tests/test-distribution.sh` and `tests/test-lifecycle.sh` in an isolated
 Linux environment. The lifecycle test checks that a failed backup leaves no
-partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which receipts
-are removed when older automatic backups are pruned.
+partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which archives
+and receipts pruning removes, and that copies without this computer's receipt are
+left alone.
 
 [Get started](docs/GETTING_STARTED.md) · [Browse the docs](docs/README.md)
 
