@@ -6,8 +6,10 @@ the real one with the fake Home Assistant.  Every name, passphrase and address h
 """
 from __future__ import annotations
 
+import ast
 import logging
 from pathlib import Path
+import re
 import sys
 import threading
 import unittest
@@ -48,6 +50,66 @@ def ok(result):
 
 # Only a switch that was read off may be said to be off, or to be kept off.
 KEPT_OFF = ("keeps it off", "keeps the heater off", "keeps every heater off", "stays off", "held off")
+
+
+# No sentence may state that a heater is, stays or will certainly be off.  The pattern leaves "keeps trying to
+# switch it off" and "keeps sending off" alone: those say what VesselStack does, not what the heater does.
+CLAIMS_OFF = re.compile(
+    r"\b(keeps?|keeping|kept|holds?|holding|held) (it |them |the heater |a heater |every heater |each heater |"
+    r"heaters |the switch )?off\b|\bstays? off\b|(?<!should )\bturns? off within\b"
+    # "heater is off" only as a statement: not "whether a heater is off".
+    r"|(?<!whether a )(?<!whether every )(?<!never says the )\bheater is off\b", re.IGNORECASE)
+# Every exception, whole.  Each must still be there.
+ALLOWED_CLAIMS = (
+    # A rule the automation follows.
+    "If it runs that long at a time, it stays off until you reset it in the Control Panel.",
+    "After it turns off, it stays off at least %d minutes.",
+    "To keep it off, remove this automation or use the breaker.",
+    # Outcome "removed": the switch was read off.
+    "%s is no longer allowed. The heater is off and its automation was removed.",
+    # A disabled service, not a heater.
+    "will stop now and stay off, including after a restart or Start all.",
+    "Disabling keeps it off and preserves its data.",
+    "off and keeps it off, including after a restart or Start all.",
+)
+SENTENCE_FILES = ("control-panel/agent_changes.py", "control-panel/static/app.js", "control-panel/static/index.html",
+                  "agent-write/aw_service.py", "agent-write/aw_card.py", "scripts/vesselstackctl")
+
+
+def sentences(name, text):
+    """What a file can say, without comments.  Python: whole literals, so a sentence split over lines is one."""
+    if name.endswith(".py"):
+        return [node.value for node in ast.walk(ast.parse(text))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    mark = {".js": "//", ".html": "<!--"}.get(Path(name).suffix, "#")
+    return [" ".join(line.strip() for line in text.splitlines() if not line.lstrip().startswith(mark))]
+
+
+def claims(found):
+    for said in found:
+        for allowed in ALLOWED_CLAIMS:
+            said = said.replace(allowed, " ")
+        for match in CLAIMS_OFF.finditer(said):
+            yield said[max(0, match.start() - 80):match.end() + 40]
+
+
+class Principle(unittest.TestCase):
+    def test_no_file_states_that_a_heater_is_or_stays_off(self):
+        everything = []
+        for name in SENTENCE_FILES:
+            found = sentences(name, (ROOT / name).read_text(encoding="utf-8"))
+            everything += found
+            with self.subTest(file=name):
+                self.assertEqual(list(claims(found)), [])
+        for allowed in ALLOWED_CLAIMS:
+            self.assertTrue(any(allowed in said for said in everything), allowed)
+
+    def test_the_search_finds_a_split_sentence_and_each_family(self):
+        self.assertTrue(list(claims(sentences("x.py", 'a = ("a running heater turns "\n     "off within 4")'))))
+        for said in ("VesselStack keeps it off.", "The heater is held off.", "Heaters stay off.", "It stays off."):
+            self.assertTrue(list(claims([said])), said)
+        for said in ("It should turn off within 4 minutes.", "It keeps trying to switch it off.", "keeps sending off"):
+            self.assertEqual(list(claims([said])), [], said)
 
 
 def stopped(outcome="none", saved=True, record=None):
@@ -401,8 +463,8 @@ class OverviewTests(Heaters, base.PanelCase):
         body = self.overview()
         self.assertIs(body["proposals"][0]["heater_allowed"], False)
         self.assertIn("An automation exists for a heater that is not allowed: switch.example_heater. VesselStack "
-                      "gives it no permit and keeps trying to switch it off. Check the heater. Allow the heater, or "
-                      "remove the automation.", self.texts(body))
+                      "gives it no permit and, while its write service can reach Home Assistant, tries to switch it "
+                      "off. Check the heater. Allow the heater, or remove the automation.", self.texts(body))
         for row in (base.record(status="pending", heater_allowed=False),
                     base.record(status="applied", heater_allowed=True),
                     base.record("other", "applied", heater_allowed=None)):
@@ -437,8 +499,8 @@ class OverviewTests(Heaters, base.PanelCase):
                 for line in changes._problems(state, {"token": "set"}, health, False):
                     self.assertNothingKeptOff(line["text"], (state, health))
         self.assertEqual(changes.LIST_UNREADABLE,
-                         "The list of allowed heaters could not be read, so no heater is allowed and no automation "
-                         "may run one. Check every heater now. Allow each heater again.")
+                         "The list of allowed heaters could not be read, so no heater is allowed and VesselStack "
+                         "permits no automation to run one. Check every heater now. Allow each heater again.")
         self.assertEqual(changes.STOPPED["busy"],
                          "%s is no longer allowed. Its automation is being worked on and was not removed. "
                          "VesselStack gives it no permit and keeps trying to switch it off. Check the heater now. "

@@ -75,6 +75,8 @@ MORE = frozenset("""
     fondeo mouillage ankerlicht positionslicht positionslaterne
     kero kerosine petroleum ethanol bioethanol methanol methylated meths alcohol naphtha pellet wood woodburner
     woodburning logburner coal charcoal whitespirit
+    kerosin naphta firewood biogas biomass anthracite peat biopropane biolpg biobutane methylatedspirit
+    oilburner oilburning oilfire oilfired
 """.split())
 MORE_PREFIXES = ("hydraulic", "naveg", "positionslicht", "positionslaterne", "kraftstoff")
 MORE_SUFFIXES = ("breaker", "valve", "pumpe", "pompe", "kettle", "dryer", "hotplate")
@@ -88,10 +90,16 @@ SENSITIVE_PARTS = ("battery", "batteries", "battheat", "batthtr", "battpad", "ba
                    "mattress", "cpap", "bipap", "oxygen", "nebul", "medic", "insulin", "vaccine")
 BEDS = frozenset(("bed", "beds", "bunk", "bunks", "berth", "berths"))
 # A fuel run together with what burns it, from the start of a word, so that "redwoodheater" stays.
-FUEL_HEAT = re.compile(r"(kero|petroleum|(bio)?ethanol|methanol|alcohol|naphtha|pellet|wood|coal|charcoal)"
-                       r"(fired)?(heat|htr|burner|stove|furnace|boiler|warmer|radiator)")
+# "fire" also covers "fired" and "fireplace".
+FUEL_HEAT = re.compile(
+    r"(bio)?(kero(sin|sine|sene)?|paraffin|petrol(eum)?|gasoline|gasolina|gasoil|gas|lpg|cng|propane|butane|diesel|fuel"
+    r"|ethanol|methanol|meths|methylated(spirits?)?|whitespirits?|alcohol|naphth?a|pellets?|firewood|wood"
+    r"|logburn(er|ing)|coal|charcoal|anthracite|peat|biomass|gazole|gaz|essence|benzina?|nafta|combustible|combustivel|combustibile"
+    r"|carburante?|kraftstoff|brennstoff|treibstoff)"
+    r"(fire|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
-OIL_HEAT = re.compile(r"oil(filled)?(heat|htr|radiator|stove|furnace|boiler|warmer)|(heater|htr)oil")
+OIL_HEAT = re.compile(r"oil(filled)?(fire|heat|htr|burner|burning|radiator|stove|furnace|boiler|warmer)"
+                      r"|(heater|htr)oil")
 BED_HEAT = re.compile(r"(bed|bunk|berth)(warmer|heat|htr|pad)")
 # Whole words only, so that "cockpitheater" or "electriclock" is still refused.
 NOT_HEAT = frozenset(("wheat", "wheats", "cheat", "cheats", "sheath", "sheaths", "theater", "theaters",
@@ -272,17 +280,19 @@ def _words(text):
 
 
 def _unspaced(text):
-    """"D i e s e l" run together.  Screened beside the name as written, never in place of it."""
-    return re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _][A-Za-z](?![A-Za-z0-9])){2,}",
-                  lambda m: re.sub(r"[ _]", "", m.group()), str(text))
+    """"D i e s e l" or "D-i-e-s-e-l" run together.  Screened beside the name as written, never in place of it."""
+    return re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _.-]+[A-Za-z](?![A-Za-z0-9])){2,}",
+                  lambda m: re.sub(r"[ _.-]+", "", m.group()), str(text))
 
 
 def _refused_word(text):
     words, pairs = _words(text)
     if pairs & (EXACT | PAIR_ONLY):
         return True
+    if any(FUEL_HEAT.match(word) for word in words | pairs):
+        return True
     for word in words:
-        if word in EXACT or FUEL_HEAT.match(word):
+        if word in EXACT:
             return True
         if word.startswith(PREFIXES + MORE_PREFIXES) and not word.startswith(NOT_PREFIXED):
             return True

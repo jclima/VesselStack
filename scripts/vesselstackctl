@@ -1242,7 +1242,7 @@ start_stack() {
     ensure_memory_index || true
     AGENT_PAUSED=0
     if [ "${AGENT_WRITE_ENABLE:-false}" = true ]; then
-        systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; heater automations stay off" >&2
+        systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; heater automations get no permit. Check every heater." >&2
     fi
     systemctl start vesselstack-chat.service
     if [ "${TELEGRAM_ENABLE:-false}" = true ]; then
@@ -5554,7 +5554,7 @@ check_agent_write() {
     if [ -s "$AGENT_TOKEN_FILE" ] && systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
         echo "OK   approved changes: the write service is running"
     else
-        echo "FAIL approved changes are on but the write service is not running or has no token; heater automations stay off. See: sudo vesselstackctl agent-write status" >&2
+        echo "FAIL approved changes are on but the write service is not running or has no token; heater automations get no permit. Check every heater. See: sudo vesselstackctl agent-write status" >&2
         return 1
     fi
 }

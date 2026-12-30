@@ -4570,9 +4570,9 @@ $("#ai-lookups-later").onclick = () => { state.ai.dismissed = true; renderAiLook
 const AGENT_GUARDED = ["approved", "applied", "cleaning", "undoing"];
 const AGENT_BREAKER = "The heater did not confirm off. Switch it off at the breaker.";
 const AGENT_LOST = "VesselStack cannot see this heater. It was last on. Check it now.";
-const AGENT_RESTORED = "This came back from a backup. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.";
+const AGENT_RESTORED = "This came back from a backup. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off until you reset it. Check the heater.";
 const AGENT_NOTES = {
-  restored: "Restored from a backup, which cannot say how long this heater had run. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.",
+  restored: "Restored from a backup, which cannot say how long this heater had run. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off until you reset it. Check the heater.",
   edited: "Its automation was changed in Home Assistant. What it does may no longer be what you approved.",
 };
 // Allowed heaters. `doubtful` holds switches that may be allowed although the list does not show them, so that
@@ -4779,7 +4779,7 @@ function activeCard(row) {
     const secretField = passphraseField(`ac-reset-${short}`);
     const reset = h("button", { type: "submit", text: "Reset run limit" });
     latch = h("form", { class: "ac-latch" },
-      h("p", { class: "warn-text", text: guard.restored ? AGENT_RESTORED : `Run limit reached ${agentTime(guard.latched_at)}. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.` }),
+      h("p", { class: "warn-text", text: guard.restored ? AGENT_RESTORED : `Run limit reached ${agentTime(guard.latched_at)}. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off until you reset it. Check the heater.` }),
       secretField.row, h("div", { class: "row" }, reset));
     latch.onsubmit = async (event) => {
       event.preventDefault();
@@ -4796,7 +4796,7 @@ function activeCard(row) {
   const noPower = lost ? h("p", { class: "warn-text", text: `If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${row.id}` }) : null;
   // Not allowed does not prove it is off: an edited automation or an unconfirmed switch-off is checked by hand.
   const notAllowed = heater && row.heater_allowed === false;
-  let heldText = "This heater is not allowed. VesselStack gives it no permit and keeps trying to switch it off. Check the heater. Allow it under Allowed heaters, or remove this automation.";
+  let heldText = "This heater is not allowed. VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off. Check the heater. Allow it under Allowed heaters, or remove this automation.";
   if (row.result === "edited") heldText = "This heater is not allowed, and its automation was changed in Home Assistant. Check the heater now. Delete the automation in Home Assistant, then remove it here.";
   else if (guard.off_failed || guard.guard_note === "lost" || state.agent.alarms.has(row.id)) heldText = "This heater is not allowed. Check the heater now. Allow it under Allowed heaters, or remove this automation.";
   const held = notAllowed ? h("p", { class: "warn-text", text: heldText }) : null;
@@ -5009,8 +5009,8 @@ function heaterEntry(entry, known) {
   const lines = [];
   // Only a switch that was read off may be called off.  With no automation, nothing switches this one off.
   let doing = "";
-  if (entry.automation) doing = " VesselStack gives it no permit and keeps trying to switch it off.";
-  else if (known) doing = " No automation may run it. VesselStack is not switching it off.";
+  if (entry.automation) doing = " VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to switch it off.";
+  else if (known) doing = " VesselStack permits no automation to run it. VesselStack is not switching it off.";
   if (entry.doubtful) lines.push("It may still be allowed, or be allowed again after a restart. Stop allowing it to be sure.");
   else if (entry.changed) lines.push(`Home Assistant now reports a different device for this switch. It is no longer allowed.${doing} Check what it powers, then allow it again.`);
   else if (entry.held) lines.push(`Home Assistant did not confirm this is the same device.${doing}`);

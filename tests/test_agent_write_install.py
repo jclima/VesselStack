@@ -875,7 +875,7 @@ class CtlTests(CtlCase):
         store.write_bytes(b"not a database, fictional")
         result, _ = self.shell("agent_write_restore_prepare %s %s" % (tree, root))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("stay off without a permit", result.stderr)
+        self.assertIn("get no permit. Check every heater.", result.stderr)
         self.assertEqual(aw_admin.rows(str(store)), [])
         self.assertEqual((config / "vesselstack.env").read_text(), "AGENT_WRITE_ENABLE=false\n")
 

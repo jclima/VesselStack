@@ -103,12 +103,13 @@ STOPPED = {
 }
 NOT_SAVED = ("%s is no longer allowed for now, but that could not be saved on the boat computer. If the write "
              "service restarts, it may be allowed again. Check the disk, then stop allowing it again.")
-LIST_UNREADABLE = ("The list of allowed heaters could not be read, so no heater is allowed and no automation may "
-                   "run one. Check every heater now. Allow each heater again.")
+LIST_UNREADABLE = ("The list of allowed heaters could not be read, so no heater is allowed and VesselStack permits "
+                   "no automation to run one. Check every heater now. Allow each heater again.")
 LIST_UNSAVED = ("A change to the allowed heaters could not be saved on the boat computer. If the write service "
                 "restarts, the list may be different. Check the disk.")
-NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack gives it no permit and "
-                    "keeps trying to switch it off. Check the heater. Allow the heater, or remove the automation.")
+NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack gives it no permit and, "
+                    "while its write service can reach Home Assistant, tries to switch it off. Check the heater. Allow "
+                    "the heater, or remove the automation.")
 NOT_ALLOWED_CHECK = ("An automation exists for a heater that is not allowed: %s. Check the heater now. Allow the "
                      "heater, or remove the automation.")
 NOT_ALLOWED_EDITED = ("An automation exists for a heater that is not allowed: %s. It was changed in Home Assistant. "
@@ -298,8 +299,7 @@ def _problems(state, status, health, complete, shortened=False):
         add("danger", "Home Assistant is not answering. While it is down, nothing here can switch a heater off. "
                       "Check any heater now. It needs its own thermostat and cut-off.")
     if health.get("store") == "error" or guard.get("store") == "error":
-        add("danger", "The proposal store cannot be used. No heater gets a new permit, so a running heater turns "
-                      "off within about 4 minutes. Check heaters by hand.")
+        add("danger", "The proposal store cannot be used. No heater gets a new permit. " + EXPIRING)
     if guard and not guard.get("alive"):
         add("danger", "The heater guard has stopped. " + EXPIRING + " Restart the write service.")
     elif guard and not guard.get("ok") and guard.get("store") != "error":

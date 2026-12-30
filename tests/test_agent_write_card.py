@@ -56,8 +56,8 @@ class CardTests(unittest.TestCase):
             "If you switch it on by hand, it counts toward the run time. VesselStack turns it off when the "
             "cabin is above 45 °F (7.2 °C), the sensor stops reporting, the run time is used up, or this "
             "automation is off.",
-            "If VesselStack's service stops, the heater turns off within about 4 minutes, if Home Assistant is "
-            "running, and stays off. Do not rely on it for frost protection.",
+            "If VesselStack's service stops, the heater should turn off within about 4 minutes, if Home Assistant "
+            "is running. Check that it has. Do not rely on it for frost protection.",
             "If Home Assistant or the Pi is down, nothing here can switch the heater off. It needs its own "
             "thermostat and cut-off.",
             "Other automations that use this switch: Morning lights",

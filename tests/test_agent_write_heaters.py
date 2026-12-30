@@ -286,6 +286,50 @@ class Screening(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(self.allowable("switch.relay_1", name), name)
 
+    def assert_refused_everywhere(self, name):
+        self.assertFalse(self.allowable("switch.relay_1", name), name)
+        self.assertFalse(self.allowable("switch." + "".join(c if c.isalnum() else "_" for c in name.lower()),
+                                        "Plug"), name)
+
+    def test_every_refused_fuel_run_together_is_refused(self):
+        for fuel in ("Kero", "Kerosin", "Kerosine", "Kerosene", "Paraffin", "Petrol", "Petroleum", "Gas", "Gasoline",
+                     "Gasolina", "Gasoil", "LPG", "CNG", "Propane", "Butane", "Diesel", "Fuel", "Biodiesel",
+                     "Biofuel", "Biopropane", "Biogas", "Ethanol", "Bioethanol", "Methanol", "Meths", "Methylated",
+                     "Methylatedspirit", "Whitespirit", "Alcohol", "Naphtha", "Naphta", "Pellet", "Pellets",
+                     "Firewood", "Wood", "Coal", "Charcoal", "Anthracite", "Peat", "Biomass", "Gazole", "Gaz",
+                     "Essence", "Benzin", "Benzina", "Nafta", "Combustible", "Combustivel", "Combustibile",
+                     "Carburant", "Carburante", "Kraftstoff", "Brennstoff", "Treibstoff", "Oil"):
+            for tail in ("heater", "htr", "burner", "stove", "furnace", "boiler", "warmer", "radiator", "fired",
+                         "fired heater", "firedheater", " heater"):
+                with self.subTest(name=fuel + tail):
+                    self.assert_refused_everywhere(fuel + tail)
+
+    def test_more_fuel_words_and_spellings_are_refused(self):
+        for name in ("Kerosin heater", "Naphta heater", "Firewood heater", "Biogas heater", "Biomass heater",
+                     "Anthracite heater", "Peat heater", "Methylatedspirits heater", "White spiritheater",
+                     "Bio mass heater", "Woodfire heater", "Woodburningstove", "Logburnerstove", "Log burner",
+                     "Oil burner", "Oil fired heater", "Oilfired", "Oilburner"):
+            with self.subTest(name=name):
+                self.assert_refused_everywhere(name)
+
+    def test_single_letters_joined_by_any_separator_are_refused(self):
+        for name in ("D-i-e-s-e-l heater", "D.i.e.s.e.l heater", "D.i.e.s.e.l.heater", "d_i_e_s_e_l heater",
+                     "d__i__e__s__e__l", "D  i  e  s  e  l", "D - i - e - s - e - l heater", "K-e-r-o heater",
+                     "B.u.t.a.n.e heater", "W_o_o_d heater"):
+            with self.subTest(name=name):
+                self.assertFalse(self.allowable("switch.relay_1", name), name)
+        for entity in ("switch.d_i_e_s_e_l", "switch.d__i__e__s__e__l"):
+            self.assertFalse(self.allowable(entity, "Plug"), entity)
+
+    def test_electric_names_that_look_a_little_like_fuels_can_be_allowed(self):
+        for name in ("Redwood cabin", "Redwoodheater", "Redwood heater", "Woodstock", "Woodstock heater",
+                     "Woodward", "Woodward heater", "Woodburn cabin heater", "Coalport", "Coalport heater",
+                     "Spirit of Example", "Cabin heater", "Electric fan heater", "Gazebo heater", "Coil heater",
+                     "Foil heater", "Boiler room heater", "Log cabin heater", "Pete cabin heater",
+                     "Cabin A-C heater", "Saloon A.C. heater", "Fireplace", "Electric fireplace"):
+            with self.subTest(name=name):
+                self.assertTrue(self.allowable("switch.relay_1", name), name)
+
 
 class Leftovers(unittest.TestCase):
     def test_only_unfinished_copies_of_the_list_are_removed(self):

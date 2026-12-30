@@ -80,12 +80,12 @@ NOT_PROPOSED = ("That heater is not allowed on this boat, so nothing was propose
 NOT_ALLOWED = "This heater is not allowed. Allow it under Allowed heaters first."
 LISTED_HEATER = ("That switch is allowed as a heater, so it cannot have another kind of rule. Propose it again "
                  "with target_kind heater.")
-DEVICE_CHANGED = ("Home Assistant now reports a different device for this switch. It is no longer allowed and no "
-                  "automation may run it. Check what it powers, then allow it again.")
+DEVICE_CHANGED = ("Home Assistant now reports a different device for this switch. It is no longer allowed and "
+                  "VesselStack permits no automation to run it. Check what it powers, then allow it again.")
 NO_DEVICE_NOW = ("Home Assistant reports no device for this switch just now, so it cannot be checked. Nothing was "
                  "changed. Check the switch, then try again.")
-OTHER_DEVICE_HELD = ("Home Assistant reported a different device for this switch, so VesselStack will not let it "
-                     "run. Nothing was changed. Check what it powers, then try again.")
+OTHER_DEVICE_HELD = ("Home Assistant reported a different device for this switch, so VesselStack permits no automation "
+                     "to run it. Nothing was changed. Check what it powers, then try again.")
 NOT_SAVED = "The list of allowed heaters could not be saved, so nothing was changed. Check the boat computer's disk."
 MAYBE_SAVED = ("The list of allowed heaters could not be confirmed saved. This heater may be allowed after a "
                "restart. Stop allowing it again, and check the boat computer's disk.")

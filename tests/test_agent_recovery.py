@@ -197,7 +197,7 @@ class RestoreTests(Recovery):
                 self.alter(r, "UPDATE proposals SET payload_sha256='0'")
             code, said = self.prepare(r)
             self.assertEqual(code, 0, said)
-            self.assertIn("stay off without a permit", said)
+            self.assertIn("get no permit. Check every heater.", said)
             self.assertEqual(aw_admin.rows(str(r.path)), [])  # an empty store takes the live one's place
             self.assertTrue(list(r.path.parent.glob("*.damaged-*")))
             self.assertFalse(Path(str(r.path) + "-wal").exists())

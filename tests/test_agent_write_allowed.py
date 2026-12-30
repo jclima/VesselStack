@@ -1626,8 +1626,8 @@ class HonestAnswers(Case):
 
     def test_the_held_sentence_is_true_once_the_switch_is_back(self):
         self.assertEqual(aw_service.OTHER_DEVICE_HELD,
-                         "Home Assistant reported a different device for this switch, so VesselStack will not let "
-                         "it run. Nothing was changed. Check what it powers, then try again.")
+                         "Home Assistant reported a different device for this switch, so VesselStack permits no "
+                         "automation to run it. Nothing was changed. Check what it powers, then try again.")
 
     def test_the_list_is_answered_while_the_store_is_broken(self):
         r = self.rig()

@@ -705,8 +705,8 @@ def restore_prepare(db):
         raise Unknown("Reply")
     if damaged:
         print("WARNING: the proposal store in this backup is damaged and was set aside. The restore goes on with "
-              "an empty one. Heater automations found in Home Assistant stay off without a permit. Review them "
-              "there, and check every heater.", file=sys.stderr)
+              "an empty one. Heater automations found in Home Assistant get no permit. Check every "
+              "heater.", file=sys.stderr)
 
 
 def _objects(connection):
