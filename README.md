@@ -228,6 +228,11 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   link-local or Tailscale address,
   so others can be removed by mistake. No filter catches everything. A state that only holds an
   address, such as one with a port, is withheld too.
+- **Control Panel settings file.** The panel no longer waits forever if the Boat
+  Chat settings override file has been replaced by a pipe (a FIFO); it refuses
+  it, as it does a link or a device. A hard-linked override is still read, and
+  rewriting it leaves the other name unchanged. Verify with
+  `python3 tests/test_control_panel.py`.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
   `python3 tests/test_agent_doc_privacy.py`,

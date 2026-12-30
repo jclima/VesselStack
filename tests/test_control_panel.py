@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import stat
+import signal
 import http.client
 import contextlib
 import importlib.util
@@ -359,6 +361,39 @@ class OverrideFileSafetyTests(unittest.TestCase):
                 panel.replace_in_service_dir(self.override, "b=2\n")
         self.assertEqual(self.override.read_text(), "a=1\n")
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["boat-chat.env", "victim"])
+
+    @contextlib.contextmanager
+    def not_hanging(self):
+        def stuck(*_):
+            raise AssertionError("open() waited for the other end of a FIFO")
+        previous = signal.signal(signal.SIGALRM, stuck)
+        signal.alarm(5)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_fifo_and_device_are_refused_without_waiting(self) -> None:
+        os.mkfifo(self.override)
+        with self.not_hanging():
+            for call in (lambda: panel._read_nofollow(self.override),
+                         lambda: panel.replace_in_service_dir(self.override, "y\n"),
+                         lambda: panel._read_nofollow(Path("/dev/null"))):
+                with self.assertRaisesRegex(OSError, "not a regular file"):
+                    call()
+            self.assertEqual(panel.chat_overrides({}), set())
+            panel.clear_chat_overrides({"DROP"}, {})
+        self.assertTrue(stat.S_ISFIFO(os.lstat(self.override).st_mode))
+
+    def test_hard_link_is_read_and_replacing_leaves_the_other_name_alone(self) -> None:
+        other = self.root / "other"
+        other.write_text("DROP=1\nKEEP=1\n")
+        os.link(other, self.override)
+        self.assertEqual(panel.chat_overrides({}), {"DROP", "KEEP"})
+        panel.clear_chat_overrides({"DROP"}, {})
+        self.assertEqual(self.override.read_text(), "KEEP=1\n")
+        self.assertEqual(other.read_text(), "DROP=1\nKEEP=1\n")
 
     def test_predictable_tmp_symlink_is_not_followed(self) -> None:
         victim = self.root / "victim"
