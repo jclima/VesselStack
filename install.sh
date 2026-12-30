@@ -3735,7 +3735,10 @@ VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/in
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/scripts/lib/access-mode.sh"
 if [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
-    vs_strict_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA"
+    if ! vs_strict_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA"; then
+        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Retry the same install command." >&2
+        exit 1
+    fi
 fi
 if [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then
     vs_mdns_step "$OFFLINE" "$SYSTEM_ROOT"

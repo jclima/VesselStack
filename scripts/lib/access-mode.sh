@@ -41,10 +41,17 @@ vs_easy_access_step() {
 # A strict boat keeps no copy of the Control Panel's passphrase hash in Boat Chat. A boat that has just left
 # easy sign-in (install.sh left the marker) also signs out every device and cancels every pairing link, as
 # `vesselstackctl access strict` does; the passphrase and the long tokens stay. A sign-out that fails keeps
-# the marker, so the next run repeats it. Never fails the installation.
+# the marker, so the next run repeats it.
 vs_strict_access_step() {
     local root=$1 data=$2 scope failed=0
     local marker="$root/config/.strict-signout-pending"
+    if [ -d "$data/boat-chat" ]; then
+        env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
+            python3 -I -B "$root/common/vesselstack_authctl.py" passphrase sync boat </dev/null >/dev/null || {
+                echo "WARNING: Boat Chat still holds the boat code. Run: sudo vesselstackctl passphrase sync boat" >&2
+                failed=1
+            }
+    fi
     if [ -e "$marker" ]; then
         for scope in panel chat; do
             if [ "$scope" = chat ] && [ ! -d "$data/boat-chat" ]; then continue; fi
@@ -54,14 +61,18 @@ vs_strict_access_step() {
                 failed=1; }
         done
         if [ "$failed" -eq 0 ]; then
-            rm -f -- "$marker"
-            echo "SIGN-IN CHANGED: this boat now uses strict sign-in, and every device was signed out. Sign in again with the Control Panel passphrase (your boat code, until you change it)."
+            if rm -f -- "$marker"; then
+                echo "SIGN-IN CHANGED: this boat now uses strict sign-in, and every device was signed out. Sign in again with the Control Panel passphrase (your boat code, until you change it)."
+            else
+                echo "WARNING: strict sign-out completed, but its marker could not be cleared. Retry the install." >&2
+                failed=1
+            fi
         fi
+        return "$failed"
     fi
-    env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
-        python3 -I -B "$root/common/vesselstack_authctl.py" passphrase sync boat </dev/null \
-        || echo "WARNING: Boat Chat still holds the boat code. Run: sudo vesselstackctl passphrase sync boat" >&2
-    return 0
+    # Keep the strict-mode invariant on every installer run, including an
+    # already-strict boat without a pending transition marker.
+    return "$failed"
 }
 
 # vs_mdns_step OFFLINE SYSTEM_ROOT [DAEMON]

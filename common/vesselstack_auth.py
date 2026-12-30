@@ -52,6 +52,7 @@ MAX_LABEL_LENGTH = 60
 STORE_NAME = "control-panel-auth.json"
 CHAT_STORE_NAME = "auth.json"
 CHAT_MIN_PASSPHRASE_LENGTH = 8
+STRICT_SIGNOUT_PENDING_MARKER = ".strict-signout-pending"
 
 ACCESS_MODE_KEY = "VESSELSTACK_ACCESS_MODE"
 EASY_MODE = "easy"
@@ -92,6 +93,28 @@ class StoreError(Exception):
 
 class HelperLaunchError(StoreError):
     """The privilege-dropping sign-in helper could not be started."""
+
+
+def strict_signout_pending(root: os.PathLike[str] | str) -> bool:
+    """Return whether the root-managed sign-out transition marker is active.
+
+    This is deliberately a fresh ``lstat`` on every request.  A symlink or any
+    unexpected I/O failure fails closed; a missing config directory/marker is
+    the normal state for standalone development trees.
+    """
+    config_dir = Path(root) / "config"
+    marker = config_dir / STRICT_SIGNOUT_PENDING_MARKER
+    try:
+        config_info = config_dir.lstat()
+        if stat.S_ISLNK(config_info.st_mode):
+            return True
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    # Any present marker, including a symlink or unusual file type, is active.
+    return True
 
 
 def _b64(data: bytes) -> str:

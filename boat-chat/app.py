@@ -10468,6 +10468,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             return
         if not self.peer_allowed():
             return
+        if path.startswith("/api/") and vsauth and vsauth.strict_signout_pending(REPO_ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
+            return
         if path.startswith("/api/auth/"):
             self.get_auth(path)
             return
@@ -10539,6 +10542,12 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             return
         if not self.peer_allowed():
             return
+        if path.startswith("/api/") and vsauth and vsauth.strict_signout_pending(REPO_ROOT):
+            self.send_response(503)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path in {"/health", "/api/settings"}:
             status = 401 if path == "/api/settings" and not self.settings_read_allowed() else 200
             self.send_response(503 if status == 401 and self.sign_in_unknown() else status)
@@ -10592,6 +10601,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         if self.needs_host_check(path) and not self.host_allowed():
             return
         if not self.peer_allowed():
+            return
+        if path.startswith("/api/") and vsauth and vsauth.strict_signout_pending(REPO_ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
             return
         origin = self.headers.get("Origin")
         if not origin and (path in {"/api/auth/login", "/api/auth/passphrase", "/api/auth/pair"} or (self.headers.get("X-Boat-Chat-Device") or "").strip()):

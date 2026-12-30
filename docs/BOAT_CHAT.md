@@ -360,7 +360,8 @@ Version 0.22.0 includes an optional Home Assistant custom component. It adds a
 Chat service in a panel. It does not create a second chat service, change
 ordinary Boat Chat retention, add approvals, or change what data Boat Chat
 shares. The panel requires Home Assistant authentication and the Boat Chat
-access code. Enter the Boat Chat access code, never the admin code. Keep the
+service access token (`BOAT_CHAT_ACCESS_TOKEN`). Enter that token, never the
+boat code, crew passphrase or admin code. Keep the
 default `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an
 untrusted Home Assistant instance.
 
@@ -852,7 +853,7 @@ task closes it, as before.
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 Boat Chat can propose one Home Assistant automation in an answer. You read it in
-the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.22.0.
+the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.21.2.
 
 ### What it can and cannot change
 
@@ -1056,7 +1057,7 @@ automation list. **Roll back:** there is none; propose the change again.
 - After turning changes off or uninstalling, **revoke the administrator token in
   Home Assistant** (your profile, Security). Uninstall deletes the token file.
 - Only root and the Boat Chat user's group can reach the service's socket.
-- From version 0.22.0, these Control Panel actions first stop the write
+- From version 0.21.2, these Control Panel actions first stop the write
   service and check every heater:
   - **Stop** and **Restart** for Home Assistant, also from **Containers**;
   - **Stop all** and **Restart all**;

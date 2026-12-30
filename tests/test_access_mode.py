@@ -346,10 +346,10 @@ class LeavingEasySignsEveryoneOut(Boat):
         self.marker = self.root / "config" / ".strict-signout-pending"
         self.marker.touch()
 
-    def strict_step(self):
+    def strict_step(self, expected=0):
         code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
                                       f'vs_strict_access_step "{self.root}" "{self.data}"')
-        self.assertEqual(code, 0, output)
+        self.assertEqual(code, expected, output)
         return output
 
     def left(self, store):
@@ -384,12 +384,13 @@ class LeavingEasySignsEveryoneOut(Boat):
         self.signed_in()
         saved = self.chat.path.read_bytes()
         self.chat.path.write_bytes(b"not a sign-in store")
-        output = self.strict_step()
+        output = self.strict_step(expected=1)
         self.assertIn("sudo vesselstackctl devices revoke-all chat", output)
         self.assertEqual(self.left(self.panel), (0, 0))
         self.assertTrue(self.marker.exists())
         self.chat.path.write_bytes(saved)
-        self.strict_step()
+        self.assertEqual(self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                                        f'vs_strict_access_step "{self.root}" "{self.data}"')[0], 0)
         self.assertEqual(self.left(self.chat), (0, 0))
         self.assertFalse(self.marker.exists())
 
@@ -417,14 +418,26 @@ class LeavingEasySignsEveryoneOut(Boat):
 
 
 class AccessCommand(Boat):
-    def access(self, *args, mode="easy", stdin="", secure="false", tty=False):
+    def access(self, *args, mode="easy", stdin="", secure="false", tty=False, fail_chat_revoke=False,
+               interrupt_after_strict=False):
+        failure_hook = ""
+        if fail_chat_revoke or interrupt_after_strict:
+            action = 'exit 97' if interrupt_after_strict else 'return 1'
+            failure_hook = (
+                            'auth_command() {\n'
+                            f'  if [ "$1" = devices ] && [ "$2" = revoke-all ] && [ "$3" = panel ]; then {action}; fi\n'
+                            '  auth_command_real "$@"\n'
+                            '}\n')
         script = "\n".join([
             f'ROOT="{self.root}"; ENV_FILE="{self.env}"; VESSELSTACK_ROOT="$ROOT"; VESSELSTACK_DATA="{self.data}"',
             f'VESSELSTACK_ACCESS_MODE={mode}; SECURE_APP_ACCESS={secure}; CONTROL_PANEL_HOST=127.0.0.1',
             'usage() { echo usage; }',
             f'systemctl() {{ echo "$*" >> "{self.root}/systemctl.log"; }}',
-            shell_function(CTL, "env_file_value"), shell_function(CTL, "auth_command"),
+            shell_function(CTL, "env_file_value"),
+            shell_function(CTL, "auth_command").replace("auth_command() {", "auth_command_real() {", 1),
+            'auth_command() { auth_command_real "$@"; }',
             CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
+            failure_hook,
             "access_command " + " ".join(args),
         ])
         return self.run_shell(script, stdin=stdin, tty=tty)
@@ -493,6 +506,65 @@ class AccessCommand(Boat):
         self.assertEqual((self.panel.list_devices(), self.chat.list_devices()), ([], []))
         self.assertIsNone(self.chat.owner_hash(), "a strict boat keeps no copy in Boat Chat")
         self.assertIn("panel-access local", output)
+
+    def test_interrupted_strict_signout_keeps_marker_and_retry_recovers(self):
+        self.install_env(host="0.0.0.0", mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.panel.create_device("Fictional laptop", True)
+        self.chat.create_device("Fictional phone", True)
+        code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n", fail_chat_revoke=True)
+        self.assertNotEqual(code, 0, output)
+        marker = self.root / "config" / ".strict-signout-pending"
+        self.assertTrue(marker.exists())
+        status_code, status = self.access("status", mode="strict")
+        self.assertEqual(status_code, 0, status)
+        self.assertIn("strict sign-out is incomplete", status)
+        self.assertIn("Retry: sudo vesselstackctl access strict", status)
+        code, output = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.panel.list_devices(), [])
+        self.assertEqual(self.chat.list_devices(), [])
+
+    def test_easy_rollback_clears_completed_strict_marker(self):
+        self.install_env(mode="strict")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        marker = self.root / "config" / ".strict-signout-pending"
+        marker.touch()
+        code, output = self.access("easy", mode="strict", stdin="", tty=True)
+        self.assertEqual(code, 0, output)
+        self.assertFalse(marker.exists())
+
+    def test_invalid_strict_phrase_does_not_create_marker(self):
+        self.install_env(mode="easy")
+        code, output = self.access("strict", "--stdin", stdin="short")
+        self.assertNotEqual(code, 0, output)
+        self.assertFalse((self.root / "config" / ".strict-signout-pending").exists())
+
+    def test_interrupted_strict_process_leaves_marker_and_credentials_for_recovery(self):
+        self.install_env(host="0.0.0.0", mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.panel.create_device("Fictional laptop", True)
+        self.panel.create_pairing()
+        self.chat.create_device("Fictional phone", True)
+        self.chat.create_pairing()
+        code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n",
+                                   interrupt_after_strict=True)
+        self.assertEqual(code, 97, output)
+        marker = self.root / "config" / ".strict-signout-pending"
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.value(self.env, "VESSELSTACK_ACCESS_MODE"), "strict")
+        self.assertEqual(self.panel.list_devices(), [])
+        self.assertEqual(self.panel.pending_pairings(), 0)
+        self.assertEqual(len(self.chat.list_devices()), 1)
+        self.assertEqual(self.chat.pending_pairings(), 1)
+        code, output = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.panel.list_devices(), [])
+        self.assertEqual(self.panel.pending_pairings(), 0)
+        self.assertEqual(self.chat.list_devices(), [])
+        self.assertEqual(self.chat.pending_pairings(), 0)
 
     def test_status_and_dry_run_change_nothing(self):
         self.install_env(mode="strict")

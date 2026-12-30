@@ -10827,6 +10827,11 @@ access_command() {
     case "$mode" in
         status)
             echo "Sign-in mode: $current"
+            if [ -e "$ROOT/config/.strict-signout-pending" ]; then
+                echo "WARNING: strict sign-out is incomplete; older devices or pairing links may still work."
+                echo "  Retry: sudo vesselstackctl access strict"
+                echo "  The pending recovery is cleared only by a successful strict transition."
+            fi
             echo "Control panel: host=$host port=$port"
             case "$host" in
                 127.*|::1|localhost) echo "  Open to this computer only." ;;
@@ -10857,6 +10862,12 @@ access_command() {
                 return 1
             fi
             access_restart || return 1
+            if [ -e "$ROOT/config/.strict-signout-pending" ]; then
+                rm -f -- "$ROOT/config/.strict-signout-pending" || {
+                    echo "Easy sign-in was restored, but the strict recovery marker could not be cleared. Retry: sudo vesselstackctl access easy" >&2
+                    return 1
+                }
+            fi
             host=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_HOST)
             host=${host:-127.0.0.1}
             echo "Sign-in mode: easy. Open the Control Panel and sign in with the boat code:"
@@ -10886,6 +10897,13 @@ access_command() {
                 echo "Run this from a terminal, or give the new passphrase on standard input with --stdin. Nothing was changed." >&2
                 return 1
             fi
+            # The marker is the durable hand-off between changing the mode and
+            # revoking credentials. Create it only after the new passphrase was
+            # accepted, but before the mode file is written.
+            if ! (umask 077; : > "$ROOT/config/.strict-signout-pending"); then
+                echo "Could not record the pending strict sign-out marker: $ROOT/config/.strict-signout-pending" >&2
+                return 1
+            fi
             if ! python3 -I -B "$writer" "$ENV_FILE" strict; then
                 # Still easy: give Boat Chat the code back (the passphrase step above removed it).
                 if [ "$current" = easy ]; then
@@ -10899,7 +10917,15 @@ access_command() {
                     echo "Devices were NOT all signed out. Run: sudo vesselstackctl devices revoke-all $scope" >&2; failed=1; }
             done
             access_restart || failed=1
-            [ "$failed" -eq 0 ] || return 1
+            if [ "$failed" -ne 0 ]; then
+                echo "Strict sign-out is incomplete. Retry: sudo vesselstackctl access strict" >&2
+                echo "The pending recovery marker is retained until a strict transition succeeds." >&2
+                return 1
+            fi
+            rm -f -- "$ROOT/config/.strict-signout-pending" || {
+                echo "Strict sign-out completed, but its marker could not be cleared. Retry: sudo vesselstackctl access strict" >&2
+                return 1
+            }
             echo "Sign-in mode: strict."
             case "$host" in
                 127.*|::1|localhost) ;;

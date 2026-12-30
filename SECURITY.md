@@ -53,8 +53,10 @@ boats stay strict). It trades security for convenience:
 
 Leaving easy sign-in signs every device of the Control Panel and Boat Chat out and cancels
 waiting pairing links, because they may have been sent unencrypted. This applies to `access strict`
-and to enabling Secure app access on an easy boat; if the activation then fails and the boat
-returns to easy sign-in, devices stay signed out and the boat code still signs you in.
+and to enabling Secure app access on an easy boat. Strict sign-out is a completion gate: if
+revocation or Boat Chat passphrase sync fails, the pending marker is retained and the boat does
+not claim successful strict activation. Rerun `sudo vesselstackctl access strict`; `devices
+revoke-all` alone does not clear the marker. Do not delete the marker by hand.
 
 Enabling Secure app access does not replace a short boat code: it stays the Control Panel
 passphrase of the now strict boat until you change it with

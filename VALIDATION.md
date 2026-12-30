@@ -153,7 +153,7 @@ Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
 
-## Unreleased: easy sign-in and the boat address
+## 0.22.0: easy sign-in and the boat address
 
 Checked on a development Mac with fictional data, after merging `main` at
 `2ec2533`: the Python test runner (5148 tests, 43 skipped), the four
@@ -237,7 +237,7 @@ Do this on your own boat, while you are aboard and can reach the breaker. Use a
 **lamp** and a sensor that does not measure temperature (humidity, for example)
 for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
 filed as a heater with a temperature sensor, and it heats nothing. Record the
-date, Home Assistant version and results. Steps 18 to 21 need version 0.22.0 or
+date, Home Assistant version and results. Steps 18 to 21 need version 0.21.2 or
 later.
 
 Keep `AGENT_WRITE_LIMITED_LOADS="off"` in

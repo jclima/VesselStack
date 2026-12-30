@@ -375,6 +375,15 @@ sudo vesselstackctl panel-access lan
 sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env
 ```
 
+To leave easy sign-in, run `sudo vesselstackctl access strict`, then
+`sudo vesselstackctl panel-access local`. Strict sign-out revokes Control Panel
+and Boat Chat devices and pairing links before it reports success. If a revoke
+or Boat Chat passphrase sync fails, the pending marker remains, the installation
+is incomplete and the affected APIs answer HTTP `503`. Rerun the same installer
+to complete an installation failure. For a CLI failure, rerun
+`sudo vesselstackctl access strict`; `devices revoke-all` alone does not clear
+the marker. Do not delete the marker by hand.
+
 The command restarts only the Control Panel. It preserves its token and port and
 does not change any other service's listener or firewall rules. Use the address it
 prints; `0.0.0.0` is a listen setting, not a browser address. Check the current
@@ -926,7 +935,7 @@ nano vesselstack.env
 | `AGENT_WRITE_ENABLE` | Version 0.21.1. `false` (default). Set by `sudo vesselstackctl agent-write enable` and `disable`, not by hand. See [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes) |
 | `AGENT_WRITE_LIMITED_LOADS` | Version 0.21.1. `off` (default) refuses heater approvals. It is in `/opt/vesselstack/config/vesselstack.env`. Set `on` only after the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) passes, then run `agent-write enable` again |
 
-Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.22.0. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
+Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or `--damaged-store`), with `--statement "..."` when there is no terminal. Use it only after the power is cut at the breaker. Exit 30 the sentence was not given exactly, 31 no such installed change or the list is damaged, 32 the list is not damaged. A heater automation is deleted only when its switch reads `off`. `--damaged-store` lists every other VesselStack automation as kept. `sudo vesselstackctl agent-write confirm-off` exits 0 when every heater was last seen off or none is installed (this includes a rule being removed for acting on a temperature sensor), and 40 when one was not or that cannot be told; it then starts the write service again, unless the service is turned off. The Control Panel runs it before **Stop** and **Restart** of Home Assistant, **Stop all**, **Restart all** and every update. `confirm-off` and this hold are new in 0.21.2. The service stops with status 3 when a heater did not confirm off. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 | `BOAT_CHAT_AGENT_MAX_STEPS` | Version 0.21.1. 2 to 6 lookup steps for each question; default 6 |
 | `BOAT_CHAT_AGENT_DESTINATION` | Version 0.21.1. The service and address you agreed lookups with. Written by Boat Chat or the Control Panel. Do not edit it |
 | `BOAT_CHAT_DAILY_TOKEN_BUDGET` | Optional cap on answer-model tokens per boat-local day, whole tokens; empty or `0` turns it off; see [Boat Chat](#boat-chat) |

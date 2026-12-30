@@ -3733,6 +3733,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if not self.host_allowed() or not self.peer_allowed():
             return
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
+            return
         if path == "/health":
             self.send_json(200, {"ok": True, "version": RUNNING_IDENTITY["running_version"], "boot_id": RUNNING_IDENTITY["boot_id"]})
             return
@@ -4034,6 +4037,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if not self.host_allowed() or not self.peer_allowed():
             return
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_json(503, {"error": "Sign-in is temporarily unavailable while the previous session is being cleared."})
+            return
         origin = self.headers.get("Origin")
         if path in {"/api/auth/login", "/api/auth/passphrase", "/api/auth/pair", "/api/auth/pairing"} and not origin:
             # Sign-in changes must come from a page that names its origin, whichever credential it carries.
@@ -4215,6 +4221,19 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 frames,
             )
             self.send_json(500, {"error": "The Control Panel could not complete your request. Please try again."})
+
+    def do_HEAD(self) -> None:
+        self._auth_cached = _UNSET
+        if not self.host_allowed() or not self.peer_allowed():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and vsauth.strict_signout_pending(ROOT):
+            self.send_response(503)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_error(501, "Unsupported method ('HEAD')")
 
 
 # The secure gateway alone may hold 64 upstream connections plus its app-session checks, and a refused check ends
