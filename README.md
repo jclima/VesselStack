@@ -157,8 +157,11 @@ sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md
 for safe copy, configuration, access-code and rollback steps.
 In easy mode the panel accepts the boat code or crew passphrase once, stores only
 an ordinary browser device token and works over unencrypted HTTP. **Sign out**
-revokes that token. Strict boats keep HTTPS or loopback behavior. The updater does
-not refresh the panel; copy the matching folder manually.
+revokes that token. Anyone with Home Assistant access, including remote access,
+who knows the code can ask Boat Chat. If Boat Chat is offline when you sign out,
+revoke the `Home Assistant:` device later in Boat Chat or with
+`sudo vesselstackctl devices revoke ID chat`. Strict boats keep HTTPS or loopback
+behavior. The updater does not refresh the panel; copy the matching folder manually.
 The release check `tests/test-ha-chat-integration.sh` runs against the pinned
 Home Assistant image in an isolated Docker network. It waits for Home Assistant
 to report `RUNNING`, then polls the authenticated WebSocket panel list with
