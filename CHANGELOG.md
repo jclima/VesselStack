@@ -19,7 +19,10 @@ Semantic Versioning.
 - In 0.22.0, a boat name with accents in `boat_facts.json` could reach a hosted
   service when a document search picked that file, and so could a position
   written there with a degree sign. Boat Chat now reads `\u00e9`-style escapes,
-  as JSON writes them, before it filters any text for a hosted service.
+  as JSON writes them, before it filters any text for a hosted service, and
+  treats a written-out `\n`, `\r` or `\t` as a line break, so that it cannot
+  join onto a name or address. A path such as `C:\new` reaches the service
+  altered.
   Telegram questions did not carry these.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID
@@ -37,7 +40,9 @@ Semantic Versioning.
   or `v`, and never when they are a private, loopback, link-local or
   shared carrier-grade NAT address (as Tailscale uses). So a version written another way, such as
   `firmware 2.14.3.1`, a state that holds only the number, or a four-part
-  section or part number, can be removed too. An address written another way can
+  section or part number, can be removed too. A local address followed by a port
+  after a dot, as packet listings write it, is removed; a public one with a port
+  of 255 or less can still pass. An address written another way can
   still pass.
 - **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
   The older release has the earlier behaviour again.

@@ -770,7 +770,8 @@ The last filter is broad. A word such as “vessel”, “target” or “bearin
 withhold an exchange that had nothing to do with another boat.
 
 Text that holds written-out escapes, such as `\u00e9` or `\u00b0` in saved JSON,
-is read as the characters they stand for before it is filtered.
+is read as the characters they stand for before it is filtered. A written-out
+`\n`, `\r` or `\t` becomes a line break.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.

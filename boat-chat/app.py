@@ -9204,16 +9204,22 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
 _AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
 
 
-# "\u00c9" written out in text, as in JSON saved inside a note or an old chat turn, would hide a name or a degree sign.
+# Escapes written out in text, as in JSON saved inside a note or an old chat turn, would hide what follows:
+# "\u00c9" stands for a letter, and the "n" of "\n" reads as part of the next word.
 _AGENT_ESCAPE_RE = re.compile(r"\\{1,8}u([0-9A-Fa-f]{4})")
+_AGENT_BREAK_RE = re.compile(r"\\{1,8}[nrt]")
 
 
 def _agent_unescape(text: str) -> str:
     def decoded(match: re.Match[str]) -> str:
         char = chr(int(match[1], 16))
+        if char in "\t\n\r":
+            return "\n"
         return match[0] if unicodedata.category(char).startswith("C") else char
 
-    return _AGENT_ESCAPE_RE.sub(decoded, text) if "\\u" in text else text
+    if "\\" not in text:
+        return text
+    return _AGENT_BREAK_RE.sub("\n", _AGENT_ESCAPE_RE.sub(decoded, text))
 
 
 def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
@@ -9763,7 +9769,8 @@ _AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{
 # xxxx.xxxx.xxxx, only when it has both a letter and a digit or is called a MAC on the same line.
 _AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
 _AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
-_AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)")
+_AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
+_AGENT_DOTTED_TAIL_RE = re.compile(r"\.(\d{1,9})")  # a port, as packet listings write it, or one more section
 _AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}"
                             r"(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:%\w+)?(?!\w)")
 # A name may start right after "[withheld]." when an earlier filter has taken its first part.
@@ -9793,11 +9800,15 @@ def _agent_scrub_addresses(text: str) -> str:
         octets = [int(part) for part in match[0].split(".")]  # "008" is still an octet
         if max(octets) > 255:
             return match[0]
+        address = ipaddress.ip_address(bytes(octets))
+        local = any(address in network for network in _AGENT_LOCAL_NETWORKS)
+        tail = _AGENT_DOTTED_TAIL_RE.match(match.string, match.end())
+        # "4.2.1.1.3" is a section number.  A local address, or a number too large for a section, is a port.
+        if tail and not local and int(tail[1]) <= 255:
+            return match[0]
         # A bounded look back, so that a long text full of numbers stays quick.
-        if _AGENT_VERSION_BEFORE_RE.search(match.string, max(0, match.start() - 24), match.start()):
-            address = ipaddress.ip_address(bytes(octets))
-            if not any(address in network for network in _AGENT_LOCAL_NETWORKS):
-                return match[0]
+        if not local and _AGENT_VERSION_BEFORE_RE.search(match.string, max(0, match.start() - 24), match.start()):
+            return match[0]
         return _AGENT_ADDRESS_HIDDEN
 
     def dotted_mac(match: re.Match[str]) -> str:

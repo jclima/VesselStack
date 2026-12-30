@@ -29,6 +29,7 @@ ADDRESSES = [
     "hardware address: aabb.ccdd.eeff", "version " + LAN, "version " + TEN, "v " + ip(172, 16, 4, 4),
     "version " + ip(127, 0, 0, 1), "version " + LINK, "version " + CGNAT, "version fe80::1", "ip6_fe80::1",
     "firmware 2.14.3.1", "rev 2.14.3.1", "version\n2.14.3.1", "version" + " " * 40 + "2.14.3.1", "2.14.3.1",
+    LAN + ".8080", "IP " + LAN + ".22 > x", ip(203, 0, 113, 9) + ".8080", "line\\n" + MAC, "line\\\\t" + MAC,
     "boat-pi.tail0000.ts.net", "[withheld].tail0000.ts.net", "Router (" + TEN + ")", "gateway=" + LAN + ".",
 ]
 SECRETS = ["192.168", TEN, "172.16", "127.0.0", "169.254", CGNAT, "fe80", "aa:bb", "AA-BB", "5e00", "1111.2222",
@@ -69,14 +70,23 @@ class FilterTests(registration.Registered):
                     self.assertNotIn(secret, clean)
             self.assertEqual("C:\\users and \\u0001", scrub("C:\\users and \\u0001"))
 
+    def test_a_written_out_line_break_does_not_join_a_name_to_the_text(self):
+        with registration.sources(load_boat_facts=lambda: {"vessel": {"name": ACCENTED}}):
+            for lead in ("\\n", "\\r", "\\t", "\\\\n", "\\u000a"):
+                clean = scrub("line" + lead + ACCENTED)
+                self.assertNotIn("toile", clean, lead)
+                self.assertNotIn("Fictive", clean, lead)
+
     def test_hostile_text_is_quick(self):
         texts = ["a." * 3000, "a:" * 3000, "1." * 3000, "ab12." * 1200, "].a." * 1500, (LAN + " ") * 500,
                  "version" + " " * 6000 + "x", "version " * 750, "\\" * 6000, "a" * 6000 + ".ts.ne",
                  "0000.0000.0000 " * 400]
-        started = time.monotonic()
-        for text in texts:
-            app._agent_scrub_addresses(app._agent_unescape(text[:6000]))
-        self.assertLess(time.monotonic() - started, 1.0)
+        with registration.sources():
+            seed = app._agent_seed()
+            started = time.monotonic()
+            for text in texts:
+                app._agent_scrub(text[:6000], seed, False, [])
+            self.assertLess(time.monotonic() - started, 1.0)
         rows = [{"entity_id": "sensor.n%d" % n, "state": LAN, "friendly_name": "Router " + MAC} for n in range(50)]
         with registration.sources():
             seed = app._agent_seed()
@@ -107,6 +117,7 @@ class AnswerWithoutLookupsTests(answer_only.Base):
         self.boat(load_boat_facts=lambda: {"vessel": {"name": ACCENTED, "callsign": answer_only.CALL}})
         ctx = answer_only.context(
             conversation=[{"role": "user", "content": "Router at " + LAN + "/24, " + MAC},
+                          {"role": "assistant", "content": answer_only.CALL + ".tail0000.ts.net is up"},
                           {"role": "assistant", "content": ESCAPED}],
             local_docs=[{"path": "notes.md", "title": "Net", "excerpt": f"{answer_only.CALL}.tail0000.ts.net {NESTED}"}],
             ha_states={"sensor.depth": {"entity_id": "sensor.depth", "state": "3", "friendly_name": "Hub " + TEN}})
