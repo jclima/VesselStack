@@ -870,13 +870,13 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **A test that failed when run alone.** `tests/run-python.sh -k test_propose_approve_and_undo` now registers its own boat tools. Test setup only; nothing changes on a boat.
 - **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
-### Connecting your own AI app (command line, after 0.22.0)
+### Connecting your own AI app (after 0.22.0)
 
 An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default.
 Turn it on in the Control Panel (**Connect your AI**, **Your own AI app**) or on the command line.
 
 ```bash
-sudo vesselstackctl agent-mcp enable            # read-only; --propose also allows proposals, --local skips the tailnet
+sudo vesselstackctl agent-mcp enable            # read-only; --propose, --local (no tailnet), --with-lookups
 sudo vesselstackctl agent client add laptop     # shows the access key once, with the two client commands
 sudo vesselstackctl agent-mcp status
 sudo vesselstackctl agent client revoke --all
@@ -895,10 +895,14 @@ sudo vesselstackctl agent-mcp disable
   Code and Codex commands that keep it out of your shell history, and is cleared when you leave the page. A session that ends also clears it. Claude
   Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
   15 minutes and is approved on the boat, not from away.
-- **Known limit.** Turning **Boat lookups** on in the Control Panel still needs a tested and saved AI service.
+- **Turning Boat lookups on for apps.** No AI service needs to be saved. `agent-mcp enable --with-lookups`, or the
+  unticked box **Also turn on Boat lookups** shown when lookups are too low, raises the setting to what you asked for
+  through the normal settings path. It records agreement for no AI service, so Boat Chat's own hosted AI stays
+  paused until you agree there. Going from read to propose keeps an agreement you already gave. `disable` leaves
+  lookups on and says so. The wizard does not set connected apps.
 - **What leaves the boat.** When an app holding a key asks, the boat sends it what Boat lookups returns, within the
   privacy limits for a cloud AI service, and the app passes that to the company behind it. Boat lookups must be on;
-  VesselStack never changes that setting for you. A proposal changes nothing until you approve it. A connected app
+  VesselStack changes that setting only when you ask it to, as below. A proposal changes nothing until you approve it. A connected app
   follows Boat lookups but not Boat Chat's pause for lookups agreed for a different AI service: turning connected
   apps on is its own agreement.
 - **Publishing.** Your tailnet only, `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`.

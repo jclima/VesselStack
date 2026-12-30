@@ -3734,7 +3734,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await show();
     assert.equal(text('#am-state'), 'On, read only.');
     assert.match(text('#am-address'), /tailnet/);
-    assert.match(text('#am-lookups'), /read only.*under Changes on this page/);
+    assert.match(text('#am-lookups'), /read only.*tick the box below/);
     assert.equal(node('#am-locked').hidden, true);
     assert.equal(node('#am-form').hidden, false);
     assert.equal(node('#am-read').attrs['aria-pressed'], 'true');
@@ -3877,7 +3877,37 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(text('#am-key'), '');
     assert.equal(text('#am-claude'), '');
     assert.equal(node('#am-new').hidden, true);
+    assert.equal(node('#am-pass').value, '');
+    assert.equal(node('#am-switch-pass').value, '');
     fetchImpl = answering; ui.state.token = 'example';
+
+    // A key that arrives after the session ended is never shown; the owner is only told one may exist.
+    await show();
+    node('#am-switch-pass').value = 'typed but not sent';
+    reply = () => new Promise((resolve) => { release = () => resolve(ok({ ok: true, client: app(), token: KEY })); });
+    const late = add();
+    fetchImpl = async (path, options) => (path === '/api/agent/mcp' ? { ok: false, status: 401, json: async () => ({ error: 'Sign in' }) } : answering(path, options));
+    await ui.loadOwnAi();
+    assert.equal(node('#am-switch-pass').value, '');
+    release();
+    await late;
+    assert.equal(text('#am-key'), '');
+    assert.equal(text('#am-claude'), '');
+    assert.match(text('#am-warning'), /A key may exist/);
+    fetchImpl = answering; ui.state.token = 'example';
+
+    // Boat lookups: a separate box, unticked, only while lookups are too low.
+    ui.resetOwnAi();
+    reply = async () => ok({ ok: true, message: 'Changing Your own AI app.', job: 4 });
+    await show({ mode: 'off', lookups: 'off', clients: [] });
+    assert.equal(node('#am-with-lookups-row').hidden, false);
+    assert.equal(Boolean(node('#am-with-lookups').checked), false);
+    node('#am-with-lookups').checked = true;
+    node('#am-switch-pass').value = 'example passphrase words';
+    await ui.ownSwitch('read');
+    assert.equal(posts.at(-1).body.with_lookups, true);
+    await show({ lookups: 'propose' });
+    assert.equal(node('#am-with-lookups-row').hidden, true);
 
     assert.match(html, /Claude Desktop, ChatGPT and websites are not/);
     assert.match(html, /Keep the app's permission prompts on/);

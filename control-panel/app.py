@@ -1400,6 +1400,14 @@ def lowers_backup_keep(updates: dict[str, Any]) -> bool:
     return int(new) < int(stored)
 
 
+def raise_lookups(level: str) -> None:
+    """For `vesselstackctl agent-mcp enable --with-lookups`, which holds the lifecycle lock: Boat lookups through
+    the normal settings path, without agreeing to send data for any AI service."""
+    if level not in ("read", "propose"):
+        raise ValueError("level must be read or propose")
+    _update_configuration({"BOAT_CHAT_AGENT_TOOLS": level}, agree=False)
+
+
 def update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
     slot_fd = take_lifecycle_slot()
     try:
@@ -1412,7 +1420,7 @@ def update_configuration(updates: dict[str, Any], notes: list[str] | None = None
 MIN_CHAT_ACCESS_TOKEN = 16
 
 
-def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
+def _update_configuration(updates: dict[str, Any], notes: list[str] | None = None, *, agree: bool = True) -> str:
     saved_chat_keys: set[str] = set()
     vessel = parse_env(VESSEL_ENV)
     previous_ha_bind = vessel.get("HOMEASSISTANT_BIND_ADDRESS", "0.0.0.0")
@@ -1465,7 +1473,7 @@ def _update_configuration(updates: dict[str, Any], notes: list[str] | None = Non
         if not agent_lookups_on(after):
             destination = ""
         elif agreed or not agent_lookups_on(before):
-            destination = agent_destination_of(after)
+            destination = agent_destination_of(after) if agree else ""
         else:
             destination = None
         if destination is not None:
@@ -4058,7 +4066,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self.send_json(*agent_mcp.revoke(payload, CTL, child_environment()))
             return
         expected = {"name", "days", "passphrase"} if route == "add" else {"mode", "passphrase"} if widens else {"mode"}
-        if set(payload) != expected:
+        with_lookups = payload.get("with_lookups", False) if route == "switch" and widens else False
+        if with_lookups is not False:
+            expected = expected | {"with_lookups"}
+        if set(payload) != expected or type(with_lookups) is not bool:
             raise ValueError("That request was not accepted. Reload this page and try again.")
         wanted = agent_mcp.valid_add(payload) if route == "add" else None
         if route == "add" and wanted is None:
@@ -4074,7 +4085,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if route == "add":
             self.send_json(*agent_mcp.add(wanted[0], wanted[1], CTL, child_environment()))
         else:
-            self.send_json(*agent_mcp.switch(mode, AGENT_MCP_JOB, CTL, child_environment()))
+            self.send_json(*agent_mcp.switch(mode, AGENT_MCP_JOB, CTL, child_environment(), with_lookups))
 
     def get_backups(self) -> None:
         status = backup_status()

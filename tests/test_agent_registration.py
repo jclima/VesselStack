@@ -122,6 +122,13 @@ class Registered(unittest.TestCase):
                                     app.agent_caller(provider, message))
 
 
+class LookupsForConnectedApps(Registered):
+    def test_lookups_without_an_agreement_leave_boat_chats_own_hosted_model_paused(self):
+        with mock.patch.dict(os.environ, {"BOAT_CHAT_AGENT_TOOLS": "read", app.agent_destination.SETTING: ""}):
+            self.assertEqual(app.lookups_pause_reason("anthropic"), app.LOOKUPS_PAUSED_NEVER)
+            self.assertFalse(app.agent_loop_applies("anthropic", {}))
+
+
 class AgentRegistrationTests(Registered):
     def test_eleven_read_only_tools_are_registered(self):
         self.assertEqual(TOOLS + ["propose_automation", "proposal_status"],

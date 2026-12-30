@@ -378,6 +378,20 @@ class PassphraseChangeTests(McpCase):
         self.assertFalse((self.apps / "apps-to-be-removed").exists())
 
 
+class LookupsTests(McpCase):
+    def test_the_box_adds_the_option_only_when_ticked(self):
+        for extra, expected in (({"with_lookups": True}, ["agent-mcp", "enable", "--with-lookups"]),
+                                ({}, ["agent-mcp", "enable"])):
+            self.assertEqual(self.send("switch", {"mode": "read", "passphrase": base.PASSPHRASE, **extra})[0], 202)
+            self.wait_switch()
+            self.assertEqual([a for a in self.ran() if a[1] == "enable"][-1], expected)
+
+    def test_no_other_value_or_route_takes_it(self):
+        for payload in ({"mode": "off", "with_lookups": True},
+                        {"mode": "read", "passphrase": base.PASSPHRASE, "with_lookups": "yes"}):
+            self.assertEqual(self.send("switch", payload)[0], 400, payload)
+
+
 class ContractTests(unittest.TestCase):
     def test_names_keys_and_days_match_the_helper(self):
         spec = importlib.util.spec_from_file_location("vesselstack_mcp_clients_for_panel",

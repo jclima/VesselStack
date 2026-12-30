@@ -5038,8 +5038,8 @@ function renderOwnAi() {
   $("#am-problem").hidden = !(data.available && data.problem);
   $("#am-problem").textContent = data.available ? data.problem || "" : "";
   const lookups = data.lookups === "off"
-    ? "Boat lookups is off, so connected apps get no boat data. You turn it on under Boat lookups on this page. The button appears after you test and save an AI service at the top of this page."
-    : data.lookups === "read" ? "Boat lookups is read only, so connected apps cannot propose changes. To allow that, turn changes on under Changes on this page." : "";
+    ? "Boat lookups is off, so connected apps get no boat data. To allow it, tick the box below, then choose Read only. No AI service needs to be saved."
+    : data.lookups === "read" ? "Boat lookups is read only, so connected apps cannot propose changes. To allow that, tick the box below, then choose Let apps propose changes." : "";
   $("#am-lookups").hidden = !lookups;
   $("#am-lookups").textContent = lookups;
   let locked = "";
@@ -5048,6 +5048,9 @@ function renderOwnAi() {
   $("#am-locked").hidden = !locked;
   $("#am-locked").textContent = locked;
   $("#am-controls").hidden = !data.available;
+  const tooLow = data.available && !locked && (data.lookups === "off" || data.lookups === "read");
+  $("#am-with-lookups-row").hidden = !tooLow;
+  if (!tooLow) $("#am-with-lookups").checked = false;
   $("#am-switch-pass-row").hidden = Boolean(locked);
   $("#am-switch-pass-label").textContent = `${easy() ? "Boat code" : "Control Panel passphrase"}, to turn on or change access`;
   $("#am-pass-label").textContent = easy() ? "Boat code" : "Control Panel passphrase";
@@ -5116,6 +5119,8 @@ function ownSwitch(mode) {
     const passphrase = takeSecret($("#am-switch-pass"));
     if (!passphrase) { ownSay(`Type your ${ownWord()} first.`); $("#am-switch-pass").focus(); return null; }
     body.passphrase = passphrase;
+    if (!$("#am-with-lookups-row").hidden && $("#am-with-lookups").checked) body.with_lookups = true;
+    $("#am-with-lookups").checked = false;
   }
   return ownPost("switch", body);
 }
@@ -5164,7 +5169,7 @@ async function ownAdd(event) {
   ownSay("Adding the app.");
   try {
     const result = await api("/api/agent/mcp/add", { method: "POST", body: JSON.stringify({ name, days: Number($("#am-days").value) || 90, passphrase }) });
-    if (own !== state.own) return;
+    if (own !== state.own) { ownWarn(OWN_MAYBE); return; }  // the session ended: no key is shown
     if (visit !== own.visit) {
       ownSay("");
       ownWarn(`A key was made for ${name} but not shown, because you left this page. Remove that app, then add it again.`);
@@ -5174,7 +5179,7 @@ async function ownAdd(event) {
       ownShowKey(result);
     }
   } catch (error) {
-    if (own !== state.own) return;
+    if (own !== state.own) { ownWarn(OWN_MAYBE); return; }
     // No answer, half an answer or a failure with no reason: the key may have been made.
     if (!error.status || error.reason === "maybe_added" || (error.status >= 500 && !error.reason)) {
       ownSay("");
@@ -5226,6 +5231,13 @@ $("#am-remove-yes").onclick = () => ownRevoke({ all: true });
 $("#am-done").onclick = () => { ownClearKey(); $("#am-title").focus(); };
 [["key", "#am-key"], ["read", "#am-read-key"], ["claude", "#am-claude"], ["codex", "#am-codex"]].forEach(([button, source]) => { $(`#am-copy-${button}`).onclick = () => ownCopy(source); });
 window.addEventListener("pagehide", () => leaveOwnAi());
+// Back from the back/forward cache: nothing typed or shown comes back with the page.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  const wasOn = !$("#am-title").closest("[hidden]");
+  leaveOwnAi();
+  if (wasOn) loadOwnAi();
+});
 
 // ---- Allowed heaters.  Names come from Home Assistant: they only ever reach the page as text.
 const HEATER_STOPPING = "Stopping. This can take up to a minute.";

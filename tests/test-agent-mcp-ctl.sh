@@ -186,7 +186,7 @@ AGENT_GID=$(id -g vesselstack-agent)
 
 install_boat() {
     mkdir -p "$ROOT/config" "$ROOT/installer" "$DATA/boat-chat" "$UNITS"
-    cp -r "$REPO_ROOT/common" "$REPO_ROOT/agent-mcp" "$ROOT/"
+    cp -r "$REPO_ROOT/common" "$REPO_ROOT/agent-mcp" "$REPO_ROOT/control-panel" "$REPO_ROOT/boat-chat" "$ROOT/"
     cp -r "$REPO_ROOT/scripts" "$REPO_ROOT/common" "$ROOT/installer/"
     cat > "$ROOT/config/vesselstack.env" <<EOT
 VESSELSTACK_ROOT=$ROOT
@@ -485,6 +485,26 @@ ok backup "$T/backups"
 if grep -q '^systemctl start vesselstack-agent-mcp' "$LOG"; then fail "a backup started a stopped adapter"; fi
 systemctl start vesselstack-agent-mcp.service
 echo "ok - backup"
+
+# --with-lookups: no AI service is saved. A failed enable puts the settings back; a good one raises only what was
+# asked for and agrees to nothing for any AI service.
+ok agent-mcp disable
+rm -f "$DATA/boat-chat/boat-chat.env"
+sed -i 's/^BOAT_CHAT_AGENT_TOOLS=.*/BOAT_CHAT_AGENT_TOOLS=off/' "$ROOT/config/boat-chat.env"
+printf 'BOAT_CHAT_AGENT_DESTINATION="anthropic|stale"\n' >> "$ROOT/config/boat-chat.env"
+cp "$ROOT/config/boat-chat.env" "$T/before-lookups"
+FAKE_FAIL='enable vesselstack-agent-mcp.service' refused agent-mcp enable --with-lookups
+said "Nothing was changed"
+cmp -s "$T/before-lookups" "$ROOT/config/boat-chat.env" || fail "a failed enable left Boat lookups changed"
+ok agent-mcp enable --with-lookups
+said "Boat lookups is now on (read)"
+ok agent-mcp status --json
+[ "$(field lookups)" = '"read"' ] && [ "$(field effective)" = '"read"' ] || fail "lookups not raised"
+if grep -q 'anthropic|stale' "$ROOT/config/boat-chat.env"; then fail "an earlier agreement came back with the lookups"; fi
+ok agent-mcp disable
+said "Boat lookups is still on"
+ok agent-mcp enable
+echo "ok - lookups"
 
 # Uninstall: a linked store is refused and not followed; otherwise nothing of it stays, with or without purge.
 ok agent client add laptop --json

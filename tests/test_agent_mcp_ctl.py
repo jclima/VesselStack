@@ -24,7 +24,7 @@ def function(name):
 
 FUNCTIONS = "\n".join(function(name) for name in (
     "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
-    "mcp_unpublish", "mcp_restore_revoke", "mcp_restore_prepare", "set_env_key"))
+    "mcp_unpublish", "mcp_rename_hint", "mcp_restore_revoke", "mcp_restore_prepare", "set_env_key"))
 
 
 class Controller(unittest.TestCase):
@@ -41,7 +41,7 @@ class Controller(unittest.TestCase):
     def bash(self, body, revoke_status=0):
         script = "\n".join([
             "set -u",
-            f'MCP_STORE_DIR="{self.store}"; MCP_SERVE_RECORD="{self.record}"; MCP_PORT=8791',
+            f'MCP_STORE_DIR="{self.store}"; MCP_SERVE_RECORD="{self.record}"; MCP_SERVE_INTENT="{self.record}.intent"; MCP_PORT=8791',
             f'MCP_CHAT_UNIT=/etc/systemd/system/vesselstack-chat.service; SYSTEMD_DIR=/etc/systemd/system',
             'MCP_UNIT=vesselstack-agent-mcp.service',
             'timeout() { shift; "$@"; }',

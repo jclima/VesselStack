@@ -427,7 +427,7 @@ Set up your accounts and sign in:
 
 Your own AI app (MCP, off by default):
   agent-mcp status [--json]    Whether apps can connect, the address, and each app's key
-  agent-mcp enable [--propose] [--local]
+  agent-mcp enable [--propose] [--local] [--with-lookups]
                                Let your own AI app read the boat (--propose: also propose changes,
                                which you approve). Published to your tailnet only, on port 8791;
                                --local: only apps on this computer. Run again to switch modes
@@ -1902,10 +1902,37 @@ mcp_lookups_note() {
     local mode=$1 lookups
     lookups=$(mcp_lookups)
     case "$mode:$lookups" in
-        *:off) echo "Boat lookups is OFF, so connected apps get nothing yet. Turn it on in the Control Panel: Connect your AI, Boat lookups. VesselStack does not change it for you." ;;
-        propose:read) echo "Boat lookups is read only, so connected apps cannot propose changes. To allow that, set Boat lookups to propose in the Control Panel: Connect your AI. VesselStack does not change it for you." ;;
+        *:off) echo "Boat lookups is OFF, so connected apps get nothing yet. Run enable again with --with-lookups, or turn it on in the Control Panel: Connect your AI." ;;
+        propose:read) echo "Boat lookups is read only, so connected apps cannot propose changes. To allow that, run enable again with --propose --with-lookups." ;;
         *) echo "Boat lookups must stay on for connected apps to get anything (it is now: $lookups). Change it in the Control Panel: Connect your AI." ;;
     esac
+}
+
+# `--with-lookups`: raises Boat lookups to the level asked for and agrees to nothing for any AI service, so Boat
+# Chat's own hosted AI stays paused until the owner agrees there.
+mcp_raise_lookups() {
+    VESSELSTACK_ROOT="$ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" VESSELSTACK_ENV="$ENV_FILE" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+        python3 -B -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("vesselstack_panel_for_lookups", sys.argv[1])
+panel = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = panel
+spec.loader.exec_module(panel)
+panel.raise_lookups(sys.argv[2])' "$ROOT/control-panel/app.py" "$1"
+}
+# Exact copies of Boat Chat's two settings files, so a failed enable puts them back. $1: save or restore.
+mcp_lookups_files() {
+    local file index=0
+    for file in "$ROOT/config/boat-chat.env" "$VESSELSTACK_DATA/boat-chat/boat-chat.env"; do
+        index=$((index + 1))
+        if [ "$1" = save ]; then
+            [ ! -f "$file" ] || cp -p -- "$file" "$lookups_copy/$index" || return 1
+        elif [ -f "$lookups_copy/$index" ]; then
+            cp -p -- "$lookups_copy/$index" "$file" || return 1
+        else
+            rm -f -- "${file:?}" || return 1
+        fi
+    done
 }
 
 # --- enable ---------------------------------------------------------------------------------
@@ -1944,6 +1971,9 @@ mcp_enable_rollback() {
     else
         rm -f -- "${MCP_STORE_DIR:?}/hosts" || left="$left the list of host names;"
     fi
+    if [ -n "$lookups_copy" ]; then
+        mcp_lookups_files restore || left="$left the Boat lookups setting;"
+    fi
     if [ "$old_active" -eq 0 ]; then
         systemctl stop "$MCP_UNIT" >/dev/null 2>&1 || left="$left the connected-apps service is still running;"
     fi
@@ -1980,6 +2010,12 @@ mcp_enable_apply() {
     touched=1
     set_env_key "$ENV_FILE" AGENT_MCP_MODE "$mode" || return 1
     [ "$mcp_interrupted" -eq 0 ] || return 1
+    if [ -n "$raise_to" ]; then
+        why="Boat lookups could not be turned on"
+        lookups_copy=$(mktemp -d) || return 1
+        mcp_lookups_files save || { rm -rf -- "${lookups_copy:?}"; lookups_copy=''; return 1; }
+        mcp_raise_lookups "$raise_to" || return 1
+    fi
     why="Boat Chat's unit could not be changed"
     mcp_chat_set "$mode" || return 1
     [ "$mcp_interrupted" -eq 0 ] || return 1
@@ -2035,10 +2071,12 @@ mcp_enable() {
     local mode=read local_only=0 argument name='' state='' ips='' uids why='' rc=0 address
     local old_mode old_line old_record='' old_hosts='' old_state='' old_active=0 old_enabled=0 old_chat=0
     local touched=0 tried_publish=0 tried_unpublish=0 mcp_interrupted=0 unproven=0
+    local with_lookups=0 raise_to='' lookups_copy=''
     for argument in "$@"; do
         case "$argument" in
             --propose) mode=propose ;;
             --local) local_only=1 ;;
+            --with-lookups) with_lookups=1 ;;
             *) echo "Unknown agent-mcp enable option: $argument" >&2; usage >&2; return 2 ;;
         esac
     done
@@ -2099,6 +2137,9 @@ mcp_enable() {
     elif [ -n "$old_record" ] && command -v tailscale >/dev/null 2>&1; then
         old_state=$(mcp_serve_state "$old_record")
     fi
+    if [ "$with_lookups" -eq 1 ]; then
+        case "$mode:$(mcp_lookups)" in read:off|propose:off|propose:read) raise_to=$mode ;; esac
+    fi
     trap 'mcp_interrupted=1' INT TERM HUP
     trap '' PIPE
     mcp_enable_apply || rc=1
@@ -2106,9 +2147,11 @@ mcp_enable() {
     if [ "$rc" -ne 0 ]; then
         echo "Connected apps were NOT turned on: $why." >&2 || true
         mcp_enable_rollback
+        [ -z "$lookups_copy" ] || rm -rf -- "${lookups_copy:?}"
         trap - INT TERM HUP PIPE
         return 1
     fi
+    [ -z "$lookups_copy" ] || rm -rf -- "${lookups_copy:?}"
     trap - INT TERM HUP PIPE
     address="http://127.0.0.1:$MCP_PORT/mcp"
     [ "$local_only" -eq 1 ] || address="https://$name:$MCP_PORT/mcp"
@@ -2125,6 +2168,7 @@ mcp_enable() {
     fi
     echo "Connected apps follow the Boat lookups setting, but not Boat Chat's pause for lookups agreed for a different"
     echo "AI service: turning connected apps on is its own agreement."
+    [ -z "$raise_to" ] || echo "Boat lookups is now on ($raise_to). Boat Chat's own AI service stays paused for lookups until you agree to it there."
     mcp_lookups_note "$mode"
     echo
     echo "Next: sudo vesselstackctl agent client add NAME    (gives one app its access key)"
@@ -2158,6 +2202,7 @@ mcp_disable() {
         echo "Connected apps are not completely off; see the messages above, then run this again." >&2
         return 1
     fi
+    [ "$(mcp_lookups)" = off ] || echo "Boat lookups is still on ($(mcp_lookups)). Change it under Connect your AI if you do not want it."
     echo "Connected apps are off. Access keys are kept and work again if you turn this on; to remove them: sudo vesselstackctl agent client revoke --all"
 }
 

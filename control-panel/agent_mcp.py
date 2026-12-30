@@ -241,11 +241,13 @@ class Job:
             self._state = {"number": number, "mode": mode, "running": False, "ok": ok, "message": message}
 
 
-def switch(mode, job, ctl, env):
+def switch(mode, job, ctl, env, with_lookups=False):
     def work():
         args = ["agent-mcp", "disable"]
         if mode != "off":
             args = ["agent-mcp", "enable"] + (["--propose"] if mode == "propose" else [])
+            if with_lookups:
+                args.append("--with-lookups")
             now = status(ctl, env)
             if not now["available"]:
                 return False, now["problem"]

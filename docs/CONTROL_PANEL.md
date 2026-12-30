@@ -1180,7 +1180,7 @@ The **Changes** section of **Connect your AI** is where you approve, reject and 
 
 Not usable yet: the `vesselstackctl agent-mcp` and `agent client` commands this section runs are not in VesselStack, so it reports that it cannot check or change anything. It is off by default. **Claude Code** and **Codex** are the supported apps. Claude Desktop, ChatGPT and websites are not.
 
-- What the app looks up leaves the boat for the AI company it uses. The section lists what that is before you turn it on. Boat lookups caps it: off gives no boat data, read only allows no proposals.
+- What the app looks up leaves the boat for the AI company it uses. The section lists what that is before you turn it on. Boat lookups caps it: off gives no boat data, read only allows no proposals. When it is too low, an unticked box, **Also turn on Boat lookups**, raises it with the choice you make; no AI service needs to be saved, and none is agreed for Boat Chat by it.
 - **Turn on, widen or add an app:** sign in, use Secure app access or a browser on the boat computer, and type your passphrase (boat code). **Turn off** and **Remove** need no passphrase and follow the approval connection rule under [Changes](#changes).
 - A new key is shown once. Its commands read it from `VESSELSTACK_MCP_TOKEN`, so it stays out of your shell history. Keep the app's permission prompts on.
 - A proposal expires after 15 minutes and is approved under **Changes** on the boat.
