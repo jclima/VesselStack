@@ -858,8 +858,8 @@ in VesselStack yet, so the Control Panel section below reports that it cannot ch
   (`/switch` to `read` or `propose`) need sign-in, a same-origin `Origin` header, the trusted secure Control Panel or
   a browser on the boat computer, and your passphrase (boat code). `/revoke` and turning off need an `Origin` header
   and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
-  Changing the Control Panel passphrase now removes every connected app; if that fails, the change stands and you are
-  told how to remove them.
+  Changing the Control Panel passphrase now removes every connected app; if that fails for any reason, the change
+  stands and you are told how to remove them. A computer without `vesselstackctl` is told nothing.
 - **Control Panel section.** **Connect your AI** gains **Your own AI app**, below **Changes**: what leaves the boat
   and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
   each with its created, expiry and last-used times, **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude

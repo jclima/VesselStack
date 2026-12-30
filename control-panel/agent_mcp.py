@@ -207,11 +207,16 @@ def revoke(payload, ctl, env):
 
 
 def revoke_for_passphrase_change(ctl, env):
-    """Remove every app after the passphrase changed.  "" when none can still connect, else what to tell the owner."""
-    code, output, started = _run(ctl, ["agent", "client", "revoke", "--all", "--json"], env, CLIENT_TIMEOUT)
-    if not started:
+    """Remove every app after the passphrase changed.  "" when none can still connect, else what to tell the owner.
+    It never raises: the passphrase has already changed."""
+    try:
         # No vesselstackctl at all means this computer never had the feature.
-        return PASSPHRASE_NOT_REVOKED if _exists(ctl) else ""
+        if not ctl.exists():
+            return ""
+        code, output, _ = _run(ctl, ["agent", "client", "revoke", "--all", "--json"], env, CLIENT_TIMEOUT)
+    except Exception as error:  # fixed words only
+        LOG.error("connected apps were not removed after a passphrase change: exception=%s", type(error).__name__)
+        return PASSPHRASE_NOT_REVOKED
     value = _json(output)
     if code == 0 and value is not None and value.get("ok") is True:
         return ""
@@ -222,13 +227,6 @@ def revoke_for_passphrase_change(ctl, env):
         return ""
     LOG.error("connected apps were not removed after a passphrase change")
     return PASSPHRASE_NOT_REVOKED
-
-
-def _exists(ctl):
-    try:
-        return ctl.exists()
-    except (OSError, AttributeError):
-        return True
 
 
 class Job:

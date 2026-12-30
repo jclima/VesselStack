@@ -360,6 +360,10 @@ class PassphraseChangeTests(McpCase):
         with mock.patch.object(mcp, "CLIENT_TIMEOUT", 0.5):
             self.assertIn("may still be connected", self.change()["note"])
 
+    def test_no_error_from_the_removal_undoes_or_hides_the_change(self):
+        with mock.patch.object(mcp, "_run", side_effect=RuntimeError("example")):
+            self.assertIn("may still be connected", self.change()["note"])
+
     def test_never_installed_says_nothing(self):
         self.set_ctl(revoke={"ok": False, "code": "no_service_user", "message": "x"}, exit={"revoke": 4})
         self.assertNotIn("note", self.change())
