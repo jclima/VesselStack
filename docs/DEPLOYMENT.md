@@ -23,7 +23,7 @@ the scripts in this repository; where a thing does not exist the text says so.
 Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
-**VesselStack 0.21.1.** See the [release notes](../CHANGELOG.md#0211---2026-12-29)
+**VesselStack 0.21.2.** See the [release notes](../CHANGELOG.md#0212---2026-12-29)
 and [upgrade guide](UPDATING.md#upgrading-to-0211). Physical Raspberry Pi,
 phone, Home Assistant, instrument and boat checks remain pending. This release
 is not end-to-end acceptance.

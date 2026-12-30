@@ -744,7 +744,7 @@ task closes it, as before.
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 Boat Chat can propose one Home Assistant automation in an answer. You read it in
-the Control Panel and approve it there. Off by default, and available in version 0.21.1.
+the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.21.2.
 
 ### What it can and cannot change
 
@@ -946,8 +946,8 @@ automation list. **Roll back:** there is none; propose the change again.
 - After turning changes off or uninstalling, **revoke the administrator token in
   Home Assistant** (your profile, Security). Uninstall deletes the token file.
 - Only root and the Boat Chat user's group can reach the service's socket.
-- These Control Panel actions first stop the write service and check every
-  heater:
+- From version 0.21.2, these Control Panel actions first stop the write
+  service and check every heater:
   - **Stop** and **Restart** for Home Assistant, also from **Containers**;
   - **Stop all** and **Restart all**;
   - every update: **Back up & install**, update from a folder, and **Update

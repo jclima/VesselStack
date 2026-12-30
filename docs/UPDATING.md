@@ -22,9 +22,11 @@ system disk once or install without a backup), installs, restarts the Control Pa
 for it to report the new version. The page reconnects by itself. See
 [Control Panel](CONTROL_PANEL.md#updates).
 
-Unreleased, not in 0.21.1: with heater approvals in use, **Back up & install**, update from a folder
+New in 0.21.2: with approved changes on, **Back up & install**, update from a folder
 and **Update version…** wait until every heater is confirmed off. If one is not, nothing is updated
-and the panel names the switches. See [Changes](CONTROL_PANEL.md#changes). The command line only warns.
+and the panel names the switches. You can continue after you tick that you checked it. See
+[Changes](CONTROL_PANEL.md#changes). The command line only warns. A 0.21.1 panel does not have this
+hold, including for its update to 0.21.2.
 
 If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned-installer).
 
@@ -53,11 +55,11 @@ After a rollback:
 
 The Control Panel offers the current stable release by default. Pre-releases are for a test Pi; choose **Include early test releases** only there. See the [main README](../README.md) for the current release links and the [changelog](../CHANGELOG.md) for release history and version-specific upgrade warnings.
 
-Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.1 checks](#upgrading-to-0211), the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
+Before updating an older installation, read [upgrade notes by release](#upgrade-notes-by-release) and, for 0.6.x or earlier, [the recovery steps below](#upgrading-from-06x-or-older). Keep a verified pre-update backup: downgrades are refused. After updating, run `sudo vesselstackctl doctor`, check the Control Panel and Boat Chat, and compare your connected readings with your instruments. See the [0.21.2 checks](#upgrading-to-0212), the [0.21.1 checks](#upgrading-to-0211), the [0.21.0 checks](#upgrading-to-0210), the [0.20.0 checks](#upgrading-to-0200), the [0.19.1 checks](#upgrading-to-0191), the [0.19.0 checks](#upgrading-to-0190), the [0.18.0 checks](#upgrading-to-0180), the [0.17.0 checks](#upgrading-to-0170), the [0.16.0 checks](#upgrading-to-0160), the [0.15.0 checks](#upgrading-to-0150) or the [0.14.2 checks](#upgrading-to-0142).
 
 ## From the pinned installer
 
-The example below pins the 0.21.1 release. To pin another version, replace `v0.21.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
+The example below pins the 0.21.2 release. To pin another version, replace `v0.21.2` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
 Download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
@@ -65,7 +67,7 @@ which runs preflight, makes a verified backup and then installs and starts the
 release:
 
 ```bash
-curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.1/get-vesselstack.sh | sudo bash
+curl -fsSL https://github.com/jclima/VesselStack/releases/download/v0.21.2/get-vesselstack.sh | sudo bash
 ```
 
 Running it again for the version that is already installed reports "nothing to do". If the
@@ -79,7 +81,7 @@ with no argument fails. To run it by hand once a release is unpacked (the instal
 `/opt/vesselstack-release/VERSION`):
 
 ```bash
-sudo vesselstackctl update /opt/vesselstack-release/0.21.1
+sudo vesselstackctl update /opt/vesselstack-release/0.21.2
 ```
 
 If the installer fails part-way, `vesselstackctl update` stops with three lines: that the update
@@ -121,6 +123,64 @@ menu, "back up to the system disk this once" also now writes to `/var/backups/ve
 unmounted mount folder empty.
 
 ## Upgrade notes by release
+
+### Upgrading to 0.21.2
+
+0.21.2 adds heater safety for approved changes and stops reading and changing
+the write service's live proposal store as root. It adds no setting, port or
+service. Heater approvals stay off by default.
+
+- **Before.** Run `sudo vesselstackctl backup`, then verify the archive with
+  `sudo vesselstackctl verify-backup ARCHIVE`. Keep the archive available for
+  rollback. If approved changes are on, check yourself that every heater is off
+  before you update. Check any switch that a temperature rule drives too. The
+  running 0.21.1 panel does not have the new hold, and the command line only
+  warns. Do not rely on this release as certified navigation,
+  collision-avoidance, engine-control, alarm or life-safety equipment.
+- **Temperature rules.** More sensor names and the spelling `celcius` count as
+  temperature. With approved changes on, a rule on a newly recognised sensor
+  that was not filed as a heater is removed. VesselStack turns its switch off
+  and deletes the rule only after the switch reads off. If you edited the
+  automation in Home Assistant, it stays: VesselStack keeps switching it off
+  and asks you to delete it. To keep the rule, file it as a heater again. That
+  needs heater approvals, which stay off until the [owner
+  checklist](../VALIDATION.md#approved-changes-owner-checklist) passes.
+- **Held actions.** With approved changes on, these Control Panel actions wait
+  until every heater is confirmed off: Home Assistant **Stop** and **Restart**
+  (also from **Containers**), **Stop all**, **Restart all** and every update
+  (**Back up & install**, update from a folder and **Update version…**). If a
+  heater is not confirmed off, or that cannot be told, the action does not run
+  and the panel names the switches. Check the heater or switch it off at the
+  breaker. Then choose **Continue** and tick **I have checked this heater, or
+  switched it off at the breaker.** The tick counts for that one request.
+- **Not held.** **Back up now**, scheduled backups, **Apply saved settings**,
+  **Reinstall & start**, **Start**, **Start all**, **Restore**, adding or
+  removing a component, turning secure app access on and terminal commands do
+  not wait. See [Stop, backup, restore, update and
+  uninstall](BOAT_CHAT.md#stop-backup-restore-update-and-uninstall).
+- **Security.** `vesselstackctl agent-write`, restore, rollback and the
+  installer now read and change the live proposal store as the account that
+  owns its folder, and do not follow a link there. A restore or rollback still
+  copies and renames the store as root. 0.21.1 is affected through
+  `agent-write forget`. Using the problem needs prior control of the write
+  service's own account.
+- **Restore.** If `/var/lib/vesselstack-agent-write` is its own mount or bind
+  mount, restore says so and changes nothing. Keep that folder on the
+  `/var/lib` filesystem.
+- **Verify.** Run `sudo vesselstackctl doctor` and
+  `sudo vesselstackctl agent-write status`. `doctor` only checks that the write
+  service runs. Before you use a heater, follow the [owner
+  checklist](../VALIDATION.md#approved-changes-owner-checklist) in order, with a
+  lamp. Steps 18 to 21 cover the new behaviour.
+- **Rollback.** The installer refuses downgrades. Restore the verified
+  pre-update backup with the [rollback guide](#rollback). The restore can bring
+  back a misfiled rule that was removed after the update, with changes turned
+  off, so nothing from VesselStack watches it. If it switches a heater, cut the
+  power at the breaker before you restore, then delete that automation in Home
+  Assistant. The older release has the security problem again.
+
+Raspberry Pi, installed Home Assistant, heater, phone and boat acceptance remain
+pending. Rebuild and checksum offline bundles for this version.
 
 ### Upgrading to 0.21.1
 
