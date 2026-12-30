@@ -850,8 +850,8 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 
 ### Connecting your own AI app (command line, after 0.22.0)
 
-An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default. There
-is no Control Panel page for it yet.
+An AI app on your own computer (Claude Code or Codex CLI) can read the boat through MCP. It is off by default.
+Turn it on in the Control Panel (**Connect your AI**, **Your own AI app**) or on the command line.
 
 ```bash
 sudo vesselstackctl agent-mcp enable            # read-only; --propose also allows proposals, --local skips the tailnet
@@ -861,6 +861,19 @@ sudo vesselstackctl agent client revoke --all
 sudo vesselstackctl agent-mcp disable
 ```
 
+- **Control Panel routes.** `GET /api/agent/mcp` needs sign-in. `POST /api/agent/mcp/add` and turning access on
+  (`/switch` to `read` or `propose`) need sign-in, a same-origin `Origin` header, the trusted secure Control Panel or
+  a browser on the boat computer, and your passphrase (boat code). `/revoke` and turning off need an `Origin` header
+  and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
+  Changing the Control Panel passphrase now removes every connected app; if that fails for any reason, the change
+  stands and you are told how to remove them. A computer without `vesselstackctl` is told nothing.
+- **Control Panel section.** **Connect your AI** gains **Your own AI app**, below **Changes**: what leaves the boat
+  and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
+  each with its created, expiry and last-used times, **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude
+  Code and Codex commands that keep it out of your shell history, and is cleared when you leave the page. A session that ends also clears it. Claude
+  Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
+  15 minutes and is approved on the boat, not from away.
+- **Known limit.** Turning **Boat lookups** on in the Control Panel still needs a tested and saved AI service.
 - **What leaves the boat.** When an app holding a key asks, the boat sends it what Boat lookups returns, within the
   privacy limits for a cloud AI service, and the app passes that to the company behind it. Boat lookups must be on;
   VesselStack never changes that setting for you. A proposal changes nothing until you approve it.
@@ -895,7 +908,8 @@ sudo vesselstackctl agent-mcp disable
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
-  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps) and `-k test_agent_tools_socket`, and
+  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps),
+  `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and
   `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network. It uses the real
   controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
