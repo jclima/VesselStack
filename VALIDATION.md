@@ -155,10 +155,18 @@ by the 0.20.0 installer.
 
 ## Unreleased: easy sign-in and the boat address
 
-Checked on a development Mac with fictional data: the Python test runner,
-`node tests/test_control_panel_ui.cjs`, the public tree check and
-`git diff --check`. The boat address card and the `avahi-daemon` step have unit
-tests only; the step ran against a stand-in `apt-get`.
+Checked on a development Mac with fictional data, after merging `main` at
+`2ec2533`: the Python test runner (5148 tests, 43 skipped), the four
+`tests/*.cjs` checks, `test-migrations.sh`, `test-distribution.sh`, the public
+tree check and `git diff --check`. In throwaway Linux containers with no network:
+`test-get-vesselstack.sh`, `test-lifecycle.sh` (allowed to mount),
+`test-clean-install.sh`, `test-offline-install.sh`, `test-remote.sh`,
+`test-update-launcher.sh`, `test-agent-write-linux.sh` and `test-socketcan.sh`.
+The probe inside `test-panel-pairing-systemd.sh` passed as root in a container,
+but not under systemd. The easy sign-in screen and the boat address card (light
+and dark) were viewed at 375 px in a desktop browser engine against a local panel
+with fictional addresses. The `avahi-daemon` step ran only against a stand-in
+`apt-get`.
 
 Not verified:
 
