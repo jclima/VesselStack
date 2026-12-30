@@ -56,14 +56,16 @@ if wanted and wanted.rsplit(":", 1)[0] == step.strip() and once("signal"):
 if os.environ.get("FAKE_FAIL") == step.strip() and once("fail"):
     sys.exit(1)
 
-def stop_adapter():
+def kill_saved(name):
     try:
-        pid = int(open(fake + "/adapter.pid").read())
-        os.kill(pid, signal.SIGKILL)
-        os.unlink(fake + "/adapter.pid")
+        os.kill(int(open(fake + "/" + name).read()), signal.SIGKILL)
+        os.unlink(fake + "/" + name)
         time.sleep(0.2)
     except (OSError, ValueError):
         pass
+
+def stop_adapter():
+    kill_saved("adapter.pid")
 
 def start(unit):
     open("%s/active/%s" % (fake, unit), "w").close()
@@ -73,8 +75,18 @@ def start(unit):
         if os.path.exists(path):
             os.unlink(path)
         line = open("/etc/systemd/system/" + unit).read()
-        if "BOAT_CHAT_AGENT_MCP=off" not in line and not os.environ.get("FAKE_NO_SOCKET"):
-            socket.socket(socket.AF_UNIX).bind(path)
+        kill_saved("chat.pid")
+        if "BOAT_CHAT_AGENT_MCP=off" not in line:
+            # A listening socket, or with FAKE_NO_SOCKET only the file an earlier process left behind.
+            if os.environ.get("FAKE_NO_SOCKET"):
+                socket.socket(socket.AF_UNIX).bind(path)
+            else:
+                listen = ("import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); "
+                          "[c[0].close() for c in iter(s.accept, None)]")
+                child = subprocess.Popen(["python3", "-c", listen, path], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                open(fake + "/chat.pid", "w").write(str(child.pid))
+                time.sleep(0.5)
     if unit == "vesselstack-agent-mcp.service" and not os.environ.get("FAKE_NO_ADAPTER"):
         stop_adapter()
         env = dict(os.environ, AGENT_MCP_CHAT_UID="1000", STATE_DIRECTORY="/var/lib/vesselstack-agent-mcp")
@@ -365,7 +377,7 @@ echo "ok - disable"
 
 # A Control Panel passphrase change and access strict remove every key.
 printf 'example-passphrase-1\n' > "$T/pass"
-ok passphrase set panel --stdin < "$T/pass"
+ok passphrase set --stdin panel < "$T/pass"
 said "Access keys of connected AI apps were removed"
 [ "$(http "$token")" = 401 ] || fail "passphrase change kept the key"
 ok agent client add laptop --json
@@ -383,6 +395,21 @@ ok access strict --stdin < "$T/pass"
 [ ! -e "$ROOT/config/.strict-signout-pending" ] || fail "marker left"
 [ "$(http "$token")" = 401 ] || fail "access strict kept the key"
 echo "ok - sign-in changes"
+
+# A backup stops the adapter before Boat Chat and starts it again after it; one that was stopped stays stopped.
+: > "$LOG"
+ok backup "$T/backups"
+order=$(grep -E '^systemctl (stop|start) vesselstack-(agent-mcp|chat)\.service' "$LOG" | tr '\n' ';')
+[ "$order" = 'systemctl stop vesselstack-agent-mcp.service;systemctl stop vesselstack-chat.service;systemctl start vesselstack-chat.service;systemctl start vesselstack-agent-mcp.service;' ] \
+    || fail "backup order: $order"
+[ -e "$FAKE/active/vesselstack-agent-mcp.service" ] || fail "a backup left the adapter stopped"
+if tar -tzf "$T"/backups/*.tar.gz | grep -E 'vesselstack-agent-mcp(-clients)?/' >/dev/null; then fail "key state in the backup"; fi
+systemctl stop vesselstack-agent-mcp.service
+: > "$LOG"
+ok backup "$T/backups"
+if grep -q '^systemctl start vesselstack-agent-mcp' "$LOG"; then fail "a backup started a stopped adapter"; fi
+systemctl start vesselstack-agent-mcp.service
+echo "ok - backup"
 
 # Uninstall: a linked store is refused and not followed; otherwise nothing of it stays, with or without purge.
 ok agent client add laptop --json

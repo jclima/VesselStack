@@ -868,6 +868,9 @@ sudo vesselstackctl agent-mcp disable
   If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
   `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
   and says what is left if it cannot.
+- **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
+  backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
+  mode stays on without a tailnet address: `status` then shows it as local only.
 - **When keys stop working.** `access strict`, a Control Panel passphrase or boat code set or cleared with
   `vesselstackctl`, a restore (which also leaves connected apps off) and uninstall remove the keys. `remote disable`
   removes the tailnet address. Backups never hold keys.

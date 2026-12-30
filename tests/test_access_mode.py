@@ -34,6 +34,13 @@ CREW_PASSPHRASE = "crew-only-passphrase"
 CODE_LINE = re.compile(r"Boat code: ([a-z0-9]{8})")
 
 
+def mcp_functions(root) -> str:
+    """The controller's real revocation of connected AI apps, over a store and a helper stand-in under ROOT."""
+    return "\n".join([f'MCP_STORE_DIR="{root}/mcp-store"', f'mcp_admin() {{ echo "$*" >> "{root}/mcp.log"; }}',
+                      *(shell_function(CTL, name)
+                        for name in ("mcp_no_store", "mcp_revoke_all", "mcp_revoke_after_passphrase"))])
+
+
 def shell_function(source: str, name: str) -> str:
     start = source.index(f"\n{name}() {{") + 1
     return source[start:source.index("\n}\n", start) + 3]
@@ -627,6 +634,7 @@ class AccessCommand(Boat):
             shell_function(CTL, "env_file_value"),
             shell_function(CTL, "auth_command").replace("auth_command() {", "auth_command_real() {", 1),
             'auth_command() { auth_command_real "$@"; }',
+            mcp_functions(self.root),
             CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
             failure_hook,
             hooks,
@@ -824,6 +832,21 @@ class AccessCommand(Boat):
         self.assertNotEqual(code, 0)
         self.assertIn("Secure app access", output)
         self.assertEqual(self.value(self.env, "VESSELSTACK_ACCESS_MODE"), "strict")
+
+    def test_strict_keeps_the_marker_when_connected_apps_cannot_be_removed(self):
+        self.install_env(host="0.0.0.0", mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        (self.root / "mcp-store").mkdir()
+        (self.root / "mcp-store/clients.json").write_text("fictional\n")
+        code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n",
+                                   hooks="mcp_admin() { return 3; }")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("Connected AI apps were NOT removed", output)
+        self.assertTrue((self.root / "config/.strict-signout-pending").exists(), output)
+        code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n", mode="strict")
+        self.assertEqual(code, 0, output)
+        self.assertIn("revoke-all", (self.root / "mcp.log").read_text())
+        self.assertFalse((self.root / "config/.strict-signout-pending").exists())
 
     def test_strict_needs_a_long_passphrase_and_signs_everyone_out(self):
         self.install_env(host="0.0.0.0", mode="easy")
@@ -1111,7 +1134,7 @@ class SignalsDuringThePassphraseStep(Boat):
         script = "\n".join([
             f'ROOT="{self.root}"; ENV_FILE="{self.env}"; VESSELSTACK_ROOT="$ROOT"; VESSELSTACK_DATA="{self.data}"',
             'VESSELSTACK_ACCESS_MODE=strict; SECURE_APP_ACCESS=false; CONTROL_PANEL_HOST=127.0.0.1',
-            shell_function(CTL, "env_file_value"), shell_function(CTL, "auth_command"),
+            shell_function(CTL, "env_file_value"), shell_function(CTL, "auth_command"), mcp_functions(self.root),
             CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
             f"access_command {switch}"])
         pid, leader = pty.fork()

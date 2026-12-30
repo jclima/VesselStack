@@ -1658,10 +1658,21 @@ mcp_revoke_all() {
 mcp_revoke_after_passphrase() {
     if mcp_no_store; then return 0; fi
     if mcp_revoke_all; then
-        echo "Access keys of connected AI apps were removed. Add each app again: sudo vesselstackctl agent client add NAME"
+        echo "Access keys of connected AI apps were removed. Add each app again: sudo vesselstackctl agent client add NAME" >&2
     else
         echo "WARNING: the passphrase was changed, but connected AI apps may still be connected. Remove them with: sudo vesselstackctl agent client revoke --all" >&2
     fi
+}
+
+# Whether a successful `passphrase` command set or removed the Control Panel's passphrase or boat code.
+mcp_passphrase_changed() {
+    local verb=${1:-} argument
+    case "$verb" in set|set-hash|clear|generate) ;; *) return 1 ;; esac
+    shift
+    for argument in "$@"; do
+        case "$argument" in panel|boat) return 0 ;; esac
+    done
+    return 1
 }
 
 # Atomic write of one root-owned line, never through a link. $1 file, $2 octal mode, $3 group name or "", $4 line.
@@ -1812,7 +1823,13 @@ mcp_wait() {
         sleep 1
     done
 }
-mcp_socket_ready() { [ -S "$MCP_TOOLS_SOCKET" ]; }
+# A connection, not the file: a socket left by the previous Boat Chat process refuses it.
+mcp_socket_ready() {
+    python3 -I -c 'import socket, sys
+connection = socket.socket(socket.AF_UNIX)
+connection.settimeout(3)
+connection.connect(sys.argv[1])' "$MCP_TOOLS_SOCKET" 2>/dev/null
+}
 # Without a key the adapter answers 401: it is listening and still refusing.
 mcp_adapter_ready() {
     local code
@@ -2474,6 +2491,7 @@ backup_record_begin() {
     [ "$socketcan_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-socketcan.service)
     [ "$signalk_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-signalk.service)
     [ "${agent_active:-0}" -ne 1 ] || units=$(csv_union "$units" "$AGENT_UNIT")
+    [ "${mcp_active:-0}" -ne 1 ] || units=$(csv_union "$units" vesselstack-agent-mcp.service)
     [ "$chat_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat.service)
     [ "$telegram_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-chat-telegram.service)
     [ "$displays_active" -ne 1 ] || units=$(csv_union "$units" vesselstack-displays-bridge.service)
@@ -7439,7 +7457,7 @@ backup_stack() {
     # function, bash runs the EXIT trap without the function's locals, and the stack must still restart.
     LAST_BACKUP_ARCHIVE=''
     archive_created=0 archive_verified=0 BK_ARCHIVE='' BK_MANIFEST=''
-    sample_timer_active=0 indexer_timer_active=0 chat_active=0 telegram_active=0 displays_active=0 signalk_active=0 socketcan_active=0 agent_active=0
+    sample_timer_active=0 indexer_timer_active=0 chat_active=0 telegram_active=0 displays_active=0 signalk_active=0 socketcan_active=0 agent_active=0 mcp_active=0
     declare -ga was_compose_services=()
     local stamp archive manifest compose_running compose_restarting
     local -a extras
@@ -7483,6 +7501,7 @@ backup_stack() {
     fi
     mapfile -t was_compose_services < <(printf '%s\n%s\n' "$compose_running" "$compose_restarting" | awk 'NF && !seen[$0]++')
     if systemctl is-active --quiet "$AGENT_UNIT"; then agent_active=1; fi
+    if systemctl is-active --quiet vesselstack-agent-mcp.service; then mcp_active=1; fi
     if systemctl is-active --quiet vesselstack-chat.service; then chat_active=1; fi
     if systemctl is-active --quiet vesselstack-chat-telegram.service; then telegram_active=1; fi
     if systemctl is-active --quiet vesselstack-displays-bridge.service; then displays_active=1; fi
@@ -11574,6 +11593,7 @@ access_abandon_strict() {
     fi
     if [ "$had_marker" -eq 0 ] && access_all_easy "$writer" && rm -f -- "$marker"; then cleared=1; fi
     echo "The Control Panel passphrase WAS changed to the new one (this signed out its devices)." >&2
+    mcp_revoke_after_passphrase
     [ "$synced" -eq 1 ] || echo "Boat Chat did not get it. Run: sudo vesselstackctl passphrase sync boat" >&2
     if [ "$cleared" -eq 1 ]; then
         echo "The sign-in mode is still easy, and Boat Chat devices were not signed out. Sign in with the new passphrase. Retry: sudo vesselstackctl access strict" >&2
@@ -11604,6 +11624,7 @@ access_abandon_passphrase() {
     fi
     if [ "$changed" -eq 1 ]; then
         echo "Interrupted. The Control Panel passphrase or boat code may have changed (which signs out its devices). The sign-in mode is still $current." >&2
+        mcp_revoke_after_passphrase
         echo "To finish, run: sudo vesselstackctl access $wanted" >&2
     else
         echo "Interrupted; nothing was changed." >&2
@@ -12003,9 +12024,7 @@ case "$command" in
     display) [ $# -ge 1 ] || { usage; exit 2; }; display_command "$@" ;;
     passphrase|devices) [ $# -ge 1 ] || { usage; exit 2; }
         auth_command "$command" "$@"
-        case "$command:$1:${2:-}" in
-            passphrase:set:panel|passphrase:set:boat|passphrase:clear:panel) mcp_revoke_after_passphrase ;;
-        esac ;;
+        if [ "$command" = passphrase ] && mcp_passphrase_changed "$@"; then mcp_revoke_after_passphrase; fi ;;
     panel-link) auth_command panel-link "$@" ;;
     *) echo "Unknown command: $command" >&2; usage; exit 2 ;;
 esac

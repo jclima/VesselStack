@@ -150,6 +150,7 @@ class RestoreTransactionTests(unittest.TestCase):
 set -eu
 # The write service helpers have their own tests.
 agent_write_pause() { :; }; agent_write_resume() { :; }; agent_write_resnapshot() { :; }; agent_write_restore_ownership() { :; }; agent_write_release_check() { :; }; agent_write_restore_prepare() { :; }; agent_write_component_check() { :; }; agent_write_remove() { :; }; agent_write_revoke_note() { :; }; agent_write_warn_unconfirmed() { :; }
+mcp_restore_prepare() { :; }; mcp_restore_revoke() { :; }
 SYSTEM_ROOT=$1
 SYSTEMD_DIR="$SYSTEM_ROOT/etc/systemd/system"
 SBIN_DIR="$SYSTEM_ROOT/usr/local/sbin"
