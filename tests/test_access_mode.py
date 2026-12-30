@@ -5,12 +5,14 @@ import ipaddress
 import os
 import pty
 import re
+import select
 import signal
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -93,6 +95,13 @@ class Boat(unittest.TestCase):
             output += chunk
         os.close(leader)
         return process.wait(), output.decode("utf-8", "replace").replace("\r", "")
+
+
+def load_writer():
+    spec = importlib.util.spec_from_file_location("access_env_under_test", ROOT / "scripts" / "lib" / "access_env.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class InstallerDefaults(Boat):
@@ -713,6 +722,20 @@ class AccessCommand(Boat):
         code, output = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
         self.assertNotEqual(code, 0, output)
         self.assertTrue((self.root / "config" / ".strict-signout-pending").exists())
+        self.assertNotIn("access easy", output, "advice that would lower a strict boat's security")
+
+    def test_access_easy_names_a_hard_linked_boat_chat_file_and_the_block(self):
+        self.install_env(mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.chat.set_owner_hash(self.panel.current_hash())
+        os.link(self.chat.path, str(self.chat.path) + ".bak")
+        marker = self.root / "config" / ".strict-signout-pending"
+        marker.touch()
+        code, output = self.access("easy")
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(marker.exists())
+        self.assertIn(str(self.chat.path), output)
+        self.assertIn("refuse sign-ins", output)
 
     def test_the_marker_is_flushed_to_disk(self):
         self.install_env(mode="easy")
@@ -1022,10 +1045,122 @@ class SignalsDuringASwitch(Boat):
         self.assert_still_easy(*self.to_strict(hooks=hook))
 
 
+class SignalsDuringThePassphraseStep(Boat):
+    access = AccessCommand.access
+    boat = SignalsDuringASwitch.boat
+    modes = SignalsDuringASwitch.modes
+    to_strict = SignalsDuringASwitch.to_strict
+    to_easy = SignalsDuringASwitch.to_easy
+    SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    @staticmethod
+    def around(verb, before="", after=""):
+        return (f'auth_command() {{\n  if [ "$2" = {verb} ]; then\n    {before or ":"}\n'
+                f'    auth_command_real "$@" || return\n    {after or ":"}\n    return 0\n  fi\n'
+                '  auth_command_real "$@"\n}\n')
+
+    def assert_interrupted(self, mode, code, output):
+        self.assertGreater(code, 0, output)
+        self.assertEqual(self.modes(), [mode] * 3, output)
+        self.assertFalse(self.marker.exists(), output)
+        self.assertIn("may have changed", output)
+        self.assertIn("sudo vesselstackctl access ", output)
+
+    def test_an_interrupted_passphrase_change_leaves_boat_chat_as_the_mode_says(self):
+        for number in self.SIGNALS:
+            with self.subTest(number=number.name, switch="strict"):
+                self.setUp()
+                self.boat("easy")
+                # The new passphrase is stored, the copy is gone: as if interrupted just after that.
+                result = self.to_strict(hooks=self.around("set", after=f"kill -{int(number)} 0"))
+                self.assert_interrupted("easy", *result)
+                self.assertEqual(self.chat.owner_hash(), self.panel.current_hash())
+            with self.subTest(number=number.name, switch="easy"):
+                self.setUp()
+                self.boat("strict")
+                result = self.to_easy(hooks=self.around("set", after=f"kill -{int(number)} 0"))
+                self.assert_interrupted("strict", *result)
+                self.assertIsNone(self.chat.owner_hash())
+
+    def test_a_child_killed_by_a_signal_counts_as_an_interruption(self):
+        self.boat("strict")
+        self.panel.path.unlink()
+        hook = ('auth_command() {\n  auth_command_real "$@" || return\n'
+                '  if [ "$2" = set ]; then return 143; fi\n}\n')
+        self.assert_interrupted("strict", *self.to_easy(hooks=hook))
+        self.assertIsNone(self.chat.owner_hash())
+
+    def test_an_interrupt_before_anything_is_stored_changes_nothing(self):
+        self.boat("easy")
+        before = self.panel.current_hash()
+        code, output = self.to_strict(hooks=self.around("set", before="kill -INT 0; return 130"))
+        self.assertGreater(code, 0, output)
+        self.assertIn("nothing was changed", output)
+        self.assertEqual((self.panel.current_hash(), self.modes()), (before, ["easy"] * 3))
+        self.assertFalse(self.marker.exists())
+
+    def test_ctrl_c_still_cancels_the_boat_code_prompt(self):
+        self.install_env(mode="strict")
+        before = self.env.read_text()
+        script = "\n".join([
+            f'ROOT="{self.root}"; ENV_FILE="{self.env}"; VESSELSTACK_ROOT="$ROOT"; VESSELSTACK_DATA="{self.data}"',
+            'VESSELSTACK_ACCESS_MODE=strict; SECURE_APP_ACCESS=false; CONTROL_PANEL_HOST=127.0.0.1',
+            shell_function(CTL, "env_file_value"), shell_function(CTL, "auth_command"),
+            CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
+            "access_command easy"])
+        pid, leader = pty.fork()
+        if pid == 0:
+            dispositions()()
+            os.execvpe("bash", ["bash", "-c", "set -euo pipefail\n" + script], {"PATH": os.environ["PATH"]})
+        output, sent, deadline = b"", False, time.monotonic() + 30
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([leader], [], [], 1)[0]:
+                    continue
+                try:
+                    chunk = os.read(leader, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+                if not sent and b"just Enter makes one" in output:
+                    time.sleep(.3)
+                    os.write(leader, b"\x03")
+                    sent = True
+        finally:
+            if time.monotonic() >= deadline:
+                os.kill(pid, signal.SIGKILL)
+            os.close(leader)
+            status = os.waitpid(pid, 0)[1]
+        self.assertTrue(sent, output)
+        self.assertLess(time.monotonic(), deadline, output)
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(self.env.read_text(), before)
+        self.assertIsNone(self.panel.current_hash())
+
+    def test_the_cleanup_keeps_signals_from_the_programs_it_runs(self):
+        self.boat("easy")
+        self.env.chmod(0o620)  # the writer refuses, so the switch is abandoned
+        hook = self.around("sync", before="bash -c 'kill -TERM 0' || return 1")
+        code, output = self.to_strict(hooks=hook)
+        self.assertGreater(code, 0, output)
+        self.assertNotIn("Boat Chat did not get it", output)
+        self.assertEqual(self.chat.owner_hash(), self.panel.current_hash())
+        self.assertFalse(self.marker.exists())
+
+    def test_a_termination_during_the_strict_sign_out_stops_it_and_keeps_the_marker(self):
+        self.boat("easy")
+        hook = self.around("revoke-all", before="kill -TERM $$")
+        code, output = self.to_strict(hooks=hook)
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(self.marker.exists(), output)
+
+
 class DamagedSignInStore(Boat):
     """A damaged sign-in file plus a pending marker: everything stays closed, and the advice given works."""
     access = AccessCommand.access
-    RECOVERY = {"easy": "then run: sudo vesselstackctl access easy --stdin",
+    RECOVERY = {"easy": "then run: sudo vesselstackctl access easy\n",
                 "strict": "then run: sudo vesselstackctl access strict"}
 
     def easy_step(self):
@@ -1050,6 +1185,7 @@ class DamagedSignInStore(Boat):
         self.assertIn(str(path), output)
         self.assertIn("delete", output.lower())
         self.assertIn(self.RECOVERY[mode], output)
+        self.assertNotIn("access easy --stdin\n", output.split("then run:")[1])
         self.assertNotIn(self.RECOVERY["strict" if mode == "easy" else "easy"], output)
         self.assertNotIn("no boat code", output.lower())
         self.assertEqual(path.read_bytes(), b"not a sign-in store")
@@ -1068,11 +1204,13 @@ class DamagedSignInStore(Boat):
 
     def recover(self, path, mode="easy"):
         path.unlink()
-        code, output = self.access("easy", "--stdin", mode=mode, stdin="harbour7\n")
+        code, output = self.access("easy", mode=mode, tty=True)  # the advice as written
         self.assertEqual(code, 0, output)
         self.assertFalse(self.marker.exists())
-        self.assertTrue(self.panel.check_passphrase("harbour7"))
-        self.assertTrue(auth.verify_passphrase("harbour7", self.chat.owner_hash()))
+        made = CODE_LINE.search(output)
+        code_word = made.group(1) if made else OLD_PASSPHRASE  # an existing code is kept
+        self.assertTrue(self.panel.check_passphrase(code_word))
+        self.assertTrue(auth.verify_passphrase(code_word, self.chat.owner_hash()))
         self.assertEqual((self.panel.list_devices(), self.chat.list_devices()), ([], []))
 
     def test_the_installer_access_easy_and_access_strict_each_name_a_recovery_that_works(self):
@@ -1137,10 +1275,24 @@ class DamagedSignInStore(Boat):
 class StaleTemps(Boat):
     def test_both_writers_temp_names_are_removed_and_nothing_else(self):
         config = self.root / "config"
-        made = [Path(tempfile.mkstemp(prefix=f".{name}.", dir=config)[1])
-                for name in ("vesselstack.env", "boat-chat.env", "control-panel.env")]
-        stale = made + [config / ".vesselstack.env.AbC123", config / ".boat-chat.env.a_b3d9z_"]
+        writer = load_writer()
+        real, made = writer.tempfile.mkstemp, []
+
+        def recording(**given):
+            descriptor, temp = real(**given)
+            made.append(Path(temp))
+            return descriptor, temp
+
+        for name in ("vesselstack.env", "boat-chat.env", "control-panel.env"):
+            (config / name).write_text("A=1\n")
+            with mock.patch.object(writer.tempfile, "mkstemp", recording), \
+                    mock.patch.object(writer.os, "replace", lambda *a: None), \
+                    mock.patch.object(writer.os, "unlink", lambda *a: None):  # as when killed before the rename
+                writer.write(config / name, b"A=2\n", os.lstat(config / name))
+        self.assertEqual(len(made), 3)
+        stale = made + [config / ".vesselstack.env.AbC123", config / ".access-env.boat-chat.env.a_b3d9z_"]
         keep = [config / name for name in (
+            ".vesselstack.env.original", ".boat-chat.env.previous", ".control-panel.env.a_b3d9z_",
             ".vesselstack.env.abc1234", ".vesselstack.env.abcd12345", ".vesselstack.env.AbCd1234",
             ".vesselstack.env.abcd-234", ".vesselstack.env.short", ".other.env.abcd1234", "vesselstack.env.abcd1234")]
         for path in stale + keep:
@@ -1154,6 +1306,39 @@ class StaleTemps(Boat):
         self.assertEqual([p.name for p in stale if p.exists()], [])
         self.assertEqual([p.name for p in keep if not p.exists()], [])
         self.assertTrue(link.is_symlink())
+
+
+class PreservedTokens(Boat):
+    TOKEN = "kept-fictional-token"
+
+    def read(self, function, extra=""):
+        script = "\n".join([
+            f'SCRIPT_DIR="{ROOT}"; installed_env=/nonexistent',
+            f'source "{ROOT}/scripts/lib/env-load.sh" 2>/dev/null || true',
+            'env_value_problem() { return 1; }', 'installed_value() { :; }',
+            shell_function(INSTALL, "secret_token_ok"),
+            shell_function(INSTALL, "last_assignment"),
+            shell_function(INSTALL, function), extra])
+        code, output = self.run_shell(script)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def kept(self, text):
+        self.chat_env.write_text(text)
+        return (self.read("preserve_secret", f'preserve_secret BOAT_CHAT_ACCESS_TOKEN "{self.chat_env}"\n'
+                          'echo "KEPT=${BOAT_CHAT_ACCESS_TOKEN:-}"'),
+                self.read("previous_env_value",
+                          f'echo "KEPT=$(previous_env_value "{self.chat_env}" BOAT_CHAT_ACCESS_TOKEN)"'))
+
+    def test_one_unrelated_bad_line_keeps_the_token_and_export_is_understood(self):
+        for line in (f"BOAT_CHAT_ACCESS_TOKEN={self.TOKEN}", f"export BOAT_CHAT_ACCESS_TOKEN={self.TOKEN}",
+                     f"  BOAT_CHAT_ACCESS_TOKEN='{self.TOKEN}'"):
+            with self.subTest(line=line):
+                got = self.kept(f"MY_NOTE=two words\nBOAT_CHAT_ACCESS_TOKEN=older\n{line}\nOTHER=a b\n")
+                self.assertEqual(got, (f"KEPT={self.TOKEN}\n",) * 2)
+
+    def test_a_missing_token_is_not_an_error(self):
+        self.assertEqual(self.kept("MY_NOTE=two words\n")[1], "KEPT=\n")
 
 
 class LocalName(Boat):

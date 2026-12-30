@@ -77,11 +77,20 @@ any restore to 0.21.1, add its line again before the next update.
   everyone out if any file says easy.
 - While a strict sign-out is pending, Boat Chat `/health` gives only the
   anonymous detail.
-- Ctrl-C, a termination signal or a closed terminal during `access easy` or
-  `access strict` puts the settings files back.
+- Ctrl-C, a termination signal or a closed terminal stops `access easy` or
+  `access strict` while it stores the passphrase or boat code (Boat Chat is kept
+  as the recorded mode says) or writes the settings files (they are put back). A
+  termination signal sent only to the `vesselstackctl` shell during that write is
+  held, and the switch completes. A failed `access strict` on a strict boat no
+  longer suggests `access easy`.
+- A reinstall keeps the Boat Chat tokens, and their devices, when another line of
+  `boat-chat.env` cannot be parsed or the token line starts with `export`, and a
+  sign-in mode line spelled with `export` or spaces no longer signs devices out at
+  every install. It stops with the file's name if a Boat Chat settings file is not
+  UTF-8, and no longer removes owner copies such as `.vesselstack.env.original`.
 - A damaged sign-in file is named, with the recovery: delete it, then run
   `sudo vesselstackctl access strict` on a strict boat, or
-  `sudo vesselstackctl access easy --stdin` on an easy one.
+  `sudo vesselstackctl access easy` on an easy one.
 - `access status`, `easy` and `strict` name a settings file that is not UTF-8
   instead of failing part way.
 - A line in a settings file that the parser refuses no longer signs a strict boat

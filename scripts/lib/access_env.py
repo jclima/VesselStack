@@ -86,7 +86,7 @@ def edit(data: bytes, updates: dict[str, str]) -> bytes:
 
 
 def write(path: Path, data: bytes, info: os.stat_result) -> None:
-    descriptor, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    descriptor, temp = tempfile.mkstemp(prefix=f".access-env.{path.name}.", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)

@@ -10913,10 +10913,36 @@ access_abandon_strict() {
         echo "The sign-in mode is still easy, and Boat Chat devices were not signed out. Sign in with the new passphrase. Retry: sudo vesselstackctl access strict" >&2
     elif access_marker_present "$marker"; then
         echo "Strict sign-in was NOT completed and devices may still be signed in. The pending recovery marker is kept, so the Control Panel and Boat Chat refuse sign-ins." >&2
-        echo "Fix the problem above, then run: sudo vesselstackctl access strict (to stay easy instead, which signs every device out: sudo vesselstackctl access easy)" >&2
+        # Easy is only offered to a boat that is easy now: on a strict one it would lower security.
+        local stay=''
+        [ "$current" != easy ] || stay=" (to stay easy instead, which signs every device out: sudo vesselstackctl access easy)"
+        echo "Fix the problem above, then run: sudo vesselstackctl access strict$stay" >&2
     else
         echo "Strict sign-in was NOT completed. Fix the problem above, then run: sudo vesselstackctl access strict" >&2
     fi
+}
+
+# Changes whenever the Control Panel's sign-in file is rewritten.
+access_store_state() { cksum "$ROOT/config/control-panel-auth.json" 2>/dev/null || echo absent; }
+
+# A signal during the step that stores the passphrase or boat code. $1: the recorded mode, $2: the sign-in file's
+# earlier state, $3: the mode that was asked for. Signals stay ignored, so the programs it runs are not stopped.
+access_abandon_passphrase() {
+    local current=$1 before=$2 wanted=$3 changed=0 synced=1
+    trap '' INT TERM HUP
+    [ "$(access_store_state)" = "$before" ] || changed=1
+    # Boat Chat gets what the recorded mode says. An easy boat with nothing stored is left alone.
+    if [ "$changed" -eq 1 ] || [ "$current" = strict ]; then
+        ACCESS_TARGET=$current
+        auth_command passphrase sync boat </dev/null || synced=0
+    fi
+    if [ "$changed" -eq 1 ]; then
+        echo "Interrupted. The Control Panel passphrase or boat code may have changed (which signs out its devices). The sign-in mode is still $current." >&2
+        echo "To finish, run: sudo vesselstackctl access $wanted" >&2
+    else
+        echo "Interrupted; nothing was changed." >&2
+    fi
+    [ "$synced" -eq 1 ] || echo "Boat Chat may not match. Run: sudo vesselstackctl passphrase sync boat" >&2
 }
 
 # The sign-in tools read these files as UTF-8. Names the first one that cannot be read that way.
@@ -10965,11 +10991,13 @@ access_boat_code() {
     local use_stdin=$1 status first='' second=''
     # A damaged sign-in file reads as "no code set": say what it is, and change nothing.
     auth_command store check </dev/null || { echo "Nothing was changed." >&2; return 1; }
-    if [ "$use_stdin" -eq 1 ]; then auth_command passphrase set boat --stdin; return; fi
+    # From each step that stores something, a signal is noted for access_command. Not earlier: Ctrl-C has to
+    # cancel the prompts below.
+    if [ "$use_stdin" -eq 1 ]; then trap 'interrupted=1' INT TERM HUP; auth_command passphrase set boat --stdin; return; fi
     status=$(auth_command passphrase status panel </dev/null) || return 1
     case "$status" in
         "panel passphrase: not set"*) ;;
-        *) auth_command passphrase sync boat </dev/null; return ;;
+        *) trap 'interrupted=1' INT TERM HUP; auth_command passphrase sync boat </dev/null; return ;;
     esac
     if ! [ -t 1 ]; then
         echo "This boat has no boat code yet, and a new one is only shown on a terminal. Nothing was changed." >&2
@@ -10981,17 +11009,19 @@ access_boat_code() {
         IFS= read -rs first || return 1
         printf '\n' >&2
     fi
-    if [ -z "$first" ]; then auth_command passphrase generate boat </dev/null; return; fi
+    if [ -z "$first" ]; then trap 'interrupted=1' INT TERM HUP; auth_command passphrase generate boat </dev/null; return; fi
     printf 'Type it again: ' >&2
     IFS= read -rs second || return 1
     printf '\n' >&2
     [ "$first" = "$second" ] || { echo "The two entries differ; nothing was changed." >&2; return 1; }
+    trap 'interrupted=1' INT TERM HUP
     auth_command passphrase set boat --stdin <<<"$first"
 }
 
 access_command() {
     local mode='' dry_run=0 use_stdin=0 argument host port current=strict failed=0 synced=1 restarted=1
     local ACCESS_TARGET='' had_marker=0 marker="$ROOT/config/.strict-signout-pending"
+    local interrupted=0 step=0 before=''
     local writer="$VESSELSTACK_ROOT/installer/scripts/lib/access_env.py"
     for argument in "$@"; do
         case "$argument" in
@@ -11040,9 +11070,22 @@ access_command() {
             [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
             access_settings_readable || { echo "Nothing was changed." >&2; return 1; }
             ACCESS_TARGET=easy
-            access_boat_code "$use_stdin" || return 1
+            before=$(access_store_state)
+            access_boat_code "$use_stdin" || step=$?
             # A signal now reaches the writer, which puts its files back, while this shell stays to tidy up.
             trap ':' INT TERM HUP
+            if [ "$interrupted" -ne 0 ] || [ "$step" -gt 128 ]; then
+                access_abandon_passphrase "$current" "$before" easy
+                trap - INT TERM HUP
+                return 1
+            fi
+            if [ "$step" -ne 0 ]; then
+                trap - INT TERM HUP
+                if access_marker_present "$marker"; then
+                    echo "An earlier switch to strict sign-in did not finish. The marker is kept, so the Control Panel and Boat Chat refuse sign-ins until the problem named above is fixed." >&2
+                fi
+                return 1
+            fi
             if ! python3 -I -B "$writer" "$ENV_FILE" easy --lan; then
                 trap '' INT TERM HUP
                 # Still strict: Boat Chat must not keep the copy just made.
@@ -11102,20 +11145,34 @@ access_command() {
             [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
             access_settings_readable || { echo "Nothing was changed." >&2; return 1; }
             ACCESS_TARGET=strict
-            if [ "$use_stdin" -eq 1 ]; then
-                auth_command passphrase set panel --stdin || { auth_command store check </dev/null || true; return 1; }
-            elif [ -t 0 ]; then
-                echo "Choose a new Control Panel passphrase with 12 or more characters."
-                auth_command passphrase set panel || { auth_command store check </dev/null || true; return 1; }
-            else
+            if [ "$use_stdin" -eq 0 ] && ! [ -t 0 ]; then
                 echo "Run this from a terminal, or give the new passphrase on standard input with --stdin. Nothing was changed." >&2
                 return 1
+            fi
+            # A trapped signal still ends the passphrase program (and its prompt), while this shell stays to tidy up.
+            before=$(access_store_state)
+            trap 'interrupted=1' INT TERM HUP
+            if [ "$use_stdin" -eq 1 ]; then
+                auth_command passphrase set panel --stdin || step=$?
+            else
+                echo "Choose a new Control Panel passphrase with 12 or more characters."
+                auth_command passphrase set panel || step=$?
             fi
             # The marker is the durable hand-off between changing the mode and
             # revoking credentials. Create it only after the new passphrase was
             # accepted, but before the mode file is written. A signal from here
             # until the mode is written still ends in the cleanup below.
             trap ':' INT TERM HUP
+            if [ "$interrupted" -ne 0 ] || [ "$step" -gt 128 ]; then
+                access_abandon_passphrase "$current" "$before" strict
+                trap - INT TERM HUP
+                return 1
+            fi
+            if [ "$step" -ne 0 ]; then
+                auth_command store check </dev/null || true
+                trap - INT TERM HUP
+                return 1
+            fi
             ! access_marker_present "$marker" || had_marker=1
             if ! (umask 077; : > "$marker"); then
                 echo "Could not record the pending strict sign-out marker: $marker" >&2 || true

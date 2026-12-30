@@ -115,15 +115,19 @@ Delete that file (this removes its passphrase and signed-in devices). Then:
 - on a boat on strict sign-in, run `sudo vesselstackctl access strict`, which takes a
   new passphrase, signs every device out and clears the marker. The Control Panel
   address does not change;
-- on an easy boat, run `sudo vesselstackctl access easy --stdin`, which takes a new
-  boat code, signs every device out and clears the marker.
+- on an easy boat, run `sudo vesselstackctl access easy`. It asks at a hidden
+  prompt for a new boat code when the Control Panel has none (an existing one is
+  kept), signs every device out and clears the marker.
 
 `access easy` on a strict boat turns easy sign-in on and opens the Control Panel to
 the boat network over plain HTTP. It is refused with Secure app access on.
 
-Ctrl-C, a termination signal or a closed terminal while `access easy` or `access
-strict` writes the settings puts the files back, and the command says what did
-change. A kill or power cut during `access easy` can leave the settings files saying
+Ctrl-C, a termination signal or a closed terminal stops `access easy` or `access
+strict` while it stores the passphrase or boat code, and the command says that it
+may have changed and how to finish. During the settings write it puts the files
+back. A termination signal sent only to the `vesselstackctl` shell during that
+write is held until the write ends, and the switch then completes.
+A kill or power cut during `access easy` can leave the settings files saying
 different things. `sudo vesselstackctl access status` names them. Run
 `sudo vesselstackctl access strict` or `sudo vesselstackctl access easy` to make
 them agree.

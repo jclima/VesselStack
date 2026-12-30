@@ -218,7 +218,7 @@ installed system.
   `access easy` and `access strict` name the file. Delete that file (this removes
   its passphrase and signed-in devices). Then, on a boat on strict sign-in, run
   `sudo vesselstackctl access strict`; on an easy boat, run
-  `sudo vesselstackctl access easy --stdin`. `access easy` on a strict boat turns
+  `sudo vesselstackctl access easy`. `access easy` on a strict boat turns
   easy sign-in on and opens the Control Panel to the boat network.
 - **Verify.** Run `sudo vesselstackctl access status` and sign in from a phone. See
   [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
@@ -271,9 +271,9 @@ installed system.
   off, so nothing from VesselStack watches it. If it switches a heater, cut the
   power at the breaker before you restore, then delete that automation in Home
   Assistant. The older release has the proposal-store security problem again.
-  A real Raspberry Pi, installed Home Assistant, heater, phone and boat
-  acceptance remain pending. Rebuild and checksum offline bundles for this
-  version.
+
+A real Raspberry Pi, installed Home Assistant, heater, phone and boat acceptance
+remain pending. Rebuild and checksum offline bundles for this version.
 
 ### Upgrading to 0.21.1
 

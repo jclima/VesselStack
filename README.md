@@ -295,14 +295,24 @@ and Boat Chat both follow the mode.
   pairing links and then clears the marker. If the settings cannot be written,
   the command says that the passphrase did change; it clears its own marker only
   when every settings file still says easy.
-- **Signals:** Ctrl-C, a termination signal or a closed terminal while `access
-  easy` or `access strict` writes the settings puts the files back, and the command
-  says what did change. A kill or power cut cannot.
+- **Signals:** Ctrl-C, a termination signal or a closed terminal stops a switch
+  while it stores the passphrase or boat code (the command says it may have
+  changed and how to finish; Boat Chat is kept as the recorded mode says) or while
+  the settings are written (the files are put back). A termination signal sent only
+  to the `vesselstackctl` shell during the settings write, as `kill` on that one
+  process does, is held until the write ends, and the switch then completes. A
+  kill or power cut cannot be caught.
+- **Reinstalls:** the installer reads each stored token from the last line that
+  sets it (`export` allowed), so an unrelated line it cannot parse in
+  `boat-chat.env` no longer replaces the Boat Chat tokens or signs devices out. It
+  removes every spelling of the old sign-in mode line, stops with the file's name
+  if a Boat Chat settings file is not UTF-8, and removes only its own leftover
+  temporary files (a copy such as `.vesselstack.env.original` stays).
 - **Damaged sign-in file:** retrying cannot finish a pending strict sign-out. The
   installer, `access easy` and `access strict` name the file. Delete it (this
   removes its passphrase and signed-in devices). Then run
   `sudo vesselstackctl access strict` on a strict boat, or
-  `sudo vesselstackctl access easy --stdin` on an easy one. `access easy` on a
+  `sudo vesselstackctl access easy` on an easy one. `access easy` on a
   strict boat turns easy sign-in on and opens the Control Panel to the boat
   network. A settings file that is not UTF-8 makes both commands stop, naming it,
   before they change anything.

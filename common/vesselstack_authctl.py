@@ -108,6 +108,9 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
             return devices_command(auth, stores, verb, rest, out, err)
         if (group, verb, rest) == ("store", "check", []):
             return store_check(auth, stores, err)
+    except KeyboardInterrupt:  # Ctrl-C at a passphrase prompt
+        err.write("\n")
+        return 130
     except auth.AuthError as exc:
         err.write(f"{exc}\n")
         return 1
@@ -134,15 +137,17 @@ def store_check(auth: Any, stores: dict[str, Any], err: TextIO) -> int:
             err.write(f"The {NAMES[scope]} sign-in file is damaged ({exc}): {store.path}\n")
             result = EXIT_DAMAGED
         except (auth.StoreError, OSError) as exc:
-            # Boat Chat's file is changed by its own account, which may manage where this read cannot.
-            if scope == "panel":
+            # Boat Chat's file is changed by its own account, which may manage where this read cannot: it is
+            # named (a hard link, say, stops both), but does not fail the check.
+            if scope == "panel" or isinstance(exc, auth.StoreError):
                 err.write(f"Sign-in store problem: {store.path}: {exc}\n")
+            if scope == "panel":
                 result = result or 1
     if result == EXIT_DAMAGED:
         # The mode is the caller's: the boat's recorded one, or the one `access` is switching to.
-        advice = ("sudo vesselstackctl access easy --stdin\n" if stores["panel"].easy else
+        advice = ("sudo vesselstackctl access easy\n" if stores["panel"].easy else
                   "sudo vesselstackctl access strict\n(To use easy sign-in instead, not possible with Secure app access: "
-                  "sudo vesselstackctl access easy --stdin. It opens the Control Panel to the boat network over "
+                  "sudo vesselstackctl access easy. It opens the Control Panel to the boat network over "
                   "plain HTTP.)\n")
         err.write("To recover, delete the damaged file named above (this removes its passphrase and signed-in devices), "
                   "then run: " + advice)

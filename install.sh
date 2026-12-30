@@ -450,6 +450,14 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 # Optional, only with Bluetooth: NET_ADMIN/NET_RAW so Home Assistant can reset a stuck adapter itself.
 : "${HOMEASSISTANT_BLUETOOTH_RECOVERY:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
+# Boat Chat's settings are read as UTF-8 below and by the apps: say which file is not, before anything changes.
+for boat_chat_file in "$VESSELSTACK_ROOT/config/boat-chat.env" "$VESSELSTACK_DATA/boat-chat/boat-chat.env"; do
+    [ -f "$boat_chat_file" ] && [ -r "$boat_chat_file" ] || continue
+    python3 -I -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$boat_chat_file" 2>/dev/null || {
+        echo "ERROR: $boat_chat_file is not UTF-8 text (or cannot be read). Repair or restore it, then run the installer again. Nothing was changed." >&2
+        exit 1
+    }
+done
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
 if [ -z "${BOAT_CHAT_PORT_FROM_CONFIG:-}" ] && [ -r "$SOURCE_ROOT/common/config_registry.py" ]; then
@@ -1681,6 +1689,11 @@ secret_token_ok() {
     env_value_problem "$value" >/dev/null && return 1
     return 0
 }
+# last_assignment FILE KEY: the last line of FILE that assigns KEY (`export` allowed), or nothing. A service env file
+# is read one assignment at a time, so that an unrelated line the parser refuses does not hide a stored value.
+last_assignment() {
+    grep -aE "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -n 1 || true
+}
 preserve_secret() {
     # $2 optionally names a fallback app env file. Those files are writable by
     # the service user: they are read by the safe parser (never executed) and a
@@ -1691,7 +1704,7 @@ preserve_secret() {
     fi
     kept=$(installed_value "$key") || exit 1
     if [ -z "$kept" ] && [ -n "$file" ] && [ -r "$file" ]; then
-        kept=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get "$file" "$key" 2>/dev/null) || kept=
+        kept=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(last_assignment "$file" "$key") "$key" 2>/dev/null) || kept=
         secret_token_ok "$kept" || kept=
     fi
     if [ -n "$kept" ]; then
@@ -1949,14 +1962,18 @@ fi
 # creating and renaming an env file. Only the exact names new_env_temp creates
 # (.vesselstack.env.XXXXXX, .boat-chat.env.XXXXXX, .control-panel.env.XXXXXX with
 # six alphanumeric characters) and the ones scripts/lib/access_env.py creates
-# (the same prefixes with eight of a-z, 0-9 or _); nothing else is touched.
+# (.access-env. before the file name, then eight of a-z, 0-9 or _); nothing else is
+# touched, so an owner's copy such as .vesselstack.env.original stays.
 remove_stale_env_temps() {
     local dir="$VESSELSTACK_ROOT/config" name file
     [ -d "$dir" ] || return 0
     for name in vesselstack.env boat-chat.env control-panel.env; do
-        for file in "$dir/.$name."?????? "$dir/.$name."????????; do
+        for file in "$dir/.$name."?????? "$dir/.access-env.$name."????????; do
             if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
-            [[ ${file##*/."$name".} =~ ^([A-Za-z0-9]{6}|[abcdefghijklmnopqrstuvwxyz0123456789_]{8})$ ]] || continue
+            case "${file##*/}" in
+                .access-env.*) [[ ${file##*."env".} =~ ^[abcdefghijklmnopqrstuvwxyz0123456789_]{8}$ ]] || continue ;;
+                *) [[ ${file##*/."$name".} =~ ^[A-Za-z0-9]{6}$ ]] || continue ;;
+            esac
             rm -f -- "$file"
         done
     done
@@ -2895,9 +2912,11 @@ fi
 # Tokens as installed before this run, to notice a rotation afterwards (plain text compare, never evaluated;
 # the app env files are writable by the service user).
 previous_env_value() {
-    local value
-    value=$(sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1) || value=
-    value=${value#[\'\"]}; value=${value%[\'\"]}
+    local line value
+    line=$(last_assignment "$1" "$2")
+    # printf is a shell builtin, so the value never appears on a command line.
+    value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$line") "$2" 2>/dev/null) || {
+        value=${line#*=}; value=${value#[\'\"]}; value=${value%[\'\"]}; }
     printf '%s' "$value"
 }
 PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS=$(previous_env_value "$VESSELSTACK_ROOT/config/control-panel.env" CONTROL_PANEL_ALLOWED_HOSTS)
@@ -2923,6 +2942,9 @@ for key in BOAT_NAME BOAT_TIMEZONE VESSELSTACK_VERSION BOAT_CHAT_SETTINGS_TOKEN 
     AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS VESSELSTACK_ACCESS_MODE; do
     sed -i "/^${key}=/d" "$boat_chat_temp"
 done
+# The mode line also in the other spellings the apps read (`export`, spaces): a leftover one reads as unreadable,
+# which would sign every device out at every install.
+sed -i -E "/^[[:space:]]*(export[[:space:]]+)?VESSELSTACK_ACCESS_MODE[[:space:]]*=/d" "$boat_chat_temp"
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
     key_given=${!key+x}
     [ "$key" != BOAT_CHAT_HOST ] || key_given=$BOAT_CHAT_HOST_FROM_CONFIG
