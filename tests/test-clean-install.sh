@@ -814,13 +814,29 @@ for _ in 1 2; do
     test "$(chat_token BOAT_CHAT_SETTINGS_TOKEN)" = "$settings_token_before" || { echo "Boat Chat settings token rotated" >&2; exit 1; }
     test "$(boat_devices count)" = "$devices_before" || { echo "a reinstall signed devices out" >&2; exit 1; }
 done
+# The three installed env files, saved here and put back after the two cases below.
+env_files=("$APP_ROOT/config/vesselstack.env" "$APP_ROOT/config/control-panel.env" "$CHAT_ENV")
+for file in "${env_files[@]}"; do cp "$file" "$TEST_ROOT/${file##*/}.before"; done
+restore_env_files() { for file in "${env_files[@]}"; do cat "$TEST_ROOT/${file##*/}.before" > "$file"; done; }
+# Only a strict boat signs devices out for an unreadable mode line, so this case runs on one.
+sed -i 's/^VESSELSTACK_ACCESS_MODE=.*/VESSELSTACK_ACCESS_MODE=strict/' "${env_files[@]}"
+reinstall
+grep -qx 'VESSELSTACK_ACCESS_MODE=strict' "$CHAT_ENV"
 echo 'VESSELSTACK_ACCESS_MODE =easy' >> "$CHAT_ENV"
 reinstall
-if grep -q '^VESSELSTACK_ACCESS_MODE =' "$CHAT_ENV"; then echo "spaced mode line was kept" >&2; exit 1; fi
 boat_devices add
 devices_before=$(boat_devices count)
 reinstall
 test "$(boat_devices count)" = "$devices_before" || { echo "the second reinstall signed devices out" >&2; exit 1; }
+if grep -q '^VESSELSTACK_ACCESS_MODE =' "$CHAT_ENV"; then echo "spaced mode line was kept" >&2; exit 1; fi
+restore_env_files
+# An `export` line keeps a loopback-only Boat Chat off the network (the installed configuration has no address).
+sed -i 's/^BOAT_CHAT_HOST=.*/export BOAT_CHAT_HOST=127.0.0.1/' "$CHAT_ENV"
+env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" >/dev/null
+test "$(sed -nE 's/^(export )?BOAT_CHAT_HOST=//p' "$CHAT_ENV" | tail -n 1)" = 127.0.0.1 \
+    || { echo "an export line lost the loopback Boat Chat address" >&2; exit 1; }
+restore_env_files
 # A boat-chat.env that is not UTF-8 stops the installer with a message that names it.
 cp "$CHAT_ENV" "$TEST_ROOT/boat-chat.env.saved"
 printf 'MY_NOTE=caf\351\n' >> "$CHAT_ENV"

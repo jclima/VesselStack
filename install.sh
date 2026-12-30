@@ -2952,7 +2952,7 @@ for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
     if [ -n "$key_given" ]; then
         sed -i "/^${key}=/d" "$boat_chat_temp"
         env_line "$key" "${!key}" >> "$boat_chat_temp"
-    elif ! grep -q "^${key}=" "$boat_chat_temp"; then
+    elif [ -z "$(last_assignment "$boat_chat_temp" "$key")" ]; then
         case "$key" in
             BOAT_CHAT_PROVIDER) env_line "$key" local >> "$boat_chat_temp" ;;
             BOAT_CHAT_HOST) env_line "$key" 0.0.0.0 >> "$boat_chat_temp" ;;
