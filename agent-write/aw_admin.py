@@ -45,9 +45,9 @@ PAUSE = 10
 HISTORY = 51            # as many rows as the service's list reads
 STAYS = "Stays in Home Assistant: the automation for %s"
 DAMAGED_HINT = "If the proposal store is damaged, run: " + FORGET % "--damaged-store"
-KEPT = ("Home Assistant keeps the automation %s, because %s. Without a permit from VesselStack it keeps "
-        "switching the heater off, while it is enabled and unchanged. Delete it only after the heater is removed "
-        "or confirmed off.")
+KEPT = ("Home Assistant keeps the automation %s, because %s. Without a permit from VesselStack it tells the "
+        "switch to turn off whenever it reads on, while Home Assistant is running and the automation is enabled "
+        "and unchanged. Delete it only after the heater is removed or confirmed off.")
 OFF_TRIES = 5
 UNRECOGNISED = ("The automation %s was kept: VesselStack does not recognise it as a heater automation. Check in "
                 "Home Assistant what it switches.")
@@ -671,8 +671,9 @@ def forget_damaged(db, url, token_file, given=None):
         states = None
     if states is None:
         print("Home Assistant could not be asked. Any VesselStack heater automation there is kept. Without a "
-              "permit from VesselStack it keeps switching the heater off, while it is enabled and unchanged. "
-              "Delete it only after the heater is removed or confirmed off.")
+              "permit from VesselStack it tells the switch to turn off whenever it reads on, while Home Assistant "
+              "is running and the automation is enabled and unchanged. Delete it only after the heater is removed "
+              "or confirmed off.")
         return
     found = False
     for state in states:
@@ -705,8 +706,8 @@ def restore_prepare(db):
         raise Unknown("Reply")
     if damaged:
         print("WARNING: the proposal store in this backup is damaged and was set aside. The restore goes on with "
-              "an empty one. Heater automations found in Home Assistant stay off without a permit. Review them "
-              "there, and check every heater.", file=sys.stderr)
+              "an empty one. Heater automations found in Home Assistant get no permit. Check every "
+              "heater.", file=sys.stderr)
 
 
 def _objects(connection):

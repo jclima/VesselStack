@@ -76,7 +76,7 @@ def record(kind="heater", status="pending", ident=IDENT, **extra):
     return value
 
 
-HEALTH = {"token": "ok", "ha": "ok", "limited_loads": "on", "store": "ok",
+HEALTH = {"token": "ok", "ha": "ok", "heaters": {"list": "ok", "allowed": 1}, "store": "ok",
           "guard": {"alive": True, "ok": True, "last_tick_age": 1, "errors": 0, "store": "ok", "token": "ok"}}
 
 
@@ -355,9 +355,10 @@ class FakeServiceTests(PanelCase):
     def test_error_codes_become_fixed_sentences(self):
         for code, status, words in (("expired", 409, "expired"), ("no_token", 503, "token"),
                                     ("token_rejected", 503, "rejected"), ("ha_unreachable", 503, "Home Assistant"),
-                                    ("limited_loads_off", 409, "not turned on"), ("too_many", 409, "three"),
+                                    ("heater_not_allowed", 409, "is not allowed"), ("too_many", 409, "three"),
                                     ("made_up_code", 502, "could not")):
-            said = {"too_many": "at most three", "ha_unreachable": "Home Assistant is too slow."}
+            said = {"too_many": "at most three", "ha_unreachable": "Home Assistant is too slow.",
+                    "heater_not_allowed": "This heater is not allowed."}
             self.service.replies["approve"] = {"ok": False, "code": code, "message": said.get(code, "Secret <b>")}
             answer, body = self.post("approve", self.approval())
             self.assertEqual(answer, status, code)
@@ -476,10 +477,6 @@ class FakeServiceTests(PanelCase):
             body = self.overview()
             self.assertIn(words, self.texts(body), change)
             self.assertIn("heater", self.texts(body), change)
-
-    def test_limited_loads_off_is_said(self):
-        self.service.health = dict(HEALTH, limited_loads="off")
-        self.assertIn("Heater approvals are off", self.texts(self.overview()))
 
     def test_service_stopped_is_a_state_not_a_500(self):
         self.service.close()
@@ -1038,7 +1035,7 @@ class RealServiceTests(PanelCase):
         import aw_server
         self.rig_module = rig
         self.rig = rig.Rig(self)
-        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client, limited_loads=True)
+        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client)
         self.writer = aw_server.Server(self.socket_path, api, {1001}, {0}, peer_uid=lambda _c: 0)
         self.writer.open()
         stop = threading.Event()

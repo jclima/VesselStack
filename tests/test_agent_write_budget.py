@@ -195,7 +195,7 @@ class BudgetTests(rig.Case):
         real = r.transport
 
         def transport(method, path, data, token, timeout):
-            if path == "/api/template":
+            if path == "/api/template" and b"last_reported" in data:  # the reading, not the device look
                 r.clocks.advance(15)
             return real(method, path, data, token, timeout)
 
@@ -215,13 +215,16 @@ class BudgetTests(rig.Case):
         real, spent = r.transport, []
 
         def transport(method, path, data, token, timeout):
-            spent.append(timeout)
+            spent.append((path, timeout))
             r.clocks.advance(timeout)
             raise OSError("timed out")
 
         r.client._transport = transport
         r.service.reconcile()
-        self.assertLessEqual(sum(spent), aw_service.RECONCILE_BUDGET)
+        rows = [timeout for path, timeout in spent if path != "/api/template"]
+        self.assertLessEqual(sum(rows), aw_service.RECONCILE_BUDGET)
+        looks = [timeout for path, timeout in spent if path == "/api/template"]  # the device look
+        self.assertEqual(looks, [aw_service.DEVICE_BUDGET])
         self.assertGreater(len(spent), 1)  # one row cannot use it all
         self.assertIsNotNone(real)
 
@@ -230,6 +233,7 @@ class CapTests(rig.Case):
     def heater(self, r, number):
         name = "switch.heater_%d" % number
         r.ha.set_state(name, "off", {"friendly_name": "Heater %d" % number})
+        r.allow(name)
         return r.submit(rig.heater_payload(name="Heater %d" % number, target_entity=name))
 
     def test_fourth_guarded_heater_is_refused(self):
@@ -274,6 +278,7 @@ class OrderTests(rig.Case):
         for number in range(3):
             name = "switch.heater_%d" % number
             r.ha.set_state(name, "off", {"friendly_name": "Heater %d" % number})
+            r.allow(name)
             ids.append(r.apply(rig.heater_payload(name="Heater %d" % number, target_entity=name)))
             r.clocks.advance(1)
             r.on(name)
@@ -297,6 +302,7 @@ class OrderTests(rig.Case):
             r.ha.set_state(sensor, "42", {"unit_of_measurement": "°F"})
             name = "switch.heater_%d" % number
             r.ha.set_state(name, "off", {"friendly_name": "Heater %d" % number})
+            r.allow(name)
             r.apply(rig.heater_payload(name="Heater %d" % number, target_entity=name, sensor_entity=sensor))
             r.clocks.advance(1)
             r.on(name)

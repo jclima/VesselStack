@@ -493,6 +493,7 @@ class HarshWorld(guard_tests.World):
         self.gone_for = 0.0
         super().__init__(test, seed)
         self.fake.set_state(SECOND, "off", {"friendly_name": "Aft heater"})
+        self.r.allow(SECOND)
         self.second = self.r.apply(rig.heater_payload(target_entity=SECOND, max_on_minutes=10, name="Aft"))
         for name in ("unit", "rename", "disabled", "store", "second_on", "lost"):
             self.counts[name] = 0

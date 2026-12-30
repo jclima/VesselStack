@@ -146,12 +146,15 @@ class Guard:
             return False, None
 
     def _post(self, mem, value):
-        """Post the permit.  Nothing positive is ever posted once stopping."""
+        """Post the permit.  Nothing positive is ever posted once stopping, or for a switch that is not
+        allowed, with its device lately seen, at that moment."""
         cold = mem.cold_since if value else 0
         if value:  # only positive posts queue, so that stop() can wait for one that is under way
             with self._post_lock:
                 if self.dead or self.service.stopping.is_set():
                     return True
+                if not self.service.heaters.permits(mem.target, self.service.monotonic()):
+                    value, cold = 0, 0  # not skipped: an earlier permit may still be running
                 sent = self._try(self.ha.post_permit, mem.automation_id, value, cold)[0]
         else:
             sent = self._try(self.ha.post_permit, mem.automation_id, 0, 0)[0]
@@ -160,6 +163,25 @@ class Guard:
         else:
             mem.posted = None
         return sent
+
+    def revoke(self, target):
+        """For a switch that is no longer allowed: permit 0 now, without waiting for the row or a cycle."""
+        if self._post_lock.acquire(timeout=min(self.call_limit, self.service._left())):
+            self._post_lock.release()  # a positive post already under way has finished; a later one checks
+        try:
+            row = self.store.active_for(target)
+        except aw_store.StoreError:
+            row = None  # the next cycle posts 0
+        if row is not None and row["status"] in aw_store.GUARDED and aw_service.is_heater(row):
+            self._try(self.ha.post_permit, row["automation_id"], 0, 0)
+        for mem in list(self._rows.values()):
+            if mem.target == target:
+                mem.posted = None
+
+    def turn_off_watched(self, target):
+        """One turn-off from memory alone, for a caller about to wait on a lock.  It confirms nothing."""
+        if any(mem.target == target for mem in list(self._rows.values())):
+            self._try(self.ha.turn_off, target)
 
     def latched_in_memory(self, ident):
         mem = self._rows.get(ident)
@@ -186,6 +208,7 @@ class Guard:
         """One guard cycle.  Returns the seconds until the next one."""
         if self.service.stopping.is_set():
             return TICK
+        self.service.heaters.flush_soon(wait=0)  # a list still unsaved, whatever the store or Home Assistant do
         try:
             rows = self.store.guarded_heaters()
             self.store_ok = True
@@ -237,7 +260,8 @@ class Guard:
         for row, mem in work:
             if mem.due():
                 self._latch(row, mem)
-            if mem.lost or (mem.due() and not mem.last_off):
+            if mem.lost or (mem.due() and not mem.last_off) \
+                    or (mem.known_on and not self.service.heaters.allows(mem.target)):
                 self._try(self.ha.turn_off, mem.target)
                 sent.add(mem.ident)
         # 2. One read of everything.
@@ -336,6 +360,7 @@ class Guard:
         sensor = by_id.get(payload["sensor_entity"])
         value = self._reading(row, sensor, sensor.get("state")) if sensor else None
         return (mem.latched or mem.off_failed or row["status"] in ("undoing", "cleaning")
+                or not self.service.heaters.allows(mem.target)
                 or not found or found.get("state") != "on" or value is None or value > payload["off_above"])
 
     @staticmethod
@@ -389,12 +414,14 @@ class Guard:
             mem.cold_since = 0
         if mem.due():  # a run that has only now been found too long
             self._latch(row, mem)
+        allowed = self.service.heaters.allows(mem.target)
         unsure = (target not in ("on", "off") or automation != "on" or row["status"] != "applied"
+                  or not self.service.heaters.permits(mem.target, self.service.monotonic())
                   or not self._measures(row, sensor))
         if not slow:
             self._look_for_edit(row, mem)
         turn_off = target == "on" and (
-            mem.latched or mem.off_failed or value is None or value > payload["off_above"]
+            not allowed or mem.latched or mem.off_failed or value is None or value > payload["off_above"]
             or automation != "on" or row["status"] in ("undoing", "cleaning"))
         return turn_off, unsure, slow
 

@@ -73,6 +73,10 @@ MORE = frozenset("""
     combustible combustivel combustibile carburant carburante kraftstoff brennstoff treibstoff gasolina gasoil
     gazole essence benzin benzina nafta gaz
     fondeo mouillage ankerlicht positionslicht positionslaterne
+    kero kerosine petroleum ethanol bioethanol methanol methylated meths alcohol naphtha pellet wood woodburner
+    woodburning logburner coal charcoal whitespirit
+    kerosin naphta firewood biogas biomass anthracite peat biopropane biolpg biobutane methylatedspirit
+    oilburner oilburning oilfire oilfired
 """.split())
 MORE_PREFIXES = ("hydraulic", "naveg", "positionslicht", "positionslaterne", "kraftstoff")
 MORE_SUFFIXES = ("breaker", "valve", "pumpe", "pompe", "kettle", "dryer", "hotplate")
@@ -85,8 +89,28 @@ EXACT = _EXACT | MORE
 SENSITIVE_PARTS = ("battery", "batteries", "battheat", "batthtr", "battpad", "battblanket", "blanket",
                    "mattress", "cpap", "bipap", "oxygen", "nebul", "medic", "insulin", "vaccine")
 BEDS = frozenset(("bed", "beds", "bunk", "bunks", "berth", "berths"))
+# A fuel run together with what burns it, from the start of a word, so that "redwoodheater" stays.
+# Fuels and makes of fuel-burning heater, one or several joined.  "fire" also covers "fired" and "fireplace".
+FUEL_HEAT = re.compile(
+    r"((bio)?(kero(sin|sine|sene)?|paraffin|petrol(eum)?|gasoline|gasolina|gasoil|gas|lpg|cng|propane|butane"
+    r"|diesel|fuel"
+    r"|ethanol|methanol|meths|methylated(spirits?)?|whitespirits?|alcohol|naphth?a|pellets?|firewood|wood"
+    r"|logburn(er|ing)|coal|charcoal|anthracite|peat|biomass|gazole|gaz|essence|benzina?|nafta|combustible|combustivel"
+    r"|combustibile|carburante?|kraftstoff|brennstoff|treibstoff"
+    r"|webasto|eberspacher|espar|wallas|planar|autoterm|dickinson|refleks|truma|airtronic|hydronic|thermotop|alde"
+    r"|kabola|mikuni))+"
+    r"(fire|fuell?ed|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
+# Fuels refused wherever they are in a word, so that "cabindieselheater" is too.
+FUEL_PARTS = ("diesel", "propane", "butane", "kerosene", "kerosine", "paraffin", "gasoline", "naturalgas")
+# The refused words above that are fuels or makes of fuel-burning heater, for "B - L P G": three or more single
+# letters are refused if what they spell contains one, whatever other letters run into them.  Oil is not in the
+# lists as a word (OIL_HEAT and _sensitive refuse it), so it is added.
+FUEL_WORDS = tuple(word for word in EXACT.union(FUEL_PARTS)
+                   if len(word) >= 3 and FUEL_HEAT.match(word + "heat")) + ("oil",)
+SPELLED = re.compile(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _.-]+[A-Za-z](?![A-Za-z0-9])){2,}")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
-OIL_HEAT = re.compile(r"oil(filled)?(heat|htr|radiator|stove|furnace|boiler|warmer)|(heater|htr)oil")
+OIL_HEAT = re.compile(r"oil(filled)?(fire|heat|htr|burner|burning|radiator|stove|furnace|boiler|warmer)"
+                      r"|(heater|htr)oil")
 BED_HEAT = re.compile(r"(bed|bunk|berth)(warmer|heat|htr|pad)")
 # Whole words only, so that "cockpitheater" or "electriclock" is still refused.
 NOT_HEAT = frozenset(("wheat", "wheats", "cheat", "cheats", "sheath", "sheaths", "theater", "theaters",
@@ -266,9 +290,19 @@ def _words(text):
     return found, pairs
 
 
+def _unspaced(text):
+    """"D i e s e l" or "D-i-e-s-e-l" run together.  Screened beside the name as written, never in place of it.
+
+    First with one separator throughout, so that "B - L P G" gives "B - LPG", then with any."""
+    return [re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:%s[A-Za-z](?![A-Za-z0-9])){2,}" % between,
+                   lambda m: re.sub(r"[ _.-]+", "", m.group()), str(text)) for between in ("[ _]", "[ _.-]+")]
+
+
 def _refused_word(text):
     words, pairs = _words(text)
     if pairs & (EXACT | PAIR_ONLY):
+        return True
+    if any(FUEL_HEAT.match(word) or any(fuel in word for fuel in FUEL_PARTS) for word in words | pairs):
         return True
     for word in words:
         if word in EXACT:
@@ -281,6 +315,11 @@ def _refused_word(text):
             return True
     # A switch named for the bilge is taken to be its pump unless it says it is a light.
     return "bilge" in words and not words & {"light", "lamp", "lt"}
+
+
+def _spelled_fuel(text):
+    runs = (re.sub(r"[ _.-]+", "", run).lower() for run in SPELLED.findall(str(text)))
+    return any(fuel in run for run in runs for fuel in FUEL_WORDS)
 
 
 def _sensitive(text):
@@ -329,10 +368,17 @@ def check_target(payload, target_state):
         raise Refused("refused_target", "That switch is a group.")
     names = [payload["target_entity"].split(".", 1)[1], str(attributes.get("friendly_name") or "")]
     _refuse_mixed(names)
-    if any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
+    spelled = any(_spelled_fuel(name) for name in names)
+    names += [form for name in names for form in _unspaced(name)]
+    if spelled or any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
         raise Refused("refused_target", "VesselStack never automates that kind of load.")
     if payload["target_kind"] != "heater" and any(heater_like(name) for name in names + [payload["name"]]):
         raise Refused("refused_target", "That looks like a heater. Propose it again with target_kind heater.")
+
+
+def check_heater_switch(entity_id, state):
+    """The same screening for a switch the owner wants to allow as a heater."""
+    check_target({"target_entity": entity_id, "target_kind": "heater", "name": ""}, state)
 
 
 def check_entities(payload, states):

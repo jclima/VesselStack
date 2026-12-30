@@ -12,6 +12,7 @@ for _path in (ROOT / "agent-write", ROOT / "tests" / "fixtures"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 import aw_ha
+import aw_heaters
 import aw_service
 import aw_store
 import fake_ha_rest as fake
@@ -70,12 +71,12 @@ class Case(unittest.TestCase):
 
 
 class Rig:
-    def __init__(self, test, limited=True, memory=False, sensor="50"):
+    def __init__(self, test, allowed=(HEATER,), memory=False, sensor="50"):
         temporary = tempfile.TemporaryDirectory()
         test.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "proposals.sqlite"
         self.clocks = Clocks()
-        self.limited = limited
+        self.list_path = self.path.parent / "allowed-heaters.json"
         self.memory = memory
         self.down = False
         self.ha = fake.FakeHA(clock=self.clocks.time)
@@ -86,17 +87,25 @@ class Rig:
         if not memory:
             self.ha.start()
             test.addCleanup(self.ha.stop)
+        for entity in allowed:
+            self.ha.devices[entity] = "device-" + entity.split(".", 1)[1]
+        writer = aw_heaters.AllowList(self.list_path)
+        for entity in allowed:
+            writer.add(entity, self.ha.devices[entity], "Cabin heater", START)
         self.stores = []
         test.addCleanup(lambda: [s.close() for s in self.stores])
         self.boot()
 
     def boot(self):
         """A fresh service process over the same store file."""
+        if hasattr(self, "heaters"):
+            self.written()
         self.client = aw_ha.HA(self.ha.url if not self.memory else "http://127.0.0.1:1", fake.ADMIN_TOKEN,
                                transport=self.transport if self.memory else None)
         self.store = aw_store.Store(self.path, clock=self.clocks.time)
         self.stores.append(self.store)
-        self.service = aw_service.Service(self.store, self.client, limited_loads=self.limited,
+        self.heaters = aw_heaters.AllowList(self.list_path)
+        self.service = aw_service.Service(self.store, self.client, heaters=self.heaters,
                                           clock=self.clocks.time, monotonic=self.clocks.monotonic, sleep=self.sleep)
         try:
             import aw_guard
@@ -104,6 +113,12 @@ class Rig:
             self.guard = None
         else:
             self.guard = aw_guard.Guard(self.service)
+
+    def written(self):
+        """Wait for the list write that the service leaves to another thread."""
+        writer = getattr(self.heaters, "writer", None)
+        if writer:
+            writer.join(10)
 
     def sleep(self, seconds):
         self.clocks.advance(seconds)
@@ -123,6 +138,17 @@ class Rig:
         return status, text.encode("utf-8")
 
     # -- helpers ------------------------------------------------------------
+    def allow(self, entity=HEATER, device="", name=None):
+        """Allow through the service, as the owner does."""
+        if device != "":
+            self.ha.devices[entity] = device
+        if name is None:
+            name = self.ha._states[entity]["attributes"]["friendly_name"]
+        return self.service.allow_heater(entity, name, aw_service.STATEMENT_SHA256, True, peer_uid=0)
+
+    def disallow(self, entity=HEATER):
+        return self.service.disallow_heater(entity, peer_uid=0)
+
     def submit(self, payload=None):
         return self.service.submit("threshold_switch", payload or heater_payload(), {"label": "chat"}, 1001)
 

@@ -150,6 +150,16 @@ unmounted mount folder empty.
 
 Upgrades are from 0.21.1. The changes made for 0.21.2 are included below.
 
+> **Heater warning:** after this update, every existing heater automation gets
+> no permit until you allow its heater in the Control Panel, under **Connect
+> your AI**, **Changes**, **Allowed heaters**. No heater is allowed by default.
+> While its write service can reach Home Assistant, VesselStack tries to switch
+> such a heater off. Check every heater that has one. **Do not rely on
+> VesselStack for frost protection.** A switch whose name now counts as fuel
+> (petroleum, ethanol, wood, coal, pellet and others) cannot be allowed.
+> `AGENT_WRITE_LIMITED_LOADS` no longer has any effect. See [Allowed
+> heaters](BOAT_CHAT.md#allowed-heaters).
+
 > **Network warning:** 0.22.0 makes **easy** sign-in the default, including on existing boats.
 > The Control Panel listens over unencrypted HTTP on every network the boat computer
 > joins, including marina Wi-Fi and a Tailscale tailnet. Secure app access stays strict.
@@ -234,10 +244,11 @@ installed system.
   temperature. With approved changes on, a rule on a newly recognised sensor
   that was not filed as a heater is removed. VesselStack turns its switch off
   and deletes the rule only after the switch reads off. If you edited the
-  automation in Home Assistant, it stays: VesselStack keeps switching it off
-  and asks you to delete it. To keep the rule, file it as a heater again. That
-  needs heater approvals, which stay off until the [owner
-  checklist](../VALIDATION.md#approved-changes-owner-checklist) passes.
+  automation in Home Assistant, it stays: VesselStack tries to switch its switch
+  off while its write service can reach Home Assistant, and asks you to delete
+  it. To keep the rule, wait until its removal finishes, allow the switch under
+  [Allowed heaters](BOAT_CHAT.md#allowed-heaters), then propose it again as a
+  heater.
 - **Held actions.** With approved changes on, these Control Panel actions wait
   until every heater is confirmed off: Home Assistant **Stop** and **Restart**
   (also from **Containers**), **Stop all**, **Restart all** and every update
@@ -262,15 +273,17 @@ installed system.
   `/var/lib` filesystem.
 - **Heater safety and security, verify.** Run `sudo vesselstackctl doctor` and
   `sudo vesselstackctl agent-write status`. `doctor` only checks that the write
-  service runs. Heater approvals stay off by default. Before you use a heater,
+  service runs. No heater is allowed by default. Before you allow a real heater,
   follow the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist)
-  in order, with a lamp. Steps 18 to 21 cover the new heater behaviour.
+  in order, with a lamp. Steps 8, 18 to 21 and 22 to 28 cover the new behaviour.
 - **Rollback.** The installer refuses downgrades. Restore the verified
   pre-update backup with the [rollback guide](#rollback). The restore can bring
   back a misfiled rule that was removed after the update, with changes turned
   off, so nothing from VesselStack watches it. If it switches a heater, cut the
   power at the breaker before you restore, then delete that automation in Home
-  Assistant. The older release has the proposal-store security problem again.
+  Assistant. The older release has the proposal-store security problem again. It
+  uses `AGENT_WRITE_LIMITED_LOADS` again and ignores the list of allowed heaters,
+  which is kept for a later update.
 
 A real Raspberry Pi, installed Home Assistant, heater, phone and boat acceptance
 remain pending. Rebuild and checksum offline bundles for this version.
@@ -292,7 +305,8 @@ read the linked safety checklist and verified the service on fictional data.
   approved changes are off by default. Hosted lookups send only the readings
   and context allowed by the privacy filter. Verify **Sources and reading
   times** after an opt-in question.
-- **Approved changes.** Heater approvals remain off. Read the [owner
+- **Approved changes.** Heater approvals remain off. (From 0.22.0 the setting
+  below has no effect; see [Allowed heaters](BOAT_CHAT.md#allowed-heaters).) Read the [owner
   checklist](../VALIDATION.md#approved-changes-owner-checklist) before setting
   `AGENT_WRITE_LIMITED_LOADS=on`. Run
   `sudo vesselstackctl agent-write status` and verify the service on a test

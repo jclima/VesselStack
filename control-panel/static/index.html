@@ -354,15 +354,42 @@
           <div id="ac-pending"></div>
           <div id="ac-active"></div>
           <p id="ac-empty" class="small muted" hidden>Nothing is waiting or running.</p>
+          <div id="ac-heaters" hidden>
+            <h3 id="ah-title" tabindex="-1">Allowed heaters</h3>
+            <p>Boat Chat can propose a heater automation only for a heater you allow here. No heater is allowed until you choose one. You still approve each automation. Fuel-burning heaters are never allowed.</p>
+            <div id="ah-alert" role="alert"></div>
+            <p id="ah-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
+            <p id="ah-unavailable" class="warn-text" hidden></p>
+            <p id="ah-empty" class="small muted" hidden>No heater is allowed.</p>
+            <div id="ah-list"></div>
+            <p id="ah-secure" class="app-alert" hidden></p>
+            <div class="row"><button type="button" id="ah-add" aria-expanded="false" aria-controls="ah-form" aria-describedby="ah-secure">Allow a heater</button></div>
+            <form id="ah-form" class="ac-card" novalidate aria-labelledby="ah-title" hidden>
+              <div class="field">
+                <label for="ah-switch">Switch</label>
+                <select id="ah-switch" aria-describedby="ah-switch-help"></select>
+                <p id="ah-switch-help" class="small">Switches that VesselStack never automates are not listed.</p>
+                <p id="ah-truncated" class="small warn-text" hidden>There are too many switches to list them all.</p>
+              </div>
+              <p id="ah-existing" class="ac-notice" hidden></p>
+              <p class="small">VesselStack cannot check what a switch powers. You confirm it here.</p>
+              <div id="ah-statements"></div>
+              <p class="small">Do the lamp checks in VALIDATION.md before you allow a real heater.</p>
+              <p id="ah-notice" class="small"></p>
+              <div id="ah-secret"></div>
+              <p id="ah-why" class="small warn-text"></p>
+              <div class="row"><button type="submit" id="ah-submit" class="primary" aria-describedby="ah-why">Allow this heater</button><button type="button" id="ah-cancel">Cancel</button></div>
+            </form>
+          </div>
           <div id="ac-off" hidden>
             <h3>Before you turn changes on</h3>
             <ul>
               <li>What can be changed: one automation for one switch, which turns it on below one sensor reading and off above another. Pumps, engine, navigation, safety and other listed loads are refused.</li>
               <li>Nothing is written until you approve it here. Boat Chat and the AI service cannot approve.</li>
               <li>Any device paired to this Control Panel is an administrator and can approve. <span data-strict>A heater also needs your Control Panel passphrase.</span><span data-easy hidden>A heater also needs your boat code.</span></li>
-              <li>If VesselStack's write service stops, a heater it runs turns off and stays off. Do not rely on it for frost protection.</li>
+              <li>If VesselStack's write service stops, a heater it runs should turn off within about 4 minutes, if Home Assistant is running. Check that it has. Do not rely on it for frost protection.</li>
               <li>A heater needs its own thermostat and over-temperature cut-off. If Home Assistant or the boat computer is down, nothing here can switch it off.</li>
-              <li>Heater approvals stay off until they are checked on this boat's Home Assistant (<code>AGENT_WRITE_LIMITED_LOADS</code> is off).</li>
+              <li>No heater is allowed until you choose it under Allowed heaters. Allow only an electric heater with its own thermostat and over-temperature cut-off.</li>
               <li>Home Assistant may rewrite <code>automations.yaml</code> when it saves, and drop your comments and layout. VesselStack keeps one copy, <code>automations.yaml.before-vesselstack</code>, made when you turn changes on.</li>
             </ul>
           </div>

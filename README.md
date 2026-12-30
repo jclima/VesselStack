@@ -264,7 +264,7 @@ and Boat Chat both follow the mode.
 - **What a signed-in device can do:** backup download and restore, AI keys, and
   change and heater approvals work from a device signed in on this computer or
   a private network, without Secure app access. Download and restore ask for the
-  boat code again; heater approvals also still do, and stay off by default. All
+  boat code again; heater approvals also still do. All
   of it travels unencrypted. Requests that carry forwarding headers (a proxy or
   Tailscale Serve) and long-token sign-ins from another computer are refused
   these actions. Public addresses are refused entirely, by the Control Panel and
@@ -394,9 +394,23 @@ and Boat Chat both follow the mode.
   the account that owns its folder, not as root.
 - With approved changes on, a rule on a newly recognised temperature sensor that
   was not filed as a heater is removed after the upgrade, once its switch reads
-  off. One you edited in Home Assistant is kept and its switch is held off.
-- Heater approvals stay off by default. Keep them off until you complete the
-  [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
+  off. One you edited in Home Assistant is kept, and VesselStack tries to switch
+  its switch off while its write service can reach Home Assistant.
+- **Heater warning:** after the update, every existing heater automation gets no
+  permit until you allow its heater. No heater is allowed by default. **Do not
+  rely on VesselStack for frost protection.** Allow only after the [owner
+  checklist](VALIDATION.md#approved-changes-owner-checklist) passes with a lamp.
+  Heater control has never been tried with a real heater, switch or installed
+  Home Assistant.
+  See [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters). Fuel names written
+  as one word or spaced out (also beside another single letter), and common
+  fuel-heater makes, are refused too. A
+  name list cannot be complete. A refused switch that is not a heater, such as
+  "Wood shop light", can be renamed (its name and entity id).
+- Allowing a heater needs [Secure app access](docs/APPS.md) or a browser on the
+  boat computer, plus your passphrase. Ordinary boat Wi-Fi is refused, also in
+  easy mode. `AGENT_WRITE_LIMITED_LOADS` no longer has any effect. The list of
+  allowed heaters is not in backups.
 - **Upgrade warning: backups are now deleted.** VesselStack keeps the newest 2 of
   each kind (scheduled, manual, before-update) made by this computer and
   permanently deletes its older ones. Manual and pre-update copies it made before
@@ -415,7 +429,12 @@ line only warns. To stay on strict sign-in from the start, follow the
 [opt-out](docs/UPDATING.md#stay-strict-when-you-update) before you update. After
 any restore to 0.21.1, add its line again before the next update.
 
-Read the [release notes](CHANGELOG.md#0220---2026-12-29) and the [0.22.0
+**Not done before this release, accepted by the owner:** an install on a physical
+Raspberry Pi, an offline upgrade, and lifecycle checks on a real boat computer.
+The checks in Linux containers and against fake services are separate and do not
+replace them. See [VALIDATION.md](VALIDATION.md).
+
+Read the [release notes](CHANGELOG.md#0220---2026-12-30) and the [0.22.0
 upgrade guide](docs/UPDATING.md#upgrading-to-0220). Keep a verified backup. If
 the upgrade fails, follow the recovery steps in the guide.
 
@@ -424,8 +443,10 @@ the upgrade fails, follow the recovery steps in the guide.
 - Open **More → Containers** to inspect services. During installation or an
   update, review conflicts before choosing which copy of a service to keep.
 - Boat Chat adds engine meters and repeating maintenance to your owner file.
-- Boat lookups and approved Home Assistant changes are off by default.
-  Keep heater approvals off until you complete the [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
+- Boat lookups and approved Home Assistant changes are off by default. Keep
+  heater approvals off until you complete the [owner
+  checklist](VALIDATION.md#approved-changes-owner-checklist). From 0.22.0, see
+  [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters).
 - `claude_cli` now requires an API key or cloud setup. A claude.ai or Console
   subscription login no longer works. Codex answers questions only.
 
@@ -820,10 +841,10 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **Maintenance by engine hours and fuel periods.** The installer refuses downgrades. If you [restore the verified pre-update backup](docs/UPDATING.md#rollback), engines, intervals and hour-meter readings added after it are gone, and on the older release ticking a task you had set to repeat closes it for good. Set schedules and engine hours under **Trips & jobs**. See [maintenance](docs/BOAT_CHAT.md#maintenance-schedule-and-engine-hours) and [fuel periods](docs/BOAT_CHAT.md#fuel-periods).
 - **Claude CLI users.** A claude.ai subscription login stops working. [Set up an API key or a cloud account](boat-chat/README.md#claude-cli). You can save the Anthropic key in Boat Chat **Settings** or the Control Panel.
 - **Clearer problems.** Lookups cannot be turned on while the saved service is missing its API key. **Trips & jobs** says in plain words when it cannot read Signal K for AIS.
-- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.22.0](CHANGELOG.md#heater-safety): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
+- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **No heater is allowed** until you choose it under [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters), new in 0.22.0. If the service stops, a heater it runs should turn off within about 4 minutes, if Home Assistant is running. Check that it has. You get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and, without a permit, tells the switch to turn off whenever it reads on, while Home Assistant is running and the automation is enabled and unchanged. A heater restored from a backup gets no permit until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.22.0](CHANGELOG.md#heater-safety): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
 - **The proposal store and root.** [New in 0.22.0](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
 - **Owner-data import and approved changes.** Boat Chat and Telegram pause while owner data is copied, then start again even after a failure. If the approved agent-write service was already active, a failed copy starts it before the chat services. An inactive service stays inactive. Verify the order with the installer test suite.
-- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-29).
+- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
 ## What it looks like
 

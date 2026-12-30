@@ -3253,9 +3253,12 @@ sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@HA_URL@|$agent_write_url|g" \
     -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
     -e "s|@CHAT_GROUP@|$(id -gn "$VESSELSTACK_USER")|g" \
-    -e "s|@LIMITED_LOADS@|$AGENT_WRITE_LIMITED_LOADS|g" \
     "$SCRIPT_DIR/systemd/vesselstack-agent-write.service.in" > "$SYSTEMD_DIR/vesselstack-agent-write.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-write.service"
+# Retired: still accepted in vesselstack.env, and read by nothing.
+if [ "$AGENT_WRITE_LIMITED_LOADS" = on ]; then
+    echo "AGENT_WRITE_LIMITED_LOADS is no longer used. No heater is allowed until you choose it in the Control Panel, under Connect your AI, Changes, Allowed heaters. A heater automation that already exists gets no permit until you allow its heater. Check every heater that has one."
+fi
 # END agent-write unit
 sed "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     "$SCRIPT_DIR/systemd/vesselstack-control-panel.service.in" \

@@ -202,6 +202,7 @@ class RemovalTests(Case):
     def test_remove_heaters_stops_at_the_first_failure(self):
         r = self.rig()
         r.ha.set_state("switch.saloon_heater", "off", {"friendly_name": "Saloon heater"})
+        r.allow("switch.saloon_heater")
         first = r.apply()
         r.clocks.advance(1)
         second = r.apply(rig.heater_payload(name="Saloon heater below 40", target_entity="switch.saloon_heater"))

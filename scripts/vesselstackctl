@@ -1242,7 +1242,7 @@ start_stack() {
     ensure_memory_index || true
     AGENT_PAUSED=0
     if [ "${AGENT_WRITE_ENABLE:-false}" = true ]; then
-        systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; heater automations stay off" >&2
+        systemctl start "$AGENT_UNIT" || echo "WARN: could not start $AGENT_UNIT; heater automations get no permit. Check every heater." >&2
     fi
     systemctl start vesselstack-chat.service
     if [ "${TELEGRAM_ENABLE:-false}" = true ]; then
@@ -1481,15 +1481,13 @@ agent_write_token() {
 }
 
 agent_write_enable() {
-    local groups unit="$SYSTEMD_DIR/$AGENT_UNIT" limited=${AGENT_WRITE_LIMITED_LOADS:-off}
+    local groups unit="$SYSTEMD_DIR/$AGENT_UNIT"
     [ -f "$unit" ] || { echo "The write service is not installed; rerun the installer." >&2; return 1; }
     groups=$(id -nG "$VESSELSTACK_USER") || { echo "Cannot read the groups of $VESSELSTACK_USER." >&2; return 13; }
     agent_admin check-enable --url "${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}" --token-file "$AGENT_TOKEN_FILE" \
         --groups "$groups" --env-file "$VESSELSTACK_ROOT/config/boat-chat.env" \
         --env-file "$VESSELSTACK_DATA/boat-chat/boat-chat.env" --mcp "$VESSELSTACK_ROOT/.mcp.json" || return $?
     agent_write_copy_automations || { echo "Could not copy automations.yaml aside; nothing was turned on." >&2; return 1; }
-    [ "$limited" = on ] || limited=off
-    sed -i.tmp "s|^Environment=AGENT_WRITE_LIMITED_LOADS=.*|Environment=AGENT_WRITE_LIMITED_LOADS=$limited|" "$unit" || return 1
     # The address checked above is the address the service uses.
     sed -i.tmp "s|^Environment=AGENT_WRITE_HA_URL=.*|Environment=AGENT_WRITE_HA_URL=${HOME_ASSISTANT_URL:-http://127.0.0.1:8123}|" "$unit" || return 1
     rm -f -- "$unit.tmp"
@@ -5556,7 +5554,7 @@ check_agent_write() {
     if [ -s "$AGENT_TOKEN_FILE" ] && systemctl is-active --quiet "$AGENT_UNIT" 2>/dev/null; then
         echo "OK   approved changes: the write service is running"
     else
-        echo "FAIL approved changes are on but the write service is not running or has no token; heater automations stay off. See: sudo vesselstackctl agent-write status" >&2
+        echo "FAIL approved changes are on but the write service is not running or has no token; heater automations get no permit. Check every heater. See: sudo vesselstackctl agent-write status" >&2
         return 1
     fi
 }

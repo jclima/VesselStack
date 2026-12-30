@@ -28,6 +28,8 @@ PERMIT_PREFIX = "sensor.vesselstack_agent_permit_"
 CONFIG = "/api/config/automation/config/"
 FRESHNESS = ("{%% set s = states['%s'] %%}{%% if s %%}{{ s.state }}|{{ (now()-s.last_reported).total_seconds() }}"
              "{%% endif %%}")
+# One switch's part of the device lookup: [device id, state], null for what Home Assistant does not have.
+DEVICE = "'%s': [device_id('%s'), states['%s'].state if states['%s'] else none]"
 MESSAGES = {
     "ha_unreachable": "Home Assistant did not answer as expected.",
     "token_rejected": "Home Assistant rejected the token, or it is not an administrator's. Enter a new one.",
@@ -171,6 +173,22 @@ class HA:
             return (state, float(age)) if separator else None
         except ValueError:
             return None
+
+    def device_ids(self, switches, timeout=None):
+        """{switch: (device id or None, state or None)}.  HAError: the lookup failed, which is not "none"."""
+        for switch in switches:
+            self._check(SWITCH, switch)
+        template = "{{ {%s} | to_json }}" % ", ".join(DEVICE % ((switch,) * 4) for switch in switches)
+        values = self._json(self._call("POST", "/api/template", {"template": template}, timeout=timeout)[1], dict)
+        found = {}
+        for switch in switches:
+            pair = values.get(switch)
+            if not (isinstance(pair, list) and len(pair) == 2
+                    and all(value is None or isinstance(value, str) for value in pair)
+                    and len(pair[0] or "") <= 255):
+                raise HAError()
+            found[switch] = (pair[0] or None, pair[1])
+        return found
 
     def get_config(self, automation_id, timeout=None):
         """The stored automation config, or None when Home Assistant answers 404."""

@@ -21,6 +21,7 @@ import threading
 import time
 
 import aw_ha
+import aw_heaters
 import aw_service
 import aw_store
 
@@ -38,6 +39,7 @@ WRITE_TIMEOUT = 10      # for the whole answer
 LIST_LIMIT = 50
 DRAIN = 1               # spent taking in an oversize request, so that the refusal arrives
 JOIN_TIMEOUT = 3        # for requests still running when the process stops
+STOP_SAVE = 2           # for a list of allowed heaters still unsaved then; the unit allows TimeoutStopSec=30
 EXIT_NOT_OFF = 3        # stopped on request, but a heater did not confirm off
 STATUSES = ("pending", "approved", "rejected", "expired", "applied", "cleaning", "failed", "undoing", "undone")
 IDENT = re.compile(r"[0-9a-f]{32}")
@@ -53,7 +55,11 @@ OPS = {
     "reject": (False, True, ("id",), ()),
     "undo": (False, True, ("id",), ("turn_target_off",)),
     "reset_limit": (False, True, ("id",), ()),
+    "heaters": (False, True, (), ("candidates",)),
+    "allow_heater": (False, True, ("entity_id", "name", "statement_sha256", "attested"), ()),
+    "disallow_heater": (False, True, ("entity_id",), ()),
 }
+LIST_ONLY = ("heaters", "disallow_heater")  # answered even without a token or a store
 CHECKS = {
     "kind": lambda v: isinstance(v, str) and len(v) <= 40,
     "payload": lambda v: isinstance(v, dict),
@@ -64,6 +70,10 @@ CHECKS = {
     "card_sha256": lambda v: isinstance(v, str) and SHA.fullmatch(v) is not None,
     "attested": lambda v: isinstance(v, bool),
     "turn_target_off": lambda v: v is None or isinstance(v, bool),
+    "candidates": lambda v: isinstance(v, bool),
+    "entity_id": aw_heaters.valid_switch,
+    "name": lambda v: isinstance(v, str) and len(v) <= aw_heaters.MAX_NAME,
+    "statement_sha256": lambda v: isinstance(v, str) and SHA.fullmatch(v) is not None,
 }
 FAILED = "The write service could not do that. Check the status before trying again."
 NO_TOKEN = "The write service has no usable Home Assistant token. Enter one on this boat."
@@ -106,13 +116,15 @@ def parse_request(line):
 class Api:
     """Run one authorised operation.  Without a service (no token, or no store) nothing is written."""
 
-    def __init__(self, service, store, ha=None, limited_loads=False, token="ok"):
-        self.store, self.limited_loads, self.token = store, limited_loads, token
+    def __init__(self, service, store, ha=None, heaters=None, token="ok"):
+        self.store, self.token = store, token
         self.ha = ha
         self.service = service
         self.writable = service is not None and store is not None and token == "ok"
         if not self.writable:  # reads of the store still work; nothing reaches Home Assistant from them
-            self.service = aw_service.Service(store, None) if store is not None else None
+            if heaters is None and service is not None:
+                heaters = service.heaters
+            self.service = aw_service.Service(store, None, heaters=heaters)
 
     def _health(self):
         if self.writable:
@@ -126,8 +138,7 @@ class Api:
                 except aw_ha.HAError:
                     pass
             value = {"token": "rejected" if self.ha is not None and self.ha.rejected else self.token,
-                     "ha": "ok" if reachable else "unreachable",
-                     "limited_loads": "on" if self.limited_loads else "off"}
+                     "ha": "ok" if reachable else "unreachable", **self.service.heaters_health()}
         value["store"] = "ok" if self.store is not None else "error"
         return value
 
@@ -139,6 +150,13 @@ class Api:
             return service.get(args["id"])
         if op == "list":
             return service.list(args.get("status"), LIST_LIMIT + 1)
+        if op == "heaters":
+            return service.heaters_overview(args.get("candidates", False))
+        if op == "allow_heater":
+            return service.allow_heater(args["entity_id"], args["name"], args["statement_sha256"],
+                                        args["attested"], peer_uid=uid)
+        if op == "disallow_heater":
+            return service.disallow_heater(args["entity_id"], peer_uid=uid)
         if op == "approve":
             return service.approve(args["id"], args["payload_sha256"], args["card_sha256"], args["attested"],
                                    peer_uid=uid)
@@ -155,9 +173,10 @@ class Api:
         try:
             if op == "health":
                 return {"ok": True, "result": self._health()}
-            if self.store is None:
+            list_only = op in LIST_ONLY and not args.get("candidates")
+            if self.store is None and not list_only:
                 return refusal("precondition", NO_STORE)
-            if not self.writable and op not in ("get", "list"):
+            if not self.writable and op not in ("get", "list") and not list_only:
                 return refusal("no_token", NO_TOKEN)
             result = self._run(op, args, uid)
             if op == "list":  # beside the list, not inside it, so that its shape stays the same
@@ -422,7 +441,6 @@ def run(env, peer_uid=None):
         approve = _uids(env.get("AGENT_WRITE_APPROVE_UIDS", "0"))
         if approve != {0} or 0 in submit:
             raise ConfigError("only UID 0 may approve, and it does not submit")
-        limited = env.get("AGENT_WRITE_LIMITED_LOADS", "off") == "on"
         url = env.get("AGENT_WRITE_HA_URL", HA_URL)
         try:
             aw_ha.HA(url, "placeholder")
@@ -437,16 +455,18 @@ def run(env, peer_uid=None):
             store = aw_store.Store(os.path.join(directory, "proposals.sqlite"))
         except aw_store.StoreError:
             LOG.error("the proposal store cannot be used; nothing will be written")
+        heaters = aw_heaters.AllowList(os.path.join(directory, "allowed-heaters.json"))
         service = None
         if ha is None:
             LOG.error("there is no usable token; nothing will be written")
         elif store is not None:
-            service = aw_service.Service(store, ha, limited_loads=limited)
-        server.api = Api(service, store, ha=ha, limited_loads=limited, token="ok" if ha else "missing")
+            service = aw_service.Service(store, ha, heaters=heaters)
+        server.api = Api(service, store, ha=ha, heaters=heaters, token="ok" if ha else "missing")
 
         for number in (signal.SIGTERM, signal.SIGINT):
             handlers[number] = signal.signal(number, lambda *_: stop.set())
         server.open()
+        heaters.remove_leftovers()  # after the socket is ours: no other process is writing the list
         if service is not None:
             import aw_guard
             guard = aw_guard.Guard(service)
@@ -456,6 +476,7 @@ def run(env, peer_uid=None):
         server.close()  # first: nothing new is accepted while the heaters are turned off
         off = guard.stop() if guard else True
         server.join()
+        server.api.service._save_list(STOP_SAVE)  # after the heaters are off and the requests are done
         if not requested and not stop.is_set():
             LOG.error("the heater guard stopped; exiting so that the service is restarted")
             return 1
