@@ -50,6 +50,7 @@ const state = {
   openSections: new Set(),
   apps: { items: [], gateway: null, view: "installed", query: "", selected: null, details: null, loading: false, loaded: false, request: 0, detailsRequest: 0, returnFocus: null, eventQuery: "" },
   secureAccess: { data: null, loading: false, request: 0, error: "" },
+  secureSwitchUrl: "",
   backups: { loading: false, data: null, error: "", verified: new Set(), refreshedOperation: null },
   homeIssuesExpanded: null,
   containers: { items: [], loading: false, request: 0, query: "", filter: "all", expanded: new Set(), events: new Map(), stale: false, refreshedAt: "" },
@@ -609,6 +610,8 @@ async function unlock() {
     } catch (_error) { /* storage blocked */ }
     if (state.token) sessionStorage.setItem("vesselstack_control_token", state.token);
     loginError("");
+    state.secureSwitchUrl = "";
+    $("#secure-switch-note").hidden = true;
     $("#login").hidden = true;
     $("#app").hidden = false;
     $("#device-menu").hidden = false;
@@ -679,6 +682,9 @@ function requireReauth(message) {
   $("#app").hidden = true;
   $("#lock").hidden = true;
   loginError("");
+  // Turning Secure app access on signs this device out before the panel moves: keep the way there on screen.
+  $("#secure-switch-note").hidden = !state.secureSwitchUrl;
+  if (state.secureSwitchUrl) $("#secure-switch-note").innerHTML = `Secure app access is switching on, so you were signed out. <a href="${escapeHtml(state.secureSwitchUrl)}">Open the secure Control Panel</a>. Sign in here only if the switch failed.`;
   $("#login-error").textContent = `${message} Unlock again.${state.reauthDirty ? " Your unsaved edits are kept." : ""}`;
   $("#token").value = "";
   $("#passphrase").value = "";
@@ -1715,6 +1721,7 @@ async function secureAccessOperation(action) {
   }
   await startOperation(body, { path: `/api/secure-access/${action}`, label: `secure access ${action}`, onAccepted: () => {
     if (action === "enable") {
+      state.secureSwitchUrl = secureAccessLink(d.url);
       $("#secure-access-root").innerHTML = `<h2 id="secure-access-title">Switching to secure access</h2>
         <p>Services will restart. Give them a few minutes, then <a href="${escapeHtml(secureAccessLink(d.url))}">reopen the secure Control Panel</a>. If the switch failed, return to your previous address.</p>`;
     }

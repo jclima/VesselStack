@@ -250,7 +250,8 @@ and Boat Chat both follow the mode.
   passphrase, a new one needs at least 12 characters, and the boat code stops
   opening Boat Chat. Use the Boat Chat access code or passphrase there. Secure
   app access moves both services to HTTPS, so plain HTTP bookmarks stop working.
-  A boat that leaves easy sign-in this way signs every device of both services
+  The device that enabled it is signed out too; its sign-in screen keeps the
+  secure address. A boat that leaves easy sign-in this way signs every device of both services
   out and cancels waiting pairing links, as `access strict` does; reruns and
   updates of a strict boat do not. If activation fails and the boat returns to
   easy, devices stay signed out and the boat code still signs you in. If the
