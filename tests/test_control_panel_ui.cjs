@@ -3120,7 +3120,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
         live: { reading: '50 °F', read_at: '2027-01-15T08:00:00Z' } },
       guard: { latched_at: null, on_seconds: 0, run_open: false, off_failed: false, guard_note: '' }, ...extra });
     const overview = (extra = {}) => ({
-      service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: { limited_loads: 'on' } },
+      service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: {} },
       secure: true, token_allowed: true, passphrase_set: true, now: 1800000010, complete: true, problems: [], job: null,
       lookups: { tools: 'propose', paused: false }, proposals: [heater()], ...extra });
     let next = overview();
@@ -3190,7 +3190,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(node('#ac-status').textContent, /Read it again/);
 
     // Without a secure page or a passphrase there is no approval.
-    for (const [extra, why] of [[{ secure: false }, /secure Control Panel/], [{ passphrase_set: false }, /passphrase in Settings/], [{ service: { ...overview().service, health: { limited_loads: 'off' } } }, /Heater approvals are off/]]) {
+    for (const [extra, why] of [[{ secure: false }, /secure Control Panel/], [{ passphrase_set: false }, /passphrase in Settings/], [{ proposals: [heater({ heater_allowed: false })] }, /This heater is not allowed\. Allow it under Allowed heaters first\./]]) {
       ui.resetAgentChanges(); await load(overview(extra)); tick();
       assert.equal(button('#ac-pending', 'Approve').disabled, true, String(why));
       assert.match(text('#ac-pending'), why);
@@ -3296,7 +3296,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(posts(), [{ path: '/api/agent/changes/token', method: 'POST', body: { token: 'fictional-token' } }]);
     node('#ac-token').value = 'left-behind'; ui.leaveAgentChanges();
     assert.equal(node('#ac-token').value, '');
-    for (const phrase of [/approve it here/i, /administrator/, /turns off and stays off/, /own thermostat and over-temperature cut-off/, /AGENT_WRITE_LIMITED_LOADS/, /automations\.yaml/]) {
+    for (const phrase of [/approve it here/i, /administrator/, /turns off and stays off/, /own thermostat and over-temperature cut-off/, /No heater is allowed until you choose it under Allowed heaters/, /automations\.yaml/]) {
       assert.match(html.slice(html.indexOf('id="ac-off"'), html.indexOf('id="ac-enable"')), phrase, 'explained before the button');
     }
     assert.match(html, /id="ac-status"[^>]*role="status"/);
@@ -3341,5 +3341,239 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(html, /id="ac-disable-confirm"[^>]*hidden[\s\S]*?removes every heater automation/);
     ui.resetAgentChanges(); ui.state.token = '';
   }
+
+  // ------------------------------------------------ Allowed heaters
+  {
+    const ui = context.__ui;
+    const calls = [];
+    const entry = (extra = {}) => ({ entity_id: 'switch.example_heater', name: 'Example heater', allowed_at: 1800000000, allowed: true,
+      changed: false, held: false, device: true, waiting: false, found: true, automation: null, ...extra });
+    const statements = ['First statement.', 'Second statement.', 'Third statement.'];
+    const list = (allowed = [], extra = {}) => ({ list: 'ok', max: 12, statements, statement_sha256: 'e'.repeat(64), notice: 'the safety statement', allowed, automations_known: true, ...extra });
+    const overview = (extra = {}) => ({ service: { state: 'running', installed: true, enabled: true, running: true, token: 'set', health: {} },
+      secure: true, allow_secure: true, token_allowed: true, passphrase_set: true, now: 1800000010, complete: true, problems: [], job: null,
+      lookups: { tools: 'propose', paused: false }, proposals: [], heaters: list(), ...extra });
+    const candidate = (extra = {}) => ({ entity_id: 'switch.cabin', name: 'Cabin <img src=x onerror=alert(1)>', state: 'off', allowed: false, automation: null, ...extra });
+    let next = overview();
+    let found = { ok: true, statements, statement_sha256: 'e'.repeat(64), notice: 'the safety statement', list: 'ok', truncated: false,
+      candidates: [candidate(), candidate({ entity_id: 'switch.done', name: 'Already', allowed: true })] };
+    const good = (body) => ({ ok: true, json: async () => body });
+    const bad = (status, body) => ({ ok: false, status, json: async () => body });
+    let reply = good({ ok: true, message: 'Cabin is allowed. You still approve each automation for it.', heater: entry() });
+    fetchImpl = async (path, options = {}) => {
+      calls.push({ path, body: options.body ? JSON.parse(options.body) : null, method: options.method || 'GET' });
+      if (path === '/api/agent/changes') return good(next);
+      if (path === '/api/agent/changes/heater-candidates') return good(found);
+      return reply;
+    };
+    const posts = () => calls.filter((item) => item.method === 'POST');
+    ui.state.token = 'x';
+    const load = async (value) => { next = value || next; await ui.loadAgentChanges(); };
+    const start = async (value) => { ui.resetAgentChanges(); await load(value); calls.length = 0; };
+    const under = (id, predicate) => node(id).children.flatMap((child) => (child.find ? child.find(predicate) : []));
+    const text = (id) => node(id).children.map(allText).join(' ');
+    const onScreen = (element) => (element.hidden ? [] : [element, ...(element.children || []).flatMap(onScreen)]);
+    const press = (label) => node('#ah-list').children.flatMap(onScreen).filter((el) => el.tagName === 'button' && el.textContent === label).at(-1);
+    const ticks = () => under('#ah-statements', (el) => el.tagName === 'input');
+    const tickAll = () => ticks().forEach((box) => { box.checked = true; box.onchange(); });
+    const secret = () => under('#ah-secret', (el) => el.tagName === 'input')[0];
+    const submit = () => node('#ah-form').onsubmit({ preventDefault() {} });
+    const choose = (value) => { node('#ah-switch').value = value; node('#ah-switch').onchange(); };
+
+    await start(overview());
+    assert.equal(node('#ac-heaters').hidden, false);
+    assert.equal(node('#ah-empty').hidden, false);
+    assert.equal(node('#ah-secure').hidden, true);
+    assert.equal(node('#ah-add').disabled, false);
+
+    // Without a secure connection it is explained before any form is filled in.
+    for (const [mode, note] of [['strict', false], ['easy', true]]) {
+      ui.state.accessMode = mode;
+      await start(overview({ allow_secure: false }));
+      assert.equal(node('#ah-add').disabled, true);
+      assert.equal(node('#ah-secure').hidden, false);
+      assert.match(node('#ah-secure').textContent, /needs a secure connection\. Use Secure app access, or the Control Panel on the boat computer itself\./);
+      assert.equal(/switches this boat to strict sign-in/.test(node('#ah-secure').textContent), note, mode);
+      await node('#ah-add').onclick();
+      assert.equal(calls.length, 0, 'nothing is fetched');
+    }
+    await start(overview({ passphrase_set: false }));
+    assert.match(node('#ah-secure').textContent, /Set a boat code/);
+    ui.state.accessMode = 'strict';
+
+    // The form: names as text, three ticks, and a poll leaves it alone.
+    await start(overview());
+    await node('#ah-add').onclick();
+    assert.equal(node('#ah-form').hidden, false);
+    assert.deepEqual(node('#ah-switch').children.map((option) => option.getAttribute('value')), ['', 'switch.cabin'], 'an allowed switch is not offered');
+    assert.match(text('#ah-switch'), /<img src=x onerror=alert\(1\)>/);
+    assert.equal(node('#ah-notice').textContent, 'the safety statement');
+    assert.equal(ticks().length, 3);
+    assert.equal(secret().getAttribute('type'), 'password');
+    assert.equal(node('#ah-submit').disabled, true);
+    assert.match(node('#ah-why').textContent, /Choose a switch/);
+    choose('switch.cabin');
+    assert.match(node('#ah-why').textContent, /Tick all three statements first\./);
+    ticks().slice(0, 2).forEach((box) => { box.checked = true; box.onchange(); });
+    assert.equal(node('#ah-submit').disabled, true, 'two ticks are not enough');
+    await submit();
+    assert.equal(posts().length, 0);
+    tickAll();
+    assert.equal(node('#ah-submit').disabled, false);
+    const boxes = ticks();
+    const field = secret();
+    field.value = 'example passphrase';
+    await load(overview({ now: 1800000020 }));
+    assert.equal(ticks()[0], boxes[0], 'the form was not rebuilt');
+    assert.equal(boxes.every((box) => box.checked), true);
+    assert.equal(secret(), field);
+    assert.equal(field.value, 'example passphrase');
+    assert.equal(node('#ah-switch').value, 'switch.cabin');
+
+    // Changed statements are shown again, unticked.
+    const changed = ['First statement.', 'Second statement, reworded.', 'Third statement.'];
+    await load(overview({ heaters: list([], { statements: changed, statement_sha256: 'f'.repeat(64) }) }));
+    assert.match(text('#ah-statements'), /reworded/);
+    assert.equal(ticks().some((box) => box.checked), false);
+    assert.equal(node('#ah-submit').disabled, true);
+
+    // Sent once, exactly, and the secret does not stay.
+    await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll();
+    secret().value = 'example passphrase';
+    calls.length = 0;
+    const typed = secret();
+    const first = submit();
+    const second = submit();
+    assert.equal(typed.value, '');
+    await first; await second;
+    assert.deepEqual(posts(), [{ path: '/api/agent/changes/allow-heater', method: 'POST', body: { entity_id: 'switch.cabin', name: candidate().name, statement_sha256: 'e'.repeat(64), attested: true, confirmation: 'ALLOW', passphrase: 'example passphrase' } }]);
+    assert.doesNotMatch(JSON.stringify(ui.state.agent), /example passphrase/);
+    assert.equal(node('#ah-form').hidden, true);
+    assert.match(node('#ah-status').textContent, /is allowed/);
+    assert.equal(under('#ah-secret', () => true).length, 0);
+
+    // A refusal keeps the form, with the secret cleared; leaving clears it too.
+    await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'wrong';
+    reply = bad(403, { error: 'Check your Control Panel passphrase and try again.' });
+    await submit();
+    assert.equal(node('#ah-form').hidden, false);
+    assert.equal(secret().value, '');
+    assert.match(text('#ah-alert'), /Check your Control Panel passphrase/);
+    const left = secret(); left.value = 'left behind';
+    ui.leaveAgentChanges();
+    assert.equal(left.value, '');
+    assert.equal(node('#ah-form').hidden, true);
+
+    // Cancel clears it.
+    await start(overview()); await node('#ah-add').onclick(); secret().value = 'typed';
+    const cancelled = secret(); node('#ah-cancel').onclick();
+    assert.equal(cancelled.value, '');
+    assert.equal(node('#ah-form').hidden, true);
+
+    // An existing automation on the chosen switch, known or not.
+    found = { ...found, candidates: [candidate({ automation: { id: 'a', name: 'Cabin below 40', status: 'applied' } }), candidate({ entity_id: 'switch.other', name: 'Other' })] };
+    await start(overview()); await node('#ah-add').onclick();
+    choose('switch.cabin');
+    assert.equal(node('#ah-existing').textContent, 'An approved automation for this switch exists: Cabin below 40. It can run again when you allow the heater.');
+    choose('switch.other');
+    assert.equal(node('#ah-existing').hidden, true);
+    await load(overview({ heaters: list([], { automations_known: false }) }));
+    assert.match(node('#ah-existing').textContent, /cannot tell whether an automation exists/);
+
+    // May be allowed all the same: stopping is offered although it is not listed.
+    for (const [body, keeps] of [[{ error: 'could not be confirmed saved', reason: 'precondition', maybe_allowed: true }, 'unsaved'], [{ error: 'did not answer', reason: 'unknown', maybe_allowed: true }, 'ok']]) {
+      found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+      await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'x';
+      next = overview({ heaters: list([], { list: keeps }) });
+      reply = bad(502, body);
+      await submit();
+      assert.equal(node('#ah-form').hidden, true);
+      assert.match(text('#ah-list'), /Cabin \(switch\.cabin\)\.\s*It may still be allowed/);
+      assert.ok(press('Stop allowing'));
+    }
+    await load(overview());
+    assert.match(text('#ah-list'), /may still be allowed/, 'an unanswered allow can still take effect');
+    await load(overview({ heaters: list([entry({ entity_id: 'switch.cabin', name: 'Cabin' })]) }));
+    assert.doesNotMatch(text('#ah-list'), /may still be allowed/);
+
+    // Entries say what state they are in.
+    await start(overview({ heaters: list([entry({ name: '<b>Aft</b>' })]) }));
+    assert.match(text('#ah-list'), /<b>Aft<\/b> \(switch\.example_heater\)\. Allowed /);
+    assert.equal(node('#ah-empty').hidden, true);
+    for (const [extra, words] of [
+      [{ allowed: false, changed: true }, /Home Assistant now reports a different device for this switch\. It is no longer allowed and VesselStack keeps it off\. Check what it powers, then allow it again\./],
+      [{ allowed: false, held: true }, /Home Assistant did not confirm this is the same device\. VesselStack keeps it off\./],
+      [{ waiting: true }, /Allowed, but not confirmed yet\. It will not run until Home Assistant confirms the device, which VesselStack checks at least every 15 minutes\./],
+      [{ found: false }, /Home Assistant has no switch with this id now\./],
+      [{ device: false }, /reports no device for this switch/]]) {
+      await start(overview({ heaters: list([entry(extra)]) }));
+      assert.match(text('#ah-list'), words);
+      if (extra.allowed === false) assert.doesNotMatch(text('#ah-list'), /Allowed \w/);
+      assert.ok(press('Stop allowing'), 'every entry can be stopped');
+    }
+
+    // Stopping is one confirmed press, with no passphrase.
+    const automation = { id: 'a'.repeat(32), name: 'Cabin below 40', status: 'applied' };
+    for (const [heaters, question, yes] of [
+      [list([entry({ automation })]), /This switches Example heater off, removes its automation and stops allowing it\./, 'Switch off and stop allowing'],
+      [list([entry()]), /Boat Chat can no longer propose an automation for Example heater\./, 'Stop allowing'],
+      [list([entry()], { automations_known: false }), /cannot tell whether Example heater has an automation/, 'Switch off and stop allowing']]) {
+      await start(overview({ heaters }));
+      press('Stop allowing').onclick();
+      assert.match(text('#ah-list'), question);
+      assert.equal(posts().length, 0, 'a second press is needed');
+      assert.ok(press('Keep it allowed'));
+      await load(overview({ heaters, now: 1800000030 }));
+      assert.ok(press('Keep it allowed'), 'a poll keeps the question');
+      reply = good({ ok: true, outcome: 'none', saved: true, list: null, message: 'Example heater is no longer allowed.' });
+      await press(yes).onclick();
+      assert.deepEqual(posts(), [{ path: '/api/agent/changes/disallow-heater', method: 'POST', body: { entity_id: 'switch.example_heater', confirmation: 'STOP' } }]);
+      assert.equal(node('#ah-status').textContent, 'Example heater is no longer allowed.');
+      assert.equal(node('#ah-alert').children.length, 0);
+    }
+
+    // A result the owner has to act on is an alert, and an unsaved stop can be sent again.
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    next = overview({ heaters: list([], { list: 'unsaved' }) });
+    reply = good({ ok: true, outcome: 'off_unconfirmed', saved: false, list: 'unsaved', message: 'Switch it off at the breaker. Not saved.' });
+    await press('Stop allowing').onclick();
+    assert.match(text('#ah-alert'), /breaker/);
+    assert.match(text('#ah-list'), /may still be allowed/);
+    assert.ok(press('Stop allowing'));
+    await load(overview());
+    assert.equal(text('#ah-list'), '', 'saved on a later try');
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    next = overview({ heaters: list([], { list: 'error' }) });
+    reply = good({ ok: true, outcome: 'none', saved: false, list: 'error', message: 'Example heater is no longer allowed.' });
+    await press('Stop allowing').onclick();
+    assert.equal(text('#ah-list'), '', 'an unreadable list allows nothing');
+
+    // A list that cannot be read hides nothing else; the last one is kept and marked.
+    await start(overview({ heaters: list([entry()]) }));
+    await load(overview({ heaters: null }));
+    assert.match(node('#ah-unavailable').textContent, /last one read/);
+    assert.match(text('#ah-list'), /Example heater/);
+    await start(overview({ heaters: null }));
+    assert.equal(node('#ah-empty').hidden, true, 'not read is not none');
+    assert.equal(node('#ah-add').disabled, true);
+    await load(overview({ service: { ...overview().service, state: 'off' }, heaters: null }));
+    assert.equal(node('#ac-heaters').hidden, true);
+
+    // Cards for a heater that is not allowed.
+    const row = { id: 'a'.repeat(32), status: 'applied', created_at: 1800000000, expires_at: 1800000900, target_kind: 'heater', target_entity: 'switch.example_heater', name: 'Held', applied_at: 1800000000,
+      payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), card: { fixed: { lines: [] }, live: {} }, guard: {}, heater_allowed: false };
+    await start(overview({ proposals: [row] }));
+    assert.match(text('#ac-active'), /This heater is not allowed, so VesselStack keeps it off\. Allow it under Allowed heaters, or remove this automation\./);
+    await load(overview({ proposals: [{ ...row, heater_allowed: true }] }));
+    assert.doesNotMatch(text('#ac-active'), /not allowed/);
+    assert.doesNotMatch(appSource + html, /LIMITED_LOADS|limited_loads|Heater approvals are off/);
+    assert.match(html, /id="ah-status"[^>]*role="status"/);
+    assert.match(html, /id="ah-alert" role="alert"/);
+    assert.match(html, /<label for="ah-switch">Switch<\/label>/);
+    ui.resetAgentChanges(); ui.state.token = '';
+  }
+
   console.log('control-panel UI regression checks passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

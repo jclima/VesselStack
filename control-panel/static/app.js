@@ -132,6 +132,7 @@ async function send(path, options) {
     if (typeof payload?.code === "number") error.code = payload.code;
     if (typeof payload?.retry_after === "number") error.retryAfter = payload.retry_after;
     if (typeof payload?.reason === "string") error.reason = payload.reason;
+    if (payload?.maybe_allowed === true) error.maybeAllowed = true;
     throw error;
   }
   return payload;
@@ -4574,8 +4575,11 @@ const AGENT_NOTES = {
   restored: "Restored from a backup, which cannot say how long this heater had run. It stays off until you reset it.",
   edited: "Its automation was changed in Home Assistant. What it does may no longer be what you approved.",
 };
+// Allowed heaters. `doubtful` holds switches that may be allowed although the list does not show them, so that
+// stopping is still offered for them.  `form` holds what the open form was built from.
+const freshHeaters = () => ({ hList: null, hEntries: new Map(), hShown: [], doubtful: new Map(), confirming: "", form: null });
 const freshAgent = () => ({ data: null, rows: [], nodes: new Map(), pendingIds: [], activeIds: [], seen: new Map(),
-  alarms: new Set(), busy: new Set(), unconfirmed: new Set(), timer: 0, on: false, job: 0, handled: 0, problems: "", announced: new Set(), ticket: 0 });
+  alarms: new Set(), busy: new Set(), unconfirmed: new Set(), timer: 0, on: false, job: 0, handled: 0, problems: "", announced: new Set(), ticket: 0, ...freshHeaters() });
 state.agent = freshAgent();
 
 const agentTime = (seconds) => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -4657,6 +4661,7 @@ function agentSync() {
   $("#ac-disable-yes").disabled = locked || working;
   $("#ac-token").disabled = locked || !data?.token_allowed;
   $("#ac-token-save").disabled = locked || !data?.token_allowed || state.agent.busy.has("token");
+  heaterSync();
 }
 
 function agentLines(row) {
@@ -4689,11 +4694,12 @@ function pendingCard(row, changed) {
   const reject = h("button", { type: "button", text: "Reject" });
   const why = h("p", { class: "small warn-text", id: `ac-why-${short}` });
   const expires = h("p", { class: "small muted" });
+  const card = { row };
   const why_not = () => {
     const data = state.agent.data || {};
     if (!data.secure) return easy() ? `Approving is locked here. ${EASY_LOCKED_HELP}` : "Approving is locked on plain HTTP boat Wi-Fi. Open the secure Control Panel or use the boat computer.";
     if (data.service?.state !== "running") return "The write service cannot take an approval now.";
-    if (heater && data.service?.health?.limited_loads === "off") return "Heater approvals are off until they are checked on this boat's Home Assistant.";
+    if (heater && card.row.heater_allowed === false) return "This heater is not allowed. Allow it under Allowed heaters first.";
     if (heater && !data.passphrase_set) return easy() ? "Set a boat code in Settings, under Sign-in, to approve a heater." : "Set a Control Panel passphrase in Settings, under Signed-in devices, to approve a heater.";
     return "";
   };
@@ -4728,11 +4734,11 @@ function pendingCard(row, changed) {
     h("p", { class: "small", text: row.card?.fixed?.notice || "" }),
     form,
     expires);
-  return { node, heading, secrets: secretField ? [secretField.input] : [], sync: () => {
+  return Object.assign(card, { node, heading, secrets: secretField ? [secretField.input] : [], sync: () => {
     const left = Math.max(0, Math.ceil((row.expires_at - (state.agent.data?.now || 0)) / 60));
     expires.textContent = `Proposal ${short}. It expires in about ${left} min.`;
     sync();
-  } };
+  } });
 }
 
 const AGENT_STATE_TEXT = {
@@ -4788,6 +4794,8 @@ function activeCard(row) {
   const alarm = lost || failedOff ? h("p", { class: "ac-alarm", role: "alert", text: lost ? AGENT_LOST : AGENT_BREAKER }) : null;
   const note = AGENT_NOTES[guard.guard_note] && !(guard.restored && guard.guard_note === "restored") ? h("p", { class: "warn-text", text: AGENT_NOTES[guard.guard_note] }) : null;
   const noPower = lost ? h("p", { class: "warn-text", text: `If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${row.id}` }) : null;
+  const held = heater && row.heater_allowed === false
+    ? h("p", { class: "warn-text", text: "This heater is not allowed, so VesselStack keeps it off. Allow it under Allowed heaters, or remove this automation." }) : null;
   const which = h("p", { class: "small", text: `Switch: ${row.target_name ? `${row.target_name} (${row.target_entity})` : row.target_entity}` });
   const wrongKindText = {
     needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack is switching it off and removing it.",
@@ -4805,7 +4813,7 @@ function activeCard(row) {
     alarm, noPower, stale,
     which,
     h("p", { text: line }),
-    used, edited, note, wrongKind, latch,
+    held, used, edited, note, wrongKind, latch,
     h("details", {}, h("summary", { text: "What was approved" }), agentLines(row)),
     h("div", { class: "row" }, remove), confirm,
     h("p", { class: "small muted", text: `Proposal ${short}.` }));
@@ -4827,7 +4835,7 @@ function agentList(container, rows, kind) {
   const cards = rows.map((row) => {
     const hashes = `${row.payload_sha256}|${row.card_sha256}`;
     const key = kind === "pending" ? `${kind}|${hashes}`
-      : `${kind}|${row.status}|${row.result}|${row.guard?.latched_at || 0}|${Boolean(row.guard?.restored)}|${row.guard?.guard_note || ""}|${Boolean(row.guard?.off_failed)}|${agent.alarms.has(row.id)}`;
+      : `${kind}|${row.status}|${row.result}|${row.guard?.latched_at || 0}|${Boolean(row.guard?.restored)}|${row.guard?.guard_note || ""}|${Boolean(row.guard?.off_failed)}|${agent.alarms.has(row.id)}|${row.heater_allowed}`;
     let card = agent.nodes.get(row.id);
     if (!card || card.key !== key) {
       const before = agent.seen.get(row.id);
@@ -4889,6 +4897,7 @@ function renderAgentChanges() {
   agentList($("#ac-pending"), waiting, "pending");
   agentList($("#ac-active"), active, "active");
   agentHistory(agent.rows.filter((row) => !waiting.includes(row) && !active.includes(row)));
+  renderHeaters(data);
 
   const problems = data.problems || [];
   const signature = JSON.stringify(problems);
@@ -4927,14 +4936,19 @@ function leaveAgentChanges() {
   clearTimeout(state.agent.timer);
   $("#ac-token").value = "";
   $("#ac-disable-confirm").hidden = true;
+  closeHeaterForm();
+  state.agent.confirming = "";
+  state.agent.hEntries.clear();
   state.agent.nodes.forEach((card) => card.secrets.forEach((input) => { input.value = ""; }));
 }
 
 function resetAgentChanges() {
   leaveAgentChanges();
   state.agent = freshAgent();
-  ["#ac-pending", "#ac-active", "#ac-history", "#ac-alerts"].forEach((id) => $(id).replaceChildren());
+  ["#ac-pending", "#ac-active", "#ac-history", "#ac-alerts", "#ah-list", "#ah-statements", "#ah-switch"].forEach((id) => $(id).replaceChildren());
   agentSay("");
+  heaterSay("");
+  $("#ac-heaters").hidden = true;
 }
 
 async function switchAgentChanges(action) {
@@ -4943,6 +4957,255 @@ async function switchAgentChanges(action) {
   state.agent.job = result.job;
   agentJob(state.agent.data?.job);
 }
+
+// ---- Allowed heaters.  Names come from Home Assistant: they only ever reach the page as text.
+const HEATER_WAITING = "It will not run until Home Assistant confirms the device, which VesselStack checks at least every 15 minutes.";
+const heaterRunning = () => state.agent.data?.service?.state === "running";
+
+// Why this page cannot allow a heater, or "".  Said before the form is filled in.
+function allowLocked() {
+  const data = state.agent.data || {};
+  if (!data.allow_secure) return `Allowing a heater needs a secure connection. Use Secure app access, or the Control Panel on the boat computer itself.${easy() ? " Turning on Secure app access switches this boat to strict sign-in." : ""}`;
+  if (!data.passphrase_set) return easy() ? "Set a boat code in Settings, under Sign-in, to allow a heater." : "Set a Control Panel passphrase in Settings, under Signed-in devices, to allow a heater.";
+  return "";
+}
+
+// A result the owner has to act on is an alert; the rest is a status line.
+function heaterSay(message, loud = false) {
+  $("#ah-status").textContent = loud ? "" : message;
+  $("#ah-alert").replaceChildren(...(loud && message ? [h("p", { class: "ac-alarm", text: message })] : []));
+}
+
+function heaterEntry(entry, known) {
+  const id = entry.entity_id;
+  const name = entry.name || id;
+  const stop = h("button", { type: "button", text: "Stop allowing", "aria-label": `Stop allowing ${name}` });
+  const sure = h("button", { type: "button", class: "primary", text: entry.automation || !known ? "Switch off and stop allowing" : "Stop allowing" });
+  const keep = h("button", { type: "button", text: "Keep it allowed" });
+  let question = `Boat Chat can no longer propose an automation for ${name}.`;
+  if (entry.automation) question = `This switches ${name} off, removes its automation and stops allowing it.`;
+  else if (!known) question = `VesselStack cannot tell whether ${name} has an automation. If it has one, this switches the heater off, removes the automation and stops allowing it.`;
+  const confirm = h("div", { class: "ac-confirm" }, h("p", { text: question }), h("div", { class: "row" }, sure, keep));
+  const show = (asking) => { confirm.hidden = !asking; stop.hidden = asking; };
+  show(state.agent.confirming === id);
+  stop.onclick = () => { state.agent.confirming = id; show(true); sure.focus?.(); };
+  keep.onclick = () => { state.agent.confirming = ""; show(false); stop.focus?.(); };
+  sure.onclick = () => stopHeater(id, name);
+  const lines = [];
+  if (entry.doubtful) lines.push("It may still be allowed, or be allowed again after a restart. Stop allowing it to be sure.");
+  else if (entry.changed) lines.push("Home Assistant now reports a different device for this switch. It is no longer allowed and VesselStack keeps it off. Check what it powers, then allow it again.");
+  else if (entry.held) lines.push("Home Assistant did not confirm this is the same device. VesselStack keeps it off.");
+  else if (entry.waiting) lines.push(`Allowed, but not confirmed yet. ${HEATER_WAITING}`);
+  if (entry.found === false) lines.push("Home Assistant has no switch with this id now. If you renamed it, stop allowing this one and allow the new one.");
+  if (entry.device === false) lines.push("Home Assistant reports no device for this switch, so VesselStack cannot tell if its id is later given to something else.");
+  const date = entry.allowed && entry.allowed_at ? ` Allowed ${new Date(entry.allowed_at * 1000).toLocaleDateString([], { dateStyle: "medium" })}.` : "";
+  const node = h("article", { class: "ac-card" },
+    h("p", { text: `${name} (${id}).${date}` }),
+    lines.map((line) => h("p", { class: "warn-text", text: line })),
+    h("div", { class: "row" }, stop), confirm);
+  const sync = () => {
+    const blocked = !state.agent.data?.secure || state.agent.busy.has(`heater:${id}`);
+    stop.disabled = blocked;
+    sure.disabled = blocked;
+  };
+  return { node, sync };
+}
+
+function renderHeaters(data) {
+  const agent = state.agent;
+  if (["off", "not_installed"].includes(data.service?.state)) {
+    closeHeaterForm();
+    Object.assign(agent, freshHeaters());
+    $("#ah-list").replaceChildren();
+    heaterSay("");
+    $("#ac-heaters").hidden = true;
+    return;
+  }
+  $("#ac-heaters").hidden = false;
+  const fresh = data.heaters;
+  if (fresh) agent.hList = fresh;
+  const list = agent.hList;
+  $("#ah-unavailable").hidden = Boolean(fresh);
+  $("#ah-unavailable").textContent = list ? "The list of allowed heaters cannot be read just now. This is the last one read, so it may be out of date." : "The list of allowed heaters cannot be read just now.";
+  const allowed = list?.allowed || [];
+  const listed = new Set(allowed.map((entry) => entry.entity_id));
+  agent.doubtful.forEach((doubt, id) => {
+    // An allow that was never answered can still take effect, so only the list showing it settles that one.
+    if (listed.has(id) || (fresh?.list === "ok" && doubt.why !== "allowing")) agent.doubtful.delete(id);
+  });
+  const entries = [...allowed, ...[...agent.doubtful].map(([id, doubt]) => ({ entity_id: id, name: doubt.name, doubtful: true }))];
+  const known = Boolean(fresh?.automations_known);
+  const cards = entries.map((entry) => {
+    const key = JSON.stringify([entry, known]);
+    let card = agent.hEntries.get(entry.entity_id);
+    if (!card || card.key !== key) {
+      card = heaterEntry(entry, known);
+      card.key = key;
+      agent.hEntries.set(entry.entity_id, card);
+    }
+    return card;
+  });
+  const shown = cards.map((card) => card.node);
+  if (!shown.length || agent.hShown.length !== shown.length || shown.some((node, index) => node !== agent.hShown[index])) {
+    agent.hShown = shown;
+    $("#ah-list").replaceChildren(...shown);
+  }
+  $("#ah-empty").hidden = Boolean(entries.length) || !fresh;
+  const form = agent.form;
+  if (form && fresh && form.sha && fresh.statement_sha256 !== form.sha) {
+    heaterStatements(fresh);
+    heaterSay("The statements changed. Read them and tick them again.");
+  }
+}
+
+function heaterSync() {
+  const agent = state.agent;
+  const locked = allowLocked();
+  $("#ah-secure").textContent = locked;
+  $("#ah-secure").hidden = !locked;
+  $("#ah-add").disabled = Boolean(locked) || !heaterRunning() || !agent.hList;
+  agent.hEntries.forEach((card) => card.sync());
+  const form = agent.form;
+  if (!form) return;
+  const choice = form.candidates?.find((item) => item.entity_id === $("#ah-switch").value);
+  const existing = $("#ah-existing");
+  existing.textContent = !choice ? "" : choice.automation ? `An approved automation for this switch exists: ${choice.automation.name}. It can run again when you allow the heater.`
+    : agent.data?.heaters?.automations_known ? "" : "VesselStack cannot tell whether an automation exists for this switch. If one does, it can run again when you allow the heater.";
+  existing.hidden = !existing.textContent;
+  const why = locked || (!heaterRunning() ? "The write service cannot take that now." : !form.candidates ? "Reading the switches." : !choice ? "Choose a switch."
+    : !(form.ticks.length && form.ticks.every((tick) => tick.checked)) ? "Tick all three statements first." : "");
+  $("#ah-why").textContent = why;
+  $("#ah-why").hidden = !why;
+  $("#ah-submit").disabled = Boolean(why) || agent.busy.has("allow");
+}
+
+function heaterStatements(from) {
+  const form = state.agent.form;
+  form.sha = from.statement_sha256;
+  form.ticks = from.statements.map((_line, index) => h("input", { type: "checkbox", id: `ah-tick-${index}` }));
+  form.ticks.forEach((tick) => { tick.checked = false; tick.onchange = heaterSync; });
+  $("#ah-statements").replaceChildren(...from.statements.map((line, index) => h("label", { class: "optcheck ac-attest", for: `ah-tick-${index}` }, form.ticks[index], h("span", { text: line }))));
+  $("#ah-notice").textContent = from.notice || "";
+}
+
+function closeHeaterForm() {
+  if (state.agent.form) state.agent.form.secret.value = "";
+  state.agent.form = null;
+  $("#ah-form").hidden = true;
+  $("#ah-add").hidden = false;
+  $("#ah-add").setAttribute("aria-expanded", "false");
+  $("#ah-secret").replaceChildren();
+}
+
+async function loadHeaterCandidates() {
+  const agent = state.agent;
+  const form = agent.form;
+  try {
+    const found = await api("/api/agent/changes/heater-candidates");
+    if (agent !== state.agent || form !== agent.form) return;
+    form.candidates = found.candidates.filter((item) => !item.allowed);
+    $("#ah-switch").replaceChildren(h("option", { value: "", text: form.candidates.length ? "Choose a switch" : "No switch can be chosen" }),
+      ...form.candidates.map((item) => h("option", { value: item.entity_id, text: `${item.name} (${item.entity_id})` })));
+    $("#ah-switch").value = "";
+    $("#ah-truncated").hidden = !found.truncated;
+    heaterStatements(found);
+  } catch (error) {
+    if (agent !== state.agent || form !== agent.form) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    closeHeaterForm();
+    heaterSay(error.message, true);
+    $("#ah-add").focus();
+  }
+  heaterSync();
+}
+
+function openHeaterForm() {
+  if ($("#ah-add").disabled) return null;
+  heaterSay("");
+  const secretField = passphraseField("ah-pass");
+  state.agent.form = { secret: secretField.input, candidates: null, sha: "", ticks: [] };
+  $("#ah-secret").replaceChildren(secretField.row);
+  ["#ah-switch", "#ah-statements"].forEach((id) => $(id).replaceChildren());
+  $("#ah-switch").value = "";
+  $("#ah-notice").textContent = "";
+  $("#ah-truncated").hidden = true;
+  $("#ah-form").hidden = false;
+  $("#ah-add").hidden = true;
+  $("#ah-add").setAttribute("aria-expanded", "true");
+  heaterSync();
+  $("#ah-switch").focus();
+  return loadHeaterCandidates();
+}
+
+async function submitHeater(event) {
+  event.preventDefault();
+  heaterSync();
+  const agent = state.agent;
+  const form = agent.form;
+  if (!form || $("#ah-submit").disabled) return;
+  const choice = form.candidates.find((item) => item.entity_id === $("#ah-switch").value);
+  const body = { entity_id: choice.entity_id, name: choice.name, statement_sha256: form.sha, attested: true, confirmation: "ALLOW", passphrase: takeSecret(form.secret) };
+  agent.busy.add("allow");
+  heaterSay("");
+  heaterSync();
+  let after = () => $("#ah-title").focus();
+  try {
+    const result = await api("/api/agent/changes/allow-heater", { method: "POST", body: JSON.stringify(body) });
+    if (agent !== state.agent) return;
+    closeHeaterForm();
+    agent.doubtful.delete(choice.entity_id);
+    heaterSay(result.heater?.waiting ? `${result.message} ${HEATER_WAITING}` : result.message);
+  } catch (error) {
+    if (agent !== state.agent) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    heaterSay(error.message, true);
+    if (error.maybeAllowed) {
+      agent.doubtful.set(choice.entity_id, { name: choice.name, why: error.reason === "unknown" ? "allowing" : "maybe" });
+      closeHeaterForm();
+    } else if (["changed", "hash_mismatch"].includes(error.reason) && agent.form === form) {
+      form.candidates = null;
+      after = () => { $("#ah-switch").focus(); return loadHeaterCandidates(); };
+    } else if (agent.form === form) after = () => form.secret.focus?.();
+  }
+  await loadAgentChanges();
+  agent.busy.delete("allow");
+  if (agent !== state.agent) return;
+  agentSync();
+  await after();
+}
+
+async function stopHeater(id, name) {
+  const agent = state.agent;
+  const key = `heater:${id}`;
+  if (agent.busy.has(key)) return;
+  agent.busy.add(key);
+  heaterSay("");
+  heaterSync();
+  try {
+    const result = await api("/api/agent/changes/disallow-heater", { method: "POST", body: JSON.stringify({ entity_id: id, confirmation: "STOP" }) });
+    if (agent !== state.agent) return;
+    agent.doubtful.delete(id);
+    if (!result.saved && result.list !== "error") agent.doubtful.set(id, { name, why: "unsaved" });
+    heaterSay(result.message, !result.saved || !["none", "removed"].includes(result.outcome));
+  } catch (error) {
+    if (agent !== state.agent) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    if (error.reason === "unknown" && !agent.doubtful.has(id)) agent.doubtful.set(id, { name, why: "stopping" });
+    heaterSay(error.message, true);
+  }
+  agent.confirming = "";
+  agent.hEntries.delete(id);
+  await loadAgentChanges();
+  agent.busy.delete(key);
+  if (agent !== state.agent) return;
+  agentSync();
+  $("#ah-title").focus();
+}
+
+$("#ah-add").onclick = openHeaterForm;
+$("#ah-cancel").onclick = () => { closeHeaterForm(); heaterSync(); $("#ah-add").focus(); };
+$("#ah-switch").onchange = () => { state.agent.form?.ticks.forEach((tick) => { tick.checked = false; }); heaterSync(); };
+$("#ah-form").onsubmit = submitHeater;
 
 $("#ac-token-form").onsubmit = async (event) => {
   event.preventDefault();
