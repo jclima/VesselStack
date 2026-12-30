@@ -203,7 +203,11 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ### Unreleased
 
-Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased).
+Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased),
+which says who is affected by what 0.22.0 and earlier could send: owners of a
+boat with an accented name who use an online AI service (with or without Boat
+lookups), and anyone with a position written in one of the formats below in
+documents, notes or typed text.
 
 - **Hosted document search.** Hidden details are removed before passages are
   matched and ranked, and the boat facts file is not searched. Results for a

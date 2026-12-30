@@ -7,6 +7,25 @@ Semantic Versioning.
 
 ### Boat Chat privacy
 
+**What 0.22.0 and earlier could send to an online AI service, and who is
+affected.**
+
+- If your boat's name has accents or similar letters (such as `É`) and you use an
+  online AI service in Boat Chat, the name could be sent with a question, whether
+  or not Boat lookups were on.
+- A position written in your documents, notes, names or typed text could be sent
+  in part or whole when written as `N48.12345, -123.45678` (a hemisphere letter
+  on one half only), with comma decimals such as `37,123 N, 122,345 W`, as NMEA
+  `ddmm.mmmm`, with the `º` or `˚` sign, as `latitude`/`longitude` keys, in some
+  map links, or as a labelled grid square.
+- A model that runs on the boat computer keeps the text on board.
+
+After the update these are withheld. Some text is now hidden that did not need to
+be: a whole line can go when it holds an escape or an invisible character, and a
+number beside a position goes with it. No filter catches everything; see
+[what is sent](docs/BOAT_CHAT.md). Text already sent to a service stays subject
+to that service's retention.
+
 - Document search for a hosted AI service now removes hidden details before it
   matches, ranks and counts passages, not only from the text it returns. The boat
   facts file is no longer searched for a hosted service; the boat overview lookup
