@@ -145,14 +145,17 @@ jobs:
         run: sudo bash tests/test-agent-write-linux.sh
       - name: Verify connected-app peer credentials on Linux
         run: sudo bash tests/test-agent-mcp-linux.sh
+      - name: Verify the connected-apps socket and service under real systemd
+        run: sudo env VESSELSTACK_SYSTEMD_AGENT_MCP_TEST=true tests/test-agent-mcp-systemd.sh
       - name: Verify the connected-apps controller in a disposable container
         run: |
+          set -o pipefail
           docker build -q -t vs-mcp-ctl - <<'EOT'
-          FROM ubuntu:24.04
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 curl iproute2 jq openssl
+          FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 curl iproute2 jq openssl && apt-get clean
           EOT
-          docker run --rm --network none -v "$PWD:/src:ro" vs-mcp-ctl bash /src/tests/test-agent-mcp-ctl.sh | tee mcp-ctl.log
-          grep -q 'agent-mcp controller tests passed' mcp-ctl.log
+          docker run --rm --network none -v "$PWD:/src:ro" vs-mcp-ctl bash /src/tests/test-agent-mcp-ctl.sh | tee "$RUNNER_TEMP/mcp-ctl.log"
+          grep -q 'agent-mcp controller tests passed' "$RUNNER_TEMP/mcp-ctl.log"
       - name: Verify Mosquitto ACL and display accounts
         run: sudo tests/test-displays-mosquitto.sh
       - name: Verify the Mosquitto upgrade path (old container, reboot, recreate)

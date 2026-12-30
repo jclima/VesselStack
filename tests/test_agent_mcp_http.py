@@ -554,6 +554,7 @@ class HandedSocketTests(unittest.TestCase):
         return entry.inherited(self.env() if env is None else env, made.getsockname()[1] if port is None else port,
                                fd=os.dup(made.fileno()))
 
+    @unittest.skipUnless(sys.platform == "linux", "a handed socket is checked the Linux way")
     def test_the_right_socket_is_taken(self):
         made = self.listening()
         taken = self.take(made)
@@ -579,6 +580,7 @@ class HandedSocketTests(unittest.TestCase):
             entry.build({"AGENT_MCP_CHAT_UID": "1000", "AGENT_MCP_DIR": tempfile.gettempdir(),
                          "STATE_DIRECTORY": tempfile.gettempdir()})
 
+    @unittest.skipUnless(sys.platform == "linux", "a handed socket is checked the Linux way")
     def test_a_closed_adapter_leaves_the_handed_socket_listening(self):
         """What keeps the port across a restart: closing the adapter's copy does not stop the listener."""
         made = self.listening()
