@@ -49,8 +49,8 @@ class CardTests(unittest.TestCase):
             "If the sensor is unavailable or stops reporting, the switch is turned off.",
             "It can take up to 30 minutes to notice that a sensor stopped reporting.",
             "At most 120 minutes at a time. After 5 minutes off, the count starts again.",
-            "If it runs that long at a time, it stays off until you reset it in the Control Panel.",
-            "After it turns off, it stays off at least 7 minutes.",
+            "If it runs that long at a time, it gets no permit until you reset it in the Control Panel.",
+            "After it turns off, this automation does not turn it on again for at least 7 minutes.",
             "If you switch it off by hand it can come back on after 7 minutes. To keep it off, remove this "
             "automation or use the breaker.",
             "If you switch it on by hand, it counts toward the run time. VesselStack turns it off when the "
@@ -82,7 +82,7 @@ class CardTests(unittest.TestCase):
 
     def test_rest_follows_for_minutes(self):
         lines = build(payload(for_minutes=30))["fixed"]["lines"]
-        self.assertIn("After it turns off, it stays off at least 30 minutes.", lines)
+        self.assertIn("After it turns off, this automation does not turn it on again for at least 30 minutes.", lines)
 
     def test_celsius_has_no_conversion(self):
         lines = build(payload(unit="C", on_below=4, off_above=7), states(unit="°C", reading="10"))["fixed"]["lines"]

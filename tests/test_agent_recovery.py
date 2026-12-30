@@ -123,7 +123,7 @@ class ForgetTests(Recovery):
         self.assertEqual(automation_id in r.ha.configs, kept, said)
         self.assertNotIn("before you restore power", said)
         if kept:
-            self.assertIn("keeps switching the heater off", said)
+            self.assertIn("tells the switch to turn off whenever it reads on", said)
         self.assertEqual(aw_admin.rows(str(r.path)), [])  # released either way
 
     def test_a_switch_that_stays_on_keeps_the_automation(self):

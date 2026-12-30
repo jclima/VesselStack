@@ -92,8 +92,8 @@ def build(payload, states, now, origin, other_automations=(), unchecked=False):
         lines += [
             "At most %d minutes at a time. After %d minutes off, the count starts again."
             % (payload["max_on_minutes"], RUN_RESET_MINUTES),
-            "If it runs that long at a time, it stays off until you reset it in the Control Panel.",
-            "After it turns off, it stays off at least %d minutes." % rest,
+            "If it runs that long at a time, it gets no permit until you reset it in the Control Panel.",
+            "After it turns off, this automation does not turn it on again for at least %d minutes." % rest,
             "If you switch it off by hand it can come back on after %d minutes. To keep it off, remove this "
             "automation or use the breaker." % rest,
             "If you switch it on by hand, it counts toward the run time. VesselStack turns it off when the "

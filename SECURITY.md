@@ -171,7 +171,7 @@ Off by default. Unit-tested with fictional data and a fake Home Assistant. Never
 - **A compromised write service** can rewrite the list and ignore it, and it holds the Home Assistant administrator token, so it can switch anything Home Assistant can.
 - **A compromised Home Assistant**, or anyone who administers it, can switch heaters directly, change what a switch id or name points to, and report a false device. The device check and name screening are no defence against that.
 - **Origin is untrusted.** Boat Chat's list of values you did not give can only add a warning to the card.
-- **Socket.** Its directory is `0750` with Boat Chat's group; the write service gets no extra group. `agent-write forget` is command line only, not a socket operation. It deletes a heater automation only when its switch reads off; a kept one has no permit and keeps sending off while it is enabled and unchanged.
+- **Socket.** Its directory is `0750` with Boat Chat's group; the write service gets no extra group. `agent-write forget` is command line only, not a socket operation. It deletes a heater automation only when its switch reads off; a kept one has no permit and tells the switch to turn off whenever it reads on, while Home Assistant is running and the automation is enabled and unchanged.
 - **A damaged proposal list in a backup.** The restore replaces it with an empty one. No heater gets a permit, and you review the automations in Home Assistant.
 
 ## Known open limitations

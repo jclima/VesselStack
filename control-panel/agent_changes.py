@@ -95,10 +95,12 @@ STOPPED = {
     "edited": "%s is no longer allowed. Its automation was changed in Home Assistant, so VesselStack left it there "
               "and gives it no permit. Check the heater now. Delete the automation in Home Assistant, then remove "
               "it here.",
-    "unreachable": "%s is no longer allowed. Home Assistant did not answer, so the automation is still there. "
-                   "VesselStack gives it no permit and keeps trying to switch the heater off. Check the heater now.",
+    "unreachable": "%s is no longer allowed. Home Assistant did not answer, so the automation may still be there. "
+                   "VesselStack gives it no permit and, while its write service can reach Home Assistant, tries to "
+                   "switch the heater off. Check the heater now.",
     "busy": "%s is no longer allowed. Its automation is being worked on and was not removed. VesselStack gives it "
-            "no permit and keeps trying to switch it off. Check the heater now. Remove the automation below.",
+            "no permit and, while its write service can reach Home Assistant, tries to switch it off. Check the "
+            "heater now. Remove the automation below.",
     "not_checked": "%s is no longer allowed, but VesselStack could not check its automation. Check the heater now.",
 }
 NOT_SAVED = ("%s is no longer allowed for now, but that could not be saved on the boat computer. If the write "

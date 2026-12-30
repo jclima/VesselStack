@@ -47,7 +47,8 @@ MIN_VERSION = (2024, 10)
 MAX_OTHER_CONFIGS = 100
 ON_OFF = ("on", "off")
 MISFILED_EDITED = ("A VesselStack rule on a temperature sensor was not filed as a heater and was then changed. "
-                   "VesselStack keeps switching it off. Delete the automation. Switch: %s")
+                   "While its write service can reach Home Assistant, VesselStack tries to switch it off. Check the "
+                   "switch, then delete the automation. Switch: %s")
 AT_THE_BREAKER = "The heater did not confirm off. Switch it off at the breaker."
 MISFILED_STUCK = ("A VesselStack rule on a temperature sensor is being removed, but its switch does not read off. "
                   "Switch it off at the breaker. Switch: %s")

@@ -62,8 +62,6 @@ CLAIMS_OFF = re.compile(
 # Every exception, whole.  Each must still be there.
 ALLOWED_CLAIMS = (
     # A rule the automation follows.
-    "If it runs that long at a time, it stays off until you reset it in the Control Panel.",
-    "After it turns off, it stays off at least %d minutes.",
     "To keep it off, remove this automation or use the breaker.",
     # Outcome "removed": the switch was read off.
     "%s is no longer allowed. The heater is off and its automation was removed.",
@@ -503,8 +501,8 @@ class OverviewTests(Heaters, base.PanelCase):
                          "permits no automation to run one. Check every heater now. Allow each heater again.")
         self.assertEqual(changes.STOPPED["busy"],
                          "%s is no longer allowed. Its automation is being worked on and was not removed. "
-                         "VesselStack gives it no permit and keeps trying to switch it off. Check the heater now. "
-                         "Remove the automation below.")
+                         "VesselStack gives it no permit and, while its write service can reach Home Assistant, "
+                         "tries to switch it off. Check the heater now. Remove the automation below.")
 
     def test_nothing_about_the_old_setting(self):
         self.service.health = dict(base.HEALTH, limited_loads="off")

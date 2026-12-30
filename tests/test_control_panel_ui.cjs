@@ -3253,7 +3253,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     // A changed rule that was not filed as a heater is flagged.
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater_edited' })] }));
-    assert.match(text('#ac-active'), /keeps switching it off and leaves the automation/);
+    assert.match(text('#ac-active'), /leaves the automation and, while its write service can reach Home Assistant, tries to switch it off\. Check the switch now\./);
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'undoing', result: 'needs_heater', guard: { ...heater().guard, off_failed: true } })] }));
     assert.equal(alarms()[0]?.textContent, 'The heater did not confirm off. Switch it off at the breaker.');
 

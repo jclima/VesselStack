@@ -56,8 +56,8 @@ No unreleased changes.
   as the account that owns its folder, not as root.
 - With approved changes on, a rule on a newly recognised temperature sensor that
   was not filed as a heater is removed after the upgrade, once its switch reads
-  off. One you edited in Home Assistant is kept and VesselStack keeps sending off
-  to its switch.
+  off. One you edited in Home Assistant is kept, and VesselStack tries to switch
+  its switch off while its write service can reach Home Assistant.
 - None of this was tested on a real heater, Home Assistant installation or Pi.
 
 0.21.2 was never published. Its changes are part of this release, and upgrades
@@ -143,12 +143,15 @@ problem again.
 
 ### Allowed heaters
 
-- **Operational impact:** after the update, every existing heater automation gets
-  no permit until you allow its heater. VesselStack keeps trying to switch off
-  such a heater, even one you switched on by hand. **Do not rely on it for frost
-  protection.** More fuel words are now refused, among them petroleum, ethanol,
-  wood, coal and pellet. An existing automation on a switch with such a name
-  cannot be allowed.
+- **Operational impact:** after the update, every existing heater automation
+  gets no permit until you allow its heater. While its write service can reach
+  Home Assistant, VesselStack tries to switch off such a heater, even one you
+  switched on by hand. **Do not rely on it for frost protection.** More fuel
+  words are now refused, among them petroleum, ethanol, wood, coal and pellet.
+  Fuel names written as one word or spaced out, and common fuel-heater makes,
+  are refused too. A name list cannot be complete. An existing automation on a
+  switch with such a name cannot be allowed. A refused switch that is not a
+  heater, such as "Wood shop light", can be renamed (its name and entity id).
 - No heater is allowed by default. Allow one in the Control Panel under **Connect
   your AI**, **Changes**, **Allowed heaters**, with three statements about the
   heater. You still approve each automation. Fuel-burning heaters are always

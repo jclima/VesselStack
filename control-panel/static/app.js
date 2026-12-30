@@ -4803,7 +4803,7 @@ function activeCard(row) {
   const which = h("p", { class: "small", text: `Switch: ${row.target_name ? `${row.target_name} (${row.target_entity})` : row.target_entity}` });
   const wrongKindText = {
     needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack is switching it off and removing it.",
-    needs_heater_edited: "This rule acts on a temperature sensor but was not filed as a heater, and it was changed in Home Assistant. VesselStack keeps switching it off and leaves the automation. Delete it in Home Assistant, then remove it here.",
+    needs_heater_edited: "This rule acts on a temperature sensor but was not filed as a heater, and it was changed in Home Assistant. VesselStack leaves the automation and, while its write service can reach Home Assistant, tries to switch it off. Check the switch now. Delete the automation in Home Assistant, then remove it here.",
   }[row.result];
   const wrongKind = wrongKindText ? h("p", { class: "warn-text", text: wrongKindText }) : null;
   let line = AGENT_STATE_TEXT[row.status] || "Not running.";
