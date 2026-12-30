@@ -202,6 +202,25 @@ class OlderBackupTests(unittest.TestCase):
         self.assertEqual(data.tell(), 0)
         return answer
 
+    def warning(self, settings: str | None, current: str) -> dict:
+        data = io.BytesIO(b"not a tar")
+        if settings is not None:
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+                member = tarfile.TarInfo("vesselstack-backup/" + str(panel.VESSEL_ENV).lstrip("/"))
+                member.size = len(settings)
+                bundle.addfile(member, io.BytesIO(settings.encode()))
+        with mock.patch.object(panel, "current_access_mode", return_value=current):
+            return panel.restore_sign_in_warning(SimpleNamespace(file=data))
+
+    def test_a_restore_that_may_change_the_mode_is_reported(self) -> None:
+        easy, strict = "VESSELSTACK_ACCESS_MODE=easy\n", "VESSELSTACK_ACCESS_MODE=strict\n"
+        self.assertEqual(self.warning(easy, "strict"), {"restore_sign_in_mode": "easy"})
+        self.assertEqual(self.warning(strict, "easy"), {"restore_sign_in_mode": "strict"})
+        self.assertEqual(self.warning("BOAT_NAME=Fictional\n", "easy"), {"predates_sign_in_mode": True})
+        self.assertEqual(self.warning(None, "easy"), {"restore_sign_in_mode": "unknown"})
+        self.assertEqual((self.warning(easy, "easy"), self.warning(strict, "strict")), ({}, {}))
+
     def test_only_a_backup_without_a_recorded_mode_is_older(self) -> None:
         self.assertTrue(self.older("BOAT_NAME=Fictional\n"))
         self.assertTrue(self.older("VESSELSTACK_ACCESS_MODE=''\n"))

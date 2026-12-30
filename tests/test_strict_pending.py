@@ -81,6 +81,18 @@ class StrictPendingTests(unittest.TestCase):
         cleared = self.route(chat.BoatChatHandler, "do_GET", "/", self.root, chat)
         cleared.send_static.assert_called_once()
 
+    def test_health_answers_anonymously_while_pending(self) -> None:
+        with mock.patch.object(chat.BoatChatHandler, "access_allowed", return_value=True):
+            normal = self.route(chat.BoatChatHandler, "do_GET", "/health", self.root, chat)
+            self.marker().touch()
+            pending = self.route(chat.BoatChatHandler, "do_GET", "/health", self.root, chat)
+        self.assertIn("provider", normal.send_json.call_args.args[1])
+        status, body = pending.send_json.call_args.args
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(set(body), {"ok", "ready", "readiness", "owner_store", "access_token_required"})
+        self.assertEqual(set(body["owner_store"]), {"state"})
+        self.assertFalse(any("provider" in layer for layer in body["readiness"]["layers"].values()))
+
     def test_marker_is_dynamic_and_symlink_or_io_failure_fails_closed(self) -> None:
         self.assertFalse(auth.strict_signout_pending(self.root))
         marker = self.marker()

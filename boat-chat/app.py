@@ -10478,7 +10478,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
             readiness = readiness_status()
             # Reported beside readiness, never in it: restarting or rolling back cannot repair owner data.
             owner = {"state": owner_store.state()}
-            if not self.access_allowed():
+            # While a strict sign-out is pending, an older sign-in must not get the detail; health checks still work.
+            pending = bool(vsauth and vsauth.strict_signout_pending(REPO_ROOT))
+            if pending or not self.access_allowed():
                 # Without access: readiness only, no provider or model names.
                 layers = {name: {key: value for key, value in layer.items() if key != "provider"} for name, layer in readiness["layers"].items()}
                 self.send_json(200, {"ok": True, "ready": readiness["ready"], "readiness": {"ready": readiness["ready"], "layers": layers},

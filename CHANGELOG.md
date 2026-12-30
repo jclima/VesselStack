@@ -16,6 +16,17 @@ No unreleased changes.
 > address is preserved; Secure app access stays strict. Use `sudo vesselstackctl access strict`
 > and `sudo vesselstackctl panel-access local` before using an untrusted network.
 
+0.21.2 was tagged but never published, so 0.22.0 follows 0.21.1 and includes its
+changes.
+
+**Before you update from 0.21.1 or earlier, check that every heater is off.** The
+panel that performs that update has no heater hold, and the command line only
+warns. Check any switch that a temperature rule drives too.
+
+To stay on strict sign-in from the start, follow the
+[opt-out](docs/UPDATING.md#stay-strict-when-you-update) before you update. After
+any restore to 0.21.1, add its line again before the next update.
+
 ### Highlights
 
 - Easy sign-in is the default for new boats and existing boats with no recorded
@@ -31,15 +42,12 @@ No unreleased changes.
   cannot read their sign-in records, so a browser keeps its sign-in.
 - Boat Chat sign-in links, crew invites and passphrase changes now follow the
   selected access mode without exposing the boat code.
-- The optional inline Home Assistant Boat Chat component remains available from
-  0.21.2. In easy mode it exchanges the boat code or crew passphrase for a
+- Added an optional inline Home Assistant Boat Chat custom component: a sidebar
+  panel for the existing service, with the same retention, approval and
+  data-sharing rules as ordinary Boat Chat. In easy mode it exchanges the boat code or crew passphrase for a
   browser device token over plain HTTP; strict mode uses `BOAT_CHAT_ACCESS_TOKEN`
-  through HTTPS or loopback. The panel never exposes the service token.
-
-## 0.21.2 - 2026-12-29
-
-### Highlights
-
+  through HTTPS or loopback. The panel never exposes the service token. It has
+  not been tried on an installed Home Assistant, a Pi or a phone.
 - With approved changes on, Control Panel **Stop all**, **Restart all**, updates
   and Home Assistant **Stop** and **Restart** wait until heaters are confirmed
   off, unless you tick that you checked them.
@@ -50,9 +58,34 @@ No unreleased changes.
   off. One you edited in Home Assistant is kept and its switch is held off.
 - Heater approvals stay off by default. None of this was tested on a real heater,
   Home Assistant installation or Pi.
-- 0.21.2 adds an optional inline Home Assistant Boat Chat custom component.
-  It provides a sidebar panel for the existing service, with the same access
-  code, retention, approval and data-sharing rules as ordinary Boat Chat.
+
+### Interrupted sign-in changes and restores
+
+- A strict switch that stopped part way now signs every device out before its
+  pending marker is cleared, also when the boat stays on easy sign-in (the next
+  install or update, or `sudo vesselstackctl access easy`). If that fails, the
+  marker stays.
+- If recording strict mode fails, the command says that the passphrase did
+  change. It clears its own marker only when every settings file still says easy.
+- `sudo vesselstackctl access status` reports settings files that disagree, for
+  example after a power cut during `access easy`. A switch to strict then signs
+  everyone out if any file says easy.
+- While a strict sign-out is pending, Boat Chat `/health` gives only the
+  anonymous detail.
+- Ctrl-C, a termination signal or a closed terminal during `access easy` or
+  `access strict` puts the settings files back.
+- A damaged sign-in file is named, with the recovery: delete it, then run
+  `sudo vesselstackctl access easy --stdin`.
+- A line in a settings file that the parser refuses no longer signs a strict boat
+  out, unless it sets the sign-in mode.
+- `vesselstackctl restore` and the Control Panel warn when a restore will or may
+  change the sign-in mode.
+- `access easy` also updates the home page tiles.
+
+**Operational impact:** a boat with an unfinished strict switch signs everyone
+out at the next install or update. **Verify:**
+`sudo vesselstackctl access status`. **Rollback:** restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback).
 
 ### Security: the proposal store is no longer opened as root
 

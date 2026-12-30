@@ -45,6 +45,8 @@ boats stay strict). It trades security for convenience:
   devices share one limit for typing the code again, so one device can also pause that for the others.
 - Boat Chat never compares a crew member's input with the boat code, except at sign-in. A crew
   passphrase equal to the boat code therefore opens the Control Panel; change it when the panel says so.
+- Boat Chat keeps a hash of the boat code. A compromised Boat Chat could crack a short code
+  offline, where no sign-in limit applies, and then sign in to the Control Panel.
 - Devices stay signed in until 180 days pass without use. A signed-in device on the boat network can
   download and restore backups (the code is asked again), change AI keys and approve
   changes. Backups contain credentials and private data.
@@ -58,7 +60,14 @@ waiting pairing links, because they may have been sent unencrypted. This applies
 and to enabling Secure app access on an easy boat. Strict sign-out is a completion gate: if
 revocation or Boat Chat passphrase sync fails, the pending marker is retained and the boat does
 not claim successful strict activation. Rerun `sudo vesselstackctl access strict`; `devices
-revoke-all` alone does not clear the marker. Do not delete the marker by hand.
+revoke-all` alone does not clear the marker. A boat that stays on easy instead signs every
+device out before the marker is cleared. Do not delete the marker by hand. A damaged sign-in
+file keeps both apps refusing sign-ins; the recovery is in
+[the Control Panel guide](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+
+`access strict` does not rotate the long tokens (`CONTROL_PANEL_TOKEN`,
+`BOAT_CHAT_ACCESS_TOKEN`, `BOAT_CHAT_SETTINGS_TOKEN`) or AI keys. If one may have been
+read, change it yourself.
 
 Enabling Secure app access does not replace a short boat code: it stays the Control Panel
 passphrase of the now strict boat until you change it with

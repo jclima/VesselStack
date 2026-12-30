@@ -106,6 +106,8 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
             return passphrase_command(auth, stores, verb, rest, stdin, out, err)
         if group == "devices":
             return devices_command(auth, stores, verb, rest, out, err)
+        if (group, verb, rest) == ("store", "check", []):
+            return store_check(auth, stores, err)
     except auth.AuthError as exc:
         err.write(f"{exc}\n")
         return 1
@@ -114,6 +116,34 @@ def main(argv: list[str], stdin: TextIO | None = None, out: TextIO | None = None
         return 1
     err.write(usage())
     return 2
+
+
+EXIT_DAMAGED = 4
+
+
+def store_check(auth: Any, stores: dict[str, Any], err: TextIO) -> int:
+    """``store check``: 4 when a sign-in file is damaged (names it, with the recovery), 1 when the Control Panel's
+    cannot be read for another reason, else 0. ``passphrase status`` reads a damaged file as empty."""
+    result = 0
+    for scope, store in stores.items():
+        if not store.path.parent.is_dir():
+            continue
+        try:
+            store.require_readable()
+        except auth.DamagedStore as exc:
+            err.write(f"The {NAMES[scope]} sign-in file is damaged ({exc}): {store.path}\n")
+            result = EXIT_DAMAGED
+        except (auth.StoreError, OSError) as exc:
+            # Boat Chat's file is changed by its own account, which may manage where this read cannot.
+            if scope == "panel":
+                err.write(f"Sign-in store problem: {store.path}: {exc}\n")
+                result = result or 1
+    if result == EXIT_DAMAGED:
+        err.write("To recover, delete the damaged file named above (this removes its passphrase and signed-in devices), "
+                  "then run: sudo vesselstackctl access easy --stdin\n"
+                  "For strict sign-in, run afterwards: sudo vesselstackctl access strict "
+                  "(with Secure app access on, run only that command after deleting the file).\n")
+    return result
 
 
 def scope_ok(rest: list[str], err: TextIO, *, required: bool) -> bool:

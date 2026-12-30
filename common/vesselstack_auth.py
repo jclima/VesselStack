@@ -91,6 +91,10 @@ class StoreError(Exception):
     """The store could not be read or written safely."""
 
 
+class DamagedStore(StoreError):
+    """The sign-in file was read, but its content cannot be understood."""
+
+
 class HelperLaunchError(StoreError):
     """The privilege-dropping sign-in helper could not be started."""
 
@@ -546,10 +550,12 @@ class AuthStore:
             os.close(fd)
         try:
             data = _normalize(json.loads(raw.decode("utf-8")), self.clock())
+        except StoreError as exc:
+            raise DamagedStore(str(exc)) from exc
         except (ValueError, UnicodeError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
             # Wrong types anywhere in the file are corruption too: fail closed (no passphrase, no devices) and never
             # let a mutation overwrite what could not be understood.
-            raise StoreError("the sign-in store is not valid JSON") from exc
+            raise DamagedStore("the sign-in store is not valid JSON") from exc
         return data, (info.st_mtime_ns, info.st_ino, info.st_size)
 
     def _stat_signature(self) -> tuple[int, int, int] | None:

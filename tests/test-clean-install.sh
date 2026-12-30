@@ -1520,15 +1520,15 @@ test -z "$(find "$TEST_ROOT" -maxdepth 1 -name '.*.fix.*' -print -quit)"
 
 # 1c. Stale env temp files (exact mktemp names) are removed by a real run; a dry run
 # leaves them, and similarly named files are never touched.
-for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000; do : > "$X_APP/config/$stale"; done
-for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123; do : > "$X_APP/config/$keep"; done
+for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000 .vesselstack.env.a_b3d9z_; do : > "$X_APP/config/$stale"; done
+for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123 .vesselstack.env.AbCd1234; do : > "$X_APP/config/$keep"; done
 xinstall "$X_APP/installer/install.sh" --config "$XENV" --dry-run >/dev/null
 test -e "$X_APP/config/.vesselstack.env.AbC123"
 xinstall "$X_APP/installer/install.sh" --config "$XENV" >/dev/null
-for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000; do
+for stale in .vesselstack.env.AbC123 .boat-chat.env.xYz789 .control-panel.env.000000 .vesselstack.env.a_b3d9z_; do
     test ! -e "$X_APP/config/$stale" || { echo "stale temp $stale was not removed" >&2; exit 1; }
 done
-for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123; do
+for keep in .vesselstack.env.short .vesselstack.env.AbC1234 .other.env.AbC123 vesselstack.env.AbC123 .vesselstack.env.AbCd1234; do
     test -e "$X_APP/config/$keep" || { echo "$keep should not have been removed" >&2; exit 1; }
     rm -f "$X_APP/config/$keep"
 done

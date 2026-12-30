@@ -158,7 +158,8 @@ for safe copy, configuration, access-code and rollback steps.
 In easy mode the panel accepts the boat code or crew passphrase once, stores only
 an ordinary browser device token and works over unencrypted HTTP. **Sign out**
 revokes that token. Anyone with Home Assistant access, including remote access,
-who knows the code can ask Boat Chat. If Boat Chat is offline when you sign out,
+who knows the code can ask Boat Chat. The panel has not been tried on an installed
+Home Assistant, a Pi or a phone. If Boat Chat is offline when you sign out,
 revoke the `Home Assistant:` device later in Boat Chat or with
 `sudo vesselstackctl devices revoke ID chat`. Strict boats keep HTTPS or loopback
 behavior. The updater does not refresh the panel; copy the matching folder manually.
@@ -282,10 +283,38 @@ and Boat Chat both follow the mode.
   sign-out itself fails, the installer stops and keeps the marker
   `config/.strict-signout-pending`; rerun the same installer command. For a CLI
   failure, run `sudo vesselstackctl access strict`. Run
-  `sudo vesselstackctl access status` to see incomplete recovery. The marker is
-  cleared only after both services are signed out and restarted.
+  `sudo vesselstackctl access status` to see incomplete recovery. While the marker
+  is there both apps refuse sign-ins (HTTP 503) and Boat Chat `/health` gives
+  only the anonymous detail.
   **Verify:** after enabling, a previously signed-in phone asks you to sign in,
   and `sudo vesselstackctl devices list panel` shows no older device.
+- **An interrupted switch to strict:** the marker is cleared only after both
+  services are signed out. If `access strict` stopped before the mode was
+  recorded, the boat stays easy: the next install or update, or
+  `sudo vesselstackctl access easy`, signs every device out, cancels waiting
+  pairing links and then clears the marker. If the settings cannot be written,
+  the command says that the passphrase did change; it clears its own marker only
+  when every settings file still says easy.
+- **Signals:** Ctrl-C, a termination signal or a closed terminal while `access
+  easy` or `access strict` writes the settings puts the files back, and the command
+  says what did change. A kill or power cut cannot.
+- **Damaged sign-in file:** retrying cannot finish a pending strict sign-out. The
+  installer, `access easy` and `access strict` name the file. Delete it (this
+  removes its passphrase and signed-in devices), run
+  `sudo vesselstackctl access easy --stdin`, then for strict sign-in
+  `sudo vesselstackctl access strict`. With Secure app access on, run only
+  `access strict` after deleting the file.
+- **Settings files that disagree** (for example after a power cut during
+  `access easy`): `sudo vesselstackctl access status` names them. Run
+  `sudo vesselstackctl access strict` or `sudo vesselstackctl access easy` to make
+  them agree. A switch to strict signs everyone out if any file says easy. A
+  settings file that cannot be read (read error, not a regular file, not UTF-8 or a
+  bad `VESSELSTACK_ACCESS_MODE` line) is named too: repair or restore it. Other
+  lines the parser refuses are ignored for this check.
+- **Strict does not change** the long tokens or AI keys. Change them yourself if
+  one may have been read.
+- **Home page:** `access easy` also updates the home page tiles, since it may
+  change the Control Panel address.
 - **If the sign-in records cannot be read** the Control Panel and Boat Chat
   answer 503 and the browser keeps its sign-in. Check the drive, then reload.
 - **Your boat's address:** Home shows the address to bookmark (the `.local` name
@@ -316,9 +345,12 @@ and Boat Chat both follow the mode.
 - **Strict boats keep no copy of the panel's hash in Boat Chat.** `access strict`,
   a passphrase change in strict mode and Secure app access remove it;
   `access easy` and a rolled-back activation copy it back.
-- **Older backups:** after checking a copy made before sign-in modes, the Restore
+- **Restoring:** after checking a copy that records no sign-in mode, the Restore
   steps warn that restoring it may limit the Control Panel to the boat computer
-  and that a later update will open it to the boat network in easy mode.
+  and that a later update will open it to the boat network in easy mode. They
+  also warn when a copy uses the other sign-in mode or its mode cannot be read.
+  `vesselstackctl restore` prints the same kind of warning before it changes
+  anything; it does not ask, and exit codes are unchanged.
 - **Setup wizard:** the saved file always names the mode, so "this computer only"
   is kept by an update.
 - **Installer:** if the installed settings file cannot be read or parsed, it stops
@@ -339,16 +371,15 @@ and Boat Chat both follow the mode.
 - Heater approvals stay off by default. Keep them off until you complete the
   [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
 
+**Updating from 0.21.1 or earlier: check that every heater is off before you
+update.** The panel that performs that update has no heater hold, and the command
+line only warns. To stay on strict sign-in from the start, follow the
+[opt-out](docs/UPDATING.md#stay-strict-when-you-update) before you update. After
+any restore to 0.21.1, add its line again before the next update.
+
 Read the [release notes](CHANGELOG.md#0220---2026-12-29) and the [0.22.0
 upgrade guide](docs/UPDATING.md#upgrading-to-0220). Keep a verified backup. If
 the upgrade fails, follow the recovery steps in the guide.
-
-### 0.21.2
-
-- Heater-safe holds, proposal-store ownership hardening and the optional inline
-  Home Assistant Boat Chat component shipped in 0.21.2. Heater approvals remain
-  off by default. See the [0.21.2 release notes](CHANGELOG.md#0212---2026-12-29)
-  and [upgrade guide](docs/UPDATING.md#upgrading-to-0212).
 
 ### 0.21.1
 
@@ -751,10 +782,10 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **Maintenance by engine hours and fuel periods.** The installer refuses downgrades. If you [restore the verified pre-update backup](docs/UPDATING.md#rollback), engines, intervals and hour-meter readings added after it are gone, and on the older release ticking a task you had set to repeat closes it for good. Set schedules and engine hours under **Trips & jobs**. See [maintenance](docs/BOAT_CHAT.md#maintenance-schedule-and-engine-hours) and [fuel periods](docs/BOAT_CHAT.md#fuel-periods).
 - **Claude CLI users.** A claude.ai subscription login stops working. [Set up an API key or a cloud account](boat-chat/README.md#claude-cli). You can save the Anthropic key in Boat Chat **Settings** or the Control Panel.
 - **Clearer problems.** Lookups cannot be turned on while the saved service is missing its API key. **Trips & jobs** says in plain words when it cannot read Signal K for AIS.
-- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.21.2](CHANGELOG.md#0212---2026-12-29): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
-- **The proposal store and root.** [New in 0.21.2](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
+- **Automations with approval (off by default).** Boat Chat can propose one Home Assistant automation. You approve it in the Control Panel. **Heater approvals are off** until you check them on your own Home Assistant. If the service stops, a heater turns off and stays off, so you get no heat. With Home Assistant or the Pi down, nothing can switch a heater off. Any rule on a temperature sensor is treated as a heater. The run count restarts after 5 minutes off, names are not proof of what a switch powers, and a welded relay or wrong sensor is not detected. An automation that cannot be removed is given up with `sudo vesselstackctl agent-write forget ID` after cutting the power at the breaker. A heater automation is deleted only if its switch then reads off; otherwise it stays and keeps switching the heater off. A heater restored from a backup stays off until you reset it. Never tested on a real heater, Home Assistant installation or Pi. [What it can change, how to turn it on, verify and roll back](docs/BOAT_CHAT.md#approved-home-assistant-changes). [New in 0.22.0](CHANGELOG.md#0220---2026-12-29): a temperature rule that was not filed as a heater is removed only after its switch reads off. A reset is refused unless the switch reads off. The Control Panel does not stop or restart Home Assistant, stop or restart everything, or update while a heater is not confirmed off, unless you tick that you checked it. Backup, Apply and the command line are not held. Heater alarms repeat every 15 minutes while they hold.
+- **The proposal store and root.** [New in 0.22.0](CHANGELOG.md#security-the-proposal-store-is-no-longer-opened-as-root): `vesselstackctl agent-write`, restore and the installer read and change the write service's live proposal store as the account that owns its folder, and do not follow a link there. A restore or rollback still copies and renames the store as root, and handles the copy from the backup after checking it. Before, someone who already controlled that account could make root delete or change other files; 0.21.1 has this through `agent-write forget`. A store that is a link, or that the account cannot read, counts as unreadable: heaters are not treated as confirmed off. A restore writes the store's temporary copy in `/var/lib`. If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore says so and changes nothing. It also stops, with nothing moved, when the store is not a file. A backed-up store that holds anything VesselStack did not create, or in which a heater does not stay latched, is set aside as damaged. Verify with `tests/test-agent-write-linux.sh` and `tests/test-lifecycle.sh` as root in disposable Linux containers (the second must be allowed to mount); `sudo vesselstackctl doctor` only checks that the service runs. To roll back, restore the pre-update backup; the older release has the problem again.
 - **Owner-data import and approved changes.** Boat Chat and Telegram pause while owner data is copied, then start again even after a failure. If the approved agent-write service was already active, a failed copy starts it before the chat services. An inactive service stays inactive. Verify the order with the installer test suite.
-- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29), [0.21.2](CHANGELOG.md#0212---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-29).
+- **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-29).
 
 ## What it looks like
 

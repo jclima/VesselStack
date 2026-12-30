@@ -1,17 +1,42 @@
 #!/bin/bash
 # Sign-in mode steps of install.sh. Sourced, never executed.
 
+# vs_sign_out_all ROOT DATA MODE
+# Signs out every Control Panel and Boat Chat device and cancels waiting pairing links. Fails if either could not be.
+vs_sign_out_all() {
+    local root=$1 data=$2 mode=$3 scope failed=0
+    for scope in panel chat; do
+        if [ "$scope" = chat ] && [ ! -d "$data/boat-chat" ]; then continue; fi
+        env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE="$mode" \
+            python3 -I -B "$root/common/vesselstack_authctl.py" devices revoke-all "$scope" </dev/null >/dev/null || {
+            echo "WARNING: devices were NOT all signed out. Run: sudo vesselstackctl devices revoke-all $scope" >&2
+            failed=1; }
+    done
+    # A damaged sign-in file makes the command above fail every time; this names it and what to do.
+    [ "$failed" -eq 0 ] || env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE="$mode" \
+        python3 -I -B "$root/common/vesselstack_authctl.py" store check </dev/null >/dev/null || true
+    return "$failed"
+}
+
 # vs_easy_access_step ROOT DATA UPGRADE(0|1) PANEL_HOST PANEL_PORT
 # For an easy-mode boat: Boat Chat gets the owner's boat code; a boat without one gets a new code, but only
 # when standard output is a terminal (never into a log), so an interrupted run can still offer it; and an upgraded
-# boat is told that the Control Panel is now on the boat network. Never fails the installation.
+# boat is told that the Control Panel is now on the boat network. A strict sign-out left unfinished (marker
+# present) is completed first: easy stays, every device and pairing link goes, then the marker. That is the only
+# failure that fails the installation; the marker is then kept and both apps keep refusing sign-ins.
 vs_easy_access_step() {
     local root=$1 data=$2 upgrade=$3 host=$4 port=$5 status
     local helper="$root/common/vesselstack_authctl.py"
     local -a run=(env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=easy
                   VS_PANEL_HOST="$host" VS_PANEL_PORT="$port" python3 -I -B "$helper")
-    # Easy again (a rolled-back activation): a sign-out still waiting for strict no longer applies.
-    rm -f -- "$root/config/.strict-signout-pending"
+    local marker="$root/config/.strict-signout-pending"
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        if ! vs_sign_out_all "$root" "$data" easy || ! rm -f -- "$marker"; then
+            echo "An earlier switch to strict sign-in did not finish. The marker is kept, so the Control Panel and Boat Chat refuse sign-ins. If a damaged sign-in file is named above, follow the steps given for it first. Then run the same install command again." >&2
+            return 1
+        fi
+        echo "An earlier switch to strict sign-in did not finish. This boat stays on easy sign-in; every device was signed out and waiting pairing links were cancelled."
+    fi
     "${run[@]}" passphrase sync boat </dev/null \
         || echo "WARNING: Boat Chat did not get the boat code. Run: sudo vesselstackctl access easy" >&2
     if [ "$upgrade" = 1 ]; then
@@ -43,7 +68,7 @@ vs_easy_access_step() {
 # `vesselstackctl access strict` does; the passphrase and the long tokens stay. A sign-out that fails keeps
 # the marker, so the next run repeats it.
 vs_strict_access_step() {
-    local root=$1 data=$2 scope failed=0
+    local root=$1 data=$2 failed=0
     local marker="$root/config/.strict-signout-pending"
     if [ -d "$data/boat-chat" ]; then
         env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
@@ -52,14 +77,8 @@ vs_strict_access_step() {
                 failed=1
             }
     fi
-    if [ -e "$marker" ]; then
-        for scope in panel chat; do
-            if [ "$scope" = chat ] && [ ! -d "$data/boat-chat" ]; then continue; fi
-            env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
-                python3 -I -B "$root/common/vesselstack_authctl.py" devices revoke-all "$scope" </dev/null >/dev/null || {
-                echo "WARNING: devices were NOT all signed out. Run: sudo vesselstackctl devices revoke-all $scope" >&2
-                failed=1; }
-        done
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        vs_sign_out_all "$root" "$data" strict || failed=1
         if [ "$failed" -eq 0 ]; then
             if rm -f -- "$marker"; then
                 echo "SIGN-IN CHANGED: this boat now uses strict sign-in, and every device was signed out. Sign in again with the Control Panel passphrase (your boat code, until you change it)."

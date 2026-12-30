@@ -219,6 +219,19 @@ status, answer = request("/api/vesselstack_boat_chat/ask", "POST", {"message": "
 assert status == 200 and answer["answer"] and answer["answered_at"], (status, answer)
 both = dict(device); both["X-Boat-Chat-Token"] = "access-code-for-tests"
 assert request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, both)[0] == 403
+# Interrupted strict sign-out: the service blocks everything; the panel keeps its token and no try is counted.
+os.makedirs("/src/config", exist_ok=True)
+marker = "/src/config/.strict-signout-pending"
+open(marker, "w").close()
+status, body = request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, device)
+assert status == 502 and "code" not in body, (status, body)
+assert request("/api/vesselstack_boat_chat/status", headers=owner)[0] == 502
+for _ in range(4):
+    status, body = sign_in(crew, crew_code)
+    assert status == 502 and "device_token" not in body and "code" not in body, (status, body)
+os.remove(marker)
+assert request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, device)[0] == 200
+assert sign_in(crew, crew_code)[0] == 200
 assert request("/api/vesselstack_boat_chat/signout", "POST", {}, device) == (200, {"ok": True})
 status, body = request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, device)
 assert (status, body.get("code")) == (403, "signed_out"), (status, body)

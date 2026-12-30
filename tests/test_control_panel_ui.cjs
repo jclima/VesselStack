@@ -2051,6 +2051,23 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#signin-root').children.map((child) => child.textContent).join(''), 'No devices are signed in with a passphrase.');
     ui.lock(true);
   }
+  // A restore that changes the sign-in mode says so before it is confirmed.
+  {
+    const row = { id: 'b'.repeat(64), kind: 'scheduled', location: 'drive', created_at: 1700000000, restorable: true, size_bytes: 123456 };
+    ui.state.token = 'fixture';
+    ui.state.busy = false;
+    ui.state.saving = false;
+    for (const [mode, expected] of [['easy', /brings back easy sign-in/], ['strict', /brings back strict sign-in/], ['unknown', /may change how you sign in/]]) {
+      fetchImpl = async (path) => path === '/api/backups'
+        ? ok({ secure: true, status: { state: 'ok', mount: 'mounted' }, archives: [row], free_bytes: 300000, total_bytes: 400000 })
+        : ok({ ok: true, restore_sign_in_mode: mode });
+      await ui.loadBackups();
+      await tick();
+      await ui.backupAction('restore-open', row.id);
+      assert.match(node('#backup-history').innerHTML, expected);
+      await ui.backupAction('restore-cancel', row.id);
+    }
+  }
   // A copy can only be recovered after verification on a protected connection.
   {
     const row = { id: 'a'.repeat(64), kind: 'scheduled', location: 'drive', created_at: 1700000000, restorable: true, size_bytes: 123456 };

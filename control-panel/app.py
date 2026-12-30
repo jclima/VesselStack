@@ -2305,8 +2305,9 @@ def verify_for_recovery(archive) -> bool:
     return checked.returncode == 0
 
 
-def predates_sign_in_mode(archive) -> bool:
-    """Whether the backup's vesselstack.env records no sign-in mode. Only this yes/no leaves the archive."""
+def backup_sign_in_mode(archive) -> str | None:
+    """"easy" or "strict" as the backup's vesselstack.env records it, "" if it records none, None if that cannot
+    be read. Only this leaves the archive."""
     wanted = "vesselstack-backup/" + str(VESSEL_ENV).lstrip("/")
     tree = wanted.rsplit("/", 2)[0] + "/"
     inside = False
@@ -2316,7 +2317,8 @@ def predates_sign_in_mode(archive) -> bool:
             for member in bundle:
                 if member.name == wanted and member.isfile():
                     text = bundle.extractfile(member).read(1024 * 1024).decode("utf-8", "replace")
-                    return not re.search(r"^\s*(?:export\s+)?VESSELSTACK_ACCESS_MODE=['\"]?(?:easy|strict)", text, re.M)
+                    found = re.findall(r"^\s*(?:export\s+)?VESSELSTACK_ACCESS_MODE=['\"]?(easy|strict)", text, re.M)
+                    return found[-1] if found else ""
                 if member.name.startswith(tree):
                     inside = True
                 elif inside:
@@ -2325,7 +2327,22 @@ def predates_sign_in_mode(archive) -> bool:
         pass
     finally:
         archive.file.seek(0)
-    return False
+    return None
+
+
+def predates_sign_in_mode(archive) -> bool:
+    """Whether the backup records no sign-in mode."""
+    return backup_sign_in_mode(archive) == ""
+
+
+def restore_sign_in_warning(archive) -> dict[str, Any]:
+    """What a verify reply adds when restoring this backup will or may change how the owner signs in."""
+    recorded = backup_sign_in_mode(archive)
+    if recorded == "":
+        return {"predates_sign_in_mode": True}
+    if recorded == current_access_mode():
+        return {}
+    return {"restore_sign_in_mode": recorded or "unknown"}
 
 
 def backup_destinations() -> list[str]:
@@ -3983,7 +4000,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         if needs_code and not self._check_secure_access_passphrase(payload, self.gateway_subject()):
             return
         slot = take_lifecycle_slot()
-        streaming = older = False
+        streaming = False
+        sign_in_warning: dict[str, Any] = {}
         try:
             with backup_archives.open_archive(*backup_locations(backup_status()), payload["id"]) as archive:
                 if action == "delete":
@@ -4020,7 +4038,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     return
                 else:
                     message = "Checksum and archive contents checked."
-                    older = predates_sign_in_mode(archive)
+                    sign_in_warning = restore_sign_in_warning(archive)
         except OSError as exc:
             if streaming:
                 self.close_connection = True
@@ -4030,7 +4048,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             if slot is not None:
                 release_lifecycle_slot(slot)
         invalidate_status_caches()  # a deleted backup changes the backup summary
-        self.send_json(200, {"ok": True, "message": message, **({"predates_sign_in_mode": True} if older else {})})
+        self.send_json(200, {"ok": True, "message": message, **sign_in_warning})
 
     def do_POST(self) -> None:
         self._auth_cached = _UNSET

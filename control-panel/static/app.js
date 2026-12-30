@@ -1366,7 +1366,7 @@ function restoreFlow(flow, secure) {
     : easy() ? [`Restore is locked here. ${EASY_LOCKED_HELP}`, ""]
     : ["Restore is not available on this connection, because it is not protected. Open the secure Control Panel on boat Wi-Fi.",
       '<button type="button" class="primary" data-tab-link="settings" data-anchor="secure-app-access">Set up secure access</button>'];
-  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}${flow.older ? `<p class="warn-text">${escapeHtml(OLDER_BACKUP_WARNING)}</p>` : ""}<p>${text}</p>
+  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}${flow.warning ? `<p class="warn-text">${escapeHtml(flow.warning)}</p>` : ""}<p>${text}</p>
     <p class="restore-actions">${action}${button("restore-cancel", "Cancel")}</p></div>`;
 }
 
@@ -1388,6 +1388,11 @@ function focusRestore(selectors = [".restore-flow .restore-actions button:not([d
 }
 
 const OLDER_BACKUP_WARNING = "This copy was made before sign-in modes. Restoring it may leave the Control Panel open only on the boat computer, and a later update will switch to easy sign-in and open it on the boat network. To keep strict sign-in, after that update run sudo vesselstackctl access strict, then sudo vesselstackctl panel-access local.";
+const RESTORE_MODE_WARNINGS = {
+  easy: "Restoring this copy brings back easy sign-in, with the passwords and signed-in devices from then. The Control Panel may open on the boat network over plain HTTP. To go back afterwards, run sudo vesselstackctl access strict.",
+  strict: "Restoring this copy brings back strict sign-in, with the passwords and signed-in devices from then.",
+  unknown: "The sign-in mode of this copy could not be read. Restoring it may change how you sign in.",
+};
 
 async function openRestore(id) {
   const item = state.backups.data?.archives?.find((entry) => String(entry.id) === id);
@@ -1582,14 +1587,14 @@ async function performBackupAction(action, id, route = null) {
     if (action === "download") return await backupDownload(id);
     const copyDescription = `${backupDate(item.created_at)} · ${backupBytes(item.size_bytes)} · ${item.location === "drive" ? "external drive" : "this computer"}`;
     const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
-      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.${flow.older ? ` ${OLDER_BACKUP_WARNING}` : ""}`
+      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.${flow.warning ? ` ${flow.warning}` : ""}`
       : action === "delete" ? `Delete the copy from ${copyDescription}? This cannot be undone.` : "Verify this backup before relying on it.");
     if (session !== state.session || (action !== "verify" && !confirmation)) return;
     if (action === "verify") state.backups.verified.delete(id);
     const result = await api(`/api/backups/${action}`, { method: "POST", body: JSON.stringify({ id, ...(typeof confirmation === "string" ? { confirmation } : confirmation || {}) }) });
     if (session !== state.session) return;
     if (action === "verify") {
-      if (state.backups.restore?.id === id) state.backups.restore.older = result.predates_sign_in_mode === true;
+      if (state.backups.restore?.id === id) state.backups.restore.warning = result.predates_sign_in_mode === true ? OLDER_BACKUP_WARNING : RESTORE_MODE_WARNINGS[result.restore_sign_in_mode] || "";
       state.backups.verified.add(String(id));
       // The restore flow says the result itself; a toast would cover its next button.
       if (state.backups.restore?.id !== id) toast(result.message || "Backup verified.");

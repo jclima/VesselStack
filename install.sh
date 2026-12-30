@@ -407,7 +407,13 @@ elif [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
 fi
 [ "${SECURE_APP_ACCESS:-false}" != true ] || VESSELSTACK_ACCESS_MODE=strict
 # Sign-ins made under easy sign-in (plain HTTP, 180 days) must not outlive it.
-[ "$installed_access_mode" != easy ] || [ "$VESSELSTACK_ACCESS_MODE" != strict ] || ACCESS_TO_STRICT=1
+# Any one installed file saying easy counts: an interrupted `access easy` can leave them disagreeing, and each
+# app reads its own file. A file that cannot be read counts too.
+if [ "$ACCESS_NEW" = 0 ] && [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
+    access_report=$(python3 -I -B "$SCRIPT_DIR/scripts/lib/access_env.py" "$VESSELSTACK_ROOT/config/vesselstack.env" report) \
+        || access_report="vesselstack.env unreadable"
+    case "$access_report" in *" easy"*|*" unreadable"*) ACCESS_TO_STRICT=1 ;; esac
+fi
 if [ -z "${CONTROL_PANEL_HOST:-}" ]; then
     CONTROL_PANEL_HOST=127.0.0.1
     if [ "$ACCESS_NEW" = 1 ] && [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then CONTROL_PANEL_HOST=0.0.0.0; fi
@@ -1942,14 +1948,15 @@ fi
 # Remove temp files left in config/ by an earlier run that was killed between
 # creating and renaming an env file. Only the exact names new_env_temp creates
 # (.vesselstack.env.XXXXXX, .boat-chat.env.XXXXXX, .control-panel.env.XXXXXX with
-# six alphanumeric characters); nothing else is touched.
+# six alphanumeric characters) and the ones scripts/lib/access_env.py creates
+# (the same prefixes with eight of a-z, 0-9 or _); nothing else is touched.
 remove_stale_env_temps() {
     local dir="$VESSELSTACK_ROOT/config" name file
     [ -d "$dir" ] || return 0
     for name in vesselstack.env boat-chat.env control-panel.env; do
-        for file in "$dir/.$name."??????; do
+        for file in "$dir/.$name."?????? "$dir/.$name."????????; do
             if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
-            [[ ${file##*/."$name".} =~ ^[A-Za-z0-9]{6}$ ]] || continue
+            [[ ${file##*/."$name".} =~ ^([A-Za-z0-9]{6}|[abcdefghijklmnopqrstuvwxyz0123456789_]{8})$ ]] || continue
             rm -f -- "$file"
         done
     done
@@ -2866,7 +2873,10 @@ done <<< "$env_keys_text"
 sync -- "$vs_env_tmp" 2>/dev/null || sync
 # Recorded before the mode is: a run that stops after this rename reads "strict" next time, and the late
 # strict step still has to sign the easy devices out.
-[ "$ACCESS_TO_STRICT" != 1 ] || : > "$VESSELSTACK_ROOT/config/.strict-signout-pending"
+if [ "$ACCESS_TO_STRICT" = 1 ]; then
+    : > "$VESSELSTACK_ROOT/config/.strict-signout-pending"
+    sync -- "$VESSELSTACK_ROOT/config/.strict-signout-pending" "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
+fi
 mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"
 sync -- "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
 # Optional Node-RED: data directory, settings.js (only when absent) and the root-only nodered.env
@@ -3736,14 +3746,17 @@ VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/in
 source "$SCRIPT_DIR/scripts/lib/access-mode.sh"
 if [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
     if ! vs_strict_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA"; then
-        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Retry the same install command." >&2
+        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Follow any step named above, then retry the same install command." >&2
         exit 1
     fi
 fi
 if [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then
     vs_mdns_step "$OFFLINE" "$SYSTEM_ROOT"
-    vs_easy_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$ACCESS_UPGRADE" \
-        "$CONTROL_PANEL_HOST" "$CONTROL_PANEL_PORT"
+    if ! vs_easy_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$ACCESS_UPGRADE" \
+        "$CONTROL_PANEL_HOST" "$CONTROL_PANEL_PORT"; then
+        echo "ERROR: strict sign-out is incomplete; the installation is not finished. Follow any step named above, then retry the same install command." >&2
+        exit 1
+    fi
 fi
 
 # With InfluxDB failed the run is unfinished: the marker stays and the script fails at the end.

@@ -1,10 +1,13 @@
 """Easy/strict sign-in mode: installer defaults, the 0.22.0 migration, the late install step and
 `vesselstackctl access`. The shell pieces are run as written, against a temporary tree (no root, no services)."""
+import importlib.util
 import ipaddress
 import os
 import pty
 import re
+import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,6 +64,9 @@ class Boat(unittest.TestCase):
         self.panel_env.write_text(f"CONTROL_PANEL_HOST={host or '127.0.0.1'}\nCONTROL_PANEL_PORT=8780\n"
                                   "CONTROL_PANEL_TOKEN=fictional-token\n")
         self.chat_env.write_text("BOAT_CHAT_HOST=0.0.0.0\n")
+        if mode is not None:  # the installer writes the mode into all three
+            for path in (self.panel_env, self.chat_env):
+                path.write_text(path.read_text() + f"VESSELSTACK_ACCESS_MODE={mode}\n")
         for path in (self.env, self.panel_env, self.chat_env):
             path.chmod(0o600)
 
@@ -267,7 +273,6 @@ class LateInstallStep(Boat):
 
 class Writer(Boat):
     def writer(self):
-        import importlib.util
         spec = importlib.util.spec_from_file_location("vesselstack_access_env", ROOT / "scripts" / "lib" / "access_env.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -296,6 +301,89 @@ class Writer(Boat):
         with mock.patch.object(module, "write", failing), self.assertRaises(RuntimeError):
             module.apply(self.env, "easy", lan=True)
         self.assertEqual(self.files(), before)
+
+
+    def test_an_interrupt_after_any_one_write_puts_every_file_back(self):
+        for interrupted in range(3):
+            self.install_env(mode="strict")
+            before, module = self.files(), self.writer()
+            real, written = module.write, []
+
+            def interrupting(path, data, info):
+                real(path, data, info)
+                written.append(path)
+                if len(written) == interrupted + 1:
+                    raise KeyboardInterrupt
+            with mock.patch.object(module, "write", interrupting), self.assertRaises(KeyboardInterrupt):
+                module.apply(self.env, "easy", lan=True)
+            self.assertEqual(self.files(), before, interrupted)
+
+    def test_a_termination_signal_puts_every_file_back(self):
+        self.install_env(mode="strict")
+        before = self.files()
+        script = self.root.parent / "terminated.py"
+        script.write_text(
+            "import os, signal, sys, importlib.util\n"
+            f"spec = importlib.util.spec_from_file_location('w', {str(ROOT / 'scripts' / 'lib' / 'access_env.py')!r})\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "real, sent = module.write, []\n"
+            "def write(*args):\n"
+            "    real(*args)\n"
+            "    if not sent:\n"
+            "        sent.append(1)\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "module.write = write\n"
+            f"sys.exit(module.main([{str(self.env)!r}, 'easy', '--lan']))\n")
+        done = subprocess.run([sys.executable, "-I", "-B", str(script)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 143, done.stdout + done.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_each_write_reaches_the_disk_file_first_then_folder(self):
+        self.install_env(mode="strict")
+        module, synced = self.writer(), []
+        real = os.fsync
+
+        def recording(descriptor):
+            synced.append("folder" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file")
+            real(descriptor)
+        with mock.patch.object(module.os, "fsync", recording):
+            module.apply(self.env, "easy", lan=True)
+        self.assertEqual(synced, ["file", "folder"] * 3)
+
+    def test_report_names_the_mode_each_app_will_read(self):
+        self.install_env(mode="strict")
+        self.env.chmod(0o620)  # reading is allowed where writing is refused
+        self.panel_env.write_text("VESSELSTACK_ACCESS_MODE=easy\n")
+        self.chat_env.write_bytes(b"VESSELSTACK_ACCESS_MODE=two words\n")
+        code, output = self.run_shell(f'python3 -I -B "{ROOT}/scripts/lib/access_env.py" "{self.env}" report')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.split("\n")[:3],
+                         ["control-panel.env easy", "boat-chat.env unreadable", "vesselstack.env strict"])
+
+    def reported(self, data):
+        self.install_env(mode="strict")
+        self.chat_env.write_bytes(data)
+        return dict(self.writer().report(self.env))["boat-chat.env"]
+
+    def test_only_a_bad_mode_line_or_bad_bytes_make_a_file_unreadable(self):
+        for data, expected in ((b"MY_NOTE=two words\n", "strict"),
+                               (b"not a setting\nVESSELSTACK_ACCESS_MODE=easy\n", "easy"),
+                               (b"MY_NOTE=$HOME\r\nVESSELSTACK_ACCESS_MODE=strict\n", "strict"),
+                               (b"VESSELSTACK_ACCESS_MODE=two words\nVESSELSTACK_ACCESS_MODE=strict\n", "unreadable"),
+                               (b"export VESSELSTACK_ACCESS_MODE =easy\n", "unreadable"),
+                               (b"VESSELSTACK_ACCESS_MODE=strict\r\n", "unreadable"),
+                               (b"MY_NOTE=\xff\n", "unreadable")):
+            self.assertEqual(self.reported(data), expected, data)
+        self.chat_env.unlink()
+        self.chat_env.mkdir()
+        self.assertEqual(dict(self.writer().report(self.env))["boat-chat.env"], "unreadable")
+
+    def test_a_write_replaces_a_mode_line_the_report_refuses(self):
+        self.install_env(mode="strict")
+        self.chat_env.write_bytes(b"VESSELSTACK_ACCESS_MODE =easy\n")
+        self.writer().apply(self.env, "strict")
+        self.assertEqual(dict(self.writer().report(self.env))["boat-chat.env"], "strict")
 
 
 class StrictKeepsNoCopy(Boat):
@@ -417,9 +505,101 @@ class LeavingEasySignsEveryoneOut(Boat):
         self.assertTrue(auth.verify_passphrase(OLD_PASSPHRASE, self.chat.owner_hash()))
 
 
+class UnfinishedSignOutOnAnEasyBoat(LeavingEasySignsEveryoneOut):
+    """An `access strict` that stopped before the mode was written leaves easy recorded and the marker present."""
+
+    def easy_step(self, expected=0):
+        code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                                      f'vs_easy_access_step "{self.root}" "{self.data}" 0 127.0.0.1 8780')
+        self.assertEqual(code, expected, output)
+        return output
+
+    def test_the_next_run_signs_everyone_out_before_clearing_the_marker(self):
+        self.install_env(mode="easy")
+        self.signed_in()
+        output = self.easy_step()
+        self.assertEqual((self.left(self.panel), self.left(self.chat)), ((0, 0), (0, 0)))
+        self.assertFalse(self.marker.exists())
+        self.assertIn("every device was signed out", output)
+        self.assertTrue(self.panel.check_passphrase(OLD_PASSPHRASE))
+
+    def test_a_failed_revocation_keeps_the_marker_and_fails(self):
+        self.install_env(mode="easy")
+        self.signed_in()
+        self.chat.path.write_bytes(b"not a sign-in store")
+        output = self.easy_step(expected=1)
+        self.assertTrue(self.marker.exists())
+        self.assertIn("marker is kept", output)
+        self.assertRegex(INSTALL, r'if ! vs_easy_access_step [^\n]*\\\n[^\n]*; then\n[^\n]*ERROR[^\n]*\n\s*exit 1')
+        self.assertLess(INSTALL.index("if ! vs_easy_access_step"), INSTALL.index("\n    install_marker_finish"))
+
+    def test_any_installed_file_that_says_easy_is_a_transition(self):
+        for name in ("panel_env", "chat_env"):
+            self.install_env(mode="strict")
+            path = getattr(self, name)
+            path.write_text(path.read_text().replace("MODE=strict", "MODE=easy"))
+            self.assertEqual(self.resolved(), "1", name)
+        for data in (b"VESSELSTACK_ACCESS_MODE=two words\n", b"MY_NOTE=\xff\n"):
+            self.install_env(mode="strict")
+            self.chat_env.write_bytes(data)
+            self.assertEqual(self.resolved(), "1", "unreadable: fail closed")
+
+    def test_an_unrelated_bad_line_signs_nobody_out(self):
+        self.install_env(mode="strict")
+        self.chat_env.write_text(self.chat_env.read_text() + "MY_NOTE=two words\n")
+        self.assertEqual(self.resolved(), "0")
+
+    def test_the_marker_is_flushed_before_the_mode_is_recorded(self):
+        start = INSTALL.index(': > "$VESSELSTACK_ROOT/config/.strict-signout-pending"')
+        rename = INSTALL.index('mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"')
+        self.assertIn('sync -- "$VESSELSTACK_ROOT/config/.strict-signout-pending" "$VESSELSTACK_ROOT/config"',
+                      INSTALL[start:rename])
+
+
+class OptOutBeforeUpgrading(LeavingEasySignsEveryoneOut):
+    def test_a_strict_line_added_to_a_boat_without_a_mode_keeps_it_strict(self):
+        self.install_env(host="0.0.0.0")
+        with self.env.open("a") as handle:
+            handle.write('VESSELSTACK_ACCESS_MODE="strict"\n')
+        script = (f'SCRIPT_DIR="{ROOT}"; VESSELSTACK_ROOT="{self.root}"\n' + ACCESS_BLOCK +
+                  '\necho "RESULT $VESSELSTACK_ACCESS_MODE|$CONTROL_PANEL_HOST|$ACCESS_UPGRADE|$ACCESS_TO_STRICT"')
+        code, output = self.run_shell(script)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.rsplit("RESULT ", 1)[1].strip(), "strict|0.0.0.0|0|0")
+        code, output = self.run_shell(f'"{ROOT}/scripts/migrations/0.22.0.sh" "{self.env}"')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.value(self.env, "VESSELSTACK_ACCESS_MODE"), "strict")
+
+
+class RestoreWarning(Boat):
+    def warn(self, recorded, mode="strict"):
+        backup = self.root.parent / "restored.env"
+        backup.write_text("BOAT_NAME=Fictional\n" + ("" if recorded is None else recorded + "\n"))
+        script = "\n".join([f'ENV_PARSER="{ROOT}/common/env_file.py"; VESSELSTACK_ACCESS_MODE={mode}; set -euo pipefail',
+                            shell_function(CTL, "restore_warn_sign_in"),
+                            f'restore_warn_sign_in "{backup}"'])
+        code, output = self.run_shell(script)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def test_a_restore_that_changes_the_mode_says_so(self):
+        self.assertIn("turns easy sign-in back on", self.warn("VESSELSTACK_ACCESS_MODE=easy", "strict"))
+        self.assertIn("turns strict sign-in back on", self.warn("VESSELSTACK_ACCESS_MODE=strict", "easy"))
+        self.assertIn("records no sign-in mode", self.warn(None))
+        self.assertIn("may change", self.warn("not a setting"))
+        self.assertEqual(self.warn("VESSELSTACK_ACCESS_MODE=strict", "strict"), "")
+        self.assertEqual(self.warn("export VESSELSTACK_ACCESS_MODE='easy'", "easy"), "")
+
+    def test_restore_warns_before_it_changes_anything_and_never_fails_for_it(self):
+        body = shell_function(CTL, "restore_stack")
+        call = 'restore_warn_sign_in "$stage/vesselstack-backup/${root#/}/config/vesselstack.env" || true'
+        self.assertIn(call, body)
+        self.assertLess(body.index(call), body.index("restore_create_journal"))
+
+
 class AccessCommand(Boat):
     def access(self, *args, mode="easy", stdin="", secure="false", tty=False, fail_chat_revoke=False,
-               interrupt_after_strict=False):
+               interrupt_after_strict=False, hooks="", preexec=None):
         failure_hook = ""
         if fail_chat_revoke or interrupt_after_strict:
             action = 'exit 97' if interrupt_after_strict else 'return 1'
@@ -433,14 +613,23 @@ class AccessCommand(Boat):
             f'VESSELSTACK_ACCESS_MODE={mode}; SECURE_APP_ACCESS={secure}; CONTROL_PANEL_HOST=127.0.0.1',
             'usage() { echo usage; }',
             f'systemctl() {{ echo "$*" >> "{self.root}/systemctl.log"; }}',
+            f'homepage_sync() {{ echo sync >> "{self.root}/homepage.log"; }}',
+            f'sync() {{ echo "$*" >> "{self.root}/sync.log"; }}',
             shell_function(CTL, "env_file_value"),
             shell_function(CTL, "auth_command").replace("auth_command() {", "auth_command_real() {", 1),
             'auth_command() { auth_command_real "$@"; }',
             CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
             failure_hook,
+            hooks,
             "access_command " + " ".join(args),
         ])
-        return self.run_shell(script, stdin=stdin, tty=tty)
+        if preexec is None:
+            return self.run_shell(script, stdin=stdin, tty=tty)
+        # Its own process group, so that a signal can be sent to the whole command, as a terminal does.
+        done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], input=stdin, capture_output=True,
+                              text=True, start_new_session=True, preexec_fn=preexec,
+                              env={"PATH": os.environ["PATH"], "HOME": str(self.root)})
+        return done.returncode, done.stdout + done.stderr
 
     def test_easy_with_a_code_from_standard_input(self):
         self.install_env(mode="strict")
@@ -478,10 +667,108 @@ class AccessCommand(Boat):
         self.install_env(mode="strict")
         self.panel.set_passphrase(OLD_PASSPHRASE)
         self.env.chmod(0o620)  # the settings writer refuses this; the sign-in helper does not mind
+        marker = self.root / "config" / ".strict-signout-pending"
         self.assertNotEqual(self.access("easy", mode="strict")[0], 0)
         self.assertIsNone(self.chat.owner_hash(), "still strict: no copy")
-        self.assertNotEqual(self.access("strict", "--stdin", mode="easy", stdin="a-much-longer-passphrase\n")[0], 0)
+        self.assertFalse(marker.exists())
+        code, output = self.access("easy", "--stdin", mode="strict", stdin="harbour7\n")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("already stored", output)
+        self.assertNotIn("nothing was changed", output.lower())
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.env.chmod(0o600)
+        self.install_env(mode="easy")
+        self.env.chmod(0o620)
+        self.chat.set_owner_hash(self.panel.current_hash())  # as on an easy boat
+        for role in ("access", "admin"):
+            self.chat.create_device("Fictional phone", True, role=role)
+        self.panel.create_device("Fictional laptop", True)
+        code, output = self.access("strict", "--stdin", mode="easy", stdin="a-much-longer-passphrase\n")
+        self.assertNotEqual(code, 0, output)
         self.assertEqual(self.chat.owner_hash(), self.panel.current_hash(), "still easy: the code still opens Boat Chat")
+        self.assertIn("Boat Chat devices were not signed out", output)
+        self.assertEqual((len(self.chat.list_devices()), len(self.panel.list_devices())), (2, 0))
+        self.assertFalse(marker.exists(), "this run made it and every file still says easy")
+        self.assertIn("passphrase WAS changed", output)
+        self.assertNotIn("nothing was changed", output.lower())
+        marker.touch()  # left by an earlier run
+        code, output = self.access("strict", "--stdin", mode="easy", stdin="another-longer-passphrase\n")
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(marker.exists(), "an earlier run's marker is never cleared here")
+        self.assertIn("passphrase WAS changed", output)
+        self.assertIn("sudo vesselstackctl access strict", output)
+
+    def test_a_failed_write_keeps_the_marker_when_a_file_does_not_say_easy(self):
+        self.install_env(mode="easy")
+        self.panel_env.write_text("CONTROL_PANEL_HOST=127.0.0.1\n")
+        self.env.chmod(0o620)
+        code, output = self.access("strict", "--stdin", mode="easy", stdin="a-much-longer-passphrase\n")
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue((self.root / "config" / ".strict-signout-pending").exists())
+        self.assertIn("marker is kept", output)
+
+    def test_strict_keeps_a_strict_boats_marker_when_the_write_fails(self):
+        self.install_env(mode="strict")
+        self.env.chmod(0o620)
+        code, output = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue((self.root / "config" / ".strict-signout-pending").exists())
+
+    def test_the_marker_is_flushed_to_disk(self):
+        self.install_env(mode="easy")
+        code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"-- {self.root}/config/.strict-signout-pending {self.root}/config",
+                      (self.root / "sync.log").read_text())
+
+    def test_easy_updates_the_home_page(self):
+        self.install_env(mode="strict")
+        code, output = self.access("easy", "--stdin", mode="strict", stdin="harbour7\n")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.root / "homepage.log").read_text(), "sync\n")
+
+    def test_easy_finishes_an_unfinished_sign_out_before_clearing_it(self):
+        self.install_env(mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.chat.create_device("Fictional phone", True)
+        self.chat.create_pairing()
+        marker = self.root / "config" / ".strict-signout-pending"
+        marker.touch()
+        code, output = self.access("easy", fail_chat_revoke=True)
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(marker.exists())
+        code, output = self.access("easy")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(marker.exists())
+        self.assertEqual((self.chat.list_devices(), self.chat.pending_pairings()), ([], 0))
+
+    def test_status_reports_settings_files_that_disagree(self):
+        self.install_env(mode="strict")
+        code, output = self.access("status", mode="strict")
+        self.assertNotIn("disagree", output)
+        for path in (self.panel_env, self.chat_env):  # as a killed `access easy` leaves them
+            path.write_text(path.read_text().replace("MODE=strict", "MODE=easy"))
+        code, output = self.access("status", mode="strict")
+        self.assertEqual(code, 0, output)
+        self.assertIn("disagree", output)
+        self.assertIn("control-panel.env: easy", output)
+        self.assertIn("vesselstack.env: strict", output)
+        self.assertIn("sudo vesselstackctl access strict", output)
+
+    def test_status_does_not_warn_about_an_unrelated_bad_line(self):
+        self.install_env(mode="strict")
+        self.chat_env.write_text(self.chat_env.read_text() + "MY_NOTE=two words\n")
+        code, output = self.access("status", mode="strict")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("WARNING", output)
+
+    def test_status_says_to_repair_a_file_it_cannot_read(self):
+        self.install_env(mode="strict")
+        self.chat_env.write_bytes(b"VESSELSTACK_ACCESS_MODE=two words\n")
+        code, output = self.access("status", mode="strict")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"Repair or restore {self.chat_env}", output)
+        self.assertNotIn("disagree", output)
 
     def test_easy_is_refused_with_secure_app_access(self):
         self.install_env(mode="strict", secure="true")
@@ -574,6 +861,245 @@ class AccessCommand(Boat):
             self.assertEqual(code, 0, output)
         self.assertEqual(self.env.read_text(), before)
         self.assertFalse((self.root / "systemctl.log").exists())
+
+
+def dispositions(ignored=()):
+    def reset():  # a test run in the background may have inherited SIGINT ignored, which bash cannot trap
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN if number in ignored else signal.SIG_DFL)
+    return reset
+
+
+class SignalsDuringASwitch(Boat):
+    access = AccessCommand.access
+    SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def signalling_writer(self, body):
+        """The installed settings tool, replaced by one that signals its whole process group."""
+        library = self.root / "installer" / "scripts" / "lib"
+        library.unlink()
+        library.mkdir()
+        (library / "access_env.py").write_text(
+            "import os, signal, sys, importlib.util\n"
+            f"spec = importlib.util.spec_from_file_location('w', {str(ROOT / 'scripts' / 'lib' / 'access_env.py')!r})\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "real_write, real_apply, count = module.write, module.apply, []\n"
+            + body +
+            "sys.exit(module.main(sys.argv[1:]))\n")
+
+    def during_the_write(self, first, second=None):
+        self.signalling_writer(
+            "def write(*args):\n"
+            "    count.append(1)\n"
+            f"    if len(count) == 2 and {int(second or 0)}:\n"  # the first write of the rollback
+            f"        os.killpg(0, {int(second or 0)})\n"
+            "    real_write(*args)\n"
+            "    if len(count) == 1:\n"
+            f"        os.killpg(0, {int(first)})\n"
+            "module.write = write\n")
+
+    def after_the_write(self, number):
+        self.signalling_writer(
+            "def apply(*args, **kwargs):\n"
+            "    real_apply(*args, **kwargs)\n"
+            f"    os.killpg(0, {int(number)})\n"
+            "module.apply = apply\n")
+
+    def boat(self, mode):
+        self.install_env(mode=mode)
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        if mode == "easy":
+            self.chat.set_owner_hash(self.panel.current_hash())
+        self.marker = self.root / "config" / ".strict-signout-pending"
+        self.marker.unlink(missing_ok=True)
+
+    def modes(self):
+        return [self.value(path, "VESSELSTACK_ACCESS_MODE") for path in (self.env, self.panel_env, self.chat_env)]
+
+    def to_strict(self, **given):
+        return self.access("strict", "--stdin", mode="easy", stdin="a-much-longer-passphrase\n",
+                           **{"preexec": dispositions(), **given})
+
+    def to_easy(self, **given):
+        return self.access("easy", "--stdin", mode="strict", stdin="harbour7\n",
+                           **{"preexec": dispositions(), **given})
+
+    def assert_still_easy(self, code, output):
+        self.assertGreater(code, 0, output)
+        self.assertEqual(self.modes(), ["easy"] * 3, output)
+        self.assertFalse(self.marker.exists(), output)
+        self.assertEqual(self.chat.owner_hash(), self.panel.current_hash(), output)
+        self.assertIn("passphrase WAS changed", output)
+        self.assertIn("sign-in mode is still easy", output)
+
+    def assert_still_strict(self, code, output):
+        self.assertGreater(code, 0, output)
+        self.assertEqual(self.modes(), ["strict"] * 3, output)
+        self.assertIsNone(self.chat.owner_hash(), output)
+        self.assertIn("did not finish", output)
+        self.assertIn("already stored", output)
+
+    def test_a_signal_during_a_switch_to_strict_leaves_an_easy_boat_easy(self):
+        for first, second in [(n, None) for n in self.SIGNALS] + list(zip(self.SIGNALS, self.SIGNALS[::-1])):
+            with self.subTest(first=first.name, second=second and second.name):
+                self.setUp()
+                self.boat("easy")
+                self.during_the_write(first, second)
+                self.assert_still_easy(*self.to_strict())
+
+    def test_a_signal_during_a_switch_to_easy_leaves_a_strict_boat_strict(self):
+        for first, second in [(n, None) for n in self.SIGNALS] + list(zip(self.SIGNALS, self.SIGNALS[::-1])):
+            with self.subTest(first=first.name, second=second and second.name):
+                self.setUp()
+                self.boat("strict")
+                self.during_the_write(first, second)
+                self.assert_still_strict(*self.to_easy())
+
+    def test_a_signal_during_the_cleanup_does_not_stop_it(self):
+        hook = ('auth_command() {\n  if [ "$2" = sync ]; then kill -INT 0; fi\n'
+                '  auth_command_real "$@"\n}\n')
+        self.boat("easy")
+        self.during_the_write(signal.SIGINT)
+        self.assert_still_easy(*self.to_strict(hooks=hook))
+
+    def test_the_files_are_put_right_before_anything_is_printed(self):
+        gone = "echo() { return 1; }"  # as with a terminal that has closed
+        self.boat("easy")
+        self.during_the_write(signal.SIGHUP)
+        self.assertNotEqual(self.to_strict(hooks=gone)[0], 0)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.chat.owner_hash(), self.panel.current_hash())
+        self.setUp()
+        self.boat("strict")
+        self.during_the_write(signal.SIGHUP)
+        self.assertNotEqual(self.to_easy(hooks=gone)[0], 0)
+        self.assertIsNone(self.chat.owner_hash())
+
+    def test_a_signal_after_the_last_write_does_not_undo_half_of_it(self):
+        self.boat("strict")
+        self.after_the_write(signal.SIGTERM)
+        code, output = self.to_easy()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.modes(), ["easy"] * 3)
+        self.assertEqual(self.chat.owner_hash(), self.panel.current_hash())
+
+    def test_an_ignored_hangup_stays_ignored(self):
+        self.boat("strict")
+        self.during_the_write(signal.SIGHUP)
+        code, output = self.to_easy(preexec=dispositions(ignored=(signal.SIGHUP,)))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.modes(), ["easy"] * 3)
+
+    def test_a_signal_while_the_marker_is_recorded_does_not_leave_an_easy_boat_locked(self):
+        self.boat("easy")
+        hook = f'umask() {{ command umask "$@"; : > "{self.marker}"; kill -INT 0; }}'
+        self.assert_still_easy(*self.to_strict(hooks=hook))
+
+
+class DamagedSignInStore(Boat):
+    """A damaged sign-in file plus a pending marker: everything stays closed, and the advice given works."""
+    access = AccessCommand.access
+    RECOVERY = "sudo vesselstackctl access easy --stdin"
+
+    def easy_step(self):
+        return self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                              f'vs_easy_access_step "{self.root}" "{self.data}" 0 127.0.0.1 8780')
+
+    def damaged(self, which, mode="easy"):
+        self.setUp()
+        self.install_env(mode=mode)
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        for store in (self.panel, self.chat):
+            store.create_device("Fictional phone", True)
+        self.marker = self.root / "config" / ".strict-signout-pending"
+        self.marker.touch()
+        self.store = getattr(self, which)
+        self.store.path.write_bytes(b"not a sign-in store")
+        return self.store.path
+
+    def assert_recovery_named(self, path, code, output):
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(self.marker.exists(), output)
+        self.assertIn(str(path), output)
+        self.assertIn("delete", output.lower())
+        self.assertIn(self.RECOVERY, output)
+        self.assertNotIn("no boat code", output.lower())
+        self.assertEqual(path.read_bytes(), b"not a sign-in store")
+
+    def recover(self, path, mode="easy"):
+        path.unlink()
+        code, output = self.access("easy", "--stdin", mode=mode, stdin="harbour7\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.panel.check_passphrase("harbour7"))
+        self.assertTrue(auth.verify_passphrase("harbour7", self.chat.owner_hash()))
+        self.assertEqual((self.panel.list_devices(), self.chat.list_devices()), ([], []))
+
+    def test_the_installer_access_easy_and_access_strict_each_name_a_recovery_that_works(self):
+        for which in ("panel", "chat"):
+            for run in ("installer", "easy", "easy --stdin", "strict"):
+                with self.subTest(store=which, run=run):
+                    mode = "strict" if run == "strict" else "easy"
+                    path = self.damaged(which, mode)
+                    if run == "installer":
+                        result = self.easy_step()
+                    elif run == "easy":
+                        result = self.access("easy")
+                    elif run == "easy --stdin":
+                        result = self.access("easy", "--stdin", stdin="harbour7\n")
+                    else:
+                        result = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
+                    self.assert_recovery_named(path, *result)
+                    self.recover(path, mode)
+
+    def test_the_strict_installer_step_names_it_too(self):
+        path = self.damaged("chat", "strict")
+        code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                                      f'vs_strict_access_step "{self.root}" "{self.data}"')
+        self.assert_recovery_named(path, code, output)
+
+    def test_deleting_is_not_offered_for_a_file_that_is_not_damaged(self):
+        self.damaged("panel")
+        self.panel.path.unlink()
+        os.mkdir(self.panel.path)
+        code, output = self.access("easy")
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("delete", output.lower())
+        self.assertNotIn("no boat code", output.lower())
+
+    def test_a_restart_that_fails_on_an_unfinished_switch_names_the_marker(self):
+        self.install_env(mode="easy")
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        marker = self.root / "config" / ".strict-signout-pending"
+        marker.touch()
+        code, output = self.access("easy", hooks="systemctl() { return 1; }")
+        self.assertNotEqual(code, 0, output)
+        self.assertTrue(marker.exists())
+        self.assertIn("marker is kept", output)
+        self.assertIn("then run: sudo vesselstackctl access easy", output)
+
+
+class StaleTemps(Boat):
+    def test_both_writers_temp_names_are_removed_and_nothing_else(self):
+        config = self.root / "config"
+        made = [Path(tempfile.mkstemp(prefix=f".{name}.", dir=config)[1])
+                for name in ("vesselstack.env", "boat-chat.env", "control-panel.env")]
+        stale = made + [config / ".vesselstack.env.AbC123", config / ".boat-chat.env.a_b3d9z_"]
+        keep = [config / name for name in (
+            ".vesselstack.env.abc1234", ".vesselstack.env.abcd12345", ".vesselstack.env.AbCd1234",
+            ".vesselstack.env.abcd-234", ".vesselstack.env.short", ".other.env.abcd1234", "vesselstack.env.abcd1234")]
+        for path in stale + keep:
+            path.touch()
+        link = config / ".control-panel.env.abcd1234"
+        link.symlink_to(keep[0])
+        code, output = self.run_shell(f'VESSELSTACK_ROOT="{self.root}"\n'
+                                      + shell_function(INSTALL, "remove_stale_env_temps")
+                                      + "remove_stale_env_temps")
+        self.assertEqual(code, 0, output)
+        self.assertEqual([p.name for p in stale if p.exists()], [])
+        self.assertEqual([p.name for p in keep if not p.exists()], [])
+        self.assertTrue(link.is_symlink())
 
 
 class LocalName(Boat):
