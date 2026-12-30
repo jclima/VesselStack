@@ -100,6 +100,8 @@ FUEL_HEAT = re.compile(
     r"|webasto|eberspacher|espar|wallas|planar|autoterm|dickinson|refleks|truma|airtronic|hydronic|thermotop|alde"
     r"|kabola|mikuni))+"
     r"(fire|fuell?ed|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
+# Fuels refused wherever they are in a word, so that "cabindieselheater" is too.
+FUEL_PARTS = ("diesel", "propane", "butane", "kerosene", "kerosine", "paraffin", "gasoline", "naturalgas")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
 OIL_HEAT = re.compile(r"oil(filled)?(fire|heat|htr|burner|burning|radiator|stove|furnace|boiler|warmer)"
                       r"|(heater|htr)oil")
@@ -283,16 +285,18 @@ def _words(text):
 
 
 def _unspaced(text):
-    """"D i e s e l" or "D-i-e-s-e-l" run together.  Screened beside the name as written, never in place of it."""
-    return re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _.-]+[A-Za-z](?![A-Za-z0-9])){2,}",
-                  lambda m: re.sub(r"[ _.-]+", "", m.group()), str(text))
+    """"D i e s e l" or "D-i-e-s-e-l" run together.  Screened beside the name as written, never in place of it.
+
+    First with one separator throughout, so that "B - L P G" gives "B - LPG", then with any."""
+    return [re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:%s[A-Za-z](?![A-Za-z0-9])){2,}" % between,
+                   lambda m: re.sub(r"[ _.-]+", "", m.group()), str(text)) for between in ("[ _]", "[ _.-]+")]
 
 
 def _refused_word(text):
     words, pairs = _words(text)
     if pairs & (EXACT | PAIR_ONLY):
         return True
-    if any(FUEL_HEAT.match(word) for word in words | pairs):
+    if any(FUEL_HEAT.match(word) or any(fuel in word for fuel in FUEL_PARTS) for word in words | pairs):
         return True
     for word in words:
         if word in EXACT:
@@ -353,7 +357,7 @@ def check_target(payload, target_state):
         raise Refused("refused_target", "That switch is a group.")
     names = [payload["target_entity"].split(".", 1)[1], str(attributes.get("friendly_name") or "")]
     _refuse_mixed(names)
-    names += [_unspaced(name) for name in names]
+    names += [form for name in names for form in _unspaced(name)]
     if any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
         raise Refused("refused_target", "VesselStack never automates that kind of load.")
     if payload["target_kind"] != "heater" and any(heater_like(name) for name in names + [payload["name"]]):
