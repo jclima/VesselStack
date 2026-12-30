@@ -51,6 +51,15 @@ boats stay strict). It trades security for convenience:
 - Public addresses are refused. That check does not protect against a proxy or tunnel on
   the boat computer that makes remote callers look local.
 
+Leaving easy sign-in signs every device of the Control Panel and Boat Chat out and cancels
+waiting pairing links, because they may have been sent unencrypted. This applies to `access strict`
+and to enabling Secure app access on an easy boat; if the activation then fails and the boat
+returns to easy sign-in, devices stay signed out and the boat code still signs you in.
+
+Enabling Secure app access does not replace a short boat code: it stays the Control Panel
+passphrase of the now strict boat until you change it with
+`sudo vesselstackctl passphrase set panel` (12 or more characters).
+
 Choose strict mode (`sudo vesselstackctl access strict`, then
 `sudo vesselstackctl panel-access local`) on a network you do not trust, and use an SSH
 tunnel, Secure app access or a trusted encrypted VPN. Strict mode listens on the boat

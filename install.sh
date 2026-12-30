@@ -387,6 +387,8 @@ access_stop() {
 : "${VESSELSTACK_ACCESS_MODE:=}"
 ACCESS_UPGRADE=0
 ACCESS_NEW=1
+ACCESS_TO_STRICT=0
+installed_access_mode=
 if [ -e "$VESSELSTACK_ROOT/config/vesselstack.env" ] || [ -L "$VESSELSTACK_ROOT/config/vesselstack.env" ]; then
     ACCESS_NEW=0
     [ -f "$VESSELSTACK_ROOT/config/vesselstack.env" ] || access_stop
@@ -404,6 +406,8 @@ elif [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
     VESSELSTACK_ACCESS_MODE=easy
 fi
 [ "${SECURE_APP_ACCESS:-false}" != true ] || VESSELSTACK_ACCESS_MODE=strict
+# Sign-ins made under easy sign-in (plain HTTP, 180 days) must not outlive it.
+[ "$installed_access_mode" != easy ] || [ "$VESSELSTACK_ACCESS_MODE" != strict ] || ACCESS_TO_STRICT=1
 if [ -z "${CONTROL_PANEL_HOST:-}" ]; then
     CONTROL_PANEL_HOST=127.0.0.1
     if [ "$ACCESS_NEW" = 1 ] && [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then CONTROL_PANEL_HOST=0.0.0.0; fi
@@ -2860,6 +2864,9 @@ while IFS= read -r key; do
 done <<< "$env_keys_text"
 # Same flush pattern as the recovery conf below: file before the rename, directory entry after it.
 sync -- "$vs_env_tmp" 2>/dev/null || sync
+# Recorded before the mode is: a run that stops after this rename reads "strict" next time, and the late
+# strict step still has to sign the easy devices out.
+[ "$ACCESS_TO_STRICT" != 1 ] || : > "$VESSELSTACK_ROOT/config/.strict-signout-pending"
 mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"
 sync -- "$VESSELSTACK_ROOT/config" 2>/dev/null || sync
 # Optional Node-RED: data directory, settings.js (only when absent) and the root-only nodered.env

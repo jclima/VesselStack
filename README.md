@@ -250,6 +250,14 @@ and Boat Chat both follow the mode.
   passphrase, a new one needs at least 12 characters, and the boat code stops
   opening Boat Chat. Use the Boat Chat access code or passphrase there. Secure
   app access moves both services to HTTPS, so plain HTTP bookmarks stop working.
+  A boat that leaves easy sign-in this way signs every device of both services
+  out and cancels waiting pairing links, as `access strict` does; reruns and
+  updates of a strict boat do not. If activation fails and the boat returns to
+  easy, devices stay signed out and the boat code still signs you in. If the
+  sign-out itself fails, the installer warns, prints the command, and repeats it
+  on its next run (marker `config/.strict-signout-pending`).
+  **Verify:** after enabling, a previously signed-in phone asks you to sign in,
+  and `sudo vesselstackctl devices list panel` shows no older device.
 - **If the sign-in records cannot be read** the Control Panel and Boat Chat
   answer 503 and the browser keeps its sign-in. Check the drive, then reload.
 - **Your boat's address:** Home shows the address to bookmark (the `.local` name

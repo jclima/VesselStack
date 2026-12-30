@@ -10,6 +10,8 @@ vs_easy_access_step() {
     local helper="$root/common/vesselstack_authctl.py"
     local -a run=(env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=easy
                   VS_PANEL_HOST="$host" VS_PANEL_PORT="$port" python3 -I -B "$helper")
+    # Easy again (a rolled-back activation): a sign-out still waiting for strict no longer applies.
+    rm -f -- "$root/config/.strict-signout-pending"
     "${run[@]}" passphrase sync boat </dev/null \
         || echo "WARNING: Boat Chat did not get the boat code. Run: sudo vesselstackctl access easy" >&2
     if [ "$upgrade" = 1 ]; then
@@ -36,9 +38,26 @@ vs_easy_access_step() {
 }
 
 # vs_strict_access_step ROOT DATA
-# A strict boat keeps no copy of the Control Panel's passphrase hash in Boat Chat. Never fails the installation.
+# A strict boat keeps no copy of the Control Panel's passphrase hash in Boat Chat. A boat that has just left
+# easy sign-in (install.sh left the marker) also signs out every device and cancels every pairing link, as
+# `vesselstackctl access strict` does; the passphrase and the long tokens stay. A sign-out that fails keeps
+# the marker, so the next run repeats it. Never fails the installation.
 vs_strict_access_step() {
-    local root=$1 data=$2
+    local root=$1 data=$2 scope failed=0
+    local marker="$root/config/.strict-signout-pending"
+    if [ -e "$marker" ]; then
+        for scope in panel chat; do
+            if [ "$scope" = chat ] && [ ! -d "$data/boat-chat" ]; then continue; fi
+            env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
+                python3 -I -B "$root/common/vesselstack_authctl.py" devices revoke-all "$scope" </dev/null >/dev/null || {
+                echo "WARNING: devices were NOT all signed out. Run: sudo vesselstackctl devices revoke-all $scope" >&2
+                failed=1; }
+        done
+        if [ "$failed" -eq 0 ]; then
+            rm -f -- "$marker"
+            echo "SIGN-IN CHANGED: this boat now uses strict sign-in, and every device was signed out. Sign in again with the Control Panel passphrase (your boat code, until you change it)."
+        fi
+    fi
     env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE=strict \
         python3 -I -B "$root/common/vesselstack_authctl.py" passphrase sync boat </dev/null \
         || echo "WARNING: Boat Chat still holds the boat code. Run: sudo vesselstackctl passphrase sync boat" >&2

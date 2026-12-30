@@ -88,7 +88,8 @@ sudo vesselstackctl access easy           # back again; --dry-run shows the chan
 
 `access strict` does not change the address the panel listens on. `access easy` is
 refused while Secure app access is on. Turning Secure app access on switches an easy
-boat to strict mode, and the screen says so first.
+boat to strict mode, and the screen says so first. It also signs every device of the
+Control Panel and Boat Chat out and cancels waiting pairing links.
 
 ### Updating an existing boat
 

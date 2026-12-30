@@ -31,6 +31,9 @@ Semantic Versioning.
   mode change leaves every settings file as it was. 198.18.0.0/15 counts as private.
 - Enabling Secure app access from an easy boat says on screen that it switches
   to strict sign-in.
+- Leaving easy sign-in by enabling Secure app access signs every device of the
+  Control Panel and Boat Chat out and cancels waiting pairing links, as
+  `access strict` does.
 - Home shows **Your boat's address**: the address to bookmark, a QR code of the
   address only, and an Add to Home Screen hint.
 - The installer tries to install `avahi-daemon` so the `.local` name works. It

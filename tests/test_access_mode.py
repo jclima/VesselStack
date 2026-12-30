@@ -329,6 +329,93 @@ class StrictKeepsNoCopy(Boat):
         self.assertIn("removed from Boat Chat", output)
 
 
+class LeavingEasySignsEveryoneOut(Boat):
+    def resolved(self, **given):
+        script = (f'SCRIPT_DIR="{ROOT}"; VESSELSTACK_ROOT="{self.root}"\n' + ACCESS_BLOCK +
+                  '\necho "RESULT $ACCESS_TO_STRICT"')
+        code, output = self.run_shell(script, env=given)
+        self.assertEqual(code, 0, output)
+        return output.rsplit("RESULT ", 1)[1].strip()
+
+    def signed_in(self):
+        self.panel.set_passphrase(OLD_PASSPHRASE)
+        self.chat.set_owner_hash(self.panel.current_hash())
+        for store in (self.panel, self.chat):
+            store.create_device("Fictional phone", True)
+            store.create_pairing()
+        self.marker = self.root / "config" / ".strict-signout-pending"
+        self.marker.touch()
+
+    def strict_step(self):
+        code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                                      f'vs_strict_access_step "{self.root}" "{self.data}"')
+        self.assertEqual(code, 0, output)
+        return output
+
+    def left(self, store):
+        return len(store.list_devices()), store.pending_pairings()
+
+    def test_only_a_boat_that_was_easy_is_a_transition(self):
+        self.assertEqual(self.resolved(SECURE_APP_ACCESS="true", ACCESS_TO_STRICT="1"), "0", "new install")
+        for mode, secure, expected in (("easy", "true", "1"), ("easy", "false", "0"),
+                                       ("strict", "true", "0"), (None, "true", "0")):
+            self.install_env(mode=mode)
+            self.assertEqual(self.resolved(SECURE_APP_ACCESS=secure, ACCESS_TO_STRICT="1"), expected, (mode, secure))
+        self.install_env(mode="strict")
+        self.assertEqual(self.resolved(VESSELSTACK_ACCESS_ROLLBACK="1", VESSELSTACK_ACCESS_MODE="easy"), "0")
+
+    def test_the_marker_is_recorded_before_the_mode_is(self):
+        self.assertLess(INSTALL.index(': > "$VESSELSTACK_ROOT/config/.strict-signout-pending"'),
+                        INSTALL.index('mv -f -- "$vs_env_tmp" "$VESSELSTACK_ROOT/config/vesselstack.env"'))
+
+    def test_devices_and_links_go_and_the_passphrase_stays(self):
+        self.install_env(mode="strict")
+        self.signed_in()
+        self.assertIn("every device was signed out", self.strict_step())
+        self.assertEqual((self.left(self.panel), self.left(self.chat)), ((0, 0), (0, 0)))
+        self.assertTrue(self.panel.check_passphrase(OLD_PASSPHRASE))
+        self.assertFalse(self.marker.exists())
+        self.panel.create_device("Fictional laptop", True)
+        self.strict_step()  # a later strict run keeps the new sign-in
+        self.assertEqual(len(self.panel.list_devices()), 1)
+
+    def test_a_failed_sign_out_is_repeated_by_the_next_run(self):
+        self.install_env(mode="strict")
+        self.signed_in()
+        saved = self.chat.path.read_bytes()
+        self.chat.path.write_bytes(b"not a sign-in store")
+        output = self.strict_step()
+        self.assertIn("sudo vesselstackctl devices revoke-all chat", output)
+        self.assertEqual(self.left(self.panel), (0, 0))
+        self.assertTrue(self.marker.exists())
+        self.chat.path.write_bytes(saved)
+        self.strict_step()
+        self.assertEqual(self.left(self.chat), (0, 0))
+        self.assertFalse(self.marker.exists())
+
+    def test_a_boat_without_boat_chat_still_finishes(self):
+        self.install_env(mode="strict")
+        self.panel.create_device("Fictional phone", True)
+        (self.data / "boat-chat").rmdir()
+        marker = self.root / "config" / ".strict-signout-pending"
+        marker.touch()
+        self.strict_step()
+        self.assertEqual(self.left(self.panel), (0, 0))
+        self.assertFalse(marker.exists())
+
+    def test_after_a_rollback_to_easy_the_boat_code_signs_the_owner_in(self):
+        self.install_env(mode="strict")
+        self.signed_in()
+        self.strict_step()
+        self.marker.touch()  # as left by a run that stopped before its sign-out
+        code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
+                                      f'vs_easy_access_step "{self.root}" "{self.data}" 0 127.0.0.1 8780')
+        self.assertEqual(code, 0, output)
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.panel.check_passphrase(OLD_PASSPHRASE))
+        self.assertTrue(auth.verify_passphrase(OLD_PASSPHRASE, self.chat.owner_hash()))
+
+
 class AccessCommand(Boat):
     def access(self, *args, mode="easy", stdin="", secure="false", tty=False):
         script = "\n".join([

@@ -77,7 +77,7 @@ const escapeHtml = (value) => String(value ?? "")
 const signedIn = () => Boolean(state.token || state.device);
 const easy = () => state.accessMode === "easy";
 const EASY_LOCKED_HELP = "Sign in with your boat code on the boat network, or use the boat computer.";
-const STRICT_SWITCH_NOTE = "Enabling this also switches your boat to strict sign-in. Your boat code still opens the Control Panel as its passphrase, and a new passphrase must have at least 12 characters. The boat code stops opening Boat Chat, so use the Boat Chat access code or passphrase there. Your current bookmarks stop working; use the secure address.";
+const STRICT_SWITCH_NOTE = "Enabling this also switches your boat to strict sign-in. Your boat code still opens the Control Panel as its passphrase, and a new passphrase must have at least 12 characters. The boat code stops opening Boat Chat, so use the Boat Chat access code or passphrase there. Every device, this one included, is signed out of the Control Panel and Boat Chat. Your current bookmarks stop working; use the secure address.";
 const UNENCRYPTED_NOTE = "Easy sign-in is not encrypted: what you type and download here travels in the clear over boat Wi-Fi.";
 
 // This key is deliberately not part of state, storage, operation history, or

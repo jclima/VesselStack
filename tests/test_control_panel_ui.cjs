@@ -2821,6 +2821,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     ui.state.secureAccess.data = secure; ui.state.secureAccess.error = ''; ui.state.accessMode = 'easy';
     ui.renderSecureAccess();
     assert.match(node('#secure-access-root').innerHTML, /switches your boat to strict sign-in/);
+    assert.match(node('#secure-access-root').innerHTML, /Every device, this one included, is signed out/);
     ui.state.accessMode = 'strict'; ui.renderSecureAccess();
     assert.doesNotMatch(node('#secure-access-root').innerHTML, /strict sign-in/);
     ui.state.secureAccess.data = null; ui.state.accessMode = 'easy';
