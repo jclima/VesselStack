@@ -1621,7 +1621,7 @@ MCP_STATE_DIR="$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp"
 MCP_SERVE_RECORD="$SYSTEM_ROOT/var/lib/vesselstack/agent-mcp-serve"
 MCP_CHAT_UNIT="$SYSTEMD_DIR/vesselstack-chat.service"
 MCP_TOOLS_SOCKET="$SYSTEM_ROOT/run/vesselstack-agent-tools/tools.sock"
-MCP_WAIT_SECONDS=30
+MCP_WAIT_SECONDS=${VESSELSTACK_AGENT_MCP_WAIT:-30}
 
 mcp_admin() { python3 -I -B "$ROOT/agent-mcp/mcp_admin.py" "$@"; }
 
@@ -1977,7 +1977,8 @@ mcp_enable() {
     if [ -f "$MCP_STORE_DIR/hosts" ] && [ ! -L "$MCP_STORE_DIR/hosts" ]; then
         IFS= read -r old_hosts < "$MCP_STORE_DIR/hosts" || true
     fi
-    mcp_port_free || { echo "Nothing was changed." >&2; return 1; }
+    # A running adapter is the one holding the port (it stops when it cannot listen).
+    [ "$old_active" -eq 1 ] || mcp_port_free || { echo "Nothing was changed." >&2; return 1; }
     if [ "$local_only" -eq 0 ]; then
         command -v tailscale >/dev/null 2>&1 || {
             echo "Tailscale is not installed. Run: sudo vesselstackctl remote enable, or use --local (this computer only). Nothing was changed." >&2; return 1; }
@@ -2149,6 +2150,7 @@ mcp_client_command() {
         esac
     done
     [ -f "$ROOT/agent-mcp/mcp_admin.py" ] || { mcp_refuse "$json" not_installed "Connected apps are not installed. Rerun the installer."; return 1; }
+    [ ! -L "$MCP_STORE_DIR" ] || { mcp_refuse "$json" damaged "The list of connected apps is behind a symbolic link; it was not followed."; return 3; }
     if [ "$action" = add ] && ! mcp_on; then
         mcp_refuse "$json" off "Connected apps are off. First run: sudo vesselstackctl agent-mcp enable"
         return 1

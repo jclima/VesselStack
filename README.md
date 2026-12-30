@@ -874,7 +874,8 @@ sudo vesselstackctl agent-mcp disable
 - **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.
 - **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
   `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted
-  folder, and exits non-zero if something could not be removed.
+  folder, and exits non-zero if something could not be removed. `agent client` commands do not follow a symlinked
+  store either.
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
   `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
   group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of connected apps. Nothing new is downloaded.
@@ -891,7 +892,8 @@ sudo vesselstackctl agent-mcp disable
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
   running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`, and
-  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container.
+  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network. It uses the real
+  controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
   remove the handler with `sudo tailscale serve --https=8791 off` and the service with
   `sudo systemctl disable --now vesselstack-agent-mcp`.

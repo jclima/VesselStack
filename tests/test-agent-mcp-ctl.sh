@@ -1,0 +1,413 @@
+#!/bin/bash
+# vesselstackctl agent-mcp and agent client, with the real controller, helper and adapter and a fake
+# systemctl, tailscale and docker. It writes real system paths (/opt, /etc, /var/lib), so it runs only as
+# root in a disposable container with no network:
+#   docker run --rm --network none -v "$PWD:/src:ro" IMAGE bash /src/tests/test-agent-mcp-ctl.sh
+set -euo pipefail
+export VESSELSTACK_NONINTERACTIVE=true PYTHONDONTWRITEBYTECODE=1
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ ! -f /.dockerenv ] || [ "$(id -u)" -ne 0 ] || [ -e /opt/vesselstack ]; then
+    echo "SKIP: needs root in a disposable container" >&2
+    exit 0
+fi
+
+ROOT=/opt/vesselstack
+DATA=/opt/vesselstack-data
+UNITS=/etc/systemd/system
+STORE=/var/lib/vesselstack-agent-mcp-clients
+STATE=/var/lib/vesselstack-agent-mcp
+RECORD=/var/lib/vesselstack/agent-mcp-serve
+T=$(mktemp -d)
+export FAKE=$T/fake
+LOG=$FAKE/calls.log
+BIN=$T/bin
+mkdir -p "$FAKE/active" "$FAKE/enabled" "$BIN"
+
+fail() { echo "FAIL: $*" >&2; [ ! -f "$T/out" ] || sed 's/^/    | /' "$T/out" >&2; exit 1; }
+
+cat > "$BIN/systemctl" <<'EOT'
+#!/usr/bin/env python3
+import os, signal, socket, subprocess, sys, time
+fake = os.environ["FAKE"]
+args = sys.argv[1:]
+open(fake + "/calls.log", "a").write("systemctl %s\n" % " ".join(args))
+words = [a for a in args if not a.startswith("-")]
+verb = words[0] if words else ""
+if verb == "show":
+    unit = words[-1]
+    if "LoadState" in args:
+        print("loaded" if os.path.exists("/etc/systemd/system/" + unit) else "not-found")
+    sys.exit(0)
+units = words[1:]
+step = "%s %s" % (verb, " ".join(units))
+
+def once(name):
+    path = "%s/did-%s" % (fake, name)
+    if os.path.exists(path):
+        return False
+    open(path, "w").close()
+    return True
+
+wanted = os.environ.get("FAKE_SIGNAL", "")
+if wanted and wanted.rsplit(":", 1)[0] == step.strip() and once("signal"):
+    os.kill(os.getppid(), getattr(signal, "SIG" + wanted.rsplit(":", 1)[1]))
+    time.sleep(0.2)
+if os.environ.get("FAKE_FAIL") == step.strip() and once("fail"):
+    sys.exit(1)
+
+def stop_adapter():
+    try:
+        pid = int(open(fake + "/adapter.pid").read())
+        os.kill(pid, signal.SIGKILL)
+        os.unlink(fake + "/adapter.pid")
+        time.sleep(0.2)
+    except (OSError, ValueError):
+        pass
+
+def start(unit):
+    open("%s/active/%s" % (fake, unit), "w").close()
+    if unit == "vesselstack-chat.service":
+        path = "/run/vesselstack-agent-tools/tools.sock"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            os.unlink(path)
+        line = open("/etc/systemd/system/" + unit).read()
+        if "BOAT_CHAT_AGENT_MCP=off" not in line and not os.environ.get("FAKE_NO_SOCKET"):
+            socket.socket(socket.AF_UNIX).bind(path)
+    if unit == "vesselstack-agent-mcp.service" and not os.environ.get("FAKE_NO_ADAPTER"):
+        stop_adapter()
+        env = dict(os.environ, AGENT_MCP_CHAT_UID="1000", STATE_DIRECTORY="/var/lib/vesselstack-agent-mcp")
+        os.makedirs(env["STATE_DIRECTORY"], exist_ok=True)
+        log = open(fake + "/adapter.log", "a")
+        child = subprocess.Popen(["python3", "-B", "/opt/vesselstack/agent-mcp/server.py"], env=env,
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        open(fake + "/adapter.pid", "w").write(str(child.pid))
+        time.sleep(0.5)
+
+def stop(unit):
+    if os.path.exists("%s/active/%s" % (fake, unit)):
+        os.unlink("%s/active/%s" % (fake, unit))
+    if unit == "vesselstack-agent-mcp.service":
+        stop_adapter()
+
+for unit in units:
+    flag = "%s/enabled/%s" % (fake, unit)
+    if verb == "is-active":
+        sys.exit(0 if os.path.exists("%s/active/%s" % (fake, unit)) else 3)
+    if verb == "is-enabled":
+        sys.exit(0 if os.path.exists(flag) else 1)
+    if verb == "is-failed":
+        sys.exit(1)
+    if verb in ("start", "restart"):
+        start(unit)
+    if verb == "stop":
+        stop(unit)
+    if verb == "enable":
+        open(flag, "w").close()
+    if verb == "disable":
+        if os.path.exists(flag):
+            os.unlink(flag)
+        if "--now" in args:
+            stop(unit)
+EOT
+
+cat > "$BIN/tailscale" <<'EOT'
+#!/usr/bin/env python3
+import json, os, signal, sys, time
+fake = os.environ["FAKE"]
+args = sys.argv[1:]
+open(fake + "/calls.log", "a").write("tailscale %s\n" % " ".join(args))
+path = fake + "/serve.json"
+if args[:2] == ["status", "--json"]:
+    print(json.dumps({"BackendState": os.environ.get("FAKE_TS_STATE", "Running"),
+                      "Self": {"DNSName": "boat.example-tailnet.ts.net.", "Online": True},
+                      "TailscaleIPs": ["100.64.0.1"]}))
+    sys.exit(0)
+if args[:1] != ["serve"]:
+    sys.exit(0)
+if args[1:] == ["status", "--json"]:
+    sys.stdout.write(open(path).read() if os.path.exists(path) else "{}")
+    sys.exit(0)
+config = json.load(open(path)) if os.path.exists(path) else {}
+if "--bg" in args:
+    if os.environ.get("FAKE_TS_FAIL"):
+        sys.exit(1)
+    port = args[2].split("=")[1]
+    config.setdefault("TCP", {})[port] = {"HTTPS": True}
+    config.setdefault("Web", {})["boat.example-tailnet.ts.net:" + port] = {"Handlers": {"/": {"Proxy": args[3]}}}
+elif args[-1] == "off":
+    port = args[1].split("=")[1]
+    config.get("TCP", {}).pop(port, None)
+    config.get("Web", {}).pop("boat.example-tailnet.ts.net:" + port, None)
+    config = {k: v for k, v in config.items() if v}
+json.dump(config, open(path, "w"))
+if "--bg" in args:
+    if os.environ.get("FAKE_TS_BREAK_RECORD"):
+        os.makedirs("/var/lib/vesselstack/agent-mcp-serve/x", exist_ok=True)
+    wanted = os.environ.get("FAKE_SIGNAL", "")
+    if wanted.startswith("serve:") and not os.path.exists(fake + "/did-signal"):
+        open(fake + "/did-signal", "w").close()
+        pid = os.getpid()
+        while pid > 1:
+            pid = int(open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[1])
+            command = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+            if any(part.endswith(b"vesselstackctl") for part in command[:2]):
+                os.kill(pid, getattr(signal, "SIG" + wanted.split(":")[1]))
+                break
+EOT
+printf '#!/bin/bash\nexit 0\n' > "$BIN/docker"
+chmod +x "$BIN"/*
+export PATH="$BIN:$PATH" VESSELSTACK_AGENT_MCP_WAIT=4
+
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vesselstack-agent
+AGENT_GID=$(id -g vesselstack-agent)
+
+install_boat() {
+    mkdir -p "$ROOT/config" "$ROOT/installer" "$DATA/boat-chat" "$UNITS"
+    cp -r "$REPO_ROOT/common" "$REPO_ROOT/agent-mcp" "$ROOT/"
+    cp -r "$REPO_ROOT/scripts" "$REPO_ROOT/common" "$ROOT/installer/"
+    cat > "$ROOT/config/vesselstack.env" <<EOT
+VESSELSTACK_ROOT=$ROOT
+VESSELSTACK_DATA=$DATA
+VESSELSTACK_USER=root
+BOAT_NAME='Example Boat'
+CONTROL_PANEL_HOST=127.0.0.1
+CONTROL_PANEL_PORT=8780
+AGENT_MCP_MODE="off"
+EOT
+    printf 'CONTROL_PANEL_HOST=127.0.0.1\nCONTROL_PANEL_PORT=8780\n' > "$ROOT/config/control-panel.env"
+    printf 'BOAT_CHAT_HOST=127.0.0.1\nBOAT_CHAT_PORT=8765\nBOAT_CHAT_AGENT_TOOLS=propose\n' > "$ROOT/config/boat-chat.env"
+    chmod 0600 "$ROOT"/config/*.env
+    sed -e "s|@VESSELSTACK_USER@|root|g" -e "s|@VESSELSTACK_ROOT@|$ROOT|g" -e "s|@VESSELSTACK_DATA@|$DATA|g" \
+        -e "s|@AGENT_UID@|$AGENT_GID|g" -e "s|@AGENT_MCP_MODE@|off|g" \
+        "$REPO_ROOT/systemd/vesselstack-chat.service.in" > "$UNITS/vesselstack-chat.service"
+    sed -e "s|@VESSELSTACK_ROOT@|$ROOT|g" -e "s|@VESSELSTACK_DATA@|$DATA|g" -e "s|@CHAT_UID@|1000|g" \
+        "$REPO_ROOT/systemd/vesselstack-agent-mcp.service.in" > "$UNITS/vesselstack-agent-mcp.service"
+    install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+    : > "$FAKE/active/vesselstack-chat.service"
+}
+install_boat
+
+ctl() { "$REPO_ROOT/scripts/vesselstackctl" "$@" > "$T/out" 2>&1; }
+run() { rm -f "$FAKE"/did-*; ctl "$@"; }
+ok() { run "$@" || fail "expected success: $*"; }
+refused() { if run "$@"; then fail "expected refusal: $*"; fi; }
+said() { grep -q -- "$1" "$T/out" || fail "missing message: $1"; }
+unsaid() { if grep -q -- "$1" "$T/out"; then fail "unexpected message: $1"; fi; }
+mode() { sed -n 's/^AGENT_MCP_MODE=//p' "$ROOT/config/vesselstack.env" | tr -d '"'; }
+line() { sed -n 's/^Environment=BOAT_CHAT_AGENT_MCP=//p' "$UNITS/vesselstack-chat.service"; }
+serve() { cat "$FAKE/serve.json" 2>/dev/null || echo '{}'; }
+field() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$T/out" "$1"; }
+changed() { grep -c -E 'tailscale serve (--bg|--https=[0-9]+ off|reset)|tailscale funnel' "$LOG" || true; }
+# HTTP status of an initialize request to the running adapter with TOKEN, under the tailnet host name. No Boat
+# Chat answers in this test, so an accepted key gets 503 and a refused one 401.
+http() {
+    curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST http://127.0.0.1:8791/mcp \
+        -H 'Host: boat.example-tailnet.ts.net:8791' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+        -H "Authorization: Bearer $1" \
+        -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' || true
+}
+assert_off() {
+    [ "$(mode)" = off ] || fail "$1: mode is $(mode)"
+    [ "$(line)" = off ] || fail "$1: chat unit says $(line)"
+    [ ! -e "$FAKE/active/vesselstack-agent-mcp.service" ] || fail "$1: adapter active"
+    [ ! -e "$FAKE/enabled/vesselstack-agent-mcp.service" ] || fail "$1: adapter enabled"
+    [ "$(serve)" = '{}' ] || fail "$1: still serving $(serve)"
+    [ ! -f "$RECORD" ] || fail "$1: record left"
+    [ ! -f "$STORE/hosts" ] || fail "$1: hosts left"
+}
+
+# Off: status has the whole shape, add is refused, disable without a record runs no tailscale serve.
+ok agent-mcp status --json
+python3 -I - "$T/out" <<'PY' || fail "status shape"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d == {"ok": True, "mode": "off", "lookups": "propose", "effective": "off", "service": "inactive",
+             "published": False, "local": False, "address": None, "clients": [], "problem": None}, d
+PY
+refused agent client add laptop --json
+[ "$(field code)" = '"off"' ] || fail "add while off"
+ok agent client list
+ok agent client list --json
+ok agent client revoke --all
+: > "$LOG"
+ok agent-mcp disable
+if grep -q 'tailscale serve' "$LOG"; then fail "disable without a record ran tailscale serve"; fi
+echo "ok - off"
+
+# Anything else on 8791 is refused and left byte for byte; so are an unreadable status and a stopped tailnet.
+for foreign in \
+    '{"TCP":{"8791":{"HTTPS":true}},"Web":{"boat.example-tailnet.ts.net:8791":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9999"}}}}}' \
+    '{"TCP":{"8791":{"TCPForward":"127.0.0.1:22"}}}' \
+    '{"AllowFunnel":{"boat.example-tailnet.ts.net:8791":true}}' \
+    '{"Foreground":{"abc":{"TCP":{"8791":{"HTTPS":true}}}}}' \
+    '{"TCP":{"8791":{"HTTPS":true}},"Web":{"boat.example-tailnet.ts.net:8791":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8791"}}}}}' \
+    'not json'; do
+    printf '%s\n' "$foreign" > "$FAKE/serve.json"
+    cp "$FAKE/serve.json" "$T/foreign"
+    : > "$LOG"
+    refused agent-mcp enable
+    said "Nothing was changed"
+    cmp -s "$T/foreign" "$FAKE/serve.json" || fail "a foreign handler was changed"
+    [ "$(changed)" -eq 0 ] || fail "enable ran a serve change over: $foreign"
+    ok agent-mcp disable
+    cmp -s "$T/foreign" "$FAKE/serve.json" || fail "disable changed a foreign handler"
+    [ "$(mode)" = off ] || fail "refused enable changed the mode"
+done
+rm -f "$FAKE/serve.json"
+FAKE_TS_STATE=NeedsLogin refused agent-mcp enable
+assert_off "tailnet down"
+python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",8791)); s.listen(); time.sleep(60)' &
+squatter=$!
+sleep 1
+refused agent-mcp enable
+said "Port 8791"
+kill "$squatter"; wait "$squatter" 2>/dev/null || true
+assert_off "port taken"
+echo "ok - refusals"
+
+# A failure at every step, then an interrupt, undoes everything.
+for inject in FAKE_FAIL=daemon-reload 'FAKE_FAIL=restart vesselstack-chat.service' FAKE_NO_SOCKET=1 \
+    'FAKE_FAIL=enable vesselstack-agent-mcp.service' 'FAKE_FAIL=restart vesselstack-agent-mcp.service' \
+    FAKE_NO_ADAPTER=1 HOSTS=1 FAKE_TS_FAIL=1 FAKE_TS_BREAK_RECORD=1 \
+    'FAKE_SIGNAL=restart vesselstack-chat.service:TERM' 'FAKE_SIGNAL=restart vesselstack-chat.service:INT' \
+    'FAKE_SIGNAL=restart vesselstack-agent-mcp.service:HUP' FAKE_SIGNAL=serve:TERM FAKE_SIGNAL=serve:INT FAKE_SIGNAL=serve:HUP; do
+    rm -f "$FAKE"/did-*
+    [ "$inject" != HOSTS=1 ] || mkdir -p "$STORE/hosts/x"
+    if env "$inject" "$REPO_ROOT/scripts/vesselstackctl" agent-mcp enable > "$T/out" 2>&1; then fail "enable survived $inject"; fi
+    said "NOT turned on"
+    if [ "$inject" = FAKE_TS_BREAK_RECORD=1 ] || [ "$inject" = HOSTS=1 ]; then
+        # The thing in the way cannot be removed by the rollback either: it says so.
+        said "could not be put back completely"
+        rm -rf "${RECORD:?}" "${STORE:?}/hosts"
+        [ "$(serve)" = '{}' ] || fail "$inject: handler left"
+    else
+        said "Nothing was changed"
+    fi
+    assert_off "$inject"
+done
+echo "ok - rollback"
+
+# Enable, give an app a key, and use it against the real adapter.
+ok agent-mcp enable
+said "What leaves the boat"
+said "Boat lookups"
+said "https://boat.example-tailnet.ts.net:8791/mcp"
+[ "$(mode)" = read ] && [ "$(line)" = read ] || fail "mode after enable"
+[ "$(cat "$STORE/hosts")" = boat.example-tailnet.ts.net:8791 ] || fail "hosts"
+[ "$(stat -c '%a %U %G' "$STORE/hosts")" = '640 root vesselstack-agent' ] || fail "hosts mode"
+[ "$(cat "$RECORD")" = boat.example-tailnet.ts.net:8791 ] || fail "record"
+[ "$(stat -c '%a %U %G' "$RECORD")" = '600 root root' ] || fail "record mode"
+[ -e "$FAKE/enabled/vesselstack-agent-mcp.service" ] || fail "not enabled at boot"
+: > "$T/all-output"
+ok agent client add laptop
+token=$(grep -o '^vsmcp_[0-9a-f]\{8\}_[A-Za-z0-9_-]*$' "$T/out")
+[ "$(grep -c "$token" "$T/out")" -eq 1 ] || fail "token not printed exactly once"
+said 'read -rs VESSELSTACK_MCP_TOKEN && export VESSELSTACK_MCP_TOKEN'
+# shellcheck disable=SC2016  # the variable is printed as is, for the owner's computer to expand
+said "claude mcp add --transport http --scope user vesselstack https://boat.example-tailnet.ts.net:8791/mcp --header 'Authorization: Bearer \${VESSELSTACK_MCP_TOKEN}'"
+said "codex mcp add vesselstack --url https://boat.example-tailnet.ts.net:8791/mcp --bearer-token-env-var VESSELSTACK_MCP_TOKEN"
+[ "$(http "$token")" = 503 ] || fail "the new token was not accepted: $(http "$token")"
+ok agent-mcp status --json
+[ "$(field published)" = true ] && [ "$(field service)" = '"active"' ] && [ "$(field problem)" = null ] || fail "status when on"
+cat "$T/out" >> "$T/all-output"
+ok agent client list --json
+cat "$T/out" >> "$T/all-output"
+ok agent-mcp status
+said "Apps with a working key: laptop"
+cat "$T/out" >> "$T/all-output"
+if grep -rq -- "${token##*_}" "$T/all-output" "$LOG" "$FAKE/adapter.log" /var/lib/vesselstack* "$ROOT" "$DATA" "$UNITS"; then
+    fail "the token was kept or repeated somewhere"
+fi
+ok agent client add phone --days 30 --json
+[ "$(field ok)" = true ] || fail "add --json"
+ok agent client revoke phone
+refused agent client revoke nobody --json
+[ "$(field code)" = '"not_found"' ] || fail "revoke code"
+rc=0; run agent client add || rc=$?
+[ "$rc" -eq 2 ] || fail "usage exit was $rc"
+echo "ok - on, key accepted"
+
+# Switching modes keeps the key; a failed switch keeps the mode it had.
+FAKE_FAIL='restart vesselstack-chat.service' refused agent-mcp enable --propose
+said "Nothing was changed: connected apps are on (read)"
+[ "$(mode)" = read ] && [ "$(line)" = read ] && [ "$(cat "$RECORD")" = boat.example-tailnet.ts.net:8791 ] || fail "failed switch"
+[ "$(http "$token")" = 503 ] || fail "failed switch lost access"
+ok agent-mcp enable --propose
+[ "$(mode)" = propose ] && [ "$(line)" = propose ] || fail "propose"
+FAKE_SIGNAL='restart vesselstack-agent-mcp.service:TERM' refused agent-mcp enable --local
+[ "$(mode)" = propose ] && [ -f "$RECORD" ] && [ "$(serve)" != '{}' ] || fail "interrupted switch to local"
+ok agent-mcp enable --local
+[ "$(serve)" = '{}' ] && [ ! -f "$RECORD" ] && [ ! -f "$STORE/hosts" ] || fail "local still published"
+ok agent-mcp status --json
+[ "$(field local)" = true ] && [ "$(field address)" = '"http://127.0.0.1:8791/mcp"' ] || fail "local status"
+ok agent-mcp enable
+sed -i 's/^BOAT_CHAT_AGENT_TOOLS=.*/BOAT_CHAT_AGENT_TOOLS=off/' "$ROOT/config/boat-chat.env"
+ok agent-mcp enable
+said "Boat lookups is OFF"
+ok agent-mcp status --json
+[ "$(field effective)" = '"off"' ] || fail "effective with lookups off"
+printf 'BOAT_CHAT_AGENT_TOOLS=read\n' > "$DATA/boat-chat/boat-chat.env"
+ok agent-mcp status --json
+[ "$(field lookups)" = '"read"' ] || fail "saved lookups setting ignored"
+echo "ok - switching"
+
+# remote disable removes our handler only; disable keeps the keys; enable brings them back.
+ok remote disable
+[ "$(serve)" = '{}' ] && [ ! -f "$RECORD" ] || fail "remote disable left the handler"
+ok agent-mcp enable
+ok agent-mcp disable
+assert_off disable
+ok agent-mcp enable
+[ "$(http "$token")" = 503 ] || fail "disable removed the keys"
+echo "ok - disable"
+
+# A Control Panel passphrase change and access strict remove every key.
+printf 'example-passphrase-1\n' > "$T/pass"
+ok passphrase set panel --stdin < "$T/pass"
+said "Access keys of connected AI apps were removed"
+[ "$(http "$token")" = 401 ] || fail "passphrase change kept the key"
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+cp "$ROOT/agent-mcp/mcp_admin.py" "$T/helper"
+printf 'raise SystemExit(3)\n' > "$ROOT/agent-mcp/mcp_admin.py"
+printf 'example-passphrase-2\n' > "$T/pass"
+ok passphrase set panel --stdin < "$T/pass"
+said "may still be connected"
+refused access strict --stdin < "$T/pass"
+said "Connected AI apps were NOT removed"
+[ -e "$ROOT/config/.strict-signout-pending" ] || fail "a failed revoke cleared the marker"
+cp "$T/helper" "$ROOT/agent-mcp/mcp_admin.py"
+ok access strict --stdin < "$T/pass"
+[ ! -e "$ROOT/config/.strict-signout-pending" ] || fail "marker left"
+[ "$(http "$token")" = 401 ] || fail "access strict kept the key"
+echo "ok - sign-in changes"
+
+# Uninstall: a linked store is refused and not followed; otherwise nothing of it stays, with or without purge.
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+mv "$STORE" "$T/elsewhere"
+ln -s "$T/elsewhere" "$STORE"
+refused uninstall
+said "symbolic link"
+[ -f "$T/elsewhere/clients.json" ] && [ -f "$UNITS/vesselstack-agent-mcp.service" ] && [ -f "$RECORD" ] || fail "linked store"
+refused agent client revoke --all
+rm "$STORE"
+mv "$T/elsewhere" "$STORE"
+cp "$STORE/clients.json" "$T/old-clients"
+ok uninstall
+[ "$(mode)" = off ] || fail "uninstall kept the mode"
+[ ! -e "$STORE" ] && [ ! -e "$STATE" ] && [ ! -e "$UNITS/vesselstack-agent-mcp.service" ] && [ ! -f "$RECORD" ] \
+    && [ "$(serve)" = '{}' ] && [ ! -e "$FAKE/adapter.pid" ] || fail "uninstall left something"
+install_boat
+ok agent-mcp enable
+[ "$(http "$token")" = 401 ] || fail "an old token works after a reinstall"
+ok agent client add laptop --json
+FAKE_FAIL='disable vesselstack-agent-mcp.service' refused uninstall --purge-data --yes
+said "not removed completely"
+[ ! -e "$STORE" ] && [ ! -e "$STATE" ] && [ ! -e "$ROOT" ] && [ "$(serve)" = '{}' ] || fail "purge left something"
+if id vesselstack-agent >/dev/null 2>&1; then fail "purge left the account"; fi
+[ ! -f "$FAKE/adapter.pid" ] || kill -KILL "$(cat "$FAKE/adapter.pid")" 2>/dev/null || true
+echo "ok - uninstall"
+echo "agent-mcp controller tests passed"
