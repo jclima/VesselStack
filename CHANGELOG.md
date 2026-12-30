@@ -16,6 +16,11 @@ Semantic Versioning.
   recognised in indexed boat facts. The document index is rebuilt once after the
   update. If that rebuild fails, the old index stays and hosted searches still
   leave the boat facts out.
+- In 0.22.0, a boat name with accents in `boat_facts.json` could reach a hosted
+  service when a document search picked that file, and so could a position
+  written there with a degree sign. Boat Chat now reads `\u00e9`-style escapes,
+  as JSON writes them, before it filters any text for a hosted service.
+  Telegram questions did not carry these.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID
   holds a hidden detail is read only by the stand-in ID Boat Chat gave.

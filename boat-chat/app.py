@@ -9207,12 +9207,25 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
 _AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
 
 
+# "\u00c9" written out in text, as in JSON saved inside a note or an old chat turn, would hide a name or a degree sign.
+_AGENT_ESCAPE_RE = re.compile(r"\\{1,8}u([0-9A-Fa-f]{4})")
+
+
+def _agent_unescape(text: str) -> str:
+    def decoded(match: re.Match[str]) -> str:
+        char = chr(int(match[1], 16))
+        return match[0] if unicodedata.category(char).startswith("C") else char
+
+    return _AGENT_ESCAPE_RE.sub(decoded, text) if "\\u" in text else text
+
+
 def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
     """Free text (a question, a digest, a result string) with seeded position and identity removed.
 
     A single number is only taken for a coordinate when it has two or more decimals and no unit
     other than an angle, so that "25.8" volts stays a voltage.  Pairs are matched as everywhere else.
     """
+    text = _agent_unescape(text)
     text = _agent_replace(text, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
     text = _agent_replace(text, seed.get("place_patterns") or [])
     others = seed.get("vessel_mmsis")

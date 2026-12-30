@@ -210,6 +210,10 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   hosted service can come in a different order, and a search for a fact may
   return nothing; the boat overview lookup still gives the permitted fields. A
   model on the boat computer is not affected.
+- **Accented names and degree signs.** In 0.22.0, an accented boat name in
+  `boat_facts.json`, or a position written there with a degree sign, could reach
+  a hosted service when a document search picked that file. Written-out escapes
+  such as `\u00e9` are now read before text is filtered.
 - **Home Assistant history.** A hosted service gets one reply for a missing
   entity and for one it may not read.
 - **Network details.** A hosted service no longer gets Wi-Fi names, MAC or IP

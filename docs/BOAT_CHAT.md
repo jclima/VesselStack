@@ -764,6 +764,9 @@ Before sending, Boat Chat withholds:
 The last filter is broad. A word such as “vessel”, “target” or “bearing” can
 withhold an exchange that had nothing to do with another boat.
 
+Text that holds written-out escapes, such as `\u00e9` or `\u00b0` in saved JSON,
+is read as the characters they stand for before it is filtered.
+
 A search of Home Assistant names matches only the text that could be sent. So does
 a search of your documents: passages are filtered first, then matched and ranked
 by their words. The boat facts file is not searched for a hosted service; the
