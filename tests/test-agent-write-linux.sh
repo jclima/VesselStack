@@ -112,7 +112,7 @@ def call(account, op, **args):
 def start(env_changes=None, account=SERVICE):
     env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "AGENT_WRITE_SOCKET": SOCKET,
            "AGENT_WRITE_HA_URL": ha.url, "AGENT_WRITE_SUBMIT_UIDS": str(CHAT.pw_uid),
-           "AGENT_WRITE_APPROVE_UIDS": "0", "AGENT_WRITE_LIMITED_LOADS": "on",
+           "AGENT_WRITE_APPROVE_UIDS": "0",
            "STATE_DIRECTORY": WORK + "/state", "CREDENTIALS_DIRECTORY": WORK + "/cred"}
     env.update(env_changes or {})
 
@@ -155,6 +155,8 @@ ha.set_state(SENSOR, "39", {"unit_of_measurement": "°F", "friendly_name": "Cabi
 ha.set_state("sensor.cabin_humidity", "42", {"unit_of_measurement": "%", "friendly_name": "Cabin humidity"})
 ha.set_state(HEATER, "off", {"friendly_name": "Cabin heater"})
 ha.set_state("switch.example_load", "off", {"friendly_name": "Example load"})
+ha.devices[HEATER] = "fictional-device"
+LIST = WORK + "/state/allowed-heaters.json"
 
 process = start()
 try:
@@ -168,7 +170,9 @@ try:
     submit = dict(kind="threshold_switch", payload=heater, origin={"label": "linux test"})
     ARGS = {"submit": submit, "get": {"id": HEX}, "list": {}, "health": {},
             "approve": {"id": HEX, "payload_sha256": SHA, "card_sha256": SHA, "attested": True},
-            "reject": {"id": HEX}, "undo": {"id": HEX}, "reset_limit": {"id": HEX}}
+            "reject": {"id": HEX}, "undo": {"id": HEX}, "reset_limit": {"id": HEX}, "heaters": {},
+            "allow_heater": {"entity_id": HEATER, "name": "Cabin heater", "statement_sha256": SHA, "attested": True},
+            "disallow_heater": {"entity_id": HEATER}}
 
     # An account in neither list is closed before a byte is read.
     for op, args in ARGS.items():
@@ -182,11 +186,24 @@ try:
     check("the service user itself is not a client", call(SERVICE, "health") is None)
     check("nothing was proposed by refused accounts", call(None, "list")["result"] == [])
 
-    for op in ("list", "approve", "reject", "undo", "reset_limit"):
+    for op in ("list", "approve", "reject", "undo", "reset_limit", "heaters", "allow_heater", "disallow_heater"):
         answer = call(CHAT, op, **ARGS[op])
         check("chat user: %s is forbidden" % op, answer and answer.get("code") == "forbidden", answer)
     answer = call(None, "submit", **submit)
     check("root: submit is forbidden", answer and answer.get("code") == "forbidden", answer)
+
+    answer = call(CHAT, "submit", **submit)
+    check("no heater is allowed at first", answer["code"] == "heater_not_allowed", answer)
+    shown = call(None, "heaters")["result"]["statement_sha256"]
+    answer = call(None, "allow_heater", entity_id=HEATER, name="Cabin heater", statement_sha256=shown, attested=True)
+    check("root: allow_heater is allowed", answer["ok"] and answer["result"]["allowed"], answer)
+    found = os.lstat(LIST)
+    check("the list is the service's own, mode 0600",
+          (found.st_uid, stat.S_IMODE(found.st_mode)) == (SERVICE.pw_uid, 0o600), (found.st_uid, oct(found.st_mode)))
+    peek = subprocess.run(
+        [sys.executable, "-I", "-c", "import sys; open(sys.argv[1]).read()", LIST], capture_output=True,
+        preexec_fn=lambda: (os.setgroups([]), os.setgid(CHAT.pw_gid), os.setuid(CHAT.pw_uid)), timeout=20)
+    check("chat user cannot read the list", b"PermissionError" in peek.stderr, peek.stderr)
 
     first = call(CHAT, "submit", **submit)
     check("chat user: submit is allowed", first["ok"], first)
@@ -230,6 +247,9 @@ try:
     os.chown(SOCKET, SERVICE.pw_uid, SERVICE.pw_gid)
     process = start()
     check("a stale socket is replaced", wait_up(process), open(WORK + "/service.log").read())
+    check("the list survives a restart", call(None, "health")["result"]["heaters"] == {"list": "ok", "allowed": 1})
+    answer = call(None, "disallow_heater", entity_id=HEATER)
+    check("root: disallow_heater is allowed", answer["ok"] and answer["result"]["saved"], answer)
     check("SIGINT exits 0", stop(process, signal.SIGINT) == 0)
     os.symlink(WORK + "/elsewhere", SOCKET)
     process = start()

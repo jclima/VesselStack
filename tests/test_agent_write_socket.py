@@ -55,7 +55,7 @@ class SocketCase(rig.Case):
     def serve(self, api=None, memory=True, **kwargs):
         if api is None:
             self.r = self.rig(memory=memory)
-            api = aw_server.Api(self.r.service, self.r.store, ha=self.r.client, limited_loads=True)
+            api = aw_server.Api(self.r.service, self.r.store, ha=self.r.client)
         server = aw_server.Server(self.path, api, set(CHATS), {0}, peer_uid=injected_uid, **kwargs)
         server.open()
         stop = threading.Event()
@@ -230,7 +230,7 @@ class RequestTests(SocketCase):
 
     def test_client_that_does_not_read_frees_its_slot(self):
         r = self.rig(memory=True)
-        api = aw_server.Api(r.service, r.store, ha=r.client, limited_loads=True)
+        api = aw_server.Api(r.service, r.store, ha=r.client)
         api.dispatch = lambda op, args, uid: {"ok": True, "result": "x" * 200000}
         self.serve(api, write_timeout=0.5)
         client = self.connect(ADMIN)
@@ -349,15 +349,16 @@ class DegradedTests(SocketCase):
 
     def test_without_a_token_nothing_is_written(self):
         store = self.rig(memory=True).store
-        api = aw_server.Api(None, store, limited_loads=False, token="missing")
+        api = aw_server.Api(None, store, token="missing")
         self.check(api, "no_token", {"token": "missing", "ha": "unreachable", "limited_loads": "off",
-                                     "store": "ok"})
+                                     "heaters": {"list": "ok", "allowed": 0}, "store": "ok"})
         self.assertEqual(self.ok(ADMIN, "list", {}), [])
 
     def test_without_a_store_nothing_is_written(self):
         r = self.rig(memory=True)
-        api = aw_server.Api(None, None, ha=r.client, limited_loads=False)
-        self.check(api, "precondition", {"token": "ok", "ha": "ok", "limited_loads": "off", "store": "error"})
+        api = aw_server.Api(None, None, ha=r.client)
+        self.check(api, "precondition", {"token": "ok", "ha": "ok", "limited_loads": "off",
+                                         "heaters": {"list": "ok", "allowed": 0}, "store": "error"})
         self.assertEqual(self.call(ADMIN, "list", {})["code"], "precondition")
         self.assertEqual([c for c in r.ha.calls if c["method"] != "GET"], [])
 

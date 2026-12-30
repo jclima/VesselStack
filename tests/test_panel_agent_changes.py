@@ -986,7 +986,7 @@ class RealServiceTests(PanelCase):
         import aw_server
         self.rig_module = rig
         self.rig = rig.Rig(self)
-        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client, limited_loads=True)
+        api = aw_server.Api(self.rig.service, self.rig.store, ha=self.rig.client)
         self.writer = aw_server.Server(self.socket_path, api, {1001}, {0}, peer_uid=lambda _c: 0)
         self.writer.open()
         stop = threading.Event()

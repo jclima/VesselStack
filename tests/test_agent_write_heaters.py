@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""The list of allowed heaters and the device lookup.  All data is fictional."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for _path in (ROOT / "agent-write", ROOT / "tests" / "fixtures"):
+    sys.path.insert(0, str(_path))
+import aw_ha
+import aw_heaters
+import aw_template
+import fake_ha_rest as fake
+
+HEATER = "switch.cabin_heater"
+OTHER = "switch.saloon_heater"
+
+
+def entry(**changes):
+    value = {"entity_id": HEATER, "device_id": "device-one", "name": "Cabin heater", "allowed_at": 1.0,
+             "changed": False}
+    value.update(changes)
+    return value
+
+
+class ListFile(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.path = self.directory / "allowed-heaters.json"
+
+    def load(self):
+        return aw_heaters.AllowList(self.path)
+
+    def assert_nothing(self, state):
+        found = self.load()
+        self.assertEqual((found.state, found.entries(), found.allows(HEATER)), (state, [], False))
+        return found
+
+    def test_missing_allows_nothing(self):
+        self.assert_nothing("ok")
+        self.assertFalse(self.path.exists())
+
+    def test_no_path_allows_and_saves_nothing(self):
+        found = aw_heaters.AllowList(None)
+        with self.assertRaises(OSError):
+            found.add(HEATER, None, "Cabin heater", 1.0)
+        self.assertFalse(found.allows(HEATER))
+
+    def test_saved_privately_and_read_again(self):
+        self.load().add(HEATER, "device-one", "Cabin heater", 5.0)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertTrue(self.load().allows(HEATER))
+        self.assertEqual(sorted(os.listdir(self.directory)), ["allowed-heaters.json"])
+
+    def test_anything_wrong_allows_nothing_and_is_left_as_it_is(self):
+        good = {"version": 1, "heaters": [entry()]}
+        for text in ("{", "[]", "null", json.dumps(dict(good, version=2)), json.dumps(dict(good, version=True)),
+                     json.dumps(dict(good, extra=1)), json.dumps({"version": 1, "heaters": {}}),
+                     json.dumps({"version": 1, "heaters": [entry(), entry()]}),
+                     json.dumps({"version": 1, "heaters": [entry(entity_id="switch.A")]}),
+                     json.dumps({"version": 1, "heaters": [entry(entity_id="light.cabin")]}),
+                     json.dumps({"version": 1, "heaters": [entry(changed=0)]}),
+                     json.dumps({"version": 1, "heaters": [entry(device_id="")]}),
+                     json.dumps({"version": 1, "heaters": [entry(allowed_at="1")]}),
+                     json.dumps(good).replace('"allowed_at": 1.0', '"allowed_at": 1' + "0" * 400),
+                     json.dumps({"version": 1, "heaters": [entry(name="\ud800")]}),
+                     json.dumps({"version": 1, "heaters": [entry(name="x" * 81)]}),
+                     json.dumps(dict(good, heaters=[entry()] + [entry(entity_id="switch.h%d" % n) for n in
+                                                                range(aw_heaters.MAX_ALLOWED)])),
+                     " " * (aw_heaters.MAX_BYTES + 1) + json.dumps(good)):
+            with self.subTest(text=text[:80]):
+                self.path.write_text(text)
+                found = self.assert_nothing("error")
+                self.assertFalse(found.remove(HEATER))  # not saved: the file is not ours to replace
+                self.assertFalse(found.flush())
+                self.assertEqual(self.path.read_text(), text)
+
+    def test_a_link_a_folder_and_a_pipe_allow_nothing(self):
+        target = self.directory / "elsewhere"
+        target.write_text(json.dumps({"version": 1, "heaters": [entry()]}))
+        self.path.symlink_to(target)
+        self.assert_nothing("error")
+        self.path.unlink()
+        self.path.mkdir()
+        found = self.assert_nothing("error")
+        with self.assertRaises(OSError):
+            found.add(HEATER, None, "Cabin heater", 1.0)
+        self.assertFalse(found.allows(HEATER))
+        self.path.rmdir()
+        os.mkfifo(self.path)
+        self.assert_nothing("error")
+
+    def test_unreadable_allows_nothing(self):
+        self.path.write_text(json.dumps({"version": 1, "heaters": [entry()]}))
+        with mock.patch.object(aw_heaters.os, "open", side_effect=PermissionError):
+            self.assert_nothing("error")
+
+    def test_the_next_allow_rewrites_a_damaged_file(self):
+        self.path.write_text("{")
+        found = self.load()
+        found.add(HEATER, None, "Cabin heater", 1.0)
+        self.assertEqual(found.state, "ok")
+        self.assertTrue(self.load().allows(HEATER))
+
+    def test_a_failed_write_allows_nothing(self):
+        found = self.load()
+        with mock.patch.object(aw_heaters.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+            found.add(HEATER, None, "Cabin heater", 1.0)
+        self.assertEqual((found.state, found.allows(HEATER), os.listdir(self.directory)), ("ok", False, []))
+
+    def test_a_write_that_fails_after_the_file_was_replaced_is_put_back(self):
+        found = self.load()
+        found.add(OTHER, None, "Saloon heater", 1.0)
+        real, calls = os.fsync, []
+
+        def fsync(descriptor):
+            calls.append(1)
+            if len(calls) == 2:  # the folder, after the replace
+                raise OSError("fictional")
+            real(descriptor)
+
+        with mock.patch.object(aw_heaters.os, "fsync", fsync), self.assertRaises(OSError):
+            found.add(HEATER, None, "Cabin heater", 1.0)
+        self.assertFalse(found.allows(HEATER))
+        self.assertFalse(self.load().allows(HEATER))
+        self.assertTrue(self.load().allows(OTHER))
+
+    def test_a_failed_removal_stands_is_reported_and_is_tried_again(self):
+        found = self.load()
+        found.add(HEATER, None, "Cabin heater", 1.0)
+        with mock.patch.object(aw_heaters.os, "replace", side_effect=OSError):
+            self.assertFalse(found.remove(HEATER))
+            self.assertEqual((found.allows(HEATER), found.state), (False, "unsaved"))
+            self.assertFalse(found.remove(HEATER))
+        self.assertTrue(self.load().allows(HEATER))  # what a restart would read, hence the warning
+        self.assertTrue(found.flush())
+        self.assertFalse(self.load().allows(HEATER))
+
+    def test_an_older_list_is_never_written_over_a_newer_one(self):
+        found = self.load()
+        found.add(HEATER, None, "Cabin heater", 1.0)
+        found.add(OTHER, None, "Saloon heater", 1.0)
+        entered, release = threading.Event(), threading.Event()
+        real = os.replace
+
+        def replace(source, target):
+            if not entered.is_set():
+                entered.set()
+                release.wait(10)
+            real(source, target)
+
+        with mock.patch.object(aw_heaters.os, "replace", replace):
+            first = threading.Thread(target=found.remove, args=(HEATER,))
+            first.start()
+            self.assertTrue(entered.wait(5))
+            second = threading.Thread(target=found.remove, args=(OTHER,))
+            second.start()
+            time.sleep(0.2)
+            release.set()
+            first.join(10)
+            second.join(10)
+        self.assertEqual((found.state, self.load().entries()), ("ok", []))
+
+    def test_a_look_counts_only_for_the_entry_it_was_made_for(self):
+        found = self.load()
+        found.add(HEATER, "device-one", "Cabin heater", 1.0, seen=100.0)
+        self.assertEqual((found.permits(HEATER, 100.0), found.permits(HEATER, 100.0 + aw_heaters.CONFIRMED_FOR),
+                          found.permits(HEATER, 101.0 + aw_heaters.CONFIRMED_FOR)), (True, True, False))
+        old = found.entry(HEATER)
+        found.add(HEATER, "device-two", "Cabin heater", 2.0)
+        self.assertEqual((found.allows(HEATER), found.permits(HEATER, 100.0)), (True, False))
+        found.confirm(HEATER, old, 100.0)
+        self.assertFalse(found.permits(HEATER, 100.0))
+        self.assertFalse(self.load().permits(HEATER, 100.0))  # never written
+
+    def test_changed_is_kept_and_a_hold_is_not(self):
+        found = self.load()
+        found.add(HEATER, "device-one", "Cabin heater", 1.0)
+        found.add(OTHER, "device-two", "Saloon heater", 1.0)
+        found.mark_changed(HEATER)
+        found.hold(OTHER)
+        self.assertEqual((found.allows(HEATER), found.listed(HEATER), found.allows(OTHER)), (False, True, False))
+        self.assertEqual((self.load().allows(HEATER), self.load().allows(OTHER)), (False, True))
+        found.release(OTHER)
+        self.assertTrue(found.allows(OTHER))
+        found.add(HEATER, "device-three", "Cabin heater", 2.0)
+        self.assertTrue(found.allows(HEATER))
+
+    def test_the_list_has_a_limit(self):
+        found = self.load()
+        for number in range(aw_heaters.MAX_ALLOWED):
+            found.add("switch.h%d" % number, None, "Heater", 1.0)
+        with self.assertRaises(ValueError):
+            found.add(HEATER, None, "Cabin heater", 1.0)
+        found.add("switch.h0", None, "Heater", 2.0)
+
+
+class DeviceLookup(unittest.TestCase):
+    def setUp(self):
+        self.ha = fake.FakeHA().start()
+        self.addCleanup(self.ha.stop)
+        self.ha.set_state(HEATER, "off")
+        self.ha.devices[HEATER] = "device-one"
+        self.client = aw_ha.HA(self.ha.url, fake.ADMIN_TOKEN)
+
+    def test_device_state_and_none(self):
+        self.ha.set_state(OTHER, "on")
+        self.assertEqual(self.client.device_ids([HEATER, OTHER, "switch.gone"]),
+                         {HEATER: ("device-one", "off"), OTHER: (None, "on"), "switch.gone": (None, None)})
+
+    def test_an_id_that_is_not_a_switch_never_reaches_a_template(self):
+        for bad in ("switch.a') }}{{ states", "switch.A", "light.a", "switch.a\n", None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.client.device_ids([HEATER, bad])
+        self.assertEqual(self.ha.calls, [])
+
+    def test_an_answer_that_is_not_understood_is_a_failure_and_not_none(self):
+        for answer in ("", "[]", "{}", '{"%s": null}' % HEATER, '{"%s": [1, "on"]}' % HEATER, "None"):
+            with self.subTest(answer=answer):
+                client = aw_ha.HA(self.ha.url, fake.ADMIN_TOKEN, transport=lambda *a: (200, answer.encode()))
+                with self.assertRaises(aw_ha.HAError):
+                    client.device_ids([HEATER])
+        self.ha.fail_next(path="/api/template")
+        with self.assertRaises(aw_ha.HAError):
+            self.client.device_ids([HEATER])
+
+
+class Screening(unittest.TestCase):
+    def test_refused_switches_cannot_be_allowed(self):
+        for entity, name, attributes in (
+                ("switch.diesel_heater", "Cabin heater", {}), ("switch.relay_1", "Diesel heater", {}),
+                ("switch.relay_1", "Propane heater", {}), ("switch.relay_1", "Webasto", {}),
+                ("switch.relay_1", "Gas heater", {}), ("switch.relay_1", "Oil-filled heater", {}),
+                ("switch.relay_1", "Electric blanket", {}), ("switch.relay_1", "Bilge pump", {}),
+                ("switch.relay_1", "Caf\u00e9 h\u0435ater", {}), ("switch.relay_1", "Heater", {"assumed_state": True}),
+                ("switch.relay_1", "Heater", {"entity_id": ["switch.a"]})):
+            with self.subTest(entity=entity, name=name), self.assertRaises(aw_template.Refused):
+                aw_template.check_heater_switch(entity, {"state": "off", "attributes":
+                                                         dict(attributes, friendly_name=name)})
+        with self.assertRaises(aw_template.Refused):
+            aw_template.check_heater_switch("switch.relay_1", None)
+        aw_template.check_heater_switch("switch.relay_1", {"state": "off", "attributes": {"friendly_name": "Plug 1"}})
+
+
+if __name__ == "__main__":
+    unittest.main()

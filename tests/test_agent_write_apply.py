@@ -172,10 +172,11 @@ class ApproveTests(Case):
         for value in (False, None, 1, "true"):
             self.refused("not_attested", r.approve, row, attested=value)
 
-    def test_limited_loads_off_refuses_a_heater_only(self):
-        r = self.rig(limited=False)
+    def test_a_heater_that_is_not_on_the_list_is_refused_but_another_rule_is_not(self):
+        r = self.rig()
         row = r.submit()
-        self.refused("limited_loads_off", r.approve, row)
+        r.heaters.remove(rig.HEATER)
+        self.refused("heater_not_allowed", r.approve, row)
         self.assertEqual(r.row(row["id"])["status"], "pending")
         self.assertEqual(r.row(r.apply(rig.other_payload()))["status"], "applied")
 

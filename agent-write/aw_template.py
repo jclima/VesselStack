@@ -335,6 +335,11 @@ def check_target(payload, target_state):
         raise Refused("refused_target", "That looks like a heater. Propose it again with target_kind heater.")
 
 
+def check_heater_switch(entity_id, state):
+    """The same screening for a switch the owner wants to allow as a heater."""
+    check_target({"target_entity": entity_id, "target_kind": "heater", "name": ""}, state)
+
+
 def check_entities(payload, states):
     """Checks that need live state.  `states` maps entity id to the Home Assistant state object."""
     sensor = states.get(payload["sensor_entity"])

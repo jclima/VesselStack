@@ -445,7 +445,7 @@ class RemoveTests(AdminCase):
         directory = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, directory)
         path = os.path.join(directory, "s")
-        api = aw_server.Api(self.r.service, self.r.store, ha=self.r.client, limited_loads=True)
+        api = aw_server.Api(self.r.service, self.r.store, ha=self.r.client)
         server = aw_server.Server(path, api, {1001}, {0}, peer_uid=lambda _: 0)
         server.open()
         stop = threading.Event()

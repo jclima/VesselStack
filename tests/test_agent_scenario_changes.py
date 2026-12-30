@@ -178,7 +178,9 @@ class OwnerRequestTests(Changes):
         self.assertEqual("pending", experience["proposals"][0]["status"])
 
     def test_heater_note_when_heaters_are_not_turned_on(self):
-        self.rig.service.limited_loads = False
+        # The service now refuses such a heater at submit, so only its health answer can still say "off".
+        health = self.client.health
+        self.client.health = lambda: dict(health(), limited_loads="off")
         with self.model(self.propose(), reply("anthropic", text="ok")):
             _, _, experience = self.ask(REQUEST)
         self.assertIn("cannot be approved", experience["proposals"][0]["note"])

@@ -231,6 +231,12 @@ class Store:
         rows = self._select("WHERE id=?", (ident,))
         return rows[0] if rows else None
 
+    def active_for(self, target):
+        """The one row that uses this switch, or None."""
+        rows = self._select("WHERE target_entity=? AND status IN (%s)" % ",".join("?" * len(ACTIVE)),
+                            (target,) + ACTIVE)
+        return rows[0] if rows else None
+
     def list(self, status=None, limit=50):
         """Newest first, but guarded rows (applied among them) come before the rest, so a limit drops
         history and not an automation that exists."""
