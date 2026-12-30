@@ -179,7 +179,8 @@ or a lifecycle check on a boat computer.
 Raspberry Pi, an offline upgrade, and lifecycle checks on a real boat computer.
 
 **Not run here:** `test-ha-chat-integration.sh` (the Home Assistant Boat Chat
-panel against a real Home Assistant image, which was not on this Mac), so only
+panel in a disposable Home Assistant container; its pinned image was not on
+this Mac and was not downloaded), so only
 `tests/test-ha-chat-panel.cjs` and the unit tests cover that panel in this
 record. Also not run here: the service, Mosquitto, displays, Node-RED, real
 systemd, Compose, image manifest and Go gateway tests. CI runs tests of these
