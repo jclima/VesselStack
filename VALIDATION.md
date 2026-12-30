@@ -153,28 +153,49 @@ Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
 
-## 0.22.0: easy sign-in and the boat address
+## 0.22.0: easy sign-in, the boat address and allowed heaters
 
-Checked on a development Mac with fictional data, after merging `main` at
-`2ec2533`: the Python test runner (5148 tests, 43 skipped), the four
-`tests/*.cjs` checks, `test-migrations.sh`, `test-distribution.sh`, the public
-tree check and `git diff --check`. In throwaway Linux containers with no network:
-`test-get-vesselstack.sh`, `test-lifecycle.sh` (allowed to mount),
-`test-clean-install.sh`, `test-offline-install.sh`, `test-remote.sh`,
-`test-update-launcher.sh`, `test-agent-write-linux.sh` and `test-socketcan.sh`.
-Tests added after that full run repeat the heater hold from an easy-mode device
-on another boat network address; `test_panel_agent_changes.py` was run again
-(84 tests).
-The probe inside `test-panel-pairing-systemd.sh` passed as root in a container,
-but not under systemd. The easy sign-in screen and the boat address card (light
-and dark) were viewed at 375 px in a desktop browser engine against a local panel
-with fictional addresses. The `avahi-daemon` step ran only against a stand-in
-`apt-get`.
+**What was checked**, on a development Mac with fictional data, at `99b7d70`
+(2026-12-30), the merge of the sign-in and allowed-heaters work:
+
+- `tests/run-python.sh`: 5448 tests, 43 skipped, none failed.
+- The five `tests/*.cjs` checks, the public tree check, `shellcheck -S error` on
+  the CI file set and `git diff --check`. Relative links and anchors in the
+  changed Markdown files.
+- In throwaway Ubuntu 24.04 containers with no network, some allowed to mount:
+  `test-agent-write-linux.sh` (75 checks), `test-clean-install.sh`,
+  `test-lifecycle.sh`, `test-distribution.sh`, `test-build-package.sh`,
+  `test-get-vesselstack.sh`, `test-migrations.sh`, `test-offline-install.sh`,
+  `test-offline-addons.sh`, `test-apps-controller.sh`,
+  `test-update-launcher.sh`, `test-remote.sh`, `test-socketcan.sh`,
+  `test-verify-release-tag.sh`, `test-secure-app-gateway.sh` and
+  `test-secure-signalk.sh`.
+
+These are container and simulated checks. Docker, `systemctl`, Home Assistant and
+other services are stand-ins in most of them. They are not an install, an upgrade
+or a lifecycle check on a boat computer.
+
+**Not done before this release, accepted by the owner:** an install on a physical
+Raspberry Pi, an offline upgrade, and lifecycle checks on a real boat computer.
+
+**Not run here:** `test-ha-chat-integration.sh` (the Home Assistant Boat Chat
+panel against a real Home Assistant image, which was not on this Mac), so only
+`tests/test-ha-chat-panel.cjs` and the unit tests cover that panel in this
+record. Also not run here: the service, Mosquitto, displays, Node-RED, real
+systemd, Compose, image manifest and Go gateway tests. CI runs tests of these
+kinds; this record does not show its result.
+
+The easy sign-in screen and the boat address card (light and dark) were viewed
+earlier, before the merge, at 375 px in a desktop browser engine against a local
+panel with fictional addresses.
 
 Not verified:
 
 - [ ] An install and an update on a real Raspberry Pi, under real systemd.
-- [ ] A real `avahi-daemon` install, and an offline install.
+- [ ] A real `avahi-daemon` install, an offline install and an offline upgrade.
+- [ ] Start, stop, update, restore and uninstall on a real boat computer.
+- [ ] Heater control with a real heater, switch or installed Home Assistant.
+- [ ] The inline Boat Chat panel on an installed Home Assistant or a phone.
 - [ ] The `.local` address from an iPhone, an Android phone and a computer on boat Wi-Fi.
 - [ ] Add to Home Screen, and whether the icon keeps the sign-in.
 - [ ] Scanning the address QR code with a phone camera.
