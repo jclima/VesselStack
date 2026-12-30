@@ -6778,9 +6778,7 @@ def answer_experience(context: dict[str, Any]) -> dict[str, Any]:
     proposals = context.get("_proposals") or []
     if proposals:  # what the screen shows comes from the service, whatever the answer text claims
         shown = [row for row in proposals if row["outcome"] != "refused"] or proposals[-1:]
-        heaters_off = context.get("_limited_loads") != "on"
-        experience["proposals"] = [dict(row, note=HEATERS_OFF_NOTE) if heaters_off and row.get("heater") else row
-                                   for row in shown]
+        experience["proposals"] = shown
     return experience
 
 
@@ -8593,7 +8591,6 @@ def _answer_with_tools(
         mode = "m1_propose"
         # Kept on the answer, not the attempt: a failure or a fallback after a submit keeps it.
         proposals = original.setdefault("_proposals", [])
-        original["_limited_loads"] = health.get("limited_loads")
         # Taken before anything is scrubbed: only what the owner typed, never the model's words.
         owner_texts = [str(turn.get("content") or "") for turn in original.get("conversation") or []
                        if isinstance(turn, dict) and turn.get("role") == "user"] + [message]
@@ -9784,8 +9781,6 @@ def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
 CHANGES_OFF = "Changes are not turned on on this boat."
 PROPOSED = "Proposed. It changes nothing until the owner approves it in the Control Panel."
 PROPOSAL_UNCONFIRMED = "Boat Chat could not confirm the proposal. Check the Control Panel."
-HEATERS_OFF_NOTE = ("Heater automations are not turned on yet on this boat, so this proposal cannot be approved "
-                    "until they are.")
 _ONE_PROPOSAL = "Only one proposal can be made in an answer. Tell the owner about the one already sent."
 _UNUSABLE_ENTITY = "That sensor or switch cannot be used. Use an entity id that ha_entities gave you."
 MAX_REFUSED_PROPOSALS = 3
@@ -9903,7 +9898,8 @@ def _register_proposal_tools() -> None:
         "and off when it rises above a higher one. Nothing changes until the owner approves it in the Control "
         "Panel. You cannot approve it, and must not say it is applied. Find the exact entity ids with ha_entities, "
         "and ask if more than one could be meant. Never invent off_above or max_on_minutes: ask the owner. At most "
-        "one proposal in an answer.",
+        "one proposal in an answer. A heater can be proposed only when it is electric and the owner has allowed it "
+        "in the Control Panel. You cannot allow a heater.",
         {"type": "object", "properties": {
             "name": {"type": "string", "maxLength": 60, "pattern": r"^[A-Za-z0-9][A-Za-z0-9 .,'()-]*$",
                      "description": "A short name, for example Cabin heater below 40."},

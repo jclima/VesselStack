@@ -131,10 +131,11 @@ class Enforcement(Case):
         r = self.rig()
         with mock.patch.dict(os.environ, {"AGENT_WRITE_LIMITED_LOADS": "off"}):
             health = r.service.health()
-        self.assertEqual((health["limited_loads"], health["heaters"]), ("on", {"list": "ok", "allowed": 1}))
+        self.assertNotIn("limited_loads", health)
+        self.assertEqual(health["heaters"], {"list": "ok", "allowed": 1})
         r.disallow()
         health = r.service.health()
-        self.assertEqual((health["limited_loads"], health["heaters"]), ("off", {"list": "ok", "allowed": 0}))
+        self.assertEqual(health["heaters"], {"list": "ok", "allowed": 0})
 
 
 class Guarding(Case):

@@ -350,14 +350,14 @@ class DegradedTests(SocketCase):
     def test_without_a_token_nothing_is_written(self):
         store = self.rig(memory=True).store
         api = aw_server.Api(None, store, token="missing")
-        self.check(api, "no_token", {"token": "missing", "ha": "unreachable", "limited_loads": "off",
+        self.check(api, "no_token", {"token": "missing", "ha": "unreachable",
                                      "heaters": {"list": "ok", "allowed": 0}, "store": "ok"})
         self.assertEqual(self.ok(ADMIN, "list", {}), [])
 
     def test_without_a_store_nothing_is_written(self):
         r = self.rig(memory=True)
         api = aw_server.Api(None, None, ha=r.client)
-        self.check(api, "precondition", {"token": "ok", "ha": "ok", "limited_loads": "off",
+        self.check(api, "precondition", {"token": "ok", "ha": "ok",
                                          "heaters": {"list": "ok", "allowed": 0}, "store": "error"})
         self.assertEqual(self.call(ADMIN, "list", {})["code"], "precondition")
         self.assertEqual([c for c in r.ha.calls if c["method"] != "GET"], [])

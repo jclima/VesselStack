@@ -357,9 +357,7 @@ class Service:
 
     def heaters_health(self):
         allowed = sum(self.heaters.allows(entry["entity_id"]) for entry in self.heaters.entries())
-        # `limited_loads` is what Boat Chat and the Control Panel read until they use `heaters`.
-        return {"limited_loads": "on" if allowed else "off",
-                "heaters": {"list": self.heaters.state, "allowed": allowed}}
+        return {"heaters": {"list": self.heaters.state, "allowed": allowed}}
 
     def _automation_for(self, target):
         """The heater automation that may exist for this switch, for the owner to read."""

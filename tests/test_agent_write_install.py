@@ -565,6 +565,26 @@ class UnitTests(unittest.TestCase):
                       INSTALL)
         self.assertIn(': "${AGENT_WRITE_ENABLE:=false}"', INSTALL)
 
+    def test_the_retired_heater_setting_renders_nothing_and_is_noticed_when_on(self):
+        notice = ("AGENT_WRITE_LIMITED_LOADS is no longer used. No heater is allowed until you choose it in the "
+                  "Control Panel, under Connect your AI, Changes, Allowed heaters. A heater automation that already "
+                  "exists stays off until you allow its heater.")
+        for value, said in (("on", True), ("off", False)):
+            directory = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, directory)
+            script = ("set -eu\nSYSTEM_ROOT=$1\nSYSTEMD_DIR=$1\nSCRIPT_DIR=$2\nVESSELSTACK_ROOT=/opt/vesselstack\n"
+                      "VESSELSTACK_DATA=/opt/vesselstack-data\nVESSELSTACK_UID=1001\nVESSELSTACK_USER=$(id -un)\n"
+                      "AGENT_WRITE_LIMITED_LOADS=%s\nHOME_ASSISTANT_URL=http://127.0.0.1:8123\n" % value
+                      + section(INSTALL, "# BEGIN agent-write unit", "# END agent-write unit"))
+            done = subprocess.run(["bash", "-c", script, "_", directory, str(ROOT)], check=True,
+                                  capture_output=True, text=True)
+            self.assertEqual(notice in done.stdout, said, value)
+            self.assertNotIn("LIMITED_LOADS",
+                             (Path(directory) / "vesselstack-agent-write.service").read_text())
+        self.assertNotIn("LIMITED_LOADS", UNIT.read_text())
+        self.assertNotIn("LIMITED_LOADS", (ROOT / "scripts" / "vesselstackctl").read_text())
+        self.assertIn('case "$AGENT_WRITE_LIMITED_LOADS" in\n    on|off) ;;', INSTALL)  # old settings still load
+
 
 class CtlCase(AdminCase):
     """The real shell functions with a stub systemctl."""
@@ -917,7 +937,7 @@ class CtlTests(CtlCase):
     def enable(self, **env):
         for name in ("systemd", "app/config", "data/homeassistant"):
             (self.dir / name).mkdir(parents=True, exist_ok=True)
-        (self.dir / "systemd/vesselstack-agent-write.service").write_text("Environment=AGENT_WRITE_LIMITED_LOADS=off\n")
+        (self.dir / "systemd/vesselstack-agent-write.service").write_text("Environment=AGENT_WRITE_HA_URL=http://127.0.0.1:8123\n")
         (self.dir / "env").write_text("AGENT_WRITE_ENABLE=false\n")
         groups = "id() { case $1 in -un) echo boat ;; *) echo ${FAKE_GROUPS:-boat} ;; esac; }\n"
         return self.shell(groups + "agent_write_command enable",
