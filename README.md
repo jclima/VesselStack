@@ -924,7 +924,8 @@ sudo vesselstackctl agent-mcp disable
   `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`. A restore then does not start.
   If Tailscale has been removed altogether, `disable` says which record file to delete first. Uninstall deletes the
   keys first: if Tailscale cannot be asked it warns and gives the port back (the keys work nowhere), and if the
-  handler is known to be still there it keeps the two units, holds the port and prints the finishing command.
+  handler is known to be still there it keeps the two units, holds the port and prints the finishing command. With
+  `--purge-data` the adapter's code and account are still removed; the socket needs neither and keeps the port.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
   A failed `enable` never publishes or keeps an address the socket does not hold.
 - **Interrupted publishing and renames.** The intent is recorded before `tailscale serve`, so `disable` or `enable`

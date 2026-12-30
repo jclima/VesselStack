@@ -712,6 +712,10 @@ if grep -qF "$ROOT" "$UNITS/vesselstack-agent-mcp.socket"; then fail "the socket
 systemctl stop vesselstack-agent-mcp.socket
 rm -f "$FAKE/serve.json" "$RECORD" "$UNITS/vesselstack-agent-mcp.socket" "$UNITS/vesselstack-agent-mcp.service" \
     "$FAKE/enabled/vesselstack-agent-mcp.socket"
+# The purge removed the adapter's account with everything else.
+if ! id vesselstack-agent >/dev/null 2>&1; then
+    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vesselstack-agent
+fi
 # Tailscale cannot be asked: keys deleted, warned, port given back.
 install_boat
 ok agent-mcp enable
