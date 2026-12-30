@@ -145,6 +145,17 @@ class ServiceTests(Fake):
             service.answer(request("health", {}))
         self.assertEqual(1, len(asked))
 
+    def test_a_slow_write_service_does_not_hold_up_lookups(self):
+        service = self.service("propose", can_write=lambda: self.release.wait(10) and True)
+        slow = threading.Thread(target=service.answer, args=(request("health", {}),))
+        slow.start()
+        time.sleep(0.05)
+        started = time.monotonic()
+        self.assertTrue(service.answer(call())["ok"])
+        self.assertLess(time.monotonic() - started, 2)
+        self.release.set()
+        slow.join(5)
+
     def test_sign_out_and_the_lookup_setting_gate_every_operation(self):
         def broken():
             raise OSError("/secret/path")

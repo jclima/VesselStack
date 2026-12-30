@@ -246,6 +246,7 @@ class Service:
         self._clock = clock
         self._slots = threading.BoundedSemaphore(MAX_CALLS)
         self._lock = threading.Lock()
+        self._health_lock = threading.Lock()  # apart: a slow write service must not hold up lookups
         self._abandoned: list[threading.Thread] = []
         self._checked: tuple[float, bool] | None = None  # the write service's last health answer
 
@@ -277,7 +278,7 @@ class Service:
         """Whether a proposal could be made, asked rarely: the write service admits few connections."""
         if self.mode != "propose":
             return False
-        with self._lock:
+        with self._health_lock:
             now = self._clock()
             if self._checked is None or now - self._checked[0] >= HEALTH_SECONDS:
                 try:
