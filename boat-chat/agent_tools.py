@@ -46,6 +46,8 @@ MODE_LINES = {
     "m3": "You are running on the boat computer. Use only the boat tools.",
     "m1_propose": "You are answering inside Boat Chat. You can read, and you can propose a change. A proposal "
                   "changes nothing until the owner approves it in the Control Panel.",
+    "m2_propose": "You are connected to this boat from an outside client. You can read, and you can propose a "
+                  "change. A proposal changes nothing until the owner approves it in the Control Panel.",
 }
 
 _NOT_READY = "Boat lookups are not ready."
@@ -78,6 +80,7 @@ class Caller:
     message: str = ""
     propose: bool = False
     request_id: str = ""
+    origin: str = ""  # set by Boat Chat alone: the source label of a proposal from a connected app
 
 
 @dataclass(frozen=True)
@@ -485,7 +488,7 @@ def instructions(mode: str, *, base: str, suffix: str) -> str:
     except (OSError, UnicodeDecodeError):
         rules = ""
     rules = rules or DEFAULT_TOOL_RULES.strip()
-    if mode != "m1_propose":  # a caller that cannot propose is told nothing about proposals
+    if mode not in ("m1_propose", "m2_propose"):  # a caller that cannot propose is told nothing about proposals
         rules = rules.split("\n## Proposals", 1)[0].strip()
     parts = [base.strip(), rules, suffix.strip(), MODE_LINES[mode]]
     return "\n\n".join(part for part in parts if part)

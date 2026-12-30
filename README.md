@@ -846,6 +846,10 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 - **Owner-data import and approved changes.** Boat Chat and Telegram pause while owner data is copied, then start again even after a failure. If the approved agent-write service was already active, a failed copy starts it before the chat services. An inactive service stays inactive. Verify the order with the installer test suite.
 - **Operational impact, verify and rollback.** Each topic above gives them. All changes are listed in the changelog for [0.21.1](CHANGELOG.md#0211---2026-12-29) and [0.22.0](CHANGELOG.md#0220---2026-12-30).
 
+### Connecting your own AI app (not usable yet)
+
+Groundwork only, after 0.22.0. An owner cannot connect an AI app to the boat yet.
+
 ## What it looks like
 
 The examples below use fictional data. The [documentation pictures](VALIDATION.md#documentation-pictures) show 0.20.0, except the setup wizard, which is from an earlier release.
