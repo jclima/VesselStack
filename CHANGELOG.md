@@ -35,7 +35,7 @@ Semantic Versioning.
   service gets: your question, earlier turns, names, lookup results and document
   excerpts. Four numbers are kept as a version number only right after `version`
   or `v`, and never when they are a local, loopback, link-local or
-  `100.64.0.0/10` address. So a version written another way, such as
+  shared carrier-grade NAT address (as Tailscale uses). So a version written another way, such as
   `firmware 2.14.3.1`, a state that holds only the number, or a four-part
   section or part number, can be removed too. An address written another way can
   still pass.

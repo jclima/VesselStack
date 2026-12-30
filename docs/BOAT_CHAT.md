@@ -747,7 +747,8 @@ Before sending, Boat Chat withholds:
   MAC address;
 - IP and MAC addresses and `*.ts.net` names in any text, including your question,
   earlier turns and names. Four numbers right after `version` or `v` are kept
-  unless they are a local, loopback, link-local or `100.64.0.0/10` address. Other
+  unless they are a local, loopback, link-local or shared carrier-grade NAT
+  address (as Tailscale uses). Other
   four-part numbers are withheld, even when they are a version or a section
   number;
 - Home Assistant IDs that contain `closest`, `nearby`, `mmsi`, `cpa` or `ais`;

@@ -222,8 +222,8 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   Assistant, or IP addresses, MAC addresses and `*.ts.net` names from your
   question, earlier turns, names, lookup results or documents. Times, NMEA PGNs
   and readings are kept. A four-part number is kept as a version only right after
-  `version` or `v` and only when it is not a local network address, so others can
-  be removed by mistake. No filter catches everything. A state that only holds an
+  `version` or `v` and only when it is not a local or Tailscale network address,
+  so others can be removed by mistake. No filter catches everything. A state that only holds an
   address, such as one with a port, is withheld too.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
