@@ -84,8 +84,10 @@ any restore to 0.21.1, add its line again before the next update.
   held, and the switch completes. A failed `access strict` on a strict boat no
   longer suggests `access easy`.
 - A reinstall keeps the Boat Chat tokens, and their devices, when another line of
-  `boat-chat.env` cannot be parsed or the token line starts with `export`. It keeps
-  an `export` Boat Chat address instead of opening Boat Chat to the network, and a
+  `boat-chat.env` cannot be parsed or the token line starts with `export`. It writes
+  the Boat Chat address, port and provider back as plain lines (the service ignores
+  `export` lines, which could open a loopback-only Boat Chat to the network); an
+  unusable address becomes `127.0.0.1`, with a message. A
   sign-in mode line spelled with `export` or spaces no longer signs devices out at
   every install. It stops with the file's name if a Boat Chat settings file is not
   UTF-8, and no longer removes owner copies such as `.vesselstack.env.original`.

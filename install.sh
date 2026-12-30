@@ -461,7 +461,7 @@ done
 # Preserve an existing Boat Chat Settings-page port when the installer input
 # omits BOAT_CHAT_PORT, so collision checks match the effective endpoint.
 if [ -z "${BOAT_CHAT_PORT_FROM_CONFIG:-}" ] && [ -r "$SOURCE_ROOT/common/config_registry.py" ]; then
-    BOAT_CHAT_PORT=$(python3 -I "$SOURCE_ROOT/common/config_registry.py" --endpoint-root "$VESSELSTACK_ROOT" 2>/dev/null | \
+    BOAT_CHAT_PORT=$(python3 -I "$SOURCE_ROOT/common/config_registry.py" --endpoint-root "$VESSELSTACK_ROOT" --repairing 2>/dev/null | \
         python3 -I -c 'import json,sys; print(json.load(sys.stdin)["port"])') || exit 1
 fi
 : "${VESSELSTACK_BACKUP:=/var/backups/vesselstack}"
@@ -2945,20 +2945,53 @@ done
 # The mode line also in the other spellings the apps read (`export`, spaces): a leftover one reads as unreadable,
 # which would sign every device out at every install.
 sed -i -E "/^[[:space:]]*(export[[:space:]]+)?VESSELSTACK_ACCESS_MODE[[:space:]]*=/d" "$boat_chat_temp"
+# systemd's EnvironmentFile ignores `export KEY=` lines, so these three are read with the project's parser and written
+# back as one plain line each. An address that cannot be used becomes 127.0.0.1, never the whole network.
+[ -z "$(tail -c 1 "$boat_chat_temp")" ] || echo >> "$boat_chat_temp"
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
     key_given=${!key+x}
     [ "$key" != BOAT_CHAT_HOST ] || key_given=$BOAT_CHAT_HOST_FROM_CONFIG
     [ "$key" != BOAT_CHAT_PORT ] || key_given=$BOAT_CHAT_PORT_FROM_CONFIG
+    case "$key" in
+        BOAT_CHAT_PROVIDER) chat_default=local ;;
+        BOAT_CHAT_HOST) chat_default=0.0.0.0 ;;
+        BOAT_CHAT_PORT) chat_default=8765 ;;
+    esac
+    assignment="^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*="
     if [ -n "$key_given" ]; then
-        sed -i "/^${key}=/d" "$boat_chat_temp"
-        env_line "$key" "${!key}" >> "$boat_chat_temp"
-    elif [ -z "$(last_assignment "$boat_chat_temp" "$key")" ]; then
-        case "$key" in
-            BOAT_CHAT_PROVIDER) env_line "$key" local >> "$boat_chat_temp" ;;
-            BOAT_CHAT_HOST) env_line "$key" 0.0.0.0 >> "$boat_chat_temp" ;;
-            BOAT_CHAT_PORT) env_line "$key" 8765 >> "$boat_chat_temp" ;;
-        esac
+        chat_value=${!key}
+    else
+        chat_line=$(grep -aE "$assignment" "$boat_chat_temp" | tail -n 1 || true)
+        chat_value=$chat_default
+        if [ -n "$chat_line" ]; then
+            chat_usable=0
+            if chat_value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$chat_line") "$key" 2>/dev/null) \
+                && ! env_value_problem "$chat_value" >/dev/null; then
+                chat_usable=1
+                # An empty value keeps its meaning (the app's default).
+                if [ -n "$chat_value" ]; then
+                    case "$key" in
+                        BOAT_CHAT_HOST)
+                            python3 -I -c 'import ipaddress, sys; sys.exit(ipaddress.ip_address(sys.argv[1]).version != 4)' \
+                                "$chat_value" 2>/dev/null || chat_usable=0 ;;
+                        BOAT_CHAT_PORT)
+                            [[ $chat_value =~ ^[0-9]{1,5}$ ]] && (( 10#$chat_value >= 1 && 10#$chat_value <= 65535 )) || chat_usable=0 ;;
+                    esac
+                fi
+            fi
+            if [ "$chat_usable" = 0 ]; then
+                chat_value=$chat_default
+                if [ "$key" = BOAT_CHAT_HOST ]; then
+                    chat_value=127.0.0.1
+                    echo "WARNING: BOAT_CHAT_HOST in $VESSELSTACK_ROOT/config/boat-chat.env is not a usable IPv4 address line, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). To share it on the boat network again: sudo vesselstackctl lan dashboards (this also shares the Home page, Grafana and Home Assistant)." >&2
+                else
+                    echo "WARNING: $key in $VESSELSTACK_ROOT/config/boat-chat.env could not be used, so it was set to the default, $chat_default." >&2
+                fi
+            fi
+        fi
     fi
+    sed -i -E "/$assignment/d" "$boat_chat_temp"
+    env_line "$key" "$chat_value" >> "$boat_chat_temp"
 done
 {
     env_line BOAT_NAME "$BOAT_NAME"

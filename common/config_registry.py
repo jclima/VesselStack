@@ -204,9 +204,9 @@ def _env_lines(text):
         else:
             yield number, key, (records[0] if records else None), None
 
-def _read_env_file(path: Any) -> dict[str, str]:
+def _read_env_file(path: Any, *, skip_invalid: bool = False) -> dict[str, str]:
     """The allowed settings of an env file (shared env_file grammar, last assignment wins). A missing file gives {}.
-    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError, as before."""
+    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError, unless skip_invalid."""
     allowed = {"VESSELSTACK_DATA", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT", "BOAT_CHAT_ENV"}
     values: dict[str, str] = {}
     try:
@@ -214,16 +214,26 @@ def _read_env_file(path: Any) -> dict[str, str]:
     except OSError: return values
     for number, key, record, error in _env_lines(text):
         if error is not None:
-            if key in allowed:
+            if key in allowed and not skip_invalid:
                 detail = "; ".join(f"{code}: {hint}" for _, _, code, hint in error.errors)
                 raise ValueError(f"invalid env quoting in {path}: line {number}: {detail}") from None
         elif record is not None and record.key in allowed:
             values[record.key] = record.value
     return values
 
-def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dict[str, str] | None = None) -> dict[str, Any]:
+def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dict[str, str] | None = None,
+                                 repairing: bool = False) -> dict[str, Any]:
+    """repairing (the installer, which is about to rewrite config/boat-chat.env): an unusable Boat Chat address or port
+    in that one file counts as unset. A bad Settings-page override still raises."""
     base = _read_env_file(str(root) + "/config/vesselstack.env")
-    base.update(_read_env_file(str(root) + "/config/boat-chat.env"))
+    chat = _read_env_file(str(root) + "/config/boat-chat.env", skip_invalid=repairing)
+    if repairing:
+        for key in ("BOAT_CHAT_HOST", "BOAT_CHAT_PORT"):
+            try:
+                if chat.get(key): validate_value(key, chat[key])
+            except ValueError:
+                del chat[key]
+    base.update(chat)
     data_root = data or base.get("VESSELSTACK_DATA")
     explicit = (env or {}).get("BOAT_CHAT_ENV")
     if explicit:
@@ -236,9 +246,9 @@ def load_effective_chat_endpoint(root: Any, *, data: Any | None = None, env: dic
     return {"host": host, "port": port, "url": f"http://{host}:{port}"}
 
 def _main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("key", nargs="?"); parser.add_argument("--effective-chat-port", nargs=2, metavar=("BASE", "OVERRIDE")); parser.add_argument("--endpoint-root"); parser.add_argument("--core-components", action="store_true"); args = parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("key", nargs="?"); parser.add_argument("--effective-chat-port", nargs=2, metavar=("BASE", "OVERRIDE")); parser.add_argument("--endpoint-root"); parser.add_argument("--repairing", action="store_true"); parser.add_argument("--core-components", action="store_true"); args = parser.parse_args()
     if args.endpoint_root:
-        print(json.dumps(load_effective_chat_endpoint(args.endpoint_root, env=os.environ), sort_keys=True)); return 0
+        print(json.dumps(load_effective_chat_endpoint(args.endpoint_root, env=os.environ, repairing=args.repairing), sort_keys=True)); return 0
     if args.core_components:
         print("\n".join(CORE_COMPONENTS)); return 0
     if args.effective_chat_port:

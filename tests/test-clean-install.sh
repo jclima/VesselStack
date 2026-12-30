@@ -832,12 +832,56 @@ reinstall
 test "$(boat_devices count)" = "$devices_before" || { echo "the second reinstall signed devices out" >&2; exit 1; }
 if grep -q '^VESSELSTACK_ACCESS_MODE =' "$CHAT_ENV"; then echo "spaced mode line was kept" >&2; exit 1; fi
 restore_env_files
-# An `export` line keeps a loopback-only Boat Chat off the network (the installed configuration has no address).
-sed -i 's/^BOAT_CHAT_HOST=.*/export BOAT_CHAT_HOST=127.0.0.1/' "$CHAT_ENV"
+# Boat Chat's address, port and provider: systemd ignores `export` lines, so each comes out as one plain line.
+# The installed configuration names none of them, so the lines in boat-chat.env decide.
+chat_case() { # KEY EXPECTED_LINE INPUT_LINE...: two installs from the installed configuration
+    local key=$1 expected=$2 run
+    shift 2
+    restore_env_files
+    sed -i -E "/^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=/d" "$CHAT_ENV"
+    [ $# -eq 0 ] || printf '%s\n' "$@" >> "$CHAT_ENV"
+    for run in 1 2; do
+        env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+            "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" \
+            >/dev/null 2>"$TEST_ROOT/chat-case-$run.err" \
+            || { cat "$TEST_ROOT/chat-case-$run.err" >&2; echo "install failed for: $*" >&2; exit 1; }
+        test "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$CHAT_ENV")" = 1 \
+            && grep -qx "$expected" "$CHAT_ENV" \
+            || { echo "run $run, wanted only $expected from: $*" >&2; grep "$key" "$CHAT_ENV" >&2; exit 1; }
+    done
+}
+# The first run of the last case, which had to say that Boat Chat is now loopback-only.
+loopback_warned() {
+    grep -q "BOAT_CHAT_HOST in $CHAT_ENV .*only on the boat computer.*sudo vesselstackctl lan dashboards" \
+        "$TEST_ROOT/chat-case-1.err" || { echo "no loopback message" >&2; exit 1; }
+}
+loopback=BOAT_CHAT_HOST=127.0.0.1
+chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST=127.0.0.1'
+chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST="127.0.0.1"'
+chat_case BOAT_CHAT_HOST "$loopback" "  export BOAT_CHAT_HOST='127.0.0.1'"
+chat_case BOAT_CHAT_HOST "$loopback" '  BOAT_CHAT_HOST=127.0.0.1'
+chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=0.0.0.0' 'export BOAT_CHAT_HOST=127.0.0.1'
+for bad in 'BOAT_CHAT_HOST =0.0.0.0' 'BOAT_CHAT_HOST="0.0.0.0' 'export BOAT_CHAT_HOST=boat.local'; do
+    chat_case BOAT_CHAT_HOST "$loopback" "$bad"
+    loopback_warned
+done
+chat_case BOAT_CHAT_HOST "BOAT_CHAT_HOST=''" 'export BOAT_CHAT_HOST='
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0
+chat_case BOAT_CHAT_PORT BOAT_CHAT_PORT=8799 'export BOAT_CHAT_PORT="8799"'
+chat_case BOAT_CHAT_PORT BOAT_CHAT_PORT=8765 'BOAT_CHAT_PORT=nope'
+grep -q "BOAT_CHAT_PORT in $CHAT_ENV could not be used" "$TEST_ROOT/chat-case-1.err"
+chat_case BOAT_CHAT_PROVIDER BOAT_CHAT_PROVIDER=ollama '  export BOAT_CHAT_PROVIDER=ollama'
+chat_case BOAT_CHAT_PROVIDER BOAT_CHAT_PROVIDER=local 'BOAT_CHAT_PROVIDER="ollama'
+grep -q "BOAT_CHAT_PROVIDER in $CHAT_ENV could not be used" "$TEST_ROOT/chat-case-1.err"
+# A value the configuration gives wins over every spelling in the file.
+restore_env_files
+echo 'export BOAT_CHAT_HOST =0.0.0.0' >> "$CHAT_ENV"
+cp "$APP_ROOT/config/vesselstack.env" "$TEST_ROOT/chat-given.env"
+echo "$loopback" >> "$TEST_ROOT/chat-given.env"
 env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
-    "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" >/dev/null
-test "$(sed -nE 's/^(export )?BOAT_CHAT_HOST=//p' "$CHAT_ENV" | tail -n 1)" = 127.0.0.1 \
-    || { echo "an export line lost the loopback Boat Chat address" >&2; exit 1; }
+    "$APP_ROOT/installer/install.sh" --config "$TEST_ROOT/chat-given.env" >/dev/null
+test "$(grep -E 'BOAT_CHAT_HOST[[:space:]]*=' "$CHAT_ENV")" = "$loopback" \
+    || { echo "the configured Boat Chat address did not win" >&2; exit 1; }
 restore_env_files
 # A boat-chat.env that is not UTF-8 stops the installer with a message that names it.
 cp "$CHAT_ENV" "$TEST_ROOT/boat-chat.env.saved"

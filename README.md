@@ -304,9 +304,14 @@ and Boat Chat both follow the mode.
   kill or power cut cannot be caught.
 - **Reinstalls:** the installer reads each stored token from the last line that
   sets it (`export` allowed), so an unrelated line it cannot parse in
-  `boat-chat.env` no longer replaces the Boat Chat tokens or signs devices out. An
-  `export` line for the Boat Chat address, port or provider is kept, so a
-  loopback-only Boat Chat is not opened to the network. The installer
+  `boat-chat.env` no longer replaces the Boat Chat tokens or signs devices out.
+  The Boat Chat address, port and provider are each written back as one plain line,
+  because the service ignores `export` lines, so a loopback-only Boat Chat stays
+  off the network. An address line that cannot be read or is not an IPv4 address
+  becomes `127.0.0.1`, and the installer says so; to share Boat Chat again run
+  `sudo vesselstackctl lan dashboards` (it also shares the Home page, Grafana and
+  Home Assistant). An unusable port or unreadable provider line becomes `8765` or
+  `local`, with a message. The installer
   removes every spelling of the old sign-in mode line, stops with the file's name
   if a Boat Chat settings file is not UTF-8, and removes only its own leftover
   temporary files (a copy such as `.vesselstack.env.original` stays).
