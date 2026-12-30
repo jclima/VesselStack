@@ -241,7 +241,8 @@ def pending_request_exists(system_root: str | None) -> bool:
 
 
 def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, Any]], claim: Callable[[], Any],
-          signalk: Callable[[], str], now: Callable[[], float] = time.monotonic, wait: float = GRACE_SECONDS) -> dict[str, Any]:
+          signalk: Callable[[], str], now: Callable[[], float] = time.monotonic, wait: float = GRACE_SECONDS,
+          easy: bool = False) -> dict[str, Any]:
     """The checklist. ``claim`` returns a claim result (see ``classify_claim``) and ``signalk`` a probe word.
 
     The fast steps are checked in this request. The slow ones come from the background job and are ``checking`` until
@@ -257,11 +258,16 @@ def build(*, passphrase_set: Callable[[], bool], backup: Callable[[], dict[str, 
     steps = []
 
     phrase = guarded(lambda: bool(passphrase_set()), None)
+    title, done, todo, link = (
+        ("Set a boat code", "Your boat code is set.",
+         "Right now you sign in with a long token. A boat code is short and easy to type.", "Set a boat code in Settings") if easy else
+        ("Set a Control Panel passphrase", "Your passphrase is set.",
+         "Right now you sign in with a long token. A passphrase is easier to type and can be changed any time.", "Set a passphrase in Settings"))
     steps.append(_step(
-        "passphrase", "Set a Control Panel passphrase",
+        "passphrase", title,
         UNKNOWN if phrase is None else DONE if phrase else TODO,
-        "Could not check the sign-in settings." if phrase is None else "Your passphrase is set." if phrase else "Right now you sign in with a long token. A passphrase is easier to type and can be changed any time.",
-        _link("settings", "Set a passphrase in Settings", "signin-card")))
+        "Could not check the sign-in settings." if phrase is None else done if phrase else todo,
+        _link("settings", link, "signin-card")))
 
     if first_read:
         steps.append(_step("accounts", "Create your Signal K and Home Assistant owner accounts", CHECKING, "Checking…", None))

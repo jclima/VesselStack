@@ -357,16 +357,17 @@ turn on SSH. Boot the Pi, then connect once from your laptop with
 not resolve). You do not need a screen, keyboard or SSH tunnel on the Pi.
 
 Run the guided installer in that terminal. Under **Who can open the Control Panel?**,
-keep **This computer only**. On your laptop, run the tunnel command the installer prints.
+keep **Devices on your boat network** (the default) and, if you like, choose a boat code.
+Then open the address the installer prints on your laptop. Plain HTTP is not encrypted; see
+[Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+
+For a panel limited to **This computer only**, run the tunnel command the installer prints.
 
 ```bash
 ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
 ```
 
-Open `http://127.0.0.1:8780` and [sign in](CONTROL_PANEL.md#sign-in).
-For direct access on a trusted network, choose **Devices on your boat network**.
-When you first enable it in interactive setup, confirm a passphrase of at least
-12 characters. Plain HTTP sends the passphrase unencrypted. To change access
+Open `http://127.0.0.1:8780` and [sign in](CONTROL_PANEL.md#sign-in). To change access
 after installation, run the following commands on the boat computer.
 
 ```bash
@@ -757,7 +758,7 @@ internet access is required.
 
 1. Back up existing Home Assistant, InfluxDB, Grafana, MQTT, and Signal K data.
 2. Confirm ports `80`, `443`, `1883`, `8086`, `8123`, `8765`, `8780`, `9090`,
-   and `43000` are free. Port `8780` binds to loopback by default. Two optional features add
+   and `43000` are free. Port `8780` is on the boat network in easy sign-in mode. Two optional features add
    `1880` (Node-RED, bound to this device only by default) and `10110` (NMEA 0183 from the
    marine essentials bundle).
 3. If using `SIGNALK_MODE=existing`, confirm Signal K responds:
@@ -935,7 +936,7 @@ Approved changes, command line: `sudo vesselstackctl agent-write forget ID` (or 
 | `TELEMETRY_INDEXER_ENABLE` | Enable five-minute current/power sampling and thirty-minute history refreshes; a plain installer rerun on a running system stops these timers when off, and starts them when it finishes when on |
 | `NODE_EXPORTER_ENABLE` | Optional private host metrics exporter; disabled by default; available in the wizard's advanced settings |
 | `REMOTE_ACCESS`, `REMOTE_PANEL_SERVE` | `off` (default) or `tailscale`, and whether to publish the Control Panel on the tailnet (`true` by default); only record the choice, Tailscale is installed by `sudo vesselstackctl remote enable`; see [Remote access with Tailscale](#remote-access-with-tailscale) |
-| `CONTROL_PANEL_HOST`, `CONTROL_PANEL_PORT` | Administration listener; defaults to loopback on `8780` |
+| `CONTROL_PANEL_HOST`, `CONTROL_PANEL_PORT` | Administration listener on `8780`; `0.0.0.0` in easy sign-in mode, loopback on a new strict install |
 | `CONTROL_PANEL_ALLOWED_HOSTS` | Extra `Host` names the panel accepts (comma separated `name` or `name:port`); loopback and, in LAN mode, the machine's own names and addresses are always allowed |
 | `MQTT_USERNAME`, `MQTT_PASSWORD` | Mosquitto administrator account; the username may contain letters, numbers, `.`, `_` and `-` (1-64), and a custom password must not contain `:` or leading/trailing whitespace |
 | `DISPLAYS_ENABLE` | `false` by default; `true` adds the displays bridge and per-display MQTT accounts (see [MQTT access control](#mqtt-access-control)) |
@@ -2080,11 +2081,13 @@ The models and listed prices are in the [model catalogue](../boat-chat/model_cat
 ### Control Panel
 
 The Control Panel is the browser page for looking after VesselStack: status, backups, settings,
-updates and repairs. It listens on loopback by default (`http://127.0.0.1:8780` through an SSH
-tunnel); `sudo vesselstackctl panel-access lan|local` changes only that bind. Sign in with the token
+updates and repairs. In the default easy sign-in mode it is on the boat network and one boat code
+opens it ([daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes));
+`sudo vesselstackctl panel-access lan|local` changes only its bind. You can also sign in with the token
 from `sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env`; pasting the whole
 `CONTROL_PANEL_TOKEN=...` line works too. **Limitation:** on plain HTTP (`panel-access lan`) the
-passphrase and device token cross the network unencrypted, so keep the SSH tunnel.
+code or passphrase and device token cross the network unencrypted. For privacy use strict mode
+with the SSH tunnel.
 
 Choose a passphrase once (`sudo vesselstackctl passphrase set panel`) or pair a phone with a link or
 QR code (`sudo vesselstackctl panel-link`); the token keeps working. Boat Chat has its own crew
@@ -2349,8 +2352,9 @@ a notification not yet heard stays `unknown` until a delta arrives, and a repeat
 ## Reaching VesselStack from other devices
 
 The installer asks who should reach the dashboards (`local`, `dashboards` (default) or `all`);
-change it later with `sudo vesselstackctl lan`. The Control Panel is independent and stays on
-loopback unless you run `sudo vesselstackctl panel-access lan`. The full preset table and the
+change it later with `sudo vesselstackctl lan`. The Control Panel is independent: it is on the
+boat network in easy sign-in mode, and `sudo vesselstackctl panel-access local` limits it to the boat
+computer. The full preset table and the
 limits for host-networked containers are in [Network access and security](NETWORK.md).
 For access from anywhere without opening router ports, see [Remote access with Tailscale](#remote-access-with-tailscale)
 (optional, off by default).

@@ -95,10 +95,9 @@ commands](INSTALLATION.md#6-preflight-install-and-start). The wizard can stop af
 
 ## Finish setup
 
-Keep **This computer only** for the Control Panel. If you choose **Devices on
-your boat network** during interactive setup, enter and confirm a passphrase of
-at least 12 characters. Plain HTTP sends it unencrypted. Use this option only
-on a network you trust.
+The Control Panel opens to devices on your boat network by default. You may choose a boat
+code of at least 6 characters (8 if only digits), or leave it blank and the installer makes one. Plain HTTP
+sends it unencrypted. Choose **This computer only** if you do not trust the network.
 
 When missing owner accounts are the only failed check, the installer exits
 with status `0`. "Installed. One step left." means you still need to create
@@ -130,10 +129,9 @@ The Control Panel **Equipment** tab lets you pin a battery or generator-hours re
 
 At the end, the installer prints the LAN addresses for Grafana, Home Assistant,
 and Boat Chat. Open those addresses from a computer on the same trusted boat
-network. Near the end it asks whether to set a Control Panel passphrase and a Boat Chat
-crew passphrase (typed twice, hidden; just Enter skips) and whether to pair this phone or
-laptop with a link and QR code. With `--yes` or `--defaults` it asks nothing and prints the commands
-to do it later. The long access tokens still exist for scripts; keep them private and never
+network. The installer shows a new boat code, or asks you to choose one. In strict mode it
+asks for the Control Panel and Boat Chat crew passphrases and offers a pairing link. With
+`--yes` or `--defaults` it asks nothing and prints the commands to do it later. The long access tokens still exist for scripts; keep them private and never
 commit `config/*.env`.
 
 When you rerun the interactive terminal wizard with `--base FILE`, existing network access is kept and you
@@ -142,41 +140,31 @@ behavior and do not change access settings unless you set them explicitly.
 
 ## First sign-in to the Control Panel
 
-The Control Panel is administration-only and binds to loopback by default. Reach it through an
-SSH tunnel from your own computer:
+A new boat uses easy sign-in. Join the boat's Wi-Fi, open the address the installer printed
+(usually `http://raspberrypi.local:8780`) and type your **boat code**. It is the code you
+chose during setup, or the one the installer made and showed. If you have none:
 
 ```bash
-ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER
+sudo vesselstackctl passphrase set boat
 ```
 
-Then open `http://127.0.0.1:8780` and sign in with the passphrase you chose during installation
-(tick **Remember this device (30 days)** to skip it for 30 days). If you skipped it:
-
-```bash
-sudo vesselstackctl passphrase set panel   # choose a passphrase
-sudo vesselstackctl panel-link             # or print a one-time link and QR code for a phone or laptop
-```
+Bookmark the page. Plain HTTP is not encrypted, so use this only on a network you trust.
+For daily use, crew, strict mode and risks, read
+[Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes). In strict mode, or
+if you set the panel to **This computer only**, use
+`ssh -L 8780:127.0.0.1:8780 YOUR_USER@BOAT_COMPUTER` and open `http://127.0.0.1:8780`.
 
 The long token still works for scripts and as a fallback: run `sudo grep '^CONTROL_PANEL_TOKEN='
-/opt/vesselstack/config/control-panel.env`, expand **Use the long token instead**, and paste it into
-the token box. If you changed the panel
-port in Settings, use that number. Do not expose port 8780 directly to the internet.
+/opt/vesselstack/config/control-panel.env`, expand **Other ways to sign in**, then **Use the long
+token instead**, and paste it into the token box. Do not expose port 8780 to the internet.
 
 ![Control Panel unlock screen](images/control-panel-login.png)
+
+*This picture shows an earlier release.*
 
 A first look at each tab is in the [Control Panel guide](CONTROL_PANEL.md). Exact ports, LAN presets, firewall behavior, token storage, and
 rollback are documented in [Network access and security](NETWORK.md) and the
 [Control Panel guide](CONTROL_PANEL.md).
-
-The SSH tunnel is the recommended default. Direct panel access from the boat network is an
-opt-in choice: for a deliberate trusted-LAN setup, preview and apply only the panel listener:
-`sudo vesselstackctl panel-access lan --dry-run`, then
-`sudo vesselstackctl panel-access lan`. This is unencrypted HTTP on all
-interfaces; with `VESSELSTACK_FIREWALL_ENABLE=true` the firewall still drops the panel port on
-the untrusted interface (default mode always; strict mode unless the port is in
-`VESSELSTACK_FIREWALL_ALLOW_TCP`). Roll back with
-`sudo vesselstackctl panel-access local`. The command prints the token retrieval
-command but never prints the token itself.
 
 ## See your first genuine reading
 
@@ -188,10 +176,9 @@ choice (`BOAT_UNITS`). A completed installation alone is not a reading.
 
 If the result is empty and you have no instruments connected, that is expected: installing VesselStack does not create boat readings. Choose **Data source** under **How does your boat data arrive?** and follow its setup steps, then check again. See [Boat data](CONTROL_PANEL.md#boat-data) for the supported sources.
 
-The setup flow distinguishes a first device from an additional phone. Use the
-first device's passphrase or the boat computer's one-time setup link. From a
-device that is already signed in, choose **Add a phone** to make a short-lived
-pairing code. Keep the long Control Panel token under **Recover with the long
+On each new phone or computer, type the boat code once, or choose **Add a phone** on a
+signed-in device to make a short-lived pairing code. In strict mode use the passphrase or a
+setup link. Keep the long Control Panel token under **Recover with the long
 token** for local recovery; do not share it as a phone pairing method.
 
 The browser wizard's **Custom network access** preset preserves the existing

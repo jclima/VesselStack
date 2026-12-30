@@ -34,8 +34,10 @@ def hash_signin(pseudo,passphrase,values):
     """Check a typed passphrase with the stores' own rules and return its hash (never the text)."""
     key,minimum,name=PASSPHRASE_PSEUDO[pseudo]; module=auth_module()
     if not isinstance(passphrase,str): raise ValueError(f"{name} passphrase must be text")
-    try: module.check_new_passphrase(passphrase,minimum)
-    except module.AuthError as exc: raise ValueError(f"{name} passphrase: {exc}") from None
+    boat_code=key=="CONTROL_PANEL_PASSPHRASE_HASH" and easy_signin(values)
+    if boat_code: name="Boat code"
+    try: module.check_new_code(passphrase) if boat_code else module.check_new_passphrase(passphrase,minimum)
+    except module.AuthError as exc: raise ValueError(f"{name if boat_code else name+' passphrase'}: {exc}") from None
     other=values.get("BOAT_CHAT_PASSPHRASE_HASH" if key=="CONTROL_PANEL_PASSPHRASE_HASH" else "CONTROL_PANEL_PASSPHRASE_HASH","")
     if other and module.verify_passphrase(passphrase,other): raise ValueError("Choose different passphrases for the Control Panel and Boat Chat.")
     return module.hash_passphrase(passphrase)
@@ -46,12 +48,26 @@ def expand_signin(values):
     values=dict(values); typed={k:values.pop(k) for k in PASSPHRASE_PSEUDO if k in values}
     typed={k:v for k,v in typed.items() if v!=""}
     if len(typed)==2 and typed["PANEL_PASSPHRASE"]==typed["CHAT_PASSPHRASE"]: raise ValueError("Choose different passphrases for the Control Panel and Boat Chat.")
-    for pseudo,text in typed.items(): values[PASSPHRASE_PSEUDO[pseudo][0]]=hash_signin(pseudo,text,{})
+    mode={k:values[k] for k in ("VESSELSTACK_ACCESS_MODE","SECURE_APP_ACCESS") if k in values}
+    for pseudo,text in typed.items(): values[PASSPHRASE_PSEUDO[pseudo][0]]=hash_signin(pseudo,text,mode)
     return values
 
+def with_signin_mode(values):
+    """The saved file names the sign-in mode, so an upgrade never decides it over what was chosen here (the 0.22.0
+    migration opens an unrecorded boat to the network). Secure app access means strict; otherwise easy unless given."""
+    mode=str(values.get("VESSELSTACK_ACCESS_MODE","")).strip()
+    if str(values.get("SECURE_APP_ACCESS","false")).strip()=="true": mode="strict"
+    return {**values,"VESSELSTACK_ACCESS_MODE":mode or "easy"}
+
+def easy_signin(values):
+    """Easy sign-in unless strict is set or Secure app access is on (install.sh decides the same way)."""
+    return str(values.get("VESSELSTACK_ACCESS_MODE", "")).strip() != "strict" and str(values.get("SECURE_APP_ACCESS", "false")).strip() != "true"
+
 def panel_passphrase_required(values):
-    """Whether a non-loopback Control Panel bind needs a typed panel passphrase."""
+    """Whether a typed panel passphrase is needed: strict sign-in with a network Control Panel, or Secure app
+    access. An easy boat without a typed boat code gets one from the installer."""
     if str(values.get("SECURE_APP_ACCESS", "false")).strip() == "true": return True
+    if easy_signin(values): return False
     try: return not ipaddress.ip_address(str(values.get("CONTROL_PANEL_HOST", DEFAULTS["CONTROL_PANEL_HOST"])).strip()).is_loopback
     except ValueError: return False
 
@@ -265,7 +281,7 @@ class Handler(SimpleHTTPRequestHandler):
             values=json.loads(self.rfile.read(size)).get("values",{})
             values=expand_lan_access(values)
             require_panel_passphrase(values, typed=True)
-            save_env(OUTPUT,render(expand_signin(values)))
+            save_env(OUTPUT,render(with_signin_mode(expand_signin(values))))
             self.reply(200,{"saved":str(OUTPUT),"next":f"sudo ./install.sh --config {OUTPUT.name} --dry-run",
                             "finished":type(self).exit_after_save,"installer":type(self).launched_by_installer})
             if type(self).exit_after_save: threading.Thread(target=self.server.shutdown,daemon=True).start()
@@ -524,6 +540,7 @@ SECTIONS=[
   F("NODERED_DASHBOARD_PASSWORD_HASH","Node-RED dashboard hash","Generated during installation from the dashboard passphrase.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
   F("NODERED_ADMIN_PASSWORD_HASH","Node-RED sign-in hash","Generated during installation from the passphrase.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
   F("NODERED_CREDENTIAL_SECRET","Node-RED credential secret","Generated during installation; encrypts credentials saved in flows.","secret",advanced=True,check=SECRET,generate=True,when=lambda s:False),
+  F("VESSELSTACK_ACCESS_MODE","Sign-in mode","Set by the installer (easy on a new boat) and changed with sudo vesselstackctl access easy or strict.","choice",choices=[("","decided by the installer"),("easy","easy"),("strict","strict")],advanced=True,when=lambda s:False),
   F("AGENT_WRITE_ENABLE","Approved Home Assistant changes","Set with sudo vesselstackctl agent-write enable or disable, not here: they run safety checks. Off by default.","bool",advanced=True,when=lambda s:False),
   F("AGENT_WRITE_LIMITED_LOADS","Heater approvals","Changed by hand in the settings file only, after the real-hardware checklist has passed. Off by default.","choice",choices=[("off","off (default)"),("on","on")],advanced=True,when=lambda s:False),
   F("DISPLAYS_ENABLE","Run the instrument displays bridge?","Publishes the instruments configured in displays.json to MQTT for ESP32 displays (preview). Say no if you have no display. The displays themselves are managed with vesselstackctl display.","bool",advanced=True),
@@ -581,7 +598,7 @@ SECTIONS=[
   F("MQTT_TLS_BIND_ADDRESS","MQTT over TLS listens on","Empty: the same address as MQTT.",advanced=True,check=lambda v: None if not v else _ipv4(v),when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
   F("MQTT_TLS_EXTRA_NAMES","Extra certificate names","Comma-separated host names or IP addresses clients use to reach your boat computer, beyond its host name, .local name and LAN addresses.",advanced=True,when=lambda s:s.values.get("MQTT_TLS_ENABLE")=="true"),
   F("HOMEASSISTANT_BIND_ADDRESS","Home Assistant listens on","0.0.0.0 shares it with every device on the boat network (default). 127.0.0.1 keeps it on this boat computer only; the installer then manages a delimited http block in Home Assistant's configuration.yaml (see docs/NETWORK.md). (Set by the question above. Signal K has no such setting.)",advanced=True,required=True,check=_ipv4),
-  F("CONTROL_PANEL_HOST","Who can open the Control Panel?","Keep access on your boat computer unless you trust every network it connects to. You can use an SSH tunnel for private access. You can also enter a specific IP address. Your firewall rules still apply.","choice",choices=[("127.0.0.1","This computer only"),("0.0.0.0","Devices on your boat network")],required=True,check=_any_ip),
+  F("CONTROL_PANEL_HOST","Who can open the Control Panel?","Devices on your boat network can open it with your boat code (plain HTTP, not encrypted). Choose this computer only if you do not trust every network it connects to. You can also enter a specific IP address. Your firewall rules still apply.","choice",choices=[("127.0.0.1","This computer only"),("0.0.0.0","Devices on your boat network")],required=True,check=_any_ip),
   F("CONTROL_PANEL_PORT","Control Panel port","TCP port of the Control Panel.",advanced=True,required=True,check=PORT),
   F("GRAFANA_PORT","Grafana port","TCP port of Grafana.",advanced=True,required=True,check=PORT),
   F("HOMEPAGE_PORT","Homepage port","TCP port of the Homepage (HTTP).",advanced=True,required=True,check=PORT),
@@ -624,6 +641,7 @@ class Session:
         # installer moves the panel hash into its sign-in store, so a rerun can
         # legitimately have a network host without a hash in this env file.
         self.initial_network_enabled=panel_passphrase_required(values)
+        self.typed_boat_code=False
 
 class Console:
     def __init__(self,read_line,read_secret,write,quiet=None):
@@ -810,6 +828,9 @@ def ask_field(session,field):
     """Prompt until the answer is valid. Returns None when the value was set, BACK to go back."""
     console=session.console
     if field["kind"]=="gate": return ask_gate(session,field)
+    if field["key"]=="CONTROL_PANEL_PASSPHRASE_HASH" and easy_signin(session.values):
+        field={**field,"label":"Boat code (Enter: one is made for you and shown during installation)",
+               "help":"One code that opens the Control Panel and Boat Chat. At least 6 characters, or 8 if it is only digits. Devices stay signed in. Change it later with sudo vesselstackctl passphrase set boat. Type - to clear."}
     units = session.values.get("BOAT_UNITS", DEFAULTS["BOAT_UNITS"])
     prompt_field = _dimension_field(field, units)
     hint=prompt_field.get("hint")
@@ -829,6 +850,8 @@ def ask_field(session,field):
             console.say("    After installation, scan the setup code on your private boat Wi-Fi.")
         else: console.say("    Your passphrase travels unencrypted on the boat network. Use this option only on a network you trust. Keep your access token private. Your firewall may still block access.")
         if session.initial_network_enabled: return None
+        # A short boat code typed earlier in this run does not meet the passphrase rule Secure app access needs.
+        if session.typed_boat_code: session.values["CONTROL_PANEL_PASSPHRASE_HASH"]=""; session.typed_boat_code=False
         if session.values.get("CONTROL_PANEL_PASSPHRASE_HASH"): return None
         required=dict(FIELD_INDEX["CONTROL_PANEL_PASSPHRASE_HASH"])
         required["optional"]=False
@@ -861,6 +884,7 @@ def ask_field(session,field):
             for note in lan_notes(session.values): console.say("    NOTE: "+note)
             return None
         session.values[field["key"]]=value
+        if field["key"]=="CONTROL_PANEL_PASSPHRASE_HASH": session.typed_boat_code=easy_signin(session.values)
         if field.get("after"): field["after"](session)
         if network_panel_followup() is BACK:
             session.values[field["key"]]=current
@@ -950,6 +974,10 @@ def cli_main(args):
     try:
         if args.base: values=validate({**values,**blank_old_defaults(load_env(args.base))})
         apply_settings(values,args.set or [])
+        given={pair.partition("=")[0] for pair in args.set or []}
+        # Strict sign-in keeps the previous default: without an address of its own the panel stays on this computer.
+        if "VESSELSTACK_ACCESS_MODE" in given and values["VESSELSTACK_ACCESS_MODE"]=="strict" and not args.base and "CONTROL_PANEL_HOST" not in given:
+            values["CONTROL_PANEL_HOST"]="127.0.0.1"
     except (OSError,ValueError) as exc: raise SystemExit(f"error: {exc}")
     output=Path(args.output).resolve() if args.output else OUTPUT
     def write(text): sys.stdout.write(text); sys.stdout.flush()
@@ -964,7 +992,7 @@ def cli_main(args):
         except KeyboardInterrupt: write("\nCancelled. Nothing was written.\n"); return 130
         if result is None: write("Quit without saving. Nothing was written.\n"); return 1
         values=result
-    try: save_env(output,render(values))
+    try: save_env(output,render(with_signin_mode(values)))
     except (OSError,ValueError) as exc: raise SystemExit(f"error: {exc}")
     write("Configuration saved (secrets are generated during installation and are not shown).\n")
     return 0

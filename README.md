@@ -124,7 +124,7 @@ the panel is open; open **More → Equipment** to manage pins and sources.
 Grafana remains available for retained history. Boat Chat
 prompts contain the instrument name only, not raw readings.
 
-**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
+**Open apps on boat Wi-Fi**. Choose **Secure app access** during setup, or open **Apps → Set up secure app access** or **Settings → Secure app access** on an existing installation, set a Control Panel passphrase (12 or more characters; this switches to strict sign-in) and choose **Prepare secure access**. The preview lasts 30 minutes and creates a QR setup link; it does not activate the gateway or accept passwords over HTTP. Verify the CA fingerprint out of band on the boat computer with `sudo openssl x509 -in /etc/vesselstack-gateway/ca.crt -noout -sha256 -fingerprint`, then return to the HTTPS Settings link and enable it. Activation applies saved settings and restarts services, so use the secure panel for future access. Open **Apps → Installed → Open** without an SSH tunnel after the boat computer returns. The panel and managed web apps work locally without internet. Each app keeps its own sign-in. Dockge installation is guided from **App Store → Advanced** and its administrator password must be separate from the panel passphrase. If an app session expires, its page links back to the Control Panel so you can open it again safely.
 
 To test without touching an installed gateway, run `python3 -B -m unittest tests.test_secure_access tests.test_secure_access_api` in the source checkout. The tests use disposable settings and simulated network checks. Run `bash tests/test-secure-app-gateway.sh` to verify the unprivileged gateway service and its startup checks. Use the [offline migration checklist](docs/CONTROL_PANEL_TESTING.md#qualify-secure-access-on-an-existing-installation) for full lab and phone testing.
 
@@ -176,6 +176,122 @@ Recovery continues while the Control Panel restarts. Reconnect and open **Backup
 The restore also reinstates the archived `/usr/local/sbin/vesselstackctl` automatically when that controller was included in the verified backup. The owner-installed `vesselstack-lab-cpu-limit.service` remains running throughout recovery, so its cooling limit does not depend on a manual repair.
 
 If Homepage refresh was running before recovery, VesselStack checks it after restoring your data. If you see **Homepage needs attention**, check the service under **Apps**. You don’t need to repeat the restore.
+
+## Unreleased
+
+### Sign-in mode
+
+**Easy** sign-in is now the default for every boat, new and updated. One short
+**boat code** opens the Control Panel, and the Control Panel is on the boat
+network. The previous behaviour is the opt-in **strict** mode. The Control Panel
+and Boat Chat both follow the mode.
+
+- **New install:** `VESSELSTACK_ACCESS_MODE=easy` and
+  `CONTROL_PANEL_HOST=0.0.0.0`. The setup wizard takes a boat code (at least 6
+  characters, at least 8 if only digits) or, left blank, the installer makes one and shows it. A code is
+  only made and shown when the output is a terminal. Otherwise run
+  `sudo vesselstackctl passphrase set boat`.
+- **Update:** a boat with no recorded mode becomes easy. A Control Panel limited
+  to the boat computer moves to the boat network; any other address is kept.
+  Existing passphrases, the crew passphrase and signed-in devices are kept, and
+  the Control Panel passphrase also becomes the owner's boat code for Boat Chat.
+  A boat with **Secure app access** becomes strict and keeps its address. A mode
+  that is already recorded is never changed by an update or rerun.
+- **Plain HTTP:** in easy mode the code and everything you do travel unencrypted
+  on the boat network. Use it only on a network you trust. Firewall rules are not
+  changed and may still block port 8780.
+- **Check or change it:**
+
+  ```bash
+  sudo vesselstackctl access status
+  sudo vesselstackctl access easy      # --dry-run shows the change first
+  sudo vesselstackctl access strict    # new 12+ passphrase, every device signed out
+  ```
+
+  `access strict` leaves the address alone. To limit the Control Panel to the
+  boat computer: `sudo vesselstackctl panel-access local`. `access easy` is
+  refused while Secure app access is on.
+- **In easy mode** signed-in devices stay signed in until 180 days without use, a
+  21st device replaces the least recently used one, and Boat Chat also accepts
+  the boat code. The crew passphrase does not open the Control Panel.
+- **Boat Chat in easy mode:** the sign-in screen has one field for the boat code
+  or the crew passphrase, and always remembers the device. Both give crew access
+  only; settings still need the admin code or an admin device. Changing the crew
+  passphrase in Boat Chat never changes or removes the boat code. Opening a
+  sign-in link on a device that is already signed in uses nothing up and adds no
+  device. That includes admin links: to give a signed-in device admin rights,
+  type the code under **Have a pairing code?** instead. The same applies to
+  Control Panel links.
+- **Where the mode is read:** Boat Chat reads `VESSELSTACK_ACCESS_MODE` from the
+  root-managed `config/boat-chat.env`. Its Settings page cannot change it.
+- **Every day:** bookmark the Control Panel. On a new phone or computer, type the
+  boat code once; the device is remembered. Pairing codes and the long token are
+  under **Other ways to sign in**. **Ask** opens Boat Chat already signed in
+  with a one-time crew link, or the plain page if no link can be made. **Settings
+  → Add a phone → Invite crew to Boat Chat** makes a link without admin rights
+  and never shows the boat code. Links that **Ask** makes never block an invite:
+  a new one replaces that device's unused one, and the oldest makes room when
+  three links are waiting. For an admin Boat Chat link:
+  `sudo vesselstackctl panel-link --for chat --admin`.
+- **Changing the code** in Settings → Sign-in also changes it for Boat Chat and
+  signs other devices out. If Boat Chat did not get it, run
+  `sudo vesselstackctl passphrase sync boat`.
+- **What a signed-in device can do:** backup download and restore, AI keys, and
+  change and heater approvals work from a device signed in on this computer or
+  a private network, without Secure app access. Download and restore ask for the
+  boat code again; heater approvals also still do, and stay off by default. All
+  of it travels unencrypted. Requests that carry forwarding headers (a proxy or
+  Tailscale Serve) and long-token sign-ins from another computer are refused
+  these actions. Public addresses are refused entirely, by the Control Panel and
+  by Boat Chat. In strict mode these
+  actions still need the boat computer or Secure app access.
+- **Secure app access:** enabling it from an easy boat switches to strict mode,
+  and the screen says so first. The boat code stays the Control Panel
+  passphrase, a new one needs at least 12 characters, and the boat code stops
+  opening Boat Chat. Use the Boat Chat access code or passphrase there. Secure
+  app access moves both services to HTTPS, so plain HTTP bookmarks stop working.
+- **If the sign-in records cannot be read** the Control Panel and Boat Chat
+  answer 503 and the browser keeps its sign-in. Check the drive, then reload.
+- **Your boat's address:** Home shows the address to bookmark (the `.local` name
+  first, then the IP address), a QR code holding only that address, and an Add to Home
+  Screen hint. It is hidden when the panel answers only on the boat computer. The
+  installer tries to install `avahi-daemon` for the `.local` name; it skips offline
+  installs and a failure does not stop the installation.
+- **Release:** the upgrade step must ship as 0.22.0. `VERSION` is not changed yet.
+- **Not verified:** a real Raspberry Pi, phones, `.local` names on iOS and Android,
+  Home Screen behaviour and a real `avahi-daemon` install.
+- Daily use, crew, strict mode and risks:
+  [Control Panel guide](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+- **Verify:** `sudo vesselstackctl access status`, open the printed address from a
+  phone on the boat network, type the boat code, close the page and open the
+  bookmark again. Then choose **Ask** and check that Boat Chat opens signed in,
+  and scan a crew invite from another phone.
+- **Rollback:** to stay on this release but go private, run
+  `sudo vesselstackctl access strict`, then `sudo vesselstackctl panel-access local`.
+  To return to an older release, restore the pre-update backup, then check the panel
+  address and sign-in.
+- **Crew cannot learn the boat code from Boat Chat:** changing the crew passphrase
+  in Boat Chat asks for the current *crew* passphrase (or the admin code), and no
+  longer refuses a new one that equals the boat code. `vesselstackctl passphrase set
+  chat` still refuses it. After a Control Panel sign-in with a code that is also the
+  crew passphrase, the panel says to change the crew passphrase.
+- **Guesses and codes:** in easy mode all signed-in devices share one limit for
+  typing the code again, so pairing another device gives no new tries. A code made
+  only of digits needs at least 8.
+- **Strict boats keep no copy of the panel's hash in Boat Chat.** `access strict`,
+  a passphrase change in strict mode and Secure app access remove it;
+  `access easy` and a rolled-back activation copy it back.
+- **Older backups:** after checking a copy made before sign-in modes, the Restore
+  steps warn that restoring it may limit the Control Panel to the boat computer
+  and that a later update will open it to the boat network in easy mode.
+- **Setup wizard:** the saved file always names the mode, so "this computer only"
+  is kept by an update.
+- **Installer:** if the installed settings file cannot be read or parsed, it stops
+  and changes nothing. Addresses in 198.18.0.0/15 (used by some VPNs) count as
+  private.
+- **For maintainers:** the decision for existing boats is in
+  `scripts/migrations/0.22.0.sh`. `install.sh` also runs it directly, so it
+  applies before `VERSION` reaches 0.22.0.
 
 ## Current release
 
@@ -619,7 +735,7 @@ Boat Chat history counts only your own boat. It reads the InfluxDB points that t
 
 The optional [Home Assistant starter](docs/REFERENCE.md#starter-sensors-and-dashboard-ha-setup) is off by default. Start with `sudo vesselstackctl ha-setup plan` to preview the actual dashboard views. Add `--json` for scripts. Boat shows a compact comfort summary when readings exist, a coverage count that points to System when readings are missing, and a primary battery value that falls back from charge to voltage. System lists live coverage gaps and gives the setup command when no core readings are configured. Battery detail stays in Energy & comfort rather than being duplicated in Aboard. Apply only when the preview is right with `sudo vesselstackctl ha-setup apply`. Use `sudo vesselstackctl ha-setup status` to check generated files and `sudo vesselstackctl ha-setup remove` to remove the managed setup. Engine status says running when any valid RPM is above 300, otherwise it needs every configured engine RPM. Fuel totals, endurance and range stay unavailable when their inputs are incomplete, invalid or negative. The map shows a position only while it is fresh. Keep independent marine instruments and alarms available.
 
-**Pair a phone.** Use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
+**Pair a phone.** In easy sign-in you can simply type the boat code once on each device ([daily use](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes)). You can also use the Control Panel or `sudo vesselstackctl panel-link` to create [pairing links](docs/CONTROL_PANEL.md#pair-a-phone-link-or-qr-code) for the Control Panel or Boat Chat. If your Pi uses the Linux service manager systemd 256 or later, use `sudo vesselstackctl panel-link --for chat` on releases affected by the Boat Chat pairing issue fixed in 0.14.0.
 
 **Use a custom network name.** By default, both apps reject addresses found only through a name lookup. Add the custom name to `CONTROL_PANEL_ALLOWED_HOSTS` or `BOAT_CHAT_ALLOWED_HOSTS` in the matching settings file. This does not add the name to pairing links. The [0.14.0 notes](CHANGELOG.md#0140---2026-12-16) cover startup, `/etc/hosts` and how buttons fit on small screens.
 

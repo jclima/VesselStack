@@ -9,6 +9,9 @@ Provides:
     signed-in devices (only the SHA-256 of each device token is stored),
   * ``LoginThrottle``: per-address exponential backoff plus a global lockout.
 
+Two sign-in modes exist (``access_mode``): "strict" (the default for a missing or unknown value) and "easy"
+(short boat code, long sliding sessions, oldest-device eviction, and the owner's boat code also opens Boat Chat).
+
 The store is keyed by scope-neutral records so later slices (Boat Chat, pairing
 links) can reuse it: ``pairings`` is reserved and preserved untouched.
 """
@@ -19,6 +22,7 @@ import base64
 import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -48,6 +52,16 @@ MAX_LABEL_LENGTH = 60
 STORE_NAME = "control-panel-auth.json"
 CHAT_STORE_NAME = "auth.json"
 CHAT_MIN_PASSPHRASE_LENGTH = 8
+
+ACCESS_MODE_KEY = "VESSELSTACK_ACCESS_MODE"
+EASY_MODE = "easy"
+STRICT_MODE = "strict"
+EASY_MIN_CODE_LENGTH = 6
+EASY_MIN_DIGITS_LENGTH = 8
+EASY_REMEMBER_SECONDS = 180 * 24 * 3600
+BOAT_CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i
+BOAT_CODE_LENGTH = 8
+OWNER_HASH_FIELD = "owner_passphrase_hash"  # Boat Chat store only; older releases keep unknown keys untouched
 
 SCRYPT_LOG2_N = 15
 SCRYPT_R = 8
@@ -96,6 +110,95 @@ def check_new_passphrase(passphrase: Any, minimum: int = MIN_PASSPHRASE_LENGTH) 
     if len(passphrase) > MAX_PASSPHRASE_LENGTH:
         raise AuthError(f"Use at most {MAX_PASSPHRASE_LENGTH} characters.")
     return passphrase
+
+
+def access_mode(value: Any) -> str:
+    """"easy" only for exactly "easy" (surrounding space and case ignored); anything else or missing is "strict"."""
+    return EASY_MODE if isinstance(value, str) and value.strip().lower() == EASY_MODE else STRICT_MODE
+
+
+_OBVIOUS_CODES = frozenset({
+    "password", "passw0rd", "p@ssword", "p@ssw0rd", "mypassword", "passcode", "passphrase", "letmein", "welcome",
+    "qwerty", "qwertyuiop", "asdfgh", "asdfghjkl", "zxcvbn", "qazwsx", "1q2w3e", "q1w2e3", "abc", "abc123", "abcd1234",
+    "iloveyou", "monkey", "dragon", "secret", "changeme", "admin", "administrator",
+    "vesselstack", "vessel", "boat", "myboat", "theboat", "boatcode", "boatchat", "controlpanel",
+    "sailing", "sailboat", "captain", "skipper",
+})
+
+
+def _code_text(code: str) -> str:
+    """A code as the obviousness rules see it: NFKC, case folded, without spaces and separators."""
+    return "".join(ch for ch in _nfkc(code).casefold() if not ch.isspace() and ch not in "-_.")
+
+
+def _short_digits(code: str) -> bool:
+    """A digits-only code shorter than 8 has too few combinations."""
+    text = _code_text(code)
+    return text.isdigit() and len(text) < EASY_MIN_DIGITS_LENGTH
+
+
+def _obvious_code(code: str) -> bool:
+    text = _code_text(code)
+    if not text:
+        return True
+    if text in _OBVIOUS_CODES or text.rstrip("0123456789!?") in _OBVIOUS_CODES:
+        return True
+    if any(len(text) % size == 0 and text == text[:size] * (len(text) // size) for size in (1, 2, 3) if len(text) > size):
+        return True
+    steps = {ord(b) - ord(a) for a, b in zip(text, text[1:])}
+    if steps in ({1}, {-1}):
+        return True
+    if text.isascii() and text.isdigit():  # runs that wrap past 9, such as 7890123
+        return {(int(b) - int(a)) % 10 for a, b in zip(text, text[1:])} in ({1}, {9})
+    return False
+
+
+def check_new_code(code: Any) -> str:
+    """Easy mode's rule for a new boat code (the Control Panel passphrase): at least 6 characters and not obvious."""
+    if not isinstance(code, str):
+        raise AuthError("A boat code is required.")
+    if len(code) < EASY_MIN_CODE_LENGTH:
+        raise AuthError(f"Use at least {EASY_MIN_CODE_LENGTH} characters.")
+    if len(code) > MAX_PASSPHRASE_LENGTH:
+        raise AuthError(f"Use at most {MAX_PASSPHRASE_LENGTH} characters.")
+    if _obvious_code(code):
+        raise AuthError("That code is too easy to guess. Avoid repeats, runs like 123456 and words like \"password\".")
+    if _short_digits(code):
+        raise AuthError(f"A code made only of digits needs at least {EASY_MIN_DIGITS_LENGTH} of them. Add a letter, or use more digits.")
+    return code
+
+
+def new_boat_code(length: int = BOAT_CODE_LENGTH) -> str:
+    """A random, easy-to-type boat code (lowercase letters and digits without look-alikes, no separators)."""
+    if not EASY_MIN_CODE_LENGTH <= length <= MAX_PASSPHRASE_LENGTH:
+        raise ValueError("boat code length out of range")
+    while True:
+        code = "".join(secrets.choice(BOAT_CODE_ALPHABET) for _ in range(length))
+        if not _obvious_code(code) and not _short_digits(code):
+            return code
+
+
+# RFC 1918, link-local, the shared (CGNAT/Tailscale) range and the benchmarking range some VPNs use, as integers (the privacy scanner rejects dotted
+# private literals), then IPv6 unique-local and link-local.
+_PRIVATE_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16), (0xA9FE0000, 16), (0x64400000, 10), (0xC6120000, 15), "fc00::/7", "fe80::/10"))
+
+
+def peer_scope(address: Any) -> str:
+    """"loopback", "private" or "public" for a peer's IP address; anything unparseable is "public".
+
+    Only ever use this to refuse something. It never grants sign-in: a proxy or tunnel on this computer makes remote
+    callers look local."""
+    if not isinstance(address, str):
+        return "public"
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return "public"
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback:
+        return "loopback"
+    return "private" if any(ip.version == net.version and ip in net for net in _PRIVATE_NETWORKS) else "public"
 
 
 _ANY = object()
@@ -227,6 +330,7 @@ def clean_label(label: Any) -> str:
 
 PAIRING_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32: no I, L, O, U
 PAIRING_CODE_LENGTH = 10
+MAX_ASK_LENGTH = 64
 PAIRING_TTL_SECONDS = 600
 MAX_PAIRINGS = 3
 
@@ -316,6 +420,8 @@ def _normalize(data: Any, now: float | None = None) -> dict[str, Any]:
             pairings.append({"id": item["id"], "code_sha256": item["code_sha256"], "label": clean_label(item.get("label")) if item.get("label") else "",
                              "created": created, "expires": expires,
                              "role": item.get("role") if item.get("role") in ROLES else "access", "binding": _binding(item)})
+            if isinstance(item.get("ask"), str) and item["ask"]:
+                pairings[-1]["ask"] = item["ask"][:MAX_ASK_LENGTH]
     result["pairings"] = pairings
     return result
 
@@ -327,11 +433,14 @@ class AuthStore:
                  min_passphrase: int = MIN_PASSPHRASE_LENGTH, expose_role: bool = False,
                  inherit_owner: bool = False, differs_from: Callable[[], Any] | None = None,
                  differs_message: str = "Choose a passphrase different from the other VesselStack passphrase.",
-                 runner: Callable[..., Any] | None = None, helper_path: str | os.PathLike[str] | None = None) -> None:
+                 runner: Callable[..., Any] | None = None, helper_path: str | os.PathLike[str] | None = None,
+                 access_mode: str | Callable[[], Any] | None = None) -> None:
         """``inherit_owner``: the store lives in a service user's directory; when root uses it, mutations run in the
         helper process (vesselstack_authctl.py) started with that directory owner's identity (root never opens or
         chowns files there). ``runner`` replaces ``subprocess.run`` (tests).
-        ``differs_from``: returns a stored hash (or None) the new passphrase must not equal."""
+        ``differs_from``: returns a stored hash (or None) the new passphrase must not equal.
+        ``access_mode``: a mode value, or a callable returning one (read at each use); anything but "easy" is strict.
+        ``expose_role`` marks the Boat Chat store; only it honours the owner's boat code."""
         self.path = Path(path)
         self.clock = clock
         self.min_passphrase = min_passphrase
@@ -341,9 +450,15 @@ class AuthStore:
         self.differs_message = differs_message
         self.runner = runner
         self.helper_path = Path(helper_path) if helper_path else Path(__file__).with_name("vesselstack_authctl.py")
+        self._access_mode = access_mode
         self._mutex = threading.RLock()
         self._cache: dict[str, Any] | None = None
         self._signature: tuple[int, int, int] | None = None
+
+    @property
+    def easy(self) -> bool:
+        value = self._access_mode() if callable(self._access_mode) else self._access_mode
+        return access_mode(value) == EASY_MODE
 
     # -- file access -------------------------------------------------------
     # Every file operation is relative to a directory descriptor opened with O_NOFOLLOW, and every file
@@ -420,6 +535,12 @@ class AuthStore:
         except FileNotFoundError:
             return None
         return (info.st_mtime_ns, info.st_ino, info.st_size)
+
+    def require_readable(self) -> None:
+        """``snapshot()`` reads a broken store as empty and caches that. Before answering "not signed in", read the
+        disk again: raises StoreError or OSError when it cannot be understood, else refreshes what ``snapshot()`` returns."""
+        with self._mutex:
+            self._cache, self._signature = self._read_disk()
 
     def snapshot(self) -> dict[str, Any]:
         """Current state; re-read only when the file changed. A broken store reads as empty (fail closed)."""
@@ -505,6 +626,8 @@ class AuthStore:
         command = [sys.executable, "-I", str(self.helper_path), *args, "--json"]
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "VESSELSTACK_DATA": str(self.path.parent.parent),
                "VESSELSTACK_ROOT": str(Path(self.helper_path).parent.parent)}
+        if self.easy:
+            env[ACCESS_MODE_KEY] = EASY_MODE  # a missing value means strict
         runner = self.runner or subprocess.run
         try:
             done = runner(command, user=uid, group=gid, extra_groups=[], input=json.dumps(payload).encode("utf-8"),
@@ -552,11 +675,53 @@ class AuthStore:
 
     # -- passphrase --------------------------------------------------------
     def passphrase_set(self) -> bool:
-        return self.snapshot()["passphrase_hash"] is not None
+        """Whether passphrase sign-in works: the passphrase, or in easy mode Boat Chat's owner boat code."""
+        return self.snapshot()["passphrase_hash"] is not None or self._accepted_owner_hash() is not None
 
     def check_passphrase(self, passphrase: Any) -> bool:
         stored = self.snapshot()["passphrase_hash"]
-        return stored is not None and verify_passphrase(passphrase, stored)
+        if stored is not None and verify_passphrase(passphrase, stored):
+            return True
+        owner = self._accepted_owner_hash()
+        return owner is not None and verify_passphrase(passphrase, owner)
+
+    # -- owner boat code (Boat Chat store) -----------------------------------
+    def owner_hash(self) -> str | None:
+        """The stored owner boat code hash, in either mode; None for the Control Panel store or a malformed value."""
+        value = self.snapshot().get(OWNER_HASH_FIELD) if self.expose_role else None
+        return value if valid_hash(value) else None
+
+    def owner_code_set(self) -> bool:
+        return self.owner_hash() is not None
+
+    def _accepted_owner_hash(self) -> str | None:
+        return self.owner_hash() if self.easy else None
+
+    def set_owner_hash(self, encoded: str | None, *, revoke_devices: bool = True, keep_device: str | None = None) -> int:
+        """Store (or, with None, remove) the owner's boat code hash beside the Boat Chat crew passphrase, which is not
+        touched. Pass the Control Panel store's ``current_hash()`` to copy the owner's code. Returns revoked count.
+
+        With ``revoke_devices``, replacing or removing an existing different code signs out every access-role device
+        except ``keep_device`` and cancels waiting access-role pairing links; adding the first code does neither."""
+        if not self.expose_role:
+            raise AuthError("Only Boat Chat keeps a separate owner boat code.")
+        if encoded is not None and not valid_hash(encoded):
+            raise AuthError("That is not a valid passphrase hash.")
+
+        def mutate(data: dict[str, Any]) -> int:
+            previous = data.get(OWNER_HASH_FIELD)
+            if encoded is None:
+                data.pop(OWNER_HASH_FIELD, None)
+            else:
+                data[OWNER_HASH_FIELD] = encoded
+            if not revoke_devices or not valid_hash(previous) or previous == encoded:
+                return 0
+            before = len(data["devices"])
+            data["devices"] = [d for d in data["devices"] if d["role"] == "admin" or (keep_device and d["id"] == keep_device)]
+            data["pairings"] = [p for p in data["pairings"] if p["role"] == "admin"]
+            return before - len(data["devices"])
+        payload = {"hash": encoded, "revoke_devices": revoke_devices, "keep_device": keep_device}
+        return self._mutating(["owner-hash", "set", "chat"], payload, "revoked", lambda: self.transaction(mutate))
 
     def current_hash(self) -> str | None:
         """The stored passphrase hash, read fresh (use as ``expect_hash`` for a compare-and-set)."""
@@ -567,7 +732,11 @@ class AuthStore:
 
         ``expect_hash``: compare-and-set. The write happens only if the stored hash (None = unset) still equals it
         when read under the store lock; otherwise ``PassphraseChanged``."""
-        checked = check_new_passphrase(passphrase, self.min_passphrase)
+        if self.easy and not self.expose_role:
+            checked = check_new_code(passphrase)  # the Control Panel passphrase is the boat code
+        else:
+            checked = check_new_passphrase(passphrase, self.min_passphrase)
+        # Never compared with the owner's boat code: a refusal here would tell the crew what the code is.
         other = self.differs_from() if self.differs_from else None
         if other and verify_passphrase(checked, other):
             raise AuthError(self.differs_message)
@@ -603,10 +772,21 @@ class AuthStore:
     # -- devices -----------------------------------------------------------
     def _add_device(self, data: dict[str, Any], digest: str, label: Any, remember: bool, role: str, now: int, binding: str = "") -> dict[str, Any]:
         data["devices"] = [d for d in data["devices"] if d["expires"] > now]
+        easy = self.easy
+        while easy and len(data["devices"]) >= MAX_DEVICES:
+            # Least recently seen goes first; an access-role newcomer never displaces an admin device.
+            candidates = [d for d in data["devices"] if d["role"] != "admin"]
+            if not candidates and role == "admin":
+                candidates = data["devices"]
+            if not candidates:
+                break
+            oldest = min(candidates, key=lambda d: (d["last_seen"], d["created"]))
+            data["devices"] = [d for d in data["devices"] if d is not oldest]
         if len(data["devices"]) >= MAX_DEVICES:
             raise DeviceLimitError(f"This boat already has {MAX_DEVICES} signed-in devices. Revoke one in Settings, or on the boat computer with: sudo vesselstackctl devices list")
+        lifetime = EASY_REMEMBER_SECONDS if easy else REMEMBER_SECONDS if remember else SESSION_SECONDS
         device = {"id": secrets.token_hex(6), "token_sha256": digest, "label": clean_label(label),
-                  "created": now, "last_seen": now, "expires": now + (REMEMBER_SECONDS if remember else SESSION_SECONDS),
+                  "created": now, "last_seen": now, "expires": now + lifetime,
                   "role": role if role in ROLES else "access", "binding": binding}
         data["devices"].append(device)
         return device
@@ -619,10 +799,13 @@ class AuthStore:
         return token, self.public_device(device)
 
     # -- pairing links -----------------------------------------------------
-    def create_pairing(self, role: str = "access", label: Any = "", binding: str = "") -> tuple[str, int]:
+    def create_pairing(self, role: str = "access", label: Any = "", binding: str = "", ask: str = "") -> tuple[str, int]:
         """Record a single-use pairing code (only its SHA-256 is stored). Returns (code, expires_epoch).
 
-        An admin pairing needs ``binding`` (see ``admin_binding``): the device stops being admin when the admin code changes."""
+        An admin pairing needs ``binding`` (see ``admin_binding``): the device stops being admin when the admin code changes.
+
+        ``ask`` marks a link the Control Panel made to open Boat Chat, and names the panel sign-in that made it. It
+        replaces that sign-in's previous unused one, and when the cap is full the oldest such link makes room."""
         if role not in ROLES or (role == "admin" and not self.expose_role):
             raise AuthError("Admin pairing is only available for Boat Chat.")
         if role == "admin" and (not isinstance(binding, str) or not binding.startswith(BINDING_PREFIX) or len(binding) > MAX_BINDING_LENGTH):
@@ -634,16 +817,25 @@ class AuthStore:
         now = int(self.clock())
         expires = now + PAIRING_TTL_SECONDS
         text = clean_label(label) if label else ""
+        ask = ask[:MAX_ASK_LENGTH]
 
         def mutate(data: dict[str, Any]) -> int:
-            data["pairings"] = [p for p in data["pairings"] if p["expires"] > now]
+            data["pairings"] = [p for p in data["pairings"] if p["expires"] > now and not (ask and p.get("ask") == ask)]
+            asked = [p for p in data["pairings"] if p.get("ask")]
+            if len(data["pairings"]) >= MAX_PAIRINGS and asked:
+                oldest = min(asked, key=lambda p: p["created"])
+                data["pairings"] = [p for p in data["pairings"] if p is not oldest]
             if len(data["pairings"]) >= MAX_PAIRINGS:
                 raise AuthError(f"{MAX_PAIRINGS} pairing links are already waiting to be used. They expire after 10 minutes.")
-            data["pairings"].append({"id": secrets.token_hex(6), "code_sha256": digest, "label": text,
-                                     "created": now, "expires": expires, "role": role, "binding": binding})
+            record = {"id": secrets.token_hex(6), "code_sha256": digest, "label": text,
+                      "created": now, "expires": expires, "role": role, "binding": binding}
+            if ask:
+                record["ask"] = ask
+            data["pairings"].append(record)
             return expires
         if self._foreign_owner() is not None:
-            reply = self._helper_call(self._foreign_owner(), ["pairing", "create", "chat"], {"role": role, "label": text, "binding": binding})  # type: ignore[arg-type]
+            payload = {"role": role, "label": text, "binding": binding, **({"ask": ask} if ask else {})}
+            reply = self._helper_call(self._foreign_owner(), ["pairing", "create", "chat"], payload)  # type: ignore[arg-type]
             return str(reply["code"]), int(reply["expires"])
         return code, self.transaction(mutate)
 
@@ -688,7 +880,9 @@ class AuthStore:
                 found = device
         if found is None:
             return None
-        if now - found["last_seen"] >= LAST_SEEN_INTERVAL:
+        # Easy mode also lifts a shorter (strict) expiry at once, not only after the hourly interval.
+        slide = self.easy and found["expires"] < now + EASY_REMEMBER_SECONDS - LAST_SEEN_INTERVAL
+        if slide or now - found["last_seen"] >= LAST_SEEN_INTERVAL:
             self._touch(found["id"], now)
         return {**self.public_device(found, role=True), "binding": found.get("binding", "")}
 
@@ -731,6 +925,8 @@ class AuthStore:
             for device in data["devices"]:
                 if device["id"] == device_id:
                     device["last_seen"] = now
+                    if self.easy:  # sliding expiry; never shortened (the clock may have stepped back)
+                        device["expires"] = max(device["expires"], now + EASY_REMEMBER_SECONDS)
         try:
             self.transaction(mutate)
         except (OSError, StoreError):

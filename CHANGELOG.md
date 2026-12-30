@@ -5,7 +5,42 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+- **Easy sign-in is the default, including on updates.** New and existing boats
+  get `VESSELSTACK_ACCESS_MODE=easy`, a Control Panel on the boat network over
+  plain HTTP, and one boat code. Boats with Secure app access stay strict.
+- New `sudo vesselstackctl access status|easy|strict`. `strict` restores long
+  passphrases and signs every device out.
+- In easy mode the Control Panel asks only for the boat code, remembers the
+  device, opens Boat Chat already signed in, and offers a crew invite. A device
+  signed in on the boat network may use backup download and restore (with the
+  code again), AI keys and approvals, unencrypted.
+- The Control Panel and, in easy mode, Boat Chat answer 503, not 401, when they
+  cannot read their sign-in records, so a browser keeps its sign-in.
+- In easy mode Boat Chat has one field for the boat code or crew passphrase,
+  always remembers the device, refuses public addresses, and does not add a
+  device when a sign-in link is opened on one that is already signed in.
+- Links made to open Boat Chat no longer block crew invites.
+- Changing the crew passphrase in Boat Chat checks only the crew passphrase (or
+  admin code), so it reveals nothing about the boat code. The panel warns when
+  the two are the same.
+- In easy mode all devices share one limit for re-typing the boat code, and a
+  digits-only code needs at least 8 digits.
+- Strict boats keep no copy of the Control Panel passphrase hash in Boat Chat.
+- Restore warns about backups made before sign-in modes. The setup wizard always
+  records the mode. The installer stops on unreadable installed settings. A failed
+  mode change leaves every settings file as it was. 198.18.0.0/15 counts as private.
+- Enabling Secure app access from an easy boat says on screen that it switches
+  to strict sign-in.
+- Home shows **Your boat's address**: the address to bookmark, a QR code of the
+  address only, and an Add to Home Screen hint.
+- The installer tries to install `avahi-daemon` so the `.local` name works. It
+  skips offline installs and never fails the installation over it.
+- **Upgrade and rollback:** the upgrade step must ship as release 0.22.0. To stay
+  on this release but go private, run `access strict` then `panel-access local`.
+  To return to an older release, restore the pre-update backup, then check the panel
+  address and sign-in. The panel listens on every network the boat computer joins,
+  including marina Wi-Fi and a tailnet. Not tested on a Raspberry Pi or a phone. See
+  [Daily use and sign-in modes](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
 
 ## 0.21.1 - 2026-12-29
 

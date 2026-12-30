@@ -118,6 +118,30 @@ unmounted mount folder empty.
 
 ## Upgrade notes by release
 
+### Upgrading to 0.22.0
+
+0.22.0 makes **easy** sign-in the default, including on existing boats. The upgrade step
+is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
+
+- **Operational impact.** A boat with no recorded mode becomes easy. A Control Panel that
+  answered only on the boat computer now answers over unencrypted HTTP on every network
+  the boat computer joins, including marina Wi-Fi and a Tailscale tailnet. A signed-in
+  device connecting directly over the tailnet can use backups, AI keys and approvals. A specific address is kept. Existing passphrases and signed-in devices are kept,
+  and the Control Panel passphrase also opens Boat Chat. Boats with Secure app access
+  stay strict. The installer tries to add `avahi-daemon`, except offline.
+- **Older backups.** A backup made before 0.22.0 records no mode. Restoring it brings back
+  the older release, possibly with the Control Panel on this computer only; a later update
+  switches it to easy and opens it on the boat network. Restore says so before you confirm.
+- **To stay private,** after updating run `sudo vesselstackctl access strict`, then
+  `sudo vesselstackctl panel-access local`.
+- **Verify.** Run `sudo vesselstackctl access status` and sign in from a phone. See
+  [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+- **Rollback.** To stay on this release but go private, run the two commands above. To
+  return to the older release, restore the pre-update backup as in [Rollback](#rollback),
+  then check the panel address and sign-in.
+
+A real Raspberry Pi and phones have not been tested with this change.
+
 ### Upgrading to 0.21.1
 
 0.21.1 adds optional AI services, read-only boat lookups, approved Home

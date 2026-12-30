@@ -27,17 +27,21 @@
     <section id="login" class="login card">
       <h1>Open the Control Panel on this device</h1>
       <form id="passphrase-form" novalidate>
-        <p>Use the passphrase for your first trusted device, or pair another phone below.</p>
-        <label for="passphrase">Passphrase</label>
+        <p data-strict>Use the passphrase for your first trusted device, or pair another phone below.</p>
+        <p data-easy hidden>Type your boat code once. This device then stays signed in.</p>
+        <label id="passphrase-label" for="passphrase">Passphrase</label>
         <div class="tokrow"><input id="passphrase" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="login-error"><button class="primary" type="submit">Unlock</button></div>
-        <label class="sw show-token"><input type="checkbox" id="remember-device"><span class="track"></span><span class="txt"><strong>Remember this device (30 days)</strong></span></label>
+        <label id="remember-row" class="sw show-token"><input type="checkbox" id="remember-device"><span class="track"></span><span class="txt"><strong>Remember this device (30 days)</strong></span></label>
         <div id="device-label-row" hidden>
           <label for="device-label" class="small">Name for this device</label>
           <input id="device-label" type="text" maxlength="60" autocomplete="off">
         </div>
       </form>
-      <p id="passphrase-hint" class="small muted" hidden>Use a pairing code or the long token to sign in. You can set a passphrase in Settings under Sign-in.</p>
+      <p id="passphrase-hint" class="small muted" hidden><span data-strict>Use a pairing code or the long token to sign in. You can set a passphrase in Settings under Sign-in.</span><span data-easy hidden>No boat code is set yet. On the boat computer run <span class="mono">sudo vesselstackctl passphrase set boat</span></span></p>
       <p id="login-error" class="field-err" role="alert"></p>
+      <p class="small muted" data-easy hidden>Easy sign-in is not encrypted: what you type and download here travels in the clear over boat Wi-Fi.</p>
+      <details id="other-signin" open>
+      <summary id="other-signin-summary" hidden>Other ways to sign in</summary>
       <details id="pair-disclosure" class="disc">
         <summary>Pair an additional phone or computer</summary>
         <form id="pair-form" novalidate>
@@ -58,17 +62,22 @@
       </details>
       <details class="disc">
         <summary>First-device access from the boat computer</summary>
-        <p class="label login-label">Set a passphrase</p>
-        <code>sudo vesselstackctl passphrase set panel</code>
+        <p class="label login-label" data-strict>Set a passphrase</p>
+        <code data-strict>sudo vesselstackctl passphrase set panel</code>
+        <p class="label login-label" data-easy hidden>Set a boat code</p>
+        <code data-easy hidden>sudo vesselstackctl passphrase set boat</code>
         <p class="label login-label">Make a pairing code</p>
         <code>sudo vesselstackctl panel-link</code>
         <p class="label login-label">Find the long token</p>
         <code>sudo grep '^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env</code>
+        <div data-strict>
         <p class="label login-label">Connect from your laptop</p>
         <p>By default the panel only answers on the boat computer itself, so nobody else on the dock network can open it. From your laptop, create a secure tunnel (SSH), then browse to the address below:</p>
         <code>ssh -L 8780:127.0.0.1:8780 YOUR_USER@YOUR_PI.local</code>
         <p class="after-code">Leave that window open, then visit <span class="mono">http://127.0.0.1:8780</span>. If you changed the panel port in Settings, use that number instead of 8780.</p>
         <p class="small">Prefer to open it directly on your boat Wi-Fi? That is possible but sends the token unencrypted on that network. See the Control Panel guide before turning it on.</p>
+        </div>
+      </details>
       </details>
     </section>
 
@@ -126,6 +135,10 @@
         <section class="card home-reading-history" aria-labelledby="home-reading-history-title" hidden>
           <div class="sechead"><h2 id="home-reading-history-title">Pinned readings</h2><button type="button" class="quiet" data-tab-link="history">History →</button></div>
           <div id="home-reading-history" aria-live="polite"><p class="muted">No pinned readings yet.</p></div>
+        </section>
+        <section id="address-card" class="card" aria-labelledby="address-title" hidden>
+          <h2 id="address-title">Your boat’s address</h2>
+          <div id="address-body"></div>
         </section>
       </section>
 
@@ -262,7 +275,8 @@
         <button type="button" id="ac-waiting" class="primary" hidden></button>
         <p>Boat Chat answers on the boat without an AI service. Connect one for fuller answers. Your questions and boat data then go to that service.</p>
         <p>You need an API key from the service. API use is billed separately from a Claude, ChatGPT or Grok subscription.</p>
-        <p id="ai-locked" class="app-alert" hidden>AI keys are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>
+        <p id="ai-locked" class="app-alert" hidden><span data-strict>AI keys are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</span><span data-easy hidden>AI keys are locked here. Sign in with your boat code on the boat network, or use the boat computer.</span></p>
+        <p class="small muted" data-easy hidden>Easy sign-in is not encrypted: AI keys you type here travel in the clear over boat Wi-Fi.</p>
         <form id="ai-form" class="card" novalidate>
           <div class="field">
             <label for="ai-gateway">1. AI service</label>
@@ -332,7 +346,8 @@
           <p>Boat Chat can propose a Home Assistant automation. You read it and approve it here. Off by default, and separate from boat lookups.</p>
           <p id="ac-state"></p>
           <div id="ac-alerts" role="alert"></div>
-          <p id="ac-locked" class="app-alert" hidden>Approving, removing and the token are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>
+          <p id="ac-locked" class="app-alert" hidden><span data-strict>Approving, removing and the token are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</span><span data-easy hidden>Approving, removing and the token are locked here. Sign in with your boat code on the boat network, or use the boat computer.</span></p>
+          <p class="small muted" data-easy hidden>Easy sign-in is not encrypted: approvals and tokens travel in the clear over boat Wi-Fi.</p>
           <p id="ac-status" class="ai-status" role="status" aria-live="polite" aria-atomic="true"></p>
           <p id="ac-lookups" class="small" hidden>Boat Chat cannot propose changes until boat lookups are on.</p>
           <div id="ac-pending"></div>
@@ -343,7 +358,7 @@
             <ul>
               <li>What can be changed: one automation for one switch, which turns it on below one sensor reading and off above another. Pumps, engine, navigation, safety and other listed loads are refused.</li>
               <li>Nothing is written until you approve it here. Boat Chat and the AI service cannot approve.</li>
-              <li>Any device paired to this Control Panel is an administrator and can approve. A heater also needs your Control Panel passphrase.</li>
+              <li>Any device paired to this Control Panel is an administrator and can approve. <span data-strict>A heater also needs your Control Panel passphrase.</span><span data-easy hidden>A heater also needs your boat code.</span></li>
               <li>If VesselStack's write service stops, a heater it runs turns off and stays off. Do not rely on it for frost protection.</li>
               <li>A heater needs its own thermostat and over-temperature cut-off. If Home Assistant or the boat computer is down, nothing here can switch it off.</li>
               <li>Heater approvals stay off until they are checked on this boat's Home Assistant (<code>AGENT_WRITE_LIMITED_LOADS</code> is off).</li>
@@ -399,7 +414,7 @@
           <div class="settings-secondary-body">
           <p>Connect the phone to your boat Wi-Fi. Make a code here, then scan it with the phone camera to sign in without typing.</p>
           <div class="pair-actions"><button type="button" id="pair-panel" class="primary">Add to the Control Panel</button><button type="button" id="pair-chat">Add to Boat Chat</button></div>
-          <label class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
+          <label id="pair-admin-row" class="sw show-token"><input type="checkbox" id="pair-admin"><span class="track"></span><span class="txt"><strong>with admin rights (Boat Chat only)</strong></span></label>
           <p id="pair-error" class="field-err" role="alert"></p>
           <div id="pair-result" aria-live="polite"></div>
           </div>
@@ -407,16 +422,19 @@
         <details id="signin-card" class="card flat settings-secondary" aria-labelledby="signin-h" hidden>
           <summary><h2 id="signin-h">Sign-in</h2></summary>
           <div class="settings-secondary-body">
+          <p id="signin-mode" class="small"></p>
+          <p class="small muted" data-easy hidden>Easy sign-in is not encrypted: what you type and download here travels in the clear over boat Wi-Fi.</p>
           <p id="signin-state" class="small"></p>
           <form id="signin-form" novalidate>
-            <div id="signin-current-row" hidden><label for="current-passphrase">Current passphrase</label><input id="current-passphrase" type="password" autocomplete="current-password"></div>
-            <label for="new-passphrase">New passphrase (at least 12 characters)</label><input id="new-passphrase" type="password" autocomplete="new-password">
-            <label for="confirm-passphrase">Repeat the new passphrase</label><input id="confirm-passphrase" type="password" autocomplete="new-password">
+            <div id="signin-current-row" hidden><label id="current-passphrase-label" for="current-passphrase">Current passphrase</label><input id="current-passphrase" type="password" autocomplete="current-password"></div>
+            <label id="new-passphrase-label" for="new-passphrase">New passphrase (at least 12 characters)</label><input id="new-passphrase" type="password" autocomplete="new-password">
+            <label id="confirm-passphrase-label" for="confirm-passphrase">Repeat the new passphrase</label><input id="confirm-passphrase" type="password" autocomplete="new-password">
             <p id="signin-error" class="field-err" role="alert"></p>
             <button type="submit" class="primary" id="passphrase-save">Set passphrase</button>
           </form>
           <h3>Signed-in devices</h3>
-          <p class="small muted">Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
+          <p class="small muted" data-strict>Devices that unlocked with the passphrase. Remembered devices stay signed in for 30 days from sign-in. Revoking one signs it out immediately.</p>
+          <p class="small muted" data-easy hidden>Devices signed in with the boat code stay signed in until 180 days without use. Revoking one signs it out immediately.</p>
           <div id="signin-root" aria-live="polite"></div>
           </div>
         </details>

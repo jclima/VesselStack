@@ -104,9 +104,10 @@
       <form id="connect-form">
         <header class="dialog-header"><h2 id="connect-title">Connect this device</h2><button id="connect-close" type="button">Close</button></header>
         <div id="passphrase-block">
-          <p>Sign in with your Boat Chat passphrase.</p>
-          <label>Passphrase <input id="connect-passphrase" type="password" autocomplete="current-password" /></label>
-          <label class="check-row"><input id="connect-remember" type="checkbox" /> Remember this device (30 days)</label>
+          <p id="connect-help">Sign in with your Boat Chat passphrase.</p>
+          <label><span id="connect-passphrase-label">Passphrase</span> <input id="connect-passphrase" type="password" autocomplete="current-password" /></label>
+          <label id="connect-remember-row" class="check-row"><input id="connect-remember" type="checkbox" /> Remember this device (30 days)</label>
+          <p id="connect-unencrypted" class="setting-help" hidden>Easy sign-in is not encrypted: what you type here travels in the clear over boat Wi-Fi.</p>
         </div>
         <details id="code-block">
           <summary>Use the access code instead</summary>
@@ -566,8 +567,8 @@
           <p class="setting-help" id="signin-state">Checking passphrase sign-in…</p>
           <ul id="signin-devices" class="device-list"></ul>
           <div class="signin-actions"><button id="signin-revoke-all" type="button" hidden>Sign out all devices</button></div>
-          <label>Current passphrase <input id="signin-current" type="password" autocomplete="current-password" /></label>
-          <label>New passphrase (at least 8 characters) <input id="signin-new" type="password" autocomplete="new-password" /></label>
+          <label><span id="signin-current-label">Current passphrase</span> <input id="signin-current" type="password" autocomplete="current-password" /></label>
+          <label><span id="signin-new-label">New passphrase (at least 8 characters)</span> <input id="signin-new" type="password" autocomplete="new-password" /></label>
           <div class="signin-actions"><button id="signin-change" type="button">Set passphrase</button></div>
           <p class="setting-help">Changing the passphrase signs out every other device. Without the current passphrase, use the admin code in the field above. Crew can sign out only this device; signing out others, or setting the first passphrase, needs the admin code.</p>
           <p id="signin-message" role="status"></p>

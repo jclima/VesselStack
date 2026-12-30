@@ -58,6 +58,9 @@ command_needs_lifecycle_lock() {
                 enable) for arg in "${@:3}"; do [ "$arg" = --dry-run ] || continue; return 1; done ;;
             esac ;;
         passphrase) [ "${2:-}" = status ] && return 1 ;;
+        access)
+            case "${2:-status}" in status) return 1 ;; esac
+            for arg in "${@:2}"; do [ "$arg" = --dry-run ] || continue; return 1; done ;;
         devices) [ "${2:-}" = list ] && return 1 ;;
         lan) for arg in "${@:2}"; do [ "$arg" = --dry-run ] || continue; return 1; done ;;
     esac
@@ -410,7 +413,7 @@ Set up your accounts and sign in:
                                expired, 7 token rejected or revoked, 8 a token is needed.
                                status --quiet (the timer) files one new request when Signal K
                                restarted within the hour and exits 0 when the request expired
-  passphrase set panel|chat [--stdin] | clear panel|chat | status [panel|chat]
+  passphrase set panel|chat|boat [--stdin] | clear panel|chat | status [panel|chat]
                                Set or remove the Control Panel or Boat Chat passphrase (read from a hidden
                                prompt, or one line of standard input with --stdin; never an
                                argument). Setting or clearing signs every device out.
@@ -458,6 +461,11 @@ Set up your boat and displays:
                                last send result (opt-in alerts, ALERTS_ENABLE; no secrets shown)
 
 Choose who can connect:
+  access [status|easy|strict] [--dry-run] [--stdin]
+                               Sign-in mode. easy: one short boat code, long sign-ins, Control Panel
+                               on the boat network (plain HTTP). strict: a new passphrase of 12 or more
+                               characters, and every device is signed out. --stdin reads the new code
+                               or passphrase from one line of standard input
   lan [local|dashboards|all] [--dry-run] [--yes] [--allow-firewall-conflict]
                                Change network access without changing the Control Panel.
                                With all, you also share MQTT, InfluxDB and Prometheus.
@@ -10617,10 +10625,154 @@ auth_command() {
     endpoint=$(python3 -I "$registry_helper" --endpoint-root "$ROOT") || return 1
     chat_host=$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["host"])' <<<"$endpoint")
     chat_port=$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["port"])' <<<"$endpoint")
+    # The settings loader does not export, so the sign-in mode is handed over here (ACCESS_TARGET: the mode
+    # `access` is switching to).
     VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" \
+        VESSELSTACK_ACCESS_MODE="${ACCESS_TARGET:-${VESSELSTACK_ACCESS_MODE:-}}" \
         VS_PANEL_HOST="${panel_host:-${CONTROL_PANEL_HOST:-127.0.0.1}}" VS_PANEL_PORT="${panel_port:-${CONTROL_PANEL_PORT:-8780}}" \
         VS_CHAT_HOST="${chat_host:-${BOAT_CHAT_HOST:-0.0.0.0}}" VS_CHAT_PORT="${chat_port:-${BOAT_CHAT_PORT:-8765}}" \
         python3 -B -I "$helper" "$@"
+}
+
+# --- Sign-in mode ---------------------------------------------------------------
+access_restart() {
+    local failed=0
+    systemctl restart vesselstack-control-panel.service || failed=1
+    if systemctl is-active --quiet vesselstack-chat.service 2>/dev/null; then
+        systemctl restart vesselstack-chat.service || failed=1
+    fi
+    [ "$failed" -eq 0 ] || echo "The setting was saved, but a service did not restart. Run: sudo vesselstackctl restart" >&2
+    return "$failed"
+}
+
+# Gives an easy-mode boat a code: the one on standard input, one typed at the prompt, or a new one that is
+# only ever shown on a terminal.
+access_boat_code() {
+    local use_stdin=$1 status first='' second=''
+    if [ "$use_stdin" -eq 1 ]; then auth_command passphrase set boat --stdin; return; fi
+    status=$(auth_command passphrase status panel </dev/null) || return 1
+    case "$status" in
+        "panel passphrase: not set"*) ;;
+        *) auth_command passphrase sync boat </dev/null; return ;;
+    esac
+    if ! [ -t 1 ]; then
+        echo "This boat has no boat code yet, and a new one is only shown on a terminal. Nothing was changed." >&2
+        echo "Run this from a terminal, or give the code on standard input: sudo vesselstackctl access easy --stdin" >&2
+        return 1
+    fi
+    if [ -t 0 ]; then
+        printf 'Choose a boat code (at least 6 characters, 8 if only digits; just Enter makes one for you): ' >&2
+        IFS= read -rs first || return 1
+        printf '\n' >&2
+    fi
+    if [ -z "$first" ]; then auth_command passphrase generate boat </dev/null; return; fi
+    printf 'Type it again: ' >&2
+    IFS= read -rs second || return 1
+    printf '\n' >&2
+    [ "$first" = "$second" ] || { echo "The two entries differ; nothing was changed." >&2; return 1; }
+    auth_command passphrase set boat --stdin <<<"$first"
+}
+
+access_command() {
+    local mode='' dry_run=0 use_stdin=0 argument host port current=strict failed=0 scope
+    local ACCESS_TARGET=''
+    local writer="$VESSELSTACK_ROOT/installer/scripts/lib/access_env.py"
+    for argument in "$@"; do
+        case "$argument" in
+            status|easy|strict) [ -z "$mode" ] || { echo 'access accepts only one mode' >&2; exit 2; }; mode=$argument ;;
+            --dry-run) dry_run=1 ;;
+            --stdin) use_stdin=1 ;;
+            *) echo "Unknown access argument: $argument" >&2; usage >&2; exit 2 ;;
+        esac
+    done
+    mode=${mode:-status}
+    [ "${VESSELSTACK_ACCESS_MODE:-}" != easy ] || current=easy
+    host=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_HOST)
+    host=${host:-${CONTROL_PANEL_HOST:-127.0.0.1}}
+    port=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_PORT)
+    port=${port:-${CONTROL_PANEL_PORT:-8780}}
+    case "$mode" in
+        status)
+            echo "Sign-in mode: $current"
+            echo "Control panel: host=$host port=$port"
+            case "$host" in
+                127.*|::1|localhost) echo "  Open to this computer only." ;;
+                *) echo "  Open from the boat network over plain HTTP:"; auth_command addresses panel </dev/null | sed 's/^/    /' ;;
+            esac
+            auth_command passphrase status panel </dev/null | head -n 1 ;;
+        easy)
+            if [ "${SECURE_APP_ACCESS:-false}" = true ]; then
+                echo "Secure app access is on, and it keeps the strict sign-in with the Control Panel on this computer." >&2
+                echo "Turn Secure app access off first (see docs/APPS.md). Nothing was changed." >&2
+                return 1
+            fi
+            if [ "$dry_run" -eq 1 ]; then
+                echo "Sign-in mode: $current -> easy"
+                echo "Would make sure a boat code is set and use it for Boat Chat, open the Control Panel to the boat"
+                echo "network if it is limited to this computer (now $host; plain HTTP), and restart it."
+                echo "Dry run: nothing was changed."
+                return 0
+            fi
+            [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
+            ACCESS_TARGET=easy
+            access_boat_code "$use_stdin" || return 1
+            if ! python3 -I -B "$writer" "$ENV_FILE" easy --lan; then
+                # Still strict: Boat Chat must not keep the copy just made.
+                if [ "$current" = strict ]; then
+                    ACCESS_TARGET=strict; auth_command passphrase sync boat </dev/null || true
+                fi
+                return 1
+            fi
+            access_restart || return 1
+            host=$(env_file_value "$ROOT/config/control-panel.env" CONTROL_PANEL_HOST)
+            host=${host:-127.0.0.1}
+            echo "Sign-in mode: easy. Open the Control Panel and sign in with the boat code:"
+            auth_command addresses panel </dev/null | sed 's/^/  /'
+            echo "This is plain HTTP on the boat network. To go back: sudo vesselstackctl access strict"
+            echo "Forgot the code? Choose a new one with: sudo vesselstackctl passphrase set boat"
+            # A one-time sign-in link is a credential: show it only to someone at a terminal.
+            if [ -t 1 ]; then
+                auth_command panel-link </dev/null || echo "Later: sudo vesselstackctl panel-link" >&2
+            fi ;;
+        strict)
+            if [ "$dry_run" -eq 1 ]; then
+                echo "Sign-in mode: $current -> strict"
+                echo "Would ask for a new Control Panel passphrase (12 or more characters) and sign out every device of"
+                echo "the Control Panel and Boat Chat. The Control Panel address ($host) would not change."
+                echo "Dry run: nothing was changed."
+                return 0
+            fi
+            [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
+            ACCESS_TARGET=strict
+            if [ "$use_stdin" -eq 1 ]; then
+                auth_command passphrase set panel --stdin || return 1
+            elif [ -t 0 ]; then
+                echo "Choose a new Control Panel passphrase with 12 or more characters."
+                auth_command passphrase set panel || return 1
+            else
+                echo "Run this from a terminal, or give the new passphrase on standard input with --stdin. Nothing was changed." >&2
+                return 1
+            fi
+            if ! python3 -I -B "$writer" "$ENV_FILE" strict; then
+                # Still easy: give Boat Chat the code back (the passphrase step above removed it).
+                if [ "$current" = easy ]; then
+                    ACCESS_TARGET=easy; auth_command passphrase sync boat </dev/null || true
+                fi
+                return 1
+            fi
+            for scope in panel chat; do
+                if [ "$scope" = chat ] && [ ! -d "$VESSELSTACK_DATA/boat-chat" ]; then continue; fi
+                auth_command devices revoke-all "$scope" </dev/null || {
+                    echo "Devices were NOT all signed out. Run: sudo vesselstackctl devices revoke-all $scope" >&2; failed=1; }
+            done
+            access_restart || failed=1
+            [ "$failed" -eq 0 ] || return 1
+            echo "Sign-in mode: strict."
+            case "$host" in
+                127.*|::1|localhost) ;;
+                *) echo "The Control Panel is still open to the boat network. To limit it to this computer: sudo vesselstackctl panel-access local" ;;
+            esac ;;
+    esac
 }
 
 [ $# -gt 0 ] || { usage; exit 2; }
@@ -10710,6 +10862,7 @@ case "$command" in
     logs) [ $# -le 1 ] || { usage; exit 2; }; show_logs "${1:-all}" ;;
     lan) lan_stack "$@" ;;
     panel-access) panel_access "$@" ;;
+    access) access_command "$@" ;;
     ha-http) ha_http_command "$@" ;;
     ha-setup) ha_setup_command "$@" ;;
     ha-influx) ha_influx_command "$@" ;;

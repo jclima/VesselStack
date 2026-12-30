@@ -221,6 +221,8 @@ case " $* " in
 esac
 mkdir -p "$VESSELSTACK_ROOT/config"
 [ -e "$VESSELSTACK_ROOT/config/vesselstack.env" ] || cp -- "$2" "$VESSELSTACK_ROOT/config/vesselstack.env"
+# Like the real installer, the sign-in mode is resolved in the installed file only.
+[ -z "${FAKE_EASY:-}" ] || echo VESSELSTACK_ACCESS_MODE=easy >> "$VESSELSTACK_ROOT/config/vesselstack.env"
 printf '%s\n' "$(cat "$(dirname "$0")/VERSION")" > "$VESSELSTACK_ROOT/config/installed-version"
 # Like the real installer: the marker stays until the start phase has succeeded.
 if [ -n "${FAKE_FAIL_START:-}" ]; then
@@ -380,7 +382,7 @@ run() {  # args... (stdin is never a terminal)
         VESSELSTACK_APT_SOURCES_DIR="$TEST_ROOT/etc-apt/sources.list.d" VESSELSTACK_APT_SOURCES_FILE="$TEST_ROOT/etc-apt/sources.list" \
         VESSELSTACK_DOCKER_DATA_DIR="$TEST_ROOT/var-lib-docker" \
         VESSELSTACK_SK_TOKEN_DIR="$TEST_ROOT/signalk-token" \
-        ${EXTRA_ENV:+"$EXTRA_ENV"} ${EXTRA_ENV2:+"$EXTRA_ENV2"} \
+        ${EXTRA_ENV:+"$EXTRA_ENV"} ${EXTRA_ENV2:+"$EXTRA_ENV2"} ${EXTRA_ENV3:+"$EXTRA_ENV3"} \
         bash "$GET" --dir "$RELEASE_BASE" --base-url "https://example.invalid/releases/v$VER" "$@" \
         </dev/null >"$OUT" 2>&1 || RC=$?
 }
@@ -396,8 +398,8 @@ expect_out() { grep -qE -- "$1" "$OUT" || fail_test "output lacks /$1/"; }
 # The headless summary reads <VESSELSTACK_ROOT>/config/control-panel.env when it is root-controlled, and
 # the saved configuration names the default VESSELSTACK_ROOT=/opt/vesselstack. On a host with a real
 # installation there (a test Pi), the panel hint follows that host's CONTROL_PANEL_HOST, so the
-# loopback tunnel hint is only asserted when no such installation exists.
-expect_panel_tunnel_hint() {
+# panel hint is only asserted when no such installation exists. A new boat's panel is on the boat network.
+expect_panel_hint() {
     if [ -f /opt/vesselstack/config/control-panel.env ]; then
         expect_out "Control Panel \\(administration, port [0-9]+\\):"
     else
@@ -710,7 +712,7 @@ expect_out "Grafana \\(history dashboards\\) +http://[^ ]+:43000"
 expect_out "Home Assistant +http://[^ ]+:8123"
 expect_out "Boat Chat +http://[^ ]+:8765"
 expect_out "sudo grep '\\^BOAT_CHAT_ACCESS_TOKEN=' /opt/vesselstack/config/boat-chat.env"
-expect_panel_tunnel_hint "ssh -L 8780:127\\.0\\.0\\.1:8780 [^ ]+@[^ ]+"
+expect_panel_hint "It listens on all interfaces: http://[^ ]+:8780"
 expect_out "sudo grep '\\^CONTROL_PANEL_TOKEN=' /opt/vesselstack/config/control-panel.env"
 refuse_out 'Open the addresses printed above'
 
@@ -793,7 +795,7 @@ expect_rc 0 "--yes uses the defaults"
 expect_out "Configuring without questions"
 expect_saved "BOAT_NAME='My Boat'"
 expect_no_web_wizard
-expect_panel_tunnel_hint "ssh -L 8780:127\\.0\\.0\\.1:8780"
+expect_panel_hint "It listens on all interfaces: http://[^ ]+:8780"
 reset_state
 run --defaults
 expect_rc 0 "--defaults"
@@ -1990,6 +1992,29 @@ EXTRA_ENV=; EXTRA_ENV2=
 expect_rc 0 "panel passphrase already set"
 refuse_out "Set a Control Panel passphrase now"
 expect_out "Set a Boat Chat crew passphrase now"
+rm -f "$TEST_ROOT"/pass-*
+
+# Easy sign-in on a fresh install: one boat code, and no strict passphrase instructions.
+reset_state
+rm -f "$TEST_ROOT"/pass-*
+EXTRA_ENV=FAKE_EASY=1 run --yes --no-wizard --config "$TEST_ROOT/in.env"
+EXTRA_ENV=
+expect_rc 0 "easy sign-in with --yes"
+expect_out "sudo vesselstackctl passphrase set boat"
+refuse_out "passphrase set panel"; refuse_out "passphrase set chat"
+refuse_log "^ctl passphrase set"
+reset_state
+rm -f "$TEST_ROOT"/pass-*
+BOAT_CODE='harbour seven'
+printf '%s\n' y y y "$BOAT_CODE" "$BOAT_CODE" > "$TEST_ROOT/answers"
+EXTRA_ENV=VESSELSTACK_BOOTSTRAP_ANSWERS="$TEST_ROOT/answers" EXTRA_ENV2=VESSELSTACK_SIGNIN_QUESTIONS=1 EXTRA_ENV3=FAKE_EASY=1
+run --no-wizard --config "$TEST_ROOT/in.env"
+EXTRA_ENV=; EXTRA_ENV2=; EXTRA_ENV3=
+expect_rc 0 "easy sign-in questions"
+expect_out "Choose your boat code now"
+expect_log "^ctl passphrase set boat --stdin "
+refuse_out "Boat Chat crew passphrase"
+refuse_out "$BOAT_CODE"; refuse_log "$BOAT_CODE"
 rm -f "$TEST_ROOT"/pass-*
 
 # ---- 10. root-controlled release directory ------------------------------------------------

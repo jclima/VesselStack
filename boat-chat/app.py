@@ -88,6 +88,24 @@ def _load_shared_auth() -> Any:
         return None
 
 
+# The root-managed settings file systemd loads; the sign-in mode is read from it at each use.
+BASE_ENV = REPO_ROOT / "config" / "boat-chat.env"
+STORE_UNREADABLE = "The boat computer cannot read its sign-in records right now. Your sign-in is kept. Try again shortly."
+
+
+def current_access_mode() -> str:
+    """"easy" or "strict". Like BOAT_CHAT_ALLOW_OPEN, not a Settings-page key: only the root-managed
+    configuration sets it, so the Settings override file and network clients cannot change it."""
+    if vsauth is None:
+        return "strict"
+    recorded = env_config.parse_env_file(BASE_ENV, {vsauth.ACCESS_MODE_KEY})
+    return vsauth.access_mode(recorded.get(vsauth.ACCESS_MODE_KEY, os.environ.get(vsauth.ACCESS_MODE_KEY)))
+
+
+def easy_sign_in() -> bool:
+    return current_access_mode() == "easy"
+
+
 vsauth = _load_shared_auth()
 LOGIN_THROTTLE = vsauth.LoginThrottle() if vsauth else None
 _AUTH_STORES: dict[str, Any] = {}
@@ -99,7 +117,8 @@ def chat_auth_store() -> Any:
     path = env_config.state_dir() / vsauth.CHAT_STORE_NAME
     key = str(path)
     if key not in _AUTH_STORES:
-        _AUTH_STORES[key] = vsauth.AuthStore(path, min_passphrase=vsauth.CHAT_MIN_PASSPHRASE_LENGTH, expose_role=True)
+        _AUTH_STORES[key] = vsauth.AuthStore(path, min_passphrase=vsauth.CHAT_MIN_PASSPHRASE_LENGTH, expose_role=True,
+                                            access_mode=current_access_mode)
     return _AUTH_STORES[key]
 
 
@@ -10001,6 +10020,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), fmt % args))
 
     def send_json(self, status: int, payload: dict[str, Any]) -> None:
+        # The client forgets its device token on 401, so never send one when the token could not be checked.
+        if status == 401 and self.sign_in_unknown():
+            status, payload = 503, {"error": STORE_UNREADABLE}
         body = json.dumps(payload, default=json_default).encode("utf-8")
         try:
             self.send_response(status)
@@ -10013,6 +10035,20 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             # Client gave up waiting (common during slow model calls); nothing to send to.
             self.log_message("client disconnected before response was written")
+
+    # Set when this request's device token could not be checked at all.
+    token_unchecked = False
+
+    def sign_in_unknown(self) -> bool:
+        """Easy mode: this request names a device token and the sign-in store could not be read."""
+        return self.token_unchecked and easy_sign_in()
+
+    def peer_allowed(self) -> bool:
+        """Easy mode answers the boat network only: refuse public peer addresses. This never grants anything."""
+        if not easy_sign_in() or vsauth.peer_scope(self.client_address[0]) != "public":
+            return True
+        self.send_json(403, {"error": "Boat Chat only answers on the boat network."})
+        return False
 
     def settings_write_allowed(self) -> tuple[bool, str]:
         try:
@@ -10057,8 +10093,14 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         if not token:
             return None
         try:
-            return chat_auth_store().verify_device_token(token)
+            store = chat_auth_store()
+            device = store.verify_device_token(token)
+            if device is None and easy_sign_in():
+                store.require_readable()  # a store that was unreadable a moment ago is read again
+                device = store.verify_device_token(token)
+            return device
         except (OSError, vsauth.StoreError):
+            self.token_unchecked = True
             return None
 
     def host_allowed(self) -> bool:
@@ -10166,19 +10208,31 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         store = chat_auth_store()
         try:
             if path == "/api/auth/status":
-                self.send_json(200, {"passphrase_set": store.passphrase_set()}); return
+                # Strict replies keep their old shape: a missing access_mode means strict.
+                mode = {"access_mode": "easy"} if easy_sign_in() else {}
+                if mode:
+                    try:
+                        store.require_readable()
+                    except (vsauth.StoreError, OSError):
+                        self.send_json(503, {"error": STORE_UNREADABLE, **mode}); return
+                self.send_json(200, {"passphrase_set": store.passphrase_set(), **mode}); return
             if path == "/api/auth/devices":
                 admin = self.admin_code_supplied()
                 if not (admin or self.access_allowed()):
                     self.send_json(401, {"error": "Sign in first"}); return
                 device = self.device_context()
-                self.send_json(200, {"devices": store.list_devices(device["id"] if device else None), "max_devices": vsauth.MAX_DEVICES,
-                                     "passphrase_set": store.passphrase_set(), "via": "device" if device else "code", "admin": admin}); return
+                reply = {"devices": store.list_devices(device["id"] if device else None), "max_devices": vsauth.MAX_DEVICES,
+                         "passphrase_set": store.passphrase_set(), "via": "device" if device else "code", "admin": admin}
+                if easy_sign_in():
+                    # passphrase_set also counts the owner's boat code, which this page can never change.
+                    reply.update(access_mode="easy", crew_passphrase_set=store.current_hash() is not None)
+                self.send_json(200, reply); return
         except (vsauth.StoreError, OSError):
             self.send_json(500, {"error": "The sign-in store could not be used."}); return
         self.send_json(404, {"error": "Not found"})
 
-    def check_passphrase_throttled(self, store: Any, candidate: Any, device: dict[str, Any] | None = None) -> tuple[bool, Any]:
+    def check_passphrase_throttled(self, store: Any, candidate: Any, device: dict[str, Any] | None = None,
+                                   stored: str | None = None) -> tuple[bool, Any]:
         """(proceed, attempt). ``attempt`` is the throttle handle when the passphrase matched, else None.
         Counts the attempt atomically before the slow hash check; answers 429 itself when blocked.
         With ``device`` (a signed-in device re-entering the current passphrase) the attempt counts against that
@@ -10190,27 +10244,38 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         if not allowed:
             self.too_many(wait)
             return False, None
-        return True, (attempt if store.check_passphrase(candidate) else None)
+        # ``stored``: check against this hash only (the crew passphrase), never the owner's boat code.
+        matched = store.check_passphrase(candidate) if stored is None else vsauth.verify_passphrase(candidate, stored)
+        return True, (attempt if matched else None)
 
     def post_auth(self, path: str) -> None:
         if vsauth is None:
             self.send_json(404, {"error": "Passphrase sign-in is not available"}); return
         store = chat_auth_store()
         ip = self.client_ip()
+        easy = easy_sign_in()
         try:
+            if easy and path in {"/api/auth/login", "/api/auth/pair", "/api/auth/passphrase"}:
+                try:
+                    store.require_readable()
+                except (vsauth.StoreError, OSError):
+                    self.send_json(503, {"error": STORE_UNREADABLE}); return
             if path == "/api/auth/login":
                 payload = self.read_json_body()
                 passphrase, remember = payload.get("passphrase"), payload.get("remember", False)
                 if not store.passphrase_set():
-                    self.send_json(409, {"error": "Passphrase sign-in is off until a passphrase is set. Use the access code, then set one under Sign-in."}); return
+                    self.send_json(409, {"error": "No boat code is set yet. Use the access code, or on the boat computer run: sudo vesselstackctl passphrase set boat"
+                                         if easy else
+                                         "Passphrase sign-in is off until a passphrase is set. Use the access code, then set one under Sign-in."}); return
                 if not isinstance(passphrase, str) or not passphrase or not isinstance(remember, bool):
                     raise ValueError("passphrase (text) and remember (true or false) are required")
                 proceed, matched = self.check_passphrase_throttled(store, passphrase)
                 if not proceed:
                     return
                 if not matched:
-                    self.send_json(401, {"error": "That passphrase was not accepted."}); return
+                    self.send_json(401, {"error": "That boat code or passphrase was not accepted." if easy else "That passphrase was not accepted."}); return
                 LOGIN_THROTTLE.success(matched)
+                remember = remember or easy  # easy mode always remembers the device
                 token, device = store.create_device(payload.get("label"), remember, role="access")
                 self.send_json(200, {"device_token": token, "device_id": device["id"], "expires_at": device["expires"], "remember": remember, "role": device["role"]}); return
             if path == "/api/auth/pair":
@@ -10218,6 +10283,9 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 code_text = payload.get("code")
                 if not isinstance(code_text, str) or not code_text:
                     raise ValueError("code (text) is required")
+                # Easy mode: opening a link on a device that is already signed in uses nothing up and adds no device.
+                if easy and payload.get("from_link") is True and self.device_context() is not None:
+                    self.send_json(200, {"already_signed_in": True}); return
                 allowed, wait, attempt = LOGIN_THROTTLE.begin(ip, scope="pairing")
                 if not allowed:
                     self.too_many(wait)
@@ -10235,7 +10303,8 @@ class BoatChatHandler(BaseHTTPRequestHandler):
                 # that same hash, so a concurrent change between the check and the write is refused (409).
                 before = store.current_hash()
                 if before is not None and not self.admin_code_supplied():
-                    proceed, matched = self.check_passphrase_throttled(store, payload.get("current"), self.device_context())
+                    proceed, matched = self.check_passphrase_throttled(store, payload.get("current"), self.device_context(),
+                                                                       stored=before)
                     if not proceed:
                         return
                     if not matched:
@@ -10397,6 +10466,8 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self.needs_host_check(path) and not self.host_allowed():
             return
+        if not self.peer_allowed():
+            return
         if path.startswith("/api/auth/"):
             self.get_auth(path)
             return
@@ -10466,8 +10537,11 @@ class BoatChatHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self.needs_host_check(path) and not self.host_allowed():
             return
+        if not self.peer_allowed():
+            return
         if path in {"/health", "/api/settings"}:
-            self.send_response(401 if path == "/api/settings" and not self.settings_read_allowed() else 200)
+            status = 401 if path == "/api/settings" and not self.settings_read_allowed() else 200
+            self.send_response(503 if status == 401 and self.sign_in_unknown() else status)
             self.end_headers()
             return
         self.send_static(self.static_target(path), include_body=False)
@@ -10516,6 +10590,8 @@ class BoatChatHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if self.needs_host_check(path) and not self.host_allowed():
+            return
+        if not self.peer_allowed():
             return
         origin = self.headers.get("Origin")
         if not origin and (path in {"/api/auth/login", "/api/auth/passphrase", "/api/auth/pair"} or (self.headers.get("X-Boat-Chat-Device") or "").strip()):

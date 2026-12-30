@@ -189,6 +189,8 @@ load_env_file() {
 # The ten component version settings come from the settings file (and explicit installer options) only. An
 # exported variable would win over --env-file in Docker Compose and would also hide that a file predates the
 # feature, so a value inherited from the caller (for example the Control Panel) is dropped before loading.
+# The sign-in mode likewise: an inherited value must not stand in for one the settings file does not have.
+unset VESSELSTACK_ACCESS_MODE
 COMPONENT_VERSION_KEYS=(SIGNALK_VERSION AIS_IMAGE NODERED_VERSION HOMEASSISTANT_VERSION INFLUXDB_VERSION GRAFANA_VERSION
                         PROMETHEUS_VERSION NODE_EXPORTER_VERSION MOSQUITTO_VERSION HOMEPAGE_VERSION)
 for component_key in "${COMPONENT_VERSION_KEYS[@]}"; do unset "$component_key"; done
@@ -367,7 +369,46 @@ unset HEIMDALL_PORT HEIMDALL_HTTPS_PORT
 : "${VESSELSTACK_FIREWALL_ALLOW_UDP=}"
 : "${CONTROL_PANEL_PASSPHRASE_HASH:=}"
 : "${BOAT_CHAT_PASSPHRASE_HASH:=}"
-: "${CONTROL_PANEL_HOST:=127.0.0.1}"
+# BEGIN access-mode
+# Sign-in mode (README "Sign-in mode") and the Control Panel address that goes with it.
+#   mode: the installed one, else the input, else easy on a new installation. An existing installation with
+#         neither stays blank here; scripts/migrations/0.22.0.sh decides it after the files are rendered.
+#         Secure app access always means strict. Change an installed mode with `vesselstackctl access`.
+#         VESSELSTACK_ACCESS_ROLLBACK=1 (a failed Secure app access activation) restores the input's mode.
+#   address: the input, else the installed one, else 0.0.0.0 for a new easy boat and 127.0.0.1 otherwise.
+access_installed_value() {
+    local file="$VESSELSTACK_ROOT/config/vesselstack.env"
+    python3 -I "$SCRIPT_DIR/common/env_file.py" get "$file" "$1"
+}
+access_stop() {
+    echo "ERROR: the installed settings file $VESSELSTACK_ROOT/config/vesselstack.env could not be read, so the sign-in mode is unknown. Nothing was changed." >&2
+    exit 1
+}
+: "${VESSELSTACK_ACCESS_MODE:=}"
+ACCESS_UPGRADE=0
+ACCESS_NEW=1
+if [ -e "$VESSELSTACK_ROOT/config/vesselstack.env" ] || [ -L "$VESSELSTACK_ROOT/config/vesselstack.env" ]; then
+    ACCESS_NEW=0
+    [ -f "$VESSELSTACK_ROOT/config/vesselstack.env" ] || access_stop
+    installed_access_mode=$(access_installed_value VESSELSTACK_ACCESS_MODE) || access_stop
+    if [ -z "$installed_access_mode" ]; then
+        ACCESS_UPGRADE=1
+    elif [ "${VESSELSTACK_ACCESS_ROLLBACK:-}" != 1 ] || [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
+        if [ -n "$VESSELSTACK_ACCESS_MODE" ] && [ "$VESSELSTACK_ACCESS_MODE" != "$installed_access_mode" ]; then
+            echo "Note: the installed sign-in mode ($installed_access_mode) is kept. Change it with: sudo vesselstackctl access $VESSELSTACK_ACCESS_MODE" >&2
+        fi
+        VESSELSTACK_ACCESS_MODE=$installed_access_mode
+    fi
+    [ -n "${CONTROL_PANEL_HOST:-}" ] || CONTROL_PANEL_HOST=$(access_installed_value CONTROL_PANEL_HOST) || access_stop
+elif [ -z "$VESSELSTACK_ACCESS_MODE" ]; then
+    VESSELSTACK_ACCESS_MODE=easy
+fi
+[ "${SECURE_APP_ACCESS:-false}" != true ] || VESSELSTACK_ACCESS_MODE=strict
+if [ -z "${CONTROL_PANEL_HOST:-}" ]; then
+    CONTROL_PANEL_HOST=127.0.0.1
+    if [ "$ACCESS_NEW" = 1 ] && [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then CONTROL_PANEL_HOST=0.0.0.0; fi
+fi
+# END access-mode
 : "${CONTROL_PANEL_PORT:=8780}"
 # Whether the INPUT configuration really sets BOAT_CHAT_HOST: the installed vesselstack.env
 # never carries it (it lives in config/boat-chat.env), so a re-render from it must keep
@@ -1231,6 +1272,7 @@ VESSELSTACK_FIREWALL_ALLOW_TCP
 VESSELSTACK_FIREWALL_ALLOW_UDP
 CONTROL_PANEL_HOST
 CONTROL_PANEL_PORT
+VESSELSTACK_ACCESS_MODE
 TELEGRAM_ENABLE
 ALERTS_ENABLE
 REMOTE_ACCESS
@@ -2861,7 +2903,7 @@ for key in BOAT_NAME BOAT_TIMEZONE VESSELSTACK_VERSION BOAT_CHAT_SETTINGS_TOKEN 
     ALERTS_ENABLE ALERT_TELEGRAM_CHAT_IDS ALERT_BATTERY_LOW_V ALERT_BILGE_ENTITY ALERT_SHORE_POWER_ENTITY \
     ALERT_HEARTBEAT_URL ALERT_REPEAT_MINUTES ALERT_STALE_DATA_MINUTES VESSELSTACK_BACKUP_SCHEDULE \
     SIGNALK_MODE SIGNALK_DATAPATH_AUTOCONFIG SIGNALK_MARINE_BUNDLE VESSELSTACK_DISABLED_COMPONENTS SOCKETCAN_ENABLE DISPLAYS_ENABLE \
-    AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS; do
+    AGENT_WRITE_ENABLE AGENT_WRITE_LIMITED_LOADS VESSELSTACK_ACCESS_MODE; do
     sed -i "/^${key}=/d" "$boat_chat_temp"
 done
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
@@ -2918,6 +2960,7 @@ done
     env_line VESSELSTACK_DISABLED_COMPONENTS "$VESSELSTACK_DISABLED_COMPONENTS"
     env_line SOCKETCAN_ENABLE "$SOCKETCAN_ENABLE"
     env_line DISPLAYS_ENABLE "$DISPLAYS_ENABLE"
+    env_line VESSELSTACK_ACCESS_MODE "$VESSELSTACK_ACCESS_MODE"
 } >> "$boat_chat_temp"
 chown "$VESSELSTACK_USER:$VESSELSTACK_USER" "$boat_chat_temp"
 mv -f -- "$boat_chat_temp" "$VESSELSTACK_ROOT/config/boat-chat.env"
@@ -2927,6 +2970,7 @@ new_env_temp control-panel.env; control_panel_temp=$NEW_ENV_TEMP
     env_line CONTROL_PANEL_HOST "$CONTROL_PANEL_HOST"
     env_line CONTROL_PANEL_PORT "$CONTROL_PANEL_PORT"
     env_line CONTROL_PANEL_TOKEN "$CONTROL_PANEL_TOKEN"
+    env_line VESSELSTACK_ACCESS_MODE "$VESSELSTACK_ACCESS_MODE"
     # Written by `vesselstackctl remote enable` (the tailnet name); kept across reinstalls and updates.
     [ -z "$PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS" ] || env_line CONTROL_PANEL_ALLOWED_HOSTS "$PREVIOUS_CONTROL_PANEL_ALLOWED_HOSTS"
 } >> "$control_panel_temp"
@@ -2990,7 +3034,7 @@ scrub_signin_hash() {
 import_signin_hash() {
     local key=$1 scope=$2 label=$3 hash=${!1:-} status=0
     [ -n "$hash" ] || return 0
-    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" \
+    env VESSELSTACK_ROOT="$VESSELSTACK_ROOT" VESSELSTACK_DATA="$VESSELSTACK_DATA" VESSELSTACK_ACCESS_MODE="$VESSELSTACK_ACCESS_MODE" \
         python3 -I "$VESSELSTACK_ROOT/common/vesselstack_authctl.py" passphrase set-hash "$scope" --if-unset <<<"$hash" >/dev/null 2>&1 || status=$?
     case $status in
         0) echo "$label passphrase from the wizard stored (hash only)."; scrub_signin_hash "$key" ;;
@@ -3335,6 +3379,10 @@ compose config --quiet
 # Everything rendered and validated: record the new schema version last.
 "$SCRIPT_DIR/scripts/migrate.sh" "$VESSELSTACK_ROOT/config/vesselstack.env" \
     "$(<"$SCRIPT_DIR/VERSION")"
+# A boat still without a sign-in mode (VERSION below 0.22.0, so migrate.sh ran no such step) gets it now.
+"$SCRIPT_DIR/scripts/migrations/0.22.0.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
+VESSELSTACK_ACCESS_MODE=$(access_installed_value VESSELSTACK_ACCESS_MODE)
+CONTROL_PANEL_HOST=$(access_installed_value CONTROL_PANEL_HOST)
 
 if [ "$SIGNALK_MODE" = native ]; then
     "$SCRIPT_DIR/scripts/install-signalk-native.sh" "$VESSELSTACK_ROOT/config/vesselstack.env"
@@ -3665,10 +3713,28 @@ PY_GATEWAY
         -v "$VESSELSTACK_ROOT/gateway:/out" -w /src -e CGO_ENABLED=0 -e GO111MODULE=off \
         "$gateway_builder" go build -trimpath -o /out/vesselstack-gateway main.go
 else
-    echo "Control panel: http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT"
+    case "$CONTROL_PANEL_HOST" in
+        127.*) echo "Control panel (this computer only): http://$CONTROL_PANEL_HOST:$CONTROL_PANEL_PORT" ;;
+        *)
+            echo "Control panel:"
+            env VS_PANEL_HOST="$CONTROL_PANEL_HOST" VS_PANEL_PORT="$CONTROL_PANEL_PORT" \
+                python3 -I -B "$VESSELSTACK_ROOT/common/vesselstack_authctl.py" addresses panel </dev/null | sed 's/^/  /' || true ;;
+    esac
 fi
 VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" START="$START" bash "$VESSELSTACK_ROOT/installer/scripts/secure-app-gateway.sh" \
     "$VESSELSTACK_ROOT" "$VESSELSTACK_ROOT/config/vesselstack.env"
+
+# shellcheck source=scripts/lib/access-mode.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/scripts/lib/access-mode.sh"
+if [ "$VESSELSTACK_ACCESS_MODE" = strict ]; then
+    vs_strict_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA"
+fi
+if [ "$VESSELSTACK_ACCESS_MODE" = easy ]; then
+    vs_mdns_step "$OFFLINE" "$SYSTEM_ROOT"
+    vs_easy_access_step "$VESSELSTACK_ROOT" "$VESSELSTACK_DATA" "$ACCESS_UPGRADE" \
+        "$CONTROL_PANEL_HOST" "$CONTROL_PANEL_PORT"
+fi
 
 # With InfluxDB failed the run is unfinished: the marker stays and the script fails at the end.
 if [ "$influx_failed" -eq 0 ]; then

@@ -13,6 +13,7 @@ const state = {
   token: sessionStorage.getItem("vesselstack_control_token") || "",
   device: storedDevice(),
   passphraseSet: null,
+  accessMode: "strict", // the server names the mode only when it is "easy"
   config: null,
   poller: null,
   components: [],
@@ -74,6 +75,10 @@ const escapeHtml = (value) => String(value ?? "")
   .replaceAll("'", "&#039;");
 
 const signedIn = () => Boolean(state.token || state.device);
+const easy = () => state.accessMode === "easy";
+const EASY_LOCKED_HELP = "Sign in with your boat code on the boat network, or use the boat computer.";
+const STRICT_SWITCH_NOTE = "Enabling this also switches your boat to strict sign-in. Your boat code still opens the Control Panel as its passphrase, and a new passphrase must have at least 12 characters. The boat code stops opening Boat Chat, so use the Boat Chat access code or passphrase there. Your current bookmarks stop working; use the secure address.";
+const UNENCRYPTED_NOTE = "Easy sign-in is not encrypted: what you type and download here travels in the clear over boat Wi-Fi.";
 
 // This key is deliberately not part of state, storage, operation history, or
 // status responses. It exists only until the owner completes this setup flow
@@ -204,7 +209,8 @@ function installIncompleteText(marker) {
   const backup = typeof marker.backup === "string" ? marker.backup : "";
   const what = marker.version ? `The update to ${marker.version} did not finish.` : "An installation did not finish.";
   const restore = backup ? ` and restore the copy made before it (${backup.split("/").pop()})` : "";
-  const fallback = backup ? ` If Restore is not offered there (it needs the secure Control Panel connection or the boat computer itself), run this on the boat computer: sudo vesselstackctl restore ${backup} --yes` : "";
+  const needs = easy() ? "your boat code sign-in or the boat computer itself" : "the secure Control Panel connection or the boat computer itself";
+  const fallback = backup ? ` If Restore is not offered there (it needs ${needs}), run this on the boat computer: sudo vesselstackctl restore ${backup} --yes` : "";
   return `${what} Services may be stopped or out of date. To go back, open Backup & recovery${restore}. To try again, open Updates and choose "Finish this update".${fallback}`;
 }
 
@@ -580,6 +586,7 @@ function loginError(message, field = "") {
   }
   if (field === "pair-code") $("#pair-disclosure").open = true;
   if (field === "token") $("#token-disclosure").open = true;
+  if (field === "pair-code" || field === "token") $("#other-signin").open = true;
 }
 
 async function unlock() {
@@ -588,6 +595,7 @@ async function unlock() {
     const config = await api("/api/config");
     if (session !== state.session) return;
     state.config = config;
+    applyAccessMode(config.access_mode);
     // Keep the reminder across a reload of this tab. Never store settings or secrets here.
     try {
       if (sessionStorage.getItem(APPLY_PENDING_KEY)) state.configApply = { revision: state.configRevision, status: "saved" };
@@ -623,15 +631,18 @@ async function unlock() {
     }, 0);
     if (requestedTab !== "settings" && !$("#settings").hidden) loadSecureAccess();
     loadSignIn();
+    loadAddress();
     await refreshStatus();
   } catch (error) {
     if (session !== state.session) return;
     setConnection("locked");
     // Only a rejected token is forgotten; a network problem keeps it for the retry.
     const usedDevice = !state.token && Boolean(state.device);
-    if (error.status === 401) { sessionStorage.removeItem("vesselstack_control_token"); state.token = ""; state.device = ""; forgetDevice(); refreshAuthStatus(); }
+    // Only "not signed in" (401) drops the stored device. A 503 or a lost network keeps it for the next visit.
+    if (error.status === 401) { sessionStorage.removeItem("vesselstack_control_token"); state.token = ""; state.device = ""; forgetDevice(); }
+    refreshAuthStatus();
     loginError(error.status === 401
-      ? (usedDevice ? "This device is no longer signed in. Enter the passphrase again." : "That token wasn't accepted. Paste only the token, or the whole CONTROL_PANEL_TOKEN=… line.")
+      ? (usedDevice ? `This device is no longer signed in. Enter the ${easy() ? "boat code" : "passphrase"} again.` : "That token wasn't accepted. Paste only the token, or the whole CONTROL_PANEL_TOKEN=… line.")
       : error.message, error.status === 401 && !usedDevice ? "token" : "");
   }
 }
@@ -696,41 +707,67 @@ function resetSignIn() {
   if (root && root.replaceChildren) root.replaceChildren();
   const form = $("#signin-card");
   if (form) form.hidden = true;
+  renderAddress(null);
+}
+
+// Shows the parts of the page that belong to this boat's sign-in mode.
+function applyAccessMode(mode) {
+  state.accessMode = mode === "easy" ? "easy" : "strict";
+  const on = easy();
+  $$("[data-easy]").forEach((node) => { node.hidden = !on; });
+  $$("[data-strict]").forEach((node) => { node.hidden = on; });
+  // Strict shows the other sign-in methods as before; easy tucks them under one disclosure.
+  $("#other-signin-summary").hidden = !on;
+  $("#other-signin").className = on ? "disc" : "";
+  // Never close over a method someone is using or an error just opened.
+  $("#other-signin").open = !on || state.passphraseSet === false || $("#pair-disclosure").open || $("#token-disclosure").open;
+  $("#passphrase-label").textContent = on ? "Boat code" : "Passphrase";
+  $("#remember-row").hidden = on;
+  $("#pair-chat").textContent = on ? "Invite crew to Boat Chat" : "Add to Boat Chat";
+  $("#pair-admin-row").hidden = on;
+  $("#current-passphrase-label").textContent = on ? "Current boat code" : "Current passphrase";
+  $("#new-passphrase-label").textContent = on ? "New boat code (at least 6 characters, 8 if only digits)" : "New passphrase (at least 12 characters)";
+  $("#confirm-passphrase-label").textContent = on ? "Repeat the new boat code" : "Repeat the new passphrase";
+  $("#signin-mode").textContent = `Sign-in mode: ${on ? "Easy" : "Strict"}. To change it, run this on the boat computer: sudo vesselstackctl access ${on ? "strict" : "easy"}`;
 }
 
 async function refreshAuthStatus() {
   try {
     const response = await fetch("/api/auth/status");
     const payload = await response.json();
-    state.passphraseSet = Boolean(payload.passphrase_set);
+    // A failed reply says nothing about whether a passphrase is set.
+    state.passphraseSet = response.ok === false ? null : Boolean(payload.passphrase_set);
+    if (response.ok !== false || payload.access_mode) applyAccessMode(payload.access_mode);
   } catch (_error) {
     state.passphraseSet = null; // unknown: leave the passphrase form usable
   }
   $("#passphrase-form").hidden = state.passphraseSet === false;
   $("#passphrase-hint").hidden = state.passphraseSet !== false;
-  $("#device-label-row").hidden = !$("#remember-device").checked;
-  if (state.passphraseSet === false) $("#pair-disclosure").open = true;
+  $("#device-label-row").hidden = easy() || !$("#remember-device").checked;
+  if (state.passphraseSet === false) { $("#pair-disclosure").open = true; $("#other-signin").open = true; }
 }
 
 async function passphraseLogin() {
   const passphrase = $("#passphrase").value;
-  if (!passphrase) { loginError("Enter your passphrase.", "passphrase"); $("#passphrase").focus(); return; }
-  const remember = Boolean($("#remember-device").checked);
-  const label = $("#device-label").value.trim() || deviceLabel();
+  if (!passphrase) { loginError(easy() ? "Enter your boat code." : "Enter your passphrase.", "passphrase"); $("#passphrase").focus(); return; }
+  const remember = easy() || Boolean($("#remember-device").checked);
+  const label = (easy() ? "" : $("#device-label").value.trim()) || deviceLabel();
   loginError("");
   try {
     const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ passphrase, remember, label }) });
     forgetDevice();
-    try { (remember ? localStorage : sessionStorage).setItem(DEVICE_KEY, result.device_token); } catch (_error) { /* kept in memory for this page only */ }
+    // The server's answer wins: it remembers every easy-mode device, even if this page had not learned the mode yet.
+    try { (remember || result.remember === true ? localStorage : sessionStorage).setItem(DEVICE_KEY, result.device_token); } catch (_error) { /* kept in memory for this page only */ }
     $("#passphrase").value = "";
     state.token = "";
     state.device = result.device_token;
     state.deviceId = result.device_id;
     unlock();
+    if (result.note) toast(result.note, true); // stays until dismissed
   } catch (error) {
     $("#passphrase").value = "";
     if (error.status === 429) loginError(`Too many attempts. Try again in ${formatWait(error.retryAfter)}, or use the long token.`);
-    else if (error.status === 401) loginError("That passphrase wasn't accepted.", "passphrase");
+    else if (error.status === 401) loginError(easy() ? "That boat code wasn't accepted." : "That passphrase wasn't accepted.", "passphrase");
     else { loginError(error.message); if (error.status === 409) refreshAuthStatus(); }
   }
 }
@@ -762,13 +799,17 @@ function renderSignIn() {
   // replaceChildren turns a null into the text "null", so empty parts are dropped first.
   root.replaceChildren(...[
     info.error ? h("p", { class: "field-err", text: `Signed-in devices are unavailable: ${info.error}` }) : null,
-    info.devices && !rows.length ? h("p", { class: "small muted", text: "No devices are signed in with a passphrase." }) : null,
+    info.devices && !rows.length ? h("p", { class: "small muted", text: easy() ? "No devices are signed in with the boat code." : "No devices are signed in with a passphrase." }) : null,
     rows.length ? h("ul", { class: "device-list" }, rows) : null,
     rows.length ? h("p", {}, h("button", { type: "button", class: "danger", "data-revoke-all": "1", text: "Revoke all devices" })) : null,
   ].filter(Boolean));
   $("#signin-current-row").hidden = !info.passphraseSet || info.via === "token";
-  $("#passphrase-save").textContent = info.passphraseSet ? "Change passphrase" : "Set passphrase";
-  $("#signin-state").textContent = info.passphraseSet
+  const word = easy() ? "boat code" : "passphrase";
+  $("#passphrase-save").textContent = info.passphraseSet ? `Change ${word}` : `Set ${word}`;
+  $("#signin-state").textContent = easy()
+    ? (info.passphraseSet ? "One boat code signs in here and to Boat Chat. Changing it signs every other device out."
+      : "No boat code is set. Choose one (at least 6 characters, 8 if only digits) to use it instead of the long token.")
+    : info.passphraseSet
     ? "Passphrase sign-in is on. Changing it signs every other device out."
     : "Passphrase sign-in is off. Set a passphrase (at least 12 characters) to use it instead of the long token.";
 }
@@ -778,17 +819,18 @@ async function savePassphrase(event) {
   const next = $("#new-passphrase").value;
   const error = $("#signin-error");
   error.textContent = "";
-  if (next !== $("#confirm-passphrase").value) { error.textContent = "The two new passphrases differ."; return; }
-  if (next.length < 12) { error.textContent = "Use at least 12 characters; a few random words work well."; return; }
+  if (next !== $("#confirm-passphrase").value) { error.textContent = easy() ? "The two new boat codes differ." : "The two new passphrases differ."; return; }
+  if (next.length < (easy() ? 6 : 12)) { error.textContent = easy() ? "Use at least 6 characters." : "Use at least 12 characters; a few random words work well."; return; }
   try {
     const body = { new: next };
     if (!$("#signin-current-row").hidden) body.current = $("#current-passphrase").value;
     const result = await api("/api/auth/passphrase", { method: "POST", body: JSON.stringify(body) });
     ["#current-passphrase", "#new-passphrase", "#confirm-passphrase"].forEach((id) => { $(id).value = ""; });
-    toast(result.revoked_others ? `Passphrase saved. ${result.revoked_others} other device(s) were signed out.` : "Passphrase saved.");
+    const saved = easy() ? "Boat code saved." : "Passphrase saved.";
+    toast(result.note || (result.revoked_others ? `${saved} ${result.revoked_others} other device(s) were signed out.` : saved), Boolean(result.note));
     loadSignIn();
   } catch (failure) {
-    if (failure.status === 401 && /current passphrase/i.test(failure.message)) error.textContent = failure.message;
+    if (failure.status === 401 && (failure.reason === "current_passphrase" || /current passphrase/i.test(failure.message))) error.textContent = failure.message;
     else if (failure.status === 401) requireReauth("Your session ended.");
     else error.textContent = failure.status === 429 ? `Too many attempts. Try again in ${formatWait(failure.retryAfter)}.` : failure.message;
   }
@@ -824,12 +866,13 @@ function takePairFragment() {
   try { return decodeURIComponent(match[1]); } catch (_error) { return ""; }
 }
 
-async function redeemPairing(raw) {
+async function redeemPairing(raw, fromLink = false) {
   const code = normalizePairingCode(raw);
   if (!code) { loginError("That pairing code doesn't look right. It has 10 letters and numbers, like ABCDE-FGHJK.", "pair-code"); return false; }
   loginError("");
   try {
-    const result = await api("/api/auth/pair", { method: "POST", body: JSON.stringify({ code, label: deviceLabel() }) });
+    const result = await api("/api/auth/pair", { method: "POST", body: JSON.stringify({ code, label: deviceLabel(), ...(fromLink ? { from_link: true } : {}) }) });
+    if (result.already_signed_in) { unlock(); return true; }
     forgetDevice();
     try { localStorage.setItem(DEVICE_KEY, result.device_token); } catch (_error) { /* kept in memory for this page only */ }
     $("#pair-code").value = "";
@@ -872,6 +915,38 @@ function localOnlyHelp(result) {
   ];
 }
 
+function qrSvg(modules, label) {
+  const size = modules.length;
+  let path = "";
+  modules.forEach((row, y) => row.forEach((cell, x) => { if (cell) path += `M${x} ${y}h1v1h-1z`; }));
+  return sv("svg", { class: "qr", viewBox: `-2 -2 ${size + 4} ${size + 4}`, role: "img", "aria-label": label, "shape-rendering": "crispEdges" },
+    sv("rect", { x: -2, y: -2, width: size + 4, height: size + 4, fill: "#fff" }),
+    sv("path", { d: path, fill: "#000" }));
+}
+
+function renderAddress(result) {
+  const card = $("#address-card");
+  const urls = result?.urls || [];
+  card.hidden = !urls.length;
+  if (!urls.length) { $("#address-body").replaceChildren(); return; }
+  const link = (url) => h("a", { href: url, class: "mono", text: url });
+  $("#address-body").replaceChildren(
+    h("p", { text: "Bookmark this address and use the same one every day. A different address may ask you to sign in again." }),
+    h("p", {}, link(urls[0])),
+    urls.length > 1 ? h("p", { class: "small" }, "If that does not open, try ", ...urls.slice(1).flatMap((url, index) => [index ? " or " : "", link(url)]), ". This number can change.") : "",
+    h("p", { text: "Scan with a phone on the boat network to open this page. The code holds only the address." }),
+    qrSvg(result.modules, "QR code for the boat’s address"),
+    h("p", { class: "small muted", text: "On a phone, open the address, then choose Add to Home Screen from the browser menu." }));
+}
+
+async function loadAddress() {
+  const session = state.session;
+  try {
+    const result = await api("/api/address");
+    if (session === state.session) renderAddress(result);
+  } catch (_error) { /* the card is a convenience: stay hidden */ }
+}
+
 function renderPairing(result) {
   const root = $("#pair-result");
   clearTimeout(pairing.timer);
@@ -880,9 +955,6 @@ function renderPairing(result) {
     return;
   }
   pairing.expires = result.expires_at;
-  const size = result.modules.length;
-  let path = "";
-  result.modules.forEach((row, y) => row.forEach((cell, x) => { if (cell) path += `M${x} ${y}h1v1h-1z`; }));
   const tick = () => {
     const left = Math.max(0, Math.round(pairing.expires - Date.now() / 1000));
     const clock = $("#pair-countdown");
@@ -893,9 +965,7 @@ function renderPairing(result) {
   const target = result.for === "chat" ? "Boat Chat" : "the Control Panel";
   root.replaceChildren(
     h("p", { text: `Scan with the phone camera to sign it in to ${target}${result.admin ? " with admin rights" : ""}.` }),
-    sv("svg", { class: "qr", viewBox: `-2 -2 ${size + 4} ${size + 4}`, role: "img", "aria-label": "Pairing QR code", "shape-rendering": "crispEdges" },
-      sv("rect", { x: -2, y: -2, width: size + 4, height: size + 4, fill: "#fff" }),
-      sv("path", { d: path, fill: "#000" })),
+    qrSvg(result.modules, "Pairing QR code"),
     h("p", {}, h("a", { href: result.url, class: "mono", text: result.url })),
     h("p", {}, "Or type this code on the sign-in screen: ", h("strong", { class: "mono", text: result.code })),
     h("p", { id: "pair-countdown", class: "small muted" }),
@@ -909,7 +979,7 @@ async function createPairing(target) {
   clearTimeout(pairing.timer);
   $("#pair-result").replaceChildren(h("p", { class: "muted", text: "Making a code…" }));
   try {
-    const result = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ for: target, admin: target === "chat" && Boolean($("#pair-admin").checked), label: "" }) });
+    const result = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ for: target, admin: !easy() && target === "chat" && Boolean($("#pair-admin").checked), label: "" }) });
     renderPairing(result);
   } catch (failure) {
     $("#pair-result").replaceChildren();
@@ -1214,7 +1284,7 @@ function renderBackups() {
     attention: "Data restored. Homepage needs attention. Check services in Apps before using your dashboards.",
     failed: "Recovery needs attention. Check the boat computer before trying again.",
     succeeded: "Last recovery completed. Check your apps and readings." };
-  const warning = data?.secure ? "" : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
+  const warning = data?.secure ? "" : easy() ? `Saved copies are locked here. ${EASY_LOCKED_HELP}` : "Open the secure Control Panel on boat Wi-Fi to manage saved copies.";
   status.innerHTML = `<span class="status-dot ${ready ? "good" : "warn"}"></span><strong>${escapeHtml(title)}</strong>
     ${s.last_backup_at ? `<span class="small muted">Last copy ${escapeHtml(backupDate(s.last_backup_at))}</span>` : ""}
     <span class="small muted">${copyCount}${s.mount === "mounted" ? ` · ${driveCopies.toLocaleString()} on external drive` : ""}${computerCopies ? ` · ${computerCopies.toLocaleString()} on this computer` : ""}</span>
@@ -1280,9 +1350,10 @@ function restoreFlow(flow, secure) {
     confirm: ["Fresh backup made. Restoring replaces newer settings, passwords and readings.", button("restore", "Restore this copy", "danger solid")],
   };
   const [text, action] = secure ? steps[flow.step] || steps.check
+    : easy() ? [`Restore is locked here. ${EASY_LOCKED_HELP}`, ""]
     : ["Restore is not available on this connection, because it is not protected. Open the secure Control Panel on boat Wi-Fi.",
       '<button type="button" class="primary" data-tab-link="settings" data-anchor="secure-app-access">Set up secure access</button>'];
-  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}<p>${text}</p>
+  return `<div class="restore-flow" role="status" tabindex="-1">${flow.error ? `<p class="warn-text">${escapeHtml(flow.error)}</p>` : ""}${flow.older ? `<p class="warn-text">${escapeHtml(OLDER_BACKUP_WARNING)}</p>` : ""}<p>${text}</p>
     <p class="restore-actions">${action}${button("restore-cancel", "Cancel")}</p></div>`;
 }
 
@@ -1302,6 +1373,8 @@ function focusRestore(selectors = [".restore-flow .restore-actions button:not([d
     return;
   }
 }
+
+const OLDER_BACKUP_WARNING = "This copy was made before sign-in modes. Restoring it may leave the Control Panel open only on the boat computer, and a later update will switch to easy sign-in and open it on the boat network. To keep strict sign-in, after that update run sudo vesselstackctl access strict, then sudo vesselstackctl panel-access local.";
 
 async function openRestore(id) {
   const item = state.backups.data?.archives?.find((entry) => String(entry.id) === id);
@@ -1338,26 +1411,34 @@ async function loadBackups() {
   }
 }
 
+// Easy mode asks for the boat code again before a backup leaves the boat or replaces it.
 async function typedBackupConfirmation(word, action) {
+  const needsCode = easy() && word !== "DELETE";
   const dialog = document.createElement("dialog");
   dialog.className = "confirm-dialog";
   dialog.setAttribute("aria-labelledby", "backup-confirm-title");
   dialog.innerHTML = `<form method="dialog"><h2 id="backup-confirm-title">${word[0] + word.slice(1).toLowerCase()} backup?</h2>
     <p>${escapeHtml(action)}</p><label>Type <strong>${word}</strong> to continue
     <input autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    ${needsCode ? `<label>Boat code<input data-boat-code type="password" autocomplete="current-password" spellcheck="false"></label>
+    <p class="small muted">${UNENCRYPTED_NOTE}</p>` : ""}
     <div class="foot"><button value="cancel" type="button">Cancel</button>
     <button value="ok" class="${word === "DOWNLOAD" ? "primary" : "danger solid"}" type="submit" disabled>Continue</button></div></form>`;
   document.body.append(dialog);
   const input = dialog.querySelector("input");
   const submit = dialog.querySelector('[value="ok"]');
-  input.addEventListener("input", () => { submit.disabled = input.value !== word; });
+  const boatCode = needsCode ? dialog.querySelector("[data-boat-code]") : null;
+  const ready = () => input.value === word && (!boatCode || Boolean(boatCode.value));
+  input.addEventListener("input", () => { submit.disabled = !ready(); });
+  boatCode?.addEventListener("input", () => { submit.disabled = !ready(); });
   dialog.querySelector('[value="cancel"]').onclick = () => dialog.close("cancel");
   dialog.showModal();
   input.focus();
   return new Promise((resolve) => dialog.addEventListener("close", () => {
-    const ok = dialog.returnValue === "ok" && input.value === word;
+    const ok = dialog.returnValue === "ok" && ready();
+    const passphrase = boatCode?.value;
     dialog.remove();
-    resolve(ok ? word : null);
+    resolve(!ok ? null : boatCode ? { confirmation: word, passphrase } : word);
   }, { once: true }));
 }
 async function backupDownload(id) {
@@ -1372,7 +1453,7 @@ async function backupDownload(id) {
   const response = await fetch("/api/backups/download", {
     method: "POST",
     headers,
-    body: JSON.stringify({ id, confirmation }),
+    body: JSON.stringify({ id, ...(typeof confirmation === "string" ? { confirmation } : confirmation) }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -1488,13 +1569,14 @@ async function performBackupAction(action, id, route = null) {
     if (action === "download") return await backupDownload(id);
     const copyDescription = `${backupDate(item.created_at)} · ${backupBytes(item.size_bytes)} · ${item.location === "drive" ? "external drive" : "this computer"}`;
     const confirmation = action === "verify" ? undefined : await typedBackupConfirmation(action.toUpperCase(), action === "restore"
-      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.`
+      ? `Restore the copy from ${copyDescription}? This replaces newer settings, passwords and readings. Services restart.${flow.older ? ` ${OLDER_BACKUP_WARNING}` : ""}`
       : action === "delete" ? `Delete the copy from ${copyDescription}? This cannot be undone.` : "Verify this backup before relying on it.");
     if (session !== state.session || (action !== "verify" && !confirmation)) return;
     if (action === "verify") state.backups.verified.delete(id);
-    const result = await api(`/api/backups/${action}`, { method: "POST", body: JSON.stringify({ id, ...(confirmation ? { confirmation } : {}) }) });
+    const result = await api(`/api/backups/${action}`, { method: "POST", body: JSON.stringify({ id, ...(typeof confirmation === "string" ? { confirmation } : confirmation || {}) }) });
     if (session !== state.session) return;
     if (action === "verify") {
+      if (state.backups.restore?.id === id) state.backups.restore.older = result.predates_sign_in_mode === true;
       state.backups.verified.add(String(id));
       // The restore flow says the result itself; a toast would cover its next button.
       if (state.backups.restore?.id !== id) toast(result.message || "Backup verified.");
@@ -1569,7 +1651,8 @@ function renderSecureAccess() {
       <p>This applies all saved settings and restarts services. Direct web links, including Home Assistant on port 8123, will stop working. Use Apps instead.</p>
       <p>${managed ? "Check instruments that are switched off, too. We can only detect connected devices." : "Your external Signal K server stays unchanged."}</p></div>
       ${notice}
-      ${blocked ? retry : `<label for="secure-access-passphrase">Current Control Panel passphrase</label>
+      ${easy() ? `<p class="small app-alert">${STRICT_SWITCH_NOTE}</p>` : ""}
+      ${blocked ? retry : `<label for="secure-access-passphrase">${easy() ? "Your boat code" : "Current Control Panel passphrase"}</label>
         <input id="secure-access-passphrase" type="password" autocomplete="current-password">
         ${managed ? '<label class="sw secure-ack"><input id="secure-access-signalk" type="checkbox"><span class="track"></span><span class="txt">I’ve checked my instruments. They will lose direct access to Signal K on port 3000.</span></label>' : ""}
         <button type="button" class="primary" data-secure-access-enable>Enable secure app access</button>`}
@@ -1617,7 +1700,7 @@ async function secureAccessOperation(action) {
   if (action === "enable") {
     const passphraseInput = $("#secure-access-passphrase");
     const passphrase = passphraseInput?.value || "";
-    if (!passphrase) { toast("Enter your current Control Panel passphrase.", true); return; }
+    if (!passphrase) { toast(easy() ? "Enter your boat code." : "Enter your current Control Panel passphrase.", true); return; }
     if ((mode === "docker" || mode === "native") && !$("#secure-access-signalk")?.checked) { toast("Acknowledge the managed Signal K interruption before enabling.", true); return; }
     body.passphrase = passphrase;
     if (passphraseInput) passphraseInput.value = "";
@@ -1769,6 +1852,7 @@ function appOpen(item) {
   if (item.id === "dockge" && dockgeSetupReady) return "";
   if (secureAppLaunch(item)) return `<button type="button" class="app-open" data-app-open="${escapeHtml(item.id)}" aria-label="Open ${escapeHtml(item.label)} in a new tab">Open <span aria-hidden="true">↗</span></button>`;
   const launch = item.status === "running" && appLaunchUrl(item);
+  if (launch && easy() && item.id === "boat-chat") return `<button type="button" class="app-open" data-chat-launch aria-label="Open ${escapeHtml(item.label)} in a new tab">Open <span aria-hidden="true">↗</span></button>`;
   return launch ? `<a class="app-open" href="${launch}" aria-label="Open ${escapeHtml(item.label)} in a new tab"
     target="_blank" rel="noopener noreferrer">Open <span aria-hidden="true">↗</span></a>` : "";
 }
@@ -3063,8 +3147,17 @@ async function openBoatChat(topic = "") {
     const target = new URL(raw);
     if (!["http:", "https:"].includes(target.protocol)) throw new Error("unsafe launch address");
     if (code) target.hash = `topic=${encodeURIComponent(code)}`;
-    if (secureAppLaunch(item)) await openSecureApp("boat-chat", code, popup);
-    else popup.location.replace(target.toString());
+    if (secureAppLaunch(item)) { await openSecureApp("boat-chat", code, popup); return; }
+    if (easy()) {
+      // A one-time access-role link signs Boat Chat in. If it cannot be made, the plain link still opens.
+      try {
+        const link = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ for: "chat", admin: false, ask: true, label: deviceLabel() }), timeout: 15000 });
+        const pair = normalizePairingCode(link.code);
+        if (pair) target.hash = `pair=${pair}${code ? `&topic=${encodeURIComponent(code)}` : ""}`;
+      } catch (_error) { /* plain link */ }
+      if (session !== state.session || !signedIn()) { popup.close?.(); return; }
+    }
+    popup.location.replace(target.toString());
   } catch (_) {
     popup.close?.(); state.apps.view = "installed"; state.apps.selected = "boat-chat"; state.apps.details = null; selectTab("apps", { focus: true });
   }
@@ -3622,7 +3715,8 @@ const aiProviderGuidance = (values, fields = [], overridden = []) => {
   const detail = localOnly ? "Local (built-in) keeps Boat Chat on this computer and works without internet." : `Primary: ${primary}. Fallback: ${fallback}.`;
   const override = hasOverride ? "A saved Boat Chat override currently takes precedence for one or more provider fields. Saving that field here replaces the override." : "";
   const providerDetail = hasOverride ? "Provider selection is currently controlled by a saved override." : detail;
-  const transport = location.protocol === "http:" && !isLoopback(location.hostname) ? "<p class=app-alert>AI provider credentials are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>" : "";
+  const transport = !aiLocked() ? "" : easy() ? `<p class=app-alert>AI provider credentials are locked here. ${EASY_LOCKED_HELP}</p>`
+    : "<p class=app-alert>AI provider credentials are locked on plain HTTP boat Wi-Fi. Open the secure panel from Apps, or use the Control Panel on the boat computer itself.</p>";
   return `<div class="ai-provider-guidance" role="note"><strong>Boat Chat provider</strong><p>${escapeHtml(providerDetail)}</p>${override ? `<p class="override-note">${escapeHtml(override)}</p>` : ""}${localOnly && !hasOverride ? "" : "<p>Your questions and boat data may go to this provider. Fees may apply. Saving does not contact the provider.</p>"}${transport}</div>`;
 };
 let providerLastSelection = { primary: "", fallback: "" };
@@ -3632,7 +3726,7 @@ function updateAiProviderGuidance() {
 }
 
 function protectAiProviderFields() {
-  const blocked = location.protocol === "http:" && !isLoopback(location.hostname);
+  const blocked = aiLocked();
   const section = $(`#s-${slug("AI provider")}`);
   if (!section) return;
   section.classList.toggle("transport-locked", blocked);
@@ -4077,7 +4171,8 @@ const freshAi = () => ({ rev: 0, passedRev: null, testing: false, saving: false,
 state.ai = freshAi();
 
 const aiName = (gateway) => optionLabel("PROVIDER", gateway);
-const aiLocked = () => location.protocol === "http:" && !isLoopback(location.hostname);
+// Easy mode: the server says whether this connection and sign-in may carry keys. Strict: only HTTPS or the boat computer.
+const aiLocked = () => (easy() ? state.config?.transport_allowed === false : location.protocol === "http:" && !isLoopback(location.hostname));
 const aiGateways = () => [...Object.keys(state.config?.ai?.catalog?.gateways || {}), "ollama", "openai_compatible"];
 const aiModels = (gateway) => (state.config?.ai?.catalog?.models || []).filter((item) => item.gateway === gateway);
 const aiModel = () => {
@@ -4507,7 +4602,7 @@ function agentLines(row) {
 
 const passphraseField = (id) => {
   const input = h("input", { id, type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
-  return { input, row: h("div", { class: "field" }, h("label", { for: id, text: "Control Panel passphrase" }), input) };
+  return { input, row: h("div", { class: "field" }, h("label", { for: id, text: easy() ? "Boat code" : "Control Panel passphrase" }), input) };
 };
 
 function takeSecret(input) {
@@ -4527,10 +4622,10 @@ function pendingCard(row, changed) {
   const expires = h("p", { class: "small muted" });
   const why_not = () => {
     const data = state.agent.data || {};
-    if (!data.secure) return "Approving is locked on plain HTTP boat Wi-Fi. Open the secure Control Panel or use the boat computer.";
+    if (!data.secure) return easy() ? `Approving is locked here. ${EASY_LOCKED_HELP}` : "Approving is locked on plain HTTP boat Wi-Fi. Open the secure Control Panel or use the boat computer.";
     if (data.service?.state !== "running") return "The write service cannot take an approval now.";
     if (heater && data.service?.health?.limited_loads === "off") return "Heater approvals are off until they are checked on this boat's Home Assistant.";
-    if (heater && !data.passphrase_set) return "Set a Control Panel passphrase in Settings, under Signed-in devices, to approve a heater.";
+    if (heater && !data.passphrase_set) return easy() ? "Set a boat code in Settings, under Sign-in, to approve a heater." : "Set a Control Panel passphrase in Settings, under Signed-in devices, to approve a heater.";
     return "";
   };
   const sync = () => {
@@ -6305,6 +6400,7 @@ $("#apps")?.addEventListener("click", (event) => {
   if (dockgeInstall) { installDockge(); return; }
   const dockgeSetup = event.target.closest?.("[data-dockge-setup]");
   if (dockgeSetup) { setupDockge(); return; }
+  if (event.target.closest?.("[data-chat-launch]")) { openBoatChat(); return; }
   const open = event.target.closest?.("[data-app-open]");
   if (open) { openSecureApp(open.dataset.appOpen); return; }
   const settings = event.target.closest?.("[data-app-settings]");
@@ -6420,7 +6516,7 @@ window.addEventListener("beforeunload", (event) => { if (isConfigDirty() || disp
 const pairFragment = takePairFragment();
 if (pairFragment) {
   // The code left the address bar above; redeem it before anything else is requested.
-  redeemPairing(pairFragment).then((paired) => { if (!paired) refreshAuthStatus(); });
+  redeemPairing(pairFragment, true).then((paired) => { if (!paired) refreshAuthStatus(); });
 } else if (state.token) {
   $("#token").value = state.token;
   unlock();

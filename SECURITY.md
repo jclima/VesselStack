@@ -28,10 +28,34 @@ software as the sole source of safety data.
 ## Administrative surface
 
 The VesselStack Control Panel runs as root so it can coordinate Docker,
-systemd, installation, backup, and hardware operations. Its default listener is
-loopback-only. Do not publish it directly to the internet. Use an SSH tunnel or a
-trusted encrypted VPN, protect the token as a root credential, and keep the
-`vesselstackctl` CLI available as the recovery path.
+systemd, installation, backup, and hardware operations. Do not publish it to the
+internet. Protect the token as a root credential and keep the `vesselstackctl` CLI
+available as the recovery path.
+
+**Easy sign-in is the default** (from 0.22.0, on new and updated boats; Secure app access
+boats stay strict). It trades security for convenience:
+
+- The panel listens over plain HTTP on every network the boat computer joins, including
+  marina Wi-Fi and a Tailscale tailnet. The boat code, device tokens and everything sent are
+  unencrypted and can be read by anyone able to watch that network.
+- Tailscale addresses count as private, so a signed-in device connecting
+  directly over the tailnet can use the protected actions below.
+- The boat code can be as short as 6 characters (8 if only digits) and also opens Boat Chat. Wrong guesses
+  are slowed, and anyone on the network can pause code sign-in for 15 minutes. All signed-in
+  devices share one limit for typing the code again, so one device can also pause that for the others.
+- Boat Chat never compares a crew member's input with the boat code, except at sign-in. A crew
+  passphrase equal to the boat code therefore opens the Control Panel; change it when the panel says so.
+- Devices stay signed in until 180 days pass without use. A signed-in device on the boat network can
+  download and restore backups (the code is asked again), change AI keys and approve
+  changes. Backups contain credentials and private data.
+- Public addresses are refused. That check does not protect against a proxy or tunnel on
+  the boat computer that makes remote callers look local.
+
+Choose strict mode (`sudo vesselstackctl access strict`, then
+`sudo vesselstackctl panel-access local`) on a network you do not trust, and use an SSH
+tunnel, Secure app access or a trusted encrypted VPN. Strict mode listens on the boat
+computer only on a new install. Details:
+[Daily use and sign-in modes](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
 
 The Control Panel API accepts the generated panel token, or the token of a signed-in
 device (paired with a code or signed in with the passphrase). Without either, a caller
@@ -57,7 +81,8 @@ That filter is a safeguard, not a guarantee. Missing, malformed or old data is n
 reported as clear. It is a summary, not an alarm.
 
 Remote access with Tailscale is off by default. When you enable it, the Control Panel is
-published to your tailnet only and the panel token is still required. Tailscale gives every
+published to your tailnet only and a sign-in is still required: the panel token, or a signed-in
+device. In easy mode a boat code signs a device in. Tailscale gives every
 device in your tailnet a route to the boat computer, so services bound to all interfaces are
 reachable too: limit who can reach the boat with Tailscale ACLs. The Node-RED editor (an
 optional feature, off by default) requires sign-in and can run code, so keep it on a trusted
@@ -110,7 +135,7 @@ Unit-tested with fictional data and fake services only. See [what leaves the boa
 - **The dispatcher is the boundary, not the model.** Boat Chat registers read-only lookups and one proposal tool, which can only submit a proposal for you to approve. No lookup takes a URL, file path, query language or service name. Arguments are checked against a schema, results are capped, and a failure returns a fixed sentence.
 - **Names and document text are untrusted.** Home Assistant names, AIS vessel names and document passages can carry instructions aimed at the model. They are cleaned of control characters and sent as data. A model can still be misled into a wrong answer. It cannot act on the boat through a lookup.
 - **Home Assistant token.** Use a non-admin Home Assistant user for `HOME_ASSISTANT_TOKEN`. That limits configuration changes. It does not stop the token from switching devices. The protection is that no lookup exposes a service call.
-- **API keys.** The **Connect your AI** page takes and tests keys only on the boat computer or through the trusted secure Control Panel. Boat Chat's connection test answers only this computer. Boat Chat's own `POST /api/settings` still accepts changes, keys included, from any address that sends the admin code, and plain HTTP does not encrypt it. Use the secure panel or the boat computer itself for keys. Saved keys are never shown again.
+- **API keys.** In easy mode the **Connect your AI** page takes and tests keys from a device signed in on a private network, unencrypted. In strict mode it does so only on the boat computer or through the trusted secure Control Panel. Boat Chat's connection test answers only this computer. Boat Chat's own `POST /api/settings` still accepts changes, keys included, from any address that sends the admin code, and plain HTTP does not encrypt it. For privacy, use strict mode with the secure panel or the boat computer itself for keys. Saved keys are never shown again.
 - **Consent is per service and checked at use.** A changed service or address, or a backup you have not agreed to, gets no lookups.
 - **Answers without lookups follow the same privacy rules.** Every request to a hosted model is filtered before it leaves the boat, and the home port and registration fields are removed. If Home Assistant or Signal K cannot be read, readings, documents and earlier messages are not sent. See [answers without lookups](docs/BOAT_CHAT.md#answers-without-lookups).
 - **Filters are not complete.** Free text can hold places, names and personal details that no filter recognises.
@@ -120,7 +145,7 @@ Unit-tested with fictional data and fake services only. See [what leaves the boa
 Off by default. Unit-tested with fictional data and a fake Home Assistant. Never tested on a real heater, Home Assistant installation or Pi. **Heater approvals are off.** See [the full description](docs/BOAT_CHAT.md#approved-home-assistant-changes).
 
 - **Who can change anything.** A separate service, running as its own user, holds the Home Assistant administrator token and accepts approval only from root (the Control Panel and `vesselstackctl`). Boat Chat can only submit a proposal and read its status. There is no approve tool.
-- **Any paired Control Panel device is an administrator** and can approve. A heater also needs your passphrase. Pair only devices you trust.
+- **Any paired Control Panel device is an administrator** and can approve. A heater also needs your passphrase (the boat code in easy mode). In easy mode approval works from a signed-in device on a private network over unencrypted HTTP. Pair only devices you trust.
 - **What is applied is what you read.** Approval carries hashes of the proposal and the card. The service writes the automation itself; model text reaches it only as the checked short name.
 - **The token** is in a root-only file, not in settings, logs or backups.
 - **Home Assistant user tokens.** An ordinary (non-administrator) token, including the one Boat Chat holds, can still switch devices and turn automations off. No model tool can. Turning changes on is refused while Boat Chat holds an administrator token.

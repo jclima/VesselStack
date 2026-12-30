@@ -131,7 +131,66 @@ const field = (form, text) => {
 };
 const byClass = name => c => c.classList.contains(name);
 
+const easyStatus = {passphrase_set: true, access_mode: 'easy'};
+const openDialog = async app => { await app.node('#connect-open').fire('click'); await settle(); };
+const posted = (app, url) => app.requests.filter(r => r.url === url).map(r => JSON.parse(r.init.body));
+async function signedIn(token = 'kept-token', setup = () => {}) {
+  const app = boot(); await settle();
+  app.context.localStorage.setItem('boatChatDevice', token);
+  setup(app);
+  return app;
+}
+
 const tests = {
+  async 'easy sign-in has one field, no remember box, and always remembers'() {
+    const app = boot(); await settle();
+    app.replies['/api/auth/status'] = () => ({body: easyStatus});
+    await openDialog(app);
+    assert.equal(app.node('#connect-passphrase-label').textContent, 'Boat code or crew passphrase');
+    assert.equal(app.node('#connect-remember-row').hidden, true);
+    app.replies['/api/auth/login'] = () => ({body: {device_token: 'easy-token', remember: true}});
+    app.node('#connect-passphrase').value = 'kettle42wave';
+    await app.node('#connect-form').fire('submit'); await settle();
+    assert.equal(posted(app, '/api/auth/login')[0].remember, true);
+    assert.equal(app.context.localStorage.getItem('boatChatDevice'), 'easy-token');
+    app.replies['/api/auth/status'] = () => ({status: 503, body: {error: 'Cannot read right now.', access_mode: 'easy'}});
+    await openDialog(app);
+    assert.equal(app.node('#passphrase-block').hidden, false);
+    assert.equal(app.node('#connect-message').textContent, 'Cannot read right now.');
+  },
+  async 'strict sign-in keeps its remember box'() {
+    const app = boot(); await settle();
+    app.replies['/api/auth/status'] = () => ({body: {passphrase_set: true}});
+    await openDialog(app);
+    assert.equal(app.node('#connect-passphrase-label').textContent, 'Passphrase');
+    assert.equal(app.node('#connect-remember-row').hidden, false);
+  },
+  async 'a 503 keeps the stored token and a 401 drops it'() {
+    const app = await signedIn();
+    app.replies['/api/status'] = () => ({status: 503, body: {error: 'x'}});
+    await app.ui.loadBoatStatus(); await settle();
+    assert.equal(app.context.localStorage.getItem('boatChatDevice'), 'kept-token');
+    app.replies['/api/status'] = () => ({status: 401, body: {error: 'x'}});
+    await app.ui.loadBoatStatus(); await settle();
+    assert.equal(app.context.localStorage.getItem('boatChatDevice'), null);
+  },
+  async 'a late refusal of an old token does not erase the new one'() {
+    const app = await signedIn('old-token');
+    let answer;
+    app.replies['/api/status'] = () => new Promise(resolve => { answer = resolve; });
+    const late = app.ui.loadBoatStatus(); await settle();
+    app.context.localStorage.setItem('boatChatDevice', 'new-token');
+    answer({status: 401, body: {}}); await late; await settle();
+    assert.equal(app.context.localStorage.getItem('boatChatDevice'), 'new-token');
+  },
+  async 'a pairing link on a signed-in device keeps its token'() {
+    const app = await signedIn('kept-token', app => { app.replies['/api/auth/pair'] = () => ({body: {already_signed_in: true}}); });
+    app.context.PAIR = 'ABCDE-FGHJK';
+    await vm.runInContext('redeemPairing(PAIR, true)', app.context); await settle();
+    assert.equal(posted(app, '/api/auth/pair')[0].from_link, true);
+    assert.equal(app.context.localStorage.getItem('boatChatDevice'), 'kept-token');
+    assert.equal(app.node('#connect-dialog').open, false);
+  },
   async 'Edit opens a task with its schedule and saves every field'() {
     const app = await hub();
     await app.one(c => c.attrs['aria-label'] === 'Edit task: Fictional oil change', 'one Edit button').fire('click');

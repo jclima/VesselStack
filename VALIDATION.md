@@ -152,6 +152,30 @@ recipe covers tags only, and `v0.20.0` does not exist yet: check out the
 Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
+## Unreleased: easy sign-in and the boat address
+
+Checked on a development Mac with fictional data: the Python test runner,
+`node tests/test_control_panel_ui.cjs`, the public tree check and
+`git diff --check`. The boat address card and the `avahi-daemon` step have unit
+tests only; the step ran against a stand-in `apt-get`.
+
+Not verified:
+
+- [ ] An install and an update on a real Raspberry Pi, under real systemd.
+- [ ] A real `avahi-daemon` install, and an offline install.
+- [ ] The `.local` address from an iPhone, an Android phone and a computer on boat Wi-Fi.
+- [ ] Add to Home Screen, and whether the icon keeps the sign-in.
+- [ ] Scanning the address QR code with a phone camera.
+- [ ] Signing in once and still being signed in days later on a phone.
+- [ ] `access strict` and `access easy` on a real boat computer.
+- [ ] A Secure app access activation and rollback on a real boat computer (the Boat Chat
+      code copy is tested only through the sign-in steps).
+- [ ] The older-backup warning against a real backup from an earlier release.
+
+Stale pictures (they show the earlier sign-in and Home):
+`docs/images/control-panel-login.png`, `control-panel-home.png`,
+`control-panel-home-attention-phone.png` and the setup wizard pictures.
+
 ## Unreleased: AI services and boat lookups
 
 **What was checked.** Unit tests with fictional data and fake services for the

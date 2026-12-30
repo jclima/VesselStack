@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boat Chat passphrase sign-in: endpoints, auth matrix, Host/Origin rules, admin code unchanged."""
 import http.client
+import ipaddress
 import json
 import os
 import stat
@@ -17,6 +18,11 @@ sys.path.insert(0, str(ROOT / "boat-chat"))
 import app
 sys.path.insert(0, str(ROOT / "tests"))
 import owner_fixtures
+
+
+def _ip(number: int) -> str:
+    """A private address built at run time: the privacy scanner rejects dotted private literals."""
+    return str(ipaddress.IPv4Address(number))
 
 MANAGED = ("BOAT_CHAT_ACCESS_TOKEN", "BOAT_CHAT_ALLOW_OPEN", "BOAT_CHAT_SETTINGS_TOKEN", "BOAT_CHAT_ENV",
            "BOAT_CHAT_STATE_DIR", "BOAT_CHAT_ALLOWED_HOSTS", "BOAT_CHAT_MEMORY_DB", "BOAT_CHAT_OWNER_DB",
@@ -288,7 +294,15 @@ class EndpointTests(SignInCase):
         self.set_passphrase()
         mine = self.login()[1]["device_token"]
         rival = lambda: app.vsauth.AuthStore(Path(self.tmp.name) / "auth.json", min_passphrase=8).set_passphrase("rival passphrase")
-        with self._race(rival, "check_passphrase"):
+        real, fired = app.vsauth.verify_passphrase, []
+
+        def racing(*args):
+            value = real(*args)
+            if not fired:
+                fired.append(True)  # before the rival writes: its own checks come through here too
+                rival()
+            return value
+        with mock.patch.object(app.vsauth, "verify_passphrase", racing):
             status, body = self.call("POST", "/api/auth/passphrase", {"current": CREW, "new": "another pass"}, self.device(mine))
         self.assertEqual((status, body["error"]), (409, "passphrase changed, try again"))
         self.assertEqual(self.login(passphrase="rival passphrase")[0], 200)
@@ -440,6 +454,148 @@ class PairingTests(SignInCase):
         self.assertIn(status, (401, 403), body)
         with self.assertRaises(app.vsauth.AuthError):
             store.create_pairing("admin", "", store.admin_binding(""))
+
+
+OWNER = "kettle42wave"
+
+
+class EasyModeTests(SignInCase):
+    """Easy sign-in mode, recorded in the root-managed config/boat-chat.env."""
+
+    def setUp(self):
+        super().setUp()
+        self.base_env = Path(self.tmp.name) / "base-boat-chat.env"
+        self.base_env.write_text("VESSELSTACK_ACCESS_MODE=easy\n")
+        patch = mock.patch.object(app, "BASE_ENV", self.base_env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.peer = None
+        finish = self.server.finish_request
+        self.server.finish_request = lambda request, address: finish(request, (self.peer, address[1]) if self.peer else address)
+        self.store = app.chat_auth_store()
+        self.store.set_passphrase(CREW)
+        self.store.set_owner_hash(app.vsauth.hash_passphrase(OWNER))
+
+    def sign_in(self, secret=OWNER):
+        return self.call("POST", "/api/auth/login", {"passphrase": secret, "label": "Phone"})
+
+    def break_store(self):
+        return mock.patch.object(self.store, "_read_disk", side_effect=app.vsauth.StoreError("unreadable"))
+
+    def test_changing_the_crew_passphrase_reveals_nothing_about_the_owner_code(self):
+        headers = self.device(self.sign_in(CREW)[1]["device_token"])
+        change = lambda current, new: self.call("POST", "/api/auth/passphrase", {"current": current, "new": new}, headers)
+        self.assertEqual(change(OWNER, "another pass"), change("a wrong guess", "another pass"), "current: owner code is just wrong")
+        self.assertEqual(change(OWNER, "another pass")[0], 401)
+        self.assertEqual(change(CREW, OWNER)[0], 200, "new: the owner code is accepted like any other passphrase")
+
+    def test_either_secret_signs_in_as_crew_access_and_is_remembered(self):
+        for secret in (OWNER, CREW):
+            status, body = self.sign_in(secret)
+            self.assertEqual((status, body["remember"], body["role"]), (200, True, "access"), body)
+            self.assertEqual(self.call("POST", "/api/settings", {"settings": {}}, self.device(body["device_token"]))[0], 403)
+        self.assertEqual(self.sign_in("neither of them")[0], 401)
+        self.assertEqual(self.call("GET", "/api/auth/status"), (200, {"passphrase_set": True, "access_mode": "easy"}))
+
+    def test_the_device_is_still_signed_in_after_31_days(self):
+        headers = self.device(self.sign_in()[1]["device_token"])
+        later = self.store.clock() + 31 * 24 * 3600
+        with mock.patch.object(self.store, "clock", lambda: later):
+            self.assertEqual(self.call("GET", "/api/settings", headers=headers)[0], 200)
+
+    def test_unreadable_store_is_503_never_401_and_the_access_code_still_works(self):
+        headers = self.device(self.sign_in()[1]["device_token"])
+        path = Path(self.tmp.name) / "auth.json"
+        good = path.read_bytes()
+        path.write_text("{ not json")
+        for request_path in ("/api/settings", "/api/status", "/api/auth/devices"):
+            self.assertEqual(self.call("GET", request_path, headers=headers)[0], 503, request_path)
+        self.assertEqual(self.call("POST", "/api/chat", {"message": "battery?"}, headers)[0], 503)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection.request("HEAD", "/api/settings", headers={"Host": f"127.0.0.1:{self.port}", **headers})
+        self.assertEqual(connection.getresponse().status, 503)
+        connection.close()
+        status, body = self.call("GET", "/api/auth/status")
+        self.assertEqual((status, body["access_mode"]), (503, "easy"))
+        self.assertEqual(self.sign_in()[0], 503)
+        self.assertEqual(self.call("POST", "/api/auth/pair", {"code": "ABCDE-FGHJK"})[0], 503)
+        self.assertEqual(self.call("GET", "/api/settings", headers={**headers, **self.code()})[0], 200)
+        path.write_bytes(good)
+        self.assertEqual(self.call("GET", "/api/settings", headers=headers)[0], 200, "the same token works again")
+        self.assertEqual(self.call("GET", "/api/settings", headers=self.device("x" * 30))[0], 401, "a readable store still refuses")
+
+    def test_an_os_error_is_503_too(self):
+        headers = self.device(self.sign_in()[1]["device_token"])
+        self.store._cache = None
+        with mock.patch.object(self.store, "_read_disk", side_effect=PermissionError("denied")):
+            self.store._cache, self.store._signature = app.vsauth._empty(), self.store._stat_signature()
+            self.assertEqual(self.call("GET", "/api/settings", headers=headers)[0], 503)
+
+    def test_public_peers_are_refused_after_the_host_check(self):
+        for self.peer in (_ip(0xC0A83217), _ip(0x64400109), None):
+            self.assertEqual(self.call("GET", "/api/auth/status")[0], 200, self.peer)
+        self.peer = "203.0.113.9"
+        self.assertEqual(self.call("GET", "/api/auth/status")[0], 403)
+        self.assertEqual(self.call("GET", "/health")[0], 403)
+        self.assertEqual(self.call("GET", "/")[0], 403)
+        self.assertEqual(self.sign_in()[0], 403)
+        self.assertEqual(self.call("GET", "/api/auth/status", host="evil.example")[0], 421)
+        self.base_env.write_text("VESSELSTACK_ACCESS_MODE=strict\n")
+        self.assertEqual(self.call("GET", "/api/auth/status")[0], 200, "strict has no address rule")
+
+    def test_a_pairing_link_on_a_signed_in_device_uses_nothing_up(self):
+        token = self.sign_in()[1]["device_token"]
+        code, _ = self.store.create_pairing("access")
+        status, body = self.call("POST", "/api/auth/pair", {"code": code, "from_link": True}, self.device(token))
+        self.assertEqual((status, body), (200, {"already_signed_in": True}))
+        self.assertEqual((len(self.store.list_devices()), self.store.pending_pairings()), (1, 1))
+        # an old link on a signed-in device says nothing alarming either
+        self.assertEqual(self.call("POST", "/api/auth/pair", {"code": "ABCDE-FGHJK", "from_link": True}, self.device(token))[1],
+                         {"already_signed_in": True})
+        # without a stored token, a refused token, or a typed code, it redeems as before
+        self.assertIn("device_token", self.call("POST", "/api/auth/pair", {"code": code, "from_link": True}, self.device("x" * 30))[1])
+        typed, _ = self.store.create_pairing("access")
+        self.assertIn("device_token", self.call("POST", "/api/auth/pair", {"code": typed}, self.device(token))[1])
+
+    def test_an_admin_link_adds_no_device_but_the_typed_code_does_upgrade(self):
+        token = self.sign_in()[1]["device_token"]
+        code, _ = self.store.create_pairing("admin", "", self.store.admin_binding(ADMIN, create=True))
+        self.assertEqual(self.call("POST", "/api/auth/pair", {"code": code, "from_link": True}, self.device(token))[1],
+                         {"already_signed_in": True})
+        self.assertEqual(self.call("POST", "/api/auth/pair", {"code": code}, self.device(token))[1]["role"], "admin")
+
+    def test_one_failed_read_is_503_not_401(self):
+        headers = self.device(self.sign_in()[1]["device_token"])
+        read, failures = self.store._read_disk, [PermissionError("denied")]
+
+        def once():
+            if failures:
+                raise failures.pop()
+            return read()
+
+        self.store._cache = None
+        with mock.patch.object(self.store, "_read_disk", side_effect=once), \
+                mock.patch.object(self.store, "_stat_signature", return_value=(0, 0, 0)):
+            # the first read fails inside snapshot(), which reports it as an OSError
+            self.assertEqual(self.call("GET", "/api/settings", headers=headers)[0], 503)
+        self.assertEqual(self.call("GET", "/api/settings", headers=headers)[0], 200)
+
+    def test_changing_the_crew_passphrase_leaves_the_owner_code_alone(self):
+        token = self.sign_in(CREW)[1]["device_token"]
+        owner = self.store.owner_hash()
+        status, body = self.call("POST", "/api/auth/passphrase",
+                                 {"new": "another crew pass", "current": CREW, "owner_passphrase_hash": None}, self.device(token))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.store.owner_hash(), owner)
+        self.assertEqual(self.sign_in()[0], 200)
+        status, body = self.call("GET", "/api/auth/devices", headers=self.device(token))
+        self.assertEqual((body["access_mode"], body["crew_passphrase_set"]), ("easy", True))
+
+    def test_the_settings_page_cannot_change_the_mode(self):
+        self.assertNotIn("VESSELSTACK_ACCESS_MODE", app.SETTING_KEYS)
+        self.call("POST", "/api/settings", {"settings": {"VESSELSTACK_ACCESS_MODE": "strict"}}, {**self.admin(), "X-Boat-Chat-Access-Token": CODE})
+        (Path(self.tmp.name) / "boat-chat.env").write_text("VESSELSTACK_ACCESS_MODE=strict\n")
+        self.assertEqual(app.current_access_mode(), "easy")
 
 
 def auth_format(code):

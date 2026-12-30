@@ -159,7 +159,8 @@ window.fetch = async (input, init) => {
   }
   const response = await nativeFetch(input, init);
   // A rejected device token (revoked or expired) is forgotten so the sign-in screen can ask again.
-  if (token && response.status === 401 && !url.startsWith("/api/auth/")) clearDeviceToken();
+  // Only the token that was refused: a late reply must not erase one saved while it was on its way.
+  if (token && response.status === 401 && !url.startsWith("/api/auth/") && deviceToken() === token) clearDeviceToken();
   return response;
 };
 function describeHttpError(status, data) {
@@ -859,13 +860,34 @@ async function loadBoatStatus() {
 document.querySelector("#overview-open").addEventListener("click",()=>{showView("overview");loadBoatStatus();});
 document.querySelector("#chat-open").addEventListener("click",()=>{showView("chat");input.focus();});
 document.querySelector("#refresh-status").addEventListener("click",loadBoatStatus);
+let easySignIn = false;
+// Easy mode has one field for the owner's boat code or the crew passphrase, and always remembers the device.
+function applyConnectMode(mode) {
+  easySignIn = mode === "easy";
+  document.querySelector("#connect-help").textContent = easySignIn ? "Type it once. This device then stays signed in." : "Sign in with your Boat Chat passphrase.";
+  document.querySelector("#connect-passphrase-label").textContent = easySignIn ? "Boat code or crew passphrase" : "Passphrase";
+  document.querySelector("#connect-remember-row").hidden = easySignIn;
+  document.querySelector("#connect-unencrypted").hidden = !easySignIn;
+}
 async function prepareConnectDialog() {
   const block = document.querySelector("#passphrase-block"), code = document.querySelector("#code-block");
-  let enabled = false;
-  try { const response = await fetch("/api/auth/status"); enabled = response.ok && (await response.json()).passphrase_set === true; } catch { enabled = false; }
+  let enabled = false, problem = "";
+  try {
+    const response = await fetch("/api/auth/status");
+    const data = await response.json();
+    enabled = response.ok && data.passphrase_set === true;
+    applyConnectMode(data.access_mode);
+    // Easy mode says so when it cannot tell whether a code is set; keep the field.
+    if (response.status === 503 && data.access_mode === "easy") { enabled = true; problem = data.error || ""; }
+  } catch {
+    enabled = easySignIn; // once known to be easy, an unreachable boat is not "no boat code"
+    if (easySignIn) problem = "Can't reach the boat. Check this device is on the boat network, then try again.";
+  }
   block.hidden = !enabled;
   code.open = !enabled;
-  document.querySelector("#connect-message").textContent = enabled ? "" : "No passphrase is set yet. Use the access code, then set a passphrase under Settings, Sign-in.";
+  document.querySelector("#connect-message").textContent = enabled ? problem : easySignIn
+    ? "No boat code is set yet. Use the access code, or on the boat computer run: sudo vesselstackctl passphrase set boat"
+    : "No passphrase is set yet. Use the access code, then set a passphrase under Settings, Sign-in.";
   (enabled ? document.querySelector("#connect-passphrase") : document.querySelector("#connect-token")).focus();
 }
 function openConnect() { connectDialog.showModal(); prepareConnectDialog(); }
@@ -879,12 +901,13 @@ document.querySelector("#connect-form").addEventListener("submit",async(event)=>
   event.preventDefault(); const field=document.querySelector("#connect-token"); const token=field.value.trim(); const message=document.querySelector("#connect-message"); message.textContent="Checking access…";
   const passField=document.querySelector("#connect-passphrase"); const passphrase=passField.value;
   if(!token && !document.querySelector("#passphrase-block").hidden) {
-    if(!passphrase) { message.textContent="Enter the passphrase, or use the access code."; return; }
+    if(!passphrase) { message.textContent=easySignIn ? "Enter the boat code or crew passphrase, or use the access code." : "Enter the passphrase, or use the access code."; return; }
     try {
-      const response=await fetch("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({passphrase,remember:document.querySelector("#connect-remember").checked,label:(navigator.userAgent||"").slice(0,60)}),signal:AbortSignal.timeout(15000)});
+      const response=await fetch("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({passphrase,remember:easySignIn || document.querySelector("#connect-remember").checked,label:(navigator.userAgent||"").slice(0,60)}),signal:AbortSignal.timeout(15000)});
       const data=await response.json().catch(()=>({}));
       if(!response.ok) throw new Error(response.status===429 ? `Too many attempts. Try again in ${Math.ceil((data.retry_after||60)/60)} minute(s), or use the access code.` : response.status===421 ? "This address is not recognised by the boat. Use the boat's usual address." : data.error||"Sign-in failed.");
-      saveDeviceToken(data.device_token,document.querySelector("#connect-remember").checked); passField.value="";
+      // The server's answer wins: it remembers every easy-mode device, even if this page has not learned the mode.
+      saveDeviceToken(data.device_token,data.remember === true || document.querySelector("#connect-remember").checked); passField.value="";
       showStatus(await fetchStatus());
       message.textContent=""; connectDialog.close(); loadHealth();
     } catch(error) { message.textContent=error.message; }
@@ -909,10 +932,10 @@ async function redeemPairing(raw, fromLink) {
   if (!code) { message.textContent = "That pairing code doesn't look right. It has 10 letters and numbers, like ABCDE-FGHJK."; return false; }
   message.textContent = "Pairing…";
   try {
-    const response = await fetch("/api/auth/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, label: (navigator.userAgent || "").slice(0, 60) }), signal: AbortSignal.timeout(15000) });
+    const response = await fetch("/api/auth/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, label: (navigator.userAgent || "").slice(0, 60), ...(fromLink ? { from_link: true } : {}) }), signal: AbortSignal.timeout(15000) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(response.status === 429 ? `Too many attempts. Try again in ${Math.ceil((data.retry_after || 60) / 60)} minute(s).` : response.status === 421 ? "This address is not recognised by the boat. Use the boat's usual address." : response.status === 401 ? "That pairing code was not accepted or has expired. Ask for a new one." : data.error || "Pairing failed.");
-    saveDeviceToken(data.device_token, true);
+    if (!data.already_signed_in) saveDeviceToken(data.device_token, true);
     document.querySelector("#connect-pair-code").value = "";
     showStatus(await fetchStatus());
     message.textContent = ""; if (connectDialog.open) connectDialog.close();
@@ -1905,9 +1928,13 @@ async function loadSignin() {
     // Crew can sign out only this device; signing out others or everyone, and setting the first passphrase, need the admin code.
     const admin = data.admin === true;
     document.querySelector("#signin-revoke-all").hidden = !admin;
-    const blocked = !data.passphrase_set && !admin;
+    const easy = data.access_mode === "easy";
+    const crewSet = easy ? data.crew_passphrase_set : data.passphrase_set;
+    const blocked = !crewSet && !admin;
+    document.querySelector("#signin-current-label").textContent = easy ? "Current crew passphrase" : "Current passphrase";
+    document.querySelector("#signin-new-label").textContent = easy ? "New crew passphrase (at least 8 characters)" : "New passphrase (at least 8 characters)";
     document.querySelector("#signin-change").disabled = blocked;
-    state.textContent = data.passphrase_set ? `Passphrase sign-in is on. ${data.devices.length} of ${data.max_devices} devices signed in.` : admin ? "No passphrase is set yet. Set one below so crew can sign in without the access code." : "No passphrase is set yet. Setting the first one needs the admin code (enter it in the field above) or an admin device.";
+    state.textContent = easy ? `${crewSet ? "A crew passphrase is set." : "No crew passphrase is set."} Changing it here never changes the owner's boat code. ${data.devices.length} of ${data.max_devices} devices signed in.` : data.passphrase_set ? `Passphrase sign-in is on. ${data.devices.length} of ${data.max_devices} devices signed in.` : admin ? "No passphrase is set yet. Set one below so crew can sign in without the access code." : "No passphrase is set yet. Setting the first one needs the admin code (enter it in the field above) or an admin device.";
     data.devices.forEach((device) => {
       const row = document.createElement("li"); const info = document.createElement("span");
       info.textContent = device.label + (device.current ? " (this device)" : "");

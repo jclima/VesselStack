@@ -19,6 +19,19 @@ Boat Chat retains the access code and admin code only for the current browser ta
 closing the tab clears them. The web app labels them **Access code** and **Admin code**;
 the environment variable names (`BOAT_CHAT_ACCESS_TOKEN`, `BOAT_CHAT_SETTINGS_TOKEN`) are unchanged.
 
+### Easy sign-in (the default)
+
+In easy mode, type the **boat code** or the crew passphrase in the one field. The device
+is remembered. Both give crew access only; settings still need the admin code or an admin
+device. To change the crew passphrase here, type the current crew passphrase (not the boat
+code), or use the admin code. The easiest way to add crew is **Invite crew to Boat Chat** in the Control Panel.
+Traffic is plain HTTP and unencrypted. Public addresses are refused. Opening a sign-in link
+on a device that is already signed in adds nothing, including admin links: type an admin
+code under **Have a pairing code?** instead. Full description, strict mode and rollback:
+[Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
+
+The other sign-in subsections in this section describe strict mode unless they say otherwise.
+
 ### Sign in with a crew passphrase
 
 Instead of typing the access code on every phone, the skipper can choose a **crew passphrase**
@@ -84,7 +97,8 @@ admin code are not throttled and keep working. A correct sign-in does not erase 
   credentials and, in open mode (no access code), every `/api/*` request; access-code users on other names
   are not affected. Login, passphrase changes and device-authenticated POSTs need a matching `Origin`.
 - The Control Panel cannot be checked from Boat Chat's own Settings, so only `vesselstackctl` and the
-  Control Panel enforce "different from the other passphrase"; choose different ones.
+  Control Panel enforce "different from the other passphrase"; choose different ones. Boat Chat does not
+  compare a new crew passphrase with the owner's boat code, because a refusal would reveal the code.
 - Plain HTTP on the boat network: the passphrase and device token cross it unencrypted, like the access code.
 
 | Request | What it needs |
@@ -480,7 +494,8 @@ Open the Control Panel and choose **Connect your AI**.
 6. After a passed test and the restart, the page offers **Turn on boat lookups**.
    Choose **Not now** to leave them off.
 
-The page takes keys only on the boat computer itself or through the trusted
+In easy sign-in mode the page takes keys from a device signed in on a private network, unencrypted.
+In strict mode it takes keys only on the boat computer itself or through the trusted
 [secure Control Panel](APPS.md). Boat Chat runs the test. If Boat Chat listens on
 a network address, set an admin code first or it refuses the test.
 
@@ -806,7 +821,9 @@ approve.** It is part of what you approve. The comparison is simple and can miss
 or wrongly mark a value, so read every number.
 
 In **Changes**, read the card, tick the statement about the switch and approve.
-A heater also needs your Control Panel passphrase. Any device paired to the
+A heater also needs your Control Panel passphrase (the boat code in easy mode). In easy mode a
+device signed in on a private network can approve over unencrypted HTTP; in strict mode approval
+needs the secure panel or the boat computer. Any device paired to the
 Control Panel is an administrator and can approve.
 
 A proposal expires after 15 minutes. If the sensor, switch or their names change,
