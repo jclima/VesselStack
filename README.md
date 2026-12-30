@@ -960,7 +960,8 @@ sudo vesselstackctl agent-mcp disable
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
   running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps),
   `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and
-  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network. It uses the real
+  `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network (it includes the Control
+  Panel routes against the real controller). It uses the real
   controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
   remove the handler with `sudo tailscale serve --https=8791 off` and the service with

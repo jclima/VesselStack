@@ -506,6 +506,15 @@ said "Boat lookups is still on"
 ok agent-mcp enable
 echo "ok - lookups"
 
+# The real Control Panel routes over this same controller and helper.
+# The panel passes its commands a minimal environment; only the stand-ins need more.
+printf '#!/bin/bash\nexport FAKE=%q VESSELSTACK_AGENT_MCP_WAIT=4\nexec %q "$@"\n' "$FAKE" "$REPO_ROOT/scripts/vesselstackctl" > "$T/panel-ctl"
+chmod +x "$T/panel-ctl"
+python3 -B "$REPO_ROOT/tests/agent_mcp_panel_real.py" "$ROOT" "$T/panel-ctl" example-passphrase-2 > "$T/out" 2>&1 \
+    || fail "the Control Panel against the real controller"
+ok agent-mcp enable
+echo "ok - control panel"
+
 # Uninstall: a linked store is refused and not followed; otherwise nothing of it stays, with or without purge.
 ok agent client add laptop --json
 token=$(field token | tr -d '"')
