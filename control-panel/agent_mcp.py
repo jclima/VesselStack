@@ -51,6 +51,8 @@ REFUSED = {
     "damaged": (409, "The list of connected apps cannot be used. Choose Remove all apps to replace it. Nothing was "
                      "changed."),
     "unwritable": (503, "The list of connected apps could not be written. Nothing was changed."),
+    "pending": (409, "Every app still has to be removed after a passphrase change. Choose Remove all apps first. "
+                     "Nothing was changed."),
     "not_found": (404, "That app is not in the list any more. Nothing was changed."),
     "no_service_user": (503, "This installation does not have the service for your own AI app yet. Update "
                              "VesselStack."),
@@ -204,29 +206,6 @@ def revoke(payload, ctl, env):
             return 200, {"ok": True, "message": "All apps were removed. No key works now."}
         return 200, {"ok": True, "message": "Removed %s. Its key no longer works." % (row["name"] if row else "that app")}
     return _refused(502, MAYBE_REMOVED, "maybe_removed")
-
-
-def revoke_for_passphrase_change(ctl, env):
-    """Remove every app after the passphrase changed.  "" when none can still connect, else what to tell the owner.
-    It never raises: the passphrase has already changed."""
-    try:
-        # No vesselstackctl at all means this computer never had the feature.
-        if not ctl.exists():
-            return ""
-        code, output, _ = _run(ctl, ["agent", "client", "revoke", "--all", "--json"], env, CLIENT_TIMEOUT)
-    except Exception as error:  # fixed words only
-        LOG.error("connected apps were not removed after a passphrase change: exception=%s", type(error).__name__)
-        return PASSPHRASE_NOT_REVOKED
-    value = _json(output)
-    if code == 0 and value is not None and value.get("ok") is True:
-        return ""
-    # Never installed: no service account, or a vesselstackctl that does not know the command.
-    if value is not None and value.get("code") == "no_service_user":
-        return ""
-    if value is None and code == USAGE_EXIT:
-        return ""
-    LOG.error("connected apps were not removed after a passphrase change")
-    return PASSPHRASE_NOT_REVOKED
 
 
 class Job:

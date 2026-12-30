@@ -1623,7 +1623,7 @@ MCP_CHAT_UNIT="$SYSTEMD_DIR/vesselstack-chat.service"
 MCP_TOOLS_SOCKET="$SYSTEM_ROOT/run/vesselstack-agent-tools/tools.sock"
 MCP_WAIT_SECONDS=${VESSELSTACK_AGENT_MCP_WAIT:-30}
 
-mcp_admin() { python3 -I -B "$ROOT/agent-mcp/mcp_admin.py" "$@"; }
+mcp_admin() { AGENT_MCP_DIR="$MCP_STORE_DIR" python3 -I -B "$ROOT/agent-mcp/mcp_admin.py" "$@"; }
 
 mcp_mode() {
     local mode
@@ -1654,25 +1654,12 @@ mcp_revoke_all() {
     [ ! -L "$MCP_STORE_DIR" ] || { echo "$MCP_STORE_DIR is a symbolic link; it was not followed." >&2; return 1; }
     mcp_admin revoke-all >/dev/null
 }
-# After a new or removed passphrase: the change stands whether or not the apps could be removed.
-mcp_revoke_after_passphrase() {
-    if mcp_no_store; then return 0; fi
-    if mcp_revoke_all; then
-        echo "Access keys of connected AI apps were removed. Add each app again: sudo vesselstackctl agent client add NAME" >&2
-    else
-        echo "WARNING: the passphrase was changed, but connected AI apps may still be connected. Remove them with: sudo vesselstackctl agent client revoke --all" >&2
-    fi
-}
-
-# Whether a successful `passphrase` command set or removed the Control Panel's passphrase or boat code.
-mcp_passphrase_changed() {
-    local verb=${1:-} argument
-    case "$verb" in set|set-hash|clear|generate) ;; *) return 1 ;; esac
-    shift
-    for argument in "$@"; do
-        case "$argument" in panel|boat) return 0 ;; esac
-    done
-    return 1
+# A removal of every app that a passphrase change left behind (the marker is in common/vesselstack_auth.py).
+mcp_removal_pending() { [ -e "$MCP_STORE_DIR/apps-to-be-removed" ] || [ -L "$MCP_STORE_DIR/apps-to-be-removed" ]; }
+mcp_finish_removal() {
+    mcp_removal_pending || return 0
+    local helper="$VESSELSTACK_ROOT/common/vesselstack_authctl.py"
+    AGENT_MCP_DIR="$MCP_STORE_DIR" python3 -B -I "$helper" apps finish || true
 }
 
 # Atomic write of one root-owned line, never through a link. $1 file, $2 octal mode, $3 group name or "", $4 line.
@@ -1989,6 +1976,10 @@ mcp_enable() {
         echo "Connected apps are not installed completely. Rerun the installer (sudo vesselstackctl update). Nothing was changed." >&2
         return 1
     fi
+    if mcp_removal_pending; then
+        echo "Every connected app still has to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all, then try again. Nothing was changed." >&2
+        return 1
+    fi
     old_mode=$(mcp_mode)
     old_line=$(mcp_chat_value)
     ! systemctl is-active --quiet "$MCP_UNIT" 2>/dev/null || old_active=1
@@ -2107,7 +2098,9 @@ mcp_status() {
         local_only=true
         address="http://127.0.0.1:$MCP_PORT/mcp"
     fi
-    if ! mcp_no_store; then
+    if mcp_removal_pending; then
+        problem="Every connected app still has to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all"
+    elif ! mcp_no_store; then
         if [ -L "$MCP_STORE_DIR" ] || ! clients=$(mcp_admin list --json 2>/dev/null); then
             clients=''
             problem="The list of connected apps cannot be used. Run: sudo vesselstackctl agent client revoke --all"
@@ -2244,6 +2237,7 @@ mcp_uninstall() {
 check_agent_mcp() {
     local mode
     mode=$(mcp_mode)
+    ! mcp_removal_pending || echo "WARN connected AI apps still have to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all" >&2
     [ "$mode" != off ] || return 0
     if ! systemctl is-active --quiet "$MCP_UNIT" 2>/dev/null; then
         echo "WARN connected AI apps are on but their service is not running. See: sudo vesselstackctl agent-mcp status" >&2
@@ -11559,7 +11553,16 @@ auth_command() {
         VESSELSTACK_ACCESS_MODE="${ACCESS_TARGET:-${VESSELSTACK_ACCESS_MODE:-}}" \
         VS_PANEL_HOST="${panel_host:-${CONTROL_PANEL_HOST:-127.0.0.1}}" VS_PANEL_PORT="${panel_port:-${CONTROL_PANEL_PORT:-8780}}" \
         VS_CHAT_HOST="${chat_host:-${BOAT_CHAT_HOST:-0.0.0.0}}" VS_CHAT_PORT="${chat_port:-${BOAT_CHAT_PORT:-8765}}" \
+        AGENT_MCP_DIR="$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp-clients" \
         python3 -B -I "$helper" "$@"
+}
+# A passphrase step inside `access`: status 5 means it was stored but connected apps were not removed. The helper
+# has said so; the switch goes on and `access` exits non-zero at the end.
+auth_store_step() {
+    local rc=0
+    auth_command "$@" || rc=$?
+    if [ "$rc" -eq 5 ]; then MCP_APPS_LEFT=1; return 0; fi
+    return "$rc"
 }
 
 # --- Sign-in mode ---------------------------------------------------------------
@@ -11600,7 +11603,6 @@ access_abandon_strict() {
     fi
     if [ "$had_marker" -eq 0 ] && access_all_easy "$writer" && rm -f -- "$marker"; then cleared=1; fi
     echo "The Control Panel passphrase WAS changed to the new one (this signed out its devices)." >&2
-    mcp_revoke_after_passphrase
     [ "$synced" -eq 1 ] || echo "Boat Chat did not get it. Run: sudo vesselstackctl passphrase sync boat" >&2
     if [ "$cleared" -eq 1 ]; then
         echo "The sign-in mode is still easy, and Boat Chat devices were not signed out. Sign in with the new passphrase. Retry: sudo vesselstackctl access strict" >&2
@@ -11631,7 +11633,6 @@ access_abandon_passphrase() {
     fi
     if [ "$changed" -eq 1 ]; then
         echo "Interrupted. The Control Panel passphrase or boat code may have changed (which signs out its devices). The sign-in mode is still $current." >&2
-        mcp_revoke_after_passphrase
         echo "To finish, run: sudo vesselstackctl access $wanted" >&2
     else
         echo "Interrupted; nothing was changed." >&2
@@ -11689,8 +11690,7 @@ access_boat_code() {
     # cancel the prompts below.
     if [ "$use_stdin" -eq 1 ]; then
         trap 'interrupted=1' INT TERM HUP
-        auth_command passphrase set boat --stdin || return
-        mcp_revoke_after_passphrase
+        auth_store_step passphrase set boat --stdin || return
         return 0
     fi
     status=$(auth_command passphrase status panel </dev/null) || return 1
@@ -11710,8 +11710,7 @@ access_boat_code() {
     fi
     if [ -z "$first" ]; then
         trap 'interrupted=1' INT TERM HUP
-        auth_command passphrase generate boat </dev/null || return
-        mcp_revoke_after_passphrase
+        auth_store_step passphrase generate boat </dev/null || return
         return 0
     fi
     printf 'Type it again: ' >&2
@@ -11719,8 +11718,7 @@ access_boat_code() {
     printf '\n' >&2
     [ "$first" = "$second" ] || { echo "The two entries differ; nothing was changed." >&2; return 1; }
     trap 'interrupted=1' INT TERM HUP
-    auth_command passphrase set boat --stdin <<<"$first" || return
-    mcp_revoke_after_passphrase
+    auth_store_step passphrase set boat --stdin <<<"$first" || return
 }
 
 access_command() {
@@ -11858,10 +11856,10 @@ access_command() {
             before=$(access_store_state)
             trap 'interrupted=1' INT TERM HUP
             if [ "$use_stdin" -eq 1 ]; then
-                auth_command passphrase set panel --stdin || step=$?
+                auth_store_step passphrase set panel --stdin || step=$?
             else
                 echo "Choose a new Control Panel passphrase with 12 or more characters."
-                auth_command passphrase set panel || step=$?
+                auth_store_step passphrase set panel || step=$?
             fi
             # The marker is the durable hand-off between changing the mode and
             # revoking credentials. Create it only after the new passphrase was
@@ -11968,6 +11966,8 @@ if { [ "$command" = status ] || [ "$command" = doctor ]; } && [ ! -r "$ENV_FILE"
     exit 1
 fi
 ensure_lifecycle_lock "$command" "$@"
+# Only commands that hold the lock finish an interrupted removal of connected apps; the others report it.
+if command_needs_lifecycle_lock "$command" "$@"; then mcp_finish_removal; fi
 case "$command" in
     start|stop|restart|uninstall|resume) ;;
     *) if command_needs_lifecycle_lock "$command" "$@"; then resume_warn_if_pending; fi ;;
@@ -12004,7 +12004,8 @@ case "$command" in
     logs) [ $# -le 1 ] || { usage; exit 2; }; show_logs "${1:-all}" ;;
     lan) lan_stack "$@" ;;
     panel-access) panel_access "$@" ;;
-    access) access_command "$@" ;;
+    access) access_command "$@"
+        [ "${MCP_APPS_LEFT:-0}" -eq 0 ] || exit 1 ;;
     ha-http) ha_http_command "$@" ;;
     ha-setup) ha_setup_command "$@" ;;
     ha-influx) ha_influx_command "$@" ;;
@@ -12030,8 +12031,7 @@ case "$command" in
     uninstall) uninstall_stack "$@" ;;
     display) [ $# -ge 1 ] || { usage; exit 2; }; display_command "$@" ;;
     passphrase|devices) [ $# -ge 1 ] || { usage; exit 2; }
-        auth_command "$command" "$@"
-        if [ "$command" = passphrase ] && mcp_passphrase_changed "$@"; then mcp_revoke_after_passphrase; fi ;;
+        auth_command "$command" "$@" ;;
     panel-link) auth_command panel-link "$@" ;;
     *) echo "Unknown command: $command" >&2; usage; exit 2 ;;
 esac

@@ -33,6 +33,7 @@ STORE_NAME = "clients.json"
 HOSTS_NAME = "hosts"
 CLOCK_NAME = "clock.json"
 LAST_USED_NAME = "last-used.json"
+REMOVE_MARKER = "apps-to-be-removed"   # as common/vesselstack_auth.py APPS_MARKER
 
 TOKEN = re.compile(r"vsmcp_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 CLIENT_ID = re.compile(r"[0-9a-f]{8}")
@@ -198,6 +199,17 @@ class Clock:
             pass  # expiry still holds in this process
 
 
+def removal_pending(directory: str) -> bool:
+    """A removal of every app is waiting.  Only "there is no marker" means it is not."""
+    try:
+        os.lstat(os.path.join(directory, REMOVE_MARKER))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 class Reader:
     """The adapter's view of the store.  It is read again for every request, so that a removal or an expiry
     takes effect on the next one without a restart."""
@@ -207,7 +219,9 @@ class Reader:
         self.clock = clock or Clock()
 
     def load(self):
-        """(epoch, records); nothing to accept when the store cannot be trusted."""
+        """(epoch, records); nothing to accept when the store cannot be trusted or is waiting to be emptied."""
+        if removal_pending(os.path.dirname(self.path) or "."):
+            return "", []
         try:
             return parse_store(read_safely(self.path, self.owner_uids, STORE_CAP))
         except (FileNotFoundError, StoreError):

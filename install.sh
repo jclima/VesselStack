@@ -3156,6 +3156,8 @@ import_signin_hash() {
         python3 -I "$VESSELSTACK_ROOT/common/vesselstack_authctl.py" passphrase set-hash "$scope" --if-unset <<<"$hash" >/dev/null 2>&1 || status=$?
     case $status in
         0) echo "$label passphrase from the wizard stored (hash only)."; scrub_signin_hash "$key" ;;
+        5) echo "$label passphrase from the wizard stored (hash only)."; scrub_signin_hash "$key"
+           echo "WARNING: connected AI apps may still be connected. Remove them with: sudo vesselstackctl agent client revoke --all" >&2 ;;
         3) echo "Notice: a $label passphrase is already set; the one from the installer settings was ignored - use \`sudo vesselstackctl passphrase set $scope\` to change it."
            scrub_signin_hash "$key" ;;
         *) echo "WARNING: could not store the $label passphrase from the wizard. Set it with: sudo vesselstackctl passphrase set $scope" >&2

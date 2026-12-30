@@ -19,6 +19,7 @@ links) can reuse it: ``pairings`` is reserved and preserved untouched.
 from __future__ import annotations
 
 import base64
+import contextlib
 import fcntl
 import hashlib
 import hmac
@@ -28,6 +29,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import stat
 import subprocess
@@ -1376,3 +1378,166 @@ def qr_terminal(text: str, *, color: bool = True, border: int = 2) -> str:
         row = "".join(glyphs[(dark(x, y), dark(x, y + 1))] for x in range(-border, size + border))
         lines.append(f"\x1b[30;47m{row}\x1b[0m" if color else row)
     return "\n".join(lines)
+
+
+# --- connected AI apps: a changed Control Panel passphrase removes their access keys ------------------
+# The marker is written before the store write and removed once the keys are gone (or nothing changed).
+# While it exists the adapter accepts no key and none can be added, so a death in between only refuses.
+
+APPS_DIR = "/var/lib/vesselstack-agent-mcp-clients"   # agent-mcp/mcp_clients.py STORE_DIR
+APPS_MARKER = "apps-to-be-removed"                    # agent-mcp/mcp_clients.py REMOVE_MARKER
+APPS_LOCK = "change.lock"
+APPS_LEFT = ("WARNING: the passphrase was changed, but connected AI apps may still be connected. Remove them with: "
+             "sudo vesselstackctl agent client revoke --all")
+APPS_REMOVED = ("Access keys of connected AI apps were removed. Add each app again: "
+                "sudo vesselstackctl agent client add NAME")
+
+
+def apps_directory() -> str:
+    return os.environ.get("AGENT_MCP_DIR") or APPS_DIR
+
+
+def _absent(path: str) -> bool:
+    """Positively not there.  Any error other than not-found is not an answer."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def apps_present(directory: str) -> bool:
+    """False only when there can be no access key: no list of apps at all."""
+    try:
+        found = os.lstat(directory)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(found.st_mode) or not _absent(os.path.join(directory, "clients.json"))
+
+
+def apps_removal_pending(directory: str) -> bool:
+    return not _absent(os.path.join(directory, APPS_MARKER))
+
+
+@contextlib.contextmanager
+def _change_lock(directory: str, wait: bool):
+    """Held while a change is in progress, so that nobody else finishes (and forgets) its removal."""
+    handle = None
+    try:
+        handle = os.open(os.path.join(directory, APPS_LOCK),
+                         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = True
+    except OSError:
+        held = False
+    try:
+        yield held
+    finally:
+        if handle is not None:
+            os.close(handle)
+
+
+def _write_marker(directory: str) -> None:
+    try:
+        if stat.S_ISLNK(os.lstat(directory).st_mode):
+            return
+        handle = os.open(os.path.join(directory, APPS_MARKER),
+                         os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+        folder = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    except OSError:
+        pass  # the removal is still tried; a passphrase change never fails because of this
+
+
+def _clear_marker(directory: str) -> None:
+    try:
+        os.unlink(os.path.join(directory, APPS_MARKER))
+    except OSError:
+        pass  # it stays, and the next run removes the keys
+
+
+def _remove_apps(directory: str) -> bool:
+    """mcp_admin.py revoke-all, directly: vesselstackctl may be holding its lock around this very process."""
+    admin = Path(__file__).resolve().parents[1] / "agent-mcp" / "mcp_admin.py"
+    try:
+        if os.path.islink(directory):
+            return False
+        done = subprocess.run([sys.executable, "-I", "-B", str(admin), "revoke-all", "--json"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=30, check=False, env={**os.environ, "AGENT_MCP_DIR": directory})
+        return done.returncode == 0 and json.loads(done.stdout).get("ok") is True
+    except Exception:
+        return False
+
+
+def _panel_record(store: "AuthStore") -> Any:
+    """What is stored as the passphrase.  Never equal to another reading when it cannot be told."""
+    try:
+        store.require_readable()
+        return ("hash", store.current_hash())
+    except Exception:
+        try:
+            return ("raw", store.path.read_bytes())
+        except FileNotFoundError:
+            return ("hash", None)
+        except OSError:
+            return object()
+
+
+class AppsRemoval:
+    removed = False
+    left = False
+
+
+@contextlib.contextmanager
+def panel_passphrase_change(store: "AuthStore"):
+    """Wrap every write of the CONTROL PANEL's passphrase.  Never fails the change: see `.left`."""
+    directory, result = apps_directory(), AppsRemoval()
+    if not apps_present(directory):
+        yield result
+        return
+    ignored = {}
+    with _change_lock(directory, True):
+        if threading.current_thread() is threading.main_thread():
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                ignored[number] = signal.signal(number, signal.SIG_IGN)
+        try:
+            earlier = apps_removal_pending(directory)
+            _write_marker(directory)
+            before = _panel_record(store)
+            try:
+                yield result
+            finally:
+                if _panel_record(store) == before and not earlier:
+                    _clear_marker(directory)
+                elif _remove_apps(directory):
+                    result.removed = True
+                    _clear_marker(directory)
+                else:
+                    result.left = True
+        finally:
+            for number, handler in ignored.items():
+                signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+
+
+def finish_apps_removal() -> bool:
+    """Finish a removal that was left.  True when none is waiting afterwards."""
+    directory = apps_directory()
+    if not apps_removal_pending(directory):
+        return True
+    with _change_lock(directory, False) as held:
+        if not held or not _remove_apps(directory):
+            return False
+        _clear_marker(directory)
+    return not apps_removal_pending(directory)

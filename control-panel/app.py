@@ -3521,7 +3521,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     LOGIN_THROTTLE.success(attempt)
                 try:
                     checked = vsauth.check_new_code(new) if store.easy else vsauth.check_new_passphrase(new)
-                    revoked = store.set_passphrase(checked, keep_device=current, expect_hash=before)
+                    # Connected AI apps are removed with the change itself; it stands either way.
+                    with vsauth.panel_passphrase_change(store) as apps:
+                        revoked = store.set_passphrase(checked, keep_device=current, expect_hash=before)
                 except vsauth.PassphraseChanged:
                     self.send_json(409, {"error": "passphrase changed, try again"})
                     return
@@ -3535,7 +3537,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                         result["note"] = ("The boat code changed here, but Boat Chat did not get it. On the boat computer run: "
                                           "sudo vesselstackctl passphrase sync boat")
                 # The new passphrase stands whatever happens here; the owner is told if an app may still connect.
-                left = agent_mcp.revoke_for_passphrase_change(CTL, child_environment())
+                left = agent_mcp.PASSPHRASE_NOT_REVOKED if apps.left else ""
                 if left:
                     changed = "Your boat code changed." if store.easy else "Your passphrase changed."
                     result["note"] = " ".join(part for part in (result.get("note"), changed, left) if part)
@@ -4421,6 +4423,8 @@ def main() -> None:
     if not settings.get("CONTROL_PANEL_TOKEN"):
         raise SystemExit("CONTROL_PANEL_TOKEN is required")
     server = ControlPanelServer((host, port), ControlPanelHandler)
+    if vsauth is not None:  # a removal of connected apps that was interrupted; never delays startup
+        threading.Thread(target=vsauth.finish_apps_removal, daemon=True).start()
     print(f"VesselStack Control Panel listening on http://{host}:{port}", flush=True)
     server.serve_forever()
 

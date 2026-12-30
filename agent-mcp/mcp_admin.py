@@ -130,6 +130,9 @@ class Admin:
         if days not in store.EXPIRY_DAYS:
             raise Stop("bad_days", "Choose 30, 90 or 365 days. Nothing was changed.")
         with self._locked():
+            if store.removal_pending(os.path.dirname(self.path)):
+                raise Stop("pending", "Every connected app still has to be removed after a passphrase change. "
+                           "Remove all connected apps first. Nothing was changed.")
             epoch, records = self._load()
             wall = int(self.wall())
             latest = max(store.newest_created(records), self._seen(epoch))
@@ -182,13 +185,21 @@ class Admin:
                 records = self._load()[1]
             except Stop:
                 self._save(self._new_epoch(), [])
+                self._removed_all()
                 return 0
             now = self._now(records)
             live = [r for r in records if r["revoked"] is None]
             for record in live:
                 record["revoked"], record["sha256"] = now, ""
             self._save(self._new_epoch(), records)
+            self._removed_all()
         return len(live)
+
+    def _removed_all(self) -> None:
+        try:
+            os.unlink(os.path.join(os.path.dirname(self.path), store.REMOVE_MARKER))
+        except OSError:
+            pass
 
     def prune(self) -> int:
         with self._locked():
@@ -209,7 +220,7 @@ def system_admin() -> Admin:
         uid = pwd.getpwnam(SERVICE_USER).pw_uid
     except KeyError:
         raise Stop("no_service_user", "The MCP service account is missing on this computer.", 4) from None
-    return Admin(uid=0, gid=gid, state_uids={uid})
+    return Admin(os.environ.get("AGENT_MCP_DIR") or store.STORE_DIR, uid=0, gid=gid, state_uids={uid})
 
 
 def _parse(argv: list):

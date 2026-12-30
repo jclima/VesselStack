@@ -887,8 +887,8 @@ sudo vesselstackctl agent-mcp disable
   (`/switch` to `read` or `propose`) need sign-in, a same-origin `Origin` header, the trusted secure Control Panel or
   a browser on the boat computer, and your passphrase (boat code). `/revoke` and turning off need an `Origin` header
   and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
-  Changing the Control Panel passphrase now removes every connected app; if that fails for any reason, the change
-  stands and you are told how to remove them. A computer without `vesselstackctl` is told nothing.
+  Changing the Control Panel passphrase now removes every connected app; if that fails, the change stands and you
+  are told how to remove them.
 - **Control Panel section.** **Connect your AI** gains **Your own AI app**, below **Changes**: what leaves the boat
   and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
   each with its created, expiry and last-used times, **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude
@@ -906,10 +906,15 @@ sudo vesselstackctl agent-mcp disable
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
   backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
   mode stays on without a tailnet address: `status` then shows it as local only.
-- **When keys stop working.** `access strict`, a Control Panel passphrase or boat code set or cleared with
-  `vesselstackctl`, a restore (which also leaves connected apps off; the adapter is in the restore's list of
-  units) and uninstall remove the keys. `remote disable`
-  removes the tailnet address. Backups never hold keys.
+- **When keys stop working.** `access strict`, any change or removal of the Control Panel passphrase or boat code
+  (the panel, `passphrase set|set-hash|clear|generate`, `access`), a restore (which also leaves connected apps off)
+  and uninstall remove the keys. `remote disable` removes the tailnet address. Backups never hold keys.
+- **A removal that did not finish.** While `/var/lib/vesselstack-agent-mcp-clients/apps-to-be-removed` exists no key
+  works and none can be added. The next `vesselstackctl` command that changes something, or the Control Panel
+  starting, finishes it; `sudo vesselstackctl agent client revoke --all` does it at once. The passphrase change
+  stands either way; a command whose removal failed says so and exits non-zero (5 for `passphrase`). Boat Chat's own
+  passphrase alone removes nothing. `passphrase set-hash` with `--if-unset` before the scope no longer crashes after
+  storing.
 - **Updates.** An update keeps the mode, the keys and the address. From 0.22.0 it stays off.
 - **Uninstall** (with or without `--purge-data`) stops and removes the service and deletes both
   `/var/lib/vesselstack-agent-mcp-clients` and `/var/lib/vesselstack-agent-mcp`. It refuses a symlinked or mounted

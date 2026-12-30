@@ -24,7 +24,7 @@ def function(name):
 
 FUNCTIONS = "\n".join(function(name) for name in (
     "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
-    "mcp_unpublish", "mcp_restore_revoke", "mcp_restore_prepare", "mcp_passphrase_changed", "set_env_key"))
+    "mcp_unpublish", "mcp_restore_revoke", "mcp_restore_prepare", "set_env_key"))
 
 
 class Controller(unittest.TestCase):
@@ -129,13 +129,6 @@ class Controller(unittest.TestCase):
         self.assertIn("AGENT_MCP_MODE=off\n", env.read_text())
         self.assertIn("Environment=BOAT_CHAT_AGENT_MCP=off\n", unit.read_text())
         self.assertFalse(link.is_symlink())
-
-    def test_which_passphrase_commands_revoke(self):
-        for arguments, expected in (("set panel", 0), ("set --stdin panel", 0), ("set boat --stdin", 0),
-                                    ("generate boat", 0), ("clear panel", 0), ("set chat", 1), ("sync boat", 1),
-                                    ("status panel", 1)):
-            result = self.bash(f"mcp_passphrase_changed {arguments}")
-            self.assertEqual(result.returncode, expected, arguments)
 
 
 if __name__ == "__main__":

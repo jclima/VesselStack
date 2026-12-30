@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import logging
 import sys
 import time
@@ -333,51 +334,48 @@ class StateTests(McpCase):
 
 
 class PassphraseChangeTests(McpCase):
+    """The route goes through common/vesselstack_auth.py; the helper it runs is replaced here."""
     NEW = "a different fictional passphrase"
 
-    def change(self):
-        status, body = self.request("POST", "/api/auth/passphrase", {"new": self.NEW, "current": base.PASSPHRASE})
+    def setUp(self):
+        super().setUp()
+        self.apps = self.root / "apps"
+        self.apps.mkdir()
+        (self.apps / "clients.json").write_text("{}")
+        env = mock.patch.dict(os.environ, {"AGENT_MCP_DIR": str(self.apps)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def change(self, works=True):
+        with mock.patch.object(panel.vsauth, "_remove_apps", return_value=works) as remove:
+            status, body = self.request("POST", "/api/auth/passphrase", {"new": self.NEW, "current": base.PASSPHRASE})
         self.assertEqual((status, body["ok"]), (200, True), body)
         self.assertTrue(panel.auth_store().check_passphrase(self.NEW))
-        return body
+        return body, remove.call_count
 
     def test_every_app_is_removed(self):
-        self.set_ctl(revoke={"ok": True, "revoked": 2})
-        self.assertNotIn("note", self.change())
-        self.assertEqual(self.ran(), [["agent", "client", "revoke", "--all", "--json"]])
+        body, calls = self.change()
+        self.assertEqual((calls, "note" in body), (1, False))
+        self.assertFalse((self.apps / "apps-to-be-removed").exists())
 
-    def test_a_failed_removal_is_said_and_the_change_stands(self):
-        for reply, code in (({"ok": False, "code": "unwritable", "message": STDERR}, 3), ("", 1), ("junk", 0)):
-            self.set_ctl(revoke=reply, exit={"revoke": code})
-            self.assertEqual(panel.agent_mcp.revoke_for_passphrase_change(panel.CTL, {}), mcp.PASSPHRASE_NOT_REVOKED)
-        body = self.change()
+    def test_a_failed_removal_is_said_the_change_stands_and_the_marker_stays(self):
+        body, _ = self.change(works=False)
         self.assertIn("Your passphrase changed.", body["note"])
         self.assertIn("sudo vesselstackctl agent client revoke --all", body["note"])
-        self.assertNotIn(STDERR, body["note"])
+        self.assertTrue((self.apps / "apps-to-be-removed").exists())
 
-    def test_a_slow_removal_is_a_failure(self):
-        self.set_ctl(delay={"revoke": 5})
-        with mock.patch.object(mcp, "CLIENT_TIMEOUT", 0.5):
-            self.assertIn("may still be connected", self.change()["note"])
-
-    def test_no_error_from_the_removal_undoes_or_hides_the_change(self):
-        with mock.patch.object(mcp, "_run", side_effect=RuntimeError("example")):
-            self.assertIn("may still be connected", self.change()["note"])
-
-    def test_never_installed_says_nothing(self):
-        self.set_ctl(revoke={"ok": False, "code": "no_service_user", "message": "x"}, exit={"revoke": 4})
-        self.assertNotIn("note", self.change())
-        self.set_ctl(revoke="", exit={"revoke": 2})
-        self.assertEqual(mcp.revoke_for_passphrase_change(panel.CTL, {}), "")
-        self.ctl.unlink()
-        self.assertEqual(mcp.revoke_for_passphrase_change(panel.CTL, {}), "")
+    def test_never_installed_says_nothing_and_runs_nothing(self):
+        (self.apps / "clients.json").unlink()
+        body, calls = self.change(works=False)
+        self.assertEqual((calls, "note" in body), (0, False))
 
     def test_a_wrong_current_passphrase_removes_nothing(self):
         token, _ = panel.auth_store().create_device("helm", True)  # the long token needs no current passphrase
-        status, _ = self.request("POST", "/api/auth/passphrase", {"new": self.NEW, "current": "wrong"},
-                                 headers={"X-VesselStack-Token": None, "X-VesselStack-Device": token})
-        self.assertEqual(status, 401)
-        self.assertEqual(self.ran(), [])
+        with mock.patch.object(panel.vsauth, "_remove_apps") as remove:
+            status, _ = self.request("POST", "/api/auth/passphrase", {"new": self.NEW, "current": "wrong"},
+                                     headers={"X-VesselStack-Token": None, "X-VesselStack-Device": token})
+        self.assertEqual((status, remove.call_count), (401, 0))
+        self.assertFalse((self.apps / "apps-to-be-removed").exists())
 
 
 class ContractTests(unittest.TestCase):
