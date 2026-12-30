@@ -324,6 +324,7 @@ async function easyModeChecks() {
 
   // Wrong code, too many tries and a boat without a code store nothing.
   for (const [status, code, message] of [[403, 'rejected', /not accepted/], [429, 'tries', /at least an hour/],
+    [429, 'wait', /refusing sign-ins/],
     [409, 'no_code', /passphrase set boat/], [502, undefined, /could not sign you in/]]) {
     const bad = await easyPanel({ handlers: { [SIGN_IN]: () => reply(status, { code }) } });
     await askWith(bad.panel, 'wrong code');

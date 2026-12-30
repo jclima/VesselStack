@@ -400,6 +400,7 @@
         this._setNotice({
           rejected: 'That boat code or passphrase was not accepted.',
           tries: 'Too many tries. Wait at least an hour, then try again.',
+          wait: 'Boat Chat is refusing sign-ins for now. Try again in 15 minutes.',
           no_code: 'No boat code is set yet. On the boat computer run: sudo vesselstackctl passphrase set boat',
           device_limit: 'Boat Chat has no room for another signed-in device. Revoke one in Boat Chat.',
         }[reason] || 'Boat Chat could not sign you in. Try again.', '');

@@ -135,6 +135,9 @@ is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
   device connecting directly over the tailnet can use backups, AI keys and approvals. A specific address is kept. Existing passphrases and signed-in devices are kept,
   and the Control Panel passphrase also opens Boat Chat. Boats with Secure app access
   stay strict. The installer tries to add `avahi-daemon`, except offline.
+- **Home Assistant Boat Chat panel.** The updater does not refresh it. If you use it, copy
+  the folder again as the [panel guide](BOAT_CHAT.md#inline-home-assistant-boat-chat)
+  says, or it still asks for the Boat Chat access code.
 - **Older backups.** A backup made before 0.22.0 records no mode. Restoring it brings back
   the older release, possibly with the Control Panel on this computer only; a later update
   switches it to easy and opens it on the boat network. Restore says so before you confirm.

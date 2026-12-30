@@ -410,7 +410,7 @@ class BoatChatSignInView(HomeAssistantView):
                 return _error(403, "rejected")
             _release_attempt(hass, user_id)
             if status == 429:
-                return _error(429, "tries")
+                return _error(429, "wait")  # Boat Chat's own backoff, not this user's limit
             if status == 409:
                 return _error(409, "device_limit")
             token = body.get("device_token")

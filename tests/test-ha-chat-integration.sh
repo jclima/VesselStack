@@ -176,6 +176,13 @@ assert request("/api/vesselstack_boat_chat/signout", "POST", {}, device) == (200
 status, body = request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, device)
 assert (status, body.get("code")) == (403, "signed_out"), (status, body)
 
+# Boat Chat's own backoff (three owner guesses plus two more) is reported apart from the per-user limit.
+for _ in range(2):
+    status, body = sign_in(crew, "not the boat code")
+    assert (status, body.get("code")) == (403, "rejected"), (status, body)
+status, body = sign_in(crew, crew_code)
+assert (status, body.get("code")) == (429, "wait"), (status, body)
+
 process.terminate(); process.wait(timeout=20)
 # Boat Chat down: not a reason to drop a stored sign-in.
 status, body = request("/api/vesselstack_boat_chat/ask", "POST", {"message": "hello"}, device)
