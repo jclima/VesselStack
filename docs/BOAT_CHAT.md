@@ -745,7 +745,11 @@ Before sending, Boat Chat withholds:
   connection, a hotspot, an access point, a MAC address, or a local, private,
   LAN, public, external or WAN IP address, and entities whose state is an IP or
   MAC address;
-- IP and MAC addresses and `*.ts.net` names in document excerpts;
+- IP and MAC addresses and `*.ts.net` names in any text, including your question,
+  earlier turns and names. Four numbers right after `version` or `v` are kept
+  unless they are a local, loopback, link-local or `100.64.0.0/10` address. Other
+  four-part numbers are withheld, even when they are a version or a section
+  number;
 - Home Assistant IDs that contain `closest`, `nearby`, `mmsi`, `cpa` or `ais`;
 - your boat's name, MMSI and call sign, unless you chose to
   [share them](#sharing-boat-identity-with-cloud-providers). A name of two or

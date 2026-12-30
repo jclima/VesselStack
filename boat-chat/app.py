@@ -4697,7 +4697,7 @@ def _boat_facts_document(path: Any) -> bool:
 
 def _hosted_doc_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
     """Document text as a hosted model may read it."""
-    return _agent_strict_text(_agent_scrub_text(_agent_scrub_addresses(text), seed, share_identity))
+    return _agent_strict_text(_agent_scrub_text(text, seed, share_identity))
 
 
 def _hosted_match_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
@@ -4731,14 +4731,11 @@ def search_hosted_docs(query: str, limit: int, seed: dict[str, Any], share_ident
     reason the boat facts are left out (boat_overview serves them, filtered) and stored vectors,
     which were made from the unredacted text, are not used.
     """
-    def sent(row: dict[str, str]) -> dict[str, str]:
-        return {**row, **{key: _agent_scrub_addresses(row[key]) for key in ("title", "excerpt") if key in row}}
-
     rows = _hosted_doc_rows(seed, share_identity)
     ranked = memory_index.rank_chunks(query, [copy for _, copy in rows], limit)
     if ranked:
-        return [sent({"path": str(chunk["path"]), "line": str(chunk["line"]), "title": str(chunk["title"]),
-                      "excerpt": str(chunk["text"]), "score": str(round(1.0 / (rank + 1), 4)), "retrieval": "fts"})
+        return [{"path": str(chunk["path"]), "line": str(chunk["line"]), "title": str(chunk["title"]),
+                 "excerpt": str(chunk["text"]), "score": str(round(1.0 / (rank + 1), 4)), "retrieval": "fts"}
                 for rank, chunk in enumerate(rows[i][0] for i in ranked)]
     terms = [t.lower() for t in re.findall(r"[a-zA-Z0-9_./:-]{3,}", query)]
     results: list[dict[str, str]] = []
@@ -4757,8 +4754,8 @@ def search_hosted_docs(query: str, limit: int, seed: dict[str, Any], share_ident
             matched, around = (_hosted_match_text(part, seed, share_identity).lower() for part in (line, excerpt))
             score = sum(1 for term in terms if term in matched and term in around)
             if score > 0:
-                results.append(sent({"path": str(path), "line": str(idx), "excerpt": excerpt, "score": str(score),
-                                     "retrieval": "scan"}))
+                results.append({"path": str(path), "line": str(idx), "excerpt": excerpt, "score": str(score),
+                                "retrieval": "scan"})
     results.sort(key=lambda r: int(r["score"]), reverse=True)
     return results[:limit]
 
@@ -9224,8 +9221,9 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
 
     A single number is only taken for a coordinate when it has two or more decimals and no unit
     other than an angle, so that "25.8" volts stays a voltage.  Pairs are matched as everywhere else.
+    Network addresses go first, before a name inside one is replaced and the rest no longer looks like one.
     """
-    text = _agent_unescape(text)
+    text = _agent_scrub_addresses(_agent_unescape(text))
     text = _agent_replace(text, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
     text = _agent_replace(text, seed.get("place_patterns") or [])
     others = seed.get("vessel_mmsis")
@@ -9735,20 +9733,26 @@ def _tool_maintenance_schedule(args: dict, caller: agent_tools.Caller) -> dict:
                           "data.next_by_date.title", "readings[].label"]}
 
 
-# Addresses that identify the boat's network.  Each candidate is checked before it is withheld.
+# Addresses that identify the boat's network.  When it is unclear whether text is one, it is withheld.
 _AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Za-z])")
-_AGENT_IPV4_RE = re.compile(r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?!\.?\d)(?![A-Za-z_])")
-_AGENT_IPV6_RE = re.compile(r"(?<![\w.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}"
+# xxxx.xxxx.xxxx, only when it has both a letter and a digit or is called a MAC on the same line.
+_AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
+_AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
+_AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)")
+_AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}"
                             r"(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:%\w+)?(?!\w)")
-_AGENT_TAILNET_RE = re.compile(r"(?i)(?<![\w.-])(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
-# Four numbers after one of these are a version, not an address.
-_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)\b(?:version|firmware|software|release|revision|rev|fw)\b[\s:=]*$")
+# A name may start right after "[withheld]." when an earlier filter has taken its first part.
+_AGENT_TAILNET_RE = re.compile(r"(?i)(?:(?<![\w.-])|(?<=\]\.))(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
+# Four numbers right after one of these are a version, unless they are an address on a local network.
+_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?<![a-z])(?:version|v)[ \t:=]{0,8}\Z")
+_AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10"))
 _AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also strips distances from its line
 
 
 def _agent_scrub_addresses(text: str) -> str:
-    """MAC and IP addresses and tailnet names, out of document text for a hosted model."""
-    def address(match: re.Match[str]) -> str:
+    """MAC and IP addresses and tailnet names, out of anything a hosted model reads."""
+    def ipv6(match: re.Match[str]) -> str:
         found, tail = match[0], ""
         if found.endswith(":") and not found.endswith("::"):
             found, tail = found[:-1], ":"
@@ -9756,16 +9760,31 @@ def _agent_scrub_addresses(text: str) -> str:
             ipaddress.ip_address(found)
         except ValueError:
             return match[0]
-        if not any(char.isdigit() for char in found):
+        return _AGENT_ADDRESS_HIDDEN + tail if any(char.isdigit() for char in found) else match[0]
+
+    def ipv4(match: re.Match[str]) -> str:
+        octets = [int(part) for part in match[0].split(".")]  # "008" is still an octet
+        if max(octets) > 255:
             return match[0]
-        if "." in found and ":" not in found and _AGENT_VERSION_BEFORE_RE.search(match.string[:match.start()]):
-            return match[0]
-        return _AGENT_ADDRESS_HIDDEN + tail
+        # A bounded look back, so that a long text full of numbers stays quick.
+        if _AGENT_VERSION_BEFORE_RE.search(match.string, max(0, match.start() - 24), match.start()):
+            address = ipaddress.ip_address(bytes(octets))
+            if not any(address in network for network in _AGENT_LOCAL_NETWORKS):
+                return match[0]
+        return _AGENT_ADDRESS_HIDDEN
+
+    def dotted_mac(match: re.Match[str]) -> str:
+        found = match[0]
+        mixed = re.search(r"\d", found) and re.search(r"[A-Fa-f]", found)
+        if mixed or _AGENT_MAC_LABEL_RE.search(match.string, max(0, match.start() - 32), match.start()):
+            return _AGENT_ADDRESS_HIDDEN
+        return found
 
     text = _AGENT_TAILNET_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
     text = _AGENT_MAC_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
-    text = _AGENT_IPV6_RE.sub(address, text)
-    return _AGENT_IPV4_RE.sub(address, text)
+    text = _AGENT_DOTTED_MAC_RE.sub(dotted_mac, text)
+    text = _AGENT_IPV6_RE.sub(ipv6, text)
+    return _AGENT_IPV4_RE.sub(ipv4, text)
 
 
 def _agent_network_state(state: dict[str, Any]) -> bool:

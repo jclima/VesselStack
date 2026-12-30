@@ -175,7 +175,7 @@ MAC = ":".join("00 00 5E 00 53 AF".split())
 ADDRESSES = ["192.0.2.44", "198.51.100.7:8080", "203.0.113.9/24", "2001:db8::5", "fe80::1c2:3ff%eth0",
              "::ffff:192.0.2.1", MAC, MAC.lower().replace(":", "-"), "boat-pi.tail0000.ts.net",
              "https://boat-pi.tail0000.ts.net:8791/mcp"]
-ORDINARY = ["Version 1.2.3.4", "firmware: 9.0.0.1", "release v2.3.4.5", "Signal K 2.8.3", "OpenPlotter 4.1.0",
+ORDINARY = ["Version 1.2.3.4", "firmware version: 9.0.0.1", "release v2.3.4.5", "Signal K 2.8.3", "OpenPlotter 4.1.0",
             "PGN 127488 and PGN 130306", "times 12:30:45 and 03:33", "ratio 1:2:3", "std::vector and Foo::bar",
             "about 3.14.15", "serial 00:11:22", "torque 25 Nm", "see the docs.net site and ts.network",
             "section 4.2.1.1.3", "MMSI field", "10.5.2026"]

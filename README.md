@@ -216,14 +216,17 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   such as `\u00e9` are now read before text is filtered.
 - **Home Assistant history.** A hosted service gets one reply for a missing
   entity and for one it may not read.
-- **Network details.** A hosted service no longer gets Wi-Fi names, MAC or IP
-  addresses from Home Assistant, or addresses and `*.ts.net` names from document
-  excerpts. Version numbers, times and NMEA PGNs are kept. No filter catches
-  everything. A state that only holds an address, such as one with a port, is
-  withheld too.
+- **Network details.** A hosted service no longer gets Wi-Fi names from Home
+  Assistant, or IP addresses, MAC addresses and `*.ts.net` names from your
+  question, earlier turns, names, lookup results or documents. Times, NMEA PGNs
+  and readings are kept. A four-part number is kept as a version only right after
+  `version` or `v` and only when it is not a local network address, so others can
+  be removed by mistake. No filter catches everything. A state that only holds an
+  address, such as one with a port, is withheld too.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
-  `python3 tests/test_agent_doc_privacy.py` and
+  `python3 tests/test_agent_doc_privacy.py`,
+  `python3 tests/test_agent_filter_privacy.py` and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 

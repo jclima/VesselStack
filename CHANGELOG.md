@@ -26,9 +26,15 @@ Semantic Versioning.
   holds a hidden detail is read only by the stand-in ID Boat Chat gave.
 - For a hosted service, Home Assistant entities whose name mentions a Wi-Fi
   network, hotspot, MAC or local or public IP address, or whose state is such an
-  address, are withheld. IP and MAC addresses and `*.ts.net` names are removed
-  from document excerpts. An entity can be withheld because of its name alone.
-  An address written another way can still pass.
+  address, are withheld. An entity can be withheld because of its name alone.
+- IP and MAC addresses and `*.ts.net` names are removed from all text a hosted
+  service gets: your question, earlier turns, names, lookup results and document
+  excerpts. Four numbers are kept as a version number only right after `version`
+  or `v`, and never when they are a local, loopback, link-local or
+  `100.64.0.0/10` address. So a version written another way, such as
+  `firmware 2.14.3.1`, a state that holds only the number, or a four-part
+  section or part number, can be removed too. An address written another way can
+  still pass.
 - **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
   The older release has the earlier behaviour again.
 
