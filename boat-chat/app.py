@@ -9897,7 +9897,8 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
     except agent_write_client.Refused as exc:
         raise failed("refused", str(exc)) from None
     except Exception:  # it may have arrived, so it is never sent again
-        raise failed("unconfirmed", PROPOSAL_UNCONFIRMED) from None
+        raise failed("unconfirmed", agent_tools.PROPOSAL_MAY_HAVE_SENT if caller.mode == "m2"
+                     else PROPOSAL_UNCONFIRMED) from None
     proposals.append(_proposal_row(result))
     return {"summary": PROPOSED, "data": {key: result.get(key) for key in ("id", "status", "expires_at")}}
 

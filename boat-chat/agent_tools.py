@@ -50,6 +50,11 @@ MODE_LINES = {
                   "change. A proposal changes nothing until the owner approves it in the Control Panel.",
 }
 
+# What a connected app is told when a proposal may or may not have arrived.  agent-mcp says the same words for a
+# lost answer, and a test keeps the two identical.
+PROPOSAL_MAY_HAVE_SENT = ("The proposal may have been sent. Check the Control Panel (Connect your AI, Changes) "
+                          "before asking again.")
+
 _NOT_READY = "Boat lookups are not ready."
 _UNKNOWN = "That lookup does not exist."
 _BAD_ARGUMENTS = "The lookup was refused because its arguments were not valid."
