@@ -149,7 +149,7 @@ jobs:
         run: |
           docker build -q -t vs-mcp-ctl - <<'EOT'
           FROM ubuntu:24.04
-          RUN apt-get update && apt-get install -y --no-install-recommends python3 curl
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 curl iproute2 jq openssl
           EOT
           docker run --rm --network none -v "$PWD:/src:ro" vs-mcp-ctl bash /src/tests/test-agent-mcp-ctl.sh | tee mcp-ctl.log
           grep -q 'agent-mcp controller tests passed' mcp-ctl.log

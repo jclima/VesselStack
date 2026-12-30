@@ -1428,6 +1428,8 @@ def _change_lock(directory: str, wait: bool):
     """Held while a change is in progress, so that nobody else finishes (and forgets) its removal."""
     handle = None
     try:
+        if stat.S_ISLNK(os.lstat(directory).st_mode):
+            raise OSError("the folder is a link")
         handle = os.open(os.path.join(directory, APPS_LOCK),
                          os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -1920,19 +1920,34 @@ sys.modules[spec.name] = panel
 spec.loader.exec_module(panel)
 panel.raise_lookups(sys.argv[2])' "$ROOT/control-panel/app.py" "$1"
 }
-# Exact copies of Boat Chat's two settings files, so a failed enable puts them back. $1: save or restore.
+# Copies of Boat Chat's two settings files, so a failed enable puts them back. $1: save or restore.
+# config/ is root's. The other file is in a folder the service account can write, so it is never copied to or from
+# by path: the panel's no-follow reader and atomic replace do it. Raising lookups only rewrites an existing one.
 mcp_lookups_files() {
-    local file index=0
-    for file in "$ROOT/config/boat-chat.env" "$VESSELSTACK_DATA/boat-chat/boat-chat.env"; do
-        index=$((index + 1))
-        if [ "$1" = save ]; then
-            [ ! -f "$file" ] || cp -p -- "$file" "$lookups_copy/$index" || return 1
-        elif [ -f "$lookups_copy/$index" ]; then
-            cp -p -- "$lookups_copy/$index" "$file" || return 1
-        else
-            rm -f -- "${file:?}" || return 1
-        fi
-    done
+    local config="$ROOT/config/boat-chat.env"
+    if [ "$1" = save ]; then
+        [ ! -f "$config" ] || cp -p -- "$config" "$lookups_copy/config" || return 1
+    elif [ -f "$lookups_copy/config" ]; then
+        cp -p -- "$lookups_copy/config" "$config" || return 1
+    else
+        rm -f -- "${config:?}" || return 1
+    fi
+    python3 -B -I -c '
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("vesselstack_panel_for_lookups", sys.argv[1])
+panel = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = panel
+spec.loader.exec_module(panel)
+action, path, copy = sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4])
+if action == "save":
+    try:
+        copy.write_text(panel._read_nofollow(path)[0])
+    except FileNotFoundError:
+        pass
+elif copy.is_file():
+    panel.replace_in_service_dir(path, copy.read_text())' \
+        "$ROOT/control-panel/app.py" "$1" "$VESSELSTACK_DATA/boat-chat/boat-chat.env" "$lookups_copy/override"
 }
 
 # --- enable ---------------------------------------------------------------------------------
@@ -12147,7 +12162,8 @@ case "$command" in
     lan) lan_stack "$@" ;;
     panel-access) panel_access "$@" ;;
     access) access_command "$@"
-        [ "${MCP_APPS_LEFT:-0}" -eq 0 ] || exit 1 ;;
+        # A later `revoke-all` in the same switch may have finished the job.
+        if [ "${MCP_APPS_LEFT:-0}" -ne 0 ] && mcp_removal_pending; then exit 1; fi ;;
     ha-http) ha_http_command "$@" ;;
     ha-setup) ha_setup_command "$@" ;;
     ha-influx) ha_influx_command "$@" ;;

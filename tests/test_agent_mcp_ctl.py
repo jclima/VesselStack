@@ -121,13 +121,14 @@ class Controller(unittest.TestCase):
         env = tree / "opt/vesselstack/config/vesselstack.env"
         env.write_text('AGENT_MCP_MODE="propose"\nBOAT_NAME=Example\n')
         unit = units / "vesselstack-chat.service"
-        unit.write_text("[Service]\nEnvironment=BOAT_CHAT_AGENT_MCP=propose\nExecStart=/bin/true\n")
+        unit.write_text("[Service]\nEnvironment=BOAT_CHAT_AGENT_MCP=propose\nEnvironment=BOAT_CHAT_AGENT_TOOLS_UIDS=4321\nExecStart=/bin/true\n")
         link = units / "multi-user.target.wants/vesselstack-agent-mcp.service"
         link.symlink_to("../vesselstack-agent-mcp.service")
-        result = self.bash(f'mcp_restore_prepare "{tree}" {root}')
+        result = self.bash(f'id() {{ echo 777; }}; mcp_restore_prepare "{tree}" {root}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("AGENT_MCP_MODE=off\n", env.read_text())
         self.assertIn("Environment=BOAT_CHAT_AGENT_MCP=off\n", unit.read_text())
+        self.assertIn("Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=777\n", unit.read_text())
         self.assertFalse(link.is_symlink())
 
 

@@ -83,6 +83,11 @@ def start(unit):
         if os.path.exists(path):
             os.unlink(path)
         line = open("/etc/systemd/system/" + unit).read()
+        planted = os.environ.get("FAKE_PLANT")
+        if planted and once("plant"):
+            override = "/opt/vesselstack-data/boat-chat/boat-chat.env"
+            os.unlink(override)
+            os.symlink(planted, override)
         kill_saved("chat.pid")
         if "BOAT_CHAT_AGENT_MCP=off" not in line:
             # A listening socket, or with FAKE_NO_SOCKET only the file an earlier process left behind.
@@ -413,6 +418,15 @@ ok access strict --stdin < "$T/pass"
 [ ! -e "$ROOT/config/.strict-signout-pending" ] || fail "marker left"
 [ "$(http "$token")" = 401 ] || fail "access strict kept the key"
 [ ! -e "$STORE/apps-to-be-removed" ] || fail "removal marker left"
+# A switch to strict that is abandoned after the passphrase step still removes the keys.
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
+[ "$(http "$token")" = 503 ] || fail "no live key before the abandoned switch"
+mkdir "$ROOT/config/.strict-signout-pending"
+refused access strict --stdin < "$T/pass"
+said "Could not record the pending strict sign-out marker"
+[ "$(http "$token")" = 401 ] || fail "an abandoned switch kept the key"
+rmdir "$ROOT/config/.strict-signout-pending"
 echo "ok - sign-in changes"
 
 # The adapter's port: proven to be its own, on a rerun and again right before publishing.
@@ -496,6 +510,21 @@ cp "$ROOT/config/boat-chat.env" "$T/before-lookups"
 FAKE_FAIL='enable vesselstack-agent-mcp.service' refused agent-mcp enable --with-lookups
 said "Nothing was changed"
 cmp -s "$T/before-lookups" "$ROOT/config/boat-chat.env" || fail "a failed enable left Boat lookups changed"
+# Boat Chat's saved settings are in a folder its account can write: a link planted there is never followed.
+override="$DATA/boat-chat/boat-chat.env"
+printf 'BOAT_CHAT_AGENT_TOOLS=off\nBOAT_CHAT_MODEL=example\n' > "$override"
+chown -R vesselstack-agent "$DATA/boat-chat"
+cp "$override" "$T/override"
+FAKE_FAIL='enable vesselstack-agent-mcp.service' refused agent-mcp enable --with-lookups
+said "Nothing was changed"
+cmp -s "$T/override" "$override" && [ "$(stat -c %U "$override")" = vesselstack-agent ] || fail "the saved settings were not put back"
+printf 'canary\n' > "$T/canary"
+FAKE_PLANT="$T/canary" FAKE_NO_SOCKET=1 refused agent-mcp enable --with-lookups
+[ "$(cat "$T/canary")" = canary ] || fail "root wrote through a link in the service folder"
+said "Boat lookups setting"
+[ -L "$override" ] || fail "the link was not planted"
+rm "$override"
+cp "$T/before-lookups" "$ROOT/config/boat-chat.env"
 ok agent-mcp enable --with-lookups
 said "Boat lookups is now on (read)"
 ok agent-mcp status --json
