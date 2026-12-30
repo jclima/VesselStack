@@ -59,8 +59,8 @@ class Case(unittest.TestCase):
         deep = {}
         for _ in range(100000):
             deep = {"a": deep}
-        for arguments in ({"x": "a" * tc.REQUEST_CAP}, {"x": float("nan")}, {"x": "\ud800"}, deep):
-            with self.assertRaises(tc.NotSent):
+        for arguments in ({"x": "a" * tc.REQUEST_CAP}, {"x": float("inf")}, {"x": "\ud800"}, deep):
+            with self.assertRaises(tc.NotSendable):
                 self.client(fake).call(CLIENT, "boat_overview", arguments, "0123456789abcdef")
         self.assertEqual(fake.requests, [])
 

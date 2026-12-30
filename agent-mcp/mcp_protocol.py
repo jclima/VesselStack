@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 
 import mcp_tools_client as tools_client
@@ -26,8 +27,12 @@ NO_ANSWER = "Boat Chat did not answer. Try again shortly."
 MAY_HAVE_SENT = ("The proposal may have been sent. Check the Control Panel (Connect your AI, Changes) before "
                  "asking again.")
 SIGNIN = "Sign-in is being reset on the boat. Try again shortly."
+UNSENDABLE = "The arguments are too large or cannot be sent."
+# Refusals Boat Chat gives only before it runs a tool.  Any other may follow a proposal that was made.
+NOT_RUN = frozenset({"busy", "rate_limited", "signin_pending", "off", "bad_request"})
 RETRY_SECONDS = 30
 NAME_CAP = 64
+TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 def _version_text() -> str:
@@ -166,21 +171,23 @@ class Protocol:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not 0 < len(name) <= NAME_CAP or not isinstance(arguments, dict):
             return _error(ident, -32602, "Invalid parameters.", event="call", tool="unknown")
-        if name not in self._known:  # a client need not list first
-            try:
-                self._describe(client)
-            except (tools_client.NotSent, tools_client.Unconfirmed, tools_client.Refused):
-                pass
+        # one exchange only: a second could outlast the client's own time limit
         tool = name if name in self._known else "unknown"
+        proposal = name.startswith("propose_")
         try:
             envelope = self.boat.call(client, name, arguments, secrets.token_hex(8))
+        except tools_client.NotSendable:
+            return _error(ident, -32602, UNSENDABLE, event="call", tool=tool)
         except tools_client.NotSent:
             return _tool_text(ident, NOT_RUNNING, True, tool)
         except tools_client.Unconfirmed:
-            return _tool_text(ident, MAY_HAVE_SENT if name.startswith("propose_") else NO_ANSWER, True, tool)
+            return _tool_text(ident, MAY_HAVE_SENT if proposal else NO_ANSWER, True, tool)
         except tools_client.Refused as refused:
             if refused.code == "signin_pending":
                 return self._signin(ident, "call", tool)
-            return _tool_text(ident, tools_client.one_line(refused), True, tool)
+            sentence = MAY_HAVE_SENT if proposal and refused.code not in NOT_RUN else tools_client.one_line(refused)
+            return _tool_text(ident, sentence, True, tool)
+        if envelope.get("ok") is True and TOOL_NAME.fullmatch(name) and "vsmcp" not in name:
+            tool = name  # Boat Chat ran it, so it is a real tool even if nobody listed it here
         text = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))  # readings and times together
         return _tool_text(ident, text, envelope.get("ok") is not True, tool)

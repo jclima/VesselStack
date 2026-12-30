@@ -41,6 +41,8 @@ class FakeBoatChat:
         result = {"health": {"mode": "propose", "propose": True, "tools": len(TOOLS)},
                   "describe": {"instructions": "Fictional boat rules.", "tools": TOOLS},
                   "call": ENVELOPE}[request["op"]]
+        if request["op"] == "call" and request["args"]["name"] not in [t["name"] for t in TOOLS]:
+            result = {"ok": False, "summary": "That lookup does not exist."}
         return json.dumps({"ok": True, "result": result}).encode() + b"\n"
 
     def calls(self, op="call"):

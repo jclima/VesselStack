@@ -157,6 +157,20 @@ class ToolTests(Case):
             self.assertEqual((result["isError"], result["content"][0]["text"]), (True, sentence))
             self.assertEqual(len(self.boat.calls), 1, "never sent twice")
 
+    def test_only_refusals_made_before_running_are_definite_for_a_proposal(self):
+        for code, sentence in (("failed", mp.MAY_HAVE_SENT), ("new_code", mp.MAY_HAVE_SENT), ("busy", "Fixed."),
+                               ("off", "Fixed."), ("bad_request", "Fixed."), ("rate_limited", "Fixed.")):
+            self.boat.fail = tc.Refused(code, "Fixed.")
+            result = self.rpc("tools/call", {"name": "propose_automation"})["result"]
+            self.assertEqual(result["content"][0]["text"], sentence, code)
+            self.assertEqual(self.rpc("tools/call", {"name": "boat_overview"})["result"]["content"][0]["text"],
+                             "Fixed.")
+
+    def test_unsendable_arguments_are_not_reported_as_a_stopped_boat(self):
+        self.boat.fail = tc.NotSendable()
+        self.assertEqual(self.rpc("tools/call", {"name": "boat_overview"})["error"],
+                         {"code": -32602, "message": mp.UNSENDABLE})
+
     def test_signin_pending_and_boat_down(self):
         self.boat.fail = tc.Refused("signin_pending", "x")
         for method in ("tools/call", "tools/list", "initialize"):

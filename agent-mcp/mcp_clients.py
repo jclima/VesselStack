@@ -9,6 +9,10 @@ is the latest of the wall clock, the latest time this process has seen or saved,
 time among the tokens that are not removed.  A token whose creation time is more than a day ahead of the
 boat's clock is refused, so that a token made under a clock set in the future does not live longer than
 asked.  Both rules can only refuse a token, never extend one.
+
+The store has a random epoch, replaced when all clients are removed.  The saved latest time belongs to one
+epoch: after a clock that was set far ahead, removing all clients discards it, which is safe because no
+token of that epoch is left.
 """
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ LAST_USED_NAME = "last-used.json"
 TOKEN = re.compile(r"vsmcp_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 CLIENT_ID = re.compile(r"[0-9a-f]{8}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+EPOCH = re.compile(r"[0-9a-f]{16}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 STORE_CAP = 64 * 1024
 MAX_RECORDS = 64          # active, expired and removed together
@@ -113,14 +118,15 @@ def _time(value) -> bool:
     return type(value) is int and 0 <= value < 2 ** 40
 
 
-def parse_store(data: bytes) -> list:
-    """The records, or StoreError.  Every field of every record is checked: one bad record rejects all."""
+def parse_store(data: bytes):
+    """(epoch, records), or StoreError.  Every field of every record is checked: one bad record rejects all."""
     try:
         document = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
         raise StoreError("the store is not valid") from None
-    if not isinstance(document, dict) or set(document) != {"version", "clients"} or document["version"] != 1 \
-            or not isinstance(document["clients"], list) or len(document["clients"]) > MAX_RECORDS:
+    if not isinstance(document, dict) or set(document) != {"version", "epoch", "clients"} \
+            or document["version"] != 1 or not isinstance(document["epoch"], str) \
+            or not EPOCH.fullmatch(document["epoch"]) or not isinstance(document["clients"], list) or len(document["clients"]) > MAX_RECORDS:
         raise StoreError("the store is not valid")
     seen = set()
     for record in document["clients"]:
@@ -134,40 +140,49 @@ def parse_store(data: bytes) -> list:
                 and (revoked is None or _time(revoked))):
             raise StoreError("the store is not valid")
         seen.add(ident)
-    return document["clients"]
+    return document["epoch"], document["clients"]
 
 
 def newest_created(records) -> int:
     return max((r["created"] for r in records if r["revoked"] is None), default=0)
 
 
+def read_mark(path: str, owner_uids):
+    """(latest time seen, its epoch) from the adapter's clock file, or (0, "")."""
+    try:
+        data = json.loads(read_safely(path, owner_uids, 1024).decode("utf-8"))
+        if _time(data["latest"]) and isinstance(data["epoch"], str):
+            return data["latest"], data["epoch"]
+    except (OSError, StoreError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return 0, ""
+
+
 class Clock:
-    """Time that does not go backwards.  `path` is the adapter's own file; without one nothing is saved."""
+    """Time that does not go backwards within one epoch.  `path` is the adapter's own file; without one
+    nothing is saved."""
 
     def __init__(self, path: str | None = None, wall=time.time, owner_uids=None):
         self.path, self.wall = path, wall
         self._lock = threading.Lock()
-        self._latest = 0
-        self._saved = 0
-        if path:
-            try:
-                data = read_safely(path, {os.geteuid()} if owner_uids is None else owner_uids, 1024)
-                value = json.loads(data.decode("utf-8"))["latest"]
-                if _time(value):
-                    self._latest = self._saved = value
-            except (OSError, StoreError, ValueError, KeyError, TypeError, RecursionError):
-                pass
+        self._latest, self._epoch = read_mark(path, {os.geteuid()} if owner_uids is None else owner_uids) \
+            if path else (0, "")
+        self._saved = self._latest
 
-    def now(self) -> int:
+    def now(self, epoch: str) -> int:
         with self._lock:
+            if epoch != self._epoch:
+                self._epoch, self._latest, self._saved = epoch, 0, 0
             self._latest = max(self._latest, int(self.wall()))
             if self._latest - self._saved >= CLOCK_SAVE_EVERY:
                 self._save()
             return self._latest
 
-    def passed(self, moment: int) -> None:
+    def passed(self, moment: int, epoch: str) -> None:
         """Record at once that `moment` has passed, so that a restart cannot bring it back."""
         with self._lock:
+            if epoch != self._epoch:
+                return
             self._latest = max(self._latest, moment)
             if self._saved < moment:
                 self._save()
@@ -176,7 +191,7 @@ class Clock:
         if not self.path:
             return
         try:
-            write_atomically(self.path, json.dumps({"latest": self._latest}).encode(), 0o600)
+            write_atomically(self.path, json.dumps({"latest": self._latest, "epoch": self._epoch}).encode(), 0o600)
             self._saved = self._latest
         except OSError:
             pass  # expiry still holds in this process
@@ -190,27 +205,28 @@ class Reader:
         self.path, self.owner_uids = str(path), frozenset(owner_uids)
         self.clock = clock or Clock()
 
-    def records(self) -> list:
+    def load(self):
+        """(epoch, records); nothing to accept when the store cannot be trusted."""
         try:
             return parse_store(read_safely(self.path, self.owner_uids, STORE_CAP))
         except (FileNotFoundError, StoreError):
-            return []
+            return "", []
 
     def verify(self, token: object) -> dict | None:
         """{"id", "name"} for an accepted token, else None.  An unknown id does the same work as a wrong
         secret."""
         match = TOKEN.fullmatch(token) if isinstance(token, str) else None
         ident, secret = match.groups() if match else ("", "")
-        records = self.records()
+        epoch, records = self.load()
         record = next((r for r in records if r["id"] == ident), None)
         stored = record["sha256"] if record and record["sha256"] else _NO_DIGEST
         same = hmac.compare_digest(digest(secret), stored)
         if not (match and record and same and record["revoked"] is None):
             return None
-        now = self.clock.now()
+        now = self.clock.now(epoch)
         if record["created"] > now + CLOCK_SKEW:
             return None
         if max(now, newest_created(records)) >= record["expires"]:
-            self.clock.passed(record["expires"])
+            self.clock.passed(record["expires"], epoch)
             return None
         return {"id": record["id"], "name": record["name"]}

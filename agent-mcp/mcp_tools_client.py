@@ -23,6 +23,10 @@ class NotSent(Exception):
     """Nothing reached Boat Chat."""
 
 
+class NotSendable(NotSent):
+    """The arguments cannot be put into a request: too large, or not valid text or numbers."""
+
+
 class Unconfirmed(Exception):
     """The request left, and no usable answer came back.  It may or may not have been acted on."""
 
@@ -59,9 +63,9 @@ class Client:
             line = json.dumps({"v": 1, "op": op, "args": args}, ensure_ascii=False, separators=(",", ":"),
                               allow_nan=False).encode("utf-8")
         except (ValueError, TypeError, RecursionError):
-            raise NotSent() from None
+            raise NotSendable() from None
         if len(line) > REQUEST_CAP:
-            raise NotSent()
+            raise NotSendable()
         deadline = time.monotonic() + self.timeout
         try:
             found = os.lstat(self.path)  # lstat: a link to someone else's socket is not the socket

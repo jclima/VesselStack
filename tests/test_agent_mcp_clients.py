@@ -199,6 +199,34 @@ class ClockTests(Case):
         self.admin.revoke_all()
         self.assertTrue(self.reader().verify(self.admin.add("tablet")[1]))
 
+    def recover(self, reader):
+        """After the clock is corrected: add refuses until all are removed, then the same reader works."""
+        with self.assertRaises(mcp_admin.Stop) as raised:
+            self.admin.add("third")
+        self.assertEqual(raised.exception.code, "clock")
+        self.admin.revoke_all()
+        token = self.admin.add("third")[1]
+        self.assertTrue(reader.verify(token))
+        self.assertTrue(self.reader().verify(token))
+
+    def test_a_clock_seen_far_ahead_can_be_recovered_from(self):
+        _, token = self.admin.add("laptop", 30)
+        reader = self.reader()
+        self.wall.now = START + 400 * DAY
+        self.assertIsNone(reader.verify(token))
+        self.wall.now = START
+        self.assertEqual(self.admin.list()[0]["status"], "expired")
+        self.recover(reader)
+
+    def test_an_older_token_checked_beside_a_future_one_can_be_recovered_from(self):
+        _, old = self.admin.add("laptop", 30)
+        self.wall.now = START + 400 * DAY
+        self.admin.add("tablet", 30)
+        self.wall.now = START
+        reader = self.reader()
+        self.assertIsNone(reader.verify(old))
+        self.recover(reader)
+
     def test_unset_clock_refuses_add(self):
         self.wall.now = 1000
         with self.assertRaises(mcp_admin.Stop):

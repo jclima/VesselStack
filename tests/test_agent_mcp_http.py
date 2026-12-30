@@ -369,6 +369,11 @@ class SessionTests(Case):
         self.assertNotIn(b"jsonrpc", body)
         self.session("2025-11-25")
 
+    def test_a_first_call_makes_one_exchange(self):
+        status, _, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": "boat_overview"}}, "2025-06-18")
+        self.assertEqual((status, [r["op"] for r in self.fake.requests]), (200, ["call"]))
+
     def test_an_id_less_call_reaches_nothing(self):
         self.assertEqual(self.post({"jsonrpc": "2.0", "method": "tools/call",
                                     "params": {"name": "propose_automation"}})[0], 202)

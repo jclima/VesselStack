@@ -53,6 +53,7 @@ class Admin:
         self.path = os.path.join(directory, store.STORE_NAME)
         self.lock_path = os.path.join(directory, "lock")
         self.last_used_path = os.path.join(state_directory, store.LAST_USED_NAME)
+        self.clock_path = os.path.join(state_directory, store.CLOCK_NAME)
         self.uid, self.gid, self.wall = uid, gid, wall
         self.owner_uids = {os.geteuid() if uid == -1 else uid}
         self.state_uids = set(state_uids or ())
@@ -70,16 +71,21 @@ class Admin:
         finally:
             os.close(handle)
 
-    def _load(self) -> list:
+    @staticmethod
+    def _new_epoch() -> str:
+        return secrets.token_hex(8)
+
+    def _load(self):
+        """(epoch, records)."""
         try:
             return store.parse_store(store.read_safely(self.path, self.owner_uids, store.STORE_CAP))
         except FileNotFoundError:
-            return []
+            return self._new_epoch(), []
         except store.StoreError:
             raise Stop(*DAMAGED) from None
 
-    def _save(self, records: list) -> None:
-        data = json.dumps({"version": 1, "clients": records}, separators=(",", ":")).encode()
+    def _save(self, epoch: str, records: list) -> None:
+        data = json.dumps({"version": 1, "epoch": epoch, "clients": records}, separators=(",", ":")).encode()
         try:
             store.write_atomically(self.path, data, 0o640, self.uid, self.gid)
         except OSError:
@@ -92,6 +98,12 @@ class Admin:
 
     def _now(self, records: list) -> int:
         return max(int(self.wall()), store.newest_created(records))
+
+    def _seen(self, epoch: str) -> int:
+        """The latest time the adapter has seen in this epoch.  Its file is untrusted: it can only make
+        `add` refuse or `list` say expired."""
+        latest, its_epoch = store.read_mark(self.clock_path, self.state_uids)
+        return latest if its_epoch == epoch else 0
 
     def _last_used(self) -> dict:
         """The adapter's file, read as untrusted data."""
@@ -118,9 +130,10 @@ class Admin:
         if days not in store.EXPIRY_DAYS:
             raise Stop("bad_days", "Choose 30, 90 or 365 days. Nothing was changed.")
         with self._locked():
-            records = self._load()
+            epoch, records = self._load()
             wall = int(self.wall())
-            if wall < EARLIEST or wall + store.CLOCK_SKEW < store.newest_created(records):
+            latest = max(store.newest_created(records), self._seen(epoch))
+            if wall < EARLIEST or wall + store.CLOCK_SKEW < latest:
                 raise Stop("clock", "The boat's clock looks wrong. Set the time, or remove all connected apps, "
                            "then try again. Nothing was changed.")
             now = self._now(records)
@@ -139,18 +152,19 @@ class Admin:
             secret = secrets.token_urlsafe(32)
             record = {"id": ident, "name": name, "sha256": store.digest(secret), "created": wall,
                       "expires": wall + days * store.DAY, "revoked": None}
-            self._save(records + [record])
+            self._save(epoch, records + [record])
         return self._public(record, now, {}), "vsmcp_%s_%s" % (ident, secret)
 
     def list(self) -> list:
-        records = self._load()
+        epoch, records = self._load()
         now, last_used = self._now(records), self._last_used()
-        return [self._public(r, now, last_used) for r in self._current(records, now)]
+        judged = max(now, self._seen(epoch))
+        return [self._public(r, judged, last_used) for r in self._current(records, now)]
 
     def revoke(self, reference: str) -> dict:
         """By id, or by the name of an app that is not removed yet."""
         with self._locked():
-            records = self._load()
+            epoch, records = self._load()
             now = self._now(records)
             found = [r for r in records if r["id"] == reference and r["revoked"] is None] or \
                     [r for r in records if r["name"].lower() == reference.lower() and r["revoked"] is None]
@@ -158,30 +172,30 @@ class Admin:
                 raise Stop("not_found", "No connected app has that name or id. Nothing was changed.")
             for record in found:  # an expired and a new app may share a name
                 record["revoked"], record["sha256"] = now, ""
-            self._save(records)
+            self._save(epoch, records)
         return self._public(found[-1], now, {})
 
     def revoke_all(self) -> int:
-        """Always leaves a store that accepts nothing, replacing a damaged one."""
+        """Always leaves a store that accepts nothing, replacing a damaged one, under a new epoch."""
         with self._locked():
             try:
-                records = self._load()
+                records = self._load()[1]
             except Stop:
-                self._save([])
+                self._save(self._new_epoch(), [])
                 return 0
             now = self._now(records)
             live = [r for r in records if r["revoked"] is None]
             for record in live:
                 record["revoked"], record["sha256"] = now, ""
-            self._save(records)
+            self._save(self._new_epoch(), records)
         return len(live)
 
     def prune(self) -> int:
         with self._locked():
-            records = self._load()
+            epoch, records = self._load()
             kept = self._current(records, self._now(records))
             if len(kept) != len(records):
-                self._save(kept)
+                self._save(epoch, kept)
         return len(records) - len(kept)
 
 

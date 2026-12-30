@@ -47,7 +47,6 @@ def build(env, owner_uids=frozenset({0})):
     server = mcp_http.Server(reader, mcp_protocol.Protocol(boat),
                              os.path.join(directory, mcp_clients.HOSTS_NAME), state, port=port)
     server.open()
-    clock.now()
     return server
 
 
