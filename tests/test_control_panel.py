@@ -594,6 +594,15 @@ class CommandAllowlistTests(unittest.TestCase):
                 self.assertEqual(panel.parse_env(vessel)["DISPLAYS_ENABLE"], "true")
             self.assertNotEqual(before, vessel.read_text())
 
+    def test_the_backup_before_a_restore_prunes_nothing(self) -> None:
+        self.assertEqual(panel.action_command("backup", {"keep_older": True})[1:], ["backup", "--no-prune"])
+        for mode, option in (("system_disk_once", "--system-disk-once"), ("mount_fstab", "--require-mounted")):
+            command = panel.action_command("backup", {"keep_older": True}, {"mode": mode})
+            self.assertEqual(command[1:], ["backup", option, "--no-prune"])
+        for parameters in ({}, {"keep_older": "true"}):
+            self.assertEqual(panel.action_command("backup", parameters)[1:], ["backup"])
+        self.assertEqual(panel.action_command("restart", {"keep_older": True})[1:], ["restart"])
+
     def test_update_requires_reviewed_release_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -31,15 +31,15 @@ No unreleased changes.
   cannot read their sign-in records, so a browser keeps its sign-in.
 - Boat Chat sign-in links, crew invites and passphrase changes now follow the
   selected access mode without exposing the boat code.
-- The optional inline Home Assistant Boat Chat component remains available from
-  0.21.2. In easy mode it exchanges the boat code or crew passphrase for a
-  browser device token over plain HTTP; strict mode uses `BOAT_CHAT_ACCESS_TOKEN`
-  through HTTPS or loopback. The panel never exposes the service token.
-
-## 0.21.2 - 2026-12-29
-
-### Highlights
-
+- Added an optional inline Home Assistant Boat Chat custom component: a sidebar
+  panel for the existing service, with the same retention, approval and
+  data-sharing rules as ordinary Boat Chat. In easy mode it exchanges the boat
+  code or crew passphrase for a browser device token over plain HTTP; strict mode
+  uses `BOAT_CHAT_ACCESS_TOKEN` through HTTPS or loopback. The panel never exposes
+  the service token. It cannot sign in or ask while a strict sign-out is pending.
+- **Backups:** VesselStack now keeps only the newest 2 of each kind (scheduled,
+  manual and before-update) and **permanently deletes** older ones. See
+  [Backup retention](#backup-retention).
 - With approved changes on, Control Panel **Stop all**, **Restart all**, updates
   and Home Assistant **Stop** and **Restart** wait until heaters are confirmed
   off, unless you tick that you checked them.
@@ -50,9 +50,47 @@ No unreleased changes.
   off. One you edited in Home Assistant is kept and its switch is held off.
 - Heater approvals stay off by default. None of this was tested on a real heater,
   Home Assistant installation or Pi.
-- 0.21.2 adds an optional inline Home Assistant Boat Chat custom component.
-  It provides a sidebar panel for the existing service, with the same access
-  code, retention, approval and data-sharing rules as ordinary Boat Chat.
+
+0.21.2 was never published. Its changes are part of this release, and upgrades
+are from 0.21.1.
+
+### Backup retention
+
+> **Upgrade warning: older manual and pre-update backups are permanently
+> deleted.** 0.21.1 and earlier never deleted them. Manual and pre-update copies
+> made by those releases share one name (`vesselstack-<date>.tar.gz`), so
+> 0.22.0 treats them all as manual. The first manual backup after upgrading keeps
+> itself and the newest older copy in that folder and deletes every other one,
+> old pre-update copies included. To keep them, first copy each archive and its
+> `.sha256` to a folder you never back up to, or raise **Backups to keep of each
+> kind** (`VESSELSTACK_BACKUP_KEEP`) before you back up.
+
+- `VESSELSTACK_BACKUP_KEEP` (default `2`, 1 to 365) now applies to each kind:
+  scheduled, manual and pre-update. It was scheduled backups only. A value you
+  already set now applies to all three.
+- A kind is pruned only after a new backup of that kind is written and verified,
+  and only in the folder that backup was written to, including a folder you name
+  or the system disk "this once". Each removal is printed.
+- Before-update backups are now named `vesselstack-pre-update-<date>.tar.gz`.
+  Component version updates and adding or removing Node-RED use the same kind.
+- The upgrade to 0.22.0 is backed up by the 0.21.1 controller, which uses the old
+  name and deletes nothing. Pruning first happens at the first backup that 0.22.0
+  makes. Your upgrade backup counts as manual: it usually survives the first
+  manual backup and is deleted by the second. Copy it elsewhere if you may roll
+  back.
+- The backup made by the Control Panel **Restore** steps deletes nothing. From a
+  terminal, use `sudo vesselstackctl backup --no-prune` before restoring an older
+  copy.
+- A backup that an unfinished restore or installation names is kept. If such a
+  record cannot be read, nothing is deleted. A copy without a valid `.sha256`, or
+  that fails its check, is neither counted nor deleted by that check.
+- **Operational impact:** a backup folder needs room for up to 3 x `KEEP` + 1
+  archives. Checking the older copy takes extra time after the services have
+  restarted. A pruning error is a warning and never fails the backup or update.
+- **Verify:** `sudo vesselstackctl backup` prints `Removed old manual backup ...`
+  for each deleted copy; **Backups** shows what remains.
+- **Rollback:** a deleted archive cannot be recovered. Restoring the pre-update
+  backup returns to 0.21.1, which prunes only scheduled archives.
 
 ### Security: the proposal store is no longer opened as root
 

@@ -513,7 +513,7 @@ FIELDS = [
     field("VESSELSTACK_BACKUP", "Backup folder", SEC_STORAGE, kind="path", description="Where backups are saved. Use a mounted external drive under /media or /mnt so a failed SD card does not take the backups with it."),
     field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_BACKUP_TIME", "Preferred backup time", SEC_STORAGE, description="Use the boat computer’s local time (HH:MM). Defaults to 03:30. Backups can start up to 15 minutes later."),
-    field("VESSELSTACK_BACKUP_KEEP", "Scheduled backups to keep", SEC_STORAGE, kind="number", description="Keep 1–365 automatic copies. The default is 2. After a verified scheduled backup, older scheduled archives (vesselstack-scheduled-*) beyond this many are deleted; manual and pre-update backups are never deleted."),
+    field("VESSELSTACK_BACKUP_KEEP", "Backups to keep of each kind", SEC_STORAGE, kind="number", description="Keep 1–365 backups of each kind: scheduled, manual and before-update. The default is 2. After a verified backup, older ones of the same kind in that folder are permanently deleted."),
     field("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK", "Allow scheduled backups on the system disk", SEC_STORAGE, kind="boolean", description="Normally a scheduled backup is refused unless the backup folder is on a mounted external drive. Turn this on only if the folder is on this computer's own disk on purpose."),
     field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. Automatic turns it on only on a Raspberry Pi that has a watchdog device; On turns it on for any computer with one. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_JOURNAL_MAX_USE", "System log size limit", SEC_STORAGE, description="Caps the disk space the system log may use. Off leaves the system log settings alone. Other accepts a size such as 300M or 2G. Takes effect when you choose Save and apply."),
@@ -1653,14 +1653,16 @@ def action_command(action: str, parameters: dict[str, Any], backup_choice: dict[
         elif action in {"apply", "install"}:
             command.append("--start")
         return command
+    # The backup made just before a restore prunes nothing: it could remove the copy about to be restored.
+    keep_older = ["--no-prune"] if action == "backup" and parameters.get("keep_older") is True else []
     if action == "backup" and backup_choice:
         if backup_choice["mode"] == "system_disk_once":
-            return [str(CTL), "backup", "--system-disk-once"]
+            return [str(CTL), "backup", "--system-disk-once", *keep_older]
         if backup_choice["mode"] in {"mount_fstab", "mount_drive"}:
-            return [str(CTL), "backup", "--require-mounted"]
+            return [str(CTL), "backup", "--require-mounted", *keep_older]
         raise ValueError("Choose a drive or cancel the backup.")
     if action in {"start", "stop", "restart", "backup"}:
-        return [str(CTL), action]
+        return [str(CTL), action, *keep_older]
     if action == "bootstrap-history":
         return [str(ROOT / "installer/scripts/bootstrap-influx.sh"), str(VESSEL_ENV)]
     if action == "update":

@@ -365,6 +365,8 @@ sign-in as well as the boat's own secret. Keep the default
 `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an untrusted Home
 Assistant instance.
 
+The panel cannot sign in or ask while a strict sign-out is pending.
+
 **Anyone with access to your Home Assistant who knows the code can use it,
 including over remote access to Home Assistant.** Boat Chat sees every request
 as coming from the boat computer itself, so its refusal of public addresses in
@@ -899,7 +901,7 @@ task closes it, as before.
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 Boat Chat can propose one Home Assistant automation in an answer. You read it in
-the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.21.2.
+the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.22.0.
 
 ### What it can and cannot change
 
@@ -1103,7 +1105,7 @@ automation list. **Roll back:** there is none; propose the change again.
 - After turning changes off or uninstalling, **revoke the administrator token in
   Home Assistant** (your profile, Security). Uninstall deletes the token file.
 - Only root and the Boat Chat user's group can reach the service's socket.
-- From version 0.21.2, these Control Panel actions first stop the write
+- From version 0.22.0, these Control Panel actions first stop the write
   service and check every heater:
   - **Stop** and **Restart** for Home Assistant, also from **Containers**;
   - **Stop all** and **Restart all**;

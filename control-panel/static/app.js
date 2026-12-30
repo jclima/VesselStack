@@ -1329,7 +1329,7 @@ function renderBackups() {
   history.innerHTML = archives.map((item) => {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
-    const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
+    const label = item.kind === "scheduled" ? "Automatic copy" : item.kind === "pre-update" ? "Before-update copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
     return `<article class="backup-row" data-copy="${id}"><div><strong>${label}</strong>
@@ -1500,7 +1500,7 @@ async function backupAction(action, id = "") {
     else if (action === "restore-backup") {
       const flow = state.backups.restore;
       if (flow?.step !== "backup" || flow.id !== String(id)) return;
-      await performBackupAction("now", "", {
+      await performBackupAction("before-restore", "", {
         onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); },
         // A refused backup says why in the flow; a toast would stay over "Back up now".
         onRejected: (message) => { Object.assign(flow, { step: "backup", error: message, pending: null }); renderBackups(); },
@@ -1524,7 +1524,7 @@ async function performBackupAction(action, id, route = null) {
     $("#backup-discard").hidden = true;
     return;
   }
-  if (action === "now") {
+  if (action === "now" || action === "before-restore") {
     if (state.backups.dirty && $("#backup-setting-folder").value.trim() !== state.backups.data?.status?.path) {
       const message = "Save the new folder before backing up, or restore the saved plan.";
       if (route?.onRejected) route.onRejected(message);
@@ -1533,7 +1533,8 @@ async function performBackupAction(action, id, route = null) {
     }
     const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
     if (!decision.proceed || session !== state.session || !signedIn()) return;
-    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) }, route);
+    // The backup made before a restore removes nothing: the chosen copy may be the oldest of its kind.
+    return startOperation({ action: "backup", ...(action === "before-restore" ? { keep_older: true } : {}), ...(decision.backup ? { backup: decision.backup } : {}) }, route);
   }
   if (action === "save-settings") {
     if (isConfigDirty()) {

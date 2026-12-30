@@ -173,8 +173,11 @@ assert.match(html, /data-tab="apps"[^>]*>[\s\S]*?<span>Apps<\/span>/);
 assert.match(html, /data-tab="backups"[^>]*>[\s\S]*?<span>Backups<\/span>/);
 assert.match(html, /id="backups"/);
 assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
-assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 of each kind: automatic, manual and before-update\. The default is 2\. After a new verified backup, older copies of that kind are permanently deleted\.</);
 assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+// The backup made before a restore must not prune the copy chosen for it.
+assert.match(appSource, /performBackupAction\("before-restore"/);
+assert.match(appSource, /action === "before-restore" \? \{ keep_older: true \}/);
 assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);

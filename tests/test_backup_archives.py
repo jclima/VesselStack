@@ -43,6 +43,13 @@ class BackupArchiveTests(unittest.TestCase):
             self.assertGreater(result["total_bytes"], 0)
             self.assertIsNotNone(result["free_bytes"])
 
+    def test_inventory_lists_pre_update_copies_as_their_own_kind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            path = make_archive(folder, "vesselstack-pre-update-20261218T120000Z-1.tar.gz")
+            rows = archives.inventory(folder, folder, mounted=True)["archives"]
+            self.assertEqual([(row["kind"], row["filename"]) for row in rows], [("pre-update", path.name)])
+
     def test_open_archive_verifies_checksum_and_tar_members(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
