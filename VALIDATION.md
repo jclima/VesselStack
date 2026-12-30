@@ -201,7 +201,8 @@ Do this on your own boat, while you are aboard and can reach the breaker. Use a
 **lamp** and a sensor that does not measure temperature (humidity, for example)
 for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
 filed as a heater with a temperature sensor, and it heats nothing. Record the
-date, Home Assistant version and results.
+date, Home Assistant version and results. Steps 18 to 21 need version 0.21.2 or
+later.
 
 Keep `AGENT_WRITE_LIMITED_LOADS="off"` in
 `/opt/vesselstack/config/vesselstack.env` until every step has passed. The one
