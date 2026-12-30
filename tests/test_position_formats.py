@@ -30,17 +30,17 @@ FORMATS = [
  ("ring above", "48.12345\u02da N, 123.45678\u02da W"),
  ("degree signed", "48.12345\u00b0, -123.45678\u00b0"),
  ("lat/lon labels", "lat 48.12345 lon -123.45678"),
- ("labels and words", "Latitude: 48.12345, then longitude: -123.45678"),
- ("JSON keys", '{"latitude": 48.12345, "longitude": -123.45678}'),
- ("JSON short keys", '{"lat":48.12345,"lng":-123.45678}'),
- ("YAML keys", "gps_latitude: 48.12345 gps_longitude: -123.45678"),
+ ("labels and words", "Latitude: 48.12345, then longitude: -123.45678"),  # public-tree: allow (made up)
+ ("JSON keys", '{"latitude": 48.12345, "longitude": -123.45678}'),  # public-tree: allow (made up)
+ ("JSON short keys", '{"lat":48.12345,"lng":-123.45678}'),  # public-tree: allow (made up)
+ ("YAML keys", "gps_latitude: 48.12345 gps_longitude: -123.45678"),  # public-tree: allow (made up)
  ("GeoJSON", "[-123.45678, 48.12345]"),
  ("geo URI", "geo:48.12345,-123.45678;u=35"),
  ("Google q=", "https://maps.google.com/?q=48.12345,-123.45678"),
  ("Google @", "https://www.google.com/maps/@48.12345,-123.45678,15z"),
  ("Google !3d!4d", "https://www.google.com/maps/place/x/data=!3d48.12345!4d-123.45678"),
  ("OSM hash", "https://www.openstreetmap.org/#map=15/48.12345/-123.45678"),
- ("OSM mlat", "https://www.openstreetmap.org/?mlat=48.12345&mlon=-123.45678"),
+ ("OSM mlat", "https://www.openstreetmap.org/?mlat=48.12345&mlon=-123.45678"),  # public-tree: allow (made up)
  ("Apple ll=", "https://maps.apple.com/?ll=48.12345,-123.45678"),
  ("percent comma", "https://maps.example/?q=48.12345%2C-123.45678"),
  ("plus code", "84WR4GFV+2X"),
@@ -48,7 +48,7 @@ FORMATS = [
  ("locator labelled", "Maidenhead locator: CN88mc12"),
  ("tab separated", "48.12345\t-123.45678"),
  ("two lines", "48.12345,\n-123.45678"),
- ("labelled two lines", "Lat: 48.12345\nLon: -123.45678"),
+ ("labelled two lines", "Lat: 48.12345\nLon: -123.45678"),  # public-tree: allow (made up)
  ("two lines, no comma", "48.12345\n-123.45678"),
  ("two CRLF lines", "48.12345\r\n-123.45678"),
  ("column of labels", "Latitude\n48.12345\nLongitude\n-123.45678"),

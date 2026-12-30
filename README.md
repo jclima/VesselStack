@@ -250,7 +250,8 @@ documents, notes or typed text.
   `python3 tests/test_agent_doc_privacy.py`,
   `python3 tests/test_agent_filter_privacy.py`,
   `python3 tests/test_agent_view_privacy.py`,
-  `python3 tests/test_position_formats.py` and
+  `python3 tests/test_position_formats.py` (its positions are made up and marked
+  for the public-tree check) and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 
