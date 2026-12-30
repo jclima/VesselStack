@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Document search for hosted models: redacted before it is matched.  All values are fictional."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unicodedata
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "boat-chat"))
+
+import agent_tools  # noqa: E402
+import app  # noqa: E402
+import memory_index  # noqa: E402
+
+NAME = "Étoile Fictive"
+MMSI = "999000111"
+
+
+def seed():
+    return {"ok": True, "targets": [], "vessel_patterns": [], "boat_facts": {"vessel": {"mmsi": MMSI}},
+            "profile": {}, "names": {NAME}, "identities": {MMSI}, "coordinates": set(),
+            "vessel_mmsis": set(), "place_patterns": []}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        self.facts = base / "boat_facts.json"
+        self.notes = base / "notes.md"
+        self.facts.write_text(json.dumps({"vessel": {"name": NAME, "mmsi": MMSI},
+                                          "note": "First line\n" + NAME.upper()}))
+        self.notes.write_text(f"# Radio\n\nThe radio of {NAME} is set up with number {MMSI}. Check the fuse.\n\n"
+                              "# Pumps\n\nThe bilge pumps have a float switch and a fuse.\n")
+        docs = [self.facts, self.notes]
+        for patcher in (mock.patch.object(memory_index, "DEFAULT_DOC_PATHS", docs),
+                        mock.patch.object(app, "DOC_PATHS", docs),
+                        mock.patch.object(app, "BOAT_FACTS", self.facts),
+                        mock.patch.object(app, "_build_agent_seed", seed),
+                        mock.patch.dict(os.environ, {"BOAT_CHAT_MEMORY_DB": str(base / "memory.sqlite")})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        app.register_agent_tools()
+
+    def search(self, query, cloud=True, share=False):
+        caller = agent_tools.Caller(mode="m1", cloud=cloud, share_identity=share)
+        return agent_tools.dispatch("search_docs", {"query": query}, caller)
+
+
+class HostedSearchTests(Base):
+    def check_no_guess_shows(self, share=False):
+        for question in ("{}", "radio {}", "fuse {}"):
+            for length in range(3, 10):
+                right = self.search(question.format(MMSI[:length]), share=share)
+                wrong = self.search(question.format("5" * length), share=share)
+                self.assertEqual(wrong, right, (question, length))
+
+    def test_right_and_wrong_guesses_look_the_same_with_an_index(self):
+        memory_index.ensure()
+        self.check_no_guess_shows()
+        for guess, other in (("Étoile", "Zebre"), ("fictive", "zebras")):
+            self.assertEqual(self.search(other), self.search(guess))
+            self.assertEqual(self.search("pumps " + other), self.search("pumps " + guess))
+
+    def test_right_and_wrong_guesses_look_the_same_without_an_index(self):
+        self.check_no_guess_shows()
+
+    def test_results_are_redacted_and_boat_facts_are_left_out(self):
+        memory_index.ensure()
+        for share in (False, True):
+            found = self.search("radio pumps name mmsi note", share=share)
+            self.assertTrue(found["ok"], found)
+            self.assertEqual({"notes.md"}, {row["file"] for row in found["data"]["results"]})
+        text = json.dumps(self.search("radio"), ensure_ascii=False)
+        self.assertNotIn(MMSI, text)
+        self.assertNotIn(NAME, text)
+        self.assertIn(MMSI, json.dumps(self.search("radio", share=True)))
+
+    def test_stemming_still_works(self):
+        memory_index.ensure()
+        self.assertTrue(self.search("pump")["data"]["results"])
+
+    def test_local_model_search_is_unchanged(self):
+        memory_index.ensure()
+        files = {row["file"] for row in self.search(MMSI, cloud=False)["data"]["results"]}
+        self.assertEqual({"boat_facts.json", "notes.md"}, files)
+
+    def test_answer_without_lookups_searches_the_redacted_text(self):
+        memory_index.ensure()
+        context = {"local_docs": app.search_local_docs("name mmsi radio", limit=4)}
+        _, clean = app._hosted_answer_input("what radio is fitted", context, seed(), False)
+        text = json.dumps(clean["local_docs"], ensure_ascii=False)
+        self.assertIn("notes.md", text)
+        for hidden in ("boat_facts", MMSI, NAME, NAME.upper()):
+            self.assertNotIn(hidden, text)
+
+
+class EscapeAndRebuildTests(Base):
+    def test_accented_names_are_stored_readably_and_redacted_in_every_form(self):
+        for form in ("NFC", "NFD"):
+            for name in (NAME, NAME.upper(), NAME.lower()):
+                stored = unicodedata.normalize(form, name)
+                self.facts.write_text(json.dumps({"note": "a\n" + stored + "\tb", "position": "1°"}))
+                text = memory_index.chunk_json(self.facts)[0]["text"]
+                self.assertNotIn("\\u", text)
+                clean = app._hosted_doc_text(text, seed(), False)
+                self.assertNotIn("toile", clean.lower(), (form, name, clean))
+
+    def test_old_index_is_rebuilt_exactly_once(self):
+        with mock.patch.object(memory_index, "INDEX_FORMAT", 1):
+            memory_index.ensure()
+        self.assertEqual("documents changed", memory_index.ensure()["reason"])
+        self.assertEqual("unchanged", memory_index.ensure()["action"])
+
+    def test_boat_that_cannot_rebuild_keeps_its_index_and_hides_the_facts(self):
+        with mock.patch.object(memory_index, "INDEX_FORMAT", 1):
+            memory_index.ensure()
+        with mock.patch.object(memory_index, "chunk_file", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                memory_index.ensure()
+        self.assertTrue(memory_index.search("fuse"))
+        found = self.search("fuse name mmsi")
+        self.assertEqual({"notes.md"}, {row["file"] for row in found["data"]["results"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

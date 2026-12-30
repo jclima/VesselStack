@@ -37,12 +37,16 @@ class Both(answers.Base):
     def lookup(self, name, arguments=None):
         return agent_tools.to_json(self.run_tool(name, arguments=arguments or {}))
 
+    def found(self, text):
+        self.patch(search_hosted_docs=lambda query, limit, seed, share: [
+            {"path": "manual.md", "line": "1", "title": "Notes", "excerpt": text}])
+
     def documents(self, text):
-        self.patch(search_local_docs=lambda query, limit=8: [{"path": "manual.md", "line": "1", "title": "Notes",
-                                                             "excerpt": text}])
+        self.found(text)
         return self.lookup("search_docs", {"query": "notes"})
 
     def answer_only(self, text="", states=(), **extra):
+        self.found(text)
         built = context(local_docs=[{"path": "manual.md", "title": "Notes", "excerpt": text}],
                         ha_states={row["entity_id"]: dict(row) for row in states},
                         boat_facts={"vessel": {}}, **{"conversation": [], "computed_answer": "", **extra})

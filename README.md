@@ -201,6 +201,20 @@ If Homepage refresh was running before recovery, VesselStack checks it after res
 
 ## Current release
 
+### Unreleased
+
+Changes on the way to the next release. See the [changelog](CHANGELOG.md#unreleased).
+
+- **Hosted document search.** Hidden details are removed before passages are
+  matched and ranked, and the boat facts file is not searched. Results for a
+  hosted service can come in a different order, and a search for a fact may
+  return nothing; the boat overview lookup still gives the permitted fields. A
+  model on the boat computer is not affected.
+- **Operational impact, verify and rollback.** The document index is rebuilt once
+  after the update (`sudo vesselstackctl reindex` repeats it). Verify with
+  `python3 tests/test_agent_doc_privacy.py`, which uses fictional data. To roll
+  back, restore the verified pre-update backup.
+
 ### 0.22.0
 
 #### Sign-in mode
