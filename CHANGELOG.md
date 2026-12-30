@@ -34,7 +34,7 @@ Semantic Versioning.
 - IP and MAC addresses and `*.ts.net` names are removed from all text a hosted
   service gets: your question, earlier turns, names, lookup results and document
   excerpts. Four numbers are kept as a version number only right after `version`
-  or `v`, and never when they are a local, loopback, link-local or
+  or `v`, and never when they are a private, loopback, link-local or
   shared carrier-grade NAT address (as Tailscale uses). So a version written another way, such as
   `firmware 2.14.3.1`, a state that holds only the number, or a four-part
   section or part number, can be removed too. An address written another way can

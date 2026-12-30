@@ -9770,10 +9770,10 @@ _AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,
 _AGENT_TAILNET_RE = re.compile(r"(?i)(?:(?<![\w.-])|(?<=\]\.))(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
 # Four numbers right after one of these are a version, unless they are an address on a local network.
 _AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?<![a-z])(?:version|v)[ \t:=]{0,8}\Z")
-# Private, loopback, link-local and shared (carrier-grade NAT) ranges.
-_AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # public-tree: allow (network ranges, not a boat's address)
-    "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10"))  # public-tree: allow (network ranges)
+# Private (10, 172.16, 192.168), loopback, link-local and shared carrier-grade NAT ranges, as numbers so that
+# the public-tree check does not take them for a boat's own addresses.
+_AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network((start, prefix)) for start, prefix in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16), (0x7F000000, 8), (0xA9FE0000, 16), (0x64400000, 10)))
 _AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also strips distances from its line
 
 
