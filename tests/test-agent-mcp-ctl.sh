@@ -139,7 +139,8 @@ if args[:2] == ["status", "--json"]:
 if args[:1] != ["serve"]:
     sys.exit(0)
 if args[1:] == ["status", "--json"]:
-    sys.stdout.write(open(path).read() if os.path.exists(path) else "{}")
+    # As the real CLI: null until something has been served.
+    sys.stdout.write(open(path).read() if os.path.exists(path) else "null")
     sys.exit(0)
 config = json.load(open(path)) if os.path.exists(path) else {}
 if "--bg" in args:
@@ -299,6 +300,12 @@ for inject in FAKE_FAIL=daemon-reload 'FAKE_FAIL=restart vesselstack-chat.servic
     fi
     assert_off "$inject"
 done
+# A Boat Chat that was stopped is stopped again.
+rm -f "$FAKE/active/vesselstack-chat.service"
+FAKE_FAIL='enable vesselstack-agent-mcp.service' refused agent-mcp enable
+said "Nothing was changed"
+[ ! -e "$FAKE/active/vesselstack-chat.service" ] || fail "a failed enable left Boat Chat running"
+: > "$FAKE/active/vesselstack-chat.service"
 echo "ok - rollback"
 
 # Enable, give an app a key, and use it against the real adapter.

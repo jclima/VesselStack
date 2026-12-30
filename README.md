@@ -867,7 +867,7 @@ sudo vesselstackctl agent-mcp disable
 - **Publishing.** Your tailnet only, `tailscale serve` on port 8791, never Funnel and never `tailscale serve reset`.
   If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
   `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
-  and says what is left if it cannot.
+  and says what is left if it cannot, including a Boat Chat that was not running before.
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
   backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
   mode stays on without a tailnet address: `status` then shows it as local only.

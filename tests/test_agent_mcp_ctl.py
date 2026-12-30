@@ -64,6 +64,7 @@ class Controller(unittest.TestCase):
     def test_only_exactly_our_handler_is_ours(self):
         self.assertEqual(self.state(OURS), "ours")
         self.assertEqual(self.state({}), "free")
+        self.assertEqual(self.state("null"), "free")
         self.assertEqual(self.state({"TCP": {"443": {"HTTPS": True}}}), "free")
         self.assertEqual(self.state(OURS, ""), "tangled")
         self.assertEqual(self.state(OURS, "renamed.example-tailnet.ts.net:8791"), "tangled")
