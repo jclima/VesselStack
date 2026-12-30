@@ -218,7 +218,8 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   everything.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
-  `python3 tests/test_agent_doc_privacy.py`, which uses fictional data. To roll
+  `python3 tests/test_agent_doc_privacy.py` and
+  `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 
 ### 0.22.0
