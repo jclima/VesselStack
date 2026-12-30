@@ -57,6 +57,36 @@ restore, then delete that automation in Home Assistant.
     [Rollback](docs/UPDATING.md#rollback).
   - **Rollback:** revert this documentation change.
 
+### Security: the proposal store is no longer opened as root
+
+`vesselstackctl agent-write`, restore, rollback and the installer read and
+changed the write service's proposal store as root, in a folder that the write
+service's own account can write. Someone who already had control of that account
+could make root delete or change a file outside the folder. 0.21.1 has this too,
+through `agent-write forget`. Those commands now read and change the live store
+as the account that owns the folder, and do not follow a link there. A restore
+or rollback still copies and renames the store as root, and handles the copy
+from the backup after checking it. None of this makes the store trustworthy if
+that account is taken over. Exit codes are unchanged.
+
+**Operational impact:**
+
+- A store that is a link, or that the write service's own account cannot read,
+  now counts as unreadable.
+- If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore
+  says so and changes nothing. Keep that folder on the `/var/lib` filesystem.
+- A restore stops, with nothing moved, when the store is a folder or another
+  thing that is not a file.
+- A backed-up store that holds anything VesselStack did not create, or in which
+  a heater does not stay latched, is set aside as damaged.
+
+**Verify:** run `tests/test-agent-write-linux.sh` as root in a disposable Linux
+container; it checks the account and the link handling. `tests/test-lifecycle.sh`,
+also as root in a disposable one that may mount, checks the refusal for a mount.
+`sudo vesselstackctl doctor` only checks that the service runs.
+**Rollback:** restore the verified pre-update backup. The older release has the
+problem again.
+
 ## 0.21.1 - 2026-12-29
 
 ### Fixed

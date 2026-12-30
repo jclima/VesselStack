@@ -261,4 +261,167 @@ finally:
 print("%d failure(s)" % len(failures))
 sys.exit(1 if failures else 0)
 PY
+
+# `vesselstackctl agent-write` runs aw_admin.py as root on a folder the service user owns. Nothing in that folder
+# may make root delete, change or read a file for it.
+cp "$ROOT/tests/fixtures/hot_journal.py" "$WORK/app/"
+chmod 0644 "$WORK/app/hot_journal.py"
+PYTHONDONTWRITEBYTECODE=1 WORK="$WORK" SERVICE="$SERVICE" python3 -B - <<'PY'
+import os
+import pwd
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+
+WORK = os.environ["WORK"]
+sys.path.insert(0, WORK + "/app")
+import aw_admin
+import aw_store
+
+SERVICE = pwd.getpwnam(os.environ["SERVICE"])
+STATE, ELSEWHERE = WORK + "/guarded", WORK + "/elsewhere"
+DB = STATE + "/proposals.sqlite"
+HEATER = "switch.cabin_heater"
+failures = []
+
+
+def check(what, good, detail=""):
+    print("%s %s" % ("ok  " if good else "FAIL", what) + ("" if good else "  " + str(detail)[:300]))
+    if not good:
+        failures.append(what)
+
+
+def own(path):
+    os.chown(path, SERVICE.pw_uid, SERVICE.pw_gid, follow_symlinks=False)
+
+
+def fresh(source=None):
+    shutil.rmtree(STATE, ignore_errors=True)
+    os.mkdir(STATE, 0o700)
+    own(STATE)
+    if source:
+        shutil.copyfile(source, DB)
+        os.chmod(DB, 0o600)
+        own(DB)
+
+
+def admin(command, *args):
+    done = subprocess.run([sys.executable, "-I", "-B", WORK + "/app/aw_admin.py", command, "--db", DB, *args],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=200)
+    return done.returncode, done.stdout, done.stderr
+
+
+# A store with one applied heater row.
+os.mkdir(ELSEWHERE, 0o755)
+master = ELSEWHERE + "/master.sqlite"
+store = aw_store.Store(master)
+ident = store.add_pending({"target_entity": HEATER, "target_kind": "heater"}, {"fixed": []}, {}, {}, 0)["id"]
+store.transition(ident, "pending", "approved")
+store.transition(ident, "approved", "applied")
+store.close()
+
+
+def plant(victim):
+    """A journal that names `victim` as its super-journal: SQLite deletes that file when it opens the store."""
+    with open(victim, "w") as handle:
+        handle.write("a root file that has nothing to do with the store\n")
+    with open(DB, "rb") as handle:
+        page = struct.unpack(">H", handle.read(18)[16:])[0]
+    magic, name = bytes.fromhex("d9d505f920a163d7"), victim.encode()
+    head = magic + struct.pack(">IIIII", 0, 0, os.path.getsize(DB) // page, 512, page)
+    tail = struct.pack(">I", 0x40000000 // page + 1) + name + struct.pack(">II", len(name), sum(name)) + magic
+    with open(DB + "-journal", "wb") as handle:
+        handle.write(head.ljust(512, b"\0") + tail)
+    own(DB + "-journal")
+
+
+# Says whether this SQLite can be used that way at all: if not, only the checks below the loop prove the drop.
+fresh(master)
+plant(ELSEWHERE + "/probe")
+try:
+    probe = sqlite3.connect(DB)
+    probe.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    probe.close()
+except sqlite3.Error:
+    pass
+print("note: SQLite %s %s a file named by a planted journal" % (
+    sqlite3.sqlite_version, "keeps" if os.path.exists(ELSEWHERE + "/probe") else "DELETES"))
+
+forget = ("--url", "http://127.0.0.1:1", "--token-file", WORK + "/nowhere", "--statement")
+for label, command, args in (
+        ("recover", "recover", ()), ("heaters", "heaters", ()), ("unconfirmed", "unconfirmed", ()),
+        ("installed", "installed", ()), ("stays", "stays", ()),
+        ("forget ID", "forget", forget + (aw_admin.statement(HEATER), "--id", ident)),
+        ("forget --damaged-store", "forget", forget + (aw_admin.DAMAGED_STATEMENT, "--damaged-store")),
+        ("restore-prepare", "restore-prepare", ())):
+    fresh(master)
+    victim = ELSEWHERE + "/victim-" + label.replace(" ", "")
+    plant(victim)
+    result = admin(command, *args)
+    check("%s leaves a root file named by a planted journal (exit %d)" % (label, result[0]), os.path.exists(victim),
+          result)
+
+# A staged restore tree is root's own and is worked on as root: a journal there is set aside, never opened.
+fresh(master)
+victim = ELSEWHERE + "/victim-staged"
+plant(victim)
+os.chown(STATE, 0, 0)
+result = admin("restore-prepare")
+check("restore-prepare in a folder of root's leaves a root file named by a planted journal (exit %d)" % result[0],
+      result[0] == 0 and os.path.exists(victim), result)
+
+# Independent of the SQLite version: the store is opened as its owner, so a root-only one cannot be read.
+fresh(master)
+os.chown(DB, 0, 0)
+result = admin("installed")
+check("a store only root can read is not read", result[0] == 20 and "cannot be read" in result[2], result)
+
+fresh(master)
+result = admin("installed")
+check("the service's store is read", result[:2] == (0, "heaters=1 other=0 unfinished=0\n"), result)
+result = admin("heaters")
+check("the heater is listed", result[:2] == (0, "%s %s\n" % (ident, HEATER)), result)
+
+fresh()
+os.symlink(master, DB)
+result = admin("heaters")
+check("a linked store is not followed", result[0] == 20 and not result[1], result)
+
+# A journal a killed service really left is still rolled back.
+fresh(master)
+
+
+def become():
+    os.setgroups([])
+    os.setgid(SERVICE.pw_gid)
+    os.setuid(SERVICE.pw_uid)
+
+
+subprocess.run([sys.executable, "-B", "-c", "import sqlite3,sys; sys.path.insert(0,sys.argv[2]); import hot_journal\n"
+                "c=sqlite3.connect(sys.argv[1]); hot_journal.fill(c); c.commit(); c.close()", DB, WORK + "/app"],
+               preexec_fn=become, check=True)
+subprocess.run([sys.executable, "-B", WORK + "/app/hot_journal.py", DB, "UPDATE proposals SET result='half'"],
+               preexec_fn=become)
+check("a killed writer left a hot journal", os.path.getsize(DB + "-journal") > 0)
+result = admin("recover")
+rows = sqlite3.connect(DB).execute("SELECT result FROM proposals").fetchall()
+check("it is rolled back and the store stays the service's", result[0] == 0 and rows == [("",)]
+      and not os.path.lexists(DB + "-journal") and os.stat(DB).st_uid == SERVICE.pw_uid, (result, rows))
+
+result = admin("forget", *forget, aw_admin.statement(HEATER), "--id", ident)
+check("forget records the owner's statement", result[0] == 0 and "Recorded" in result[1]
+      and os.stat(DB).st_uid == SERVICE.pw_uid, result)
+os.chown(DB, 0, 0)
+with open(DB, "r+b") as handle:
+    handle.truncate(100)
+own(DB)
+result = admin("forget", *forget, aw_admin.DAMAGED_STATEMENT, "--damaged-store")
+check("a damaged store is set aside", result[0] == 0 and not os.path.lexists(DB)
+      and any(name.startswith("proposals.sqlite.damaged-") for name in os.listdir(STATE)), result)
+
+print("%d failure(s)" % len(failures))
+sys.exit(1 if failures else 0)
+PY
 echo "agent-write Linux test passed"

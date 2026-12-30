@@ -2531,6 +2531,29 @@ ln -s ../vesselstack-alerts.timer "$SYSTEM_ROOT/etc/systemd/system/timers.target
 ln -s ../vesselstack-custom.service "$SYSTEM_ROOT/etc/systemd/system/timers.target.wants/vesselstack-custom.service"
 install -d -m 0755 "$SYSTEM_ROOT/var/lib/vesselstack"
 : > "$FAKE_BIN/calls.log"
+# A proposal store folder that is its own mount (here a bind mount of the same disk) could not be written back:
+# the restore says so before it stops or moves anything.
+store_dir="$SYSTEM_ROOT/var/lib/vesselstack-agent-write"
+[ ! -e "$store_dir" ] || { echo "the store folder already exists; this check would not be a clean one" >&2; exit 1; }
+install -d -m 0700 "$store_dir"
+mount --bind "$store_dir" "$store_dir"
+trees_before=$(sha256sum "$APP_ROOT/config/vesselstack.env" "$DATA_ROOT/state.txt")
+: > "$FAKE_BIN/calls.log"
+mounted_rc=0
+run_ctl restore "$archive" --yes >"$TEST_ROOT/mounted.out" 2>&1 || mounted_rc=$?
+left=$(find "$store_dir" "$SYSTEM_ROOT/var/lib" -maxdepth 1 -name '.restore-probe*')
+umount "$store_dir"
+rmdir "$store_dir"
+[ "$mounted_rc" -ne 0 ] || { echo 'restore went on with a mounted store folder' >&2; exit 1; }
+grep -q '^Refusing to restore: a file cannot be renamed .*Nothing was changed' "$TEST_ROOT/mounted.out" || {
+    cat "$TEST_ROOT/mounted.out" >&2; exit 1; }
+[ ! -e "$SYSTEM_ROOT/var/lib/vesselstack/restore/current" ] || { echo 'a journal was left' >&2; exit 1; }
+[ "$trees_before" = "$(sha256sum "$APP_ROOT/config/vesselstack.env" "$DATA_ROOT/state.txt")" ]
+if grep -Eq '^systemctl (stop|start|disable)|^docker compose .* (stop|down|up)' "$FAKE_BIN/calls.log"; then
+    echo 'the refused restore touched services' >&2; exit 1
+fi
+[ -z "$left" ] || { echo "the probe left: $left" >&2; exit 1; }
+
 restore_output=$(run_ctl restore "$archive" --yes)
 grep -q 'Restore completed' <<<"$restore_output"
 grep -qx 'Turned off because the restored version does not have them:' <<<"$restore_output" || {

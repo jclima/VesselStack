@@ -1988,7 +1988,7 @@ agent_write_stop() {
         systemctl stop vesselstack-agent-write.service
         status=$(systemctl show --property=ExecMainStatus --value vesselstack-agent-write.service 2>/dev/null) || true
     fi
-    [ -e "$store" ] || return 0
+    [ -e "$store" ] || [ -L "$store" ] || return 0
     if ! heaters=$(python3 -I -B "$SCRIPT_DIR/agent-write/aw_admin.py" heaters --db "$store") \
         || ! unconfirmed=$(python3 -I -B "$SCRIPT_DIR/agent-write/aw_admin.py" unconfirmed --db "$store"); then
         echo "WARNING: it is not known whether a heater is off. Check every heater, and switch it off at the breaker." >&2
