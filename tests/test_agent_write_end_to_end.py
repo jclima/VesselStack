@@ -34,6 +34,11 @@ sys.exit(aw_server.run(__import__("os").environ, peer_uid=lambda _c: int(open(sy
 
 class EndToEnd(unittest.TestCase):
     def setUp(self):
+        # Another test loads a second copy of app.py, which takes over the registry: register this copy's tools.
+        saved = (dict(agent_tools._TOOLS), agent_tools._POLICY)
+        self.addCleanup(self.restore_tools, saved)
+        agent_tools.reset_for_tests()
+        app.register_agent_tools()
         short = tempfile.mkdtemp(prefix="vse2", dir="/tmp")  # Unix socket paths are limited to about 104 bytes
         self.addCleanup(shutil.rmtree, short, True)
         self.socket_path = os.path.join(short, "w.sock")
@@ -64,9 +69,13 @@ class EndToEnd(unittest.TestCase):
             time.sleep(0.05)
         self.assertIsNone(process.poll(), "the write service did not start")
 
+    @staticmethod
+    def restore_tools(saved):
+        agent_tools.reset_for_tests()
+        agent_tools._TOOLS.update(saved[0])
+        agent_tools._POLICY = saved[1]
+
     def propose(self):
-        if not any(tool.name == "propose_automation" for tool in agent_tools.tools()):
-            app.register_agent_tools()
         client = agent_write_client.Client(self.socket_path, owner_uids={os.getuid()})
         caller = agent_tools.Caller(mode="m1", cloud=False, share_identity=False, propose=True,
                                     message="turn on my heater below 40F")
