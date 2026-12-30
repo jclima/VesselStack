@@ -9844,7 +9844,7 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
         raise agent_tools.ToolUnavailable(_AGENT_SEED_UNAVAILABLE)
     payload = dict(args)
     _proposal_entities(payload, caller)
-    label = f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat"
+    label = caller.origin or (f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat")
 
     def failed(outcome: str, message: str) -> Exception:
         proposals.append({"outcome": outcome, "message": message})
@@ -10805,6 +10805,59 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._connection_slots.release()
 
 
+# Boat tools for an AI app on the owner's own computer.  agent_tools_socket holds the protocol and the
+# limits; this section says what Boat Chat knows.
+
+def _agent_outside_blocked() -> bool:
+    """The same gate as the HTTP API's, but closed when there is no way to tell."""
+    return vsauth is None or bool(vsauth.strict_signout_pending(REPO_ROOT))
+
+
+@contextlib.contextmanager
+def _agent_outside_scope(aliases: dict[str, str], proposals: list | None, deadline: float) -> Any:
+    """What one connected-app tool call runs inside.  It carries that client's aliases, no owner words,
+    so every value of a proposal is marked as not given, and ends its reads by the call's deadline."""
+    reads = _HTTP_GET_END.set(deadline)
+    posts = _HTTP_DEADLINE.set(deadline)
+    try:
+        # One equipment profile for the call.  The seed scope starts an empty alias map, so the client's goes in after.
+        with profile_runtime.scope(), _agent_seed_scope():
+            tokens = [(variable, variable.set(value)) for variable, value in (
+                (_AGENT_ALIASES, aliases), (_AGENT_PROPOSALS, proposals), (_AGENT_OWNER_TEXTS, []))]
+            try:
+                yield
+            finally:
+                for variable, token in reversed(tokens):
+                    variable.reset(token)
+    finally:
+        _HTTP_DEADLINE.reset(posts)
+        _HTTP_GET_END.reset(reads)
+
+
+def _agent_outside_hooks() -> Any:
+    import agent_tools_socket
+
+    return agent_tools_socket.Hooks(
+        blocked=_agent_outside_blocked,
+        lookups_on=lambda: agent_tools_mode() != "off",
+        share_identity=share_identity_enabled,
+        can_write=lambda: _agent_write_health() is not None,
+        scope=_agent_outside_scope)
+
+
+def start_agent_tools_socket() -> Any:
+    """Off unless the root-managed configuration says otherwise: not a Settings-page key.  Never raises."""
+    if os.environ.get("BOAT_CHAT_AGENT_MCP") not in ("read", "propose"):
+        return None
+    try:
+        import agent_tools_socket
+
+        return agent_tools_socket.start(_agent_outside_hooks())
+    except Exception:
+        print("Boat tools socket not started. Boat Chat continues without it.", file=sys.stderr, flush=True)
+        return None
+
+
 register_agent_tools()
 
 def main() -> None:
@@ -10813,6 +10866,7 @@ def main() -> None:
     owner_store.startup()  # before any request can open the older database
     server = BoundedThreadingHTTPServer((host, port), BoatChatHandler)
     print(f"Boat Chat listening on http://{host}:{port}")
+    start_agent_tools_socket()
     server.serve_forever()
 
 
