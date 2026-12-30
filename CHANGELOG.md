@@ -21,6 +21,9 @@ No unreleased changes.
   off. One you edited in Home Assistant is kept and its switch is held off.
 - Heater approvals stay off by default. None of this was tested on a real heater,
   Home Assistant installation or Pi.
+- 0.21.2 adds an optional inline Home Assistant Boat Chat custom component.
+  It provides a sidebar panel for the existing service, with the same access
+  code, retention, approval and data-sharing rules as ordinary Boat Chat.
 
 ### Security: the proposal store is no longer opened as root
 

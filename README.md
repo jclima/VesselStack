@@ -148,6 +148,14 @@ editable and is sent only after you press **Ask**. If Boat Chat is unavailable,
 the panel takes you to **Apps → Installed** instead. No typed question, reading
 or raw status text is sent by the Control Panel.
 
+### Optional inline Home Assistant Boat Chat
+
+Version 0.21.2 includes an optional Home Assistant custom component. It adds a
+sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
+by default and does not change normal Boat Chat retention, approvals or data
+sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
+for safe copy, configuration, access-code and rollback steps.
+
 ### Installing away from the internet
 
 The same phone dock clearance applies in an embedded Home Assistant view and on a short viewport.

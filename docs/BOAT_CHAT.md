@@ -123,7 +123,7 @@ Pairing links, rotation, throttle and the other sign-in details that apply to bo
 
 The Control Panel can open Boat Chat directly from a status issue. It translates the issue label to a fixed topic code such as `battery`, `fuel`, `engine`, `wind`, `depth`, `generator`, `water` or `speed`; no telemetry, secret, or owner-entered text is placed in the URL. Boat Chat uses that code to prefill an editable question. Review it and press **Ask** when ready.
 
-On a phone, use the **Home**, **Ask** and **More** navigation at the bottom. **Overview**, trips, settings and Home Assistant embedded support remain available. Common follow-ups include **What changed overnight?**, **Why did it drop?** and **When was the last full charge?**.
+On a phone, use the **Home**, **Ask** and **More** navigation at the bottom. **Overview**, trips and settings remain available. Common follow-ups include **What changed overnight?**, **Why did it drop?** and **When was the last full charge?**.
 
 **Operational impact:** direct launch still requires the existing Boat Chat access and secure-network checks. A missing or unavailable app leaves you in the Control Panel so you can repair or start it.
 
@@ -288,7 +288,8 @@ in `X-Boat-Chat-Token` on the same request. Without the right header the server 
 ## Setup and operations
 
 Boat Chat rejects oversized or malformed API requests and sends defensive
-browser headers while remaining embeddable in the Home Assistant dashboard.
+browser headers. The optional Home Assistant panel is a custom component that
+opens Boat Chat; it is not an iframe or a general embedded-dashboard feature.
 It also provides deterministic time-window and signal planning, durable local
 sessions, answer feedback, selectable response modes, chart-ready evidence,
 relative AIS context, recent-trip insights, and a local maintenance tracker.
@@ -337,6 +338,98 @@ trusted installation can opt out by adding `BOAT_CHAT_ALLOW_OPEN=true` to
 `config/boat-chat.env`; this key is deliberately not editable from the Settings
 page. `BOAT_CHAT_REQUIRE_ACCESS_TOKEN` is retired and does not disable
 protection.
+
+### Inline Home Assistant Boat Chat
+
+Version 0.21.2 includes an optional Home Assistant custom component. It adds a
+**Boat Chat** item to the Home Assistant sidebar and opens the existing Boat
+Chat service in a panel. It does not create a second chat service, change
+ordinary Boat Chat retention, add approvals, or change what data Boat Chat
+shares. The panel requires Home Assistant authentication and the Boat Chat
+access code. Enter the Boat Chat access code, never the admin code. Keep the
+default `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an
+untrusted Home Assistant instance.
+
+The service must remain reachable only through the secure HTTPS gateway or from
+the loopback address. The default is port `8765` on the Home Assistant host
+network, and the component always proxies to `127.0.0.1`. Do not expose
+port `8765` on the boat LAN or the internet. The host-network requirement means
+that `127.0.0.1` is the boat computer where Home Assistant runs, not a separate
+container network namespace.
+
+#### Install the component
+
+Copy the whole `ha-setup/custom_components/vesselstack_boat_chat` folder from
+the matching VesselStack release. On the standard Pi installation the source
+is `/opt/vesselstack/ha-setup/custom_components/vesselstack_boat_chat` and the
+Home Assistant data directory is `/opt/vesselstack-data/homeassistant`, mounted
+as `/config` in the Home Assistant container. Do not copy individual files into
+an existing component, clobber a folder owned by another package, or run a broad
+root copy from an unknown working directory. Refuse the copy if the destination
+already exists:
+
+```bash
+COMPONENT_DIR=/opt/vesselstack/ha-setup/custom_components/vesselstack_boat_chat
+test -f "$COMPONENT_DIR/manifest.json" && test -f "$COMPONENT_DIR/panel.js" && \
+sudo docker exec vesselstack-homeassistant mkdir -p /config/custom_components && \
+sudo docker exec vesselstack-homeassistant test ! -e /config/custom_components/vesselstack_boat_chat && \
+sudo docker exec vesselstack-homeassistant mkdir /config/custom_components/vesselstack_boat_chat && \
+sudo docker cp "$COMPONENT_DIR/." vesselstack-homeassistant:/config/custom_components/vesselstack_boat_chat/
+```
+
+If the destination exists, stop and compare the two complete folders. This
+release's component must not be merged over a different custom component. A
+known pilot package may already register the sidebar as `boat-chat`; disable
+and remove that old package first, then confirm its folder is gone before
+installing `vesselstack_boat_chat`.
+
+Add this top-level block to Home Assistant's `configuration.yaml` without
+editing a VesselStack-managed block:
+
+```yaml
+vesselstack_boat_chat:
+  port: 8765
+```
+
+Use Home Assistant's **Check configuration** action before restarting. Confirm
+every heater is off, or switch it off at the breaker, before a Home Assistant
+restart. Then use the normal Home Assistant **Restart** action. Do not use an
+unattended restart while a heater's state is unknown.
+
+After Home Assistant returns, sign in to Home Assistant, open the **Boat Chat**
+sidebar item and enter the Boat Chat access code. **Lock** clears the code and
+conversation from the panel; leaving the panel also clears them. A normal Boat
+Chat session remains subject to the ordinary retention and access rules; the
+panel does not grant admin access.
+
+**Verify:** confirm the sidebar item opens the existing Boat Chat service, ask a
+read-only question, and check the automatically shown **Readings used** details
+and observation times. Confirm the panel uses HTTPS through the secure
+gateway, or loopback only, and that `ss -ltn` does not show port `8765` on a
+public or boat-LAN address. Check Home Assistant logs for a successful custom
+component load.
+
+**Update:** this is a manual refresh. Before copying a new release, move the
+original complete folder out of `custom_components` to a dated location under
+`/opt/vesselstack-data/homeassistant` and confirm the destination is absent. For
+example, choose a name that does not already exist, then run:
+
+```bash
+OLD=/opt/vesselstack-data/homeassistant/custom_components/vesselstack_boat_chat
+NEW=/opt/vesselstack-data/homeassistant/vesselstack_boat_chat.previous-YYYYMMDD
+test -d "$OLD" && test ! -e "$NEW" && sudo mv -- "$OLD" "$NEW"
+```
+Then copy the complete folder from the new release using the conflict check
+above, run **Check configuration**, confirm heaters are off, and restart Home
+Assistant. Do not overwrite a changed file in place or mix files from two
+releases.
+
+**Rollback:** stop using the sidebar, remove the `vesselstack_boat_chat:` block
+and the complete `/config/custom_components/vesselstack_boat_chat` folder, then
+run **Check configuration** and restart Home Assistant after confirming heaters
+are off. Reinstall the previously verified complete folder only if its release
+is still supported. Removing the panel does not delete Boat Chat sessions or
+ordinary Boat Chat data.
 
 ### Signal K security
 

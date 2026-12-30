@@ -126,9 +126,17 @@ unmounted mount folder empty.
 
 ### Upgrading to 0.21.2
 
-0.21.2 adds heater safety for approved changes and stops reading and changing
-the write service's live proposal store as root. It adds no setting, port or
-service. Heater approvals stay off by default.
+0.21.2 adds an optional inline Home Assistant Boat Chat panel, heater safety for approved changes and stops reading and changing
+the write service's live proposal store as root. The VesselStack updater adds
+no managed setting, port or service. Heater approvals stay off by default.
+
+The inline panel is not installed or refreshed by the VesselStack updater. If
+you use it, follow the [manual component install, verification and rollback
+guide](BOAT_CHAT.md#inline-home-assistant-boat-chat). After each release, copy
+the complete matching folder only when its destination is absent, validate
+Home Assistant configuration, confirm heaters are off, and restart Home
+Assistant safely. Do not replace a conflicting `boat-chat` pilot package or
+edit a VesselStack-managed configuration block.
 
 - **Before.** Run `sudo vesselstackctl backup`, then verify the archive with
   `sudo vesselstackctl verify-backup ARCHIVE`. Keep the archive available for
