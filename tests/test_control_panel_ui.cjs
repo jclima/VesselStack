@@ -3568,6 +3568,63 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(text('#ac-active'), /This heater is not allowed, so VesselStack keeps it off\. Allow it under Allowed heaters, or remove this automation\./);
     await load(overview({ proposals: [{ ...row, heater_allowed: true }] }));
     assert.doesNotMatch(text('#ac-active'), /not allowed/);
+    // Held does not mean off: edited, unconfirmed and unseen heaters are to be checked, and none "runs".
+    for (const [extra, words, alarm] of [
+      [{ result: 'edited' }, /changed in Home Assistant\. Check the heater now\. Delete the automation in Home Assistant, then remove it here\./],
+      [{ guard: { off_failed: true } }, /This heater is not allowed\. Check the heater now\./, /Switch it off at the breaker/],
+      [{ guard: { guard_note: 'lost' } }, /This heater is not allowed\. Check the heater now\./, /cannot see this heater/]]) {
+      await start(overview({ proposals: [{ ...row, ...extra }] }));
+      assert.match(text('#ac-active'), words);
+      assert.doesNotMatch(text('#ac-active'), /keeps it off|Running in Home Assistant/);
+      if (alarm) assert.match(text('#ac-active'), alarm);
+    }
+    await start(overview({ proposals: [row] }));
+    assert.match(text('#ac-active'), /installed in Home Assistant, but this heater is not permitted to run/);
+    assert.doesNotMatch(text('#ac-active'), /Running in Home Assistant/);
+
+    // No reply from the boat computer is not a failure: both ways the result is unknown.
+    const dropped = () => Promise.reject(new TypeError('Failed to fetch'));
+    for (const broken of [dropped, () => bad(502, {}), () => ({ ok: true, json: async () => null })]) {
+      const normal = fetchImpl;
+      found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+      await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll(); secret().value = 'x';
+      fetchImpl = async (path, options) => (path.endsWith('/allow-heater') ? broken() : normal(path, options));
+      await submit();
+      assert.match(text('#ah-alert'), /not known whether the heater is allowed/);
+      assert.equal(node('#ah-form').hidden, true);
+      assert.match(text('#ah-list'), /may still be allowed/);
+      assert.ok(press('Stop allowing'));
+      fetchImpl = normal;
+      await start(overview({ heaters: list([entry()]) }));
+      press('Stop allowing').onclick();
+      next = overview();  // by the next read it has gone from the list
+      fetchImpl = async (path, options) => (path.endsWith('/disallow-heater') ? broken() : normal(path, options));
+      await press('Stop allowing').onclick();
+      assert.match(text('#ah-alert'), /not known whether the heater is still allowed\..*Check the heater now\./);
+      fetchImpl = normal;
+    }
+    // The boat computer unreachable altogether: stopping is still offered for what was asked to be allowed.
+    found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
+    await start(overview()); await node('#ah-add').onclick(); choose('switch.cabin'); tickAll();
+    const normal = fetchImpl;
+    fetchImpl = dropped;
+    await submit();
+    assert.ok(press('Stop allowing'));
+    fetchImpl = normal;
+
+    // A poll that rebuilds a card leaves the keyboard on the same button.
+    await start(overview({ heaters: list([entry({ waiting: true })]) }));
+    press('Stop allowing').onclick();
+    const before = press('Keep it allowed');
+    context.document.activeElement = before;
+    let focusedNode = null;
+    const create = context.document.createElement;
+    context.document.createElement = (tag) => { const made = create(tag); made.focus = () => { focusedNode = made; }; return made; };
+    await load(overview({ heaters: list([entry()]) }));
+    context.document.createElement = create;
+    context.document.activeElement = { dataset: {} };
+    assert.notEqual(press('Keep it allowed'), before, 'the card was rebuilt');
+    assert.equal(focusedNode, press('Keep it allowed'));
     assert.doesNotMatch(appSource + html, /LIMITED_LOADS|limited_loads|Heater approvals are off/);
     assert.match(html, /id="ah-status"[^>]*role="status"/);
     assert.match(html, /id="ah-alert" role="alert"/);

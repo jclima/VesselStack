@@ -109,6 +109,10 @@ LIST_UNSAVED = ("A change to the allowed heaters could not be saved on the boat 
                 "restarts, the list may be different. Check the disk.")
 NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack keeps it off. Allow "
                     "the heater, or remove the automation.")
+NOT_ALLOWED_CHECK = ("An automation exists for a heater that is not allowed: %s. Check the heater now. Allow the "
+                     "heater, or remove the automation.")
+NOT_ALLOWED_EDITED = ("An automation exists for a heater that is not allowed: %s. It was changed in Home Assistant. "
+                      "Check the heater now. Delete it in Home Assistant, then remove it here.")
 _NAMES = {}  # switch: the name last shown, so that stopping never waits to look one up
 
 CTL_TOKEN = {
@@ -352,6 +356,15 @@ def _automations_known(health):
     return not (isinstance(guard, dict) and guard.get("store") == "error")
 
 
+def _not_allowed_line(row):
+    """It says the heater is kept off only where nothing suggests otherwise."""
+    guard = row.get("guard") if isinstance(row.get("guard"), dict) else {}
+    if row.get("result") == "edited":
+        return NOT_ALLOWED_EDITED % row["target_entity"]
+    unsure = guard.get("off_failed") or guard.get("guard_note") == "lost"
+    return (NOT_ALLOWED_CHECK if unsure else NOT_ALLOWED_RUNS) % row["target_entity"]
+
+
 def overview(path, ctl, env):
     status = ctl_status(ctl, env)
     health, proposals, complete, shortened, reach = None, [], False, False, None
@@ -384,7 +397,7 @@ def overview(path, ctl, env):
         heaters["automations_known"] = _automations_known(health)
     problems = _problems(state, status, health, complete, shortened) + listed
     if state == "running":
-        problems += [{"level": "warning", "text": NOT_ALLOWED_RUNS % row["target_entity"]} for row in proposals
+        problems += [{"level": "warning", "text": _not_allowed_line(row)} for row in proposals
                      if row.get("target_kind") == "heater" and row.get("status") in GUARDED
                      and row.get("heater_allowed") is False]
     return {"service": dict(status, state=state, health=health), "proposals": proposals, "complete": complete,

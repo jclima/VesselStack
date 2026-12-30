@@ -387,6 +387,17 @@ class OverviewTests(Heaters, base.PanelCase):
             self.service.records = [row]
             self.assertNotIn("not allowed", self.texts(self.overview()), row["status"])
 
+    def test_problem_lines_do_not_call_an_unconfirmed_or_edited_heater_off(self):
+        guard = base.record()["guard"]
+        for extra, words in (({"result": "edited"}, "Delete it in Home Assistant, then remove it here."),
+                             ({"guard": dict(guard, off_failed=1)}, "Check the heater now."),
+                             ({"guard": dict(guard, guard_note="lost")}, "Check the heater now.")):
+            self.service.records = [base.record(status="applied", heater_allowed=False, **extra)]
+            said = self.texts(self.overview())
+            self.assertIn("not allowed: switch.example_heater.", said)
+            self.assertIn(words, said, extra)
+            self.assertNotIn("keeps it off", said, extra)
+
     def test_nothing_about_the_old_setting(self):
         self.service.health = dict(base.HEALTH, limited_loads="off")
         self.assertNotIn("LIMITED_LOADS", self.texts(self.overview()))
