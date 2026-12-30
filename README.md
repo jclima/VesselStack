@@ -962,7 +962,9 @@ sudo vesselstackctl agent-mcp disable
   `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and
   `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network (it includes the Control
   Panel routes against the real controller). It uses the real
-  controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet.
+  controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet. `tests/test-agent-mcp-linux.sh` runs the adapter, Boat
+  Chat and the change service under separate accounts with a stand-in Home Assistant and Signal K. CI runs both; the
+  unit's hardening has not been tried under a real systemd.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
   remove the handler with `sudo tailscale serve --https=8791 off` and the service with
   `sudo systemctl disable --now vesselstack-agent-mcp`.

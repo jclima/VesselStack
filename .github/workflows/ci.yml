@@ -143,6 +143,16 @@ jobs:
         run: tests/test-service-integration.sh
       - name: Verify agent write peer credentials on Linux
         run: sudo bash tests/test-agent-write-linux.sh
+      - name: Verify connected-app peer credentials on Linux
+        run: sudo bash tests/test-agent-mcp-linux.sh
+      - name: Verify the connected-apps controller in a disposable container
+        run: |
+          docker build -q -t vs-mcp-ctl - <<'EOT'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 curl
+          EOT
+          docker run --rm --network none -v "$PWD:/src:ro" vs-mcp-ctl bash /src/tests/test-agent-mcp-ctl.sh | tee mcp-ctl.log
+          grep -q 'agent-mcp controller tests passed' mcp-ctl.log
       - name: Verify Mosquitto ACL and display accounts
         run: sudo tests/test-displays-mosquitto.sh
       - name: Verify the Mosquitto upgrade path (old container, reboot, recreate)
