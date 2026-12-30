@@ -26,7 +26,8 @@ import tempfile
 import threading
 import time
 
-STORE_DIR = "/var/lib/vesselstack/agent-mcp"
+# Not under /var/lib/vesselstack: where that folder was made by uutils install it is closed to the adapter.
+STORE_DIR = "/var/lib/vesselstack-agent-mcp-clients"
 STATE_DIR = "/var/lib/vesselstack-agent-mcp"
 STORE_NAME = "clients.json"
 HOSTS_NAME = "hosts"

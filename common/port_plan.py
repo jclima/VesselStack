@@ -86,6 +86,12 @@ def check(settings: dict[str, str], root: Path, app: str = "", warnings: list | 
     (another copy on another port) are added to ``warnings`` when it is given.
     ``repairing``: the installer is about to rewrite config/boat-chat.env (see load_effective_chat_endpoint)."""
     cfg = settings.copy()
+    if repairing:  # the installer keeps the installed connected-apps mode, whatever its input says
+        try:
+            installed = {row.key: row.value for row in env_file.load(root / "config" / "vesselstack.env")}
+        except (OSError, env_file.EnvFileError):
+            installed = {}
+        cfg["AGENT_MCP_MODE"] = installed.get("AGENT_MCP_MODE", "")
     chat = config_registry.load_effective_chat_endpoint(root, data=settings.get("VESSELSTACK_DATA"),
                                                         repairing=repairing)
     cfg.setdefault("BOAT_CHAT_PORT", str(chat["port"]))

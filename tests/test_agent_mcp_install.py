@@ -89,7 +89,10 @@ class Installed(unittest.TestCase):
 
     def test_a_reinstall_keeps_the_mode_the_apps_and_the_host_names(self):
         self.render()
-        store = self.dir / "var/lib/vesselstack/agent-mcp"
+        store = self.dir / "var/lib/vesselstack-agent-mcp-clients"
+        sys.path.insert(0, str(ROOT / "agent-mcp"))
+        import mcp_clients
+        self.assertEqual("/" + str(store.relative_to(self.dir)), mcp_clients.STORE_DIR)
         self.assertEqual(0o750, store.stat().st_mode & 0o777)
         (store / "clients.json").write_text("fictional list")
         (store / "hosts").write_text("boat.example.ts.net\n")
@@ -102,6 +105,16 @@ class Installed(unittest.TestCase):
     def test_the_installer_never_enables_or_starts_the_adapter(self):
         commands = "\n".join(line for line in INSTALL.splitlines() if 'echo "' not in line)
         self.assertEqual(["try-restart "], re.findall(r"systemctl ([^\n|&;]*?)vesselstack-agent-mcp", commands))
+
+    def test_boat_chats_own_settings_file_cannot_override_the_unit(self):
+        stale = self.dir / "boat-chat.env"
+        stale.write_text("BOAT_CHAT_AGENT_MCP=propose\n export BOAT_CHAT_AGENT_TOOLS_UIDS = 0\n"
+                         "BOAT_CHAT_AGENT_TOOLS_SOCKET=/tmp/x\nBOAT_CHAT_AGENT_TOOLS=read\n")
+        line = between('BOAT_CHAT_AGENT_(MCP|', 'BOAT_CHAT_AGENT_(MCP|')
+        if sys.platform == "darwin":  # BSD sed takes the suffix of -i as its own argument
+            line = line.replace("sed -i -E", "sed -i '' -E")
+        self.bash(line, boat_chat_temp=str(stale))
+        self.assertEqual("BOAT_CHAT_AGENT_TOOLS=read\n", stale.read_text())
 
     def test_the_account_has_its_own_group_and_no_other(self):
         line, = [line for line in INSTALL.splitlines() if "useradd" in line and "vesselstack-agent" in line]
@@ -157,6 +170,22 @@ class Ports(unittest.TestCase):
             with self.subTest(group=group), mock.patch.object(port_probe, "_listeners", return_value=listeners), \
                     mock.patch.object(port_probe, "_docker_list", return_value=[]):
                 self.assertEqual(expected, len(port_probe.inspect_ports(self.rows("read"), root)))
+
+    def test_the_installer_checks_the_installed_mode_not_its_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "config").mkdir()
+            (root / "config" / "vesselstack.env").write_text("AGENT_MCP_MODE=read\n")
+            listeners = [("127.0.0.1", 8791, "other", "/user.slice/other.scope", "/tmp")]
+            probe = port_plan.port_probe  # the "common." copy the plan itself uses
+            with mock.patch.object(probe, "_listeners", return_value=listeners), \
+                    mock.patch.object(probe, "_docker_list", return_value=[]):
+                for given, repairing, found in (("off", True, True), ("off", False, False)):
+                    rows = port_plan.check({"AGENT_MCP_MODE": given}, root, repairing=repairing)
+                    self.assertEqual(found, "agent-mcp" in {row["service"] for row in rows})
+                (root / "config" / "vesselstack.env").unlink()  # a new install: off, so the port is not asked for
+                rows = port_plan.check({"AGENT_MCP_MODE": "read"}, root, repairing=True)
+                self.assertNotIn("agent-mcp", {row["service"] for row in rows})
 
     def test_the_setting_is_registered_off(self):
         self.assertEqual("off", config_registry.SETTINGS["AGENT_MCP_MODE"].default)

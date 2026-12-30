@@ -855,9 +855,10 @@ Panel switch that turns it on, makes a client token or publishes it on your tail
 
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
   `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
-  group, and the folder `/var/lib/vesselstack/agent-mcp` for the list of connected apps. Nothing new is downloaded.
+  group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of connected apps. Nothing new is downloaded.
 - **Switch.** `AGENT_MCP_MODE` is `off`. The installer keeps the installed value, ignores the one in its input file,
-  and never enables the unit. A reinstall or update keeps the mode, the list of apps and the host names.
+  and never enables the unit. It removes the unit's socket settings from `config/boat-chat.env`, which would
+  otherwise override them. A reinstall or update keeps the mode, the list of apps and the host names.
 - **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
   lookups setting: the stricter of the two is checked on every request, so **Read** there means no proposals.
   Document search uses full text only and never loads the optional embedding model. InfluxDB queries end by the
@@ -868,9 +869,9 @@ Panel switch that turns it on, makes a client token or publishes it on your tail
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
 - **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
   `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
-- **Roll back.** Nothing to turn off. After going back to 0.22.0 the unused unit is skipped; remove it with
-  `sudo rm /etc/systemd/system/vesselstack-agent-mcp.service && sudo systemctl daemon-reload`. Uninstall does not
-  remove this unit or account yet.
+- **Roll back.** Nothing to turn off. An older installer leaves the unit and `agent-mcp/` in place, still not
+  enabled. Remove them with `sudo rm -r /opt/vesselstack/agent-mcp /etc/systemd/system/vesselstack-agent-mcp.service
+  && sudo systemctl daemon-reload`. Uninstall does not remove this unit or account yet.
 
 ## What it looks like
 

@@ -2959,6 +2959,9 @@ done
 # The mode line also in the other spellings the apps read (`export`, spaces): a leftover one reads as unreadable,
 # which would sign every device out at every install.
 sed -i -E "/^[[:space:]]*(export[[:space:]]+)?VESSELSTACK_ACCESS_MODE[[:space:]]*=/d" "$boat_chat_temp"
+# The chat unit reads this file after its own Environment= lines, so a leftover here would override them and could
+# open the connected-apps socket.
+sed -i -E "/^[[:space:]]*(export[[:space:]]+)?BOAT_CHAT_AGENT_(MCP|TOOLS_UIDS|TOOLS_SOCKET)[[:space:]]*=/d" "$boat_chat_temp"
 # systemd's EnvironmentFile ignores `export KEY=` lines, so these three are read with the project's parser and written
 # back as one plain line each. An address that cannot be used becomes 127.0.0.1, never the whole network.
 # chat_line_value KEY LINE: prints the value of one assignment line; fails when it cannot be used.
@@ -3207,12 +3210,11 @@ AGENT_MCP_UID=$(id -u vesselstack-agent 2>/dev/null) || AGENT_MCP_UID=
 agent_mcp_owner=()
 if [ -z "$SYSTEM_ROOT" ] && getent group vesselstack-agent >/dev/null; then
     agent_mcp_owner=(-o root -g vesselstack-agent)
-    # The folder above keeps whatever mode it has.
-    [ $((8#$(stat -c %a /var/lib/vesselstack) & 1)) -ne 0 ] ||
-        echo "WARN: /var/lib/vesselstack is closed to other users, so connected AI apps will not work." >&2
 fi
-# Only the folder: the list of connected apps and the host names in it are kept as they are.
-install -d -m 0750 ${agent_mcp_owner[@]+"${agent_mcp_owner[@]}"} "$SYSTEM_ROOT/var/lib/vesselstack/agent-mcp"
+# Only the folder: the list of connected apps and the host names in it are kept as they are. It is not under
+# /var/lib/vesselstack, which some installs have closed to other users. umask 022 for any parent made here.
+(umask 022 && install -d -m 0750 ${agent_mcp_owner[@]+"${agent_mcp_owner[@]}"} \
+    "$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp-clients")
 sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@VESSELSTACK_DATA@|$VESSELSTACK_DATA|g" \
     -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
