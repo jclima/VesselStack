@@ -4802,14 +4802,14 @@ function activeCard(row) {
   const held = notAllowed ? h("p", { class: "warn-text", text: heldText }) : null;
   const which = h("p", { class: "small", text: `Switch: ${row.target_name ? `${row.target_name} (${row.target_entity})` : row.target_entity}` });
   const wrongKindText = {
-    needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack is switching it off and removing it.",
+    needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack tries to switch it off and remove it while its write service can reach Home Assistant.",
     needs_heater_edited: "This rule acts on a temperature sensor but was not filed as a heater, and it was changed in Home Assistant. VesselStack leaves the automation and, while its write service can reach Home Assistant, tries to switch it off. Check the switch now. Delete the automation in Home Assistant, then remove it here.",
   }[row.result];
   const wrongKind = wrongKindText ? h("p", { class: "warn-text", text: wrongKindText }) : null;
   let line = AGENT_STATE_TEXT[row.status] || "Not running.";
   if (row.status === "applied" && row.applied_at) line = `Running in Home Assistant. Applied ${agentTime(row.applied_at)}.`;
   if (notAllowed && row.status === "applied") line = `The automation is installed in Home Assistant, but this heater is not permitted to run.`;
-  if (lost) line = "State not known. VesselStack keeps sending off.";
+  if (lost) line = "State not known. While its write service can reach Home Assistant, VesselStack tries to switch it off. Check the heater now.";
   const used = h("p", { class: "small muted" });
   const edited = row.result === "edited" ? h("p", { class: "warn-text", text: "It was changed in Home Assistant, so VesselStack left it alone. Delete it in Home Assistant, then remove it here again." }) : null;
   const heading = h("h3", { tabindex: "-1", text: row.name });

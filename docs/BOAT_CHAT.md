@@ -969,8 +969,9 @@ allowed, and you still approve each automation. Fuel-burning heaters are always
 refused. An allowed switch cannot have another kind of rule.
 
 VesselStack screens the switch's id and name when you allow it, when Boat Chat
-proposes and when you approve. Fuel names written as one word or spaced out, and
-common fuel-heater makes, are refused too. A name list cannot be complete, and
+proposes and when you approve. Fuel names written as one word or spaced out
+(also beside another single letter), and common fuel-heater makes, are refused
+too. A name list cannot be complete, and
 screening cannot prove what a switch powers. A refused switch that is not a
 heater, such as "Wood shop light", can be renamed (its name and entity id). A
 rename made later is not screened while the automation runs.
@@ -1016,7 +1017,7 @@ is rejected. If the panel gets no reply, check the list and check the heater.
 |---|---|---|
 | "is no longer allowed." | No automation was removed. **The heater was not switched off and may be on.** | Check the heater. |
 | "The heater is off and its automation was removed." | The switch was read `off`. | Nothing. |
-| "the heater did not confirm off" | The automation stays. VesselStack keeps sending off. | Switch it off at the breaker. Then remove the change. If the relay then has no power, use [`forget ID`](#when-an-automation-cannot-be-removed). |
+| "the heater did not confirm off" | The automation stays. While its write service can reach Home Assistant, VesselStack tries to switch it off. | Switch it off at the breaker. Then remove the change. If the relay then has no power, use [`forget ID`](#when-an-automation-cannot-be-removed). |
 | "Its automation was changed in Home Assistant" | VesselStack left it there and gives it no permit. | Check the heater. Delete the automation in Home Assistant, then remove it in **Changes**. |
 | "Home Assistant did not answer" | The automation may still be there, with no permit. While its write service can reach Home Assistant, VesselStack tries to switch the heater off. | Check the heater now. Look at **Changes** again later. |
 | "Its automation is being worked on" | It was not removed. It gets no permit. | Check the heater. Remove the automation in **Changes**. |
@@ -1117,9 +1118,10 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   it again.
 - **A heater that cannot be seen.** If it was on when last read and then reads
   neither on nor off for 3 minutes (renamed, removed, unplugged or Home Assistant
-  not answering), VesselStack keeps sending off, and says "VesselStack cannot see
-  this heater. It was last on. Check it now." in the Control Panel, the chat card
-  and, when Home Assistant takes it, a notification. An open panel shows and
+  not answering), VesselStack says "VesselStack cannot see this heater. It was
+  last on. Check it now." in the Control Panel, the chat card and, when Home
+  Assistant takes it, a notification. While its write service can reach Home
+  Assistant, it tries to switch the heater off. An open panel shows and
   clears this without a reload. When the heater is seen again, the service takes
   the notification back.
 - **If you cut its power at the breaker and the relay has none**, it cannot read
@@ -1141,9 +1143,9 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
 
 - A rule on a temperature sensor that was not filed as a heater is removed. Its
   switch is turned off first, and nothing is deleted until the switch reads
-  `off`. Until then the automation and the change stay, VesselStack keeps
-  sending off, a Home Assistant notification names the switch (again every 15
-  minutes), the card shows it in red, and Stop, Restart and updates are held as
+  `off`. Until then the automation and the change stay, VesselStack tries to
+  switch it off while its write service can reach Home Assistant, a Home
+  Assistant notification names the switch (again every 15 minutes), the card shows it in red, and Stop, Restart and updates are held as
   for a heater. Switch it off at the breaker. The removal finishes by itself
   once the switch reads `off`. If the relay then has no power, or you turned
   changes off, use `forget ID`. The tick covers one action only. Turning changes

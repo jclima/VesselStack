@@ -9918,8 +9918,9 @@ def _register_proposal_tools() -> None:
             "when_sensor_unavailable": {"type": "string", "enum": ["turn_off", "leave", "notify"],
                                         "description": "A heater is always turn_off."},
             "max_on_minutes": {"type": "integer", "minimum": 1, "maximum": 1440,
-                               "description": "Required for a heater, not allowed otherwise: the longest run before "
-                                              "it stays off. Never invent it: ask the owner."},
+                               "description": "Required for a heater, not allowed otherwise: the longest it may run "
+                                              "at a time; after that it gets no permit until the owner resets it. "
+                                              "Never invent it: ask the owner."},
         }, "required": ["name", "sensor_entity", "target_entity", "on_below", "off_above", "unit",
                         "when_sensor_unavailable", "target_kind"]},
         _tool_propose_automation, read_only=False))

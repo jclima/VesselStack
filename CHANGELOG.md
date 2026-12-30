@@ -148,7 +148,8 @@ problem again.
   Home Assistant, VesselStack tries to switch off such a heater, even one you
   switched on by hand. **Do not rely on it for frost protection.** More fuel
   words are now refused, among them petroleum, ethanol, wood, coal and pellet.
-  Fuel names written as one word or spaced out, and common fuel-heater makes,
+  Fuel names written as one word or spaced out (also beside another single
+  letter), and common fuel-heater makes,
   are refused too. A name list cannot be complete. An existing automation on a
   switch with such a name cannot be allowed. A refused switch that is not a
   heater, such as "Wood shop light", can be renamed (its name and entity id).
@@ -176,7 +177,8 @@ Heater safety for approved changes (no heater is allowed by default). Not
 tested on a real heater, Home Assistant installation or Pi.
 
 - A temperature rule that was not filed as a heater is deleted only after its
-  switch reads off. Until then it keeps sending off, alarms and holds.
+  switch reads off. Until then it alarms and holds, and tries to switch it off
+  while its write service can reach Home Assistant.
 - Where changes were never turned on, Stop, Restart and updates check nothing.
   A write service that is turned off is never started.
 - Alarms repeated because Home Assistant returned are sent at most every 5

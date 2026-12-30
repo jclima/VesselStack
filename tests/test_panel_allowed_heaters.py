@@ -392,7 +392,8 @@ class StopTests(Heaters, base.PanelCase):
             self.assertEqual("The heater is off" in sentence, outcome == "removed", outcome)
             if outcome != "removed":
                 self.assertNothingKeptOff(sentence, outcome)
-        self.assertIn("breaker", changes.STOPPED["off_unconfirmed"])
+        said = changes.STOPPED["off_unconfirmed"]
+        self.assertLess(said.index("breaker"), said.index("While its write service can reach Home Assistant"))
         for words in ("Check the heater", "Delete the automation in Home Assistant", "remove it here"):
             self.assertIn(words, changes.STOPPED["edited"])
 

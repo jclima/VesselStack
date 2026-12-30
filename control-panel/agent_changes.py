@@ -91,7 +91,8 @@ STOPPED = {
     "none": "%s is no longer allowed.",
     "removed": "%s is no longer allowed. The heater is off and its automation was removed.",
     "off_unconfirmed": "%s is no longer allowed, but the heater did not confirm off. Switch it off at the breaker. "
-                       "VesselStack keeps sending off and keeps the automation until you remove it.",
+                       "While its write service can reach Home Assistant, VesselStack tries to switch it off, and it "
+                       "keeps the automation until you remove it.",
     "edited": "%s is no longer allowed. Its automation was changed in Home Assistant, so VesselStack left it there "
               "and gives it no permit. Check the heater now. Delete the automation in Home Assistant, then remove "
               "it here.",

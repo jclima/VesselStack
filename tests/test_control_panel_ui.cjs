@@ -3236,6 +3236,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(alarms().length, 0);
     await load(guarded({ guard_note: 'lost' }));
     assert.match(alarms()[0].textContent, /cannot see this heater/);
+    assert.match(text('#ac-active'), /State not known\. While its write service can reach Home Assistant, VesselStack tries to switch it off\. Check the heater now\./);
     assert.ok(text('#ac-active').includes(`If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${'a'.repeat(32)}`));
     await load(guarded({}));
     assert.equal(alarms().length, 0);
@@ -3254,6 +3255,8 @@ ui.state.configApply = null; ui.updateConfigStatus();
     // A changed rule that was not filed as a heater is flagged.
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater_edited' })] }));
     assert.match(text('#ac-active'), /leaves the automation and, while its write service can reach Home Assistant, tries to switch it off\. Check the switch now\./);
+    await load(overview({ proposals: [heater({ target_kind: 'other', status: 'applied', result: 'needs_heater' })] }));
+    assert.match(text('#ac-active'), /so VesselStack tries to switch it off and remove it while its write service can reach Home Assistant\./);
     await load(overview({ proposals: [heater({ target_kind: 'other', status: 'undoing', result: 'needs_heater', guard: { ...heater().guard, off_failed: true } })] }));
     assert.equal(alarms()[0]?.textContent, 'The heater did not confirm off. Switch it off at the breaker.');
 

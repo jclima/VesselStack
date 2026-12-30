@@ -333,6 +333,26 @@ class Screening(unittest.TestCase):
         for entity in ("switch.d_i_e_s_e_l", "switch.d__i__e__s__e__l"):
             self.assertFalse(self.allowable(entity, "Plug"), entity)
 
+    def test_a_spelled_out_fuel_beside_another_single_letter_is_refused(self):
+        for name in ("Cabin B L P G heater", "Cabin B - L-P-G heater", "Cabin B L-P-G heater",
+                     "Cabin B - g-a-s heater", "Cabin B - L  P  G heater", "L P G B heater", "Cabin B c.n.g",
+                     "Saloon A - w_o_o_d heater",
+                     "Cabin B O I L heater"):
+            with self.subTest(name=name):
+                self.assert_refused_everywhere(name)
+        self.assertFalse(self.allowable("switch.cabin_b_l_p_g_heater", "Plug"))
+
+    def test_single_letters_that_spell_no_fuel_can_be_allowed(self):
+        for name in ("Cabin A C heater", "Saloon A.C. heater", "Heater A B C", "Cabin B heater"):
+            with self.subTest(name=name):
+                self.assertTrue(self.allowable("switch.relay_1", name), name)
+
+    def test_long_names_of_single_letters_are_screened_quickly(self):
+        start = time.monotonic()
+        for name in ("a " * 10000, "a-._ " * 4000, "a" + " " * 20000, "a a " + "-" * 20000):
+            self.allowable("switch.relay_1", name)
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_fuels_in_the_middle_of_a_word_are_refused(self):
         for name in ("Cabindieselheater", "Cabinpropaneheater", "Reddieselheater", "Heaterpropane",
                      "Heaterkerosene", "Naturalgasheater"):

@@ -102,6 +102,12 @@ FUEL_HEAT = re.compile(
     r"(fire|fuell?ed|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
 # Fuels refused wherever they are in a word, so that "cabindieselheater" is too.
 FUEL_PARTS = ("diesel", "propane", "butane", "kerosene", "kerosine", "paraffin", "gasoline", "naturalgas")
+# The refused words above that are fuels or makes of fuel-burning heater, for "B - L P G": three or more single
+# letters are refused if what they spell contains one, whatever other letters run into them.  Oil is not in the
+# lists as a word (OIL_HEAT and _sensitive refuse it), so it is added.
+FUEL_WORDS = tuple(word for word in EXACT.union(FUEL_PARTS)
+                   if len(word) >= 3 and FUEL_HEAT.match(word + "heat")) + ("oil",)
+SPELLED = re.compile(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _.-]+[A-Za-z](?![A-Za-z0-9])){2,}")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
 OIL_HEAT = re.compile(r"oil(filled)?(fire|heat|htr|burner|burning|radiator|stove|furnace|boiler|warmer)"
                       r"|(heater|htr)oil")
@@ -311,6 +317,11 @@ def _refused_word(text):
     return "bilge" in words and not words & {"light", "lamp", "lt"}
 
 
+def _spelled_fuel(text):
+    runs = (re.sub(r"[ _.-]+", "", run).lower() for run in SPELLED.findall(str(text)))
+    return any(fuel in run for run in runs for fuel in FUEL_WORDS)
+
+
 def _sensitive(text):
     words, pairs = _words(text)
     if any(part in word for word in words | pairs for part in SENSITIVE_PARTS):
@@ -357,8 +368,9 @@ def check_target(payload, target_state):
         raise Refused("refused_target", "That switch is a group.")
     names = [payload["target_entity"].split(".", 1)[1], str(attributes.get("friendly_name") or "")]
     _refuse_mixed(names)
+    spelled = any(_spelled_fuel(name) for name in names)
     names += [form for name in names for form in _unspaced(name)]
-    if any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
+    if spelled or any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
         raise Refused("refused_target", "VesselStack never automates that kind of load.")
     if payload["target_kind"] != "heater" and any(heater_like(name) for name in names + [payload["name"]]):
         raise Refused("refused_target", "That looks like a heater. Propose it again with target_kind heater.")

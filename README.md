@@ -342,7 +342,8 @@ and Boat Chat both follow the mode.
   rely on VesselStack for frost protection.** Allow only after the [owner
   checklist](VALIDATION.md#approved-changes-owner-checklist) passes with a lamp.
   See [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters). Fuel names written
-  as one word or spaced out, and common fuel-heater makes, are refused too. A
+  as one word or spaced out (also beside another single letter), and common
+  fuel-heater makes, are refused too. A
   name list cannot be complete. A refused switch that is not a heater, such as
   "Wood shop light", can be renamed (its name and entity id).
 - Allowing a heater needs [Secure app access](docs/APPS.md) or a browser on the
