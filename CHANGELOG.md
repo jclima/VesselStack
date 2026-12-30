@@ -18,11 +18,12 @@ Semantic Versioning.
   leave the boat facts out.
 - In 0.22.0, a boat name with accents in `boat_facts.json` could reach a hosted
   service when a document search picked that file, and so could a position
-  written there with a degree sign. Boat Chat now reads `\u00e9`-style escapes,
-  as JSON writes them, before it filters any text for a hosted service, and
-  treats a written-out `\n`, `\r` or `\t` as a line break, so that it cannot
-  join onto a name or address. A path such as `C:\new` reaches the service
-  altered.
+  written there with a degree sign. For a hosted service, every privacy filter
+  now reads text with written-out escapes such as `\u00e9`, `\n` or `\t`
+  decoded, with invisible characters such as a zero-width space set aside, and
+  with accents and spellings such as `ß` and `ss` matched. Only what is withheld
+  is replaced; the rest of the text, such as a path like `C:\new`, is sent as it
+  was written.
   Telegram questions did not carry these.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID

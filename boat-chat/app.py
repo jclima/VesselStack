@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import csv
 import datetime as dt
 import hashlib
@@ -21,6 +23,7 @@ import shlex
 import socket
 import socketserver
 import sqlite3
+import string
 import subprocess
 import sys
 import tempfile
@@ -346,6 +349,193 @@ COORD_DEGREE_MINUTE_RE = re.compile(
     r"[NS]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?[\s,;/]*[EW]\s*\d{1,3}\s+\d{1,2}(?:[.,]\d+)?)(?!\w|\.\d)")
 
 
+# One reading of text for every privacy matcher.  Text can hide a private value from them: an escape written
+# out, as in JSON saved inside a note or an old chat turn, or an invisible character.  Matchers read "views"
+# of the text and what they find is replaced in the original, so that everything else keeps its bytes.
+_VIEW_PLAIN_RE = re.compile(r"[\\\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # what makes ASCII text need a view
+_VIEW_NAME_RE = re.compile(r"[\\\x00-\x1f\x7f]")  # names are also read across line breaks and tabs
+_VIEW_BREAKS = {"n": "\n", "r": "\n", "t": "\t", "b": "\b", "f": "\f"}
+_VIEW_FILLERS = "\u115f\u1160\u3164\uffa0"  # letters that show as nothing
+_VIEW_EDGES = 500  # hidden boundaries tried one by one for each pattern, so hostile text stays quick
+_VIEW_REACH = 64  # characters read on either side of one
+
+
+def _view_invisible(char: str) -> bool:
+    if char.isascii():
+        return char < " " or char == "\x7f"
+    return unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp", "Zs") or char in _VIEW_FILLERS
+
+
+def _view_decode(text: str, letters: bool, names: bool) -> list[tuple[str, int, int, bool]]:
+    """(character, start, end, written out) for each character, with escapes decoded to a fixed point.
+
+    Read from the end, so that an escape which makes a backslash, or one of the digits of another escape,
+    is decoded in the same pass.  "letters" reads \\n, \\r, \\t, \\b and \\f as breaks; without it the letter
+    stays, because in "C:\\nordic" the backslash is a boundary and the "n" is part of the word.  For addresses
+    and positions "n", "r" and "t" keep their letter only when another letter follows: "n-12.3" after a
+    break would otherwise read as a northern position.
+    """
+    stack: list[tuple[str, int, int, bool]] = []  # the top is what comes next in the text
+    for index in range(len(text) - 1, -1, -1):
+        stack.append((text[index], index, index + 1, False))
+        while stack[-1][0] == "\\" and len(stack) > 1:
+            start = stack[-1][1]
+            char, _, end, written = stack[-2]
+            if char == "u" and len(stack) >= 6 and all(item[0] in string.hexdigits for item in stack[-6:-2]):
+                code = int("".join(item[0] for item in reversed(stack[-6:-2])), 16)
+                end = stack[-6][2]
+                del stack[-6:]
+                if 0xD800 <= code < 0xDC00 and stack and "\udc00" <= stack[-1][0] <= "\udfff" and stack[-1][3]:
+                    low = stack.pop()
+                    code, end = 0x10000 + ((code - 0xD800) << 10) + (ord(low[0]) - 0xDC00), low[2]
+                stack.append((chr(code), start, end, True))
+                continue
+            if not written and char in _VIEW_BREAKS and (
+                    letters or not names and char in "nrt" and not (len(stack) > 2 and stack[-3][0].isalpha())):
+                char = _VIEW_BREAKS[char]
+            elif not (written or char in "\"'/"):
+                break
+            del stack[-2:]  # a break, a quoted mark, or one more backslash in front of an escape
+            stack.append((char, start, end, True))
+    stack.reverse()
+    return stack
+
+
+def _view_fold(char: str) -> str:
+    """One character as names are compared: accents off, ligatures and sharp s spelt out."""
+    if char.isascii():
+        return char
+    if char in "\u2018\u2019":
+        return "'"
+    category = unicodedata.category(char)
+    if category[0] == "M":
+        return ""
+    if char in "\u00df\u1e9e":
+        return "ss" if char == "\u00df" else "SS"
+    decomposed = unicodedata.normalize("NFKD", char)
+    if category[0] == "L" or category == "Nd":
+        return "".join(part for part in decomposed if unicodedata.category(part)[0] != "M") or char
+    return decomposed[0] if decomposed[0].isascii() else char
+
+
+@functools.lru_cache(maxsize=4)  # small: it holds unfiltered text
+def _views(text: str, names: bool) -> tuple[tuple[str, tuple[int, ...], tuple[int, ...], frozenset[int]], ...]:
+    """The ways to read a text: (view, start of each character, end of each, hidden boundaries).
+
+    For names every invisible character is dropped and leaves a boundary behind.  Other shapes keep real
+    line breaks and tabs, which are layout, and are also read with each hidden character as a space.
+    """
+    if (not (_VIEW_NAME_RE if names else _VIEW_PLAIN_RE).search(text) and text.isascii()) or not names \
+            and "\\" not in text and unicodedata.is_normalized("NFC", text) \
+            and not any(_view_invisible(char) and char not in "\t\n\r" for char in set(text)):
+        same = tuple(range(len(text)))
+        return ((text, same, tuple(index + 1 for index in same), frozenset()),)
+    found: dict[tuple[str, frozenset[int]], tuple] = {}
+    for letters in (True, False) if "\\" in text else (True,):  # without a backslash both read alike
+        tokens = _view_decode(text, letters, names)
+        for drop in (True,) if names else (True, False):  # dropped first, so that a whole value is found
+            view: list[str] = []
+            starts: list[int] = []
+            ends: list[int] = []
+            cuts: set[int] = set()
+            for char, start, end, written in tokens:
+                if _view_invisible(char) and (names or written or char not in "\t\n\r"):
+                    if drop:
+                        cuts.add(len(view))
+                        continue
+                    char = "\n" if char in "\n\r\u2028\u2029" else " "
+                if names:
+                    char = _view_fold(char)
+                    mark = not char
+                else:
+                    mark = not char.isascii() and unicodedata.category(char)[0] == "M"
+                    char = unicodedata.normalize("NFC", char)
+                if mark and view:
+                    joined = unicodedata.normalize("NFC", view[-1] + char)
+                    if len(joined) == 1:
+                        view[-1], ends[-1] = joined, end
+                        continue
+                for part in char:
+                    view.append(part)
+                    starts.append(start)
+                    ends.append(end)
+            key = ("".join(view), frozenset(cuts))
+            found.setdefault(key, (key[0], tuple(starts), tuple(ends), key[1]))
+    return tuple(found.values())
+
+
+def _view_hit(match: re.Match[str], repl: Any, shift: int, starts: tuple, ends: tuple) -> tuple | None:
+    """(start, end, replacement) in the original for one match, or None when it is to be left as it is."""
+    found, new = match[0], repl(match) if callable(repl) else match.expand(repl)
+    if new == found:
+        return None
+    head = tail = 0  # keep what the replacement keeps, such as "mmsi " or a closing colon
+    while head < min(len(found), len(new)) and found[head] == new[head] and new[head] != "[":
+        head += 1
+    while tail < min(len(found), len(new)) - head and found[-1 - tail] == new[-1 - tail] and new[-1 - tail] != "]":
+        tail += 1
+    first, last = match.start() + shift + head, match.end() + shift - tail
+    if first >= last:
+        return None
+    return starts[first], ends[last - 1], new[head:len(new) - tail]
+
+
+def _view_splice(text: str, hits: list[tuple]) -> str:
+    merged: list[list] = []
+    for start, end, new in sorted(hits, key=lambda hit: (hit[0], -hit[1])):
+        if merged and start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end, new])
+    for start, end, new in reversed(merged):
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def _view_matches(pattern: re.Pattern[str], view: str, cuts: frozenset[int]) -> Any:
+    """Each match as (match, shift), also where only a hidden boundary makes it one."""
+    for match in pattern.finditer(view):
+        yield match, 0
+    if not cuts:
+        return
+    ordered = sorted(cuts)
+    edges = [cut for cut in ordered if 0 < cut < len(view) and view[cut - 1].isalnum()
+             and (view[cut].isalnum() or view[cut] in "+-")][:_VIEW_EDGES]
+    for edge in edges:
+        for match in pattern.finditer(view, max(0, edge - _VIEW_REACH), edge):  # something ends here
+            if match.end() == edge:
+                yield match, 0
+        low, high = max(0, edge - 40), min(len(view), edge + _VIEW_REACH)
+        first = bisect.bisect_right(ordered, edge)
+        for stop in [high] + [cut for cut in ordered[first:first + 4] if cut < high]:  # something starts here
+            apart = view[low:edge] + " " + view[edge:stop]
+            match = pattern.match(apart, edge - low + 1)
+            if match and match[0]:
+                yield match, low - 1
+
+
+def _agent_sub(pattern: re.Pattern[str], repl: Any, text: str) -> str:
+    """pattern.sub as every privacy matcher does it: over each view, replacing in the original."""
+    if text.isascii() and not _VIEW_PLAIN_RE.search(text):
+        return pattern.sub(repl, text)
+    hits = []
+    for view, starts, ends, cuts in _views(text, False):
+        for match, shift in _view_matches(pattern, view, cuts):
+            # A whole number is judged where hidden characters are spaces: dropping one can join a word
+            # to "version" in front of it.  Only a split number is judged with them dropped.
+            if pattern is _AGENT_IPV4_RE and cuts and not any(
+                    match.start() + shift < cut < match.end() + shift for cut in cuts):
+                continue
+            hit = _view_hit(match, repl, shift, starts, ends)
+            if hit:
+                hits.append(hit)
+    return _view_splice(text, hits)
+
+
+def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
+    return any(next(_view_matches(pattern, view, cuts), None) is not None for view, _, _, cuts in _views(text, False))
+
+
 def redact_coordinates(text: str, known_values: set[str] | None = None, lone_decimals: int = 1) -> str:
     """lone_decimals: fewest decimals a single number needs to match a known coordinate; 0 leaves single numbers."""
     def redact_pair(match: re.Match[str]) -> str:
@@ -366,14 +556,14 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
             return match[0]
         return "[location withheld]" if matches_known_coordinate(match[0], known_values or set()) else match[0]
 
-    text = PLUS_CODE_RE.sub("[location withheld]", text)
-    text = COORD_DEGREE_MINUTE_RE.sub("[location withheld]", text)  # before the patterns that would take only half
-    text = COORD_DIRECTED_PAIR_RE.sub("[location withheld]", text)
-    text = COORD_DIRECTION_RE.sub("[location withheld]", text)
-    text = COORD_PAIR_RE.sub(redact_pair, text)
-    text = COORD_LABEL_RE.sub("[location withheld]", text)
+    text = _agent_sub(PLUS_CODE_RE, "[location withheld]", text)
+    text = _agent_sub(COORD_DEGREE_MINUTE_RE, "[location withheld]", text)  # before the patterns that would take only half
+    text = _agent_sub(COORD_DIRECTED_PAIR_RE, "[location withheld]", text)
+    text = _agent_sub(COORD_DIRECTION_RE, "[location withheld]", text)
+    text = _agent_sub(COORD_PAIR_RE, redact_pair, text)
+    text = _agent_sub(COORD_LABEL_RE, "[location withheld]", text)
     if known_values and lone_decimals:
-        text = COORD_NUMBER_RE.sub(redact_known, text)
+        text = _agent_sub(COORD_NUMBER_RE, redact_known, text)
     return text
 
 
@@ -439,9 +629,9 @@ def minimized_context(
             return [walk(item) for item in node if not (isinstance(item, dict) and position_row(item))]
         if isinstance(node, str):
             if not share_identity:
-                node = MMSI_TEXT_RE.sub(r"\1[withheld]", node)
+                node = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", node)
                 for value in identity_values:
-                    node = re.sub(re.escape(value), "[withheld]", node, flags=re.IGNORECASE)
+                    node = _agent_sub(re.compile(re.escape(value), re.IGNORECASE), "[withheld]", node)
             return redact_coordinates(node, coordinates)
         return node
 
@@ -7288,7 +7478,7 @@ def bridge_experience(
     def bridge_text(text: str) -> str:
         text = redact_coordinates(text, coords).strip()
         for value in sorted(private_values, key=len, reverse=True):
-            text = re.sub(re.escape(value), "[withheld]", text, flags=re.I)
+            text = _agent_sub(re.compile(re.escape(value), re.I), "[withheld]", text)
         return text
 
     plan = context.get("query_plan") or {}
@@ -8906,7 +9096,9 @@ _AGENT_SUN_RE = re.compile(r"(?i)sunrise|sunset|sunlight|solar[ _.]?noon|moonris
 _AGENT_CLOCK_RE = re.compile(r"(?i)(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?")
 _AGENT_ZONE_TEXT_RE = re.compile(
     r"\b(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Z][\w+\-/]*")
-_AGENT_WATTS_RE = re.compile(r"(?<![\w.,])(\d{1,3},\d{3}(?:\.\d+)?)( ?W)(?!\w)")
+_AGENT_WATTS_MAYBE_RE = re.compile(r"(?s),.{0,80}?W")
+_AGENT_WATTS_GAP_RE = re.compile(r"(?:\\+[nrtbf]|[\t\r\n])+")  # a line break, written out or not
+_AGENT_WATTS_RE = re.compile(r"(\d{1,3},\d{3}(?:\.\d+)?)( ?W)(?!\w)")
 _AGENT_ANGLE_UNITS = ("", "deg", "degrees", "rad", "\u00b0")
 # Free text keys: a row's unit says nothing about the numbers in these.
 _AGENT_TEXT_KEYS = ("label", "summary", "friendly_name", "name", "title", "detail", "reason", "engine_label", "attributes")
@@ -9139,16 +9331,8 @@ def _agent_seed() -> dict[str, Any]:
 
 
 def _agent_fold(text: str) -> str:
-    """Accents and curly apostrophes flattened, one character for one, so match positions carry over."""
-    if text.isascii():
-        return text
-    out = []
-    for char in text:
-        if not char.isascii():
-            base = "'" if char in "\u2018\u2019" else unicodedata.normalize("NFKD", char)[0]
-            char = base if base.isascii() else char
-        out.append(char)
-    return "".join(out)
+    """A name as the name views spell it; hidden characters in it count as spaces."""
+    return "".join(" " if _view_invisible(char) else _view_fold(char) for char in unicodedata.normalize("NFC", text))
 
 
 def _agent_usable_name(name: str) -> bool:
@@ -9162,12 +9346,13 @@ _AGENT_NEEDLES: dict[str, str] = {}
 
 def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
     # Matches "Example's Lantern" in Home Assistant's slug forms too: example_s_lantern, examples_lantern.
-    parts = [word for word in re.split(r"[\s_.\-'/]+", _agent_fold(unicodedata.normalize("NFC", name))) if word]
+    parts = [word for word in re.split(r"[\s_.\-'/]+", _agent_fold(name)) if word]
     words = [re.escape(word) for word in parts]
     # joined: a long name of several words is still recognised with a plural or a short suffix, as in "...5G".
     # Shorter and single-word names are not, because they turn up inside ordinary words.
     tail = r"s?(?:\d+[A-Za-z]{0,2})?" if joined and len(parts) > 1 and len("".join(parts)) >= 10 else ""
-    pattern = re.compile(r"(?<![A-Za-z0-9])" + r"[\s_.\-']*".join(words) + tail + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    # What may stand around it is checked by _agent_name_hits, which knows the hidden boundaries.
+    pattern = re.compile(r"[\s_.\-']*".join(words) + tail, re.IGNORECASE)
     if parts and parts[0].isascii():
         if len(_AGENT_NEEDLES) > 10_000:
             _AGENT_NEEDLES.clear()
@@ -9181,45 +9366,57 @@ def _agent_identity_patterns(seed: dict[str, Any]) -> list[re.Pattern[str]]:
                 if _agent_usable_name(name)]
     for value in sorted(seed["identities"], key=len, reverse=True):
         characters = [re.escape(char) for char in value if char.isalnum()]
-        patterns.append(re.compile(r"(?<![A-Za-z0-9])" + r"[ ._\-]?".join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE))
+        patterns.append(re.compile(r"[ ._\-]?".join(characters), re.IGNORECASE))
     return patterns
 
 
-def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
-    text = unicodedata.normalize("NFC", text)
-    folded = _agent_fold(text)
-    lowered = folded.lower() if folded.isascii() else None
-    for pattern in patterns:
-        if lowered is not None and _AGENT_NEEDLES.get(pattern.pattern, "") not in lowered:
+_AGENT_ASCII_ALNUM = frozenset(string.ascii_letters + string.digits)
+
+
+def _agent_name_hits(pattern: re.Pattern[str], view: str, cuts: frozenset[int]) -> Any:
+    """(start, end) of a name standing by itself: nothing, punctuation or a hidden boundary on each side."""
+    def edge(index: int, beside: int) -> bool:
+        return index in cuts or not 0 <= beside < len(view) or view[beside] not in _AGENT_ASCII_ALNUM
+
+    position = 0
+    while match := pattern.search(view, position):
+        start, end = match.span()
+        position = start + 1
+        if end == start or not edge(start, start - 1):
             continue
-        spans = [match.span() for match in pattern.finditer(folded)]
-        for start, end in reversed(spans):
-            text = text[:start] + "[withheld]" + text[end:]
-        if spans:
-            folded = _agent_fold(text)
-            lowered = folded.lower() if folded.isascii() else None
-    return text
+        if not edge(end, end):  # a suffix may have run over a hidden boundary into the next word
+            end = next((cut for cut in sorted((c for c in cuts if start < c < end), reverse=True)
+                        if pattern.fullmatch(view, start, cut)), None)
+            if end is None:
+                continue
+        position = end
+        yield start, end
 
 
-_AGENT_MMSI_DIGITS_RE = re.compile(r"(?<![A-Za-z0-9])\d(?:[ ._\-]?\d){8}(?![A-Za-z0-9])")
+def _agent_named(text: str, patterns: list[re.Pattern[str]]) -> list[tuple]:
+    hits = []
+    if "\\" not in text:  # most documents: look before building the view, which spells the same
+        quick = text.translate({ord(char): "" if _view_invisible(char) else _view_fold(char)
+                                for char in set(text) if not (" " <= char < "\x7f")})
+        lowered = quick.lower()
+        patterns = [pattern for pattern in patterns
+                    if _AGENT_NEEDLES.get(pattern.pattern, "") in lowered and pattern.search(quick)]
+        if not patterns:
+            return hits
+    for view, starts, ends, cuts in _views(text, True):
+        lowered = view.lower()
+        for pattern in patterns:
+            if _AGENT_NEEDLES.get(pattern.pattern, "") in lowered:
+                hits += [(starts[first], ends[last - 1], "[withheld]")
+                         for first, last in _agent_name_hits(pattern, view, cuts)]
+    return hits
 
 
-# Escapes written out in text, as in JSON saved inside a note or an old chat turn, would hide what follows:
-# "\u00c9" stands for a letter, and the "n" of "\n" reads as part of the next word.
-_AGENT_ESCAPE_RE = re.compile(r"\\{1,8}u([0-9A-Fa-f]{4})")
-_AGENT_BREAK_RE = re.compile(r"\\{1,8}[nrt]")
+def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
+    return _view_splice(text, _agent_named(text, patterns))
 
 
-def _agent_unescape(text: str) -> str:
-    def decoded(match: re.Match[str]) -> str:
-        char = chr(int(match[1], 16))
-        if char in "\t\n\r":
-            return "\n"
-        return match[0] if unicodedata.category(char).startswith("C") else char
-
-    if "\\" not in text:
-        return text
-    return _AGENT_BREAK_RE.sub("\n", _AGENT_ESCAPE_RE.sub(decoded, text))
+_AGENT_MMSI_DIGITS_RE = re.compile(r"\d(?:[ ._\-]?\d){8}")
 
 
 def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
@@ -9229,19 +9426,23 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
     other than an angle, so that "25.8" volts stays a voltage.  Pairs are matched as everywhere else.
     Network addresses go first, before a name inside one is replaced and the rest no longer looks like one.
     """
-    text = _agent_scrub_addresses(_agent_unescape(text))
+    text = _agent_scrub_addresses(text)
     text = _agent_replace(text, seed["vessel_patterns"])  # other vessels' names never go, whatever is shared
     text = _agent_replace(text, seed.get("place_patterns") or [])
     others = seed.get("vessel_mmsis")
     if others:
-        text = _AGENT_MMSI_DIGITS_RE.sub(
-            lambda match: "[withheld]" if re.sub(r"\D", "", match[0]) in others else match[0], text)
+        # A name view, so that a number split or led by a hidden character is read like a call sign.
+        hits = [(starts[first], ends[last - 1], "[withheld]")
+                for view, starts, ends, cuts in _views(text, True)
+                for first, last in _agent_name_hits(_AGENT_MMSI_DIGITS_RE, view, cuts)
+                if re.sub(r"\D", "", view[first:last]) in others]
+        text = _view_splice(text, hits)
     if not share_identity:
         patterns = seed.get("_identity_patterns")
         if patterns is None:
             patterns = seed["_identity_patterns"] = _agent_identity_patterns(seed)
         text = _agent_replace(text, patterns)
-        text = MMSI_TEXT_RE.sub(r"\1[withheld]", text)
+        text = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", text)
     watts: list[str] = []
     text = _agent_shield_watts(text, seed, watts)
     text = redact_coordinates(text, seed["coordinates"],
@@ -9258,13 +9459,30 @@ def _agent_shield_watts(node: Any, seed: dict[str, Any], held: list[str]) -> Any
     if not isinstance(node, str):
         return node
 
-    def keep(match: re.Match[str]) -> str:
-        if matches_known_coordinate(match[1], seed["coordinates"]):
-            return match[0]
-        held.append(match[0])
-        return f"\x01{len(held) - 1}\x02"
+    def keep(start: int, end: int) -> tuple:
+        held.append(node[start:end])
+        return start, end, f"\ue000{len(held) - 1}\ue001"  # not control characters, which the views drop
 
-    return _AGENT_WATTS_RE.sub(keep, node)
+    # Text that already looks like a placeholder is set aside too, so that it comes back as it was.
+    node = _view_splice(node, [keep(*match.span()) for match in re.finditer("\ue000\\d+\ue001", node)])
+    if not _AGENT_WATTS_MAYBE_RE.search(node):  # spares building a view of every other text
+        return node
+    # Read without hidden characters, so that they can neither pass a longitude off as power nor the reverse.
+    # A line break, written out or not, still ends what is in front of it, and so does anything after a letter.
+    view, starts, ends, cuts = _views(node, False)[0]
+    breaks = {cut for cut in cuts if 0 < cut < len(view)
+              and (view[cut - 1].isalpha() or _AGENT_WATTS_GAP_RE.fullmatch(node, ends[cut - 1], starts[cut]))}
+    read = "".join((" " if index in breaks else "") + char for index, char in enumerate(view))
+    where = [index for index, char in enumerate(view) for _ in range(2 if index in breaks else 1)]
+    hits = []
+    for match in _AGENT_WATTS_RE.finditer(read):
+        first, last = where[match.start()], where[match.end() - 1] + 1
+        before = read[match.start() - 1] if match.start() else " "
+        if before.isalnum() or before in "_.,":
+            continue
+        if not matches_known_coordinate(match[1], seed["coordinates"]):
+            hits.append(keep(starts[first], ends[last - 1]))
+    return _view_splice(node, hits)
 
 
 def _agent_unshield_watts(node: Any, held: list[str]) -> Any:
@@ -9274,7 +9492,7 @@ def _agent_unshield_watts(node: Any, held: list[str]) -> Any:
         return [_agent_unshield_watts(value, held) for value in node]
     if not held or not isinstance(node, str):
         return node
-    return re.sub("\x01(\\d+)\x02", lambda match: held[int(match[1])] if int(match[1]) < len(held) else match[0], node)
+    return re.sub("\ue000(\\d+)\ue001", lambda match: held[int(match[1])] if int(match[1]) < len(held) else match[0], node)
 
 
 def _agent_scrub(node: Any, seed: dict[str, Any], share_identity: bool, found: list[bool], unit: str = "") -> Any:
@@ -9393,8 +9611,7 @@ def _agent_vessel_counts(targets: list[dict], count: int | None = None) -> dict[
 
 
 def _agent_talks_of_vessels(text: str, seed: dict[str, Any]) -> bool:
-    folded = _agent_fold(unicodedata.normalize("NFC", text))
-    return bool(_AGENT_VESSEL_TALK_RE.search(folded)) or any(p.search(folded) for p in seed["vessel_patterns"])
+    return _agent_search(_AGENT_VESSEL_TALK_RE, text) or bool(_agent_named(text, seed["vessel_patterns"]))
 
 
 def _agent_hide_vessels(context: dict[str, Any], seed: dict[str, Any]) -> dict[str, Any]:
@@ -9432,11 +9649,11 @@ def _agent_hide_vessels(context: dict[str, Any], seed: dict[str, Any]) -> dict[s
 
 def _agent_strict_line(line: str) -> str:
     """What names alone do not catch in free text: a vessel's distance and bearing, sun times, a time zone."""
-    if _AGENT_RELATIVE_RE.search(line) or "[withheld]" in line:
-        line = _AGENT_BEARING_RE.sub("[withheld]", _AGENT_DISTANCE_RE.sub("[withheld]", line))
-    if _AGENT_SUN_RE.search(line):
-        line = _AGENT_CLOCK_RE.sub("[withheld]", line)
-    return _AGENT_ZONE_TEXT_RE.sub("[withheld]", line)
+    if _agent_search(_AGENT_RELATIVE_RE, line) or "[withheld]" in line:
+        line = _agent_sub(_AGENT_BEARING_RE, "[withheld]", _agent_sub(_AGENT_DISTANCE_RE, "[withheld]", line))
+    if _agent_search(_AGENT_SUN_RE, line):
+        line = _agent_sub(_AGENT_CLOCK_RE, "[withheld]", line)
+    return _agent_sub(_AGENT_ZONE_TEXT_RE, "[withheld]", line)
 
 
 def _agent_strict_text(text: str) -> str:
@@ -9776,7 +9993,8 @@ _AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,
 # A name may start right after "[withheld]." when an earlier filter has taken its first part.
 _AGENT_TAILNET_RE = re.compile(r"(?i)(?:(?<![\w.-])|(?<=\]\.))(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
 # Four numbers right after one of these are a version, unless they are an address on a local network.
-_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?<![a-z])(?:version|v)[ \t:=]{0,8}\Z")
+# A written-out break before the word, "\\tversion", is a boundary too.
+_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:version|v)[ \t:=]{0,8}\Z")
 # Private (10, 172.16, 192.168), loopback, link-local and shared carrier-grade NAT ranges, as numbers so that
 # the public-tree check does not take them for a boat's own addresses.
 _AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network((start, prefix)) for start, prefix in (
@@ -9818,11 +10036,11 @@ def _agent_scrub_addresses(text: str) -> str:
             return _AGENT_ADDRESS_HIDDEN
         return found
 
-    text = _AGENT_TAILNET_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
-    text = _AGENT_MAC_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
-    text = _AGENT_DOTTED_MAC_RE.sub(dotted_mac, text)
-    text = _AGENT_IPV6_RE.sub(ipv6, text)
-    return _AGENT_IPV4_RE.sub(ipv4, text)
+    text = _agent_sub(_AGENT_TAILNET_RE, _AGENT_ADDRESS_HIDDEN, text)
+    text = _agent_sub(_AGENT_MAC_RE, _AGENT_ADDRESS_HIDDEN, text)
+    text = _agent_sub(_AGENT_DOTTED_MAC_RE, dotted_mac, text)
+    text = _agent_sub(_AGENT_IPV6_RE, ipv6, text)
+    return _agent_sub(_AGENT_IPV4_RE, ipv4, text)
 
 
 def _agent_network_state(state: dict[str, Any]) -> bool:

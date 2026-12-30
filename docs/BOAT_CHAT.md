@@ -769,9 +769,16 @@ Before sending, Boat Chat withholds:
 The last filter is broad. A word such as “vessel”, “target” or “bearing” can
 withhold an exchange that had nothing to do with another boat.
 
-Text that holds written-out escapes, such as `\u00e9` or `\u00b0` in saved JSON,
-is read as the characters they stand for before it is filtered. A written-out
-`\n`, `\r` or `\t` becomes a line break.
+Text can hide a private value from a filter: an escape written out, such as
+`\u00e9` or `\n` in saved JSON, or an invisible character such as a zero-width
+space. The filters read the text with such escapes decoded and hidden characters
+set aside, both before a value and inside it, and match accents and spellings
+such as `ß` and `ss`. Only what they withhold is replaced; everything else is
+sent as written. Some limits: a real line break or tab inside an address or a
+typed position is not joined up (names, call signs and MMSI numbers are); other
+ways of writing a character, such as `\x41`, `&#65;` or `%41`, are not decoded;
+and in a text with more than 500 hidden characters, an address or position after
+those, with one both before and inside it, can pass.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.
