@@ -959,3 +959,5 @@ body:has(#app:not([hidden])) .quiet-footer{padding-left:220px}
 .ai-connect .am-section [hidden]{display:none}
 .ai-connect .am-section code{display:block;margin:0 0 .5rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .ai-connect .am-section .am-modes button[aria-pressed="true"]{border:2px solid var(--sea);font-weight:700}
+.ai-connect #am-list li{margin:0 0 1rem}
+.ai-connect #am-list strong{color:var(--ink)}
