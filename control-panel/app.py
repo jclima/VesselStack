@@ -3791,6 +3791,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                     self.send_json(503, {"error": "The boat’s address could not be read."})
             elif path == "/api/agent/changes":
                 self.get_agent_changes()
+            elif path == "/api/agent/changes/heater-candidates":
+                self.send_json(*agent_changes.heater_candidates(AGENT_WRITE_SOCKET))
             elif path == "/api/config":
                 self.send_json(200, self.configuration_payload())
             elif path in {"/api/equipment", "/api/equipment/discover"}:
@@ -3921,6 +3923,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         """Approvals and tokens travel only where backups may."""
         return self.backup_secure()
 
+    def heater_allow_secure(self) -> bool:
+        """Allowing a heater: the trusted secure Control Panel, or a browser on the boat computer itself.
+        Narrower than changes_secure(): easy sign-in does not open it to the boat network."""
+        if gateway.trusted(gateway.configuration(), self):
+            return True
+        try:
+            host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
+        except ValueError:
+            return False
+        return (not self.forwarded() and host in {"localhost", "127.0.0.1", "::1"}
+                and self.client_address[0] in {"::1", "127.0.0.1"})
+
     def locked_message(self, strict: str) -> str:
         if easy_sign_in():
             return "Sign in with your boat code on the boat network, or use the Control Panel on the boat computer itself."
@@ -3930,12 +3944,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         result = agent_changes.overview(AGENT_WRITE_SOCKET, CTL, child_environment())
         state = ai_page_state()
         result.update(secure=self.changes_secure(), token_allowed=self.provider_transport_allowed(),
+                      allow_secure=self.heater_allow_secure(),
                       passphrase_set=bool(auth_store().passphrase_set()), job=AGENT_JOB.state(),
                       lookups={"tools": state["tools"], "paused": state["paused"]})
         self.send_json(200, result)
 
     def post_agent_changes(self, route: str, payload: dict[str, Any]) -> None:
         """POST /api/agent/changes/...: an Origin header and a secure page, then an exact body."""
+        # Before the passphrase is read or anything is asked of the write service.
+        if route == "allow-heater" and not (self.headers.get("Origin") and self.heater_allow_secure()):
+            note = agent_changes.ALLOW_EASY_NOTE if easy_sign_in() else ""
+            self.send_json(403, {"error": agent_changes.ALLOW_NOT_SECURE + note, "reason": "not_secure"})
+            return
         if not self.headers.get("Origin") or not self.changes_secure():
             self.send_json(403, {"error": self.locked_message(agent_changes.NOT_SECURE)})
             return
@@ -3954,6 +3974,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             answer = agent_changes.undo(payload, AGENT_WRITE_SOCKET)
         elif route == "reset-limit":
             answer = agent_changes.reset_limit(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "allow-heater":
+            answer = agent_changes.allow_heater(payload, AGENT_WRITE_SOCKET, confirm)
+        elif route == "disallow-heater":
+            answer = agent_changes.disallow_heater(payload, AGENT_WRITE_SOCKET)
         elif route == "token":
             if not self.provider_transport_allowed():
                 answer = 403, {"error": self.locked_message("Enter the token only on the boat computer or its trusted secure Control Panel.")}

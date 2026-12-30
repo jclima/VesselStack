@@ -23,11 +23,16 @@ TOKEN_TIMEOUT = 60
 SWITCH_TIMEOUT = 600   # disable removes up to three heaters; killing it part way would be worse than waiting
 GUARDED = ("approved", "applied", "cleaning", "undoing")
 IDENT = re.compile(r"[0-9a-f]{32}")
+SWITCH = re.compile(r"switch\.[a-z0-9_]{1,248}")
+MAX_NAME = 80  # as the write service keeps it
 SHA = re.compile(r"[0-9a-f]{64}")
 TOKEN = re.compile(r"[!-~]{1,4096}")
 
 BREAKER = "Switch it off at the breaker."
 NOT_SECURE = "Use the secure Control Panel on boat Wi-Fi or open it on the boat computer."
+ALLOW_NOT_SECURE = ("Allowing a heater needs a secure connection. Use Secure app access, or the Control Panel on "
+                    "the boat computer itself.")
+ALLOW_EASY_NOTE = " Turning on Secure app access switches this boat to strict sign-in."
 RELOAD = "Refresh the page and try again."
 UNKNOWN = ("The write service did not answer in time. The change may still happen. Check the status below "
            "before trying again.")
@@ -60,12 +65,51 @@ ERRORS = {
     "off_unconfirmed": (409, "The heater did not confirm off. " + BREAKER),
     "busy": (503, "The write service is busy. Check the status below, then try again."),
     "too_many": (409, "VesselStack watches at most three heaters. Remove one first."),
-    "limited_loads_off": (409, "Heater automations are not turned on yet on this boat."),
+    "heater_not_allowed": (409, "This heater is not allowed. Allow it under Allowed heaters first."),
 }
-SAYS_ITSELF = ("precondition", "refused_target", "target_busy", "too_many", "ha_unreachable")
+SAYS_ITSELF = ("precondition", "refused_target", "target_busy", "too_many", "ha_unreachable",
+               "heater_not_allowed")
+# For allowing and stopping, these codes mean something other than a proposal, and the service's sentence says what.
+HEATER_SAYS_ITSELF = SAYS_ITSELF + ("bad_request", "busy", "changed", "hash_mismatch", "not_attested")
 RECORD_KEYS = ("id", "status", "created_at", "expires_at", "revision", "result", "target_entity", "target_kind",
                "name", "target_name", "source", "applied_at", "undone_at", "automation_id", "automation_entity_id",
-               "payload_sha256", "card_sha256", "card", "guard")
+               "payload_sha256", "card_sha256", "card", "guard", "heater_allowed")
+ALLOWED_KEYS = ("entity_id", "name", "allowed_at", "allowed", "changed", "held", "device", "waiting", "found")
+CANDIDATE_KEYS = ("entity_id", "name", "state", "allowed")
+
+# -- allowed heaters: what the owner is told --------------------------------------
+# aw_service.MAYBE_SAVED: the one refusal after which the switch may be allowed all the same.  A test holds them
+# together.
+MAYBE_SAVED = ("The list of allowed heaters could not be confirmed saved. This heater may be allowed after a "
+               "restart. Stop allowing it again, and check the boat computer's disk.")
+ALLOWED_NOW = "%s is allowed. You still approve each automation for it."
+ALLOW_UNKNOWN = ("The write service did not answer, so it is not known whether the heater is allowed. Check the "
+                 "list below. If you do not want it allowed, stop allowing it.")
+STOP_UNKNOWN = ("The write service did not answer, so it is not known whether the heater is still allowed. Check "
+                "the list below, then try again. Check the heater now.")
+STOPPED = {
+    "none": "%s is no longer allowed.",
+    "removed": "%s is no longer allowed. The heater is off and its automation was removed.",
+    "off_unconfirmed": "%s is no longer allowed, but the heater did not confirm off. Switch it off at the breaker. "
+                       "VesselStack keeps sending off and keeps the automation until you remove it.",
+    "edited": "%s is no longer allowed. Its automation was changed in Home Assistant, so VesselStack left it there "
+              "and gives it no permit. Check the heater now. Delete the automation in Home Assistant, then remove "
+              "it here.",
+    "unreachable": "%s is no longer allowed. Home Assistant did not answer, so the automation is still there. "
+                   "VesselStack gives it no permit and keeps trying to switch the heater off. Check the heater now.",
+    "busy": "%s is no longer allowed. Its automation is being worked on and was not removed. VesselStack keeps the "
+            "heater off. Remove the automation below.",
+    "not_checked": "%s is no longer allowed, but VesselStack could not check its automation. Check the heater now.",
+}
+NOT_SAVED = ("%s is no longer allowed for now, but that could not be saved on the boat computer. If the write "
+             "service restarts, it may be allowed again. Check the disk, then stop allowing it again.")
+LIST_UNREADABLE = ("The list of allowed heaters could not be read, so no heater is allowed and VesselStack keeps "
+                   "every heater off. Allow each heater again.")
+LIST_UNSAVED = ("A change to the allowed heaters could not be saved on the boat computer. If the write service "
+                "restarts, the list may be different. Check the disk.")
+NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack keeps it off. Allow "
+                    "the heater, or remove the automation.")
+_NAMES = {}  # switch: the name last shown, so that stopping never waits to look one up
 
 CTL_TOKEN = {
     3: (400, "That is not an administrator token. Create one for a Home Assistant administrator account."),
@@ -256,14 +300,56 @@ def _problems(state, status, health, complete, shortened=False):
         add("danger", "The heater guard has stopped. " + EXPIRING + " Restart the write service.")
     elif guard and not guard.get("ok") and guard.get("store") != "error":
         add("warning", "The heater guard is running late. A heater may turn off until it catches up.")
-    if health.get("limited_loads") == "off":
-        add("info", "Heater approvals are off until they are checked on this boat's Home Assistant "
-                    "(AGENT_WRITE_LIMITED_LOADS is off).")
+    listed = health.get("heaters") if isinstance(health.get("heaters"), dict) else {}
+    if listed.get("list") == "error":
+        add("danger", LIST_UNREADABLE)
+    elif listed.get("list") == "unsaved":
+        add("warning", LIST_UNSAVED)
     if not complete:
         add("warning", "Not every proposal could be listed. Do not take this list as every heater.")
     elif shortened:
         add("info", "Only the most recent proposals are listed. Older history is not shown.")
     return found
+
+
+def _automation(value):
+    return {key: value.get(key) for key in ("id", "name", "status")} if isinstance(value, dict) else None
+
+
+def _switch_row(value, keys):
+    if not isinstance(value, dict) or not isinstance(value.get("entity_id"), str):
+        return None
+    row = {key: value.get(key) for key in keys}
+    row["automation"] = _automation(value.get("automation"))
+    _NAMES[row["entity_id"]] = row["name"]
+    return row
+
+
+def _heater_list(result):
+    """The service's list, cut to what the page uses, or None when it is not one."""
+    if not isinstance(result, dict) or result.get("list") not in ("ok", "error", "unsaved") \
+            or not isinstance(result.get("allowed"), list):
+        return None
+    value = {key: result.get(key) for key in ("list", "max", "statements", "statement_sha256", "notice")}
+    value["allowed"] = [row for row in (_switch_row(item, ALLOWED_KEYS) for item in result["allowed"]) if row]
+    return value
+
+
+def _heaters(path):
+    """Asked for on its own, so that its failure hides nothing else."""
+    try:
+        answer = call(path, "heaters", {}, READ_TIMEOUT)
+    except Unreachable:
+        return None
+    return _heater_list(answer.get("result")) if answer["ok"] else None
+
+
+def _automations_known(health):
+    """False while a heater with no automation listed may have one all the same."""
+    if not isinstance(health, dict) or health.get("store") != "ok":
+        return False
+    guard = health.get("guard")
+    return not (isinstance(guard, dict) and guard.get("store") == "error")
 
 
 def overview(path, ctl, env):
@@ -293,9 +379,16 @@ def overview(path, ctl, env):
                                                "exist in Home Assistant."}]
     else:
         listed = []
+    heaters = _heaters(path) if state == "running" else None
+    if heaters is not None:
+        heaters["automations_known"] = _automations_known(health)
+    problems = _problems(state, status, health, complete, shortened) + listed
+    if state == "running":
+        problems += [{"level": "warning", "text": NOT_ALLOWED_RUNS % row["target_entity"]} for row in proposals
+                     if row.get("target_kind") == "heater" and row.get("status") in GUARDED
+                     and row.get("heater_allowed") is False]
     return {"service": dict(status, state=state, health=health), "proposals": proposals, "complete": complete,
-            "history_truncated": shortened,
-            "problems": _problems(state, status, health, complete, shortened) + listed, "now": time.time()}
+            "history_truncated": shortened, "heaters": heaters, "problems": problems, "now": time.time()}
 
 
 # -- requests from the page ------------------------------------------------------------
@@ -306,7 +399,7 @@ def _refused(status, message, reason=None, **extra):
     return status, body
 
 
-def _ask(path, op, args, timeout):
+def _ask(path, op, args, timeout, says_itself=SAYS_ITSELF):
     """(result, None) or (None, (status, body))."""
     try:
         answer = call(path, op, args, timeout)
@@ -318,7 +411,7 @@ def _ask(path, op, args, timeout):
     code = answer.get("code")
     status, message = ERRORS.get(code, (502, "The write service could not do that. Check the status below."))
     said = answer.get("message")
-    if code in SAYS_ITSELF and isinstance(said, str) and 0 < len(said) <= 300:
+    if code in says_itself and isinstance(said, str) and 0 < len(said) <= 300:
         message = said
     return None, _refused(status, message, code if code in ERRORS else "failed")
 
@@ -426,6 +519,86 @@ def reset_limit(payload, path, confirm_passphrase):
     if refusal:
         return refusal
     return 200, {"ok": True, "record": record(result), "message": "Run limit reset."}
+
+
+def heater_candidates(path):
+    result, refusal = _ask(path, "heaters", {"candidates": True}, READ_TIMEOUT, HEATER_SAYS_ITSELF)
+    if refusal:
+        return refusal
+    value = _heater_list(result)
+    offered = result.get("candidates") if isinstance(result, dict) else None
+    if value is None or not isinstance(offered, list):
+        return _refused(*SOCKET_ERRORS["bad"])
+    rows = [row for row in (_switch_row(item, CANDIDATE_KEYS) for item in offered) if row]
+    return 200, dict({key: value[key] for key in ("statements", "statement_sha256", "notice", "list")},
+                     ok=True, candidates=rows, truncated=result.get("candidates_truncated") is True)
+
+
+def _change_heaters(path, op, args, unknown):
+    """_ask, except that anything short of an answer, once the request may have gone, leaves the result unknown."""
+    try:
+        answer = call(path, op, args, CHANGE_TIMEOUT)
+    except Unreachable as error:
+        if error.kind == "stopped":  # it never left
+            status, message = SOCKET_ERRORS["stopped"]
+            return None, _refused(status, message, "stopped")
+        return None, _refused(504 if error.kind == "timeout" else 502, unknown, "unknown")
+    if answer["ok"]:
+        return answer.get("result"), None
+    code = answer.get("code")
+    status, message = ERRORS.get(code, (502, "The write service could not do that. Check the status below."))
+    said = answer.get("message")
+    if code in HEATER_SAYS_ITSELF and isinstance(said, str) and 0 < len(said) <= 300:
+        message = said
+    return None, _refused(status, message, code if code in ERRORS else "failed")
+
+
+def allow_heater(payload, path, confirm_passphrase):
+    """The caller has checked that this connection may allow.  The passphrase goes no further than here."""
+    keys = ("entity_id", "name", "statement_sha256", "attested", "confirmation", "passphrase")
+    if not _keys(payload, keys) or not isinstance(payload["entity_id"], str) \
+            or not SWITCH.fullmatch(payload["entity_id"]) or not isinstance(payload["name"], str) \
+            or not 0 < len(payload["name"]) <= MAX_NAME or not isinstance(payload["statement_sha256"], str) \
+            or not SHA.fullmatch(payload["statement_sha256"]) or payload["confirmation"] != "ALLOW":
+        return _refused(400, "That was not complete. " + RELOAD)
+    if payload["attested"] is not True:
+        return _refused(400, "Tick all three statements first.")
+    if not confirm_passphrase("Set a Control Panel passphrase in Settings, under Signed-in devices, before "
+                              "allowing a heater."):
+        return None
+    args = {key: payload[key] for key in ("entity_id", "name", "statement_sha256", "attested")}
+    result, refusal = _change_heaters(path, "allow_heater", args, ALLOW_UNKNOWN)
+    if refusal:
+        status, body = refusal
+        if body["error"] == MAYBE_SAVED or body.get("reason") == "unknown":
+            body["maybe_allowed"] = True
+        return status, body
+    row = _switch_row(result, ALLOWED_KEYS)
+    if row is None:
+        return _refused(502, ALLOW_UNKNOWN, "unknown", maybe_allowed=True)
+    return 200, {"ok": True, "heater": row, "message": ALLOWED_NOW % row["name"]}
+
+
+def disallow_heater(payload, path):
+    """No passphrase: stopping is the safe direction."""
+    if not _keys(payload, ("entity_id", "confirmation")) or not isinstance(payload["entity_id"], str) \
+            or not SWITCH.fullmatch(payload["entity_id"]) or payload["confirmation"] != "STOP":
+        return _refused(400, "Confirm that you want to stop allowing that heater.")
+    entity_id = payload["entity_id"]
+    result, refusal = _change_heaters(path, "disallow_heater", {"entity_id": entity_id}, STOP_UNKNOWN)
+    if refusal:
+        return refusal
+    if not isinstance(result, dict) or result.get("outcome") not in STOPPED:
+        return _refused(502, STOP_UNKNOWN, "unknown")
+    outcome, saved, row = result["outcome"], result.get("saved") is True, record(result.get("record"))
+    name = _NAMES.get(entity_id) or (row or {}).get("target_name") or entity_id
+    message, state = STOPPED[outcome] % name, None
+    if not saved:  # read after the change, never before it
+        state = (_heaters(path) or {}).get("list")
+        if state != "error":  # an unreadable list allows nothing, after a restart too
+            message = NOT_SAVED % name if outcome == "none" else message + " " + NOT_SAVED % name
+    return 200, {"ok": True, "entity_id": entity_id, "name": name, "outcome": outcome, "saved": saved,
+                 "list": state, "record": row, "message": message}
 
 
 def save_token(payload, ctl, env):
