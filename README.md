@@ -935,7 +935,8 @@ sudo vesselstackctl agent-mcp disable
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
   backup leaves a service that was not running stopped. The socket stays up, so a request made meanwhile starts the
   adapter again; with Boat Chat stopped it can only answer with an error. After `remote disable`, or a restore that
-  rolled back, the mode stays on without a tailnet address: `status` then shows it as local only.
+  rolled back, the mode stays on without a tailnet address: `status` then shows it as local only,
+  and, when the port is no longer held, says to run `enable` again.
 - **When keys stop working.** `access strict`, any change or removal of the Control Panel passphrase or boat code
   (the panel, `passphrase set|set-hash|clear|generate`, `access`), a restore (which also leaves connected apps off)
   and uninstall remove the keys. `remote disable` removes the tailnet address. Backups never hold keys.

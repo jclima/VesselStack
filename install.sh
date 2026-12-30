@@ -3224,8 +3224,7 @@ sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
 chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-mcp.service"
 # The port the adapter is handed. Never stopped or restarted here: the port stays held through a reinstall, also
 # while a tailnet address points at it.
-sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
-    "$SCRIPT_DIR/systemd/vesselstack-agent-mcp.socket.in" > "$SYSTEMD_DIR/vesselstack-agent-mcp.socket"
+cp "$SCRIPT_DIR/systemd/vesselstack-agent-mcp.socket.in" "$SYSTEMD_DIR/vesselstack-agent-mcp.socket"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-mcp.socket"
 # END agent-mcp unit
 

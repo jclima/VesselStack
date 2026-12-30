@@ -1649,7 +1649,8 @@ except FileNotFoundError:
 except OSError:
     sys.exit(1)
 found = os.fstat(handle)
-if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > 1 << 20:
+# nlink 0 is a file replaced since it was opened, which is how every writer here replaces one.
+if not stat.S_ISREG(found.st_mode) or found.st_nlink > 1 or found.st_size > 1 << 20:
     sys.exit(1)
 sys.stdout.buffer.write(os.read(handle, 1 << 20))
 ' "$VESSELSTACK_DATA/boat-chat/boat-chat.env" 2>/dev/null
@@ -1765,15 +1766,17 @@ mcp_hold() {
 # Only after the handler is confirmed gone.
 mcp_release() {
     local unit
-    local -a units=()
+    local -a present=()
     for unit in "$MCP_SOCKET" "$MCP_UNIT"; do
-        if [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ]; then units+=("$unit"); fi
+        if [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ]; then present+=("$unit"); fi
     done
-    [ "${#units[@]}" -eq 0 ] || systemctl disable --now "${units[@]}" || { echo "Could not stop ${units[*]}." >&2; return 1; }
+    [ "${#present[@]}" -eq 0 ] || systemctl disable --now "${present[@]}" || { echo "Could not stop ${present[*]}." >&2; return 1; }
 }
 # What to tell the owner when the handler could not be confirmed gone.
 mcp_finish_hint() {
-    echo "Finish with: sudo tailscale serve --https=$MCP_PORT off && sudo vesselstackctl agent-mcp disable" >&2
+    local first="sudo tailscale serve --https=$MCP_PORT off"
+    command -v tailscale >/dev/null 2>&1 || first="sudo rm -f $MCP_SERVE_RECORD $MCP_SERVE_INTENT"
+    echo "Finish with: $first && sudo vesselstackctl agent-mcp disable" >&2
 }
 mcp_hold_and_say() {
     if mcp_hold; then
@@ -9297,6 +9300,8 @@ restore_not_a_writer() {
     # The cooling limit is an owner-installed safety guard. Its ExecStop handler
     # removes the limit, so keep this exact unit running during a restore.
     case "$1" in
+        # The connected-apps port writes nothing and is released only once its tailnet address is gone.
+        vesselstack-agent-mcp.socket) return 0 ;;
         vesselstack-firewall.service|vesselstack-firewall-early.service|vesselstack-socketcan.service|vesselstack-bluetooth@0.service|vesselstack-bluetooth@1000.service|vesselstack-lab-cpu-limit.service) return 0 ;;
     esac
     return 1
@@ -10424,7 +10429,7 @@ restore_commit_transaction() {
         return 1
     fi
     if ! mcp_restore_revoke; then
-        restore_abort "$journal" "the access keys of connected AI apps could not be revoked"
+        restore_abort "$journal" "connected AI apps could not be withdrawn from the tailnet and their access keys revoked"
         return 1
     fi
     restore_enter "$journal" stopping || return 1

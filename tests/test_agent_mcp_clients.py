@@ -295,6 +295,23 @@ class PlantedFileTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(mcp_clients.StoreError):
                     mcp_clients.read_safely(os.path.join(folder, name), {os.geteuid()}, 100)
 
+    def test_a_file_replaced_while_it_is_being_read_is_still_read(self):
+        """Every writer replaces by rename, so the opened file can have no name left by the time it is checked."""
+        with tempfile.TemporaryDirectory() as folder:
+            real = os.path.join(folder, "real")
+            with open(real, "w") as handle:
+                handle.write("made up")
+            os.chmod(real, 0o600)
+            opened = os.open
+
+            def open_then_replace(path, flags, *more):
+                handle = opened(path, flags, *more)
+                os.unlink(real)
+                return handle
+
+            with mock.patch.object(mcp_clients.os, "open", open_then_replace):
+                self.assertEqual(b"made up", mcp_clients.read_safely(real, {os.geteuid()}, 100))
+
 
 if __name__ == "__main__":
     unittest.main()

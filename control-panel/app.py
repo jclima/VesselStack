@@ -917,7 +917,7 @@ def _read_nofollow(path: Path) -> tuple[str, os.stat_result]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:  # 0: replaced since it was opened
             raise OSError(f"{path} is not a regular file with one name")
         with os.fdopen(fd, "r", closefd=False) as handle:
             return handle.read(), info

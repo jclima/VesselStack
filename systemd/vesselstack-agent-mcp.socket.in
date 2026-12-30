@@ -3,8 +3,8 @@ Description=VesselStack port for the owner's own AI app
 # systemd holds the port, not the adapter, so that it is never free while a tailnet address points at it. After a
 # boot it is taken before tailscaled serves that address again.
 Before=tailscaled.service
-# A tree without the adapter, after a downgrade, takes no port.
-ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py
+# No condition on the installed code: an address that could not be withdrawn must find the port taken at the next
+# boot even when the code is gone.
 
 [Socket]
 ListenStream=127.0.0.1:8791

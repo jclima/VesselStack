@@ -597,7 +597,7 @@ class WriterUnitsTests(Base):
         self.fake_systemctl("echo 'vesselstack-owner.service loaded active running x'\n")
         result = self.bash(extract("restore_known_units") + "\nrestore_known_units\n")
         self.assertNotIn("vesselstack-owner.service", result.stdout)
-        self.assertEqual(len(result.stdout.split()), 22)
+        self.assertEqual(len(result.stdout.split()), 23)
         self.assertIn("vesselstack-bluetooth@0.service", result.stdout)
         self.assertIn("vesselstack-bluetooth@1000.service", result.stdout)
 

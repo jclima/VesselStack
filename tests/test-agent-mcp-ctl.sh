@@ -701,6 +701,17 @@ FAKE_TS_OFF_FAIL=1 refused uninstall
 said "sudo tailscale serve --https=8791 off && sudo systemctl disable --now vesselstack-agent-mcp.socket"
 held || fail "uninstall released a port the tailnet still points at"
 [ ! -e "$STORE" ] && [ -f "$UNITS/vesselstack-agent-mcp.socket" ] && [ -f "$UNITS/vesselstack-agent-mcp.service" ] || fail "uninstall with a handler left"
+# The same with --purge-data, where the code goes too: the port is still held, now and after a boot.
+rm -f "$FAKE/serve.json" "$RECORD"
+install_boat
+ok agent-mcp enable
+FAKE_TS_OFF_FAIL=1 refused uninstall --purge-data --yes
+[ ! -e "$ROOT" ] && [ ! -e "$STORE" ] || fail "purge with a handler left kept files"
+held && [ -e "$FAKE/enabled/vesselstack-agent-mcp.socket" ] || fail "purge released a port the tailnet still points at"
+if grep -qF "$ROOT" "$UNITS/vesselstack-agent-mcp.socket"; then fail "the socket depends on the removed code"; fi
+systemctl stop vesselstack-agent-mcp.socket
+rm -f "$FAKE/serve.json" "$RECORD" "$UNITS/vesselstack-agent-mcp.socket" "$UNITS/vesselstack-agent-mcp.service" \
+    "$FAKE/enabled/vesselstack-agent-mcp.socket"
 # Tailscale cannot be asked: keys deleted, warned, port given back.
 install_boat
 ok agent-mcp enable

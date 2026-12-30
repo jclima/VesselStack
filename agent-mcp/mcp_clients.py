@@ -71,7 +71,7 @@ def read_safely(path: str, owner_uids, cap: int) -> bytes:
     try:
         found = os.fstat(handle)
         if not stat.S_ISREG(found.st_mode) or found.st_uid not in owner_uids or found.st_mode & 0o022 \
-                or found.st_nlink != 1:
+                or found.st_nlink > 1:  # 0: replaced since it was opened
             raise StoreError("the file has the wrong type, owner or mode")
         data = bytearray()
         while len(data) <= cap:

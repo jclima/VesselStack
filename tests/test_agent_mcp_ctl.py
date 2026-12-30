@@ -104,7 +104,7 @@ class Controller(unittest.TestCase):
         self.assertNotIn("mcp_release", self.logged())
         # The caller aborts on that status, before the phase in which anything is stopped is recorded.
         commit = function("restore_commit_transaction")
-        abort = commit.index('restore_abort "$journal" "the access keys of connected AI apps could not be revoked"')
+        abort = commit.index('restore_abort "$journal" "connected AI apps could not be withdrawn from the tailnet and their access keys revoked"')
         self.assertLess(commit.index("if ! mcp_restore_revoke; then"), abort)
         self.assertLess(abort, commit.index('restore_enter "$journal" stopping'))
 

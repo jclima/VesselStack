@@ -206,9 +206,11 @@ class SocketUnit(unittest.TestCase):
     def test_the_socket_holds_the_loopback_port(self):
         lines = SOCKET.splitlines()
         for wanted in ("ListenStream=127.0.0.1:8791", "Accept=no", "TriggerLimitIntervalSec=0",
-                       "Before=tailscaled.service", "WantedBy=sockets.target",
-                       "ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py"):
+                       "Before=tailscaled.service", "WantedBy=sockets.target"):
             self.assertIn(wanted, lines)
+        # Nothing about the installed tree may stop the port from being taken at a boot.
+        self.assertNotIn("\nCondition", SOCKET)
+        self.assertNotIn("@VESSELSTACK", SOCKET)
         for unwanted in ("FreeBind", "ReusePort"):
             self.assertNotIn(unwanted + "=", SOCKET)
 

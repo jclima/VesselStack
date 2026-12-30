@@ -30,6 +30,7 @@ STORE=/var/lib/vesselstack-agent-mcp-clients
 STATE=/var/lib/vesselstack-agent-mcp
 RUNTIME=/run/vesselstack-agent-tools
 URL=http://127.0.0.1:8791/mcp
+CHAT_USER=vs-mcptest-chat   # stands for the Boat Chat account; systemd warns about "nobody"
 
 # Refuse before changing anything.
 for unit in "$SOCKET" "$SERVICE" "$CHAT" vesselstack-chat.service; do
@@ -38,9 +39,11 @@ done
 for path in "$STORE" "$STATE" "$RUNTIME"; do
     [[ ! -e "$path" ]] || fail "$path already exists; not touching it"
 done
-if getent passwd vesselstack-agent >/dev/null || getent group vesselstack-agent >/dev/null; then
-    fail "the vesselstack-agent account or group already exists; not touching it"
-fi
+for account in vesselstack-agent "$CHAT_USER"; do
+    if getent passwd "$account" >/dev/null || getent group "$account" >/dev/null; then
+        fail "the $account account or group already exists; not touching it"
+    fi
+done
 # 0 when something holds the port.
 taken() {
     ! python3 -c 'import socket
@@ -54,7 +57,7 @@ if taken; then fail "port 8791 is already in use; not touching it"; fi
 WORK=$(mktemp -d /opt/vesselstack-mcp-systemd-test.XXXXXX)
 ROOT=$WORK/app DATA=$WORK/data
 chmod 0755 "$WORK"
-MADE_USER=0 OTHER_PID=''
+MADE_USER=0 MADE_CHAT_USER=0 OTHER_PID=''
 remove_drop_ins() {
     rm -f -- /etc/systemd/system/vesselstack-agent-mcp.service.d/test.conf /etc/systemd/system/vesselstack-chat-mcptest.service.d/test.conf
 }
@@ -77,6 +80,7 @@ cleanup() {
     [[ "$WORK" != /opt/vesselstack-mcp-systemd-test.* ]] || rm -rf -- "${WORK:?}"
     systemctl daemon-reload
     [[ "$MADE_USER" == 0 ]] || userdel vesselstack-agent >/dev/null 2>&1
+    [[ "$MADE_CHAT_USER" == 0 ]] || userdel vs-mcptest-chat >/dev/null 2>&1
 }
 trap cleanup EXIT
 
@@ -93,8 +97,9 @@ render() {  # template, unit, account for User=
 }
 
 # Boat Chat must start where the adapter's group does not exist: the real unit, with a stand-in program.
-render vesselstack-chat.service.in "$CHAT" nobody
-sed -i 's/^Group=nobody$/Group=nogroup/' "$UNITS/$CHAT"
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$CHAT_USER"
+MADE_CHAT_USER=1
+render vesselstack-chat.service.in "$CHAT" "$CHAT_USER"
 mkdir -p "$UNITS/$CHAT.d"
 printf '[Service]\nExecStart=\nExecStart=/bin/sleep 60\n' > "$UNITS/$CHAT.d/test.conf"
 systemctl daemon-reload
@@ -164,16 +169,27 @@ code 8 >/dev/null
 still_held "after quick failures"
 pass "no start limit closes the socket"
 
-# More activations than the default trigger limit: a program that succeeds without accepting.
-fresh
-drop_in <<'CONF'
+# Activation after activation: a program that succeeds without accepting. The drop-in is in place before the
+# running unit stops, because a request still waiting starts whatever is configured at that moment.
+remove_drop_ins
+# shellcheck disable=SC2016  # expanded by the stand-in, not here
+printf '#!/bin/sh\necho x >> "$STATE_DIRECTORY/activations"\n' > "$ROOT/count.sh"
+chmod 0755 "$ROOT/count.sh"
+drop_in <<CONF
 [Service]
 ExecStart=
-ExecStart=/bin/true
+ExecStart=$ROOT/count.sh
 CONF
+systemctl stop "$SERVICE" >/dev/null 2>&1 || true
 code 4 >/dev/null
-still_held "after many activations"
-pass "no trigger limit closes the socket"
+activations=$(wc -l < "$STATE/activations")
+[[ "$activations" -gt 1 ]] || fail "the stand-in ran $activations times; the test proves nothing"
+still_held "after $activations activations"
+if [[ "$activations" -gt 20 ]]; then
+    pass "no trigger limit closes the socket ($activations activations, past the default of 20)"
+else
+    pass "the socket stayed up through $activations activations (the default trigger limit of 20 was NOT exceeded)"
+fi
 
 # The adapter's code is gone: retried at RestartSec, not in a loop.
 mv "$ROOT/agent-mcp/server.py" "$WORK/server.py"   # first: a waiting request starts the adapter at once
