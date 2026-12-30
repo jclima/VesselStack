@@ -43,6 +43,7 @@ GUARD_FIELDS = ("run_open", "on_seconds", "last_wall", "last_off", "off_fails", 
 BOOLEANS = ("run_open", "last_off", "off_failed")
 WORD = re.compile(r"[a-z_]{0,40}")
 
+# A change here must still accept the stores of earlier versions, also in aw_admin._check_objects.
 SCHEMA = """
 CREATE TABLE proposals(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
@@ -435,7 +436,8 @@ class Store:
 
     def reset_limit(self, ident, peer_uid=None):
         with self._tx() as db:
-            done = self._guarded_update(db, ident, "latched_at=NULL, run_open=0, on_seconds=0, guard_note=''", [],
+            done = self._guarded_update(db, ident, "latched_at=NULL, run_open=0, on_seconds=0, guard_note="
+                                        "CASE WHEN guard_note IN ('lost','off_failed') THEN guard_note ELSE '' END", [],
                                         "AND latched_at IS NOT NULL")
             if done:
                 self._log(db, "reset_limit", "reset", ident, peer_uid)

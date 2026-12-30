@@ -37,6 +37,8 @@ MAX_FAILS = 3
 NOTIFY = "The heater %s did not switch off. Switch it off at the breaker."
 LOST_AFTER = 180        # on when last read, then neither on nor off for this long: the heater is lost
 LOST = "VesselStack cannot see this heater. It was last on. Check it now. Switch: %s"
+REPEAT = aw_service.REPEAT
+RETURN_GAP = 300        # said again because Home Assistant is back: at most this often
 EDIT_CHECK = 300        # how often the stored automation is compared with what was approved
 
 
@@ -60,7 +62,9 @@ class _Row:
         self.dismiss = self.lost  # a "cannot see this heater" notification may be showing
         # The last reading that said on or off.  `last_off` is also False for a switch that cannot be read.
         self.known_on = self.run_open and not self.last_off
-        self.unreadable, self.elapsed, self.told_lost, self.edit_checked = None, 0.0, False, None
+        self.unreadable, self.elapsed, self.edit_checked = None, 0.0, None
+        self.told = None  # (message, Guard.returns, monotonic) of the alarm Home Assistant last took
+        self.resent = None  # when it was last said again because Home Assistant had returned
         self.written = self.key()
         self.dirty = False
         self.off_held, self.seen_off, self.step, self.jumped = 0.0, False, 0.0, False
@@ -118,6 +122,8 @@ class Guard:
         self.thread = None
         self.dead = False
         self.errors = 0
+        self.unreachable = False
+        self.returns = 0  # times Home Assistant has answered again after not answering
         self.store_ok = True
         self.last_tick = None
         self._rows = {}
@@ -236,6 +242,9 @@ class Guard:
                 sent.add(mem.ident)
         # 2. One read of everything.
         ok, states = self._try(self.ha.get_states)
+        if ok and self.unreachable:
+            self.returns += 1  # it may have restarted, and a restart forgets notifications
+        self.unreachable = not ok
         by_id = {state["entity_id"]: state for state in states} if ok else None
         slow = not ok
         # 3. Turn off what states and rows alone already condemn, before any slower read.
@@ -280,20 +289,40 @@ class Guard:
                    or (value and mem.cold_since != mem.posted_cold))
             if due and not (post_failed and value):
                 post_failed = not self._post(mem, value) or post_failed
-        # 7. Told once, and tried again until Home Assistant takes it.
-        for row, mem, _ in decided:
-            if mem.lost:
-                mem.dismiss = True
-                if not mem.told_lost:  # also when slow: this is the message that matters
-                    mem.told_lost = self._try(self.ha.notify, mem.automation_id, LOST % mem.target)[0]
+        # 7. Alarms, after every turn-off and permit.
+        self._alarm([mem for _, mem, _ in decided])
         # 8. Seen again: take that message back.  Last, so that it never delays a turn-off or a permit,
         # and left for a later cycle when this one is slow.
         for row, mem, _ in decided:
-            if mem.off_failed:  # the notification now says something else, which is still true
-                mem.dismiss = False
-            elif mem.dismiss and not (mem.lost or mem.off_fails or slow or post_failed):
+            if mem.dismiss and not (mem.lost or mem.off_failed or mem.off_fails or slow or post_failed):
                 mem.dismiss = not self._try(self.ha.dismiss, mem.automation_id)[0]
         return slow or post_failed
+
+    def _alarm(self, rows):
+        """Say an alarm while it holds: at once, again when Home Assistant is back (at most every RETURN_GAP
+        seconds), and every REPEAT seconds.  One message for each row, tried also when the cycle is slow, and again until Home Assistant takes it."""
+        failed = False
+        for mem in rows:
+            if mem.lost:
+                mem.dismiss = True
+                text = LOST % mem.target
+            elif mem.off_failed:
+                text = NOTIFY % mem.target
+            else:
+                mem.told = None
+                continue
+            returned = mem.told is not None and mem.told[1] != self.returns  # stays so until it is said
+            due = (mem.told is None or mem.told[0] != text or mem.mono - mem.told[2] >= REPEAT
+                   or (returned and (mem.resent is None or mem.mono - mem.resent >= RETURN_GAP)))
+            if due and not failed:
+                if self._try(self.ha.notify, mem.automation_id, text)[0]:
+                    mem.told = (text, self.returns, mem.mono)
+                    if returned:
+                        mem.resent = mem.mono
+                    if not mem.lost:  # it now says something that stays true after the heater reads off
+                        mem.dismiss = False
+                else:
+                    failed = True
 
     @staticmethod
     def _on(by_id, mem):
@@ -373,7 +402,7 @@ class Guard:
     def _sight(mem, target):
         """Lost: on when last read, the run still open, and neither on nor off for LOST_AFTER."""
         if target in ("on", "off"):
-            mem.known_on, mem.unreadable, mem.lost, mem.told_lost = target == "on", None, False, False
+            mem.known_on, mem.unreadable, mem.lost = target == "on", None, False
             return
         mem.unreadable = 0.0 if mem.unreadable is None else mem.unreadable + mem.elapsed
         if mem.run_open and mem.known_on and mem.unreadable >= LOST_AFTER:
@@ -424,9 +453,8 @@ class Guard:
                     continue  # it has its own message, under the same notification id
                 self._sight(mem, "on")  # it can be read after all
             mem.off_fails = min(MAX_FAILS, mem.off_fails + 1)
-            if mem.off_fails >= MAX_FAILS and not mem.off_failed:
-                mem.off_failed = True
-                self._try(self.ha.notify, mem.automation_id, NOTIFY % mem.target)
+            if mem.off_fails >= MAX_FAILS:
+                mem.off_failed = True  # said by _alarm, once the permits are posted
 
     def _write(self, row, mem):
         """Commit on a change, and every COMMIT seconds while time accrues.  False if it could not."""

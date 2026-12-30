@@ -740,3 +740,16 @@ These replace the text above where they differ.
 - The store counts as damaged when any read that `forget`, `installed`, `heaters` or `remove` needs fails.
 - Restore sets a damaged staged store aside and publishes an empty one, so no row of the live store keeps a permit.
 - A restored latch is recorded as a `latch` event with outcome `restored`, and the card says it came from a backup.
+
+## Heater safety follow-ups (2026-12-28)
+
+These replace the text above where they differ.
+
+- `reset_limit` reads the switch from Home Assistant and is refused unless it reads exactly `off`. It changes nothing when refused, and keeps a stored `lost` or `off_failed` note.
+- The panel's Stop and Restart of Home Assistant run `vesselstackctl agent-write confirm-off` after stopping the write service. Exit 40, or any failure of that step, leaves Home Assistant alone and starts the write service again, unless it is turned off. A request with `heater_checked: true` leaves the step out. So does a system where the write service does not run and there is no proposal store; a store that cannot be examined counts as there. Start is not held. No button or `confirm-off` starts a write service that is turned off. With no store, `confirm-off --stopped` still holds when the service did not exit with status 0.
+- The same check holds the panel's Stop all, Restart all, folder update, published-release update (in the detached worker) and every component update. It runs after any backup-drive mount and before the main command. The write service stays stopped until the command ends, then starts again if it ran before and is enabled, except after a successful Stop all. A held operation carries the request to send again, so the backup choice is kept.
+- The "cannot see" and "did not switch off" notifications are sent again after Home Assistant was unreachable and every 15 minutes while they hold, after that cycle's turn-offs and permits. The return of Home Assistant sends them again at most once every 5 minutes.
+- An `other` row on a temperature sensor (`needs_heater`) is neither deleted nor closed until its switch reads `off`. Meanwhile off is sent on every look, the owner is notified every 15 minutes, and `heaters` and `unconfirmed` count it. `installed` does not, so disable and uninstall do not wait for it. A `needs_heater_edited` row is not counted.
+- `forget --damaged-store` reports every automation with a VesselStack id.
+- Restore and rollback remove `-journal`, `-wal` and `-shm` before they replace or delete the live store, and recover the store before copying it. Reads of the store open it read-write (never create), so a hot journal is replayed, and are tried three times before the store counts as damaged.
+- A temperature name is also a word that ends in `temp` or contains `temperature`, `thermometer` or `thermostat`. `celcius` is a temperature unit. What a heater accepts is unchanged.

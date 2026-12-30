@@ -1,5 +1,6 @@
 """Real temp-root subprocess coverage for restore external transactions."""
 from pathlib import Path
+import sqlite3
 import json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
@@ -850,9 +851,9 @@ exit "$rc"
         self.assertEqual(controller[-1], "controller %s start" % (r["journal_old"]), controller)
 
     def test_a_store_ownership_failure_after_publication_puts_store_and_link_back(self):
-        # chmod of the published store is made to fail; the function itself is the real one.
+        # chmod of the published store's folder is made to fail; the function itself is the real one.
         extra = (self.agent_helper("agent_write_restore_ownership")
-                 + 'chmod() { case "$*" in "0600 $AGENT_STORE") cat "$AGENT_STORE" > "$SYSTEM_ROOT/published"; return 1 ;; '
+                 + 'chmod() { case "$*" in "0700 ${AGENT_STORE%/*}") cat "$AGENT_STORE" > "$SYSTEM_ROOT/published"; return 1 ;; '
                    'esac; command chmod "$@"; }\n')
         r = self.run_sync(extra=extra, agent=True)
         self.assertNotEqual(r["result"].returncode, 0)
@@ -862,6 +863,70 @@ exit "$rc"
         self.assertEqual(os.readlink(r["systemd"] / "multi-user.target.wants/vesselstack-agent-write.service"),
                          "../vesselstack-agent-write.service")
         self.assertTrue((r["root"] / "old").exists()); self.assertTrue((r["data"] / "old").exists())
+
+    # A real store with a heater row's latch, and real hot journals left by a killed writer.
+    def hot_extra(self, when):
+        """Real SQLite stores in place of the text ones, the real resnapshot, and a hot journal made "stop" (the old
+        stack was killed mid-write) or "start" (the restored one was, and then failed)."""
+        hot = ROOT / "tests/fixtures/hot_journal.py"
+        return self.agent_helper("agent_write_resnapshot") + """
+agent_admin() { python3 -I -B "%(admin)s" "$@"; }
+for pair in "$AGENT_STORE=unlatched" "@STAGE@/vesselstack-backup$AGENT_STORE=latched"; do
+    rm -f -- "${pair%%=*}"
+    python3 -I -B -c 'import sqlite3,sys; sys.path.insert(0,sys.argv[3]); import hot_journal
+c=sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE proposals(latch TEXT)"); c.execute("INSERT INTO proposals VALUES(?)",(sys.argv[2],))
+hot_journal.fill(c); c.commit(); c.close()' "${pair%%=*}" "${pair##*=}" "%(fixtures)s"
+done
+restore_run_controller() {
+    if [ "$3" = stop ] && [ "%(when)s" = stop ]; then
+        python3 -I -B "%(hot)s" "$AGENT_STORE" "UPDATE proposals SET latch='half written'" || true
+        [ -s "$AGENT_STORE-journal" ] || return 1
+    fi
+    if [ "$3" = start ] && [ "${2##*/}" = new-controller ] && [ "%(when)s" = start ]; then
+        python3 -I -B "%(hot)s" "$AGENT_STORE" "UPDATE proposals SET latch='half written'" || true
+        [ -s "$AGENT_STORE-journal" ] && : > "$SYSTEM_ROOT/hot-after-publish"
+        return 1
+    fi
+    return 0
+}
+""" % {"admin": ROOT / "agent-write/aw_admin.py", "fixtures": ROOT / "tests/fixtures", "hot": hot, "when": when}
+
+    def latch_of(self, r):
+        store = r["base"] / "var/lib/vesselstack-agent-write/proposals.sqlite"
+        connection = sqlite3.connect(str(store))
+        try:
+            self.assertEqual(connection.execute("PRAGMA quick_check").fetchone()[0], "ok")
+            found = connection.execute("SELECT latch FROM proposals").fetchone()[0]
+        finally:
+            connection.close()
+        for suffix in ("-journal", "-wal", "-shm"):
+            self.assertFalse(os.path.lexists(str(store) + suffix), suffix)
+        return found
+
+    def test_a_hot_journal_of_the_live_store_does_not_reach_the_published_one(self):
+        r = self.run_sync(extra=self.hot_extra("stop"), agent=True)
+        self.assertEqual(r["result"].returncode, 0, r["result"].stderr)
+        self.assertEqual(self.latch_of(r), "latched")
+
+    def test_a_hot_journal_at_the_stop_is_recovered_before_the_rollback_copy(self):
+        extra = self.hot_extra("stop") + 'chmod() { case "$*" in "0700 ${AGENT_STORE%/*}") return 1 ;; esac; command chmod "$@"; }\n'
+        r = self.run_sync(extra=extra + self.agent_helper("agent_write_restore_ownership"), agent=True)
+        self.assertNotEqual(r["result"].returncode, 0)
+        self.assertEqual(self.latch_of(r), "unlatched")
+
+    def test_a_hot_journal_left_by_the_restored_stack_does_not_reach_the_rolled_back_store(self):
+        r = self.run_sync(extra=self.hot_extra("start"), agent=True)
+        self.assertNotEqual(r["result"].returncode, 0)
+        self.assertTrue((r["base"] / "hot-after-publish").exists(), r["result"].stderr)
+        self.assertEqual(self.latch_of(r), "unlatched")
+
+    def test_a_store_that_cannot_be_recovered_does_not_block_the_restore(self):
+        extra = self.hot_extra("stop") + "agent_admin() { return 1; }\n"
+        r = self.run_sync(extra=extra, agent=True)
+        self.assertEqual(r["result"].returncode, 0, r["result"].stderr)
+        self.assertIn("could not recover the proposal store", r["result"].stderr)
+        self.assertEqual(self.latch_of(r), "latched")
 
     def test_tree_without_installer_scripts_leaves_helpers_alone(self):
         r = self.run_sync(scripts="none")

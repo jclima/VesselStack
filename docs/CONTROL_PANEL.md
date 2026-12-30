@@ -436,7 +436,7 @@ unencrypted, so use strict mode with the SSH tunnel on a network you do not trus
 before the update; the installer refuses downgrades. Older versions ignore `control-panel-auth.json`
 and only the token works. **Verify:**
 `sudo vesselstackctl passphrase status` and a sign-in from a fresh browser.
-The Control Panel loads this shared auth module from its own install first (unreleased fix).
+The Control Panel loads this shared auth module from its own install first.
 
 **Sign-in hardening:** setting or changing a passphrase (panel or Boat Chat) also clears waiting pairing links. A Boat Chat admin device (`panel-link --for chat --admin`, or the panel pairing option) records a keyed marker of the admin code (`BOAT_CHAT_SETTINGS_TOKEN`; HMAC-SHA256 under a random key kept in the Boat Chat store, see the review follow-ups below) at pairing time and counts as admin only while that marker matches the current code; rotating or removing the code ends its admin rights (stale admin devices are pruned when the code is changed in Boat Chat settings), and without an admin code a device never overrides the loopback-only settings rule. Admin pairing is refused with a clear error while no admin code is set. Rollback: `sudo vesselstackctl devices revoke-all` and pair again.
 
@@ -1097,11 +1097,13 @@ for the folder update). This cannot help the upgrade that delivers it: the Contr
 | History storage | **Provision history** | Creates the places where history is kept and the small job that builds one-minute averages. Safe to run again. | `installer/scripts/bootstrap-influx.sh` |
 | Panel | **Restart Control Panel** | Restarts only the panel. Boat services keep running and the page reconnects in a few seconds. | detached `systemctl restart` of the panel service |
 
+With approved changes on, **Stop all** and **Restart all** wait until every heater is confirmed off. See [Changes](#changes).
+
 Backup settings, **Back up now**, saved copies and the restore commands are under **Backups**.
 
 ## Connect your AI
 
-Unreleased. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. In easy mode, a device signed in on a private network can enter keys, over unencrypted HTTP. In strict mode, keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
+Available in version 0.21.1. Choose **Connect your AI** to pick an AI service for Boat Chat, test a key, save it and turn boat lookups on or off. In easy mode (unreleased), a device signed in on a private network can enter keys, over unencrypted HTTP. In strict mode, as in 0.21.1, keys are taken only on the boat computer itself or through the trusted secure Control Panel. Saving restarts Boat Chat. **Boat lookups** is changed here and does not appear in **Settings**.
 
 - **Operational impact, verify and rollback:** see [Connect your AI](BOAT_CHAT.md#connect-your-ai) and [Boat lookups](BOAT_CHAT.md#boat-lookups).
 
@@ -1111,8 +1113,10 @@ The **Changes** section of **Connect your AI** is where you approve, reject and 
 
 - In easy mode, a device signed in on a private network can approve, remove, reset and enter the token, over unencrypted HTTP. In strict mode these need the secure panel or the boat computer itself. A heater approval and a run limit reset also need your passphrase (the boat code in easy mode). Any paired panel device is an administrator.
 - **Start**, **Stop** and **Restart** for Home Assistant stop the write service first and start it again, so its heaters are switched off while Home Assistant still answers. A heater can turn off when you use these buttons.
+- **Stop** and **Restart** then check that every heater is off. So do **Stop all**, **Restart all** and every update, including **Update version…** for any component. If one is not, the action does not run, the write service runs again (unless it is turned off) and a red message names the switches. Check the heater, or switch it off at the breaker. To go on anyway, choose **Continue** and tick **I have checked this heater, or switched it off at the breaker.** It counts for that one request and keeps your backup choice. With no heater installed nothing is held, and if you never turned changes on nothing is checked. Heaters stay off until a held action ends; for a component update that includes the download. A rule being removed because it acts on a temperature sensor is held in the same way until its switch reads `off`. **Backup**, **Apply saved settings** and **Reinstall & start** are not held. See [Stop, backup, restore, update and uninstall](BOAT_CHAT.md#stop-backup-restore-update-and-uninstall).
+- **Reset run limit** is refused unless the switch reads `off` at that moment.
 - Each change shows the switch's own name beside the title that Boat Chat chose. Values Boat Chat reports you did not give are named in the card.
-- A heater that cannot be seen is shown in red: **VesselStack cannot see this heater. It was last on. Check it now.** It appears and clears without a reload. The card also says when a heater came back from a backup, or its automation was edited.
+- A heater that cannot be seen is shown in red: **VesselStack cannot see this heater. It was last on. Check it now.** It appears and clears without a reload. The card also gives the `forget` command, for a relay that has no power because you switched it off at the breaker. The card also says when a heater came back from a backup, or its automation was edited.
 - There is no button to give up on an automation. See [When an automation cannot be removed](BOAT_CHAT.md#when-an-automation-cannot-be-removed).
 - The list shows the most recent history only, and says so.
 - **Operational impact, verify and rollback:** see [Approved Home Assistant changes](BOAT_CHAT.md#approved-home-assistant-changes).

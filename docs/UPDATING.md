@@ -22,6 +22,10 @@ system disk once or install without a backup), installs, restarts the Control Pa
 for it to report the new version. The page reconnects by itself. See
 [Control Panel](CONTROL_PANEL.md#updates).
 
+Unreleased, not in 0.21.1: with heater approvals in use, **Back up & install**, update from a folder
+and **Update version…** wait until every heater is confirmed off. If one is not, nothing is updated
+and the panel names the switches. See [Changes](CONTROL_PANEL.md#changes). The command line only warns.
+
 If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned-installer).
 
 ## Rollback
@@ -55,7 +59,7 @@ Before updating an older installation, read [upgrade notes by release](#upgrade-
 
 The example below pins the 0.21.1 release. To pin another version, replace `v0.21.1` in the download URL with its published tag. Use pre-releases only on a test Pi.
 
-After publication, download and run the pinned release installer over `ssh -t`.
+Download and run the pinned release installer over `ssh -t`.
 It finds the installed system and offers `vesselstackctl update RELEASE_DIR`,
 which runs preflight, makes a verified backup and then installs and starts the
 release:

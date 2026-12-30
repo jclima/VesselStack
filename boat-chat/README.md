@@ -240,7 +240,7 @@ With neither, Boat Chat does not start the CLI and says what is missing. It neve
 2. Use Amazon Bedrock or Google Cloud as above.
 3. Choose another provider.
 
-Turning boat lookups off does not undo this change. To roll back, reinstall the previous release.
+Turning boat lookups off does not undo this change. To roll back, [restore the verified pre-update backup](../docs/UPDATING.md#rollback); the installer refuses downgrades.
 
 The service runs with `ProtectHome=true`, so it cannot read cloud credential files under a home directory. Unverified: no real Claude CLI was run with these flags, including that `--tools ""` keeps Bash and file tools off under `--bare`. Also unverified: the values the cloud variables need and their region, project and credential settings. Check with `tests/live_agent_check.py --claude-cli` (it uses your account).
 
@@ -310,7 +310,7 @@ python3 boat-chat/app.py
 
 The addresses are fixed. The xAI address is the one in [xAI's documentation index](https://docs.grok.com/llms.txt), which says "The API is served at https://api.grok.com" (checked 2026-12-23). No live call has been made to it. The models and prices are in the [model catalogue](model_catalog.json).
 
-**Operational impact:** questions and boat data go to the service, which may charge you. **Verify:** ask a known, non-sensitive question. **Rollback:** select **Local (offline)**. Before reinstalling an older release, choose a provider that release knows.
+**Operational impact:** questions and boat data go to the service, which may charge you. **Verify:** ask a known, non-sensitive question. **Rollback:** select **Local (offline)**. To return to an older release, [restore the verified pre-update backup](../docs/UPDATING.md#rollback), which also returns your earlier settings; the installer refuses downgrades.
 
 ### AWS Bedrock
 

@@ -290,6 +290,13 @@ function ask(spec) {
   const passphraseInput = $("#app-passphrase");
   $("#confirm-passphrase-wrap").hidden = !spec.passphrase;
   passphraseInput.value = "";
+  // A statement the owner has to tick before the button works.
+  const checked = $("#confirm-checked");
+  $("#confirm-checked-wrap").hidden = !spec.checkbox;
+  $("#confirm-checked-text").textContent = spec.checkbox || "";
+  checked.checked = false;
+  checked.onchange = () => { $("#confirm-ok").disabled = !checked.checked; };
+  $("#confirm-ok").disabled = Boolean(spec.checkbox);
   const opener = document.activeElement;
   let usedSettingsAction = false;
   return new Promise((resolve) => {
@@ -2570,6 +2577,54 @@ function jumpToConfiguration(sectionName, fieldKey = "") {
   (field && !field.disabled ? field : section.querySelector("input:not([disabled]), select:not([disabled])"))?.focus({ preventScroll: true });
 }
 
+const HEATER_CHECKED = "I have checked this heater, or switched it off at the breaker.";
+
+// What a held action was: its banner words and the dialog of the second step.
+function heaterHoldText(operation) {
+  const retry = operation.heater_hold.retry || {};
+  const [first, second] = String(operation.label || "").split(" ");
+  const action = retry.action || first;
+  const component = retry.component || second;
+  const word = action === "stop" ? "Stop" : "Restart";
+  if (component === "homeassistant" && action !== "update") return { banner: `Home Assistant was not ${action === "stop" ? "stopped" : "restarted"}`, title: `${word} Home Assistant?`, ok: word };
+  if (component) {
+    const name = (appById(component) || state.components.find((item) => item.id === component))?.label || component;
+    return { banner: `${name} was not updated`, title: `Update ${name}?`, ok: "Back up & update" };
+  }
+  if (action === "stop" || action === "restart") return { banner: `${word} all did not run`, title: `${word} all services?`, ok: `${word} all` };
+  if (action === "update") return { banner: "The update did not start", title: "Back up & update from this folder?", ok: "Back up & update" };
+  return { banner: "The update did not start", title: `Update to ${operation.target_version || "the new release"}?`, ok: "Update" };
+}
+
+// The owner's backup choice is sent again as it was; the dialog says what it was.
+const HEATER_BACKUP = {
+  skip: " No backup will be made, as you chose.",
+  system_disk_once: " The backup goes to the system disk this once, as you chose.",
+  mount_fstab: " The backup goes to the drive you chose.",
+  mount_drive: " The backup goes to the drive you chose.",
+};
+
+// The second step after the server held an action: the box is ticked for this one request.
+async function continueHeaterHold() {
+  const operation = state.operation;
+  const retry = operation?.heater_hold?.retry;
+  if (!retry || !["stop", "restart", "update", "update-release"].includes(retry.action) || state.busy) return;
+  const session = state.session;
+  const text = heaterHoldText(operation);
+  // A component update's image is downloaded while the write service is stopped.
+  const downtime = retry.component && retry.action === "update" ? " Heaters stay off until the update ends, including the download." : "";
+  const agreed = await ask({ title: text.title, intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${HEATER_BACKUP[retry.backup?.mode] || ""}${downtime}`,
+    checkbox: HEATER_CHECKED, ok: text.ok, danger: true });
+  if (agreed && session === state.session && signedIn() && !state.busy) startOperation({ ...retry, heater_checked: true });
+}
+
+function heaterHoldBanner(operation) {
+  const switches = (operation.heater_hold.switches || []).join(", ");
+  const why = switches ? `Not confirmed off: ${escapeHtml(switches)}.` : "VesselStack could not tell whether every heater is off.";
+  const next = operation.heater_hold.retry ? `<div class="fix"><button type="button" data-heater-continue="${escapeHtml(operation.heater_hold.retry.action)}">Continue…</button></div>` : "";
+  return `<strong>${escapeHtml(heaterHoldText(operation).banner)}</strong>. ${why} Check the heater, or switch it off at the breaker.${next}`;
+}
+
 async function runComponent(component, action, fromContainers = false) {
   const initialSession = state.session;
   const focusKey = fromContainers ? "container-" + component : component;
@@ -2673,6 +2728,8 @@ function renderBanner(operation, context) {
         if (operation.label === "backup") tail = `. Saved to <span class="mono">${escapeHtml(summary.saved_path || state.status?.backup?.path || "the backup folder")}</span>`;
         if (operation.label === "update-release") tail = ". The Control Panel confirmed the new version.";
         html = `<div class="banner ok"><span class="icon" aria-hidden="true">&#10003;</span><div class="msg"><strong>${escapeHtml(text.done)}${escapeHtml(when)}</strong>${tail}${log("Details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
+      } else if (operation.heater_hold) {
+        html = `<div class="banner fail"><span class="icon" aria-hidden="true">!</span><div class="msg">${heaterHoldBanner(operation)}${log("Show details")}</div><button type="button" class="x" id="banner-x" aria-label="Dismiss message">&#10005;</button></div>`;
       } else {
         const reason = String(summary.reason || "see the details below").replace(/[.\s]+$/, "");
         const fix = String(summary.fix || "").trim();
@@ -4715,9 +4772,10 @@ function activeCard(row) {
     secrets.push(secretField.input);
   }
   const lost = heater && guard.guard_note === "lost";
-  const failedOff = heater && (guard.off_failed || state.agent.alarms.has(row.id));
+  const failedOff = (heater || row.result === "needs_heater") && (guard.off_failed || state.agent.alarms.has(row.id));
   const alarm = lost || failedOff ? h("p", { class: "ac-alarm", role: "alert", text: lost ? AGENT_LOST : AGENT_BREAKER }) : null;
   const note = AGENT_NOTES[guard.guard_note] && !(guard.restored && guard.guard_note === "restored") ? h("p", { class: "warn-text", text: AGENT_NOTES[guard.guard_note] }) : null;
+  const noPower = lost ? h("p", { class: "warn-text", text: `If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${row.id}` }) : null;
   const which = h("p", { class: "small", text: `Switch: ${row.target_name ? `${row.target_name} (${row.target_entity})` : row.target_entity}` });
   const wrongKindText = {
     needs_heater: "This rule acts on a temperature sensor but was not filed as a heater, so VesselStack is switching it off and removing it.",
@@ -4732,7 +4790,7 @@ function activeCard(row) {
   const heading = h("h3", { tabindex: "-1", text: row.name });
   const node = h("article", { class: "ac-card" },
     heading,
-    alarm, stale,
+    alarm, noPower, stale,
     which,
     h("p", { text: line }),
     used, edited, note, wrongKind, latch,
@@ -6334,7 +6392,7 @@ $$("[data-tab]").forEach((button, index, tabs) => button.addEventListener("keydo
 }));
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-configure-section], [data-dismiss-notice], #banner-x, [data-install]");
+  const target = event.target.closest?.("[data-action], [data-backup-action], [data-tab-link], [data-configure-section], [data-dismiss-notice], #banner-x, [data-install], [data-heater-continue]");
   if (!target) return;
   if (target.dataset.action === "backup") backupAction("now");
   else if (target.dataset.action) runAction(target.dataset.action);
@@ -6347,6 +6405,7 @@ document.addEventListener("click", (event) => {
   else if (target.dataset.configureSection) jumpToConfiguration(target.dataset.configureSection, target.dataset.configureField);
   else if (target.dataset.dismissNotice) setNotice(target.dataset.dismissNotice, "");
   else if (target.dataset.install) installRelease(target.dataset.install);
+  else if (target.dataset.heaterContinue) continueHeaterHold();
   else if (target.id === "banner-x") {
     if (state.operation?.id != null) state.dismissed.add(operationKey(state.operation));
     $("#banner").innerHTML = "";

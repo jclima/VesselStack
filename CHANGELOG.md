@@ -42,6 +42,88 @@ Semantic Versioning.
   including marina Wi-Fi and a tailnet. Not tested on a Raspberry Pi or a phone. See
   [Daily use and sign-in modes](docs/CONTROL_PANEL.md#daily-use-and-sign-in-modes).
 
+Heater safety for approved changes (heater approvals stay off by default). Not
+tested on a real heater, Home Assistant installation or Pi.
+
+- A temperature rule that was not filed as a heater is deleted only after its
+  switch reads off. Until then it keeps sending off, alarms and holds.
+- Where changes were never turned on, Stop, Restart and updates check nothing.
+  A write service that is turned off is never started.
+- Alarms repeated because Home Assistant returned are sent at most every 5
+  minutes. A lost heater shows the `forget` command in the Control Panel.
+- **Reset run limit** is refused unless the switch reads exactly `off`, and no
+  longer clears a "cannot see this heater" or "did not switch off" alarm.
+- In the Control Panel, **Stop** and **Restart** for Home Assistant, **Stop
+  all**, **Restart all** and every update wait until every heater is confirmed
+  off. Otherwise the action does not run, the write service runs again and you
+  can continue after ticking that you checked the heater or switched it off at
+  the breaker. After a passed check the write service stays stopped until the
+  action is over. **Backup**, **Apply**, **Reinstall & start** and the command
+  line only warn. New: `sudo vesselstackctl agent-write confirm-off` (exit 40
+  when not confirmed).
+- Both heater alarms are sent again after Home Assistant comes back and every
+  15 minutes while they hold.
+- `forget --damaged-store` lists every VesselStack automation it keeps,
+  including ones it does not recognise.
+- Restore and rollback no longer let an old SQLite journal change the proposal
+  store. A store that only needs its journal replayed, or one busy read, is not
+  treated as damaged.
+- More sensor names and the spelling `celcius` count as temperature. A rule on
+  such a sensor that was not filed as a heater is now **removed** after the
+  upgrade. File it as a heater again.
+
+**Operational impact:** those actions can be held. With approved changes on, a
+heater is off and Boat Chat cannot propose a change while one of them runs. A
+folder or component update stops the write service before its own checks and
+downloads.
+**Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
+steps 18 to 21, with a lamp.
+**Rollback:** the installer refuses downgrades, so restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback). The older release
+has none of these checks. The restore can put back a misfiled rule that was
+removed after the update, with changes turned off, so nothing from VesselStack
+watches it. If it switches a heater, cut the power at the breaker before you
+restore, then delete that automation in Home Assistant.
+
+### Documentation
+
+- **0.21.1 documentation.** Released features are no longer called unreleased,
+  and rollback steps restore the pre-update backup.
+  - **Operational impact:** none. Documentation only.
+  - **Verify:** follow the changed links, including
+    [Rollback](docs/UPDATING.md#rollback).
+  - **Rollback:** revert this documentation change.
+
+### Security: the proposal store is no longer opened as root
+
+`vesselstackctl agent-write`, restore, rollback and the installer read and
+changed the write service's proposal store as root, in a folder that the write
+service's own account can write. Someone who already had control of that account
+could make root delete or change a file outside the folder. 0.21.1 has this too,
+through `agent-write forget`. Those commands now read and change the live store
+as the account that owns the folder, and do not follow a link there. A restore
+or rollback still copies and renames the store as root, and handles the copy
+from the backup after checking it. None of this makes the store trustworthy if
+that account is taken over. Exit codes are unchanged.
+
+**Operational impact:**
+
+- A store that is a link, or that the write service's own account cannot read,
+  now counts as unreadable.
+- If `/var/lib/vesselstack-agent-write` is its own mount or bind mount, restore
+  says so and changes nothing. Keep that folder on the `/var/lib` filesystem.
+- A restore stops, with nothing moved, when the store is a folder or another
+  thing that is not a file.
+- A backed-up store that holds anything VesselStack did not create, or in which
+  a heater does not stay latched, is set aside as damaged.
+
+**Verify:** run `tests/test-agent-write-linux.sh` as root in a disposable Linux
+container; it checks the account and the link handling. `tests/test-lifecycle.sh`,
+also as root in a disposable one that may mount, checks the refusal for a mount.
+`sudo vesselstackctl doctor` only checks that the service runs.
+**Rollback:** restore the verified pre-update backup. The older release has the
+problem again.
+
 ## 0.21.1 - 2026-12-29
 
 ### Fixed
@@ -55,7 +137,7 @@ Semantic Versioning.
     one with a service interval.
   - **Rollback:** the installer refuses downgrades. Follow
     [Rollback](docs/UPDATING.md#rollback). On the older release, ticking a
-    repeating task closes it for good.
+    task you had set to repeat closes it for good.
 - **Large replies.** The error for an oversized reply names the server again
   in every case.
 
@@ -72,7 +154,7 @@ Semantic Versioning.
 
 Nothing in this block was tested with a real AI service, a Claude CLI, a
 Raspberry Pi or real boat data. See
-[VALIDATION.md](VALIDATION.md#unreleased-ai-services-and-boat-lookups).
+[VALIDATION.md](VALIDATION.md#0211-ai-services-and-boat-lookups).
 
 - **Breaking: `claude_cli` needs an API key or a cloud account.** Boat Chat now
   always runs `claude --bare -p`, which does not use claude.ai or Console logins
@@ -153,23 +235,24 @@ Raspberry Pi or real boat data. See
     `agent-write forget` gives up on an automation after the power is cut at the
     breaker, and deletes a heater automation only if its switch reads off. A
     damaged record, or a damaged proposal list in a backup, is set aside.
-- **Plainer problems.** Boat Hub says "Boat Chat could not read Signal K."
+- **Plainer problems.** Trips & jobs says "Boat Chat could not read Signal K."
   instead of the technical error for AIS. On **Connect your AI**, turning lookups
   on is unavailable, with the reason, while the saved service is missing its API
   key.
   - **Operational impact:** the technical detail is in the Boat Chat log, without
     credentials.
   - **Verify:** stop Signal K, wait for the next telemetry refresh, then open
-    **Boat Hub**.
+    **Trips & jobs**.
   - **Rollback:** restore the verified pre-update backup.
 - **Maintenance by engine hours.** Tasks can have an engine, intervals and due
-  hours. Boat Hub takes hour-meter readings, repeating services stay open, and
+  hours. Trips & jobs takes hour-meter readings, repeating services stay open, and
   maintenance questions are answered from your schedule without an AI service.
   - **Operational impact:** new database columns and one table. A lower Signal K
     reading (more than 1 h) is not used until your meter settles it.
   - **Verify:** add a fictional task and ask when your next maintenance is.
-  - **Rollback:** restore the verified pre-update backup. It ignores the new fields, so
-    ticking a repeating task there closes it for good.
+  - **Rollback:** restore the verified pre-update backup. Engines, intervals and
+    hour-meter readings added after it are not in the restored data. On the older
+    release, ticking a task you had set to repeat closes it for good.
 - **Fix: fuel periods.** “This past month” is the last 30 days, and “last month”
   and “this month” fuel economy use the calendar month, not 365 days.
   - **Operational impact:** those answers change.
