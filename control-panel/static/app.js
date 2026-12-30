@@ -662,6 +662,7 @@ async function unlock() {
 }
 
 function requireReauth(message) {
+  resetOwnAi();  // a key being shown must not stay in the page behind the sign-in screen
   resetHome();
   if (typeof resetOwnerSetup === "function") resetOwnerSetup();
   state.secureAccess.data = null;
@@ -4976,7 +4977,7 @@ async function switchAgentChanges(action) {
 // The key is shown once. It lives only in the text of #am-key: never in state, storage or an address,
 // and it is cleared on leaving the page. Everything from the boat goes in through textContent.
 const OWN_MAYBE = "It is not known whether the app was added. A key may exist that you have not seen. Check the list below and remove any app you do not recognise, then add it again.";
-const freshOwn = () => ({ data: null, timer: 0, on: false, ticket: 0, visit: 0, busy: false, rows: "", job: 0 });
+const freshOwn = () => ({ data: null, timer: 0, on: false, ticket: 0, visit: 0, busy: false, rows: "", job: 0, shown: "" });
 state.own = freshOwn();
 
 const ownSay = (message) => { $("#am-status").textContent = message; };
@@ -5042,7 +5043,7 @@ function renderOwnAi() {
   $("#am-lookups").hidden = !lookups;
   $("#am-lookups").textContent = lookups;
   let locked = "";
-  if (!data.allow_secure) locked = `Adding an app, or turning this on, needs a secure connection. Use Secure app access, or the Control Panel on the boat computer itself.${easy() ? " Turning on Secure app access switches this boat to strict sign-in." : ""} Or on the boat computer run: sudo vesselstackctl agent client add NAME`;
+  if (!data.allow_secure) locked = `Adding an app, or turning this on, needs a secure connection. Use Secure app access, or the Control Panel on the boat computer itself.${easy() ? " Turning on Secure app access switches this boat to strict sign-in." : ""} Or on the boat computer run: sudo vesselstackctl ${data.mode === "off" ? "agent-mcp enable" : "agent client add NAME"}`;
   else if (!data.passphrase_set) locked = `Set a ${ownWord()} in Settings, under Sign-in, to turn this on or add an app.`;
   $("#am-locked").hidden = !locked;
   $("#am-locked").textContent = locked;
@@ -5121,7 +5122,7 @@ function ownSwitch(mode) {
 
 function ownRevoke(body) {
   $("#am-remove-confirm").hidden = true;
-  ownClearKey();
+  if (body.all || body.id === state.own.shown) ownClearKey();
   ownWarn("");
   return ownPost("revoke", body);
 }
@@ -5129,12 +5130,14 @@ function ownRevoke(body) {
 function ownClearKey() {
   ["#am-key", "#am-claude", "#am-codex", "#am-copied"].forEach((id) => { $(id).textContent = ""; });
   $("#am-new").hidden = true;
+  state.own.shown = "";
 }
 
 function ownShowKey(result) {
   const address = state.own.data?.address || "";
   $("#am-new-title").textContent = `Key for ${result.client.name}`;
   $("#am-key").textContent = result.token;
+  state.own.shown = result.client.id;  // the public id, never the key
   $("#am-steps").hidden = !address;
   $("#am-no-address").hidden = Boolean(address);
   $("#am-local").hidden = !address.startsWith("http://127.0.0.1");

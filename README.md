@@ -864,6 +864,7 @@ in VesselStack yet, so the Control Panel section below reports that it cannot ch
   and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
   each with its created, expiry and last-used times, **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude
   Code and Codex commands that keep it out of your shell history, and is cleared when you leave the page. Claude
+  A session that ends also clears it. Claude
   Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
   15 minutes and is approved on the boat, not from away.
 - **Known limit.** Turning **Boat lookups** on in the Control Panel still needs a tested and saved AI service.

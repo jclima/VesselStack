@@ -3758,6 +3758,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.equal(node('#am-read').disabled, true);
     assert.equal(node('#am-off').disabled, false, 'turning off stays possible');
 
+    await show({ allow_secure: false, mode: 'off' });
+    assert.match(text('#am-locked'), /sudo vesselstackctl agent-mcp enable$/);
+
     await show({ passphrase_set: false });
     assert.match(text('#am-locked'), /Set a Control Panel passphrase/);
     await show({ secure: false, allow_secure: false });
@@ -3855,6 +3858,26 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(posts.at(-1).body, { mode: 'off' });
     await ui.ownRevoke({ all: true });
     assert.deepEqual(posts.at(-1), { path: '/api/agent/mcp/revoke', body: { all: true } });
+
+    // Removing another app keeps the new key on screen; removing its own clears it.
+    reply = () => ok({ ok: true, client: app(), token: KEY });
+    await show(); await add();
+    reply = async () => ok({ ok: true, message: 'Removed.' });
+    await ui.ownRevoke({ id: 'ffffffff' });
+    assert.equal(text('#am-key'), KEY);
+    await ui.ownRevoke({ id: 'a1b2c3d4' });
+    assert.equal(text('#am-key'), '');
+    // A session that ends while the key is showing takes it out of the page.
+    reply = () => ok({ ok: true, client: app(), token: KEY });
+    await add();
+    assert.equal(text('#am-key'), KEY);
+    const answering = fetchImpl;
+    fetchImpl = async (path) => (path === '/api/agent/mcp' ? { ok: false, status: 401, json: async () => ({ error: 'Sign in' }) } : ok({}));
+    await ui.loadOwnAi();
+    assert.equal(text('#am-key'), '');
+    assert.equal(text('#am-claude'), '');
+    assert.equal(node('#am-new').hidden, true);
+    fetchImpl = answering; ui.state.token = 'example';
 
     assert.match(html, /Claude Desktop, ChatGPT and websites are not/);
     assert.match(html, /Keep the app's permission prompts on/);
