@@ -90,13 +90,16 @@ SENSITIVE_PARTS = ("battery", "batteries", "battheat", "batthtr", "battpad", "ba
                    "mattress", "cpap", "bipap", "oxygen", "nebul", "medic", "insulin", "vaccine")
 BEDS = frozenset(("bed", "beds", "bunk", "bunks", "berth", "berths"))
 # A fuel run together with what burns it, from the start of a word, so that "redwoodheater" stays.
-# "fire" also covers "fired" and "fireplace".
+# Fuels and makes of fuel-burning heater, one or several joined.  "fire" also covers "fired" and "fireplace".
 FUEL_HEAT = re.compile(
-    r"(bio)?(kero(sin|sine|sene)?|paraffin|petrol(eum)?|gasoline|gasolina|gasoil|gas|lpg|cng|propane|butane|diesel|fuel"
+    r"((bio)?(kero(sin|sine|sene)?|paraffin|petrol(eum)?|gasoline|gasolina|gasoil|gas|lpg|cng|propane|butane"
+    r"|diesel|fuel"
     r"|ethanol|methanol|meths|methylated(spirits?)?|whitespirits?|alcohol|naphth?a|pellets?|firewood|wood"
-    r"|logburn(er|ing)|coal|charcoal|anthracite|peat|biomass|gazole|gaz|essence|benzina?|nafta|combustible|combustivel|combustibile"
-    r"|carburante?|kraftstoff|brennstoff|treibstoff)"
-    r"(fire|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
+    r"|logburn(er|ing)|coal|charcoal|anthracite|peat|biomass|gazole|gaz|essence|benzina?|nafta|combustible|combustivel"
+    r"|combustibile|carburante?|kraftstoff|brennstoff|treibstoff"
+    r"|webasto|eberspacher|espar|wallas|planar|autoterm|dickinson|refleks|truma|airtronic|hydronic|thermotop|alde"
+    r"|kabola|mikuni))+"
+    r"(fire|fuell?ed|heat|htr|burner|burning|stove|furnace|boiler|warmer|radiator)")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
 OIL_HEAT = re.compile(r"oil(filled)?(fire|heat|htr|burner|burning|radiator|stove|furnace|boiler|warmer)"
                       r"|(heater|htr)oil")

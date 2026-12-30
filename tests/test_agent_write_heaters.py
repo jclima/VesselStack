@@ -312,6 +312,17 @@ class Screening(unittest.TestCase):
             with self.subTest(name=name):
                 self.assert_refused_everywhere(name)
 
+    def test_fuel_heater_makes_and_joined_fuels_run_together_are_refused(self):
+        for make in ("Webasto", "Eberspacher", "Espar", "Wallas", "Planar", "Autoterm", "Dickinson", "Refleks",
+                     "Truma", "Airtronic", "Hydronic", "Thermotop", "Alde", "Kabola", "Mikuni"):
+            for tail in ("heater", "boiler"):
+                with self.subTest(name=make + tail):
+                    self.assert_refused_everywhere(make + tail)
+        for name in ("Woodpellet heater", "Woodpelletheater", "Woodgas heater", "Woodgasheater",
+                     "Woodfuelled heater", "Coalfueled heater", "Woodfuelledheater"):
+            with self.subTest(name=name):
+                self.assert_refused_everywhere(name)
+
     def test_single_letters_joined_by_any_separator_are_refused(self):
         for name in ("D-i-e-s-e-l heater", "D.i.e.s.e.l heater", "D.i.e.s.e.l.heater", "d_i_e_s_e_l heater",
                      "d__i__e__s__e__l", "D  i  e  s  e  l", "D - i - e - s - e - l heater", "K-e-r-o heater",
@@ -326,7 +337,8 @@ class Screening(unittest.TestCase):
                      "Woodward", "Woodward heater", "Woodburn cabin heater", "Coalport", "Coalport heater",
                      "Spirit of Example", "Cabin heater", "Electric fan heater", "Gazebo heater", "Coil heater",
                      "Foil heater", "Boiler room heater", "Log cabin heater", "Pete cabin heater",
-                     "Cabin A-C heater", "Saloon A.C. heater", "Fireplace", "Electric fireplace"):
+                     "Cabin A-C heater", "Saloon A.C. heater", "Fireplace", "Electric fireplace", "Alder cabin heater",
+                     "Alderheater"):
             with self.subTest(name=name):
                 self.assertTrue(self.allowable("switch.relay_1", name), name)
 
