@@ -78,6 +78,7 @@ for required_runtime in \
     scripts/lib/restore-boot systemd/boot-vesselstack-restore.service.in \
     scripts/configure-signalk-datapath.py templates/grafana/dashboards/boat-overview.json \
     scripts/configure-nodered.py templates/node-red/settings.js templates/node-red/vesselstack-example-flows.json \
+    ha-setup/custom_components/vesselstack_boat_chat/__init__.py ha-setup/custom_components/vesselstack_boat_chat/manifest.json ha-setup/custom_components/vesselstack_boat_chat/panel.js \
     systemd/vesselstack-backup.service.in systemd/vesselstack-backup.timer.in systemd/vesselstack-firewall-early.service.in \
     scripts/vesselstack-alerts.py systemd/vesselstack-alerts.service.in systemd/vesselstack-alerts.timer.in \
     systemd/vesselstack-signalk-token.service.in systemd/vesselstack-signalk-token.timer.in \

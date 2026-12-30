@@ -123,6 +123,7 @@ jobs:
           node tests/test_control_panel_ui.cjs
           node tests/test_owner_setup_integrations.cjs
           node tests/test_control_panel_layout.cjs
+          node tests/test-ha-chat-panel.cjs
       - name: Tests must leave the working tree as they found it
         run: |
           git status --porcelain --ignored | grep -v '__pycache__/' | sort > "$RUNNER_TEMP/tree-after.txt" || true
@@ -152,6 +153,8 @@ jobs:
         run: tests/test-displays-envfile-systemd.sh
       - name: Verify the Node-RED dashboard live channel requires the crew sign-in
         run: tests/test-nodered-dashboard-auth.sh
+      - name: Verify the Home Assistant Boat Chat integration
+        run: bash tests/test-ha-chat-integration.sh
 
   displays-esphome-config:
     runs-on: ubuntu-latest
