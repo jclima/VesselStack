@@ -11,9 +11,10 @@ from pathlib import Path
 
 PROGRAMS = ("boat-chat/app.py", "boat-chat/telegram_bot.py", "boat-chat/telemetry_indexer.py",
             "control-panel/app.py", "agent-write/server.py", "agent-write/aw_admin.py",
+            "agent-mcp/server.py", "agent-mcp/mcp_admin.py",
             "scripts/vesselstack-alerts.py", "scripts/deploy-chat.py", "scripts/provision-ha-integrations.py",
             "displays/displayctl.py", "ha-setup/hasetup.py", "wizard/app.py", "vesselstack-wizard.py")
-MODULE_DIRS = ("common", "boat-chat", "control-panel", "agent-write", "displays", "ha-setup")
+MODULE_DIRS = ("common", "boat-chat", "control-panel", "agent-write", "agent-mcp", "displays", "ha-setup")
 # Not part of a release: the owner's own settings and the offline bundle prepared beside it.
 NOT_PACKAGED = ("vesselstack.env", "offline/")
 
@@ -76,7 +77,7 @@ def main(root, package):
     print("package contents: %d modules, %d install sources" % (len(seen), len(sources)))
     for line in missing:
         print(line, file=sys.stderr)
-    return 1 if missing or len(seen) < 30 or "agent-write/*.py" not in install else 0
+    return 1 if missing or len(seen) < 30 or "agent-write/*.py" not in install or "agent-mcp/*.py" not in install else 0
 
 
 if __name__ == "__main__":

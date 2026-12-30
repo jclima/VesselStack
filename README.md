@@ -850,19 +850,27 @@ These are in the 0.21.1 release. Nothing was tested with a real AI service, a Ra
 
 ### Connecting your own AI app (not usable yet)
 
-Groundwork only, after 0.22.0: **an owner cannot connect an AI app to the boat yet.** The adapter in `agent-mcp/`
-would serve MCP over HTTP on `127.0.0.1:8791` only, with client tokens made by a root helper, and would ask Boat Chat
-for boat lookups over an internal socket. That socket is off unless the root-managed `BOAT_CHAT_AGENT_MCP` is `read`
-or `propose`. Nothing sets that, and nothing installs, starts or packages the adapter, so there is nothing to verify
-on a boat. When on, it follows the same privacy filter as a hosted AI
-service, and it never gets more than the Boat lookups setting allows: the stricter of the two is checked on every
-request, so **Read** there means a connected app cannot propose anything. Its document search uses full text only
-and never loads the optional embedding model. Its InfluxDB queries end by the call's time limit, and a partial reply
-is an error, not an answer. A proposal whose outcome is unknown is reported as "may have been sent":
-check the Control Panel before asking again. `-k test_agent_mcp_join` runs the adapter against the socket. Token
-expiry never counts time backwards; after the boat's clock was set wrong, removing all connected apps clears that. To
-verify, run `tests/run-python.sh -k test_agent_tools_socket` and `-k test_agent_mcp`. To roll back, leave the
-variable unset.
+Groundwork only, after 0.22.0: **an owner cannot connect an AI app to the boat yet.** There is no command or Control
+Panel switch that turns it on, makes a client token or publishes it on your tailnet.
+
+- **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
+  `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
+  group, and the folder `/var/lib/vesselstack/agent-mcp` for the list of connected apps. Nothing new is downloaded.
+- **Switch.** `AGENT_MCP_MODE` is `off`. The installer keeps the installed value, ignores the one in its input file,
+  and never enables the unit. A reinstall or update keeps the mode, the list of apps and the host names.
+- **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
+  lookups setting: the stricter of the two is checked on every request, so **Read** there means no proposals.
+  Document search uses full text only and never loads the optional embedding model. InfluxDB queries end by the
+  call's time limit, and a partial reply is an error. A proposal whose outcome is unknown is reported as "may have
+  been sent": check the Control Panel before asking again. Token expiry never counts time backwards; after the
+  boat's clock was set wrong, removing all connected apps clears that.
+- **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
+  account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
+- **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
+  `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
+- **Roll back.** Nothing to turn off. After going back to 0.22.0 the unused unit is skipped; remove it with
+  `sudo rm /etc/systemd/system/vesselstack-agent-mcp.service && sudo systemctl daemon-reload`. Uninstall does not
+  remove this unit or account yet.
 
 ## What it looks like
 

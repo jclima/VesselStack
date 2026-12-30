@@ -55,6 +55,8 @@ def endpoints(settings: dict[str, str], app: str = "") -> list[dict]:
     add("control-panel", "Control Panel", cfg.get("CONTROL_PANEL_HOST", "127.0.0.1"),
         cfg.get("CONTROL_PANEL_PORT", 8780))
     add("boat-chat", "Boat Chat", cfg.get("BOAT_CHAT_HOST", "0.0.0.0"), config_registry.effective_chat_port(cfg))
+    if cfg.get("AGENT_MCP_MODE") in ("read", "propose"):
+        add("agent-mcp", "Connected AI apps", "127.0.0.1", 8791)
     if cfg.get("SIGNALK_MODE") in ("docker", "native"):
         add("signalk", "Signal K", "0.0.0.0", 3000)
     if cfg.get("SECURE_APP_ACCESS") == "true":

@@ -499,6 +499,11 @@ fi
 : "${NODERED_ENABLE:=false}"
 : "${AGENT_WRITE_ENABLE:=false}"
 : "${AGENT_WRITE_LIMITED_LOADS:=off}"
+# Connected AI apps. The installed settings are the authority: only the owner's switch changes the mode there, so
+# an input file cannot turn it on and a reinstall or upgrade keeps it. Anything else is off.
+AGENT_MCP_MODE=$(python3 -I "$SOURCE_ROOT/common/env_file.py" get "$VESSELSTACK_ROOT/config/vesselstack.env" \
+    AGENT_MCP_MODE 2>/dev/null) || AGENT_MCP_MODE=off
+case "$AGENT_MCP_MODE" in read|propose) ;; *) AGENT_MCP_MODE=off ;; esac
 : "${NODERED_PORT:=1880}"
 : "${NODERED_BIND_ADDRESS:=127.0.0.1}"
 : "${NODERED_ADMIN_PASSWORD:=}"
@@ -1317,6 +1322,7 @@ NODERED_DASHBOARD_PASSWORD_HASH
 NODERED_CREDENTIAL_SECRET
 AGENT_WRITE_ENABLE
 AGENT_WRITE_LIMITED_LOADS
+AGENT_MCP_MODE
 DISPLAYS_ENABLE
 DISPLAYS_BRIDGE_MQTT_USERNAME
 DISPLAYS_SIGNALK_TOKEN
@@ -2411,11 +2417,18 @@ install -d -m 0755 "$VESSELSTACK_ROOT/agent-write"
 for file in "$SOURCE_ROOT"/agent-write/*.py; do
     install -m 0644 "$file" "$VESSELSTACK_ROOT/agent-write/${file##*/}"
 done
+# The adapter for the owner's own AI app: root-owned code, read by its own user. It reports the version file.
+rm -rf -- "$VESSELSTACK_ROOT/agent-mcp"
+install -d -m 0755 "$VESSELSTACK_ROOT/agent-mcp"
+for file in "$SOURCE_ROOT"/agent-mcp/*.py; do
+    install -m 0644 "$file" "$VESSELSTACK_ROOT/agent-mcp/${file##*/}"
+done
+install -m 0644 "$SOURCE_ROOT/VERSION" "$VESSELSTACK_ROOT/VERSION"
 # Keep a bundled, reviewed installer so the control panel can run preflight and
 # apply operations without depending on a source checkout that may be removed.
 if [ "$SOURCE_ROOT" != "$VESSELSTACK_ROOT/installer" ]; then
     tar -C "$SOURCE_ROOT" --exclude=.venv --exclude='__pycache__' --exclude='*.pyc' \
-        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel agent-write common displays ha-setup gateway \
+        -cf - install.sh VERSION vesselstack.example.env scripts systemd templates boat-chat control-panel agent-write agent-mcp common displays ha-setup gateway \
         | tar --no-same-owner -C "$VESSELSTACK_ROOT/installer" -xf -
     # The installer UI uses the same icon as the release package.
     install -d -m 0755 "$VESSELSTACK_ROOT/installer/brand"
@@ -3182,9 +3195,36 @@ chown "root:$VESSELSTACK_USER" "$facts_temp"
 chmod 0640 "$facts_temp"
 mv -f -- "$facts_temp" "$VESSELSTACK_ROOT/boat-chat/boat_facts.json"
 
+# BEGIN agent-mcp unit
+# The adapter for the owner's own AI app, installed switched off: nothing here enables the unit or turns the mode
+# on. Its account reads the list of connected apps and cannot write it. Rendered before Boat Chat's unit, which
+# needs the account's number.
+if [ -z "$SYSTEM_ROOT" ] && ! id vesselstack-agent >/dev/null 2>&1; then
+    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vesselstack-agent ||
+        echo "WARN: could not create the vesselstack-agent account; connected AI apps will not work." >&2
+fi
+AGENT_MCP_UID=$(id -u vesselstack-agent 2>/dev/null) || AGENT_MCP_UID=
+agent_mcp_owner=()
+if [ -z "$SYSTEM_ROOT" ] && getent group vesselstack-agent >/dev/null; then
+    agent_mcp_owner=(-o root -g vesselstack-agent)
+    # The folder above keeps whatever mode it has.
+    [ $((8#$(stat -c %a /var/lib/vesselstack) & 1)) -ne 0 ] ||
+        echo "WARN: /var/lib/vesselstack is closed to other users, so connected AI apps will not work." >&2
+fi
+# Only the folder: the list of connected apps and the host names in it are kept as they are.
+install -d -m 0750 ${agent_mcp_owner[@]+"${agent_mcp_owner[@]}"} "$SYSTEM_ROOT/var/lib/vesselstack/agent-mcp"
+sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
+    -e "s|@VESSELSTACK_DATA@|$VESSELSTACK_DATA|g" \
+    -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
+    "$SCRIPT_DIR/systemd/vesselstack-agent-mcp.service.in" > "$SYSTEMD_DIR/vesselstack-agent-mcp.service"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-mcp.service"
+# END agent-mcp unit
+
 sed -e "s|@VESSELSTACK_USER@|$VESSELSTACK_USER|g" \
     -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@VESSELSTACK_DATA@|$VESSELSTACK_DATA|g" \
+    -e "s|@AGENT_UID@|$AGENT_MCP_UID|g" \
+    -e "s|@AGENT_MCP_MODE@|$AGENT_MCP_MODE|g" \
     "$SCRIPT_DIR/systemd/vesselstack-chat.service.in" > "$SYSTEMD_DIR/vesselstack-chat.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-chat.service"
 systemctl daemon-reload
@@ -3740,6 +3780,9 @@ if [ "$START" -eq 1 ]; then
     fi
     agent_write_was_active=0
     systemctl restart vesselstack-chat.service
+    # Only an adapter the owner already runs, so that it runs the new code.
+    systemctl try-restart vesselstack-agent-mcp.service ||
+        echo "WARN: could not restart the connected-apps service; run: sudo systemctl restart vesselstack-agent-mcp" >&2
     if [ "$TELEGRAM_ENABLE" = true ]; then
         systemctl restart vesselstack-chat-telegram.service
     else

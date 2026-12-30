@@ -1,0 +1,44 @@
+[Unit]
+Description=VesselStack connection for the owner's own AI app
+After=network.target vesselstack-chat.service boot-vesselstack-restore.service
+# A tree without the adapter, after a downgrade, skips the unit instead of restarting it for ever.
+ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py
+
+[Service]
+Type=simple
+User=vesselstack-agent
+Group=vesselstack-agent
+WorkingDirectory=@VESSELSTACK_ROOT@
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=AGENT_MCP_CHAT_UID=@CHAT_UID@
+ExecStart=/usr/bin/python3 -B @VESSELSTACK_ROOT@/agent-mcp/server.py
+Restart=on-failure
+RestartSec=10
+StateDirectory=vesselstack-agent-mcp
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-@VESSELSTACK_ROOT@/config -@VESSELSTACK_DATA@ -/run/vesselstack-agent-write -/var/lib/vesselstack-agent-write -/var/lib/vesselstack/agent-write
+CapabilityBoundingSet=
+# The server listens on 127.0.0.1 and has no setting for another address; this also drops other traffic.
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+SystemCallArchitectures=native
+UMask=0077
+TasksMax=32
+MemoryHigh=64M
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

@@ -23,7 +23,7 @@ ALIASES = {
     "prometheus": {"prometheus"},
     "uptime-kuma": {"uptime-kuma"},
 }
-UNITS = {"boat-chat": "chat", "control-panel": "control-panel",
+UNITS = {"boat-chat": "chat", "control-panel": "control-panel", "agent-mcp": "agent-mcp",
          "gateway": "gateway", "signalk": "signalk"}
 
 

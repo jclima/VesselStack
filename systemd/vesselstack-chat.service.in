@@ -12,6 +12,12 @@ EnvironmentFile=@VESSELSTACK_ROOT@/config/boat-chat.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=BOAT_CHAT_SERVICE_NAME=vesselstack-chat.service
 Environment=BOAT_CHAT_AGENT_WRITE_SOCKET=/run/vesselstack-agent-write/agent-write.sock
+# The socket a local AI app's adapter asks through, off unless the mode below is read or propose. Only the adapter's
+# group may reach it. The "-" lets Boat Chat start when that group does not exist.
+ExecStartPre=-+/usr/bin/install -d -m 0750 -o @VESSELSTACK_USER@ -g vesselstack-agent /run/vesselstack-agent-tools
+ReadWritePaths=-/run/vesselstack-agent-tools
+Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=@AGENT_UID@
+Environment=BOAT_CHAT_AGENT_MCP=@AGENT_MCP_MODE@
 ExecStart=@VESSELSTACK_ROOT@/boat-chat/.venv/bin/python @VESSELSTACK_ROOT@/boat-chat/app.py
 Restart=on-failure
 RestartSec=10
