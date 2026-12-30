@@ -892,7 +892,9 @@ Panel switch that turns it on, makes a client token or publishes it on your tail
 - **Limits.** Connections that have not signed in are capped apart, and the oldest makes way for a new one.
   Lookups wait a few seconds for a free place. A request body may be chunked (64 KiB, no trailers). Protocol
   versions `2025-11-25` and `2025-06-18` are offered. Connected apps use the change service one request at a
-  time, and their slow sources do not pause Boat Chat's own lookups.
+  time, and their slow sources do not pause Boat Chat's own lookups. Two lookups run at once, so several
+  asked together succeed only while each takes about 2 seconds or less. The unit does not restart after a
+  configuration error; it does after other start failures.
 - **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
   `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
 - **Roll back.** Nothing to turn off. An older installer leaves the unit and `agent-mcp/` in place, still not

@@ -194,5 +194,14 @@ class Ports(unittest.TestCase):
         self.assertIn('\nAGENT_MCP_MODE="off"\n', (ROOT / "vesselstack.example.env").read_text())
 
 
+class RestartTests(unittest.TestCase):
+    def test_only_a_configuration_error_stops_the_restarts(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertIn("\nRestartPreventExitStatus=2\n",
+                      (root / "systemd" / "vesselstack-agent-mcp.service.in").read_text())
+        source = (root / "agent-mcp" / "server.py").read_text()
+        self.assertRegex(source, r"except ConfigError[^\n]*\n[^\n]*\n\s*return 2\n\s*except OSError")
+        self.assertRegex(source, r"type\(error\).__name__\)\n\s*return 1\n")
+
 if __name__ == "__main__":
     unittest.main()

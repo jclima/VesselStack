@@ -143,13 +143,25 @@ class Join(registration.Registered):
             raise TimeoutError("timed out")
 
         source = ("self", "http://example.invalid")
-        token = app._AGENT_SEED_FOR.set("app")
-        try:
+        with app._agent_outside_scope({}, None, time.monotonic() + 30):
             self.assertEqual({}, app._agent_seed_reads({source: slow}))
             self.assertEqual({}, app._agent_seed_reads({source: lambda: "up"}))  # paused for apps
-        finally:
-            app._AGENT_SEED_FOR.reset(token)
         self.assertEqual({"self": "up"}, app._agent_seed_reads({source: lambda: "up"}))
+
+    def test_five_simultaneous_reads_all_succeed(self):
+        def slow(args, caller):
+            time.sleep(1.5)
+            return {"summary": "ok"}
+
+        agent_tools.register(agent_tools.Tool("slow_read", "d", {"type": "object", "properties": {}}, slow))
+        found = []
+        threads = [threading.Thread(target=lambda: found.append(
+            self.post("tools/call", {"name": "slow_read", "arguments": {}}))) for _ in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20)
+        self.assertEqual([(200, False)] * 5, [(status, body["result"]["isError"]) for status, body in found], found)
 
     def post(self, method, params=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)

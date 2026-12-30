@@ -170,7 +170,7 @@ class Gone(Exception):
 
 
 def parse_head(head: bytes):
-    """(method, target, {name: [values]}) or Refuse."""
+    """(method, target, {name: [values]}) or Refuse.  Chunked bodies are refused on HTTP/1.0."""
     lines = head.decode("latin-1").split("\r\n")
     bad = Refuse(400, "That request is not valid.")
     if len(lines) - 1 > HEADER_LINES:
@@ -186,6 +186,8 @@ def parse_head(head: bytes):
         if not colon or not TOKEN_CHARS.fullmatch(name):  # also refuses folded lines and "Name :"
             raise bad
         headers.setdefault(name.lower(), []).append(value.strip(" \t"))
+    if first[2] == "HTTP/1.0" and "transfer-encoding" in headers:
+        raise bad
     return first[0], first[1], headers
 
 
@@ -200,9 +202,9 @@ class Connection:
         if self.heard:
             return True
         try:
-            with self.sock.dup() as view:
-                view.setblocking(False)
-                return b"\r\n\r\n" in view.recv(HEADER_CAP + 4, socket.MSG_PEEK)
+            # Not sock.dup(): that would change the blocking mode the two descriptors share.
+            with socket.socket(fileno=os.dup(self.sock.fileno())) as view:
+                return b"\r\n\r\n" in view.recv(HEADER_CAP + 4, socket.MSG_PEEK | socket.MSG_DONTWAIT)
         except OSError:
             return False
 

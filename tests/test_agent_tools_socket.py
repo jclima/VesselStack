@@ -306,6 +306,14 @@ class WaitingTests(Fake):
         self.assertEqual(1, max(most))
 
 
+    def test_a_thread_that_cannot_start_leaves_the_write_service_free(self):
+        self.register("proposal_status", lambda args, caller: {"summary": "ok"})
+        service = self.service()
+        with mock.patch.object(tools_socket.threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            self.assertFalse(service.answer(call("proposal_status"))["ok"])
+        self.assertTrue(service.answer(call("proposal_status"))["ok"])
+
+
 class AliasTests(unittest.TestCase):
     def test_numbers_are_never_reused_and_clients_are_apart(self):
         now = [0.0]

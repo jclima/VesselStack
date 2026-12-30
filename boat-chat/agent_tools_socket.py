@@ -344,22 +344,22 @@ class Service:
         if writes and not self._writing.acquire(timeout=max(0.0, wait_until - time.monotonic())):
             self._slots.release()
             raise Refused("busy")
-        handed = False  # the lookup's own thread releases the write service, however long it takes
+        handed = []  # filled once the lookup's own thread has started: it then releases the write service
         try:
             if changes:
                 receipt = self.proposals.take()
                 if receipt is None:
                     raise Refused("rate_limited", TOO_MANY_PROPOSALS)
             run = (ident, name, arguments, caller, proposals, receipt, changes, deadline)
-            handed = True
-            return self._run(*run, done=self._writing.release if writes else None)
+            return self._run(*run, done=self._writing.release if writes else None, handed=handed)
         finally:
             if writes and not handed:
                 self._writing.release()
             self._slots.release()
 
     def _run(self, ident: str, name: str, arguments: dict, caller: agent_tools.Caller, proposals: list | None,
-             receipt: float | None, changes: bool, deadline: float, done: "Callable | None" = None) -> dict:
+             receipt: float | None, changes: bool, deadline: float, done: "Callable | None" = None,
+             handed: "list | None" = None) -> dict:
         """One lookup on a thread of its own.  A thread cannot be stopped, so past the deadline it is left
         behind, counted, and the slot freed; its own reads end by the same deadline where they can."""
         aliases = self.aliases.snapshot(ident)
@@ -377,6 +377,8 @@ class Service:
 
         thread = threading.Thread(target=work, name="agent-tools-call", daemon=True)
         thread.start()
+        if handed is not None:
+            handed.append(True)
         thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             with self._lock:

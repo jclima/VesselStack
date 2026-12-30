@@ -303,6 +303,21 @@ class MalformedTests(Case):
         self.wait_idle()
         self.assertEqual(self.fake.requests, [])
 
+    def test_a_chunked_body_needs_http_1_1(self):
+        wire = self.head("Transfer-Encoding: chunked", start="POST /mcp HTTP/1.0") + b"2\r\n{}\r\n0\r\n\r\n"
+        self.assertEqual(self.code(wire), 400)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_looking_at_a_connection_leaves_its_blocking_mode_alone(self):
+        mine, theirs = socket.socketpair()
+        with mine, theirs:
+            entry = mcp_http.Connection(mine)
+            self.assertFalse(entry.has_headers())
+            self.assertTrue(os.get_blocking(mine.fileno()))
+            theirs.sendall(b"a\r\n\r\n")
+            self.assertTrue(entry.has_headers())
+            self.assertEqual(mine.recv(10), b"a\r\n\r\n")
+
     def test_a_full_unsigned_pool_closes_the_oldest(self):
         held = [socket.create_connection(("127.0.0.1", self.server.port), 5) for _ in range(30)]
         try:
