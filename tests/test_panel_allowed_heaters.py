@@ -46,6 +46,10 @@ def ok(result):
     return {"ok": True, "result": result}
 
 
+# Only a switch that was read off may be said to be off, or to be kept off.
+KEPT_OFF = ("keeps it off", "keeps the heater off", "keeps every heater off", "stays off", "held off")
+
+
 def stopped(outcome="none", saved=True, record=None):
     return ok({"entity_id": SWITCH, "saved": saved, "outcome": outcome, "record": record})
 
@@ -130,6 +134,17 @@ class AllowConnectionTests(Heaters, base.PanelCase):
         trusted = dict(through, **{"X-VesselStack-Gateway": SECRET})
         self.assertEqual(self.allow(headers=trusted)[0], 200)
         self.assertTrue(self.request("GET", "/api/agent/changes", headers=trusted)[1]["allow_secure"])
+
+    def test_a_gateway_header_that_is_not_trusted_is_not_the_boat_computer(self):
+        """A preview or stale gateway reaches the panel over loopback, under a loopback name."""
+        self.watch_passphrase()
+        for configured in (None, {"secret": SECRET}):
+            with mock.patch.object(panel.gateway, "configuration", return_value=configured):
+                for value in ("not " + SECRET, ""):
+                    self.service.requests.clear()
+                    self.refused_unasked({"X-VesselStack-Gateway": value})
+                self.assertFalse(self.request("GET", "/api/agent/changes",
+                                              headers={"X-VesselStack-Gateway": "stale"})[1]["allow_secure"])
 
     def test_no_origin_no_allow(self):
         self.watch_passphrase()
@@ -308,9 +323,15 @@ class StopTests(Heaters, base.PanelCase):
                 self.assertEqual((body["message"], body["saved"], body["list"]),
                                  (said if state == "error" else expected, False, state), (outcome, state))
 
+    def assertNothingKeptOff(self, said, note=None):
+        for phrase in KEPT_OFF:
+            self.assertNotIn(phrase, said.lower(), note)
+
     def test_no_outcome_says_the_heater_is_off_unless_it_was_read_off(self):
         for outcome, sentence in changes.STOPPED.items():
             self.assertEqual("The heater is off" in sentence, outcome == "removed", outcome)
+            if outcome != "removed":
+                self.assertNothingKeptOff(sentence, outcome)
         self.assertIn("breaker", changes.STOPPED["off_unconfirmed"])
         for words in ("Check the heater", "Delete the automation in Home Assistant", "remove it here"):
             self.assertIn(words, changes.STOPPED["edited"])
@@ -380,7 +401,8 @@ class OverviewTests(Heaters, base.PanelCase):
         body = self.overview()
         self.assertIs(body["proposals"][0]["heater_allowed"], False)
         self.assertIn("An automation exists for a heater that is not allowed: switch.example_heater. VesselStack "
-                      "keeps it off. Allow the heater, or remove the automation.", self.texts(body))
+                      "gives it no permit and keeps trying to switch it off. Check the heater. Allow the heater, or "
+                      "remove the automation.", self.texts(body))
         for row in (base.record(status="pending", heater_allowed=False),
                     base.record(status="applied", heater_allowed=True),
                     base.record("other", "applied", heater_allowed=None)):
@@ -396,7 +418,31 @@ class OverviewTests(Heaters, base.PanelCase):
             said = self.texts(self.overview())
             self.assertIn("not allowed: switch.example_heater.", said)
             self.assertIn(words, said, extra)
-            self.assertNotIn("keeps it off", said, extra)
+            self.assertNothingKeptOff(said, extra)
+
+    def assertNothingKeptOff(self, said, note=None):
+        for phrase in KEPT_OFF:
+            self.assertNotIn(phrase, said.lower(), note)
+
+    def test_no_sentence_or_problem_line_says_a_heater_is_kept_off(self):
+        for name, value in vars(changes).items():
+            values = value.values() if isinstance(value, dict) else [value]
+            for said in values:
+                if name.isupper() and isinstance(said, str):
+                    self.assertNothingKeptOff(said, name)
+        guard = {"alive": False, "ok": False, "store": "error"}
+        for health in ({"token": "rejected", "ha": "unreachable", "store": "error", "guard": guard,
+                        "heaters": {"list": "error"}}, {"heaters": {"list": "unsaved"}}, {}):
+            for state in ("running", "stopped", "unknown", "no_token"):
+                for line in changes._problems(state, {"token": "set"}, health, False):
+                    self.assertNothingKeptOff(line["text"], (state, health))
+        self.assertEqual(changes.LIST_UNREADABLE,
+                         "The list of allowed heaters could not be read, so no heater is allowed and no automation "
+                         "may run one. Check every heater now. Allow each heater again.")
+        self.assertEqual(changes.STOPPED["busy"],
+                         "%s is no longer allowed. Its automation is being worked on and was not removed. "
+                         "VesselStack gives it no permit and keeps trying to switch it off. Check the heater now. "
+                         "Remove the automation below.")
 
     def test_nothing_about_the_old_setting(self):
         self.service.health = dict(base.HEALTH, limited_loads="off")

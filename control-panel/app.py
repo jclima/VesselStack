@@ -3928,6 +3928,8 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         Narrower than changes_secure(): easy sign-in does not open it to the boat network."""
         if gateway.trusted(gateway.configuration(), self):
             return True
+        if self.headers.get("X-VesselStack-Gateway") is not None:
+            return False  # a preview or stale gateway reaches us over loopback: it is not the boat computer
         try:
             host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
         except ValueError:

@@ -73,6 +73,8 @@ MORE = frozenset("""
     combustible combustivel combustibile carburant carburante kraftstoff brennstoff treibstoff gasolina gasoil
     gazole essence benzin benzina nafta gaz
     fondeo mouillage ankerlicht positionslicht positionslaterne
+    kero kerosine petroleum ethanol bioethanol methanol methylated meths alcohol naphtha pellet wood woodburner
+    woodburning logburner coal charcoal whitespirit
 """.split())
 MORE_PREFIXES = ("hydraulic", "naveg", "positionslicht", "positionslaterne", "kraftstoff")
 MORE_SUFFIXES = ("breaker", "valve", "pumpe", "pompe", "kettle", "dryer", "hotplate")
@@ -85,6 +87,9 @@ EXACT = _EXACT | MORE
 SENSITIVE_PARTS = ("battery", "batteries", "battheat", "batthtr", "battpad", "battblanket", "blanket",
                    "mattress", "cpap", "bipap", "oxygen", "nebul", "medic", "insulin", "vaccine")
 BEDS = frozenset(("bed", "beds", "bunk", "bunks", "berth", "berths"))
+# A fuel run together with what burns it, from the start of a word, so that "redwoodheater" stays.
+FUEL_HEAT = re.compile(r"(kero|petroleum|(bio)?ethanol|methanol|alcohol|naphtha|pellet|wood|coal|charcoal)"
+                       r"(fired)?(heat|htr|burner|stove|furnace|boiler|warmer|radiator)")
 # An oil heater may burn oil or only be filled with it.  A bed heater warms bedding.  Both are refused.
 OIL_HEAT = re.compile(r"oil(filled)?(heat|htr|radiator|stove|furnace|boiler|warmer)|(heater|htr)oil")
 BED_HEAT = re.compile(r"(bed|bunk|berth)(warmer|heat|htr|pad)")
@@ -266,12 +271,18 @@ def _words(text):
     return found, pairs
 
 
+def _unspaced(text):
+    """"D i e s e l" run together.  Screened beside the name as written, never in place of it."""
+    return re.sub(r"(?<![A-Za-z0-9])[A-Za-z](?:[ _][A-Za-z](?![A-Za-z0-9])){2,}",
+                  lambda m: re.sub(r"[ _]", "", m.group()), str(text))
+
+
 def _refused_word(text):
     words, pairs = _words(text)
     if pairs & (EXACT | PAIR_ONLY):
         return True
     for word in words:
-        if word in EXACT:
+        if word in EXACT or FUEL_HEAT.match(word):
             return True
         if word.startswith(PREFIXES + MORE_PREFIXES) and not word.startswith(NOT_PREFIXED):
             return True
@@ -329,6 +340,7 @@ def check_target(payload, target_state):
         raise Refused("refused_target", "That switch is a group.")
     names = [payload["target_entity"].split(".", 1)[1], str(attributes.get("friendly_name") or "")]
     _refuse_mixed(names)
+    names += [_unspaced(name) for name in names]
     if any(_refused_word(name) for name in names) or any(_sensitive(n) for n in names + [payload["name"]]):
         raise Refused("refused_target", "VesselStack never automates that kind of load.")
     if payload["target_kind"] != "heater" and any(heater_like(name) for name in names + [payload["name"]]):

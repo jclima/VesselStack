@@ -387,7 +387,7 @@
               <li>What can be changed: one automation for one switch, which turns it on below one sensor reading and off above another. Pumps, engine, navigation, safety and other listed loads are refused.</li>
               <li>Nothing is written until you approve it here. Boat Chat and the AI service cannot approve.</li>
               <li>Any device paired to this Control Panel is an administrator and can approve. <span data-strict>A heater also needs your Control Panel passphrase.</span><span data-easy hidden>A heater also needs your boat code.</span></li>
-              <li>If VesselStack's write service stops, a heater it runs turns off and stays off. Do not rely on it for frost protection.</li>
+              <li>If VesselStack's write service stops, a heater it runs should turn off within about 4 minutes, if Home Assistant is running. Check that it has. Do not rely on it for frost protection.</li>
               <li>A heater needs its own thermostat and over-temperature cut-off. If Home Assistant or the boat computer is down, nothing here can switch it off.</li>
               <li>No heater is allowed until you choose it under Allowed heaters. Allow only an electric heater with its own thermostat and over-temperature cut-off.</li>
               <li>Home Assistant may rewrite <code>automations.yaml</code> when it saves, and drop your comments and layout. VesselStack keeps one copy, <code>automations.yaml.before-vesselstack</code>, made when you turn changes on.</li>

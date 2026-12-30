@@ -252,5 +252,61 @@ class Screening(unittest.TestCase):
         aw_template.check_heater_switch("switch.relay_1", {"state": "off", "attributes": {"friendly_name": "Plug 1"}})
 
 
+    def allowable(self, entity, name):
+        try:
+            aw_template.check_heater_switch(entity, {"state": "off", "attributes": {"friendly_name": name}})
+        except aw_template.Refused:
+            return False
+        return True
+
+    def test_a_fuel_word_is_refused_in_the_name_or_the_id(self):
+        for word in ("Kero", "Kerosine", "Petroleum", "Ethanol", "Bioethanol", "Methanol", "Methylated", "Meths",
+                     "Alcohol", "Naphtha", "Pellet", "Pellets", "Wood", "Woodburner", "Woodburning", "Logburner",
+                     "Log burner", "Coal", "Charcoal", "White spirit", "Whitespirit"):
+            with self.subTest(word=word):
+                self.assertFalse(self.allowable("switch.relay_1", word + " heater"))
+                self.assertFalse(self.allowable("switch.%s_heater" % word.lower().replace(" ", "_"), "Plug"))
+
+    def test_fuel_run_together_with_the_heater_word_or_spaced_out_is_refused(self):
+        for name in ("Keroheater", "Petroleumheater", "Ethanolheater", "Alcoholheater", "Naphthaheater",
+                     "Pelletheater", "Woodheater", "Coalheater", "Charcoalburner", "D i e s e l", "K e r o heater",
+                     "D i e s e l heater"):
+            with self.subTest(name=name):
+                self.assertFalse(self.allowable("switch.relay_1", name))
+        self.assertFalse(self.allowable("switch.d_i_e_s_e_l", "Plug"))
+
+    def test_spaced_letters_are_an_extra_reading_for_screening_only(self):
+        self.assertFalse(self.allowable("switch.relay_1", "A P B"))  # the autopilot pair still counts
+        self.assertFalse(aw_template.temperature_like("", "", "T e m p"))  # what finds misfiled rows
+
+    def test_plainly_electric_names_can_still_be_allowed(self):
+        for name in ("Cabin heater", "Electric heater", "Saloon fan heater", "Ceramic heater", "Aft cabin radiator",
+                     "Convector heater", "Panel heater", "Towel warmer", "Redwood cabin heater",
+                     "Woodward cabin heater", "Spirit of Example heater", "Saloon A C heater"):
+            with self.subTest(name=name):
+                self.assertTrue(self.allowable("switch.relay_1", name), name)
+
+
+class Leftovers(unittest.TestCase):
+    def test_only_unfinished_copies_of_the_list_are_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / "allowed-heaters.json"
+            stale = folder / "allowed-heaters.json.new-0123456789abcdef"
+            kept = [path, folder / "allowed-heaters.json.new-0123",
+                    folder / "allowed-heaters.json.new-0123456789abcdeg",
+                    folder / "other.json.new-0123456789abcdef",
+                    folder / "allowed-heaters.json.new-0123456789abcdef.bak"]
+            for item in [stale] + kept:
+                item.write_text("x", encoding="utf-8")
+            link = folder / ("allowed-heaters.json.new-" + "a" * 16)
+            link.symlink_to(path)
+            below = folder / ("allowed-heaters.json.new-" + "b" * 16)
+            below.mkdir()
+            aw_heaters.AllowList(str(path)).remove_leftovers()
+            self.assertEqual(sorted(item.name for item in folder.iterdir()),
+                             sorted(item.name for item in kept + [link, below]))
+        aw_heaters.AllowList(None).remove_leftovers()
+
 if __name__ == "__main__":
     unittest.main()

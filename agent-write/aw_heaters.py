@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import stat
 import threading
@@ -182,6 +183,20 @@ class AllowList:
                 if not found["changed"]:
                     self._entries = dict(self._entries, **{entity_id: dict(found, changed=True)})
                     self._version += 1
+
+    def remove_leftovers(self):
+        """At start: copies of the list that a write which never finished left beside it."""
+        if self.path is None:
+            return
+        folder, name = os.path.split(os.path.abspath(self.path))
+        unfinished = re.compile(re.escape(name) + r"\.new-[0-9a-f]{16}")
+        try:
+            with os.scandir(folder) as found:
+                for item in found:
+                    if unfinished.fullmatch(item.name) and item.is_file(follow_symlinks=False):
+                        os.unlink(item.path)
+        except OSError:
+            LOG.error("an unfinished copy of the list of allowed heaters could not be removed")
 
     # -- changes that are written -------------------------------------------------
     def _write(self, entries):

@@ -466,6 +466,7 @@ def run(env, peer_uid=None):
         for number in (signal.SIGTERM, signal.SIGINT):
             handlers[number] = signal.signal(number, lambda *_: stop.set())
         server.open()
+        heaters.remove_leftovers()  # after the socket is ours: no other process is writing the list
         if service is not None:
             import aw_guard
             guard = aw_guard.Guard(service)

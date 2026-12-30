@@ -97,18 +97,18 @@ STOPPED = {
               "it here.",
     "unreachable": "%s is no longer allowed. Home Assistant did not answer, so the automation is still there. "
                    "VesselStack gives it no permit and keeps trying to switch the heater off. Check the heater now.",
-    "busy": "%s is no longer allowed. Its automation is being worked on and was not removed. VesselStack keeps the "
-            "heater off. Remove the automation below.",
+    "busy": "%s is no longer allowed. Its automation is being worked on and was not removed. VesselStack gives it "
+            "no permit and keeps trying to switch it off. Check the heater now. Remove the automation below.",
     "not_checked": "%s is no longer allowed, but VesselStack could not check its automation. Check the heater now.",
 }
 NOT_SAVED = ("%s is no longer allowed for now, but that could not be saved on the boat computer. If the write "
              "service restarts, it may be allowed again. Check the disk, then stop allowing it again.")
-LIST_UNREADABLE = ("The list of allowed heaters could not be read, so no heater is allowed and VesselStack keeps "
-                   "every heater off. Allow each heater again.")
+LIST_UNREADABLE = ("The list of allowed heaters could not be read, so no heater is allowed and no automation may "
+                   "run one. Check every heater now. Allow each heater again.")
 LIST_UNSAVED = ("A change to the allowed heaters could not be saved on the boat computer. If the write service "
                 "restarts, the list may be different. Check the disk.")
-NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack keeps it off. Allow "
-                    "the heater, or remove the automation.")
+NOT_ALLOWED_RUNS = ("An automation exists for a heater that is not allowed: %s. VesselStack gives it no permit and "
+                    "keeps trying to switch it off. Check the heater. Allow the heater, or remove the automation.")
 NOT_ALLOWED_CHECK = ("An automation exists for a heater that is not allowed: %s. Check the heater now. Allow the "
                      "heater, or remove the automation.")
 NOT_ALLOWED_EDITED = ("An automation exists for a heater that is not allowed: %s. It was changed in Home Assistant. "
@@ -263,8 +263,8 @@ def _proposals(path, end):
     return sorted(found.values(), key=lambda row: row.get("created_at") or 0, reverse=True), complete, shortened
 
 
-EXPIRING = ("A heater it was running turns off within about 4 minutes, if Home Assistant is running, and stays "
-            "off.")
+EXPIRING = ("A heater it was running should turn off within about 4 minutes, if Home Assistant is running. Check "
+            "that it has.")
 
 
 def _problems(state, status, health, complete, shortened=False):
@@ -357,7 +357,7 @@ def _automations_known(health):
 
 
 def _not_allowed_line(row):
-    """It says the heater is kept off only where nothing suggests otherwise."""
+    """It never says the heater is off, and asks for a check at once where something suggests it is not."""
     guard = row.get("guard") if isinstance(row.get("guard"), dict) else {}
     if row.get("result") == "edited":
         return NOT_ALLOWED_EDITED % row["target_entity"]

@@ -2625,7 +2625,7 @@ async function continueHeaterHold() {
   const session = state.session;
   const text = heaterHoldText(operation);
   // A component update's image is downloaded while the write service is stopped.
-  const downtime = retry.component && retry.action === "update" ? " Heaters stay off until the update ends, including the download." : "";
+  const downtime = retry.component && retry.action === "update" ? " VesselStack gives heaters no permit until the update ends, including the download." : "";
   const agreed = await ask({ title: text.title, intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${HEATER_BACKUP[retry.backup?.mode] || ""}${downtime}`,
     checkbox: HEATER_CHECKED, ok: text.ok, danger: true });
   if (agreed && session === state.session && signedIn() && !state.busy) startOperation({ ...retry, heater_checked: true });
@@ -4570,9 +4570,9 @@ $("#ai-lookups-later").onclick = () => { state.ai.dismissed = true; renderAiLook
 const AGENT_GUARDED = ["approved", "applied", "cleaning", "undoing"];
 const AGENT_BREAKER = "The heater did not confirm off. Switch it off at the breaker.";
 const AGENT_LOST = "VesselStack cannot see this heater. It was last on. Check it now.";
-const AGENT_RESTORED = "This came back from a backup, so it stays off until you reset it.";
+const AGENT_RESTORED = "This came back from a backup. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.";
 const AGENT_NOTES = {
-  restored: "Restored from a backup, which cannot say how long this heater had run. It stays off until you reset it.",
+  restored: "Restored from a backup, which cannot say how long this heater had run. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.",
   edited: "Its automation was changed in Home Assistant. What it does may no longer be what you approved.",
 };
 // Allowed heaters. `doubtful` holds switches that may be allowed although the list does not show them, so that
@@ -4779,7 +4779,7 @@ function activeCard(row) {
     const secretField = passphraseField(`ac-reset-${short}`);
     const reset = h("button", { type: "submit", text: "Reset run limit" });
     latch = h("form", { class: "ac-latch" },
-      h("p", { class: "warn-text", text: guard.restored ? AGENT_RESTORED : `Run limit reached ${agentTime(guard.latched_at)}. The heater stays off until you reset it.` }),
+      h("p", { class: "warn-text", text: guard.restored ? AGENT_RESTORED : `Run limit reached ${agentTime(guard.latched_at)}. VesselStack gives it no permit and keeps trying to switch it off until you reset it. Check the heater.` }),
       secretField.row, h("div", { class: "row" }, reset));
     latch.onsubmit = async (event) => {
       event.preventDefault();
@@ -4796,7 +4796,7 @@ function activeCard(row) {
   const noPower = lost ? h("p", { class: "warn-text", text: `If its relay has no power because you switched it off at the breaker, give up on the automation on the boat computer: sudo vesselstackctl agent-write forget ${row.id}` }) : null;
   // Not allowed does not prove it is off: an edited automation or an unconfirmed switch-off is checked by hand.
   const notAllowed = heater && row.heater_allowed === false;
-  let heldText = "This heater is not allowed, so VesselStack keeps it off. Allow it under Allowed heaters, or remove this automation.";
+  let heldText = "This heater is not allowed. VesselStack gives it no permit and keeps trying to switch it off. Check the heater. Allow it under Allowed heaters, or remove this automation.";
   if (row.result === "edited") heldText = "This heater is not allowed, and its automation was changed in Home Assistant. Check the heater now. Delete the automation in Home Assistant, then remove it here.";
   else if (guard.off_failed || guard.guard_note === "lost" || state.agent.alarms.has(row.id)) heldText = "This heater is not allowed. Check the heater now. Allow it under Allowed heaters, or remove this automation.";
   const held = notAllowed ? h("p", { class: "warn-text", text: heldText }) : null;
@@ -4964,6 +4964,7 @@ async function switchAgentChanges(action) {
 }
 
 // ---- Allowed heaters.  Names come from Home Assistant: they only ever reach the page as text.
+const HEATER_STOPPING = "Stopping. This can take up to a minute.";
 const HEATER_WAITING = "It will not run until Home Assistant confirms the device, which VesselStack checks at least every 15 minutes.";
 const heaterRunning = () => state.agent.data?.service?.state === "running";
 // The request may have reached the write service: no reply, half a reply, or a failure that gives no reason.
@@ -5006,9 +5007,13 @@ function heaterEntry(entry, known) {
   keep.onclick = () => { state.agent.confirming = ""; show(false); stop.focus?.(); };
   sure.onclick = () => stopHeater(id, name);
   const lines = [];
+  // Only a switch that was read off may be called off.  With no automation, nothing switches this one off.
+  let doing = "";
+  if (entry.automation) doing = " VesselStack gives it no permit and keeps trying to switch it off.";
+  else if (known) doing = " No automation may run it. VesselStack is not switching it off.";
   if (entry.doubtful) lines.push("It may still be allowed, or be allowed again after a restart. Stop allowing it to be sure.");
-  else if (entry.changed) lines.push("Home Assistant now reports a different device for this switch. It is no longer allowed and VesselStack keeps it off. Check what it powers, then allow it again.");
-  else if (entry.held) lines.push("Home Assistant did not confirm this is the same device. VesselStack keeps it off.");
+  else if (entry.changed) lines.push(`Home Assistant now reports a different device for this switch. It is no longer allowed.${doing} Check what it powers, then allow it again.`);
+  else if (entry.held) lines.push(`Home Assistant did not confirm this is the same device.${doing}`);
   else if (entry.waiting) lines.push(`Allowed, but not confirmed yet. ${HEATER_WAITING}`);
   if (entry.found === false) lines.push("Home Assistant has no switch with this id now. If you renamed it, stop allowing this one and allow the new one.");
   if (entry.device === false) lines.push("Home Assistant reports no device for this switch, so VesselStack cannot tell if its id is later given to something else.");
@@ -5092,6 +5097,8 @@ function heaterSync() {
   const existing = $("#ah-existing");
   existing.textContent = !choice ? "" : choice.automation ? `An approved automation for this switch exists: ${choice.automation.name}. It can run again when you allow the heater.`
     : agent.data?.heaters?.automations_known ? "" : "VesselStack cannot tell whether an automation exists for this switch. If one does, it can run again when you allow the heater.";
+  const linked = choice?.automation && (agent.data?.proposals || []).find((row) => row.id === choice.automation.id);
+  if (linked && (linked.result === "edited" || linked.guard?.guard_note === "edited")) existing.textContent += " It was changed in Home Assistant. Check it there first.";
   existing.hidden = !existing.textContent;
   const why = locked || (!heaterRunning() ? "The write service cannot take that now." : !form.candidates ? "Reading the switches." : !choice ? "Choose a switch."
     : !(form.ticks.length && form.ticks.every((tick) => tick.checked)) ? "Tick all three statements first." : "");
@@ -5202,7 +5209,7 @@ async function stopHeater(id, name) {
   const key = `heater:${id}`;
   if (agent.busy.has(key)) return;
   agent.busy.add(key);
-  heaterSay("");
+  heaterSay(HEATER_STOPPING);
   heaterSync();
   try {
     const result = await api("/api/agent/changes/disallow-heater", { method: "POST", body: JSON.stringify({ entity_id: id, confirmation: "STOP" }) });
@@ -5212,7 +5219,7 @@ async function stopHeater(id, name) {
     heaterSay(result.message, !result.saved || !["none", "removed"].includes(result.outcome));
   } catch (error) {
     if (agent !== state.agent) return;
-    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    if (error.status === 401) { heaterSay(""); requireReauth("Your session ended."); return; }
     const unsure = heaterUnsure(error);
     if ((unsure || error.reason === "unknown") && !agent.doubtful.has(id)) heaterDoubt(id, name, "stopping");
     heaterSay(unsure ? HEATER_STOP_UNKNOWN : error.message, true);

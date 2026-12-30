@@ -568,7 +568,7 @@ class UnitTests(unittest.TestCase):
     def test_the_retired_heater_setting_renders_nothing_and_is_noticed_when_on(self):
         notice = ("AGENT_WRITE_LIMITED_LOADS is no longer used. No heater is allowed until you choose it in the "
                   "Control Panel, under Connect your AI, Changes, Allowed heaters. A heater automation that already "
-                  "exists stays off until you allow its heater.")
+                  "exists gets no permit until you allow its heater. Check every heater that has one.")
         for value, said in (("on", True), ("off", False)):
             directory = tempfile.mkdtemp()
             self.addCleanup(shutil.rmtree, directory)

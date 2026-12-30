@@ -949,7 +949,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
       };
       documentListeners.click({ target }); await tick();
       const plain = (text) => text.replaceAll('&amp;', '&');
-      assert.deepEqual(seen, [{ title: plain(title), intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${backupWords}${retry.component && retry.action === 'update' ? ' Heaters stay off until the update ends, including the download.' : ''}`, ok: plain(button), label: statement, disabled: true }], label);
+      assert.deepEqual(seen, [{ title: plain(title), intro: `A heater was not confirmed off. It may stay on while Home Assistant is down.${backupWords}${retry.component && retry.action === 'update' ? ' VesselStack gives heaters no permit until the update ends, including the download.' : ''}`, ok: plain(button), label: statement, disabled: true }], label);
       assert.equal(sent.length, 0, 'cancelling sends nothing');
       answer = 'ok';
       documentListeners.click({ target }); await tick(); await tick(); await tick();
@@ -3245,7 +3245,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
 
     // A row from a backup says so, not that it reached its run limit.
     await load(guarded({ latched_at: 1800000000, guard_note: 'restored', restored: true }));
-    assert.match(text('#ac-active'), /This came back from a backup, so it stays off until you reset it\./);
+    assert.match(text('#ac-active'), /This came back from a backup\. VesselStack gives it no permit and keeps trying to switch it off until you reset it\. Check the heater\./);
     assert.doesNotMatch(text('#ac-active'), /Run limit reached/);
     assert.ok(secret('#ac-active'), 'reset still takes the passphrase');
     await load(guarded({ latched_at: 1800000000, guard_note: 'run_limit', restored: false }));
@@ -3296,7 +3296,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.deepEqual(posts(), [{ path: '/api/agent/changes/token', method: 'POST', body: { token: 'fictional-token' } }]);
     node('#ac-token').value = 'left-behind'; ui.leaveAgentChanges();
     assert.equal(node('#ac-token').value, '');
-    for (const phrase of [/approve it here/i, /administrator/, /turns off and stays off/, /own thermostat and over-temperature cut-off/, /No heater is allowed until you choose it under Allowed heaters/, /automations\.yaml/]) {
+    for (const phrase of [/approve it here/i, /administrator/, /should turn off within about 4 minutes/, /own thermostat and over-temperature cut-off/, /No heater is allowed until you choose it under Allowed heaters/, /automations\.yaml/]) {
       assert.match(html.slice(html.indexOf('id="ac-off"'), html.indexOf('id="ac-enable"')), phrase, 'explained before the button');
     }
     assert.match(html, /id="ac-status"[^>]*role="status"/);
@@ -3480,6 +3480,14 @@ ui.state.configApply = null; ui.updateConfigStatus();
     await load(overview({ heaters: list([], { automations_known: false }) }));
     assert.match(node('#ah-existing').textContent, /cannot tell whether an automation exists/);
 
+    // One known to have been changed in Home Assistant is not passed off as what was approved.
+    const linkedRow = (extra) => ({ id: 'a', status: 'applied', created_at: 1800000000, expires_at: 1800000900, target_kind: 'heater', target_entity: 'switch.cabin', name: 'Cabin below 40',
+      payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), card: { fixed: { lines: [] }, live: {} }, guard: {}, result: '', ...extra });
+    for (const [extra, edited] of [[{}, false], [{ result: 'edited' }, true], [{ guard: { guard_note: 'edited' } }, true]]) {
+      await start(overview({ proposals: [linkedRow(extra)] })); await node('#ah-add').onclick(); choose('switch.cabin');
+      assert.equal(node('#ah-existing').textContent.endsWith('It was changed in Home Assistant. Check it there first.'), edited, JSON.stringify(extra));
+    }
+
     // May be allowed all the same: stopping is offered although it is not listed.
     for (const [body, keeps] of [[{ error: 'could not be confirmed saved', reason: 'precondition', maybe_allowed: true }, 'unsaved'], [{ error: 'did not answer', reason: 'unknown', maybe_allowed: true }, 'ok']]) {
       found = { ...found, candidates: [candidate({ name: 'Cabin' })] };
@@ -3501,8 +3509,6 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.match(text('#ah-list'), /<b>Aft<\/b> \(switch\.example_heater\)\. Allowed /);
     assert.equal(node('#ah-empty').hidden, true);
     for (const [extra, words] of [
-      [{ allowed: false, changed: true }, /Home Assistant now reports a different device for this switch\. It is no longer allowed and VesselStack keeps it off\. Check what it powers, then allow it again\./],
-      [{ allowed: false, held: true }, /Home Assistant did not confirm this is the same device\. VesselStack keeps it off\./],
       [{ waiting: true }, /Allowed, but not confirmed yet\. It will not run until Home Assistant confirms the device, which VesselStack checks at least every 15 minutes\./],
       [{ found: false }, /Home Assistant has no switch with this id now\./],
       [{ device: false }, /reports no device for this switch/]]) {
@@ -3511,6 +3517,34 @@ ui.state.configApply = null; ui.updateConfigStatus();
       if (extra.allowed === false) assert.doesNotMatch(text('#ah-list'), /Allowed \w/);
       assert.ok(press('Stop allowing'), 'every entry can be stopped');
     }
+
+    // A changed or held heater: what VesselStack does depends on whether an automation is known to exist.
+    const linked = { id: 'a'.repeat(32), name: 'Cabin below 40', status: 'applied', result: '' };
+    const tries = 'VesselStack gives it no permit and keeps trying to switch it off.';
+    const nothing = 'No automation may run it. VesselStack is not switching it off.';
+    const said = (extra, known) => start(overview({ heaters: list([entry({ allowed: false, ...extra })], { automations_known: known }) })).then(() => text('#ah-list'));
+    for (const [extra, head, tail] of [
+      [{ changed: true }, 'Home Assistant now reports a different device for this switch. It is no longer allowed.', ' Check what it powers, then allow it again.'],
+      [{ held: true }, 'Home Assistant did not confirm this is the same device.', '']]) {
+      for (const [automation, known, middle] of [[linked, true, ` ${tries}`], [linked, false, ` ${tries}`], [null, true, ` ${nothing}`], [null, false, '']]) {
+        const shown = await said({ ...extra, automation }, known);
+        assert.ok(shown.includes(`${head}${middle}${tail}`), shown);
+        if (!middle) assert.doesNotMatch(shown, /switching it off|switch it off\.|No automation may run/);
+        assert.doesNotMatch(shown, /keeps it off|keeps the heater off|stays off|held off|Allowed \w/);
+      }
+    }
+
+    // While a stop is running it says so, in the polite live region.
+    await start(overview({ heaters: list([entry()]) }));
+    press('Stop allowing').onclick();
+    let answer;
+    reply = new Promise((resolve) => { answer = resolve; });
+    const stopping = press('Stop allowing').onclick();
+    assert.equal(node('#ah-status').textContent, 'Stopping. This can take up to a minute.');
+    assert.equal(node('#ah-alert').children.length, 0);
+    answer(good({ ok: true, outcome: 'none', saved: true, list: null, message: 'Example heater is no longer allowed.' }));
+    await stopping;
+    assert.equal(node('#ah-status').textContent, 'Example heater is no longer allowed.');
 
     // Stopping is one confirmed press, with no passphrase.
     const automation = { id: 'a'.repeat(32), name: 'Cabin below 40', status: 'applied' };
@@ -3565,7 +3599,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     const row = { id: 'a'.repeat(32), status: 'applied', created_at: 1800000000, expires_at: 1800000900, target_kind: 'heater', target_entity: 'switch.example_heater', name: 'Held', applied_at: 1800000000,
       payload_sha256: 'b'.repeat(64), card_sha256: 'c'.repeat(64), card: { fixed: { lines: [] }, live: {} }, guard: {}, heater_allowed: false };
     await start(overview({ proposals: [row] }));
-    assert.match(text('#ac-active'), /This heater is not allowed, so VesselStack keeps it off\. Allow it under Allowed heaters, or remove this automation\./);
+    assert.match(text('#ac-active'), /This heater is not allowed\. VesselStack gives it no permit and keeps trying to switch it off\. Check the heater\. Allow it under Allowed heaters, or remove this automation\./);
     await load(overview({ proposals: [{ ...row, heater_allowed: true }] }));
     assert.doesNotMatch(text('#ac-active'), /not allowed/);
     // Held does not mean off: edited, unconfirmed and unseen heaters are to be checked, and none "runs".
@@ -3575,7 +3609,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
       [{ guard: { guard_note: 'lost' } }, /This heater is not allowed\. Check the heater now\./, /cannot see this heater/]]) {
       await start(overview({ proposals: [{ ...row, ...extra }] }));
       assert.match(text('#ac-active'), words);
-      assert.doesNotMatch(text('#ac-active'), /keeps it off|Running in Home Assistant/);
+      assert.doesNotMatch(text('#ac-active'), /keeps it off|stays off|held off|Running in Home Assistant/);
       if (alarm) assert.match(text('#ac-active'), alarm);
     }
     await start(overview({ proposals: [row] }));
@@ -3626,6 +3660,7 @@ ui.state.configApply = null; ui.updateConfigStatus();
     assert.notEqual(press('Keep it allowed'), before, 'the card was rebuilt');
     assert.equal(focusedNode, press('Keep it allowed'));
     assert.doesNotMatch(appSource + html, /LIMITED_LOADS|limited_loads|Heater approvals are off/);
+    assert.doesNotMatch(appSource + html, /VesselStack keeps it off|keeps the heater off|keeps every heater off|heaters? (it runs )?(turns off and )?stays? off|held off|so it stays off/i);
     assert.match(html, /id="ah-status"[^>]*role="status"/);
     assert.match(html, /id="ah-alert" role="alert"/);
     assert.match(html, /<label for="ah-switch">Switch<\/label>/);
