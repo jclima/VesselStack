@@ -799,6 +799,8 @@ for store in stores:
         store.create_device("Fictional phone", True)
 if sys.argv[4] == "count":
     print(*(len(store.list_devices()) for store in stores))' "$REPO_ROOT" "$APP_ROOT" "$DATA_ROOT" "$1"
+    # Boat Chat's account owns its sign-in files; the ones just written as root are handed to it.
+    find "$DATA_ROOT/boat-chat" -maxdepth 1 -name '*auth*' -exec chown --reference="$DATA_ROOT/boat-chat" {} +
 }
 reinstall() {
     env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
