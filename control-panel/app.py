@@ -513,7 +513,7 @@ FIELDS = [
     field("VESSELSTACK_BACKUP", "Backup folder", SEC_STORAGE, kind="path", description="Where backups are saved. Use a mounted external drive under /media or /mnt so a failed SD card does not take the backups with it."),
     field("VESSELSTACK_BACKUP_SCHEDULE", "Scheduled backups", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_BACKUP_SCHEDULE"].enum), description="Off, daily or every Sunday at your preferred time. Each backup stops the whole stack for several minutes, so the boat has no dashboards or logging meanwhile. Needs the backup drive mounted. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_BACKUP_TIME", "Preferred backup time", SEC_STORAGE, description="Use the boat computer’s local time (HH:MM). Defaults to 03:30. Backups can start up to 15 minutes later."),
-    field("VESSELSTACK_BACKUP_KEEP", "Backups to keep of each kind", SEC_STORAGE, kind="number", description="Keep 1–365 backups of each kind: scheduled, manual and before-update. The default is 2. After a verified backup, older ones of the same kind in that folder are permanently deleted."),
+    field("VESSELSTACK_BACKUP_KEEP", "Backups to keep of each kind", SEC_STORAGE, kind="number", description="Keep 1–365 backups of each kind: scheduled, manual and before-update. The default is 2. After a verified backup, older ones of the same kind that this computer made in that folder are permanently deleted."),
     field("VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK", "Allow scheduled backups on the system disk", SEC_STORAGE, kind="boolean", description="Normally a scheduled backup is refused unless the backup folder is on a mounted external drive. Turn this on only if the folder is on this computer's own disk on purpose."),
     field("VESSELSTACK_WATCHDOG", "Hardware watchdog", SEC_STORAGE, kind="select", choices=list(CONFIG_SETTINGS["VESSELSTACK_WATCHDOG"].enum), description="Reboots the boat computer automatically if it hangs. Automatic turns it on only on a Raspberry Pi that has a watchdog device; On turns it on for any computer with one. Takes effect when you choose Save and apply."),
     field("VESSELSTACK_JOURNAL_MAX_USE", "System log size limit", SEC_STORAGE, description="Caps the disk space the system log may use. Off leaves the system log settings alone. Other accepts a size such as 300M or 2G. Takes effect when you choose Save and apply."),
@@ -1371,6 +1371,23 @@ def port_review(payload: dict[str, Any], resolve: bool) -> dict[str, Any]:
         return {"conflicts": conflicts(), "configuration": public_configuration()}
     finally:
         release_lifecycle_slot(slot)
+
+
+def lowers_backup_keep(updates: dict[str, Any]) -> bool:
+    """A smaller number deletes more at the next backup. A missing or blank number means 2."""
+    key = "VESSELSTACK_BACKUP_KEEP"
+    if key not in updates:
+        return False
+    spec = FIELD_BY_KEY[key]
+    try:
+        new = validate_value(spec, updates[key])
+    except ValueError:
+        return False  # saving refuses it
+    try:
+        stored = validate_value(spec, parse_env(VESSEL_ENV).get(key) or "2")
+    except ValueError:
+        return True  # an invalid stored number deletes nothing, so replacing it can only delete more
+    return int(new) < int(stored)
 
 
 def update_configuration(updates: dict[str, Any], notes: list[str] | None = None) -> str:
@@ -4115,6 +4132,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 if not self.provider_edit_allowed(updates):
                     self.send_json(403, {"error": self.locked_message("AI provider settings may be changed only from the boat computer or its trusted secure Control Panel.")})
                     return
+                if not self.backup_secure() and lowers_backup_keep(updates):
+                    self.send_json(403, {"error": self.locked_message("Lower the number of backups to keep only on the boat computer or its trusted secure Control Panel.")})
+                    return
                 notes: list[str] = []
                 backup = update_configuration(updates, notes)
                 self.send_json(200, {"ok": True, "backup": backup, "notes": notes, "configuration": self.configuration_payload(), "restart_note": "Choose Apply to put your saved settings into effect. To restart the Control Panel, open Repair and choose Restart Control Panel."})
@@ -4156,6 +4176,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 held = action in {"stop", "restart", "update"}
                 checked = payload.get("heater_checked") is True
                 retry = {key: payload[key] for key in ("action", "source_directory", "backup") if payload.get(key) is not None}
+                # A connection that may not delete a copy may not delete one by backing up either.
+                if action == "backup" and not self.backup_secure():
+                    payload = {**payload, "keep_older": True}
                 if action in {"backup", "update"} and payload.get("backup") is not None:
                     if action == "backup" and isinstance(payload["backup"], dict) and payload["backup"].get("mode") == "skip":
                         raise ValueError("A manual backup cannot be skipped.")

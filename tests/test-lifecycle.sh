@@ -1936,6 +1936,17 @@ if [ "$(id -u)" -eq 0 ]; then
     touch -d 2019-03-03 "$SCHED_DIR/backups/vesselstack-20190303T000000Z-5.tar.gz"
     touch -d 2019-03-02 "$SCHED_DIR/backups/vesselstack-pre-update-20190302T000000Z-7-3.tar.gz"
     touch -d 2019-03-04 "$SCHED_DIR/backups/vesselstack-pre-update-20190304T000000Z-7-3.tar.gz"
+    # Retention counts and removes only what this computer has a receipt for.
+    receipts="$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts"
+    install -d -m 0700 "$receipts"
+    for file in "$SCHED_DIR/backups"/vesselstack-*.tar.gz; do
+        awk '{print $1}' "$file.sha256" > "$receipts/${file##*/}"
+    done
+    # A copy from another computer or an earlier installation, older than everything else: it stays.
+    foreign=vesselstack-scheduled-20180101T000000000000000Z-1.tar.gz
+    printf 'foreign\n' > "$SCHED_DIR/backups/$foreign"
+    sha256sum "$SCHED_DIR/backups/$foreign" > "$SCHED_DIR/backups/$foreign.sha256"
+    touch -d 2018-01-01 "$SCHED_DIR/backups/$foreign"
     printf 'no checksum\n' > "$SCHED_DIR/backups/vesselstack-scheduled-20190101T000000000000000Z-1.tar.gz"   # no .sha256: KEEP pruning never touches it; orphan cleanup removes it once a newer verified scheduled archive exists
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz"                             # not a stamped name
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-scheduled-latest.tar.gz.sha256"
@@ -1945,8 +1956,11 @@ if [ "$(id -u)" -eq 0 ]; then
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-bad name.tar.gz"
     printf 'x\n' > "$SCHED_DIR/backups/vesselstack-bad name.tar.gz.sha256"
     write_sched_env "$SCHED_DIR/backups"
-    mounted_archive=$(sched_ctl backup --scheduled 2>/dev/null | tail -n 1)
+    mounted_archive=$(sched_ctl backup --scheduled 2>"$TEST_ROOT/prune.err" | tail -n 1)
     test -s "$mounted_archive"
+    test -e "$SCHED_DIR/backups/$foreign"
+    test -e "$SCHED_DIR/backups/$foreign.sha256"
+    grep -q 'Left 1 older scheduled backup(s) with no record on this computer' "$TEST_ROOT/prune.err"
     # KEEP=2: the new archive and the newest old one remain; the three older pairs are gone.
     case "${mounted_archive##*/}" in vesselstack-scheduled-*.tar.gz) ;; *) echo "scheduled archive has the wrong name: $mounted_archive" >&2; exit 1 ;; esac
     test ! -e "$SCHED_DIR/backups/vesselstack-scheduled-20200101T000000000000000Z-1.tar.gz"

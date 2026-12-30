@@ -607,8 +607,10 @@ Backup and software management stay on their respective tabs. Equipment list fre
   last update check, with a link to the Updates tab. It never checks by itself.
 - **Back up now** asks for confirmation first, because a backup stops every
   service until it finishes. It runs `sudo vesselstackctl backup`. After the new
-  copy is verified, older manual copies beyond **Backups to keep of each kind**
-  (default 2) are [permanently deleted](REFERENCE.md#backup-retention).
+  copy is verified, older manual copies made by this computer beyond **Backups to
+  keep of each kind** (default 2) are [permanently deleted](REFERENCE.md#backup-retention).
+  The dialog says so. Over a connection that may not delete saved copies, nothing
+  is deleted.
 
 In the expanded list, each component has a card with its plain name, a status
 word (Running, Stopped, Disabled or Unknown) and what it does. Running
@@ -1135,11 +1137,11 @@ The **Changes** section of **Connect your AI** is where you approve, reject and 
 
 ## Backup & recovery
 
-Open **Backups** from Home or the **More** menu on your phone. The page works without internet. In easy mode, any device signed in on the boat network can use saved copies, over unencrypted HTTP. In strict mode, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required.
+Open **Backups** from Home or the **More** menu on your phone. The page works without internet. In easy mode, any device signed in on the boat network can use saved copies, over unencrypted HTTP. In strict mode, use the [secure Control Panel](APPS.md) on boat Wi-Fi or open the panel on the computer itself. A sign-in and a same-origin browser request are required. On a connection that may not delete saved copies, **Back up now** also deletes nothing, and saving a smaller number to keep, or replacing an invalid one, is refused.
 
 1. **Check storage.** Connect a trusted external drive and mount it under `/media` or `/mnt`. Select its backup folder or enter a folder. Changing the folder leaves existing files in place. Switch back to see those copies again. A copy on the boot disk cannot protect you from disk failure. Backups on a missing drive remain unavailable until you reconnect it.
 2. **Choose a plan.** Scheduling starts off. Choose every day or every Sunday, the boat computer’s local time and how many backups of each kind to keep. The default is 2 and the range is 1–365. The number applies to scheduled, manual and before-update copies. Save and apply when services can restart. Applying also puts other previously saved settings into effect. Check the next run. The timer can start up to 15 minutes late. A missed run while the computer is off is skipped.
-3. **Make a copy.** Choose **Back up now** when you can pause services. If the drive is missing, reconnect it and check again. You can mount a listed drive or explicitly choose a one-time copy on the boot disk when permitted. This does not change scheduling. Each backup stops dashboards and logging for several minutes. After a new copy verifies, older copies of the same kind beyond that number are [permanently deleted](REFERENCE.md#backup-retention); the backup made during **Restore…** deletes nothing. Leave room for three times that number, plus one.
+3. **Make a copy.** Choose **Back up now** when you can pause services. If the drive is missing, reconnect it and check again. You can mount a listed drive or explicitly choose a one-time copy on the boot disk when permitted. This does not change scheduling. Each backup stops dashboards and logging for several minutes. After a new copy verifies, older copies of the same kind made by this computer beyond that number are [permanently deleted](REFERENCE.md#backup-retention); remove other copies yourself with **Delete**. The backup made during **Restore…** deletes nothing. Leave room for three times that number, plus one.
 4. **Check saved copies.** History lists up to 500 recent archive and checksum pairs in the chosen folder and the default local backup folder. Manual copies and pre-update copies from 0.21.1 or earlier share a filename format. Only private folders and files owned by the system are eligible. Verification reads the archive and runs the same checks as the recovery command. It cannot prove the hardware will boot. **Download** creates a ZIP with the original archive and its checksum. The ZIP is unencrypted and contains credentials and private data. Store it securely. **Delete** permanently removes the selected archive and checksum. Keep a separate verified copy.
 
 ### Recover a saved copy

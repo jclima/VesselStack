@@ -186,7 +186,7 @@ If you use an existing Signal K server, the Control Panel shows it as an externa
 
 Open **Control Panel → Backups** to check the drive, see saved copies and choose **Back up now**. [Set up backups and recover your boat computer](docs/CONTROL_PANEL.md#backup--recovery). These controls require an updated installation. The published 0.15.0 panel keeps its original settings under **Settings → Storage & history**.
 
-**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and how many backups of each kind to keep (1–365, default 2). After a new verified backup, older scheduled, manual or before-update copies of that kind are [permanently deleted](docs/REFERENCE.md#backup-retention). Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
+**Operational impact**. Automatic backups are off by default. Choose a mounted external drive, a daily or Sunday schedule, a local time (`VESSELSTACK_BACKUP_TIME`, default `03:30`) and how many backups of each kind to keep (1–365, default 2). After a new verified backup, older scheduled, manual or before-update copies of that kind made by this computer are [permanently deleted](docs/REFERENCE.md#backup-retention). Remove other copies by hand. Over a connection that may not delete saved copies, **Back up now** deletes nothing and you cannot lower the number. Save and apply the plan when services can restart. Backups pause dashboards and logging for several minutes. Allow up to 15 minutes after the selected time for the backup to start. Keep independent instruments and alarms available.
 
 **Verify**. Check the next run and verify a saved copy. Download the ZIP to a trusted device and keep it private. It includes passwords and boat data. Unzip it before using the archive and checksum on another computer.
 
@@ -339,9 +339,10 @@ and Boat Chat both follow the mode.
 - Heater approvals stay off by default. Keep them off until you complete the
   [owner checklist](VALIDATION.md#approved-changes-owner-checklist).
 - **Upgrade warning: backups are now deleted.** VesselStack keeps the newest 2 of
-  each kind (scheduled, manual, before-update) and permanently deletes older ones.
-  Copies made before 0.22.0 count as manual, pre-update ones included, and go at
-  your first manual backups after upgrading. Copy any you want to a folder you
+  each kind (scheduled, manual, before-update) made by this computer and
+  permanently deletes its older ones. Manual and pre-update copies it made before
+  0.22.0 count as manual and go at your first manual backups after upgrading.
+  Copies it has no record of are left for you to remove. Copy any you want to a folder you
   never back up to, or raise **Backups to keep of each kind**, before backing up.
   See [Backup retention](docs/REFERENCE.md#backup-retention).
 - The optional inline Home Assistant Boat Chat panel is installed by hand. It
@@ -811,8 +812,9 @@ Sending is off by default. A managed Signal K installation can preload the plugi
 
 Run `tests/test-distribution.sh` and `tests/test-lifecycle.sh` in an isolated
 Linux environment. The lifecycle test checks that a failed backup leaves no
-partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which receipts
-are removed when older automatic backups are pruned.
+partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which archives
+and receipts pruning removes, and that copies without this computer's receipt are
+left alone.
 
 [Get started](docs/GETTING_STARTED.md) · [Browse the docs](docs/README.md)
 

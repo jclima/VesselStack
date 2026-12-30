@@ -227,6 +227,25 @@ class PruneOrderTests(Base):
         self.assertTrue(files[1].exists() and Path(str(files[1]) + ".sha256").exists())
         self.assertFalse(files[0].exists())
 
+    def test_copies_without_this_computers_receipt_are_left_and_do_not_count(self):
+        for kind, prefix in self.KINDS.items():
+            with self.subTest(kind):
+                for old in self.folder.iterdir():
+                    old.unlink()
+                old, mine, current = self.series(kind, 3, newest_age=500)
+                foreign = self.make(f"{prefix}20210101T000000Z-1.tar.gz", 50)   # newer than "mine"
+                (self.receipts / foreign.name).unlink()
+                stranger = self.make(f"{prefix}20190101T000000Z-1.tar.gz", 9000)
+                (self.receipts / stranger.name).unlink()
+                other = self.make(f"{prefix}20190102T000000Z-1.tar.gz", 8000)
+                (self.receipts / other.name).write_text("0" * 64 + "\n")
+                result = self.prune(current)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.names(), {mine.name, current.name, foreign.name, stranger.name, other.name})
+                self.assertFalse(old.exists())
+                self.assertIn(f"Left 3 older {kind} backup(s) with no record on this computer", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_the_first_older_copy_is_read_and_receipts_cover_further_ones(self):
         a, b, c, d = self.series("manual")
         self.damage(b)

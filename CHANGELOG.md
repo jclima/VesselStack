@@ -38,7 +38,8 @@ No unreleased changes.
   uses `BOAT_CHAT_ACCESS_TOKEN` through HTTPS or loopback. The panel never exposes
   the service token. It cannot sign in or ask while a strict sign-out is pending.
 - **Backups:** VesselStack now keeps only the newest 2 of each kind (scheduled,
-  manual and before-update) and **permanently deletes** older ones. See
+  manual and before-update) made by this computer and **permanently deletes** its
+  older ones. See
   [Backup retention](#backup-retention).
 - With approved changes on, Control Panel **Stop all**, **Restart all**, updates
   and Home Assistant **Stop** and **Restart** wait until heaters are confirmed
@@ -60,10 +61,13 @@ are from 0.21.1.
 > deleted.** 0.21.1 and earlier never deleted them. Manual and pre-update copies
 > made by those releases share one name (`vesselstack-<date>.tar.gz`), so
 > 0.22.0 treats them all as manual. The first manual backup after upgrading keeps
-> itself and the newest older copy in that folder and deletes every other one,
-> old pre-update copies included. To keep them, first copy each archive and its
-> `.sha256` to a folder you never back up to, or raise **Backups to keep of each
-> kind** (`VESSELSTACK_BACKUP_KEEP`) before you back up.
+> itself and the newest older copy this computer made in that folder and deletes
+> its other older ones, old pre-update copies included. To keep them, first copy
+> each archive and its `.sha256` to a folder you never back up to, or raise
+> **Backups to keep of each kind** (`VESSELSTACK_BACKUP_KEEP`) before you back
+> up. Copies with no record on this computer (made by releases before 0.16.0, on
+> another computer or before a reinstall) are not counted or deleted; remove them
+> by hand.
 
 - `VESSELSTACK_BACKUP_KEEP` (default `2`, 1 to 365) now applies to each kind:
   scheduled, manual and pre-update. It was scheduled backups only. A value you
@@ -82,13 +86,20 @@ are from 0.21.1.
   terminal, use `sudo vesselstackctl backup --no-prune` before restoring an older
   copy.
 - A backup that an unfinished restore or installation names is kept. If such a
-  record cannot be read, nothing is deleted. A copy without a valid `.sha256`, or
-  that fails its check, is neither counted nor deleted by that check.
+  record cannot be read, nothing is deleted. A copy without a valid `.sha256`,
+  without this computer's matching record, or that fails its check, is neither
+  counted nor deleted.
+- Over a connection that may not delete saved copies, **Back up now** deletes
+  nothing and lowering the number is refused. Updates and scheduled backups still
+  delete.
+- Adding or removing Node-RED now tells the installer which backup it just made,
+  so recovery guidance names it.
 - **Operational impact:** a backup folder needs room for up to 3 x `KEEP` + 1
-  archives. Checking the older copy takes extra time after the services have
+  of this computer's archives, plus any other copies you have not removed. Checking the older copy takes extra time after the services have
   restarted. A pruning error is a warning and never fails the backup or update.
 - **Verify:** `sudo vesselstackctl backup` prints `Removed old manual backup ...`
-  for each deleted copy; **Backups** shows what remains.
+  for each deleted copy and how many copies without a record it left; **Backups**
+  shows what remains.
 - **Rollback:** a deleted archive cannot be recovered. Restoring the pre-update
   backup returns to 0.21.1, which prunes only scheduled archives.
 

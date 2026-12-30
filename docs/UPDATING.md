@@ -38,7 +38,7 @@ that backup are not in the restored version. They stay in the `*.pre-restore-STA
 and are not merged back.
 
 Keep a copy of that backup, with its `.sha256`, in a folder you never back up to:
-later backups [delete older copies](REFERENCE.md#backup-retention). If you back up
+later backups made on this computer [delete its older copies](REFERENCE.md#backup-retention). If you back up
 again before restoring an older copy, use `sudo vesselstackctl backup --no-prune`.
 
 ```bash
@@ -131,10 +131,12 @@ unmounted mount folder empty.
 ### Upgrading to 0.22.0
 
 > **Backup warning: older backups are permanently deleted.** 0.22.0 keeps the
-> newest 2 of each kind (scheduled, manual, before-update). Manual and pre-update
-> copies from 0.21.1 and earlier share one name and count as manual. The first
-> manual backup after upgrading deletes all but itself and the newest older copy
-> in that folder, old pre-update copies included. To keep them, first copy each
+> newest 2 of each kind (scheduled, manual, before-update) made by this computer.
+> Manual and pre-update copies from 0.21.1 and earlier share one name and count as
+> manual. The first manual backup after upgrading deletes all but itself and the
+> newest older copy this computer made in that folder, old pre-update copies
+> included. Copies with no record on this computer (made by releases before 0.16.0,
+> on another computer or before a reinstall) are not deleted; remove them by hand. To keep them, first copy each
 > archive and its `.sha256` to a folder you never back up to, or raise **Backups to
 > keep of each kind** (`VESSELSTACK_BACKUP_KEEP`, saved under **Backups**) before
 > backing up. The upgrade itself is backed up by 0.21.1 and deletes nothing; that

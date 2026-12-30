@@ -1958,6 +1958,36 @@ class BackupSettingsHomeTests(DisplaysApiBase):
         self.assertEqual(status, 400, body)
         self.assertEqual(panel.parse_env(self.vessel)["VESSELSTACK_BACKUP_KEEP"], "7")
 
+    def test_an_unsecured_connection_cannot_lower_the_number_of_backups_kept(self) -> None:
+        def save(value):
+            with mock.patch.object(panel.ControlPanelHandler, "backup_secure", return_value=False):
+                return self.post("/api/config", {"settings": {"VESSELSTACK_BACKUP_KEEP": value,
+                                                              "VESSELSTACK_BACKUP_SCHEDULE": "daily"}})[0]
+
+        def stored():
+            return panel.parse_env(self.vessel)["VESSELSTACK_BACKUP_KEEP"]
+
+        self.assertEqual(save(""), 400)
+        for lower in ("4", 1, " 1"):
+            self.assertEqual(save(lower), 403, lower)
+        self.assertEqual(stored(), "5")
+        self.assertEqual(save("9000"), 400)
+        self.assertEqual(save("5"), 200)  # the Backups tab always posts the number with the plan
+        self.assertEqual(save("7"), 200)
+        self.assertEqual(stored(), "7")
+        for broken, value in (("08", "8"), ("400", "365")):
+            panel.write_env(self.vessel, {"VESSELSTACK_BACKUP_KEEP": broken}, [])
+            self.assertEqual(save(value), 403, broken)
+            self.assertEqual(stored(), broken)
+        for unset in ("", "VESSELSTACK_BACKUP_KEEP=''\n"):  # a missing or blank number means 2
+            self.vessel.write_text(unset)
+            self.assertEqual(save("1"), 403, unset)
+            self.assertEqual(save("2"), 200, unset)
+            self.vessel.write_text(unset)
+            self.assertEqual(save("3"), 200, unset)
+        status, body = self.post("/api/config", {"settings": {"VESSELSTACK_BACKUP_KEEP": "1"}})
+        self.assertEqual(status, 200, body)
+
     def test_a_settings_save_without_those_fields_leaves_them_alone(self) -> None:
         status, body = self.post("/api/config", {"settings": {"BOAT_NAME": "Example Boat"}})
         self.assertEqual(status, 200, body)
@@ -3152,6 +3182,18 @@ class BackupBrowserTests(DisplaysApiBase):
             self.assertEqual(start.call_args.args[1]()[1:], ["backup", "--no-prune"])
             self.assertEqual(self.post("/api/action", {"action": "backup"}, headers=self.headers)[0], 202)
             self.assertEqual(start.call_args.args[1]()[1:], ["backup"])
+
+    def test_an_unsecured_connection_backs_up_without_pruning(self):
+        with mock.patch.object(panel.OPERATIONS, "start", return_value={"state": "running"}) as start, \
+                mock.patch.object(panel.ControlPanelHandler, "backup_secure", return_value=False):
+            self.assertEqual(self.post("/api/action", {"action": "backup"}, headers=self.headers)[0], 202)
+            self.assertEqual(start.call_args.args[1]()[1:], ["backup", "--no-prune"])
+            once = {"mode": "system_disk_once", "confirm": "system-disk-once"}
+            request = {"action": "backup", "keep_older": False, "backup": once}
+            with mock.patch.object(panel, "request_backup_choice", return_value=once):
+                status, body = self.post("/api/action", request, headers=self.headers)
+            self.assertEqual(status, 202, body)
+            self.assertEqual(start.call_args.args[1]()[1:], ["backup", "--system-disk-once", "--no-prune"])
 
     def test_access_confirmation_and_deletion(self):
         self.assertEqual(self.get(self.api, token=None)[0], 401)

@@ -615,7 +615,8 @@ below applies to an update to 0.9.1 or newer from 0.8.0 or earlier; from 0.9.0 t
   `--offline` installs skip the Signal K data path step. Tailscale is installed from Tailscale's apt
   repository and is not in the offline bundle.
 - **A scheduled backup stops the whole stack while it runs.** The backup drive needs room for
-  `VESSELSTACK_BACKUP_KEEP` plus one archives of that kind (see [Backup retention](#backup-retention)).
+  `VESSELSTACK_BACKUP_KEEP` plus one archives of that kind made by this computer, plus any other copies
+  on the drive (see [Backup retention](#backup-retention)).
   Scheduled backups stay off when you upgrade.
 - **Telegram alerts.** If you turned on the old "Send alerts to Telegram" switch expecting boat
   alerts, you were not receiving any: turn on "Boat alerts to Telegram" (`ALERTS_ENABLE`). If
@@ -2529,7 +2530,7 @@ installer; run `sudo vesselstackctl doctor` afterwards to see each one.
 | `VESSELSTACK_JOURNAL_MAX_USE` | `200M` | Cap for the persistent system journal (`SystemMaxUse`), a size such as `200M` or `1G`; `off` writes no VesselStack journald drop-in and removes an existing one. |
 | `VESSELSTACK_BACKUP_SCHEDULE` | `off` | `off`, `daily` or `weekly`. Stays `off` on upgrade. See [Scheduled backups](#scheduled-backups). |
 | `VESSELSTACK_BACKUP_TIME` | `03:30` | Local 24-hour time (`HH:MM`) for a daily backup or the weekly Sunday backup. The timer adds up to 15 minutes of random delay. |
-| `VESSELSTACK_BACKUP_KEEP` | `2` | Backups to keep of each kind: scheduled, manual and pre-update (a whole number from 1 to 365, no leading zero). Older ones are permanently deleted: see [Backup retention](#backup-retention). The backup drive needs room for up to 3 x `KEEP` + 1 archives. |
+| `VESSELSTACK_BACKUP_KEEP` | `2` | Backups to keep of each kind: scheduled, manual and pre-update (a whole number from 1 to 365, no leading zero). Older ones made by this computer are permanently deleted: see [Backup retention](#backup-retention). The backup drive needs room for up to 3 x `KEEP` + 1 of them, plus any other copies. |
 | `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK` | `false` | Allow scheduled backups to a folder on the system disk (not recommended). |
 
 Wi-Fi is not managed by VesselStack. If the Pi joins the boat's network over Wi-Fi, how it reconnects
@@ -3519,8 +3520,9 @@ checks pass.
 
 ### Backup retention
 
-VesselStack keeps the newest `VESSELSTACK_BACKUP_KEEP` backups (default 2) of **each kind** and
-**permanently deletes** older ones. Change it under **Control Panel → Backups → Backups to keep of
+VesselStack keeps the newest `VESSELSTACK_BACKUP_KEEP` backups (default 2) of **each kind** made by
+this computer and **permanently deletes** its older ones. Older files it has no record of are removed
+by hand. Change it under **Control Panel → Backups → Backups to keep of
 each kind**, or in `vesselstack.env`; a saved value applies to the next backup.
 
 | Kind | Made by | Name |
@@ -3531,28 +3533,40 @@ each kind**, or in `vesselstack.env`; a saved value applies to the next backup.
 
 > **Upgrading from 0.21.1 or earlier:** manual and pre-update copies made there are both named
 > `vesselstack-<date>.tar.gz` and count as **manual**. The first manual backup afterwards keeps
-> itself and the newest older copy in that folder, and deletes the rest. To keep them, copy each
-> archive with its `.sha256` to a folder you never back up to, or raise the number first.
+> itself and the newest older copy this computer made in that folder, and deletes its other older
+> ones. To keep them, copy each archive with its `.sha256` to a folder you never back up to, or raise
+> the number first. Copies with no record on this computer (made by releases before 0.16.0, on
+> another computer or before a reinstall) are not counted or deleted.
 
 - A kind is pruned only after a new backup of that kind has been written and verified, and only
   directly in the folder it was written to, including a `DIRECTORY` you name and the
   `--system-disk-once` folder. The new archive is never removed. Copies in other folders are left
   alone.
-- Only regular files with exactly these names and a regular `.sha256` holding a SHA-256 are
-  counted or removed, with their checksum and this computer's record of them. Symbolic links and
-  other files are never touched.
+- Only regular files with exactly these names, a regular `.sha256` holding a SHA-256 and this
+  computer's record of having made and verified them (in `/var/lib/vesselstack/backup-receipts/`)
+  are counted or removed, with their checksum and record. Symbolic links and other files are left
+  alone.
+- A copy without that record, or whose checksum differs from it, is neither counted nor deleted. The
+  run prints how many it left. This covers copies from another computer, from before a reinstall or
+  a `--purge`, from releases before 0.16.0, and any whose record could not be saved. Remove them by
+  hand: **Delete** under **Backups**, or delete the archive with its `.sha256`. One exception is not
+  new: a scheduled run also removes a `vesselstack-scheduled-*.tar.gz` that has no `.sha256` at all
+  (an interrupted run), wherever it was made.
 - An older copy counts toward the number only when it matches its checksum. The first older one is
-  read again each time; with a number above 2, further ones also count on this computer's record of
-  having verified them, so damage to those is not detected here. Copies older than the kept ones are
-  deleted without being read.
+  read again each time; with a number above 2, further ones count on the record alone, so damage to
+  those is not detected here. Copies older than the kept ones are deleted without being read.
 - A backup named by an unfinished restore or installation is kept and does not count. If that
   record, or the folder listing, cannot be read, nothing is deleted.
 - `vesselstackctl backup --no-prune` deletes nothing. The backup made by the Control Panel
   **Restore** steps uses it, so the copy you chose stays. Use it before restoring an older copy
   from a terminal.
+- Over a connection that may not delete saved copies, the Control Panel's **Back up now** uses
+  `--no-prune`, and saving a smaller number is refused. In strict mode that is any connection except
+  the secure Control Panel or the computer itself. Updates and scheduled backups still delete.
 - An invalid number (including `08` or `010`) warns and deletes nothing. A removal that fails is a
   warning and never fails the backup or update. Each removal is printed.
-- The new archive is written before old ones go, so allow for up to 3 x `KEEP` + 1 archives. Two
+- The new archive is written before old ones go, so allow for up to 3 x `KEEP` + 1 of this
+  computer's archives, plus any copies it does not delete. Two
   component updates in a row can replace the backup made before your last release update.
 - Not covered: the `*.pre-restore-*` and `*.failed-restore-*` folders a restore leaves, and the
   Control Panel, Home Assistant and display-editor copies of single settings files.
@@ -3589,7 +3603,8 @@ What a scheduled run does (`vesselstackctl backup --scheduled`, run by `vesselst
   anything and the run is recorded as failed. A folder on the system disk is refused unless you set
   `VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK="true"`. `--scheduled` cannot be combined with
   `--allow-unmounted`, `--system-disk-once` or a directory.
-- After the new archive has been written and verified, older scheduled archives are pruned as
+- After the new archive has been written and verified, older scheduled archives made by this computer
+  are pruned as
   described in [Backup retention](#backup-retention). A run that fails removes the partial archive
   it was writing.
 - If another VesselStack lifecycle operation (an update, a restore) holds the lifecycle lock, the run
