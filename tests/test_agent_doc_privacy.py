@@ -161,8 +161,63 @@ class EntityHistoryTests(Base):
             self.assertTrue(self.history(alias)["ok"])
             self.assertTrue(self.history("sensor.depth")["ok"])
 
+    def test_an_address_in_past_states_is_withheld(self):
+        with mock.patch.object(app, "ha_state_history", lambda entity, days=1: [{"state": "192.0.2.44"}]):
+            self.assertNotIn("192.0.2.44", json.dumps(self.history("sensor.depth")))
+            self.assertIn("192.0.2.44", json.dumps(self.history("sensor.depth", cloud=False)))
+
     def test_local_model_reads_the_real_id(self):
         self.assertTrue(self.history(BOAT_SENSOR, cloud=False)["ok"])
+
+
+# Documentation-range and made-up values.
+ADDRESSES = ["192.0.2.44", "198.51.100.7:8080", "203.0.113.9/24", "2001:db8::5", "fe80::1c2:3ff%eth0",
+             "::ffff:192.0.2.1", "00:00:5E:00:53:AF", "00-00-5e-00-53-af", "boat-pi.tail0000.ts.net",
+             "https://boat-pi.tail0000.ts.net:8791/mcp"]
+ORDINARY = ["Version 1.2.3.4", "firmware: 10.0.0.1", "release v2.3.4.5", "Signal K 2.8.3", "OpenPlotter 4.1.0",
+            "PGN 127488 and PGN 130306", "times 12:30:45 and 03:33", "ratio 1:2:3", "std::vector and Foo::bar",
+            "about 3.14.15", "serial 00:11:22", "torque 25 Nm", "see the docs.net site and ts.network",
+            "section 4.2.1.1.3", "MMSI field", "10.5.2026"]
+
+
+class NetworkTests(Base):
+    def test_addresses_go_and_ordinary_numbers_stay(self):
+        for address in ADDRESSES:
+            text = f"Connect to {address}. Done."
+            clean = app._agent_scrub_addresses(text)
+            self.assertIn("[address withheld]", clean, address)
+            for secret in ("192.0.2", "198.51.100", "203.0.113", "db8", "1c2", "5E:00", "5e-00", "tail0000"):
+                self.assertNotIn(secret, clean, address)
+        self.assertEqual("IP: [address withheld]: router", app._agent_scrub_addresses("IP: 2001:db8::1: router"))
+        for text in ORDINARY:
+            self.assertEqual(text, app._agent_scrub_addresses(text))
+
+    def test_document_search_and_answer_without_lookups_scrub_addresses(self):
+        self.notes.write_text("# Network\n\nThe router is at 192.0.2.44 near boat-pi.tail0000.ts.net.\n")
+        memory_index.ensure()
+        for query in ("router", "192.0.2", "tail0000", "rout"):
+            text = json.dumps(self.search(query))
+            self.assertNotIn("192.0.2.44", text)
+            self.assertNotIn("tail0000.ts", text)
+        self.assertEqual([], self.search("192.0.2.44")["data"]["results"])
+        _, clean = app._hosted_answer_input("router", {"local_docs": []}, seed(), False)
+        self.assertTrue(clean["local_docs"])
+        self.assertNotIn("192.0.2.44", json.dumps(clean["local_docs"]))
+        self.assertIn("192.0.2.44", json.dumps(self.search("router", cloud=False)))
+
+    def test_network_entities_are_withheld_by_name_or_value(self):
+        hidden = [("sensor.phone_ssid", "HarbourNet"), ("sensor.router_essid", "x"), ("switch.hotspot", "on"),
+                  ("sensor.eth0_mac", "x"), ("sensor.local_ip", "x"), ("sensor.lan_ipv4", "x"),
+                  ("sensor.router_status", "192.0.2.44"), ("sensor.thing", "00:00:5E:00:53:AF"),
+                  ("sensor.gateway", "2001:db8::1")]
+        shown = [("sensor.mac_mini_power", "12"), ("sensor.macerator_pump", "off"), ("sensor.ip67_box", "3"),
+                 ("sensor.mppt_hotspot_temperature", "41"),
+                 ("sensor.zip_level", "4"), ("sensor.clock", "12:30:45"), ("sensor.router_firmware", "1.2.3.4"),
+                 ("sensor.machine_hours", "812"), ("sensor.tank", "80.5")]
+        for entity, state in hidden:
+            self.assertTrue(app._agent_location_entity({"entity_id": entity, "state": state}), entity)
+        for entity, state in shown:
+            self.assertFalse(app._agent_location_entity({"entity_id": entity, "state": state}), entity)
 
 
 if __name__ == "__main__":

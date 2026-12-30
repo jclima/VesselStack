@@ -742,7 +742,10 @@ Before sending, Boat Chat withholds:
 - items whose name or ID mentions sun, sunrise, sunset, dawn, dusk, moonrise,
   moonset, moon times, geocoded, address, nearest, time zone, tide or destination;
 - items whose name or ID mentions SSID, BSSID, a Wi-Fi or network name, a Wi-Fi
-  connection, an access point, or a public, external or WAN IP address;
+  connection, a hotspot, an access point, a MAC address, or a local, private,
+  LAN, public, external or WAN IP address, and entities whose state is an IP or
+  MAC address;
+- IP and MAC addresses and `*.ts.net` names in document excerpts;
 - Home Assistant IDs that contain `closest`, `nearby`, `mmsi`, `cpa` or `ais`;
 - your boat's name, MMSI and call sign, unless you chose to
   [share them](#sharing-boat-identity-with-cloud-providers). A name of two or
