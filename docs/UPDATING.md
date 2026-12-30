@@ -25,10 +25,10 @@ for it to report the new version. The page reconnects by itself. See
 New in 0.22.0: with approved changes on, **Back up & install**, update from a folder
 and **Update version…** wait until every heater is confirmed off. If one is not, nothing is updated
 and the panel names the switches. You can continue after you tick that you checked it. See
-[Changes](CONTROL_PANEL.md#changes). The command line only warns.
+[Changes](CONTROL_PANEL.md#changes). The command line only warns. A 0.21.1 panel does not have this
+hold, including for its update to 0.22.0.
 
 **If you are updating from 0.21.1 or earlier, check that every heater is off before you update.**
-The panel that performs that update does not have this hold.
 
 If the Control Panel is unavailable, use the [pinned installer](#from-the-pinned-installer).
 
@@ -38,6 +38,10 @@ Downgrades are refused. Rolling back a completed or half-finished upgrade is a r
 the pre-update backup that `vesselstackctl update` takes automatically. Records added after
 that backup are not in the restored version. They stay in the `*.pre-restore-STAMP` folders
 and are not merged back.
+
+Keep a copy of that backup, with its `.sha256`, in a folder you never back up to:
+later backups made on this computer [delete its older copies](REFERENCE.md#backup-retention). If you back up
+again before restoring an older copy, use `sudo vesselstackctl backup --no-prune`.
 
 ```bash
 sudo vesselstackctl verify-backup /path/to/vesselstack-TIMESTAMP.tar.gz
@@ -129,6 +133,22 @@ unmounted mount folder empty.
 ## Upgrade notes by release
 
 ### Upgrading to 0.22.0
+
+> **Backup warning: older backups are permanently deleted.** 0.22.0 keeps the
+> newest 2 of each kind (scheduled, manual, before-update) made by this computer.
+> Manual and pre-update copies from 0.21.1 and earlier share one name and count as
+> manual. The first manual backup after upgrading deletes all but itself and the
+> newest older copy this computer made in that folder, old pre-update copies
+> included. Copies with no record on this computer (made by releases before 0.16.0,
+> on another computer or before a reinstall) are not deleted; remove them by hand. To keep them, first copy each
+> archive and its `.sha256` to a folder you never back up to, or raise **Backups to
+> keep of each kind** (`VESSELSTACK_BACKUP_KEEP`, saved under **Backups**) before
+> backing up. The upgrade itself is backed up by 0.21.1 and deletes nothing; that
+> copy counts as manual and is usually deleted by your second manual backup, so
+> copy it elsewhere if you may roll back. See [Backup
+> retention](REFERENCE.md#backup-retention).
+
+Upgrades are from 0.21.1. The changes made for 0.21.2 are included below.
 
 > **Network warning:** 0.22.0 makes **easy** sign-in the default, including on existing boats.
 > The Control Panel listens over unencrypted HTTP on every network the boat computer

@@ -517,9 +517,9 @@ sudo vesselstackctl display wifi</code>
             <div class="backup-fields">
               <label>Schedule<select id="backup-setting-schedule"><option value="off">Off</option><option value="daily">Every day</option><option value="weekly">Every Sunday</option></select></label>
               <label>Preferred time<input id="backup-setting-time" type="time" value="03:30" inputmode="numeric"></label>
-              <label>Automatic copies to keep<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric" aria-describedby="backup-keep-help"></label>
+              <label>Backups to keep of each kind<input id="backup-setting-keep" type="number" min="1" max="365" step="1" inputmode="numeric" aria-describedby="backup-keep-help"></label>
             </div>
-            <p id="backup-keep-help" class="small muted">Keep 1–365 automatic copies. The default is 2. Manual and update copies are kept separately.</p>
+            <p id="backup-keep-help" class="small muted">Keep 1–365 of each kind: automatic, manual and before-update. The default is 2. After a new verified backup, older copies of that kind made by this computer are permanently deleted. Remove other copies by hand.</p>
             <p id="backup-plan-note" class="small muted">Use the boat computer’s local time. Backups can start up to 15 minutes later.</p>
             <details class="backup-advanced"><summary>Storage options</summary>
             <label class="backup-folder">Backup folder
@@ -532,7 +532,7 @@ sudo vesselstackctl display wifi</code>
             <div class="backup-save-row"><button type="button" class="primary" data-backup-action="save-settings">Save backup plan</button><button id="backup-discard" type="button" class="quiet" data-backup-action="discard" hidden>Discard changes</button><span id="backup-settings-note" class="small muted"></span></div>
           </section>
           <section class="card" aria-labelledby="backup-history-title">
-            <div class="section-head"><div><p class="eyebrow" id="backup-history-title">Saved copies</p><p class="small muted">Restore checks the copy and makes a fresh backup first. Manual and pre-update copies are never removed by the retention limit.</p></div><button type="button" class="quiet" data-backup-action="refresh">Refresh</button></div>
+            <div class="section-head"><div><p class="eyebrow" id="backup-history-title">Saved copies</p><p class="small muted">Restore checks the copy and makes a fresh backup first, which deletes nothing. Other new backups permanently delete older copies of the same kind, made by this computer, beyond the number you keep. If this connection may not delete saved copies, Back up now deletes nothing and you cannot lower that number.</p></div><button type="button" class="quiet" data-backup-action="refresh">Refresh</button></div>
             <div id="backup-history" class="backup-history"><p class="muted">Loading saved copies…</p></div>
           </section>
           <section class="card" aria-labelledby="backup-recovery-title">

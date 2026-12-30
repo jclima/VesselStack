@@ -365,6 +365,8 @@ sign-in as well as the boat's own secret. Keep the default
 `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an untrusted Home
 Assistant instance.
 
+The panel cannot sign in or ask while a strict sign-out is pending.
+
 **Anyone with access to your Home Assistant who knows the code can use it,
 including over remote access to Home Assistant.** Boat Chat sees every request
 as coming from the boat computer itself, so its refusal of public addresses in

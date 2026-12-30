@@ -50,7 +50,7 @@ let dialogAnswer = 'ok';
 let typedVersion = '';
 const dialog = node('#confirm-dialog');
 dialog.showModal = function showModal() {
-  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, ok: node('#confirm-ok').textContent,
+  dialogTitles.push({ title: node('#confirm-title').textContent, intro: node('#confirm-intro').textContent, items: node('#confirm-items').innerHTML, note: node('#confirm-note').textContent, ok: node('#confirm-ok').textContent,
     experimentalHidden: node('#confirm-experimental').hidden, recommendationHidden: node('#confirm-recommendation').hidden,
     versionHint: node('#confirm-version-hint').textContent,
     settingsAction: node('#confirm-settings-action').textContent,
@@ -173,8 +173,11 @@ assert.match(html, /data-tab="apps"[^>]*>[\s\S]*?<span>Apps<\/span>/);
 assert.match(html, /data-tab="backups"[^>]*>[\s\S]*?<span>Backups<\/span>/);
 assert.match(html, /id="backups"/);
 assert.match(html, /id="backup-setting-keep"[^>]*min="1"[^>]*max="365"[^>]*aria-describedby="backup-keep-help"/);
-assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 automatic copies\. The default is 2\. Manual and update copies are kept separately\.</);
+assert.match(html, /id="backup-keep-help"[^>]*>Keep 1–365 of each kind: automatic, manual and before-update\. The default is 2\. After a new verified backup, older copies of that kind made by this computer are permanently deleted\. Remove other copies by hand\.</);
 assert.match(appSource, /v\.VESSELSTACK_BACKUP_KEEP \|\| "2"/);
+// The backup made before a restore must not prune the copy chosen for it.
+assert.match(appSource, /performBackupAction\("before-restore"/);
+assert.match(appSource, /action === "before-restore" \? \{ keep_older: true \}/);
 assert.match(appSource, /VESSELSTACK_BACKUP_KEEP: String\(keep\)/, 'a custom retention value is submitted');
 assert.match(appSource, /fetch\("\/api\/backups\/download",[\s\S]*method: "POST"/);
 assert.match(appSource, /input\.value === word/);
@@ -630,6 +633,9 @@ ui.state.configApply = null; ui.updateConfigStatus();
   ui.state.busy = false; ui.state.pendingOperation = null; posts.length = 0;
   const backupAsked = await askedFor(() => ui.runAction('backup'));
   assert.equal(backupAsked.length, 1, 'a plain backup asks exactly once'); assert.equal(backupAsked[0].title, 'Back up now?');
+  assert.match(backupAsked[0].note, /permanently deleted/);
+  assert.doesNotMatch(backupAsked[0].note, /not secure/, 'easy mode may delete over plain HTTP, so the dialog must not promise otherwise');
+  assert.match((await askedFor(() => ui.backupAction('now')))[0].note, /permanently deleted/, 'the Backups tab button warns too');
   assert.equal(posts.length, 0, 'cancelling the backup confirmation starts nothing');
   dialogAnswer = 'ok'; await ui.runAction('backup'); await tick();
   assert.equal(posts.at(-1).body.action, 'backup', 'confirming starts the backup');
@@ -2151,9 +2157,12 @@ ui.state.configApply = null; ui.updateConfigStatus();
       const flow = ui.state.backups.restore, realFetch = fetchImpl, dialog = node('#confirm-dialog'), realShow = dialog.showModal, realValue = dialog.returnValue;
       Object.assign(flow, { step: 'backup', error: '' });
       fetchImpl = async (path) => (path === '/api/action' ? { ok: false, status: 409, json: async () => ({ error: 'Another job is running.' }) } : ok({ default_ok: true }));
-      dialog.showModal = () => { dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
+      let restoreNote = null;
+      dialog.showModal = () => { restoreNote = node('#confirm-note').textContent; dialog.returnValue = 'ok'; queueMicrotask(() => dialog.onclose()); };
       node('#toast-text').textContent = '';
       await ui.backupAction('restore-backup', row.id); await tick(); await tick();
+      assert.match(restoreNote, /Services start again/);
+      assert.doesNotMatch(restoreNote, /deleted/, 'the backup before a restore deletes nothing and does not warn');
       assert.equal(flow.step, 'backup');
       assert.equal(flow.error, 'Another job is running.');
       assert.equal(node('#toast-text').textContent, '');

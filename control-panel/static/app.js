@@ -226,9 +226,11 @@ function setConnection(mode) {
 // ---------------------------------------------------------------- dialogs
 
 const LIVE_DATA_NOTE = "Live instrument data pauses briefly.";
+const BACKUP_NOTE = "Services start again by themselves when the backup finishes. This usually takes several minutes. Avoid it while under way or when you rely on an anchor alarm.";
+const BACKUP_DELETE_WARNING = "After the new copy is checked, older manual copies made by this computer beyond the number you keep are permanently deleted.";
 const CONFIRMS = {
   stop: { title: "Stop all services?", intro: "These will go dark:", items: ["Instruments in Home Assistant and Grafana", "Signal K (no boat data comes in)", "Boat Chat and the Telegram chat bot", "Displays"], note: "The Control Panel stays available. Press Start all to bring them back.", ok: "Stop all", danger: true },
-  backup: { title: "Back up now?", intro: "A backup stops every service so the databases are copied safely. These go dark until it finishes:", items: ["Instruments in Home Assistant and Grafana", "Signal K (no boat data comes in)", "Boat Chat and the Telegram chat bot", "Displays"], note: "Services start again by themselves when the backup finishes. This usually takes several minutes. Avoid it while under way or when you rely on an anchor alarm.", ok: "Back up now" },
+  backup: { title: "Back up now?", intro: "A backup stops every service so the databases are copied safely. These go dark until it finishes:", items: ["Instruments in Home Assistant and Grafana", "Signal K (no boat data comes in)", "Boat Chat and the Telegram chat bot", "Displays"], note: `${BACKUP_DELETE_WARNING} ${BACKUP_NOTE}`, warning: BACKUP_DELETE_WARNING, ok: "Back up now" },
   restart: { title: "Restart all services?", intro: "Every service stops and starts again. Live data pauses for under a minute.", ok: "Restart all" },
   start: { title: "Start all services?", intro: `Starts every enabled service that is stopped. ${LIVE_DATA_NOTE}`, ok: "Start all" },
   install: { title: "Reinstall & start?", intro: "This re-applies your saved settings and restarts every service.", items: ["Live data pauses for about a minute", "Unsaved edits on the Settings page are not included", "Your data and backups are not touched"], ok: "Reinstall & start" },
@@ -422,8 +424,9 @@ function askBackupChoice(spec, first) {
   if (spec.manualBackup) {
     $("#backup-choice-intro").textContent = "The external drive is unavailable. Connect it and check again or choose a one-time option below. A backup pauses dashboards and logging for several minutes. Wait until you are safely docked.";
   }
-  $("#backup-choice-items").innerHTML = (spec.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
-  $("#backup-choice-items").hidden = !(spec.items || []).length;
+  const items = [...(spec.items || []), ...(spec.warning ? [spec.warning] : [])];
+  $("#backup-choice-items").innerHTML = items.map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+  $("#backup-choice-items").hidden = !items.length;
   $("#backup-choice-ack-text").textContent = SKIP_ACK_TEXT;
   $("#backup-choice-ack").checked = false;
   $("#backup-choice-path").value = "";
@@ -1329,7 +1332,7 @@ function renderBackups() {
   history.innerHTML = archives.map((item) => {
     const id = escapeHtml(item.id);
     const verified = state.backups.verified.has(String(item.id));
-    const label = item.kind === "scheduled" ? "Automatic copy" : "Manual or update copy";
+    const label = item.kind === "scheduled" ? "Automatic copy" : item.kind === "pre-update" ? "Before-update copy" : "Manual or update copy";
     const button = (action, text) => `<button type="button" class="quiet small ${action === "delete" ? "danger-text" : ""}"
       data-backup-action="${action}" data-backup-id="${id}">${text}</button>`;
     return `<article class="backup-row" data-copy="${id}"><div><strong>${label}</strong>
@@ -1505,7 +1508,7 @@ async function backupAction(action, id = "") {
     else if (action === "restore-backup") {
       const flow = state.backups.restore;
       if (flow?.step !== "backup" || flow.id !== String(id)) return;
-      await performBackupAction("now", "", {
+      await performBackupAction("before-restore", "", {
         onPending: (pending) => { Object.assign(flow, { step: "backing", error: "", pending }); renderBackups(); },
         // A refused backup says why in the flow; a toast would stay over "Back up now".
         onRejected: (message) => { Object.assign(flow, { step: "backup", error: message, pending: null }); renderBackups(); },
@@ -1529,16 +1532,18 @@ async function performBackupAction(action, id, route = null) {
     $("#backup-discard").hidden = true;
     return;
   }
-  if (action === "now") {
+  if (action === "now" || action === "before-restore") {
     if (state.backups.dirty && $("#backup-setting-folder").value.trim() !== state.backups.data?.status?.path) {
       const message = "Save the new folder before backing up, or restore the saved plan.";
       if (route?.onRejected) route.onRejected(message);
       else toast(message, true);
       return;
     }
-    const decision = await confirmWithBackup({ ...CONFIRMS.backup, manualBackup: true });
+    // The backup before a restore deletes nothing, so it carries no deletion warning.
+    const decision = await confirmWithBackup({ ...CONFIRMS.backup, ...(action === "before-restore" ? { note: BACKUP_NOTE, warning: "" } : {}), manualBackup: true });
     if (!decision.proceed || session !== state.session || !signedIn()) return;
-    return startOperation({ action: "backup", ...(decision.backup ? { backup: decision.backup } : {}) }, route);
+    // The backup made before a restore removes nothing: the chosen copy may be the oldest of its kind.
+    return startOperation({ action: "backup", ...(action === "before-restore" ? { keep_older: true } : {}), ...(decision.backup ? { backup: decision.backup } : {}) }, route);
   }
   if (action === "save-settings") {
     if (isConfigDirty()) {

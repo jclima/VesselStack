@@ -54,54 +54,209 @@ class Base(unittest.TestCase):
 
 
 class PruneOrderTests(Base):
-    """LC-9: retention keeps the newest by modification time, not by the clock-stamped name."""
+    """LC-9 and per-kind retention: the newest KEEP good backups of each kind, by modification time."""
 
     STAT = "stat() { python3 -c 'import os,sys; print(int(os.stat(sys.argv[-1]).st_mtime))' \"$@\"; }\n"
+    KINDS = {"scheduled": "vesselstack-scheduled-", "pre-update": "vesselstack-pre-update-", "manual": "vesselstack-"}
 
-    def make(self, name, mtime):
-        archive = self.base / "backups" / name
-        archive.parent.mkdir(exist_ok=True)
-        archive.write_text("x")
-        (archive.parent / (name + ".sha256")).write_text("y")
-        receipt_dir = self.base / "var/lib/vesselstack/backup-receipts"
-        receipt_dir.mkdir(parents=True, exist_ok=True)
-        (receipt_dir / name).write_text("receipt")
+    def setUp(self):
+        super().setUp()
+        self.folder = self.base / "backups"
+        self.folder.mkdir()
+        self.receipts = self.base / "var/lib/vesselstack/backup-receipts"
+        self.receipts.mkdir(parents=True)
+        self.root = self.base / "root"
+        (self.root / "config").mkdir(parents=True)
+        self.journal = self.base / "var/lib/vesselstack/restore/current"
+
+    def make(self, name, age, folder=None):
+        archive = (folder or self.folder) / name
+        archive.write_text(name)
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        Path(str(archive) + ".sha256").write_text(f"{digest}  {archive}\n")
+        (self.receipts / name).write_text(digest + "\n")
+        mtime = int(time.time()) - age
         os.utime(archive, (mtime, mtime))
         return archive
 
-    def test_the_oldest_by_mtime_go_even_when_their_names_sort_last(self):
-        now = int(time.time())
-        # Names stamped by a clock that was wrong: the newest names are the oldest files.
-        a = self.make("vesselstack-scheduled-20300101T000000Z-1.tar.gz", now - 4000)
-        b = self.make("vesselstack-scheduled-20290101T000000Z-1.tar.gz", now - 3000)
-        c = self.make("vesselstack-scheduled-19700101T000100Z-1.tar.gz", now - 2000)
-        d = self.make("vesselstack-scheduled-19700101T000000Z-1.tar.gz", now - 1000)
-        manual = self.make("vesselstack-19600101T000000Z-1.tar.gz", now - 9000)
-        script = self.STAT + extract("prune_scheduled_backups") + f'\nprune_scheduled_backups "{a.parent}" 2 "{d}"\n'
-        result = self.bash(script, env={"SYSTEM_ROOT": str(self.base)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(a.exists()); self.assertFalse(b.exists())
-        self.assertFalse(Path(str(a) + ".sha256").exists())
-        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / a.name).exists())
-        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / b.name).exists())
-        self.assertTrue(c.exists()); self.assertTrue(d.exists()); self.assertTrue(manual.exists())
-        for kept in (c, d, manual):
-            self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / kept.name).exists())
+    def series(self, kind, count=4, newest_age=100):
+        """Oldest first; the last one is the backup just written."""
+        prefix = self.KINDS[kind]
+        return [self.make(f"{prefix}2020010{i + 1}T000000Z-1.tar.gz", newest_age + (count - 1 - i) * 100) for i in range(count)]
 
-    def test_equal_mtimes_fall_back_to_name_order_and_the_current_archive_is_kept(self):
-        now = int(time.time()) - 100
-        a = self.make("vesselstack-scheduled-20200101T000000Z-1.tar.gz", now)
-        b = self.make("vesselstack-scheduled-20200102T000000Z-1.tar.gz", now)
-        c = self.make("vesselstack-scheduled-20200103T000000Z-1.tar.gz", now)
-        script = self.STAT + extract("prune_scheduled_backups") + f'\nprune_scheduled_backups "{a.parent}" 2 "{a}"\n'
-        result = self.bash(script, env={"SYSTEM_ROOT": str(self.base)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(a.exists())  # just written: never removed
+    def prune(self, current, keep=2, before=""):
+        script = (self.STAT + before + extract("restore_state_peek", "restore_state_readable", "backup_references",
+                                               "backup_digest", "prune_backups")
+                  + f'\nprune_backups "{self.folder}" "{keep}" "{current}"\n')
+        return self.bash(script, env={"SYSTEM_ROOT": str(self.base), "ROOT": str(self.root),
+                                      "RESTORE_CURRENT": str(self.journal)})
+
+    def damage(self, archive):
+        """Changed content, same age: its checksum and receipt still agree with each other."""
+        mtime = archive.stat().st_mtime
+        archive.write_text("changed")
+        os.utime(archive, (mtime, mtime))
+
+    def names(self):
+        return {p.name for p in self.folder.iterdir() if p.name.endswith(".tar.gz")}
+
+    def test_each_kind_is_pruned_on_its_own(self):
+        series = {kind: self.series(kind) for kind in self.KINDS}
+        for kind, files in series.items():
+            before = self.names()
+            result = self.prune(files[-1])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(before - self.names(), {files[0].name, files[1].name}, kind)
+            for gone in files[:2]:
+                self.assertFalse(Path(str(gone) + ".sha256").exists())
+                self.assertFalse((self.receipts / gone.name).exists())
+                self.assertIn(f"Removed old {kind} backup {gone.name}", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_the_oldest_by_mtime_go_even_when_their_names_sort_last(self):
+        a = self.make("vesselstack-scheduled-20300101T000000Z-1.tar.gz", 4000)
+        b = self.make("vesselstack-scheduled-20290101T000000Z-1.tar.gz", 3000)
+        c = self.make("vesselstack-scheduled-19700101T000100Z-1.tar.gz", 2000)
+        d = self.make("vesselstack-scheduled-19700101T000000Z-1.tar.gz", 1000)
+        self.assertEqual(self.prune(d).returncode, 0)
+        self.assertEqual(self.names(), {c.name, d.name})
+
+    def test_the_backup_just_written_stays_even_when_it_looks_oldest(self):
+        current = self.make("vesselstack-20200101T000000Z-1.tar.gz", 5000)
+        b = self.make("vesselstack-20200102T000000Z-1.tar.gz", 200)
+        c = self.make("vesselstack-20200103T000000Z-1.tar.gz", 100)
+        self.assertEqual(self.prune(current).returncode, 0)
+        self.assertEqual(self.names(), {current.name, c.name})
         self.assertFalse(b.exists())
-        self.assertTrue(c.exists())  # one removal was due (3 - 2); the oldest by name is the current one, so the next goes
-        self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / a.name).exists())
-        self.assertFalse((self.base / "var/lib/vesselstack/backup-receipts" / b.name).exists())
-        self.assertTrue((self.base / "var/lib/vesselstack/backup-receipts" / c.name).exists())
+
+    def test_unverified_files_neither_count_nor_get_removed(self):
+        old, good, current = self.series("manual", 3, newest_age=500)
+        bare = self.make("vesselstack-20210101T000000Z-1.tar.gz", 50)
+        Path(str(bare) + ".sha256").unlink()
+        junk = self.make("vesselstack-20210102T000000Z-1.tar.gz", 40)
+        Path(str(junk) + ".sha256").write_text("sum\n")
+        damaged = self.make("vesselstack-20210103T000000Z-1.tar.gz", 30)
+        self.damage(damaged)
+        result = self.prune(current)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), {good.name, current.name, bare.name, junk.name, damaged.name})
+        self.assertIn("does not match its checksum", result.stderr)
+
+    def test_only_vesselstack_names_directly_in_the_folder_and_no_links(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        target = self.make("vesselstack-20190101T000000Z-1.tar.gz", 9000, outside)
+        link = self.folder / "vesselstack-20190101T000000Z-1.tar.gz"
+        link.symlink_to(target)
+        Path(str(link) + ".sha256").symlink_to(str(target) + ".sha256")
+        sidecar_link = self.make("vesselstack-20190102T000000Z-1.tar.gz", 8000)
+        Path(str(sidecar_link) + ".sha256").unlink()
+        Path(str(sidecar_link) + ".sha256").symlink_to(str(target) + ".sha256")
+        (self.folder / "sub").mkdir()
+        nested = self.make("vesselstack-20190103T000000Z-1.tar.gz", 7000, self.folder / "sub")
+        foreign = [self.make(name, 6000) for name in ("other-20190101.tar.gz", "vesselstack-copy.tar.gz",
+                                                      "vesselstack-safety-20190101T000000Z-1.tar.gz",
+                                                      "vesselstack-20190101T000000Z-1-keep.tar.gz")]
+        files = self.series("manual", 3)
+        self.assertEqual(self.prune(files[-1]).returncode, 0)
+        self.assertFalse(files[0].exists())
+        for kept in [target, link, sidecar_link, nested, *foreign, Path(str(target) + ".sha256")]:
+            self.assertTrue(os.path.lexists(kept), kept)
+
+    def test_an_invalid_keep_removes_nothing(self):
+        for kind in ("manual", "pre-update"):
+            files = self.series(kind)
+            for keep in ("0", "08", "366", "-1", "two", ""):
+                result = self.prune(files[-1], keep=keep)
+                self.assertEqual(result.returncode, 0, keep)
+                self.assertIn("is not a whole number from 1 to 365", result.stderr)
+            self.assertTrue(all(f.exists() for f in files))
+
+    def test_archives_a_restore_or_installation_names_stay_without_using_a_slot(self):
+        for reference in ("journal", "marker", "panel"):
+            with self.subTest(reference):
+                for old in self.folder.iterdir():
+                    old.unlink()
+                files = self.series("pre-update")
+                marker = self.root / "config/install-in-progress"
+                staged = self.base / "var/lib/vesselstack/panel-recovery-x"
+                if reference == "journal":
+                    self.journal.mkdir(parents=True)
+                    shutil.copy(JOURNAL_HELPER, self.journal / "restore_journal.py")
+                    # A panel restore journals its private staged copy, so only the name matches.
+                    (self.journal / "state").write_text(f"archive=/var/lib/vesselstack/panel-recovery-1/{files[0].name}\n")
+                elif reference == "marker":
+                    marker.write_text(f"version=1.0.0\nbackup=/elsewhere/{files[0].name}\n")
+                else:
+                    staged.mkdir()
+                    (staged / files[0].name).write_text("x")
+                result = self.prune(files[-1])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.names(), {files[0].name, files[2].name, files[3].name})
+                shutil.rmtree(self.journal, ignore_errors=True)
+                shutil.rmtree(staged, ignore_errors=True)
+                marker.unlink(missing_ok=True)
+
+    def test_an_unreadable_restore_or_installation_record_removes_nothing(self):
+        files = self.series("manual")
+        self.journal.mkdir(parents=True)  # no helper and no state
+        result = self.prune(files[-1])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot be read", result.stderr)
+        self.journal.rmdir()
+        (self.root / "config/install-in-progress").symlink_to(self.base / "nowhere")
+        self.assertEqual(self.prune(files[-1]).returncode, 1)
+        self.assertTrue(all(f.exists() for f in files))
+
+    def test_a_listing_error_or_an_unverifiable_new_backup_removes_nothing(self):
+        files = self.series("manual")
+        result = self.prune(files[-1], before='find() { echo "find: I/O error" >&2; return 1; }\n')
+        self.assertEqual(result.returncode, 1)
+        Path(str(files[-1]) + ".sha256").unlink()
+        self.assertEqual(self.prune(files[-1]).returncode, 1)
+        self.assertEqual(self.prune(self.folder / "vesselstack-20990101T000000Z-1.tar.gz").returncode, 1)
+        self.assertTrue(all(f.exists() for f in files))
+
+    def test_a_failed_removal_keeps_the_checksum_and_is_reported(self):
+        files = self.series("manual")
+        stuck = files[1].name
+        result = self.prune(files[-1], before=f'rm() {{ case "$*" in *"{stuck}") return 1 ;; esac; command rm "$@"; }}\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not remove old manual backup {stuck}", result.stderr)
+        self.assertNotIn(f"Removed old manual backup {stuck}", result.stderr)
+        self.assertTrue(files[1].exists() and Path(str(files[1]) + ".sha256").exists())
+        self.assertFalse(files[0].exists())
+
+    def test_copies_without_this_computers_receipt_are_left_and_do_not_count(self):
+        for kind, prefix in self.KINDS.items():
+            with self.subTest(kind):
+                for old in self.folder.iterdir():
+                    old.unlink()
+                old, mine, current = self.series(kind, 3, newest_age=500)
+                foreign = self.make(f"{prefix}20210101T000000Z-1.tar.gz", 50)   # newer than "mine"
+                (self.receipts / foreign.name).unlink()
+                stranger = self.make(f"{prefix}20190101T000000Z-1.tar.gz", 9000)
+                (self.receipts / stranger.name).unlink()
+                other = self.make(f"{prefix}20190102T000000Z-1.tar.gz", 8000)
+                (self.receipts / other.name).write_text("0" * 64 + "\n")
+                result = self.prune(current)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.names(), {mine.name, current.name, foreign.name, stranger.name, other.name})
+                self.assertFalse(old.exists())
+                self.assertIn(f"Left 3 older {kind} backup(s) with no record on this computer", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_the_first_older_copy_is_read_and_receipts_cover_further_ones(self):
+        a, b, c, d = self.series("manual")
+        self.damage(b)
+        result = self.prune(d, keep=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), {b.name, c.name, d.name})
+        self.damage(c)  # the first older copy is read even with a matching receipt
+        result = self.prune(d, keep=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.names(), {b.name, c.name, d.name})
+        self.assertIn("does not match its checksum", result.stderr)
 
 
 class PurgeGuardTests(Base):

@@ -110,7 +110,7 @@ grep -qF "ha-setup/hainflux.py" "$ROOT/build-package.sh"
 grep -qF "common/influx_tokens.py" "$ROOT/build-package.sh"
 test -s "$ROOT/common/influx_tokens.py"
 "$ROOT/scripts/vesselstackctl" --help | grep -qF "ha-influx [status|plan|enable|disable|rotate|check]"
-"$ROOT/scripts/vesselstackctl" --help | grep -qF 'backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]'
+"$ROOT/scripts/vesselstackctl" --help | grep -qF 'backup [--require-mounted] [--allow-unmounted] [--scheduled] [--no-prune] [DIRECTORY]'
 "$ROOT/scripts/vesselstackctl" --help | grep -q 'reindex  *Rebuild Boat Chat'
 test -x "$ROOT/scripts/memory-index.sh"
 # The memory index must be built by the installer (Boat Chat is not ready without it), and as

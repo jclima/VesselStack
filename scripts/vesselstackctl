@@ -529,18 +529,22 @@ Start, stop and maintain services:
                                indexer briefly and keeps the damaged files
 
 Back up and restore:
-  backup [--require-mounted] [--allow-unmounted] [--scheduled] [DIRECTORY]
+  backup [--require-mounted] [--allow-unmounted] [--scheduled] [--no-prune] [DIRECTORY]
                                Create a checksummed, consistent backup (stops the
                                whole stack briefly). Refuses /media and /mnt
                                destinations that are not mounted unless
-                               --allow-unmounted is given
+                               --allow-unmounted is given. After a verified archive
+                               it keeps the newest VESSELSTACK_BACKUP_KEEP (default 2)
+                               of its kind (scheduled, manual or pre-update) made by
+                               this computer in that folder and PERMANENTLY removes
+                               older ones of that kind; remove other copies by hand.
+                               --no-prune removes nothing
   backup --scheduled           Unattended mode used by vesselstack-backup.timer: the
                                configured folder must be on a mounted /media or /mnt
                                drive (the system disk only with
                                VESSELSTACK_BACKUP_SCHEDULE_SYSTEM_DISK=true); after a
-                               verified archive it keeps the newest
-                               VESSELSTACK_BACKUP_KEEP and removes older scheduled ones (manual and
-                               pre-update backups are never removed). It stops
+                               verified archive it prunes older scheduled ones as
+                               above. It stops
                                the whole stack while it runs. Not combinable with
                                --allow-unmounted, --system-disk-once or a directory
   backup --system-disk-once    Back up to the system disk (not the unmounted drive's
@@ -5465,7 +5469,7 @@ check_backup_schedule() {
         printf 'WARN VESSELSTACK_BACKUP_SCHEDULE=%s but vesselstack-backup.timer is not enabled. Fix: rerun the installer\n' "$schedule" >&2
     fi
     if [ ! -f "$BACKUP_LAST_FILE" ]; then
-        printf 'INFO scheduled backups (%s, keep %s) have not run yet\n' "$schedule" "${VESSELSTACK_BACKUP_KEEP:-2}"
+        printf 'INFO scheduled backups (%s, keep %s of each kind) have not run yet\n' "$schedule" "${VESSELSTACK_BACKUP_KEEP:-2}"
         return 0
     fi
     record=$(python3 -I - "$BACKUP_LAST_FILE" <<'PY' 2>/dev/null || true
@@ -6741,13 +6745,14 @@ remove_orphaned_scheduled_archives() {
 }
 
 backup_stack() {
-    local allow_unmounted=0 require_mounted=0 system_once=0 scheduled=0 destination='' mount_dir
+    local allow_unmounted=0 require_mounted=0 system_once=0 scheduled=0 prune=1 destination='' mount_dir
     while [ $# -gt 0 ]; do
         case "$1" in
             --scheduled) scheduled=1 ;;
             --require-mounted) require_mounted=1 ;;
             --allow-unmounted) allow_unmounted=1 ;;
             --system-disk-once) system_once=1 ;;
+            --no-prune) prune=0 ;;
             -*) echo "Unknown backup option: $1" >&2; exit 2 ;;
             *) [ -z "$destination" ] || { echo "backup takes at most one directory" >&2; exit 2; }
                destination=$1 ;;
@@ -6807,11 +6812,14 @@ backup_stack() {
           [ -e "$ROOT.failed-restore-$stamp" ] || [ -e "$VESSELSTACK_DATA.failed-restore-$stamp" ]; do
         stamp=$(date -u +%Y%m%dT%H%M%S%NZ)-$$-$RANDOM
     done
-    # Scheduled archives carry their own name so retention can never touch manual or pre-update backups.
+    # The name says which kind a backup is, and retention only ever counts and removes within one kind.
     if [ "$scheduled" -eq 1 ]; then
         archive="$destination/vesselstack-scheduled-$stamp.tar.gz"
     else
-        archive="$destination/vesselstack-$stamp.tar.gz"
+        case "${VS_BACKUP_CONTEXT:-}" in
+            update|component-update-backup) archive="$destination/vesselstack-pre-update-$stamp.tar.gz" ;;
+            *) archive="$destination/vesselstack-$stamp.tar.gz" ;;
+        esac
     fi
     manifest="$archive.sha256"
     BK_ARCHIVE=$archive BK_MANIFEST=$manifest
@@ -6915,12 +6923,12 @@ backup_stack() {
     fi
     trap - EXIT
     cleanup_backup
-    if [ "$scheduled" -eq 1 ]; then
-        # The stack is running again; retention is housekeeping and never fails a verified backup.
-        prune_scheduled_backups "$destination" "${VESSELSTACK_BACKUP_KEEP:-2}" "$archive" || \
-            echo "WARNING: could not prune old scheduled backups in $destination" >&2
-        record_last_archive "$archive" || true
+    # The stack is running again; retention is housekeeping and never fails a verified backup.
+    if [ "$prune" -eq 1 ]; then
+        prune_backups "$destination" "${VESSELSTACK_BACKUP_KEEP:-2}" "$archive" || \
+            echo "WARNING: could not prune old backups in $destination" >&2
     fi
+    if [ "$scheduled" -eq 1 ]; then record_last_archive "$archive" || true; fi
     # Set only now that the archive is verified and the stack is running again (update_stack names it).
     LAST_BACKUP_ARCHIVE=$archive
     printf '%s\n' "$archive"
@@ -6957,48 +6965,127 @@ record_last_archive() {
     printf '%s\n' "$(basename -- "$1")" > "$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$BACKUP_LAST_ARCHIVE_FILE"
 }
 
-# prune_scheduled_backups DIRECTORY KEEP JUST_WRITTEN: removes the oldest scheduled archives (with
-# their .sha256) beyond KEEP. Only regular files named exactly like a scheduled archive
-# (vesselstack-scheduled-<UTC stamp>[-suffix].tar.gz) with an adjacent regular .sha256 in DIRECTORY
-# itself are considered; manual and pre-update backups, other files and the archive just written
-# are never touched. Age is the file's modification time with the name as tie-break: a Raspberry Pi has
-# no real-time clock, so the UTC stamp in a name written before the clock was set can be wrong.
-prune_scheduled_backups() {
-    local directory=$1 keep=$2 current=$3 file name total excess removed=0 errfile mtime listing=''
-    local -a candidates=()
+# backup_references: the file names of archives that an unfinished restore or installation still needs, one
+# per line. Fails when such a record exists but cannot be read, so that nothing is pruned.
+backup_references() {
+    local reference line staged marker=$ROOT/config/install-in-progress
+    if [ -e "$RESTORE_CURRENT" ] || [ -L "$RESTORE_CURRENT" ]; then
+        restore_state_readable "$RESTORE_CURRENT" || return 1
+        reference=$(restore_state_peek "$RESTORE_CURRENT" archive)
+        [ -n "$reference" ] || return 1
+        printf '%s\n' "${reference##*/}"
+    fi
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        { [ -f "$marker" ] && [ ! -L "$marker" ] && [ -r "$marker" ]; } || return 1
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in backup=/*) printf '%s\n' "${line##*/}" ;; esac
+        done < "$marker"
+    fi
+    for staged in "$SYSTEM_ROOT"/var/lib/vesselstack/panel-recovery-*/vesselstack-*.tar.gz; do
+        [ ! -e "$staged" ] || printf '%s\n' "${staged##*/}"
+    done
+}
+
+# The SHA-256 written in ARCHIVE.sha256; fails unless that is a regular file (no link) holding one.
+backup_digest() {
+    local digest
+    { [ -f "$1.sha256" ] && [ ! -L "$1.sha256" ]; } || return 1
+    digest=$(awk 'NF {print $1; exit}' "$1.sha256" 2>/dev/null) || return 1
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$digest"
+}
+
+# prune_backups DIRECTORY KEEP JUST_WRITTEN: keeps JUST_WRITTEN (already verified) and the newest KEEP-1
+# other good archives of the same kind (scheduled, manual or pre-update, told apart by name) directly in
+# DIRECTORY, and removes the older ones of that kind with their .sha256. Only regular files with exactly
+# VesselStack's name, a regular .sha256 holding a digest and this computer's receipt for that digest
+# (written after it verified the archive) are counted or removed; others are left and reported. The first
+# older archive that counts is always read again and must match its digest; further ones count on the
+# receipt. Archives named by an unfinished restore or
+# installation are left alone and do not count. Age is the modification time with the name as tie-break: a
+# Raspberry Pi has no real-time clock, so the stamp in a name written before the clock was set can be wrong.
+prune_backups() {
+    local directory=$1 keep=$2 current=$3 file name kind pattern mtime digest actual receipt
+    local stamp='[0-9]{8}T[0-9]{6}([0-9]{9})?Z' references found errfile listing='' kept=1 failed=0
+    local receipts=$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts unrecorded=0
     if ! [[ $keep =~ ^[1-9][0-9]{0,2}$ ]] || ! [ "$keep" -le 365 ]; then
         echo "WARNING: VESSELSTACK_BACKUP_KEEP is not a whole number from 1 to 365; no old backups were pruned" >&2
         return 0
     fi
-    errfile=$(mktemp) || return 1
+    name=${current##*/}
+    for kind in scheduled pre-update manual; do
+        case "$kind" in
+            manual) pattern="^vesselstack-$stamp(-[0-9]+){0,2}\\.tar\\.gz\$" ;;
+            *) pattern="^vesselstack-$kind-$stamp(-[0-9]+){1,2}\\.tar\\.gz\$" ;;
+        esac
+        [[ $name =~ $pattern ]] && break
+        pattern=''
+    done
+    if [ -z "$pattern" ] || [ "$current" != "$directory/$name" ] || [ ! -f "$current" ] || [ -L "$current" ] ||
+        ! backup_digest "$current" >/dev/null; then
+        echo "WARNING: the new backup could not be identified; no old backups were pruned" >&2
+        return 1
+    fi
+    if ! references=$(backup_references); then
+        echo "WARNING: the record of an unfinished restore or installation cannot be read; no old backups were pruned" >&2
+        return 1
+    fi
+    found=$(mktemp) || return 1
+    errfile=$(mktemp) || { rm -f -- "$found"; return 1; }
+    if ! find "$directory" -maxdepth 1 -type f -name 'vesselstack-*.tar.gz' -print0 >"$found" 2>"$errfile" ||
+        [ -s "$errfile" ]; then
+        echo "WARNING: listing $directory reported errors, so no old backups were pruned: $(head -c 300 "$errfile" | tr -c '[:print:]' '?')" >&2
+        rm -f -- "$found" "$errfile"
+        return 1
+    fi
     while IFS= read -r -d '' file; do
         name=${file##*/}
-        [[ $name =~ ^vesselstack-scheduled-[0-9]{8}T[0-9]{6}([0-9]{9})?Z(-[0-9]+){1,2}\.tar\.gz$ ]] || continue
-        if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$file.sha256" ] || [ -L "$file.sha256" ]; then continue; fi
+        [[ $name =~ $pattern ]] || continue
+        if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
         mtime=$(stat -c '%Y' -- "$file" 2>/dev/null) || continue
         [[ $mtime =~ ^[0-9]+$ ]] || continue
         listing+="$mtime $name"$'\n'
-    done < <(find "$directory" -maxdepth 1 -type f -name 'vesselstack-scheduled-*.tar.gz' -print0 2>"$errfile")
-    if [ -s "$errfile" ]; then
-        echo "WARNING: listing $directory for old scheduled backups reported errors: $(head -c 300 "$errfile" | tr -c '[:print:]' '?')" >&2
-    fi
-    rm -f -- "$errfile"
-    # Oldest first: modification time, then name. Names passed the pattern above, so they hold no spaces.
+    done < "$found"
+    rm -f -- "$found" "$errfile"
+    # Newest first. Names passed the pattern above, so they hold no spaces.
     while read -r mtime name; do
         [ -n "$name" ] || continue
-        candidates+=("$directory/$name")
-    done < <(printf '%s' "$listing" | LC_ALL=C sort -k1,1n -k2,2)
-    total=${#candidates[@]}
-    excess=$((total - keep))
-    [ "$excess" -gt 0 ] || return 0
-    for file in "${candidates[@]}"; do
-        [ "$removed" -lt "$excess" ] || break
+        file=$directory/$name
         [ "$file" != "$current" ] || continue
-        rm -f -- "$file" "$file.sha256" &&
-            rm -f -- "$SYSTEM_ROOT/var/lib/vesselstack/backup-receipts/${file##*/}"
-        echo "Removed old scheduled backup ${file##*/}" >&2
-        removed=$((removed + 1))
-    done
+        case $'\n'"$references"$'\n' in *$'\n'"$name"$'\n'*) continue ;; esac
+        digest=$(backup_digest "$file") || continue
+        # Only a backup this computer made counts or goes: a shared or reused drive can hold others.
+        receipt=''
+        if [ -f "$receipts/$name" ] && [ ! -L "$receipts/$name" ]; then
+            receipt=$(head -c 64 "$receipts/$name" 2>/dev/null) || receipt=''
+        fi
+        if [ "$receipt" != "$digest" ]; then
+            unrecorded=$((unrecorded + 1))
+            continue
+        fi
+        if [ "$kept" -lt "$keep" ]; then
+            if [ "$kept" -lt 2 ]; then
+                actual=$(sha256sum < "$file" 2>/dev/null) || actual=''
+                if [ "${actual%% *}" != "$digest" ]; then
+                    echo "WARNING: $name does not match its checksum; it was left in place and does not count as a kept backup" >&2
+                    continue
+                fi
+            fi
+            kept=$((kept + 1))
+            continue
+        fi
+        if ! rm -f -- "$file"; then
+            echo "WARNING: could not remove old $kind backup $name" >&2
+            failed=1
+            continue
+        fi
+        rm -f -- "$file.sha256" "$receipts/$name" || { echo "WARNING: could not remove the checksum or record of $name" >&2; failed=1; }
+        echo "Removed old $kind backup $name" >&2
+    done < <(printf '%s' "$listing" | LC_ALL=C sort -k1,1nr -k2,2r)
+    if [ "$unrecorded" -gt 0 ]; then
+        echo "Left $unrecorded older $kind backup(s) with no record on this computer; remove them by hand if you no longer need them" >&2
+    fi
+    return "$failed"
 }
 
 verify_backup() {
