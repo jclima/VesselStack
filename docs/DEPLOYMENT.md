@@ -24,7 +24,7 @@ Related: [INSTALLATION.md](INSTALLATION.md) (hardware and first install),
 [README.md](../README.md) (reference for every variable and command).
 
 **VesselStack 0.21.2.** See the [release notes](../CHANGELOG.md#0212---2026-12-29)
-and [upgrade guide](UPDATING.md#upgrading-to-0211). Physical Raspberry Pi,
+and [upgrade guide](UPDATING.md#upgrading-to-0212). Physical Raspberry Pi,
 phone, Home Assistant, instrument and boat checks remain pending. This release
 is not end-to-end acceptance.
 This runbook uses v0.11.1 as a pinned example. The owner approved v0.12.0 stable
