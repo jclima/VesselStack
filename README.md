@@ -860,6 +860,13 @@ in VesselStack yet, so the Control Panel section below reports that it cannot ch
   and a connection that may approve changes. A new key is in one reply only and is never logged or stored by the panel.
   Changing the Control Panel passphrase now removes every connected app; if that fails, the change stands and you are
   told how to remove them.
+- **Control Panel section.** **Connect your AI** gains **Your own AI app**, below **Changes**: what leaves the boat
+  and to whom, the state and address, **Turn off** / **Read only** / **Let apps propose changes**, the connected apps
+  with **Remove** and **Remove all apps**, and **Add an app** (30, 90 or 365 days). The key appears once with Claude
+  Code and Codex commands that keep it out of your shell history, and is cleared when you leave the page. Claude
+  Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
+  15 minutes and is approved on the boat, not from away.
+- **Known limit.** Turning **Boat lookups** on in the Control Panel still needs a tested and saved AI service.
 
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
   `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
@@ -876,7 +883,7 @@ in VesselStack yet, so the Control Panel section below reports that it cannot ch
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
 - **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
-  `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
+  `tests/run-python.sh -k test_agent_mcp`, `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`.
 - **Roll back.** Nothing to turn off. An older installer leaves the unit and `agent-mcp/` in place, still not
   enabled. Remove them with `sudo rm -r /opt/vesselstack/agent-mcp /etc/systemd/system/vesselstack-agent-mcp.service
   && sudo systemctl daemon-reload`. Uninstall does not remove this unit or account yet.

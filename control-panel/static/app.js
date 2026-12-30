@@ -844,7 +844,9 @@ async function savePassphrase(event) {
     const result = await api("/api/auth/passphrase", { method: "POST", body: JSON.stringify(body) });
     ["#current-passphrase", "#new-passphrase", "#confirm-passphrase"].forEach((id) => { $(id).value = ""; });
     const saved = easy() ? "Boat code saved." : "Passphrase saved.";
-    toast(result.note || (result.revoked_others ? `${saved} ${result.revoked_others} other device(s) were signed out.` : saved), Boolean(result.note));
+    const signedOut = result.revoked_others ? ` ${result.revoked_others} other device(s) were signed out.` : "";
+    toast(`${result.note || saved}${signedOut}`, Boolean(result.note));
+    if (result.note) error.textContent = result.note;  // a toast goes away; this stays until the next change
     loadSignIn();
   } catch (failure) {
     if (failure.status === 401 && (failure.reason === "current_passphrase" || /current passphrase/i.test(failure.message))) error.textContent = failure.message;
@@ -1053,7 +1055,7 @@ function selectTab(name, options = {}) {
     }
   }
   if (name === "settings") { loadSecureAccess(); refetchPendingOptions(); }
-  if (name === "ai") { renderAiConnect(); state.agent.on = true; loadAgentChanges(); }
+  if (name === "ai") { renderAiConnect(); state.agent.on = true; loadAgentChanges(); loadOwnAi(); }
   else leaveAiConnect();
   if (name === "displays") loadDisplays(false);
   if (name === "equipment") loadEquipment();
@@ -4414,6 +4416,7 @@ function aiEdited() {
 
 function leaveAiConnect() {
   leaveAgentChanges();
+  leaveOwnAi();
   const key = $("#ai-key");
   if (!key.value) return;
   key.value = "";
@@ -4552,6 +4555,7 @@ const setAiLookups = (tools) => saveAiSettings({ BOAT_CHAT_AGENT_TOOLS: tools },
 
 function resetAiConnect() {
   resetAgentChanges();
+  resetOwnAi();
   state.ai = freshAi();
   ["#ai-key", "#ai-base-url", "#ai-model-other", "#ai-gateway"].forEach((id) => { $(id).value = ""; });
   ["#ai-result", "#ai-save-status", "#ai-lookups-status"].forEach((id) => setAiStatus(id, ""));
@@ -4967,6 +4971,258 @@ async function switchAgentChanges(action) {
   state.agent.job = result.job;
   agentJob(state.agent.data?.job);
 }
+
+// ---------------------------------------------------------------- Connect your AI: Your own AI app
+// The key is shown once. It lives only in the text of #am-key: never in state, storage or an address,
+// and it is cleared on leaving the page. Everything from the boat goes in through textContent.
+const OWN_MAYBE = "It is not known whether the app was added. A key may exist that you have not seen. Check the list below and remove any app you do not recognise, then add it again.";
+const freshOwn = () => ({ data: null, timer: 0, on: false, ticket: 0, visit: 0, busy: false, rows: "", job: 0 });
+state.own = freshOwn();
+
+const ownSay = (message) => { $("#am-status").textContent = message; };
+const ownWord = () => (easy() ? "boat code" : "Control Panel passphrase");
+
+function ownWarn(message) {
+  $("#am-warning").textContent = message;
+  $("#am-warning").hidden = !message;
+}
+
+async function loadOwnAi() {
+  clearTimeout(state.own.timer);
+  if (!signedIn()) return;
+  const own = state.own;
+  own.on = true;
+  const ticket = ++own.ticket;
+  try {
+    const data = await api("/api/agent/mcp", { timeout: 20000 });
+    if (own !== state.own || ticket !== own.ticket) return;
+    own.data = data;
+    renderOwnAi();
+  } catch (error) {
+    if (own !== state.own || ticket !== own.ticket) return;
+    if (error.status === 401) { requireReauth("Your session ended."); return; }
+    $("#am-state").textContent = `Your own AI app could not be checked. ${error.message}`;
+  }
+  if (own === state.own && own.on) own.timer = setTimeout(loadOwnAi, own.data?.job?.running ? 3000 : 30000);
+}
+
+function ownRow(client) {
+  const expired = client.status === "expired";
+  const used = client.last_used ? `Last used ${agentTime(client.last_used)}.` : "Never used.";
+  const remove = h("button", { type: "button", "data-own-remove": client.id, "aria-label": `Remove ${client.name}`, text: "Remove" });
+  remove.onclick = () => ownRevoke({ id: client.id });
+  return h("li", {}, h("strong", { text: client.name }),
+    h("p", { class: "small", text: `Created ${agentTime(client.created)}. ${expired ? "Expired" : "Expires"} ${agentTime(client.expires)}. ${used}` }),
+    remove);
+}
+
+function ownAccess(data) {
+  if (!data.available) return data.problem || "The state could not be checked.";
+  const job = data.job;
+  if (job?.running) return job.mode === "off" ? "Turning it off." : "Turning it on. This can take a few minutes.";
+  if (data.mode === "off") return "Off. No app can connect. Turn it on to add an app.";
+  const words = data.mode === "propose" ? "On. Connected apps may propose changes." : "On, read only.";
+  return data.service === "active" ? words : `${words} Its service is not running, so apps cannot connect now.`;
+}
+
+function renderOwnAi() {
+  const own = state.own;
+  const data = own.data;
+  if (!data || typeof data.available !== "boolean") return;
+  $("#am-state").textContent = ownAccess(data);
+  const on = data.available && data.mode !== "off";
+  $("#am-address").hidden = !(on && data.address);
+  $("#am-address").textContent = on && data.address
+    ? `Address: ${data.address}${data.address.startsWith("http://127.0.0.1") ? " (this works only on the boat computer)" : " (reachable over your tailnet)"}` : "";
+  $("#am-problem").hidden = !(data.available && data.problem);
+  $("#am-problem").textContent = data.available ? data.problem || "" : "";
+  const lookups = data.lookups === "off"
+    ? "Boat lookups is off, so connected apps get no boat data. You turn it on under Boat lookups on this page. The button appears after you test and save an AI service at the top of this page."
+    : data.lookups === "read" ? "Boat lookups is read only, so connected apps cannot propose changes. To allow that, turn changes on under Changes on this page." : "";
+  $("#am-lookups").hidden = !lookups;
+  $("#am-lookups").textContent = lookups;
+  let locked = "";
+  if (!data.allow_secure) locked = `Adding an app, or turning this on, needs a secure connection. Use Secure app access, or the Control Panel on the boat computer itself.${easy() ? " Turning on Secure app access switches this boat to strict sign-in." : ""} Or on the boat computer run: sudo vesselstackctl agent client add NAME`;
+  else if (!data.passphrase_set) locked = `Set a ${ownWord()} in Settings, under Sign-in, to turn this on or add an app.`;
+  $("#am-locked").hidden = !locked;
+  $("#am-locked").textContent = locked;
+  $("#am-controls").hidden = !data.available;
+  $("#am-switch-pass-row").hidden = Boolean(locked);
+  $("#am-switch-pass-label").textContent = `${easy() ? "Boat code" : "Control Panel passphrase"}, to turn on or change access`;
+  $("#am-pass-label").textContent = easy() ? "Boat code" : "Control Panel passphrase";
+  ["off", "read", "propose"].forEach((mode) => $(`#am-${mode}`).setAttribute("aria-pressed", String(data.mode === mode)));
+  $("#am-form").hidden = !(on && !locked);
+
+  // Removed apps stay in the helper's list for a while; they have no access, so they are not shown.
+  const clients = data.clients ? data.clients.filter((client) => client.status !== "revoked") : null;
+  const signature = JSON.stringify(clients);
+  if (signature !== own.rows) {
+    own.rows = signature;
+    $("#am-list").replaceChildren(...(clients || []).map(ownRow));
+  }
+  $("#am-empty").hidden = Boolean(clients && clients.length);
+  $("#am-empty").textContent = clients ? "No app is connected." : "The list of connected apps could not be read.";
+  // Still offered when the list cannot be read: that is how a damaged list is replaced.
+  $("#am-remove-all").hidden = Boolean(clients && !clients.length);
+  if (own.job && data.job?.number === own.job && !data.job.running) {
+    own.job = 0;
+    ownSay(data.job.message);
+  }
+  ownSync();
+}
+
+function ownSync() {
+  const data = state.own.data;
+  const busy = state.own.busy || Boolean(data?.job?.running);
+  const mayRemove = Boolean(data?.secure) && !busy;
+  const mayAdd = mayRemove && Boolean(data?.allow_secure && data?.passphrase_set);
+  $("#am-off").disabled = !mayRemove;
+  $("#am-read").disabled = !mayAdd || !data?.available;
+  $("#am-propose").disabled = !mayAdd || !data?.available;
+  $("#am-add").disabled = !mayAdd;
+  $("#am-remove-all").disabled = !mayRemove;
+  $("#am-remove-yes").disabled = !mayRemove;
+}
+
+function ownError(error) {
+  if (error.status === 401) { requireReauth("Your session ended."); return ""; }
+  return error.status === 429 ? `Too many attempts. Try again in ${formatWait(error.retryAfter)}.` : error.message;
+}
+
+async function ownPost(route, body) {
+  const own = state.own;
+  if (own.busy) return null;
+  own.busy = true;
+  ownSync();
+  let result = null;
+  try {
+    result = await api(`/api/agent/mcp/${route}`, { method: "POST", body: JSON.stringify(body) });
+    if (own !== state.own) return null;
+    ownSay(result.message || "Done.");
+  } catch (error) {
+    if (own !== state.own) return null;
+    ownSay(ownError(error));
+  }
+  own.busy = false;
+  if (result?.job) own.job = result.job;
+  await loadOwnAi();
+  return result;
+}
+
+function ownSwitch(mode) {
+  const body = { mode };
+  if (mode !== "off") {
+    const passphrase = takeSecret($("#am-switch-pass"));
+    if (!passphrase) { ownSay(`Type your ${ownWord()} first.`); $("#am-switch-pass").focus(); return null; }
+    body.passphrase = passphrase;
+  }
+  return ownPost("switch", body);
+}
+
+function ownRevoke(body) {
+  $("#am-remove-confirm").hidden = true;
+  ownClearKey();
+  ownWarn("");
+  return ownPost("revoke", body);
+}
+
+function ownClearKey() {
+  ["#am-key", "#am-claude", "#am-codex", "#am-copied"].forEach((id) => { $(id).textContent = ""; });
+  $("#am-new").hidden = true;
+}
+
+function ownShowKey(result) {
+  const address = state.own.data?.address || "";
+  $("#am-new-title").textContent = `Key for ${result.client.name}`;
+  $("#am-key").textContent = result.token;
+  $("#am-steps").hidden = !address;
+  $("#am-no-address").hidden = Boolean(address);
+  $("#am-local").hidden = !address.startsWith("http://127.0.0.1");
+  // The single quotes keep the variable's name, not the key, in the command and in the app's settings.
+  $("#am-claude").textContent = address ? `claude mcp add --transport http --scope user vesselstack ${address} --header 'Authorization: Bearer \${VESSELSTACK_MCP_TOKEN}'` : "";
+  $("#am-codex").textContent = address ? `codex mcp add vesselstack --url ${address} --bearer-token-env-var VESSELSTACK_MCP_TOKEN` : "";
+  $("#am-new").hidden = false;
+  $("#am-new-title").focus();
+}
+
+async function ownAdd(event) {
+  event.preventDefault();
+  const own = state.own;
+  if (own.busy) return;
+  const visit = own.visit;
+  const name = String($("#am-name").value || "").trim();
+  if (!name) { ownSay("Give the app a name."); $("#am-name").focus(); return; }
+  const passphrase = takeSecret($("#am-pass"));
+  if (!passphrase) { ownSay(`Type your ${ownWord()} first.`); $("#am-pass").focus(); return; }
+  own.busy = true;
+  ownSync();
+  ownClearKey();
+  ownWarn("");
+  ownSay("Adding the app.");
+  try {
+    const result = await api("/api/agent/mcp/add", { method: "POST", body: JSON.stringify({ name, days: Number($("#am-days").value) || 90, passphrase }) });
+    if (own !== state.own) return;
+    if (visit !== own.visit) {
+      ownSay("");
+      ownWarn(`A key was made for ${name} but not shown, because you left this page. Remove that app, then add it again.`);
+    } else {
+      $("#am-name").value = "";
+      ownSay("App added.");
+      ownShowKey(result);
+    }
+  } catch (error) {
+    if (own !== state.own) return;
+    // No answer, half an answer or a failure with no reason: the key may have been made.
+    if (!error.status || error.reason === "maybe_added" || (error.status >= 500 && !error.reason)) {
+      ownSay("");
+      ownWarn(OWN_MAYBE);
+    } else ownSay(ownError(error));
+  }
+  own.busy = false;
+  await loadOwnAi();
+}
+
+async function ownCopy(id) {
+  const source = $(id);
+  if (!source.textContent) return;
+  try {
+    await navigator.clipboard.writeText(source.textContent);
+    $("#am-copied").textContent = "Copied.";
+  } catch (_error) {
+    window.getSelection?.().selectAllChildren(source);
+    $("#am-copied").textContent = "Copying is not available here. The text is selected, so copy it yourself.";
+  }
+}
+
+function leaveOwnAi() {
+  const own = state.own;
+  own.on = false;
+  own.visit += 1;
+  clearTimeout(own.timer);
+  ownClearKey();
+  ["#am-pass", "#am-switch-pass"].forEach((id) => { $(id).value = ""; });
+  $("#am-remove-confirm").hidden = true;
+}
+
+function resetOwnAi() {
+  leaveOwnAi();
+  state.own = freshOwn();
+  $("#am-list").replaceChildren();
+  $("#am-name").value = "";
+  ownSay("");
+  ownWarn("");
+  $("#am-state").textContent = "Checking.";
+  ["#am-address", "#am-problem", "#am-lookups", "#am-locked", "#am-controls", "#am-form"].forEach((id) => { $(id).hidden = true; });
+}
+
+$("#am-form").onsubmit = ownAdd;
+["off", "read", "propose"].forEach((mode) => { $(`#am-${mode}`).onclick = () => ownSwitch(mode); });
+$("#am-remove-all").onclick = () => { $("#am-remove-confirm").hidden = false; $("#am-remove-yes").focus(); };
+$("#am-remove-no").onclick = () => { $("#am-remove-confirm").hidden = true; $("#am-remove-all").focus(); };
+$("#am-remove-yes").onclick = () => ownRevoke({ all: true });
+$("#am-done").onclick = () => { ownClearKey(); $("#am-title").focus(); };
+[["key", "#am-key"], ["read", "#am-read-key"], ["claude", "#am-claude"], ["codex", "#am-codex"]].forEach(([button, source]) => { $(`#am-copy-${button}`).onclick = () => ownCopy(source); });
+window.addEventListener("pagehide", () => leaveOwnAi());
 
 // ---- Allowed heaters.  Names come from Home Assistant: they only ever reach the page as text.
 const HEATER_STOPPING = "Stopping. This can take up to a minute.";
