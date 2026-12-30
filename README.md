@@ -215,7 +215,8 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
 - **Network details.** A hosted service no longer gets Wi-Fi names, MAC or IP
   addresses from Home Assistant, or addresses and `*.ts.net` names from document
   excerpts. Version numbers, times and NMEA PGNs are kept. No filter catches
-  everything.
+  everything. A state that only holds an address, such as one with a port, is
+  withheld too.
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
   `python3 tests/test_agent_doc_privacy.py` and

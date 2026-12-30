@@ -9786,19 +9786,13 @@ def _agent_scrub_addresses(text: str) -> str:
 
 
 def _agent_network_state(state: dict[str, Any]) -> bool:
-    """True when an entity's state is itself a MAC or IP address."""
+    """True when an entity's state is, or holds, a MAC or IP address or a tailnet name."""
     value = str(state.get("state") or "").strip()
     attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
     named = f"{state.get('entity_id')} {attributes.get('friendly_name') or ''}"
     if re.search(r"(?i)version|firmware|software|revision", named):
         return False
-    if _AGENT_MAC_RE.fullmatch(value):
-        return True
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return any(char.isdigit() for char in value)
+    return _agent_scrub_addresses(value) != value
 
 
 def _agent_location_entity(state: dict[str, Any]) -> bool:
