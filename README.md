@@ -212,10 +212,11 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   model on the boat computer is not affected.
 - **Accented names and degree signs.** In 0.22.0, an accented boat name in
   `boat_facts.json`, or a position written there with a degree sign, could reach
-  a hosted service when a document search picked that file. Every filter for a
-  hosted service now reads written-out escapes such as `\u00e9` or `\n`
-  decoded and sets invisible characters aside, and replaces only what it
-  withholds. Text such as `C:\new` is sent as written.
+  a hosted service. Ordinary text is still redacted word by word. A line that
+  holds a written-out escape (`\u00e9`, `\x41`, `&#65;`, `%41`, `\n`) or a
+  character that does not show is now withheld whole when a private value can be
+  read in it, so more can be hidden than before. Lines without a private value,
+  such as `C:\new`, are sent as written.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward

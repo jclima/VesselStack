@@ -15,7 +15,9 @@ CALL, MMSI = "ZZ9XYZ", "999000111"
 POSITION = "12\u00b020.7' N, 45\u00b040.7' W"
 # Written out, as JSON saved inside a note has them, and the real characters.
 HIDERS = ["\\n", "\\r", "\\t", "\\b", "\\f", "\\u000a", "\\u200b", "\\\\n", "\\\\\\\\t", "\\u005cn", "\\udb40\\udc01",
-          "\\u005cu200b", "\u200b", "\u00ad", "\u2060", "\ufeff", "\U000e0001", "\x00", "\\u00a0", "\\u2028"]
+          "\\u005cu200b", "\u200b", "\u00ad", "\u2060", "\ufeff", "\U000e0001", "\x00", "\\u00a0", "\\u2028",
+          "\u034f", "\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef", "\u180b", "\u180f", "\u17b4", "\u17b5", "\u115f", "\u3164",
+          "\uffa0", "\u2028", "\\x0a", "\\x00", "&#8203;", "&#x200B;", "&shy;", "%E2%80%8B", "%0A"]
 VALUES = {"name": ACCENTED, "call sign": CALL, "MMSI": MMSI, "position": POSITION, "MAC": MAC, "IP": LAN}
 # What must not be readable afterwards, however it was dressed.
 SECRETS = {"name": ["etoile", "fictive"], "call sign": ["zz9xyz"], "MMSI": [MMSI],
@@ -71,14 +73,17 @@ class ViewTests(registration.Registered):
                          unicodedata.normalize("NFD", ACCENTED), "E\u200b\u0301toile Fictive", ACCENTED.upper()):
                 clean = scrub("radio of " + name + " is on")
                 self.assert_gone("name", name, clean)
-                self.assertTrue(clean.startswith("radio of ") and clean.endswith(" is on"), clean)
+                # An escape or an unseen character takes the line; an accent that composes does not.
+                hidden = "\\" in name or "\u200b" in name
+                self.assertEqual("[withheld]" if hidden else "radio of [withheld] is on", clean, name)
 
     def test_length_changing_folds_map_back_to_the_right_span(self):
         for name, written in (("Stra\u00dfe Zwei", "STRASSE ZWEI"), ("Strasse Zwei", "Stra\u00dfe Zwei"),
                               ("Fig Finch", "\ufb01g \ufb01nch"), ("Iris Island", "\u0130ris \u0130sland"),
                               ("Nordic Tern", "Nor\u00addic Tern")):
             with registration.sources(load_boat_facts=lambda: {"vessel": {"name": name}}):
-                self.assertEqual("\u00df \ufb01 [withheld] \u0130 \ufb01", scrub(f"\u00df \ufb01 {written} \u0130 \ufb01"))
+                expected = "[withheld]" if "\u00ad" in written else "\u00df \ufb01 [withheld] \u0130 \ufb01"
+                self.assertEqual(expected, scrub(f"\u00df \ufb01 {written} \u0130 \ufb01"))
 
     def test_a_path_that_reads_like_an_escape(self):
         for name in ("Nordic", "Rowan", "Tern", "Bramble", "Fictive", "Umber"):
@@ -86,11 +91,11 @@ class ViewTests(registration.Registered):
                 for letter_kept in ("C:\\" + name.lower() + "\\x", "a\\\\" + name):
                     self.assertNotIn(name.lower(), scrub(letter_kept).lower(), letter_kept)
 
-    def test_only_the_private_part_is_replaced(self):
+    def test_a_hidden_line_is_withheld_whole_and_its_neighbours_stay(self):
         with boat():
-            self.assertEqual("C:\\new\\temp [withheld] \\d+\\n", scrub("C:\\new\\temp Eto\u200bile Fictive \\d+\\n"))
-            self.assertEqual("mmsi [withheld] in C:\\new", scrub("mmsi 999\\u200b000111 in C:\\new"))
-            self.assertEqual('{"a":"\\n[address withheld]\\n"}', scrub('{"a":"\\n' + LAN + '\\n"}'))
+            self.assertEqual("a\n[withheld]\nC:\\new", scrub("a\nC:\\new\\temp Eto\u200bile Fictive \\d+\nC:\\new"))
+            self.assertEqual("[withheld]\r\nb", scrub("mmsi 999\\u200b000111 in C:\\new\r\nb"))
+            self.assertEqual("[address withheld]", scrub('{"a":"\\n' + LAN + '\\n"}'))
 
     def test_text_without_private_content_keeps_every_byte(self):
         pieces = ["C:\\new\\temp\\release", "\\\\server\\share\\notes.txt", '{"a":"x\\ny","b":[1,2]}', "\\d+\\s*\\w{3}\\b",
@@ -126,7 +131,8 @@ class ViewTests(registration.Registered):
                     chars = list(unicodedata.normalize("NFD", dressed[kind]))
                 for _ in range(rng.randint(0, 3)):
                     chars.insert(rng.randrange(1, len(chars)), rng.choice(HIDERS))
-                lead = rng.choice(["", "x " + rng.choice(HIDERS), "word" + rng.choice(HIDERS), '{"k":"\\n'])
+                lead = rng.choice(["", "x " + rng.choice(HIDERS), "word" + rng.choice(HIDERS), '{"k":"\\n',
+                                   "end." + rng.choice(HIDERS), "key_" + rng.choice(HIDERS), "at:" + rng.choice(HIDERS)])
                 tail = rng.choice(["", rng.choice(HIDERS) + "tail", ' and C:\\new', '\\n"}'])
                 text = lead + "".join(chars) + tail
                 self.assert_gone(kind, text, app._agent_scrub_text(text, seed, False))
@@ -140,7 +146,7 @@ class ViewTests(registration.Registered):
         with boat():
             seed = app._agent_seed()
             for text in texts:
-                app._views.cache_clear()
+                app._view_read.cache_clear()
                 started = time.monotonic()
                 app._agent_strict_text(app._agent_scrub_text(text[:6000], seed, False))
                 self.assertLess(time.monotonic() - started, 2.0, repr(text[:20]))
@@ -167,7 +173,69 @@ class ViewTests(registration.Registered):
                 out = app._agent_hide_vessels({"conversation": turns}, seed)["conversation"]
                 self.assertEqual([app._AGENT_VESSEL_PLACEHOLDER] * 2, [turn["content"] for turn in out[:2]])
                 self.assertEqual("And the battery?", out[2]["content"])
-                self.assertEqual("9 [withheld] 9", scrub("9 987\u200b654321 9"))
+                self.assertEqual("[withheld]", scrub("9 987\u200b654321 9"))
+
+class HiddenLineTests(registration.Registered):
+    """Decisions 33 and 34: a line that hides something is withheld whole when either reading shows a value."""
+
+    def test_a_hidden_character_never_makes_a_known_longitude_read_as_power(self):
+        note = {"latitude": 37.5, "longitude": -12.345}
+        with boat(get_signalk_self=lambda: {"navigation": {"position": {"value": note}}}):
+            seed = app._agent_seed()
+            self.assertTrue(app.matches_known_coordinate("12,345", seed["coordinates"]), seed["coordinates"])
+            for text in ("7\u00a012,345 W", "7\\u000a12,345 W", "7\u202812,345 W"):
+                self.assertEqual("[location withheld]", app._agent_scrub_text(text, seed, False), repr(text))
+            for text in ("7 9,345 W", "1,200 W", "wind 1,200 W and\u00a01,150\u202fW\u2009of\u00a0solar"):
+                self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+
+    def test_other_ways_of_writing_a_character(self):
+        with boat():
+            for text in ("Fictive is \\xc9toile Fictive", "&Eacute;toile Fictive", "&#201;toile&#32;Fictive",
+                         "&amp;#xC9;toile Fictive", "%C3%89toile%20Fictive", "\\xc3\\x89toile Fictive",
+                         "12&deg;20.7' N, 45&deg;40.7' W", "12%C2%B020.7' N%2C 45%C2%B040.7' W",
+                         "geo:48.12345%2C-123.45678", "10%2E0%2E0%2E5"):
+                clean = scrub("see " + text + " now")
+                self.assertIn(clean, ("[withheld]", "[location withheld]", "[address withheld]"), text)
+
+    def test_a_real_line_break_or_tab_inside_an_address_or_position(self):
+        a, b, c, d = TEN.split(".")
+        with boat():
+            for text in (f"{a}.{b}.\n{c}.{d}", f"{a}.{b}.{c}\t.{d}", "192.16\n8.8.1", "aa:bb:cc:\ndd:ee:ff",
+                         "48.12345,\n-123.45678", "48.12\n345, -123.45678", "12\u00b0\n20.7' N, 45\u00b040.7' W",
+                         "Eto\nile Fictive", "999000\t111"):
+                clean = scrub("first\n" + text + "\nlast")
+                for secret in (TEN[:-2], "192.16", "aa:bb", "123.456", "20.7", "ile Fic", "999000"):
+                    self.assertNotIn(secret, clean, repr(text))
+                self.assertTrue(clean.startswith("first\n") and clean.endswith("\nlast"), repr(clean))
+            column = "1.1\n1.2\n1.3\n1.4\n1.5"
+            self.assertEqual(column, scrub(column))
+
+    def test_ordinary_files_keep_every_byte(self):
+        with boat():
+            seed = app._agent_seed()
+            for text in ("C:\\new", "C:\\new\\temp\\x41", r"^(\d{1,3}\.){3}\d{1,3}$\s*[\x00-\x1f]+",
+                         '{"a":"x\\ny","url":"https://example.test/a%20b","n":[1, 2, 3],"u":"\\u00b0C &amp; &deg;"}',
+                         "50% of 100%AA &nosuchthing; R&D", "1\u202f200\u00a0W", "5\u00a0\u00b0C\u2009kn"):
+                self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+
+    def test_no_limit_lets_a_value_through(self):
+        with boat():
+            for value, secret in ((ACCENTED, "toile"), (TEN, TEN), ("48.12345, -123.45678", "123.456")):
+                for text in ("\u200b" * 5000 + " " + value, "a\u200b" * 5000 + " " + value[:4] + "\u200b" + value[4:],
+                             "\\u005c" + "u005c" * 40 + " " + value):
+                    started = time.monotonic()
+                    clean = scrub(text)
+                    self.assertNotIn(secret, plain(clean), repr(value))
+                    self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_long_hostile_text_is_quick(self):
+        with boat():
+            seed = app._agent_seed()
+            for text in ("a\u200b" * 10000, "1.\u200b" * 7000, "12\\n" * 5000, "0\n" * 10000, "&#1" * 7000,
+                         "%C3" * 7000, "\\x" * 10000, "48.1," * 4000 + "\u200b", "1\t" * 10000):
+                started = time.monotonic()
+                app._agent_strict_text(app._agent_scrub_text(text, seed, False))
+                self.assertLess(time.monotonic() - started, 5.0, repr(text[:12]))
 
 
 class WattsTests(registration.Registered):
@@ -176,13 +244,9 @@ class WattsTests(registration.Registered):
             seed = app._agent_seed()
             for text in ("Solar\\n1,250 W", "Solar\u200b1,250 W", "a\\t1,2\u200b50 W and \ue0000\ue001"):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
-            # "12<hidden>2,345 W" is read as 122,345 W, as without the character, not as 12 and then 2,345 W.
-            text = "at 37,123 N 12\u200b2,345 W"
-            clean = app._agent_scrub_text(text, seed, False)
-            self.assertEqual(app._agent_scrub_text(plain_text(text), seed, False), plain_text(clean))
-            held: list[str] = []
-            app._agent_shield_watts(text, seed, held)
-            self.assertEqual(["12\u200b2,345 W"], held)
+            # A longitude split by a hidden character is not passed off as power.
+            clean = app._agent_scrub_text("at 37,123 N 12\u200b2,345 W", seed, False)
+            self.assertNotIn("345", clean)
         data = app._agent_cloud_filter("x", {"data": {"note": "Solar\\n1,250 W"}}, False)["data"]
         self.assertEqual("Solar\\n1,250 W", data["note"])
 
