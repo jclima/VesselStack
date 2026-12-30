@@ -10919,6 +10919,18 @@ access_abandon_strict() {
     fi
 }
 
+# The sign-in tools read these files as UTF-8. Names the first one that cannot be read that way.
+access_settings_readable() {
+    local file
+    for file in "$ENV_FILE" "$ROOT/config/control-panel.env" "$ROOT/config/boat-chat.env" "$VESSELSTACK_DATA/boat-chat/boat-chat.env"; do
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        python3 -I -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$file" 2>/dev/null || {
+            echo "Cannot read $file (read error or not UTF-8). Repair or restore $file, then run the command again." >&2
+            return 1
+        }
+    done
+}
+
 # Succeeds only when every installed settings file was read again and says easy. $1: the settings tool.
 access_all_easy() {
     local report name mode
@@ -11004,6 +11016,8 @@ access_command() {
                 echo "  The pending recovery is cleared only after every device is signed out."
             fi
             access_report_disagreement "$writer"
+            # The rest needs the sign-in tool, which cannot start with a file it cannot decode.
+            access_settings_readable || return 0
             echo "Control panel: host=$host port=$port"
             case "$host" in
                 127.*|::1|localhost) echo "  Open to this computer only." ;;
@@ -11024,6 +11038,7 @@ access_command() {
                 return 0
             fi
             [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
+            access_settings_readable || { echo "Nothing was changed." >&2; return 1; }
             ACCESS_TARGET=easy
             access_boat_code "$use_stdin" || return 1
             # A signal now reaches the writer, which puts its files back, while this shell stays to tidy up.
@@ -11085,6 +11100,7 @@ access_command() {
                 return 0
             fi
             [ -r "$writer" ] || { echo "Missing sign-in settings tool: $writer" >&2; return 1; }
+            access_settings_readable || { echo "Nothing was changed." >&2; return 1; }
             ACCESS_TARGET=strict
             if [ "$use_stdin" -eq 1 ]; then
                 auth_command passphrase set panel --stdin || { auth_command store check </dev/null || true; return 1; }

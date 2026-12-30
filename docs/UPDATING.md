@@ -216,10 +216,10 @@ installed system.
   device out before the marker is cleared. Do not delete the marker by hand.
 - **If a sign-in file is damaged,** retrying cannot finish. The installer,
   `access easy` and `access strict` name the file. Delete that file (this removes
-  its passphrase and signed-in devices), then run
-  `sudo vesselstackctl access easy --stdin`; for strict sign-in, run
-  `sudo vesselstackctl access strict` afterwards. With Secure app access on, run
-  only `access strict` after deleting the file.
+  its passphrase and signed-in devices). Then, on a boat on strict sign-in, run
+  `sudo vesselstackctl access strict`; on an easy boat, run
+  `sudo vesselstackctl access easy --stdin`. `access easy` on a strict boat turns
+  easy sign-in on and opens the Control Panel to the boat network.
 - **Verify.** Run `sudo vesselstackctl access status` and sign in from a phone. See
   [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
 - **Inline Home Assistant Boat Chat.** The optional panel is not installed or

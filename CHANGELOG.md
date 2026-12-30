@@ -80,7 +80,10 @@ any restore to 0.21.1, add its line again before the next update.
 - Ctrl-C, a termination signal or a closed terminal during `access easy` or
   `access strict` puts the settings files back.
 - A damaged sign-in file is named, with the recovery: delete it, then run
-  `sudo vesselstackctl access easy --stdin`.
+  `sudo vesselstackctl access strict` on a strict boat, or
+  `sudo vesselstackctl access easy --stdin` on an easy one.
+- `access status`, `easy` and `strict` name a settings file that is not UTF-8
+  instead of failing part way.
 - A line in a settings file that the parser refuses no longer signs a strict boat
   out, unless it sets the sign-in mode.
 - `vesselstackctl restore` and the Control Panel warn when a restore will or may

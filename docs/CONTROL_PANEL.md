@@ -110,11 +110,16 @@ own marker only when every settings file still says easy.
 If a sign-in file (`config/control-panel-auth.json` or Boat Chat's `auth.json`) is
 damaged, retrying cannot finish and both apps keep refusing sign-ins while the
 marker is there. The installer, `access easy` and `access strict` name the file.
-Delete that file (this removes its passphrase and signed-in devices), then run
-`sudo vesselstackctl access easy --stdin`, which takes a new boat code, signs every
-device out and clears the marker. For strict sign-in, run
-`sudo vesselstackctl access strict` afterwards. With Secure app access on, `access
-easy` is refused: run `access strict` after deleting the file.
+Delete that file (this removes its passphrase and signed-in devices). Then:
+
+- on a boat on strict sign-in, run `sudo vesselstackctl access strict`, which takes a
+  new passphrase, signs every device out and clears the marker. The Control Panel
+  address does not change;
+- on an easy boat, run `sudo vesselstackctl access easy --stdin`, which takes a new
+  boat code, signs every device out and clears the marker.
+
+`access easy` on a strict boat turns easy sign-in on and opens the Control Panel to
+the boat network over plain HTTP. It is refused with Secure app access on.
 
 Ctrl-C, a termination signal or a closed terminal while `access easy` or `access
 strict` writes the settings puts the files back, and the command says what did

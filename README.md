@@ -300,10 +300,12 @@ and Boat Chat both follow the mode.
   says what did change. A kill or power cut cannot.
 - **Damaged sign-in file:** retrying cannot finish a pending strict sign-out. The
   installer, `access easy` and `access strict` name the file. Delete it (this
-  removes its passphrase and signed-in devices), run
-  `sudo vesselstackctl access easy --stdin`, then for strict sign-in
-  `sudo vesselstackctl access strict`. With Secure app access on, run only
-  `access strict` after deleting the file.
+  removes its passphrase and signed-in devices). Then run
+  `sudo vesselstackctl access strict` on a strict boat, or
+  `sudo vesselstackctl access easy --stdin` on an easy one. `access easy` on a
+  strict boat turns easy sign-in on and opens the Control Panel to the boat
+  network. A settings file that is not UTF-8 makes both commands stop, naming it,
+  before they change anything.
 - **Settings files that disagree** (for example after a power cut during
   `access easy`): `sudo vesselstackctl access status` names them. Run
   `sudo vesselstackctl access strict` or `sudo vesselstackctl access easy` to make

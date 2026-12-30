@@ -763,12 +763,37 @@ class AccessCommand(Boat):
         self.assertNotIn("WARNING", output)
 
     def test_status_says_to_repair_a_file_it_cannot_read(self):
-        self.install_env(mode="strict")
-        self.chat_env.write_bytes(b"VESSELSTACK_ACCESS_MODE=two words\n")
-        code, output = self.access("status", mode="strict")
-        self.assertEqual(code, 0, output)
-        self.assertIn(f"Repair or restore {self.chat_env}", output)
-        self.assertNotIn("disagree", output)
+        for data in (b"VESSELSTACK_ACCESS_MODE=two words\n", b"MY_NOTE=\xff\n"):
+            for path in ("chat_env", "panel_env"):
+                with self.subTest(data=data, path=path):
+                    self.setUp()
+                    self.install_env(mode="strict")
+                    getattr(self, path).write_bytes(data)
+                    code, output = self.access("status", mode="strict")
+                    self.assertEqual(code, 0, output)
+                    self.assertIn(f"Repair or restore {getattr(self, path)}", output)
+                    self.assertNotIn("disagree", output)
+                    self.assertNotIn("Traceback", output)
+
+    def test_a_switch_refuses_a_settings_file_that_is_not_utf8_and_changes_nothing(self):
+        for path in ("chat_env", "panel_env"):
+            for target, mode in (("strict", "easy"), ("easy", "strict")):
+                with self.subTest(path=path, target=target):
+                    self.setUp()
+                    self.install_env(mode=mode)
+                    self.panel.set_passphrase(OLD_PASSPHRASE)
+                    self.panel.create_device("Fictional phone", True)
+                    bad = getattr(self, path)
+                    bad.write_bytes(b"MY_NOTE=\xff\n")
+                    files = (self.env, self.panel_env, self.chat_env, self.panel.path)
+                    before = [item.read_bytes() for item in files]
+                    code, output = self.access(target, "--stdin", mode=mode, stdin="a-much-longer-passphrase\n")
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn(str(bad), output)
+                    self.assertIn("Nothing was changed", output)
+                    self.assertNotIn("Traceback", output)
+                    self.assertEqual([item.read_bytes() for item in files], before)
+                    self.assertFalse((self.root / "config" / ".strict-signout-pending").exists())
 
     def test_easy_is_refused_with_secure_app_access(self):
         self.install_env(mode="strict", secure="true")
@@ -1000,7 +1025,8 @@ class SignalsDuringASwitch(Boat):
 class DamagedSignInStore(Boat):
     """A damaged sign-in file plus a pending marker: everything stays closed, and the advice given works."""
     access = AccessCommand.access
-    RECOVERY = "sudo vesselstackctl access easy --stdin"
+    RECOVERY = {"easy": "then run: sudo vesselstackctl access easy --stdin",
+                "strict": "then run: sudo vesselstackctl access strict"}
 
     def easy_step(self):
         return self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
@@ -1018,14 +1044,27 @@ class DamagedSignInStore(Boat):
         self.store.path.write_bytes(b"not a sign-in store")
         return self.store.path
 
-    def assert_recovery_named(self, path, code, output):
+    def assert_recovery_named(self, path, code, output, mode="easy"):
         self.assertNotEqual(code, 0, output)
         self.assertTrue(self.marker.exists(), output)
         self.assertIn(str(path), output)
         self.assertIn("delete", output.lower())
-        self.assertIn(self.RECOVERY, output)
+        self.assertIn(self.RECOVERY[mode], output)
+        self.assertNotIn(self.RECOVERY["strict" if mode == "easy" else "easy"], output)
         self.assertNotIn("no boat code", output.lower())
         self.assertEqual(path.read_bytes(), b"not a sign-in store")
+
+    def recover_strict(self, path, mode):
+        path.unlink()
+        code, output = self.access("strict", "--stdin", mode=mode, stdin="a-much-longer-passphrase\n")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual([self.value(item, "VESSELSTACK_ACCESS_MODE")
+                          for item in (self.env, self.panel_env, self.chat_env)], ["strict"] * 3)
+        self.assertEqual(self.value(self.panel_env, "CONTROL_PANEL_HOST"), "127.0.0.1")
+        self.assertEqual(self.value(self.env, "CONTROL_PANEL_HOST"), "127.0.0.1")
+        self.assertTrue(self.panel.check_passphrase("a-much-longer-passphrase"))
+        self.assertEqual((self.panel.list_devices(), self.chat.list_devices()), ([], []))
 
     def recover(self, path, mode="easy"):
         path.unlink()
@@ -1050,14 +1089,29 @@ class DamagedSignInStore(Boat):
                         result = self.access("easy", "--stdin", stdin="harbour7\n")
                     else:
                         result = self.access("strict", "--stdin", mode="strict", stdin="a-much-longer-passphrase\n")
-                    self.assert_recovery_named(path, *result)
-                    self.recover(path, mode)
+                    self.assert_recovery_named(path, *result, mode=mode)
+                    if mode == "strict":
+                        self.recover_strict(path, mode)
+                    else:
+                        self.recover(path, mode)
+
+    def test_access_strict_on_an_easy_boat_names_the_strict_recovery(self):
+        for which in ("panel", "chat"):
+            with self.subTest(store=which):
+                path = self.damaged(which, "easy")
+                code, output = self.access("strict", "--stdin", stdin="a-much-longer-passphrase\n")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(self.RECOVERY["strict"], output)
+                self.assertNotIn(self.RECOVERY["easy"], output)
+                self.recover_strict(path, self.value(self.env, "VESSELSTACK_ACCESS_MODE"))
 
     def test_the_strict_installer_step_names_it_too(self):
         path = self.damaged("chat", "strict")
         code, output = self.run_shell(f'source "{ROOT}/scripts/lib/access-mode.sh"\n'
                                       f'vs_strict_access_step "{self.root}" "{self.data}"')
-        self.assert_recovery_named(path, code, output)
+        self.assert_recovery_named(path, code, output, mode="strict")
+        self.assertIn("plain HTTP", output)  # what choosing easy instead would mean
+        self.recover_strict(path, "strict")
 
     def test_deleting_is_not_offered_for_a_file_that_is_not_damaged(self):
         self.damaged("panel")

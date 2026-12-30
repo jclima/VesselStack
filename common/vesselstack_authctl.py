@@ -139,10 +139,13 @@ def store_check(auth: Any, stores: dict[str, Any], err: TextIO) -> int:
                 err.write(f"Sign-in store problem: {store.path}: {exc}\n")
                 result = result or 1
     if result == EXIT_DAMAGED:
+        # The mode is the caller's: the boat's recorded one, or the one `access` is switching to.
+        advice = ("sudo vesselstackctl access easy --stdin\n" if stores["panel"].easy else
+                  "sudo vesselstackctl access strict\n(To use easy sign-in instead, not possible with Secure app access: "
+                  "sudo vesselstackctl access easy --stdin. It opens the Control Panel to the boat network over "
+                  "plain HTTP.)\n")
         err.write("To recover, delete the damaged file named above (this removes its passphrase and signed-in devices), "
-                  "then run: sudo vesselstackctl access easy --stdin\n"
-                  "For strict sign-in, run afterwards: sudo vesselstackctl access strict "
-                  "(with Secure app access on, run only that command after deleting the file).\n")
+                  "then run: " + advice)
     return result
 
 
