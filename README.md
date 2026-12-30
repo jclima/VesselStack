@@ -307,11 +307,19 @@ and Boat Chat both follow the mode.
   `boat-chat.env` no longer replaces the Boat Chat tokens or signs devices out.
   The Boat Chat address, port and provider are each written back as one plain line,
   because the service ignores `export` lines, so a loopback-only Boat Chat stays
-  off the network. An address line that cannot be read or is not an IPv4 address
-  becomes `127.0.0.1`, and the installer says so; to share Boat Chat again run
-  `sudo vesselstackctl lan dashboards` (it also shares the Home page, Grafana and
-  Home Assistant). An unusable port or unreadable provider line becomes `8765` or
-  `local`, with a message. The installer
+  off the network. For the address, the last line without `export` is the one the
+  service used (`BOAT_CHAT_HOST =address` counts). If the last line in any
+  spelling differs from it and either address is loopback (`127.x.x.x`) or
+  unusable, the address becomes `127.0.0.1`; if both are usable and neither is
+  loopback, the line without `export` is kept. An address that cannot be read or
+  is not IPv4 also becomes `127.0.0.1`. The installer says when it writes
+  `127.0.0.1` for either reason. To share Boat Chat again run
+  `sudo vesselstackctl lan dashboards`. It also shares the Home page, Grafana and
+  Home Assistant **and limits MQTT, InfluxDB and Prometheus to this computer**,
+  which could cut off a display that uses MQTT, so preview it first with
+  `sudo vesselstackctl lan dashboards --dry-run`. An unusable port or unreadable
+  provider line becomes `8765` or `local`, with a message. Windows (CRLF) line
+  endings are accepted for these three settings and the kept tokens. The installer
   removes every spelling of the old sign-in mode line, stops with the file's name
   if a Boat Chat settings file is not UTF-8, and removes only its own leftover
   temporary files (a copy such as `.vesselstack.env.original` stays).

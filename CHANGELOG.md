@@ -86,11 +86,16 @@ any restore to 0.21.1, add its line again before the next update.
 - A reinstall keeps the Boat Chat tokens, and their devices, when another line of
   `boat-chat.env` cannot be parsed or the token line starts with `export`. It writes
   the Boat Chat address, port and provider back as plain lines (the service ignores
-  `export` lines, which could open a loopback-only Boat Chat to the network); an
-  unusable address becomes `127.0.0.1`, with a message. A
+  `export` lines, which could open a loopback-only Boat Chat to the network). An
+  unusable address becomes `127.0.0.1`, with a message, and so does a file whose
+  `export` and plain addresses differ when one is loopback; otherwise the address
+  the service used is kept. `lan dashboards` shares Boat Chat again but limits
+  MQTT, InfluxDB and Prometheus to this computer: preview with `--dry-run`.
+  Windows line endings no longer reset these settings or replace tokens. A
   sign-in mode line spelled with `export` or spaces no longer signs devices out at
   every install. It stops with the file's name if a Boat Chat settings file is not
   UTF-8, and no longer removes owner copies such as `.vesselstack.env.original`.
+  A configuration without `VESSELSTACK_DATA` is now named as such.
 - A damaged sign-in file is named, with the recovery: delete it, then run
   `sudo vesselstackctl access strict` on a strict boat, or
   `sudo vesselstackctl access easy` on an easy one.

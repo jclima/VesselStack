@@ -860,8 +860,36 @@ chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST=127.0.0.1'
 chat_case BOAT_CHAT_HOST "$loopback" 'export BOAT_CHAT_HOST="127.0.0.1"'
 chat_case BOAT_CHAT_HOST "$loopback" "  export BOAT_CHAT_HOST='127.0.0.1'"
 chat_case BOAT_CHAT_HOST "$loopback" '  BOAT_CHAT_HOST=127.0.0.1'
-chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=0.0.0.0' 'export BOAT_CHAT_HOST=127.0.0.1'
-for bad in 'BOAT_CHAT_HOST =0.0.0.0' 'BOAT_CHAT_HOST="0.0.0.0' 'export BOAT_CHAT_HOST=boat.local'; do
+# systemd read the plain line, the owner may have meant the `export` one. When they differ and either address is
+# loopback, Boat Chat stays on the boat computer; otherwise the plain line, which the service used, is kept.
+conflict_warned() {
+    grep -q "$CHAT_ENV holds two different addresses.*only on the boat computer.*sudo vesselstackctl lan dashboards.*MQTT.*lan dashboards --dry-run" \
+        "$TEST_ROOT/chat-case-1.err" || { echo "no two-addresses message" >&2; cat "$TEST_ROOT/chat-case-1.err" >&2; exit 1; }
+}
+silent() {
+    if grep -q BOAT_CHAT_HOST "$TEST_ROOT/chat-case-1.err"; then cat "$TEST_ROOT/chat-case-1.err" >&2; exit 1; fi
+}
+for pair in 'BOAT_CHAT_HOST=0.0.0.0|export BOAT_CHAT_HOST=127.0.0.1' \
+    'BOAT_CHAT_HOST=127.0.0.1|export BOAT_CHAT_HOST=0.0.0.0' \
+    'BOAT_CHAT_HOST =127.0.0.1|export BOAT_CHAT_HOST=0.0.0.0' \
+    'BOAT_CHAT_HOST=127.0.0.2|export BOAT_CHAT_HOST=0.0.0.0'; do
+    chat_case BOAT_CHAT_HOST "$loopback" "${pair%|*}" "${pair#*|}"
+    conflict_warned
+done
+chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=192.0.2.45' 'export BOAT_CHAT_HOST=boat.local'
+loopback_warned
+chat_case BOAT_CHAT_HOST "$loopback" 'BOAT_CHAT_HOST=boat.local' 'export BOAT_CHAT_HOST=0.0.0.0'
+loopback_warned
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=192.0.2.45 'BOAT_CHAT_HOST=192.0.2.45' 'export BOAT_CHAT_HOST=0.0.0.0'
+silent
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0 'export BOAT_CHAT_HOST=127.0.0.1' 'BOAT_CHAT_HOST=0.0.0.0'
+silent
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=127.0.0.2 'BOAT_CHAT_HOST=127.0.0.2'
+silent
+# systemd accepts a space before `=`.
+chat_case BOAT_CHAT_HOST BOAT_CHAT_HOST=0.0.0.0 'BOAT_CHAT_HOST =0.0.0.0'
+silent
+for bad in 'BOAT_CHAT_HOST =boat.local' 'BOAT_CHAT_HOST="0.0.0.0' 'export BOAT_CHAT_HOST=boat.local'; do
     chat_case BOAT_CHAT_HOST "$loopback" "$bad"
     loopback_warned
 done
@@ -883,6 +911,27 @@ env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
 test "$(grep -E 'BOAT_CHAT_HOST[[:space:]]*=' "$CHAT_ENV")" = "$loopback" \
     || { echo "the configured Boat Chat address did not win" >&2; exit 1; }
 restore_env_files
+# A boat-chat.env saved with Windows line endings keeps its address, port, provider and tokens.
+sed -i -E '/^BOAT_CHAT_(HOST|PORT|PROVIDER)=/d' "$CHAT_ENV"
+printf '%s\n' BOAT_CHAT_HOST=192.0.2.45 BOAT_CHAT_PORT=8799 BOAT_CHAT_PROVIDER=ollama >> "$CHAT_ENV"
+token_before=$(grep '^BOAT_CHAT_ACCESS_TOKEN=' "$CHAT_ENV")
+sed -i 's/$/\r/' "$CHAT_ENV"
+for _ in 1 2; do
+    env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+        "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" >/dev/null
+    for line in BOAT_CHAT_HOST=192.0.2.45 BOAT_CHAT_PORT=8799 BOAT_CHAT_PROVIDER=ollama "$token_before"; do
+        grep -qx "$line" "$CHAT_ENV" || { echo "CRLF boat-chat.env lost ${line%%=*}" >&2; exit 1; }
+    done
+done
+restore_env_files
+# A configuration without VESSELSTACK_DATA is named as such.
+grep -v '^VESSELSTACK_DATA=' "$CONFIG" > "$TEST_ROOT/no-data.env"
+if env PATH="$FAKE_BIN:$PATH" VESSELSTACK_SYSTEM_ROOT="$SYSTEM_ROOT" \
+    "$REPO_ROOT/install.sh" --config "$TEST_ROOT/no-data.env" >/dev/null 2>"$TEST_ROOT/no-data.err"; then
+    echo "a configuration without VESSELSTACK_DATA was accepted" >&2; exit 1
+fi
+grep -qx 'Required setting is empty: VESSELSTACK_DATA' "$TEST_ROOT/no-data.err" \
+    || { cat "$TEST_ROOT/no-data.err" >&2; exit 1; }
 # A boat-chat.env that is not UTF-8 stops the installer with a message that names it.
 cp "$CHAT_ENV" "$TEST_ROOT/boat-chat.env.saved"
 printf 'MY_NOTE=caf\351\n' >> "$CHAT_ENV"

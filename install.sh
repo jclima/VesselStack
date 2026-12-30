@@ -451,7 +451,7 @@ BOAT_CHAT_PORT_FROM_CONFIG=${BOAT_CHAT_PORT+x}
 : "${HOMEASSISTANT_BLUETOOTH_RECOVERY:=false}"
 : "${BOAT_CHAT_PORT:=8765}"
 # Boat Chat's settings are read as UTF-8 below and by the apps: say which file is not, before anything changes.
-for boat_chat_file in "$VESSELSTACK_ROOT/config/boat-chat.env" "$VESSELSTACK_DATA/boat-chat/boat-chat.env"; do
+for boat_chat_file in "$VESSELSTACK_ROOT/config/boat-chat.env" "${VESSELSTACK_DATA:-}/boat-chat/boat-chat.env"; do
     [ -f "$boat_chat_file" ] && [ -r "$boat_chat_file" ] || continue
     python3 -I -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "$boat_chat_file" 2>/dev/null || {
         echo "ERROR: $boat_chat_file is not UTF-8 text (or cannot be read). Repair or restore it, then run the installer again. Nothing was changed." >&2
@@ -938,7 +938,7 @@ fi
 # lifecycle lock on the actual install. An alternate system root stages
 # another machine's files and must not inspect this machine's sockets.
 if [ -z "$SYSTEM_ROOT" ]; then
-    python3 -B -I "$SOURCE_ROOT/common/port_plan.py" "$VESSELSTACK_ROOT" "$CONFIG_FILE"
+    python3 -B -I "$SOURCE_ROOT/common/port_plan.py" --repairing "$VESSELSTACK_ROOT" "$CONFIG_FILE"
 fi
 
 COMPOSE_PROFILES=()
@@ -1692,7 +1692,8 @@ secret_token_ok() {
 # last_assignment FILE KEY: the last line of FILE that assigns KEY (`export` allowed), or nothing. A service env file
 # is read one assignment at a time, so that an unrelated line the parser refuses does not hide a stored value.
 last_assignment() {
-    grep -aE "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -n 1 || true
+    # A trailing CR (a file saved on Windows) is dropped: the parser refuses it, which would replace a kept token.
+    grep -aE "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" 2>/dev/null | tail -n 1 | sed 's/\r$//' || true
 }
 preserve_secret() {
     # $2 optionally names a fallback app env file. Those files are writable by
@@ -2947,6 +2948,28 @@ done
 sed -i -E "/^[[:space:]]*(export[[:space:]]+)?VESSELSTACK_ACCESS_MODE[[:space:]]*=/d" "$boat_chat_temp"
 # systemd's EnvironmentFile ignores `export KEY=` lines, so these three are read with the project's parser and written
 # back as one plain line each. An address that cannot be used becomes 127.0.0.1, never the whole network.
+# chat_line_value KEY LINE: prints the value of one assignment line; fails when it cannot be used.
+chat_line_value() {
+    local key=$1 line=${2%$'\r'} value
+    # systemd accepts `KEY =value`, but not after `export`.
+    if [ "$key" = BOAT_CHAT_HOST ] && [[ $line =~ ^([[:space:]]*$key)[[:space:]]+(=.*)$ ]]; then
+        line=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+    fi
+    value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$line") "$key" 2>/dev/null) || return 1
+    ! env_value_problem "$value" >/dev/null || return 1
+    # An empty value keeps its meaning (the app's default).
+    if [ -n "$value" ]; then
+        case "$key" in
+            BOAT_CHAT_HOST)
+                python3 -I -c 'import ipaddress, sys; sys.exit(ipaddress.ip_address(sys.argv[1]).version != 4)' \
+                    "$value" 2>/dev/null || return 1 ;;
+            BOAT_CHAT_PORT)
+                [[ $value =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= 1 && 10#$value <= 65535 )) || return 1 ;;
+        esac
+    fi
+    printf '%s' "$value"
+}
+CHAT_SHARE_ADVICE="To share it on the boat network again: sudo vesselstackctl lan dashboards (this also shares the Home page, Grafana and Home Assistant, and limits MQTT, InfluxDB and Prometheus to this computer, which could cut off a display that uses MQTT). Preview first: sudo vesselstackctl lan dashboards --dry-run"
 [ -z "$(tail -c 1 "$boat_chat_temp")" ] || echo >> "$boat_chat_temp"
 for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
     key_given=${!key+x}
@@ -2964,26 +2987,33 @@ for key in BOAT_CHAT_PROVIDER BOAT_CHAT_HOST BOAT_CHAT_PORT; do
         chat_line=$(grep -aE "$assignment" "$boat_chat_temp" | tail -n 1 || true)
         chat_value=$chat_default
         if [ -n "$chat_line" ]; then
-            chat_usable=0
-            if chat_value=$(python3 -I "$SCRIPT_DIR/common/env_file.py" get <(printf '%s\n' "$chat_line") "$key" 2>/dev/null) \
-                && ! env_value_problem "$chat_value" >/dev/null; then
-                chat_usable=1
-                # An empty value keeps its meaning (the app's default).
-                if [ -n "$chat_value" ]; then
-                    case "$key" in
-                        BOAT_CHAT_HOST)
-                            python3 -I -c 'import ipaddress, sys; sys.exit(ipaddress.ip_address(sys.argv[1]).version != 4)' \
-                                "$chat_value" 2>/dev/null || chat_usable=0 ;;
-                        BOAT_CHAT_PORT)
-                            [[ $chat_value =~ ^[0-9]{1,5}$ ]] && (( 10#$chat_value >= 1 && 10#$chat_value <= 65535 )) || chat_usable=0 ;;
-                    esac
+            chat_usable=1
+            chat_conflict=0
+            chat_value=$(chat_line_value "$key" "$chat_line") || chat_usable=0
+            # The service used the last line without `export`; the last line in any spelling may say otherwise.
+            if [ "$key" = BOAT_CHAT_HOST ]; then
+                plain_line=$(grep -aE "^[[:space:]]*${key}[[:space:]]*=" "$boat_chat_temp" | tail -n 1 || true)
+                if [ -n "$plain_line" ]; then
+                    if ! plain_value=$(chat_line_value "$key" "$plain_line"); then
+                        chat_usable=0
+                    elif [ "$chat_usable" = 1 ] && [ "$plain_value" != "$chat_value" ]; then
+                        if python3 -I -c 'import ipaddress, sys; sys.exit(not any(a and ipaddress.ip_address(a).is_loopback for a in sys.argv[1:]))' \
+                            "$plain_value" "$chat_value"; then
+                            chat_conflict=1
+                        else
+                            chat_value=$plain_value
+                        fi
+                    fi
                 fi
             fi
-            if [ "$chat_usable" = 0 ]; then
+            if [ "$chat_conflict" = 1 ]; then
+                chat_value=127.0.0.1
+                echo "WARNING: $VESSELSTACK_ROOT/config/boat-chat.env holds two different addresses for $key, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). $CHAT_SHARE_ADVICE" >&2
+            elif [ "$chat_usable" = 0 ]; then
                 chat_value=$chat_default
                 if [ "$key" = BOAT_CHAT_HOST ]; then
                     chat_value=127.0.0.1
-                    echo "WARNING: BOAT_CHAT_HOST in $VESSELSTACK_ROOT/config/boat-chat.env is not a usable IPv4 address line, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). To share it on the boat network again: sudo vesselstackctl lan dashboards (this also shares the Home page, Grafana and Home Assistant)." >&2
+                    echo "WARNING: BOAT_CHAT_HOST in $VESSELSTACK_ROOT/config/boat-chat.env is not a usable IPv4 address line, so it was set to 127.0.0.1: Boat Chat now answers only on the boat computer (unless an address saved in Boat Chat's Settings page overrides this file). $CHAT_SHARE_ADVICE" >&2
                 else
                     echo "WARNING: $key in $VESSELSTACK_ROOT/config/boat-chat.env could not be used, so it was set to the default, $chat_default." >&2
                 fi

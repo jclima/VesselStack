@@ -189,6 +189,8 @@ def effective_chat_port(env: dict[str, Any] | None = None, override: dict[str, A
     return default
 
 _ENV_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+# Also `KEY =value`, which the grammar refuses: the installer still counts it as that key's last assignment.
+_ENV_SPACED_KEY_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
 def _env_lines(text):
@@ -206,15 +208,21 @@ def _env_lines(text):
 
 def _read_env_file(path: Any, *, skip_invalid: bool = False) -> dict[str, str]:
     """The allowed settings of an env file (shared env_file grammar, last assignment wins). A missing file gives {}.
-    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError, unless skip_invalid."""
+    A line that the grammar refuses is skipped unless it assigns an allowed setting: then ValueError. With skip_invalid
+    (a file the installer is about to rewrite) such a line unsets the earlier value and CRLF line endings are accepted."""
     allowed = {"VESSELSTACK_DATA", "BOAT_CHAT_HOST", "BOAT_CHAT_PORT", "BOAT_CHAT_ENV"}
     values: dict[str, str] = {}
     try:
         with open(path, "rb") as handle: text = handle.read().decode("utf-8")
     except OSError: return values
+    if skip_invalid: text = re.sub(r"\r(?=\n|\Z)", "", text)
+    lines = text.split("\n")
     for number, key, record, error in _env_lines(text):
         if error is not None:
-            if key in allowed and not skip_invalid:
+            if skip_invalid:
+                found = _ENV_SPACED_KEY_RE.match(lines[number - 1])
+                if found: values.pop(found.group(1), None)
+            elif key in allowed:
                 detail = "; ".join(f"{code}: {hint}" for _, _, code, hint in error.errors)
                 raise ValueError(f"invalid env quoting in {path}: line {number}: {detail}") from None
         elif record is not None and record.key in allowed:
