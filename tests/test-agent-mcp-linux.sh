@@ -184,7 +184,7 @@ try:
         "SIGNALK_URL": "http://127.0.0.1:%d" % signalk.server_address[1]})
     start("adapter", ADAPTER, APP + "/agent-mcp/server.py", {
         "AGENT_MCP_CHAT_UID": str(CHAT.pw_uid), "AGENT_MCP_TOOLS_SOCKET": TOOLS, "AGENT_MCP_DIR": WORK + "/store",
-        "STATE_DIRECTORY": WORK + "/adapter-state"})
+        "STATE_DIRECTORY": WORK + "/adapter-state", "AGENT_MCP_TEST_BIND": "1"})
     for _ in range(300):
         try:
             if os.path.exists(TOOLS) and os.path.exists(WRITE) and post("ping")[0] == 200:

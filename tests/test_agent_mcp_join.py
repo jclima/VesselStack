@@ -78,7 +78,7 @@ class Join(registration.Registered):
         self.admin = mcp_admin.Admin(short, state, uid=-1, state_uids={os.geteuid()})
         record, self.token = self.admin.add("laptop")
         self.ident = record["id"]
-        server = entry.build({"AGENT_MCP_CHAT_UID": str(os.getuid()), "AGENT_MCP_PORT": "0",
+        server = entry.build({"AGENT_MCP_CHAT_UID": str(os.getuid()), "AGENT_MCP_PORT": "0", "AGENT_MCP_TEST_BIND": "1",
                               "AGENT_MCP_TOOLS_SOCKET": path, "AGENT_MCP_DIR": short, "STATE_DIRECTORY": state},
                              owner_uids={os.geteuid()})
         self.port = server.port

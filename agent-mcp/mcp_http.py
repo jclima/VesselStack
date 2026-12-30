@@ -212,7 +212,7 @@ class Connection:
 class Server:
     def __init__(self, reader, protocol, hosts_path, state_directory, host=BIND, port=PORT, hosts_uids=None,
                  audit=None, header_timeout=HEADER_TIMEOUT, body_timeout=BODY_TIMEOUT,
-                 write_timeout=WRITE_TIMEOUT, monotonic=time.monotonic):
+                 write_timeout=WRITE_TIMEOUT, monotonic=time.monotonic, listener=None):
         if host != BIND:
             raise ValueError("the adapter listens on 127.0.0.1 only")
         self.reader, self.protocol = reader, protocol
@@ -225,7 +225,7 @@ class Server:
         self.failures = Window(((FAILURES_PER_MINUTE, 60),), monotonic)
         self.header_timeout, self.body_timeout = header_timeout, body_timeout
         self.write_timeout = write_timeout
-        self._listener = None
+        self._listener, self._handed = None, listener
         self._lock = threading.Lock()
         self._connections = []  # oldest first
         self._flight = threading.BoundedSemaphore(IN_FLIGHT)
@@ -236,11 +236,14 @@ class Server:
 
     # -- listening ----------------------------------------------------------------
     def open(self):
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        """Takes the listening socket that was handed over, or binds one.  The service is always handed one; it
+        is never shut down here, because systemd goes on holding it."""
+        listener = self._handed or socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind((BIND, self.port))
-            listener.listen(32)
+            if self._handed is None:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind((BIND, self.port))
+                listener.listen(32)
             listener.setblocking(False)
         except BaseException:
             listener.close()

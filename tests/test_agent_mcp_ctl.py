@@ -24,7 +24,7 @@ def function(name):
 
 FUNCTIONS = "\n".join(function(name) for name in (
     "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
-    "mcp_unpublish", "mcp_rename_hint", "mcp_restore_revoke", "mcp_restore_prepare", "set_env_key"))
+    "mcp_unpublish", "mcp_rename_hint", "mcp_restore_revoke", "mcp_restore_prepare", "mcp_finish_hint", "set_env_key"))
 
 
 class Controller(unittest.TestCase):
@@ -50,6 +50,10 @@ class Controller(unittest.TestCase):
             f'tailscale() {{ if [ "$2" = status ]; then cat "{self.serve}"; else echo "tailscale $*" >> "{self.log}"; '
             f'echo "{{}}" > "{self.serve}"; fi; }}',
             FUNCTIONS,
+            'MCP_SERVE_UNKNOWN=0',
+            # What gives the port back or keeps it is the whole controller's test; here only the order counts.
+            *(f'{name}() {{ echo "{name}" >> "{self.log}"; }}'
+              for name in ("mcp_release", "mcp_off_everywhere", "mcp_hold_and_say")),
             f'mcp_admin() {{ echo "admin $*" >> "{self.log}"; return {revoke_status}; }}',
             body,
         ])
@@ -83,25 +87,39 @@ class Controller(unittest.TestCase):
         self.record.write_text(NAME + "\n")
         self.serve.write_text(json.dumps(OURS))
 
-    def test_a_restore_revokes_and_removes_our_handler(self):
+    def logged(self):
+        return self.log.read_text().splitlines()
+
+    def test_a_restore_removes_our_handler_then_revokes_then_gives_the_port_back(self):
         self.revoke_setup()
         result = self.bash("mcp_restore_revoke")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.log.read_text().split("\n")[:2],
-                         ["admin revoke-all", "tailscale serve --https=8791 off"])
+        self.assertEqual(["tailscale serve --https=8791 off", "admin revoke-all", "mcp_release"], self.logged())
         self.assertFalse(self.record.exists())
 
     def test_a_restore_stops_when_the_keys_cannot_be_revoked(self):
         self.revoke_setup()
         result = self.bash("mcp_restore_revoke", revoke_status=3)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.log.read_text(), "admin revoke-all\n")
-        self.assertTrue(self.record.exists())
+        self.assertNotIn("mcp_release", self.logged())
         # The caller aborts on that status, before the phase in which anything is stopped is recorded.
         commit = function("restore_commit_transaction")
         abort = commit.index('restore_abort "$journal" "the access keys of connected AI apps could not be revoked"')
         self.assertLess(commit.index("if ! mcp_restore_revoke; then"), abort)
         self.assertLess(abort, commit.index('restore_enter "$journal" stopping'))
+
+    def test_a_restore_does_not_start_while_the_handler_cannot_be_confirmed_gone(self):
+        for stand_in in ('tailscale() { [ "$2" != status ] || cat "%s"; }' % self.serve,  # "off" leaves it
+                         "unset -f tailscale; PATH=/nonexistent"):                    # not installed
+            with self.subTest(stand_in=stand_in):
+                if not self.store.exists():
+                    self.revoke_setup()
+                self.log.write_text("")
+                result = self.bash(stand_in + "\nmcp_restore_revoke")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(["mcp_off_everywhere", "mcp_hold_and_say"], self.logged())
+                self.assertTrue(self.record.exists())
+                self.assertIn("sudo vesselstackctl agent-mcp disable", result.stderr)
 
     def test_a_handler_that_is_no_longer_ours_is_left_alone(self):
         self.revoke_setup()
@@ -124,12 +142,16 @@ class Controller(unittest.TestCase):
         unit.write_text("[Service]\nEnvironment=BOAT_CHAT_AGENT_MCP=propose\nEnvironment=BOAT_CHAT_AGENT_TOOLS_UIDS=4321\nExecStart=/bin/true\n")
         link = units / "multi-user.target.wants/vesselstack-agent-mcp.service"
         link.symlink_to("../vesselstack-agent-mcp.service")
+        (units / "sockets.target.wants").mkdir()
+        port = units / "sockets.target.wants/vesselstack-agent-mcp.socket"
+        port.symlink_to("../vesselstack-agent-mcp.socket")
         result = self.bash(f'id() {{ echo 777; }}; mcp_restore_prepare "{tree}" {root}')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("AGENT_MCP_MODE=off\n", env.read_text())
         self.assertIn("Environment=BOAT_CHAT_AGENT_MCP=off\n", unit.read_text())
         self.assertIn("Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=777\n", unit.read_text())
         self.assertFalse(link.is_symlink())
+        self.assertFalse(port.is_symlink())
 
 
 if __name__ == "__main__":

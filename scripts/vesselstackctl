@@ -1610,10 +1610,14 @@ agent_write_resnapshot() {
 
 # BEGIN agent-mcp
 # --- connected AI apps (the local MCP adapter) ------------------------------------------------
-# AGENT_MCP_MODE in vesselstack.env is the switch Boat Chat reads through its unit. The adapter listens on
-# 127.0.0.1 only; other devices reach it through one `tailscale serve` handler on port 8791, recorded in
-# MCP_SERVE_RECORD. Only that recorded handler is ever removed. Never `tailscale serve reset`, never Funnel.
+# AGENT_MCP_MODE in vesselstack.env is the switch Boat Chat reads through its unit. 127.0.0.1:8791 is held by
+# systemd (MCP_SOCKET), which hands it to the adapter; other devices reach it through one `tailscale serve`
+# handler on port 8791, recorded in MCP_SERVE_RECORD. Only that recorded handler is ever removed. Never
+# `tailscale serve reset`, never Funnel.
+# The rule everything here keeps: the socket is released only once the handler is confirmed gone, so no other
+# program can ever answer at the published address.
 MCP_UNIT=vesselstack-agent-mcp.service
+MCP_SOCKET=vesselstack-agent-mcp.socket
 MCP_USER=vesselstack-agent
 MCP_PORT=8791
 MCP_STORE_DIR="$SYSTEM_ROOT/var/lib/vesselstack-agent-mcp-clients"
@@ -1633,11 +1637,39 @@ mcp_mode() {
 }
 mcp_on() { [ "$(mcp_mode)" != off ]; }
 
-# Boat lookups as Boat Chat reads it: its saved settings win over config/boat-chat.env.
+# Boat Chat's saved settings are in a folder its account can write, so root never opens that file by name alone.
+# Prints it. 3: there is none. 1: refused (a link, a second name, not a plain file, too large).
+mcp_override_read() {
+    python3 -I -c '
+import os, stat, sys
+try:
+    handle = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except FileNotFoundError:
+    sys.exit(3)
+except OSError:
+    sys.exit(1)
+found = os.fstat(handle)
+if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > 1 << 20:
+    sys.exit(1)
+sys.stdout.buffer.write(os.read(handle, 1 << 20))
+' "$VESSELSTACK_DATA/boat-chat/boat-chat.env" 2>/dev/null
+}
+# Boat lookups as Boat Chat reads it: its saved settings win over config/boat-chat.env. A refused file reads as
+# off.
 mcp_lookups() {
-    local file="$VESSELSTACK_DATA/boat-chat/boat-chat.env" value
-    grep -q '^BOAT_CHAT_AGENT_TOOLS=' "$file" 2>/dev/null || file="$ROOT/config/boat-chat.env"
-    value=$(env_file_value "$file" BOAT_CHAT_AGENT_TOOLS | tr '[:upper:]' '[:lower:]')
+    local text value rc=0
+    text=$(mcp_override_read) || rc=$?
+    case "$rc" in
+        0|3) ;;
+        *) printf off; return 0 ;;
+    esac
+    if grep -q '^BOAT_CHAT_AGENT_TOOLS=' <<<"$text"; then
+        value=$(sed -n 's/^BOAT_CHAT_AGENT_TOOLS=//p' <<<"$text" | tail -n 1)
+        value=${value#\'}; value=${value%\'}; value=${value#\"}; value=${value%\"}
+    else
+        value=$(env_file_value "$ROOT/config/boat-chat.env" BOAT_CHAT_AGENT_TOOLS)
+    fi
+    value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')
     case "$value" in read|propose) printf '%s' "$value" ;; *) printf off ;; esac
 }
 # What an app gets: the stricter of the two settings.
@@ -1717,36 +1749,38 @@ mcp_settle_intent() {
     fi
     rm -f -- "${MCP_SERVE_INTENT:?}"
 }
-# Proof, not a guess: the only listener on port 8791 is on 127.0.0.1 and is a socket the unit's main process holds.
-mcp_listener_ours() {
-    local pid
-    pid=$(systemctl show --property=MainPID --value "$MCP_UNIT" 2>/dev/null </dev/null) || return 1
-    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
-    python3 -I -c '
-import os, sys
-rows = []
-for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-    try:
-        with open(table) as handle:
-            lines = handle.read().split("\n")[1:]
-    except FileNotFoundError:
-        if table.endswith("6"):
-            continue
-        sys.exit(1)
-    for line in lines:
-        fields = line.split()
-        if len(fields) > 9 and fields[3] == "0A" and fields[1].endswith(":2257"):
-            rows.append((fields[1].rsplit(":", 1)[0], fields[9]))
-if len(rows) != 1 or rows[0][0] != "0100007F":
-    sys.exit(1)
-folder = "/proc/%s/fd" % sys.argv[1]
-for name in os.listdir(folder):
-    try:
-        if os.readlink(os.path.join(folder, name)) == "socket:[%s]" % rows[0][1]:
-            sys.exit(0)
-    except FileNotFoundError:
-        pass
-sys.exit(1)' "$pid" 2>/dev/null
+# The port is ours when our socket unit is active and listens exactly where the handler points.
+mcp_socket_held() {
+    systemctl is-active --quiet "$MCP_SOCKET" 2>/dev/null &&
+        [ "$(systemctl show --property=Listen --value "$MCP_SOCKET" 2>/dev/null </dev/null)" = "127.0.0.1:$MCP_PORT (Stream)" ]
+}
+# Keeps the port taken, now and after a boot.
+mcp_hold() {
+    [ -e "$SYSTEMD_DIR/$MCP_SOCKET" ] || return 1
+    systemctl enable "$MCP_SOCKET" >/dev/null 2>&1 || true
+    systemctl start "$MCP_SOCKET" >/dev/null 2>&1 || true
+    mcp_socket_held
+}
+# Stops the adapter and gives the port back, in one step so that no request starts the adapter in between.
+# Only after the handler is confirmed gone.
+mcp_release() {
+    local unit
+    local -a units=()
+    for unit in "$MCP_SOCKET" "$MCP_UNIT"; do
+        if [ -e "$SYSTEMD_DIR/$unit" ] || [ -L "$SYSTEMD_DIR/$unit" ]; then units+=("$unit"); fi
+    done
+    [ "${#units[@]}" -eq 0 ] || systemctl disable --now "${units[@]}" || { echo "Could not stop ${units[*]}." >&2; return 1; }
+}
+# What to tell the owner when the handler could not be confirmed gone.
+mcp_finish_hint() {
+    echo "Finish with: sudo tailscale serve --https=$MCP_PORT off && sudo vesselstackctl agent-mcp disable" >&2
+}
+mcp_hold_and_say() {
+    if mcp_hold; then
+        echo "Port $MCP_PORT on this computer stays held, so no other program can take the address." >&2
+    else
+        echo "WARNING: port $MCP_PORT on this computer is NOT held, and the tailnet may still point at it: another program could receive access keys sent there. Remove the address now." >&2
+    fi
 }
 
 # What tailscale serves on port 8791. $1: our NAME:8791 or "". Prints:
@@ -1828,29 +1862,37 @@ mcp_rename_hint() {
 }
 
 # Removes our recorded handler and nothing else. Without a record no tailscale serve command runs.
-# 0: nothing of ours is published. 1: that could not be confirmed; the record is kept.
+# 0: nothing of ours is published. 1: that could not be confirmed; the record is kept, and MCP_SERVE_UNKNOWN=1
+# when tailscale could not be asked at all.
+MCP_SERVE_UNKNOWN=0
 mcp_unpublish() {
     local name state
+    MCP_SERVE_UNKNOWN=0
     mcp_recorded || return 0
     if ! name=$(mcp_record_read); then
+        MCP_SERVE_UNKNOWN=1
         echo "The record $MCP_SERVE_RECORD cannot be read, so nothing was removed from the tailnet. Check: tailscale serve status" >&2
         return 1
     fi
-    if command -v tailscale >/dev/null 2>&1; then
-        state=$(mcp_serve_state "$name")
-        if [ "$state" = ours ]; then
-            timeout 30 tailscale serve "--https=$MCP_PORT" off </dev/null >/dev/null || true
-            state=$(mcp_serve_state "$name")
-            [ "$state" != ours ] || state=tangled
-        fi
-        case "$state" in
-            free) ;;
-            other) echo "Note: port $MCP_PORT on the tailnet now serves something that is not VesselStack's; it was left as it is." >&2 ;;
-            *) echo "Could not confirm that $name is no longer published on the tailnet (state: $state). Check: tailscale serve status. To remove it by hand: sudo tailscale serve --https=$MCP_PORT off" >&2
-               mcp_rename_hint "$name"
-               return 1 ;;
-        esac
+    if ! command -v tailscale >/dev/null 2>&1; then
+        MCP_SERVE_UNKNOWN=1
+        echo "Tailscale is not installed, so it cannot be told whether $name is still published. If Tailscale is gone for good, run: sudo rm -f $MCP_SERVE_RECORD $MCP_SERVE_INTENT" >&2
+        return 1
     fi
+    state=$(mcp_serve_state "$name")
+    if [ "$state" = ours ]; then
+        timeout 30 tailscale serve "--https=$MCP_PORT" off </dev/null >/dev/null || true
+        state=$(mcp_serve_state "$name")
+        [ "$state" != ours ] || state=tangled
+    fi
+    case "$state" in
+        free) ;;
+        other) echo "Note: port $MCP_PORT on the tailnet now serves something that is not VesselStack's; it was left as it is." >&2 ;;
+        *) [ "$state" != unreadable ] || MCP_SERVE_UNKNOWN=1
+           echo "Could not confirm that $name is no longer published on the tailnet (state: $state). Check: tailscale serve status. To remove it by hand: sudo tailscale serve --https=$MCP_PORT off" >&2
+           mcp_rename_hint "$name"
+           return 1 ;;
+    esac
     rm -f -- "${MCP_SERVE_RECORD:?}" "${MCP_SERVE_INTENT:?}" "${MCP_STORE_DIR:?}/hosts" || return 1
 }
 
@@ -1954,7 +1996,7 @@ elif copy.is_file():
 # Puts back what mcp_enable found. Uses its locals (bash scoping). Signals are ignored meanwhile and every
 # message is allowed to fail: the terminal may be gone.
 mcp_enable_rollback() {
-    local left='' state
+    local left='' state released
     trap '' INT TERM HUP PIPE
     if [ "$tried_publish" -eq 1 ]; then
         state=$(mcp_serve_state "$name:$MCP_PORT")
@@ -1967,12 +2009,8 @@ mcp_enable_rollback() {
             *) left="$left the tailnet handler on port $MCP_PORT (check: tailscale serve status);" ;;
         esac
     fi
-    # The port is held by something else: an address that was already published must not stay.
-    if [ "$unproven" -eq 1 ] && mcp_recorded; then
-        if mcp_unpublish; then old_record='' old_hosts='' old_state=''
-        else left="$left the tailnet address still points at port $MCP_PORT;"; fi
-    fi
-    if [ "$tried_unpublish" -eq 1 ] && [ "$old_state" = ours ] && [ "$(mcp_serve_state "$old_record")" = free ]; then
+    if [ "$tried_unpublish" -eq 1 ] && [ "$old_state" = ours ] && [ "$(mcp_serve_state "$old_record")" = free ] &&
+       mcp_socket_held; then
         timeout 60 tailscale serve --bg "--https=$MCP_PORT" "http://127.0.0.1:$MCP_PORT" </dev/null >/dev/null 2>&1 ||
             left="$left the tailnet address is no longer published;"
     fi
@@ -2008,6 +2046,22 @@ mcp_enable_rollback() {
     if [ "$old_active" -eq 1 ]; then
         systemctl restart "$MCP_UNIT" || left="$left the connected-apps service did not start again;"
     fi
+    # The port last. A handler is published or kept only while the socket holds it.
+    if [ "$old_socket" -eq 0 ]; then
+        released=0
+        if mcp_recorded; then released=1; fi
+        if mcp_unpublish; then
+            systemctl stop "$MCP_SOCKET" >/dev/null 2>&1 || left="$left port $MCP_PORT is still held;"
+            [ "$old_socket_enabled" -eq 1 ] || systemctl disable "$MCP_SOCKET" >/dev/null 2>&1 || true
+            [ "$released" -eq 0 ] ||
+                echo "The tailnet address was removed: port $MCP_PORT was not held for it before." >&2 || true
+        else
+            mcp_hold || true
+            left="$left the tailnet may still point at port $MCP_PORT (run: sudo tailscale serve --https=$MCP_PORT off);"
+        fi
+    elif ! mcp_socket_held && mcp_recorded && ! mcp_unpublish; then
+        left="$left the tailnet may still point at port $MCP_PORT, which is not held;"
+    fi
     if [ -z "$left" ]; then
         if [ "$old_mode" = off ]; then
             echo "Nothing was changed: connected apps are off, as before." >&2 || true
@@ -2042,12 +2096,14 @@ mcp_enable_apply() {
     why="Boat Chat did not open the connection for apps (see: sudo vesselstackctl logs chat)"
     mcp_wait mcp_socket_ready || return 1
     [ "$mcp_interrupted" -eq 0 ] || return 1
+    why="port $MCP_PORT on this computer could not be taken (check: sudo ss -ltnp)"
+    systemctl enable "$MCP_SOCKET" || return 1
+    systemctl start "$MCP_SOCKET" || return 1
+    mcp_socket_held || return 1
     why="the connected-apps service did not start (see: sudo vesselstackctl logs mcp)"
     systemctl enable "$MCP_UNIT" || return 1
     systemctl restart "$MCP_UNIT" || return 1
     mcp_wait mcp_adapter_ready || return 1
-    why="port $MCP_PORT on this computer is not held by the connected-apps service"
-    mcp_wait mcp_listener_ours || { unproven=1; return 1; }
     [ "$mcp_interrupted" -eq 0 ] || return 1
     why="the list of host names could not be written"
     if [ "$local_only" -eq 1 ]; then
@@ -2067,8 +2123,8 @@ mcp_enable_apply() {
         if [ "$old_state" != ours ]; then
             why="the intent to publish could not be written"
             mcp_write_line "$MCP_SERVE_INTENT" 600 '' "$name:$MCP_PORT" || return 1
-            why="port $MCP_PORT on this computer is not held by the connected-apps service"
-            mcp_listener_ours || { unproven=1; return 1; }
+            why="port $MCP_PORT on this computer is not held for the connected-apps service"
+            mcp_socket_held || return 1
             why="tailscale serve failed. In the Tailscale admin console, make sure HTTPS Certificates are enabled for your tailnet"
             tried_publish=1
             timeout 60 tailscale serve --bg "--https=$MCP_PORT" "http://127.0.0.1:$MCP_PORT" </dev/null || return 1
@@ -2085,7 +2141,7 @@ mcp_enable_apply() {
 mcp_enable() {
     local mode=read local_only=0 argument name='' state='' ips='' uids why='' rc=0 address
     local old_mode old_line old_record='' old_hosts='' old_state='' old_active=0 old_enabled=0 old_chat=0
-    local touched=0 tried_publish=0 tried_unpublish=0 mcp_interrupted=0 unproven=0
+    local touched=0 tried_publish=0 tried_unpublish=0 mcp_interrupted=0 old_socket=0 old_socket_enabled=0
     local with_lookups=0 raise_to='' lookups_copy=''
     for argument in "$@"; do
         case "$argument" in
@@ -2097,7 +2153,7 @@ mcp_enable() {
     done
     # Everything below is checked before anything is changed.
     uids=$(sed -n 's/^Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=//p' "$MCP_CHAT_UNIT" 2>/dev/null) || true
-    if [ ! -f "$SYSTEMD_DIR/$MCP_UNIT" ] || [ ! -f "$ROOT/agent-mcp/mcp_admin.py" ] || [ ! -f "$MCP_CHAT_UNIT" ] ||
+    if [ ! -f "$SYSTEMD_DIR/$MCP_UNIT" ] || [ ! -f "$SYSTEMD_DIR/$MCP_SOCKET" ] || [ ! -f "$ROOT/agent-mcp/mcp_admin.py" ] || [ ! -f "$MCP_CHAT_UNIT" ] ||
        [ -L "$MCP_CHAT_UNIT" ] || [ "$(grep -c '^Environment=BOAT_CHAT_AGENT_MCP=' "$MCP_CHAT_UNIT")" != 1 ] ||
        ! [[ $uids =~ ^[0-9]+$ ]] || [ ! -d "$MCP_STORE_DIR" ] || [ -L "$MCP_STORE_DIR" ]; then
         echo "Connected apps are not installed completely. Rerun the installer (sudo vesselstackctl update). Nothing was changed." >&2
@@ -2107,11 +2163,22 @@ mcp_enable() {
         echo "Every connected app still has to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all, then try again. Nothing was changed." >&2
         return 1
     fi
+    if [ "$with_lookups" -eq 1 ]; then
+        rc=0
+        mcp_override_read >/dev/null || rc=$?
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+            echo "Boat Chat's saved settings file ($VESSELSTACK_DATA/boat-chat/boat-chat.env) is not a plain file of its own, so Boat lookups was left alone. Nothing was changed." >&2
+            return 1
+        fi
+        rc=0
+    fi
     old_mode=$(mcp_mode)
     old_line=$(mcp_chat_value)
     ! systemctl is-active --quiet "$MCP_UNIT" 2>/dev/null || old_active=1
     ! systemctl is-active --quiet vesselstack-chat.service 2>/dev/null || old_chat=1
     ! systemctl is-enabled --quiet "$MCP_UNIT" 2>/dev/null || old_enabled=1
+    ! mcp_socket_held || old_socket=1
+    ! systemctl is-enabled --quiet "$MCP_SOCKET" 2>/dev/null || old_socket_enabled=1
     mcp_settle_intent
     if mcp_recorded && ! old_record=$(mcp_record_read); then
         echo "The record $MCP_SERVE_RECORD cannot be read. Check: tailscale serve status. Nothing was changed." >&2
@@ -2120,8 +2187,8 @@ mcp_enable() {
     if [ -f "$MCP_STORE_DIR/hosts" ] && [ ! -L "$MCP_STORE_DIR/hosts" ]; then
         IFS= read -r old_hosts < "$MCP_STORE_DIR/hosts" || true
     fi
-    # Either our own service holds the port or nothing does. An active unit alone says neither.
-    if ! { [ "$old_active" -eq 1 ] && mcp_listener_ours; } && ! mcp_port_free; then
+    # Either our own socket holds the port or nothing does.
+    if [ "$old_socket" -eq 0 ] && ! mcp_port_free; then
         # An address already published would now hand access keys to whatever holds the port.
         if mcp_recorded && mcp_unpublish; then
             echo "The tailnet address was removed; nothing else was changed." >&2
@@ -2190,15 +2257,9 @@ mcp_enable() {
     echo "Turn off with: sudo vesselstackctl agent-mcp disable"
 }
 
-# Off: the adapter stopped, our handler removed, Boat Chat without the socket. Access keys are kept.
-mcp_disable() {
+# No data is served: the mode off in the settings and in Boat Chat's unit, which closes its socket to the adapter.
+mcp_off_everywhere() {
     local failed=0 line
-    # The handler first: once the adapter stops, another program could take the port and be sent access keys.
-    mcp_unpublish || failed=1
-    if [ -e "$SYSTEMD_DIR/$MCP_UNIT" ]; then
-        systemctl disable --now "$MCP_UNIT" || { echo "Could not stop $MCP_UNIT." >&2; failed=1; }
-    fi
-    rm -f -- "${MCP_STORE_DIR:?}/hosts" || failed=1
     if [ "$(mcp_mode)" != off ]; then
         set_env_key "$ENV_FILE" AGENT_MCP_MODE off || { echo "Could not save the setting in $ENV_FILE." >&2; failed=1; }
     fi
@@ -2213,6 +2274,23 @@ mcp_disable() {
             failed=1
         fi
     fi
+    return "$failed"
+}
+
+# Off: our handler removed, then the adapter stopped and the port given back, Boat Chat without the socket.
+# Access keys are kept. A handler that cannot be confirmed gone keeps the port held, and a rerun finishes.
+mcp_disable() {
+    local failed=0 gone=1
+    mcp_unpublish || gone=0
+    mcp_off_everywhere || failed=1
+    rm -f -- "${MCP_STORE_DIR:?}/hosts" || failed=1
+    if [ "$gone" -eq 1 ]; then
+        mcp_release || failed=1
+    else
+        failed=1
+        mcp_hold_and_say
+        mcp_finish_hint
+    fi
     if [ "$failed" -ne 0 ]; then
         echo "Connected apps are not completely off; see the messages above, then run this again." >&2
         return 1
@@ -2222,7 +2300,7 @@ mcp_disable() {
 }
 
 mcp_status() {
-    local json=0 mode lookups service=inactive published=false local_only=false address='' name='' state='' clients='' problem=''
+    local json=0 held=0 mode lookups service=inactive published=false local_only=false address='' name='' state='' clients='' problem=''
     if [ $# -eq 1 ] && [ "$1" = --json ]; then json=1; elif [ $# -ne 0 ]; then usage >&2; return 2; fi
     mode=$(mcp_mode)
     lookups=$(mcp_lookups)
@@ -2252,14 +2330,15 @@ mcp_status() {
             problem="The list of connected apps cannot be used. Run: sudo vesselstackctl agent client revoke --all"
         fi
     fi
-    if [ "$service" = active ] && ! mcp_listener_ours; then
-        problem="Port $MCP_PORT on this computer is not held by the connected-apps service. Run: sudo vesselstackctl agent-mcp disable"
-    elif [ "$published" = true ] && [ "$service" != active ]; then
-        problem="The address is published but the connected-apps service is not running. Run: sudo vesselstackctl agent-mcp disable"
+    ! mcp_socket_held || held=1
+    if mcp_recorded && [ "$held" -eq 0 ]; then
+        problem="The tailnet may point at port $MCP_PORT, which is not held for the connected-apps service: another program could receive access keys. Run: sudo vesselstackctl agent-mcp disable"
+    elif mcp_recorded && [ "$mode" = off ]; then
+        problem="The tailnet address may still be published. Finish with: sudo tailscale serve --https=$MCP_PORT off && sudo vesselstackctl agent-mcp disable"
     fi
     if [ -z "$problem" ]; then
-        if [ "$mode" != off ] && [ "$service" != active ]; then problem="The connected-apps service is not running."
-        elif [ "$mode" = off ] && [ "$published" = true ]; then problem="The tailnet address is still published. Run: sudo vesselstackctl agent-mcp disable"
+        if [ "$mode" != off ] && [ "$held" -eq 0 ]; then problem="Port $MCP_PORT on this computer is not held for the connected-apps service. Run: sudo vesselstackctl agent-mcp enable"
+        elif [ "$mode" != off ] && [ "$service" != active ]; then problem="The connected-apps service is not running. Port $MCP_PORT stays held. See: sudo vesselstackctl logs mcp"
         elif [ "$mode" != off ] && [ "$lookups" = off ]; then problem="Boat lookups is off, so connected apps get nothing. Turn it on under Connect your AI."
         elif [ "$mode" = propose ] && [ "$lookups" = read ]; then problem="Boat lookups is read only, so connected apps cannot propose changes. Change it under Connect your AI."
         fi
@@ -2353,7 +2432,7 @@ EOF
 mcp_restore_prepare() {
     local tree=$1 root=$2 unit="$1$MCP_CHAT_UNIT" uid
     uid=$(id -u "${MCP_USER:-vesselstack-agent}" 2>/dev/null) || uid=''
-    rm -f -- "${tree:?}$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.service
+    rm -f -- "${tree:?}$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.service "${tree:?}$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.socket
     if grep -q '^AGENT_MCP_MODE=' "$tree$root/config/vesselstack.env" 2>/dev/null; then
         set_env_key "$tree$root/config/vesselstack.env" AGENT_MCP_MODE off || return 1
     fi
@@ -2363,43 +2442,72 @@ mcp_restore_prepare() {
         rm -f -- "${unit:?}.tmp"
     fi
 }
-# Before a restore stops anything. A key that cannot be revoked stops the restore; a handler that cannot be
-# removed is reported and stays recorded (its keys are dead).
+# Before a restore stops anything. The handler goes first: the restored system may have no socket unit to hold
+# the port. When that cannot be confirmed no data is served, the port stays held, no key is touched and the
+# restore does not start. Then every key is revoked and the port given back.
 mcp_restore_revoke() {
+    if ! mcp_unpublish; then
+        mcp_off_everywhere || true
+        mcp_hold_and_say
+        mcp_finish_hint
+        echo "Then run the restore again. Nothing was restored." >&2
+        return 1
+    fi
     mcp_revoke_all || return 1
-    mcp_unpublish || echo "WARN the connected-apps tailnet address is still recorded; run: sudo vesselstackctl agent-mcp disable" >&2
+    mcp_release
 }
 # Every part of connected apps goes, so no key can work after a later reinstall. 1: something is left.
+# When tailscale cannot be asked, the keys go first and then the port is given back. When the handler is known to
+# be still there, or the keys cannot be deleted, the socket and its units stay.
+# mcp_delete_folder: 1 when the folder is still there.
+mcp_delete_folder() {
+    rm -rf -- "${1:?}" || true
+    [ ! -e "$1" ] && [ ! -L "$1" ] && return 0
+    echo "ERROR: could not delete $1; delete it by hand, or old access keys may work after a reinstall" >&2
+    return 1
+}
 mcp_uninstall() {
-    local failed=0 path
-    mcp_unpublish || failed=1
-    if [ -e "$SYSTEMD_DIR/$MCP_UNIT" ] || [ -L "$SYSTEMD_DIR/$MCP_UNIT" ]; then
-        systemctl disable --now "$MCP_UNIT" || { echo "ERROR: could not stop and disable $MCP_UNIT" >&2; failed=1; }
-    fi
-    for path in "$MCP_STORE_DIR" "$MCP_STATE_DIR"; do
-        rm -rf -- "${path:?}" || true
-        if [ -e "$path" ] || [ -L "$path" ]; then
-            echo "ERROR: could not delete $path; delete it by hand, or old access keys may work after a reinstall" >&2
-            failed=1
-        fi
-    done
-    rm -f -- "${SYSTEMD_DIR:?}/vesselstack-agent-mcp.service" || failed=1
+    local failed=0 gone=1 deleted=1
+    mcp_unpublish || gone=0
+    mcp_delete_folder "$MCP_STORE_DIR" || { failed=1 deleted=0; }
     if [ -f "$ENV_FILE" ] && mcp_on; then set_env_key "$ENV_FILE" AGENT_MCP_MODE off || failed=1; fi
+    if [ "$gone" -eq 0 ] && [ "$MCP_SERVE_UNKNOWN" -eq 1 ] && [ "$deleted" -eq 1 ]; then
+        echo "WARNING: it cannot be told whether the tailnet still points at port $MCP_PORT. The access keys are deleted, so none works anywhere. When Tailscale works again, check: tailscale serve status" >&2
+        gone=1
+    fi
+    if [ "$gone" -eq 1 ] && [ "$deleted" -eq 1 ]; then
+        # Stopped before its own folder goes, so that the adapter writes nothing back.
+        mcp_release || failed=1
+        mcp_delete_folder "$MCP_STATE_DIR" || failed=1
+        rm -f -- "${SYSTEMD_DIR:?}/$MCP_UNIT" "${SYSTEMD_DIR:?}/$MCP_SOCKET" || failed=1
+    else
+        failed=1
+        mcp_delete_folder "$MCP_STATE_DIR" || true
+        mcp_hold_and_say
+        echo "Finish with: sudo tailscale serve --https=$MCP_PORT off && sudo systemctl disable --now $MCP_SOCKET $MCP_UNIT" >&2
+    fi
     return "$failed"
 }
 check_agent_mcp() {
     local mode
     mode=$(mcp_mode)
     ! mcp_removal_pending || echo "WARN connected AI apps still have to be removed after a passphrase change. Run: sudo vesselstackctl agent client revoke --all" >&2
-    [ "$mode" != off ] || return 0
-    if ! systemctl is-active --quiet "$MCP_UNIT" 2>/dev/null; then
-        echo "WARN connected AI apps are on but their service is not running. See: sudo vesselstackctl agent-mcp status, or turn them off: sudo vesselstackctl agent-mcp disable" >&2
+    if mcp_recorded && ! mcp_socket_held; then
+        echo "WARN the tailnet may point at port $MCP_PORT, which is not held for connected AI apps: another program could receive access keys. Run: sudo vesselstackctl agent-mcp disable" >&2
         return 0
     fi
-    mcp_listener_ours || {
-        echo "WARN port $MCP_PORT is not held by the connected-apps service. Run: sudo vesselstackctl agent-mcp disable" >&2
+    if [ "$mode" = off ]; then
+        ! mcp_recorded || echo "WARN the connected-apps tailnet address may still be published. Finish with: sudo tailscale serve --https=$MCP_PORT off && sudo vesselstackctl agent-mcp disable" >&2
         return 0
-    }
+    fi
+    if ! mcp_socket_held; then
+        echo "WARN port $MCP_PORT is not held for connected AI apps. Run: sudo vesselstackctl agent-mcp enable, or turn them off: sudo vesselstackctl agent-mcp disable" >&2
+        return 0
+    fi
+    if ! systemctl is-active --quiet "$MCP_UNIT" 2>/dev/null; then
+        echo "WARN connected AI apps are on but their service is not running (the port stays held). See: sudo vesselstackctl logs mcp" >&2
+        return 0
+    fi
     echo "OK   connected AI apps ($mode): the service is running"
     [ "$(mcp_lookups)" != off ] || echo "WARN Boat lookups is off, so connected AI apps get nothing" >&2
 }
@@ -6721,7 +6829,7 @@ remote_enable() {
 
 # remote_disable [--purge] [--no-restart]
 remote_disable() {
-    local purge=0 restart=1 argument recorded
+    local purge=0 restart=1 argument recorded mcp_left=0
     for argument in "$@"; do
         case "$argument" in
             --purge) purge=1 ;;
@@ -6742,7 +6850,13 @@ remote_disable() {
     [ ! -f "$ENV_FILE" ] || set_env_key "$ENV_FILE" REMOTE_ACCESS off || true
     [ "$restart" -eq 0 ] || remote_restart_panel
     # 2. Remove only our own serve handler, never other serve/funnel configuration.
-    mcp_unpublish || echo "WARN the connected-apps tailnet address is still recorded; run: sudo vesselstackctl agent-mcp disable" >&2
+    # Uninstall has dealt with connected apps itself by now.
+    if ! mcp_unpublish && [ "${mcp_uninstalling:-0}" -eq 0 ]; then
+        mcp_off_everywhere || true
+        mcp_hold_and_say
+        mcp_finish_hint
+        mcp_left=1
+    fi
     if command -v tailscale >/dev/null 2>&1; then
         tailscale serve "--https=$REMOTE_SERVE_PORT" off || echo "WARN tailscale serve --https=$REMOTE_SERVE_PORT off failed" >&2
         # Only the Node-RED handler, and only when it is enabled or still published.
@@ -6772,6 +6886,10 @@ remote_disable() {
         fi
     fi
     echo "Remote access disabled."
+    if [ "$mcp_left" -ne 0 ]; then
+        echo "Connected apps: their tailnet address could not be confirmed removed; see the messages above." >&2
+        return 1
+    fi
 }
 
 remote_status() {
@@ -8037,7 +8155,7 @@ PY
 # The unit names this CLI manages. Restore removes only these when the restored release
 # does not have them; any other vesselstack-* unit (for example one the owner made) is kept.
 restore_known_units() {
-    printf '%s\n' vesselstack-agent-write.service vesselstack-agent-mcp.service vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service \
+    printf '%s\n' vesselstack-agent-write.service vesselstack-agent-mcp.service vesselstack-agent-mcp.socket vesselstack-firewall.service vesselstack-firewall-early.service vesselstack-homepage-refresh.service vesselstack-resume.service \
         vesselstack-chat.service vesselstack-chat-telegram.service vesselstack-telemetry-indexer.service \
         vesselstack-telemetry-indexer.timer vesselstack-telemetry-sample.service vesselstack-telemetry-sample.timer \
         vesselstack-signalk.service vesselstack-socketcan.service vesselstack-displays-bridge.service \
@@ -8079,6 +8197,7 @@ restore_external_candidates() {
         printf '%s\n' "$SYSTEMD_DIR/multi-user.target.wants/$unit"
         printf '%s\n' "$SYSTEMD_DIR/timers.target.wants/$unit"
     done
+    printf '%s\n' "$SYSTEMD_DIR/sockets.target.wants/vesselstack-agent-mcp.socket"
     for p in "$SYSTEMD_DIR"/vesselstack-*; do
         if [ -f "$p" ] && [ ! -L "$p" ]; then printf '%s\n' "$p"; fi
     done
@@ -8286,6 +8405,7 @@ restore_unit_label() {
         vesselstack-signalk-token.service) printf 'Signal K token check job' ;;
         vesselstack-agent-write.service) printf 'approved changes' ;;
         vesselstack-agent-mcp.service) printf 'connected AI apps' ;;
+        vesselstack-agent-mcp.socket) printf 'connected AI apps port' ;;
         vesselstack-chat.service) printf 'Boat Chat' ;;
         vesselstack-chat-telegram.service) printf 'Boat Chat on Telegram' ;;
         vesselstack-displays-bridge.service) printf 'displays' ;;
@@ -8310,7 +8430,7 @@ restore_sync_system_files() {
     known=$(restore_known_units) || return 1
     helpers=$(restore_helper_map) || return 1
     : > "$journal/removed-units" || return 1
-    for link in "$SYSTEMD_DIR"/*.wants/vesselstack-agent-write.service "$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.service; do
+    for link in "$SYSTEMD_DIR"/*.wants/vesselstack-agent-write.service "$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.service "$SYSTEMD_DIR"/*.wants/vesselstack-agent-mcp.socket; do
         [ -L "$link" ] || continue
         restore_journal_has_path "$journal" "$link" || return 1
         rm -f -- "$link" || return 1
@@ -11561,7 +11681,7 @@ uninstall_stack() {
     fi
     # The access keys go with or without --purge-data: their folders are checked before anything is removed.
     uninstall_purge_guard "$MCP_STORE_DIR" "$MCP_STATE_DIR" || exit 1
-    local mcp_failed=0
+    local mcp_failed=0 mcp_uninstalling=1
     # Before anything is removed, while Home Assistant is up: no heater automation is left behind.
     if ! agent_write_remove heaters; then
         echo "Uninstall stopped: a heater automation could not be removed with its heater off. Nothing was removed." >&2

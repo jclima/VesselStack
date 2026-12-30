@@ -946,7 +946,7 @@ Connected AI apps, command line (run with `sudo vesselstackctl`):
 |---|---|
 | `agent-mcp status [--json]` | Mode, Boat lookups, what apps get, service, address and each app's key. Takes no lifecycle lock and never prints a key |
 | `agent-mcp enable [--propose] [--local]` | Turns it on (read-only unless `--propose`), publishes on the tailnet unless `--local`. Run again to switch. Exit 1 refused or failed |
-| `agent-mcp disable` | Turns it off and removes the recorded tailnet handler. Keys are kept |
+| `agent-mcp disable` | Removes the recorded tailnet handler, then turns it off and gives port 8791 back. Keys are kept. If the handler cannot be confirmed gone the port stays held and it exits 1; run it again |
 | `agent client add NAME [--days 30\|90\|365] [--json]` | Makes a key (default 90 days), shown once. Refused with code `off` while off |
 | `agent client list [--json]`, `agent client revoke ID\|NAME\|--all [--json]` | Shows or removes keys. Exit 0 done, 1 refused, 2 usage, 3 store damaged, 4 not root or account missing |
 

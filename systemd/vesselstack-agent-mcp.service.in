@@ -1,8 +1,10 @@
 [Unit]
 Description=VesselStack connection for the owner's own AI app
-After=network.target vesselstack-chat.service boot-vesselstack-restore.service
-# A tree without the adapter, after a downgrade, skips the unit instead of restarting it for ever.
-ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py
+After=network.target vesselstack-chat.service boot-vesselstack-restore.service vesselstack-agent-mcp.socket
+Requires=vesselstack-agent-mcp.socket
+# Never a start limit: a socket whose service hits one is closed, which frees the port. Every failure waits
+# RestartSec instead, so there is no condition or exit status here that would skip that wait.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -14,8 +16,6 @@ Environment=AGENT_MCP_CHAT_UID=@CHAT_UID@
 ExecStart=/usr/bin/python3 -B @VESSELSTACK_ROOT@/agent-mcp/server.py
 Restart=on-failure
 RestartSec=10
-# 2: the configuration is wrong, and trying again cannot help.
-RestartPreventExitStatus=2
 StateDirectory=vesselstack-agent-mcp
 StateDirectoryMode=0700
 NoNewPrivileges=true
@@ -25,8 +25,9 @@ ProtectSystem=strict
 ProtectHome=true
 InaccessiblePaths=-@VESSELSTACK_ROOT@/config -@VESSELSTACK_DATA@ -/run/vesselstack-agent-write -/var/lib/vesselstack-agent-write -/var/lib/vesselstack/agent-write
 CapabilityBoundingSet=
-# The server listens on 127.0.0.1 and has no setting for another address; this also drops other traffic.
-RestrictAddressFamilies=AF_UNIX AF_INET
+# The listening socket is handed over by vesselstack-agent-mcp.socket. The adapter may create Unix sockets only, so
+# it cannot open a TCP connection to anything.
+RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
 IPAddressAllow=localhost
 RestrictNamespaces=true

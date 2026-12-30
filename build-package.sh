@@ -68,7 +68,7 @@ for required_runtime in \
     boat-chat/agent_tools.py boat-chat/agent_loop.py boat-chat/agent_write_client.py boat-chat/agent_destination.py boat-chat/maintenance.py boat-chat/model_catalog.json boat-chat/knowledge/agent_tools.md \
     control-panel/agent_changes.py systemd/vesselstack-agent-write.service.in agent-write/server.py agent-write/aw_admin.py agent-write/aw_canonical.py agent-write/aw_card.py agent-write/aw_guard.py \
     agent-write/aw_ha.py agent-write/aw_heaters.py agent-write/aw_server.py agent-write/aw_service.py agent-write/aw_store.py agent-write/aw_template.py \
-    boat-chat/agent_tools_socket.py systemd/vesselstack-agent-mcp.service.in agent-mcp/server.py agent-mcp/mcp_admin.py agent-mcp/mcp_clients.py \
+    boat-chat/agent_tools_socket.py systemd/vesselstack-agent-mcp.service.in systemd/vesselstack-agent-mcp.socket.in agent-mcp/server.py agent-mcp/mcp_admin.py agent-mcp/mcp_clients.py \
     agent-mcp/mcp_http.py agent-mcp/mcp_protocol.py agent-mcp/mcp_tools_client.py \
     common/container_inventory.py \
     templates/boat-profile.example.json templates/compose.mqtt-tls.yml templates/compose.homeassistant-bluetooth.yml templates/compose.homeassistant-bluetooth-recovery.yml templates/compose.signalk-bluetooth.yml \

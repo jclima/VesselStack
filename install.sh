@@ -3222,6 +3222,11 @@ sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
     -e "s|@CHAT_UID@|$VESSELSTACK_UID|g" \
     "$SCRIPT_DIR/systemd/vesselstack-agent-mcp.service.in" > "$SYSTEMD_DIR/vesselstack-agent-mcp.service"
 chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-mcp.service"
+# The port the adapter is handed. Never stopped or restarted here: the port stays held through a reinstall, also
+# while a tailnet address points at it.
+sed -e "s|@VESSELSTACK_ROOT@|$VESSELSTACK_ROOT|g" \
+    "$SCRIPT_DIR/systemd/vesselstack-agent-mcp.socket.in" > "$SYSTEMD_DIR/vesselstack-agent-mcp.socket"
+chmod 0644 "$SYSTEMD_DIR/vesselstack-agent-mcp.socket"
 # END agent-mcp unit
 
 sed -e "s|@VESSELSTACK_USER@|$VESSELSTACK_USER|g" \
@@ -3784,7 +3789,8 @@ if [ "$START" -eq 1 ]; then
     fi
     agent_write_was_active=0
     systemctl restart vesselstack-chat.service
-    # Only an adapter the owner already runs, so that it runs the new code.
+    # Only an adapter the owner already runs, so that it runs the new code. One that stopped while its code was
+    # being replaced is started by the next request.
     systemctl try-restart vesselstack-agent-mcp.service ||
         echo "WARN: could not restart the connected-apps service; run: sudo systemctl restart vesselstack-agent-mcp" >&2
     if [ "$TELEGRAM_ENABLE" = true ]; then

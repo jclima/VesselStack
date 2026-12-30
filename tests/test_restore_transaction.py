@@ -1875,7 +1875,8 @@ systemctl() {
 if restore_load_writer_units; then printf 'accepted:%s\n' "${restore_writer_list[*]}"; else echo refused; fi
 '''
         expected = [
-            "vesselstack-agent-write.service", "vesselstack-agent-mcp.service", "vesselstack-homepage-refresh.service",
+            "vesselstack-agent-write.service", "vesselstack-agent-mcp.service", "vesselstack-agent-mcp.socket",
+            "vesselstack-homepage-refresh.service",
             "vesselstack-resume.service",
             "vesselstack-chat.service", "vesselstack-chat-telegram.service",
             "vesselstack-telemetry-indexer.service", "vesselstack-telemetry-indexer.timer",

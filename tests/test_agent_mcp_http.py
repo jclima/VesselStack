@@ -536,6 +536,60 @@ class AuditTests(Case):
         self.assertIsNotNone(self.admin.list()[0]["last_used"])
 
 
+class HandedSocketTests(unittest.TestCase):
+    """The adapter takes the one socket systemd hands it and nothing else."""
+
+    def listening(self, family=socket.AF_INET, kind=socket.SOCK_STREAM, listen=True, address="127.0.0.1"):
+        made = socket.socket(family, kind)
+        self.addCleanup(made.close)
+        made.bind((address, 0))
+        if listen:
+            made.listen(1)
+        return made
+
+    def env(self, **changes):
+        return dict({"LISTEN_PID": str(os.getpid()), "LISTEN_FDS": "1"}, **changes)
+
+    def take(self, made, env=None, port=None):
+        return entry.inherited(self.env() if env is None else env, made.getsockname()[1] if port is None else port,
+                               fd=os.dup(made.fileno()))
+
+    def test_the_right_socket_is_taken(self):
+        made = self.listening()
+        taken = self.take(made)
+        self.addCleanup(taken.close)
+        self.assertEqual(made.getsockname(), taken.getsockname())
+        self.assertFalse(taken.get_inheritable())
+
+    def test_anything_else_is_refused(self):
+        made = self.listening()
+        for env in ({}, self.env(LISTEN_PID="1"), self.env(LISTEN_FDS="2"), self.env(LISTEN_FDS="0")):
+            with self.assertRaises(entry.ConfigError):
+                self.take(made, env=env)
+        wrong = [(made, made.getsockname()[1] + 1), (self.listening(listen=False), None),
+                 (self.listening(address="0.0.0.0"), None), (self.listening(kind=socket.SOCK_DGRAM, listen=False), None)]
+        for other, port in wrong:
+            with self.subTest(other=other.getsockname()), self.assertRaises(entry.ConfigError):
+                self.take(other, port=port)
+        with tempfile.TemporaryFile() as handle, self.assertRaises(entry.ConfigError):
+            entry.inherited(self.env(), 8791, fd=os.dup(handle.fileno()))
+
+    def test_without_a_handed_socket_the_adapter_does_not_bind(self):
+        with self.assertRaises(entry.ConfigError):
+            entry.build({"AGENT_MCP_CHAT_UID": "1000", "AGENT_MCP_DIR": tempfile.gettempdir(),
+                         "STATE_DIRECTORY": tempfile.gettempdir()})
+
+    def test_a_closed_adapter_leaves_the_handed_socket_listening(self):
+        """What keeps the port across a restart: closing the adapter's copy does not stop the listener."""
+        made = self.listening()
+        taken = self.take(made)
+        server = mcp_http.Server(mock.Mock(owner_uids=frozenset()), mock.Mock(), "/nonexistent", tempfile.gettempdir(),
+                                 port=made.getsockname()[1], listener=taken)
+        server.open()
+        server.close()
+        socket.create_connection(made.getsockname(), timeout=2).close()
+
+
 class ProcessTests(unittest.TestCase):
     def test_settings_that_do_not_allow_a_start(self):
         for env in ({}, {"AGENT_MCP_CHAT_UID": "x"}, {"AGENT_MCP_CHAT_UID": "0"},
@@ -546,7 +600,7 @@ class ProcessTests(unittest.TestCase):
     def test_the_process_starts_stops_and_exits(self):
         directory = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, directory)
-        env = {"PATH": os.environ["PATH"], "AGENT_MCP_CHAT_UID": "1000", "AGENT_MCP_PORT": "0",
+        env = {"PATH": os.environ["PATH"], "AGENT_MCP_CHAT_UID": "1000", "AGENT_MCP_PORT": "0", "AGENT_MCP_TEST_BIND": "1",
                "AGENT_MCP_DIR": directory, "STATE_DIRECTORY": directory, "PYTHONDONTWRITEBYTECODE": "1"}
         script = str(ROOT / "agent-mcp" / "server.py")
         process = subprocess.Popen([sys.executable, script], env=env, stderr=subprocess.PIPE, text=True)

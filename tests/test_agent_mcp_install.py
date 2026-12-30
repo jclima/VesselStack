@@ -19,6 +19,7 @@ import port_probe
 
 INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
 UNIT = (ROOT / "systemd" / "vesselstack-agent-mcp.service.in").read_text(encoding="utf-8")
+SOCKET = (ROOT / "systemd" / "vesselstack-agent-mcp.socket.in").read_text(encoding="utf-8")
 CHAT_UNIT = (ROOT / "systemd" / "vesselstack-chat.service.in").read_text(encoding="utf-8")
 
 
@@ -78,6 +79,8 @@ class Installed(unittest.TestCase):
         self.assertIn("Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=990\n", chat)
         self.assertIn("Environment=AGENT_MCP_CHAT_UID=1001\n", adapter)
         self.assertIn("ExecStart=/usr/bin/python3 -B %s/agent-mcp/server.py\n" % self.root, adapter)
+        socket_unit = (self.dir / "units" / "vesselstack-agent-mcp.socket").read_text()
+        self.assertIsNone(re.search(r"@[A-Z_]+@", socket_unit), socket_unit)
 
     def test_a_missing_account_still_renders_a_chat_unit_that_admits_nobody(self):
         adapter, chat = self.render(account="id() { return 1; }\n")
@@ -101,6 +104,9 @@ class Installed(unittest.TestCase):
         self.assertIn("Environment=BOAT_CHAT_AGENT_MCP=propose\n", chat)
         self.assertEqual("fictional list", (store / "clients.json").read_text())
         self.assertEqual("boat.example.ts.net\n", (store / "hosts").read_text())
+
+    def test_the_installer_never_touches_the_socket(self):
+        self.assertNotRegex(INSTALL, r"systemctl[^\n]*vesselstack-agent-mcp\.socket")
 
     def test_the_installer_never_enables_or_starts_the_adapter(self):
         commands = "\n".join(line for line in INSTALL.splitlines() if 'echo "' not in line)
@@ -127,10 +133,9 @@ class Installed(unittest.TestCase):
         for wanted in ("User=vesselstack-agent", "Group=vesselstack-agent", "NoNewPrivileges=true",
                        "PrivateTmp=true", "PrivateDevices=true", "ProtectSystem=strict", "ProtectHome=true",
                        "CapabilityBoundingSet=", "IPAddressDeny=any", "IPAddressAllow=localhost",
-                       "RestrictAddressFamilies=AF_UNIX AF_INET", "TasksMax=32", "Restart=on-failure",
+                       "RestrictAddressFamilies=AF_UNIX", "TasksMax=32", "Restart=on-failure",
                        "UMask=0077", "MemoryHigh=64M", "MemoryMax=96M", "StateDirectory=vesselstack-agent-mcp",
-                       "WorkingDirectory=@VESSELSTACK_ROOT@",
-                       "ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py"):
+                       "WorkingDirectory=@VESSELSTACK_ROOT@"):
             self.assertIn(wanted, lines)
         hidden, = [line for line in lines if line.startswith("InaccessiblePaths=")]
         self.assertEqual({"-@VESSELSTACK_ROOT@/config", "-@VESSELSTACK_DATA@", "-/run/vesselstack-agent-write",
@@ -194,14 +199,40 @@ class Ports(unittest.TestCase):
         self.assertIn('\nAGENT_MCP_MODE="off"\n', (ROOT / "vesselstack.example.env").read_text())
 
 
-class RestartTests(unittest.TestCase):
-    def test_only_a_configuration_error_stops_the_restarts(self):
-        root = Path(__file__).resolve().parents[1]
-        self.assertIn("\nRestartPreventExitStatus=2\n",
-                      (root / "systemd" / "vesselstack-agent-mcp.service.in").read_text())
-        source = (root / "agent-mcp" / "server.py").read_text()
-        self.assertRegex(source, r"except ConfigError[^\n]*\n[^\n]*\n\s*return 2\n\s*except OSError")
-        self.assertRegex(source, r"type\(error\).__name__\)\n\s*return 1\n")
+class SocketUnit(unittest.TestCase):
+    """What keeps port 8791 taken.  A start or trigger limit, or a failure that is not waited out, would close
+    the socket or spin."""
+
+    def test_the_socket_holds_the_loopback_port(self):
+        lines = SOCKET.splitlines()
+        for wanted in ("ListenStream=127.0.0.1:8791", "Accept=no", "TriggerLimitIntervalSec=0",
+                       "Before=tailscaled.service", "WantedBy=sockets.target",
+                       "ConditionPathExists=@VESSELSTACK_ROOT@/agent-mcp/server.py"):
+            self.assertIn(wanted, lines)
+        for unwanted in ("FreeBind", "ReusePort"):
+            self.assertNotIn(unwanted + "=", SOCKET)
+
+    def test_every_failure_of_the_service_waits_and_none_reaches_a_limit(self):
+        lines = UNIT.splitlines()
+        for wanted in ("StartLimitIntervalSec=0", "Restart=on-failure", "RestartSec=10",
+                       "Requires=vesselstack-agent-mcp.socket", "RestrictAddressFamilies=AF_UNIX"):
+            self.assertIn(wanted, lines)
+        for skipped in ("ConditionPathExists=", "RestartPreventExitStatus="):
+            self.assertNotIn("\n" + skipped, UNIT)
+        self.assertRegex((ROOT / "agent-mcp" / "server.py").read_text(), r"type\(error\).__name__\)\n\s*return 1\n")
+
+    def test_our_socket_is_not_a_conflict_and_another_holder_is(self):
+        row = port_plan.endpoints({"AGENT_MCP_MODE": "read"})
+        row = [item for item in row if item["service"] == "agent-mcp"]
+        held = ["ActiveState=active", "Listen=127.0.0.1:8791 (Stream)"]
+        listeners = [("127.0.0.1", 8791, "systemd", "0::/init.scope", "")]
+        for shown, expected in ((held, 0), (["ActiveState=inactive", held[1]], 1),
+                                (["ActiveState=active", "Listen=127.0.0.1:9 (Stream)"], 1)):
+            with self.subTest(shown=shown), mock.patch.object(port_probe, "_listeners", return_value=listeners), \
+                    mock.patch.object(port_probe, "_docker_list", return_value=[]), \
+                    mock.patch.object(port_probe, "_lines", return_value=shown):
+                self.assertEqual(expected, len(port_probe.inspect_ports(row, Path("/opt/vesselstack"))))
+
 
 if __name__ == "__main__":
     unittest.main()

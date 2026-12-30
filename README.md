@@ -896,7 +896,9 @@ sudo vesselstackctl agent-mcp disable
   Desktop, ChatGPT and websites are not supported. Keep the app's permission prompts on. A proposal expires after
   15 minutes and is approved on the boat, not from away.
 - **Saved settings are not followed through links.** A failed `enable --with-lookups` puts Boat Chat's saved settings
-  back without following a link its service account may have planted; if it cannot, it says so.
+  back without following a link its service account may have planted; if it cannot, it says so. Reading and writing
+  that file refuses a link, a second hard link and anything but a plain file, and never waits on a FIFO;
+  `enable --with-lookups` then changes nothing.
 - **Turning Boat lookups on for apps.** No AI service needs to be saved. `agent-mcp enable --with-lookups`, or the
   unticked box **Also turn on Boat lookups** shown when lookups are too low, raises the setting to what you asked for
   through the normal settings path. It records agreement for no AI service, so Boat Chat's own hosted AI stays
@@ -911,20 +913,29 @@ sudo vesselstackctl agent-mcp disable
   If anything else already uses port 8791, `enable` refuses. Only the handler VesselStack recorded in
   `/var/lib/vesselstack/agent-mcp-serve` is ever removed. A failed or interrupted `enable` puts the earlier state back
   and says what is left if it cannot, including a Boat Chat that was not running before.
-- **Proof of the port.** `enable` publishes only while the single listener on port 8791 is the adapter's own socket
-  (checked after the restart and again just before `tailscale serve`); otherwise it undoes and refuses, and removes an
-  address it had already published. `status` and `doctor` report a foreign or stopped listener and name
-  `agent-mcp disable`. **Limit:** while the address is published and the adapter is down, another program on the boat
-  computer could take the port and receive keys. `disable`, uninstall and restore remove the address first;
-  `vesselstackctl stop` leaves it, so use `agent-mcp disable` for a long stop.
+- **The port is never free while the address is published.** systemd holds `127.0.0.1:8791`
+  (`vesselstack-agent-mcp.socket`) and hands it to the adapter, which may create Unix sockets only and so cannot
+  open a TCP connection to anything. A crashed, restarting or stopped adapter leaves the port held: a client waits
+  or times out and never reaches another program. Neither unit has a start or trigger limit, because hitting one
+  would close the socket; a failing adapter is retried every 10 seconds. The socket starts before `tailscaled`.
+- **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet handler and
+  confirm it is gone before the port is given back. If that cannot be confirmed the port stays held, the mode is
+  off everywhere, no key is changed, the command exits non-zero and names what to run:
+  `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`. A restore then does not start.
+  If Tailscale has been removed altogether, `disable` says which record file to delete first. Uninstall deletes the
+  keys first: if Tailscale cannot be asked it warns and gives the port back (the keys work nowhere), and if the
+  handler is known to be still there it keeps the two units, holds the port and prints the finishing command.
+- **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
+  A failed `enable` never publishes or keeps an address the socket does not hold.
 - **Interrupted publishing and renames.** The intent is recorded before `tailscale serve`, so `disable` or `enable`
   can finish after a power cut. After a tailnet rename, `enable` removes the old handler and publishes the new name.
   If Tailscale will not remove it: rename the machine back in the Tailscale admin console, run
   `sudo vesselstackctl agent-mcp disable`, then rename again. This was tested with a stand-in, not a real rename.
 - **Restore** also writes this computer's adapter account number into Boat Chat's unit, not the backup's.
 - **Stops and backups.** `stop`, `restart` and backups stop the service with Boat Chat and bring it back, and a
-  backup leaves a service that was not running stopped. After `remote disable`, or a restore that rolled back, the
-  mode stays on without a tailnet address: `status` then shows it as local only.
+  backup leaves a service that was not running stopped. The socket stays up, so a request made meanwhile starts the
+  adapter again; with Boat Chat stopped it can only answer with an error. After `remote disable`, or a restore that
+  rolled back, the mode stays on without a tailnet address: `status` then shows it as local only.
 - **When keys stop working.** `access strict`, any change or removal of the Control Panel passphrase or boat code
   (the panel, `passphrase set|set-hash|clear|generate`, `access`), a restore (which also leaves connected apps off)
   and uninstall remove the keys. `remote disable` removes the tailnet address. Backups never hold keys.
@@ -940,10 +951,10 @@ sudo vesselstackctl agent-mcp disable
   folder, and exits non-zero if something could not be removed. `agent client` commands do not follow a symlinked
   store either.
 - **What is installed.** The adapter (`agent-mcp/`, MCP over HTTP on `127.0.0.1:8791` only), its systemd unit
-  `vesselstack-agent-mcp.service`, not enabled and not started, its own account `vesselstack-agent` with no other
+  `vesselstack-agent-mcp.service` and `vesselstack-agent-mcp.socket`, not enabled and not started, its own account `vesselstack-agent` with no other
   group, and the root-owned folder `/var/lib/vesselstack-agent-mcp-clients` for the list of connected apps. Nothing new is downloaded.
 - **Switch.** `AGENT_MCP_MODE` is `off` until `agent-mcp enable`. The installer keeps the installed value, ignores the one in its input file,
-  and never enables the unit. It removes the unit's socket settings from `config/boat-chat.env`, which would
+  and never enables, stops or restarts the socket, so a reinstall keeps the port held. It removes the unit's socket settings from `config/boat-chat.env`, which would
   otherwise override them. A reinstall or update keeps the mode, the list of apps and the host names.
 - **Privacy and limits.** Boat lookups use the same privacy filter as a hosted AI service and never exceed the Boat
   lookups setting: the stricter of the two is checked on every request, so **Read** there means no proposals.
@@ -957,19 +968,18 @@ sudo vesselstackctl agent-mcp disable
   Lookups wait a few seconds for a free place. A request body may be chunked (64 KiB, no trailers). Protocol
   versions `2025-11-25` and `2025-06-18` are offered. Connected apps use the change service one request at a
   time, and their slow sources do not pause Boat Chat's own lookups. Two lookups run at once, so several
-  asked together succeed only while each takes about 2 seconds or less. The unit does not restart after a
-  configuration error; it does after other start failures.
+  asked together succeed only while each takes about 2 seconds or less.
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
   running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps),
   `-k test_agent_tools_socket` and `node tests/test_control_panel_ui.cjs`, and
   `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network (it includes the Control
   Panel routes against the real controller). It uses the real
   controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet. `tests/test-agent-mcp-linux.sh` runs the adapter, Boat
-  Chat and the change service under separate accounts with a stand-in Home Assistant and Signal K. CI runs both; the
-  unit's hardening has not been tried under a real systemd.
+  Chat and the change service under separate accounts with a stand-in Home Assistant and Signal K. CI runs both.
+  The unit's hardening and the socket have not been tried under a real systemd.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
   remove the handler with `sudo tailscale serve --https=8791 off` and the service with
-  `sudo systemctl disable --now vesselstack-agent-mcp`.
+  `sudo systemctl disable --now vesselstack-agent-mcp.socket vesselstack-agent-mcp.service`.
 
 ## What it looks like
 
