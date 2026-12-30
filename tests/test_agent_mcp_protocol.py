@@ -63,7 +63,7 @@ class Case(unittest.TestCase):
 class HandshakeTests(Case):
     def test_version_negotiation(self):
         for asked, given in (("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"),
-                             ("2025-03-26", "2025-03-26"), ("2024-11-05", "2025-11-25"),
+                             ("2025-03-26", "2025-11-25"), ("2024-11-05", "2025-11-25"),
                              ("2099-01-01", "2025-11-25"), (None, "2025-11-25")):
             result = self.rpc("initialize", {"protocolVersion": asked}, version=None)["result"]
             self.assertEqual(result["protocolVersion"], given)

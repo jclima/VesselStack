@@ -888,6 +888,10 @@ Panel switch that turns it on, makes a client token or publishes it on your tail
   boat's clock was set wrong, removing all connected apps clears that.
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
+- **Limits.** Connections that have not signed in are capped apart, and the oldest makes way for a new one.
+  Lookups wait a few seconds for a free place. A request body may be chunked (64 KiB, no trailers). Protocol
+  versions `2025-11-25` and `2025-06-18` are offered. Connected apps use the change service one request at a
+  time, and their slow sources do not pause Boat Chat's own lookups.
 - **Verify.** `systemctl is-enabled vesselstack-agent-mcp` reports `disabled`. In a checkout, run
   `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`.
 - **Roll back.** Nothing to turn off. An older installer leaves the unit and `agent-mcp/` in place, still not

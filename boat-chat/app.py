@@ -8981,9 +8981,11 @@ AGENT_SEED_SECONDS = 8
 AGENT_SEED_PAUSE_SECONDS = 60  # a source that timed out is not asked again for this long
 _AGENT_SEED_MAX_READS = 8  # per source, running at once
 _AGENT_SEED_LOCK = threading.Lock()
+# Connected apps and Boat Chat are remembered apart: a slow read for one does not pause the other.
+_AGENT_SEED_FOR: contextvars.ContextVar[str] = contextvars.ContextVar("boat_chat_agent_seed_for", default="chat")
 # Only timeouts are remembered.  Nothing read from a source is ever kept between questions.
-_AGENT_SEED_TIMED_OUT: dict[tuple[str, str], float] = {}
-_AGENT_SEED_READERS: dict[tuple[str, str], list[tuple[threading.Thread, float]]] = {}
+_AGENT_SEED_TIMED_OUT: dict[tuple[str, ...], float] = {}
+_AGENT_SEED_READERS: dict[tuple[str, ...], list[tuple[threading.Thread, float]]] = {}
 
 
 def _agent_seed_forget() -> None:
@@ -9013,7 +9015,8 @@ def _agent_seed_reads(reads: dict[tuple[str, str], Any]) -> dict[str, Any]:
         box.append((value, error))
 
     with _AGENT_SEED_LOCK:
-        for key, read in reads.items():
+        for source, read in reads.items():
+            key = (_AGENT_SEED_FOR.get(), *source)
             alive = [item for item in _AGENT_SEED_READERS.get(key, []) if item[0].is_alive()]
             _AGENT_SEED_READERS[key] = alive
             paused = started - _AGENT_SEED_TIMED_OUT.get(key, float("-inf")) < AGENT_SEED_PAUSE_SECONDS
@@ -9022,16 +9025,16 @@ def _agent_seed_reads(reads: dict[tuple[str, str], Any]) -> dict[str, Any]:
                 continue
             box: list = []
             thread = threading.Thread(target=contextvars.copy_context().run, args=(work, read, box),
-                                      name=f"privacy-read-{key[0]}", daemon=True)
+                                      name=f"privacy-read-{source[0]}", daemon=True)
             alive.append((thread, end))
-            running.append((key, thread, box))
+            running.append((source, key, thread, box))
             thread.start()
     answered: dict[str, Any] = {}
-    for key, thread, box in running:
+    for source, key, thread, box in running:
         thread.join(max(0.0, end - time.monotonic()))
         value, error = box[0] if box else (None, "no answer")
         if box and error is None:
-            answered[key[0]] = value
+            answered[source[0]] = value
         # Remember timeouts only: the source said so, or it gave nothing in a full-length wait.
         elif "timed out" in str(error).lower() or not box and limit >= slow:
             with _AGENT_SEED_LOCK:
@@ -10998,7 +11001,7 @@ def _agent_outside_scope(aliases: dict[str, str], proposals: list | None, deadli
         # One equipment profile for the call.  The seed scope starts an empty alias map, so the client's goes in after.
         with profile_runtime.scope(), _agent_seed_scope():
             tokens = [(variable, variable.set(value)) for variable, value in (
-                (_AGENT_ALIASES, aliases), (_AGENT_PROPOSALS, proposals), (_AGENT_OWNER_TEXTS, []))]
+                (_AGENT_SEED_FOR, "app"), (_AGENT_ALIASES, aliases), (_AGENT_PROPOSALS, proposals), (_AGENT_OWNER_TEXTS, []))]
             try:
                 yield
             finally:

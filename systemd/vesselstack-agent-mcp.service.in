@@ -14,6 +14,8 @@ Environment=AGENT_MCP_CHAT_UID=@CHAT_UID@
 ExecStart=/usr/bin/python3 -B @VESSELSTACK_ROOT@/agent-mcp/server.py
 Restart=on-failure
 RestartSec=10
+# 2: the configuration is wrong, and trying again cannot help.
+RestartPreventExitStatus=2
 StateDirectory=vesselstack-agent-mcp
 StateDirectoryMode=0700
 NoNewPrivileges=true

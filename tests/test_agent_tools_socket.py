@@ -266,6 +266,46 @@ class ServiceTests(Fake):
         self.assertNotIn("sk-example", str(self.logged.call_args_list))
 
 
+class WaitingTests(Fake):
+    def together(self, service, names):
+        found = []
+        threads = [threading.Thread(target=lambda name=name: found.append(service.answer(call(name)))) for name in names]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        return found
+
+    def test_five_simultaneous_reads_wait_for_a_place_and_all_succeed(self):
+        self.register("slow", lambda args, caller: time.sleep(0.5) or {"summary": "ok"})
+        found = self.together(self.service(), ["slow"] * 5)
+        self.assertEqual([True] * 5, [answer["ok"] for answer in found], found)
+
+    def test_the_wait_comes_out_of_the_call_budget(self):
+        self.register("slow", lambda args, caller: time.sleep(0.5) or {"summary": "ok"})
+        started = time.monotonic()
+        found = self.together(self.service(call_seconds=0.7), ["slow"] * 4)
+        self.assertEqual(2, sum(answer["ok"] for answer in found))
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_connected_apps_use_the_write_service_one_at_a_time(self):
+        running, most = [], []
+
+        def write(args=None, caller=None):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.2)
+            running.pop()
+            return {"summary": "ok"}
+
+        self.register("proposal_status", write)
+        self.register("propose_thing", write, read_only=False)
+        service = self.service("propose", can_write=lambda: bool(write()))
+        found = self.together(service, ["proposal_status", "propose_thing", "proposal_status", "t"])
+        self.assertEqual([True] * 4, [answer["ok"] for answer in found], found)
+        self.assertEqual(1, max(most))
+
+
 class AliasTests(unittest.TestCase):
     def test_numbers_are_never_reused_and_clients_are_apart(self):
         now = [0.0]

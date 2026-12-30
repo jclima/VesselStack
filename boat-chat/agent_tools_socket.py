@@ -34,8 +34,9 @@ MAX_RESPONSE = 262144  # the response line, with its newline
 READ_TIMEOUT = 10.0
 WRITE_TIMEOUT = 10.0
 CALL_SECONDS = 30.0
-MAX_CONNECTIONS = 8
+MAX_CONNECTIONS = 16
 MAX_CALLS = 2  # running at once; separate from the chat's own limit
+SLOT_WAIT = 4.0  # how long a call waits for a place; it comes out of CALL_SECONDS
 MAX_ABANDONED = 4  # lookups past their deadline that may still be running before new ones are refused
 CALLS_PER_MINUTE = 60
 PROPOSAL_LIMITS = ((15 * 60, 3), (60 * 60, 6))  # (seconds, proposals), for all clients together
@@ -247,6 +248,8 @@ class Service:
         self.proposals = Window(PROPOSAL_LIMITS, clock)
         self._clock = clock
         self._slots = threading.BoundedSemaphore(MAX_CALLS)
+        # The write service admits few connections, and Boat Chat needs one: connected apps use one at a time.
+        self._writing = threading.Lock()
         self._lock = threading.Lock()
         self._health_lock = threading.Lock()  # apart: a slow write service must not hold up lookups
         self._abandoned: list[threading.Thread] = []
@@ -285,12 +288,17 @@ class Service:
             return False
         with self._health_lock:
             now = self._clock()
-            if self._checked is None or now - self._checked[0] >= HEALTH_SECONDS:
+            if (self._checked is None or now - self._checked[0] >= HEALTH_SECONDS) \
+                    and self._writing.acquire(timeout=SLOT_WAIT):
                 try:
                     healthy = bool(self.hooks.can_write())
                 except Exception:
                     healthy = False
+                finally:
+                    self._writing.release()
                 self._checked = (now, healthy)
+            if self._checked is None:
+                return False
             return self._checked[1]
 
     def _health(self, args: dict, mode: str) -> dict:
@@ -315,6 +323,7 @@ class Service:
             raise Refused("bad_request")
         if self.calls.take() is None:
             raise Refused("rate_limited")
+        deadline = time.monotonic() + self.call_seconds  # every wait below comes out of it
         tool = next((item for item in agent_tools.tools() if item.name == name), None)
         propose = mode == "propose"
         changes = propose and tool is not None and not tool.read_only
@@ -328,23 +337,32 @@ class Service:
             self._abandoned = [thread for thread in self._abandoned if thread.is_alive()]
             if len(self._abandoned) >= MAX_ABANDONED:
                 raise Refused("busy")
-        if not self._slots.acquire(blocking=False):
+        wait_until = min(deadline, time.monotonic() + SLOT_WAIT)
+        if not self._slots.acquire(timeout=max(0.0, wait_until - time.monotonic())):
             raise Refused("busy")
+        writes = tool is not None and (changes and proposals is not None or name == "proposal_status")
+        if writes and not self._writing.acquire(timeout=max(0.0, wait_until - time.monotonic())):
+            self._slots.release()
+            raise Refused("busy")
+        handed = False  # the lookup's own thread releases the write service, however long it takes
         try:
             if changes:
                 receipt = self.proposals.take()
                 if receipt is None:
                     raise Refused("rate_limited", TOO_MANY_PROPOSALS)
-            return self._run(ident, name, arguments, caller, proposals, receipt, changes)
+            run = (ident, name, arguments, caller, proposals, receipt, changes, deadline)
+            handed = True
+            return self._run(*run, done=self._writing.release if writes else None)
         finally:
+            if writes and not handed:
+                self._writing.release()
             self._slots.release()
 
     def _run(self, ident: str, name: str, arguments: dict, caller: agent_tools.Caller, proposals: list | None,
-             receipt: float | None, changes: bool) -> dict:
+             receipt: float | None, changes: bool, deadline: float, done: "Callable | None" = None) -> dict:
         """One lookup on a thread of its own.  A thread cannot be stopped, so past the deadline it is left
         behind, counted, and the slot freed; its own reads end by the same deadline where they can."""
         aliases = self.aliases.snapshot(ident)
-        deadline = time.monotonic() + self.call_seconds
         box: list[dict] = []
 
         def work() -> None:
@@ -353,10 +371,13 @@ class Service:
                     box.append(agent_tools.dispatch(name, arguments, caller))
             except Exception:
                 log("Boat tools socket: a lookup failed.")
+            finally:
+                if done:
+                    done()
 
         thread = threading.Thread(target=work, name="agent-tools-call", daemon=True)
         thread.start()
-        thread.join(self.call_seconds)
+        thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             with self._lock:
                 self._abandoned.append(thread)

@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +43,9 @@ STATES = [{"entity_id": "sensor.cabin_temperature", "state": "41", "attributes":
           {"entity_id": "switch.cabin_heater", "state": "off", "attributes": {}}]
 
 
+HOSTED_SEARCH = app.search_hosted_docs  # before the stand-in sources replace it
+
+
 @unittest.skipIf(os.getuid() == 0, "the adapter refuses root as Boat Chat's account")
 class Join(registration.Registered):
     def setUp(self):
@@ -54,6 +58,7 @@ class Join(registration.Registered):
         state = os.path.join(short, "state")
         os.mkdir(state)
 
+        self.short = short
         self.write = mock.Mock()
         self.write.health.return_value = {"token": "ok"}
         self.write.submit.return_value = {"id": "a" * 32, "status": "pending", "expires_at": "2026-12-30T12:00:00Z"}
@@ -93,6 +98,58 @@ class Join(registration.Registered):
         agent_tools.reset_for_tests()
         agent_tools._TOOLS.update(saved[0])
         agent_tools._POLICY = saved[1]
+
+    def test_guessing_an_mmsi_shows_nothing_to_a_connected_app(self):
+        real = "999000111"
+        notes = Path(tempfile.mkdtemp(dir=self.short)) / "notes.md"
+        notes.write_text(f"# Radio\n\nThe radio number is {real}. The radio fuse is by the helm.\n")
+        facts = notes.with_name("boat_facts.json")
+        facts.write_text(json.dumps({"vessel": {"mmsi": real}}))
+        for patcher in (mock.patch.object(app, "search_hosted_docs", HOSTED_SEARCH),
+                        mock.patch.object(app, "load_boat_facts", lambda: {"vessel": {"mmsi": real}}),
+                        mock.patch.object(app.memory_index, "DEFAULT_DOC_PATHS", [facts, notes]),
+                        mock.patch.object(app, "DOC_PATHS", [facts, notes]),
+                        mock.patch.object(app.memory_index, "embed_text", side_effect=AssertionError("embedded")),
+                        mock.patch.dict(os.environ, {"BOAT_CHAT_MEMORY_DB": str(notes.with_name("m.sqlite")),
+                                                     "BOAT_CHAT_EMBEDDING_MODEL": "example-model"}),
+                        mock.patch.object(self.service, "calls", tools_socket.Window(((60, 10_000),), time.monotonic))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for indexed in (False, True):
+            if indexed:
+                with mock.patch.object(app.memory_index, "embed_text", return_value=[0.0] * 384):
+                    app.memory_index.rebuild()
+            for length in (3, 5, 7, 8, 9):
+                for name, field, question in (("search_docs", "query", "{}"), ("search_docs", "query", "radio {}"),
+                                              ("ha_entities", "search", "{}")):
+                    right, wrong = (self.ask_boat(name, {field: question.format(value)})
+                                    for value in (real[:length], "5" * length))
+                    self.assertTrue(right["ok"], right)
+                    self.assertEqual(wrong, right, (indexed, name, length))
+        found = self.ask_boat("search_docs", {"query": "radio"})
+        self.assertTrue(found.get("result", {}).get("data", {}).get("results"), found)
+
+    def ask_boat(self, name, arguments):
+        line = json.dumps({"v": 1, "op": "call", "args": {
+            "client": {"id": self.ident, "name": "laptop"}, "name": name, "arguments": arguments,
+            "request_id": "0" * 16}}).encode()
+        return self.service.answer(line)
+
+    def test_a_slow_read_for_a_connected_app_does_not_pause_boat_chat(self):
+        app._agent_seed_forget()
+        self.addCleanup(app._agent_seed_forget)
+
+        def slow():
+            raise TimeoutError("timed out")
+
+        source = ("self", "http://example.invalid")
+        token = app._AGENT_SEED_FOR.set("app")
+        try:
+            self.assertEqual({}, app._agent_seed_reads({source: slow}))
+            self.assertEqual({}, app._agent_seed_reads({source: lambda: "up"}))  # paused for apps
+        finally:
+            app._AGENT_SEED_FOR.reset(token)
+        self.assertEqual({"self": "up"}, app._agent_seed_reads({source: lambda: "up"}))
 
     def post(self, method, params=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
