@@ -49,7 +49,9 @@ boats stay strict). It trades security for convenience:
   download and restore backups (the code is asked again), change AI keys and approve
   changes. Backups contain credentials and private data.
 - Public addresses are refused. That check does not protect against a proxy or tunnel on
-  the boat computer that makes remote callers look local.
+  the boat computer that makes remote callers look local. The optional Home Assistant Boat Chat
+  panel is one such path: anyone with Home Assistant access, remote access included, who knows the
+  code can use it. See [the panel guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat).
 
 Leaving easy sign-in signs every device of the Control Panel and Boat Chat out and cancels
 waiting pairing links, because they may have been sent unencrypted. This applies to `access strict`

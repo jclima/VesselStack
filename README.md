@@ -155,6 +155,10 @@ sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
 by default and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
 for safe copy, configuration, access-code and rollback steps.
+In easy mode the panel accepts the boat code or crew passphrase once, stores only
+an ordinary browser device token and works over unencrypted HTTP. **Sign out**
+revokes that token. Strict boats keep HTTPS or loopback behavior. The updater does
+not refresh the panel; copy the matching folder manually.
 The release check `tests/test-ha-chat-integration.sh` runs against the pinned
 Home Assistant image in an isolated Docker network. It waits for Home Assistant
 to report `RUNNING`, then polls the authenticated WebSocket panel list with

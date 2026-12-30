@@ -360,10 +360,19 @@ Version 0.22.0 includes an optional Home Assistant custom component. It adds a
 Chat service in a panel. It does not create a second chat service, change
 ordinary Boat Chat retention, add approvals, or change what data Boat Chat
 shares. The panel requires Home Assistant authentication and the Boat Chat
-service access token (`BOAT_CHAT_ACCESS_TOKEN`). Enter that token, never the
-boat code, crew passphrase or admin code. Keep the
+service access token (`BOAT_CHAT_ACCESS_TOKEN`) behind its proxy. In easy mode,
+enter the boat code or crew passphrase once; the panel exchanges it for a browser
+device token and never exposes the service token. In strict mode use HTTPS or
+loopback. Never enter the admin code. Keep the
 default `BOAT_CHAT_ALLOW_OPEN=false`, and do not install this panel in an
 untrusted Home Assistant instance.
+
+In easy mode the panel accepts the boat code or crew passphrase once, stores only
+an ordinary browser device token and works over unencrypted HTTP. **Sign out**
+removes and revokes that token. Each Home Assistant user gets three wrong-code
+attempts. Anyone with Home Assistant access who knows the code can use it. Strict
+boats keep the service access token on HTTPS or loopback. The updater does not
+refresh this panel; copy the matching folder again after an update.
 
 The service must remain reachable only through the secure HTTPS gateway or from
 the loopback address. The default is port `8765` on the Home Assistant host

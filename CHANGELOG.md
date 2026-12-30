@@ -32,8 +32,9 @@ No unreleased changes.
 - Boat Chat sign-in links, crew invites and passphrase changes now follow the
   selected access mode without exposing the boat code.
 - The optional inline Home Assistant Boat Chat component remains available from
-  0.21.2. It requires `BOAT_CHAT_ACCESS_TOKEN`, never the boat code or crew
-  passphrase, and must use HTTPS or loopback.
+  0.21.2. In easy mode it exchanges the boat code or crew passphrase for a
+  browser device token over plain HTTP; strict mode uses `BOAT_CHAT_ACCESS_TOKEN`
+  through HTTPS or loopback. The panel never exposes the service token.
 
 ## 0.21.2 - 2026-12-29
 

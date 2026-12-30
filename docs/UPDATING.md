@@ -161,8 +161,11 @@ is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
 - **Inline Home Assistant Boat Chat.** The optional panel is not installed or
   refreshed by the updater. Follow the [manual component install, verification
   and rollback guide](BOAT_CHAT.md#inline-home-assistant-boat-chat). It requires
-  `BOAT_CHAT_ACCESS_TOKEN`, never the boat code or crew passphrase, and must use
-  HTTPS or loopback. Do not expose port `8765` on the boat LAN or internet.
+  `BOAT_CHAT_ACCESS_TOKEN` behind its proxy and must use HTTPS or loopback in
+  strict mode. In easy mode it accepts the boat code or
+  crew passphrase once, keeps only a browser device token and uses unencrypted
+  HTTP. Sign out revokes that token. Do not expose port `8765` on the boat LAN
+  or internet.
 - **Heater safety and security.** With approved changes on, heater-sensitive
   stops, restarts and updates wait for every heater to be confirmed off. Heater
   approvals stay off by default. The proposal store is read and changed as the
