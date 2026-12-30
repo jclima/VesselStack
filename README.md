@@ -896,7 +896,8 @@ Sending is off by default. A managed Signal K installation can preload the plugi
 ## Documentation
 
 Run `tests/test-distribution.sh` and `tests/test-lifecycle.sh` in an isolated
-Linux environment. The lifecycle test checks that a failed backup leaves no
+Linux environment. Run the distribution check with ShellCheck 0.11.0 and no
+severity override or exclusions, so it reports the same notes as CI. The lifecycle test checks that a failed backup leaves no
 partial archive or checksum. `tests/test_ctl_lowfixes.py` checks which archives
 and receipts pruning removes, and that copies without this computer's receipt are
 left alone.

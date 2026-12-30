@@ -164,12 +164,25 @@ by the 0.20.0 installer.
   changed Markdown files.
 - In throwaway Ubuntu 24.04 containers with no network, some allowed to mount:
   `test-agent-write-linux.sh` (75 checks), `test-clean-install.sh`,
-  `test-lifecycle.sh`, `test-distribution.sh`, `test-build-package.sh`,
-  `test-get-vesselstack.sh`, `test-migrations.sh`, `test-offline-install.sh`,
-  `test-offline-addons.sh`, `test-apps-controller.sh`,
-  `test-update-launcher.sh`, `test-remote.sh`, `test-socketcan.sh`,
-  `test-verify-release-tag.sh`, `test-secure-app-gateway.sh` and
-  `test-secure-signalk.sh`.
+  `test-lifecycle.sh`, `test-build-package.sh`, `test-get-vesselstack.sh`,
+  `test-migrations.sh`, `test-offline-install.sh`, `test-offline-addons.sh`,
+  `test-apps-controller.sh`, `test-update-launcher.sh`, `test-remote.sh`,
+  `test-socketcan.sh`, `test-verify-release-tag.sh`,
+  `test-secure-app-gateway.sh` and `test-secure-signalk.sh`.
+
+**Static distribution check, corrected.** The earlier run of
+`test-distribution.sh` on `99b7d70` set ShellCheck to `--severity=warning`. That
+hid an `SC2015` note in `test-clean-install.sh`. CI on `6fb92ba` (run
+52749876671) failed on it and skipped the rest of the `test` job. In the same run
+`readme-policy`, `displays-esphome-config` and `service-integration` passed,
+including `test-ha-chat-integration.sh` and the agent-write Linux test.
+
+The line was then rewritten. With that change, `test-distribution.sh` passed on
+this Mac with ShellCheck 0.11.0, with no severity override and no exclusions.
+`test-clean-install.sh` passed as root in a throwaway Linux container with no
+network. `test_apps_addons.sh` passed the same way. The two `docker compose
+config --quiet` steps of CI passed on this Mac with Docker Compose 5.5.0. CI has
+not passed on the changed line in this record.
 
 These are container and simulated checks. Docker, `systemctl`, Home Assistant and
 other services are stand-ins in most of them. They are not an install, an upgrade
@@ -178,13 +191,15 @@ or a lifecycle check on a boat computer.
 **Not done before this release, accepted by the owner:** an install on a physical
 Raspberry Pi, an offline upgrade, and lifecycle checks on a real boat computer.
 
-**Not run here:** `test-ha-chat-integration.sh` (the Home Assistant Boat Chat
+**Not run on this Mac:** `test-ha-chat-integration.sh` (the Home Assistant Boat Chat
 panel in a disposable Home Assistant container; its pinned image was not on
 this Mac and was not downloaded), so only
 `tests/test-ha-chat-panel.cjs` and the unit tests cover that panel in this
-record. Also not run here: the service, Mosquitto, displays, Node-RED, real
-systemd, Compose, image manifest and Go gateway tests. CI runs tests of these
-kinds; this record does not show its result.
+record of local runs. Also not run on this Mac: the service, Mosquitto,
+displays, Node-RED, real systemd, old Compose release, image manifest and Go
+gateway tests. CI on `6fb92ba` passed the Home Assistant, service, Mosquitto,
+displays, Node-RED and real systemd tests. It skipped the old Compose release,
+image manifest and Go gateway steps.
 
 The easy sign-in screen and the boat address card (light and dark) were viewed
 earlier, before the merge, at 375 px in a desktop browser engine against a local

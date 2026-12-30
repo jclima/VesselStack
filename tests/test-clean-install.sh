@@ -845,9 +845,12 @@ chat_case() { # KEY EXPECTED_LINE INPUT_LINE...: two installs from the installed
             "$APP_ROOT/installer/install.sh" --config "$APP_ROOT/config/vesselstack.env" \
             >/dev/null 2>"$TEST_ROOT/chat-case-$run.err" \
             || { cat "$TEST_ROOT/chat-case-$run.err" >&2; echo "install failed for: $*" >&2; exit 1; }
-        test "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$CHAT_ENV")" = 1 \
-            && grep -qx "$expected" "$CHAT_ENV" \
-            || { echo "run $run, wanted only $expected from: $*" >&2; grep "$key" "$CHAT_ENV" >&2; exit 1; }
+        if [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$CHAT_ENV")" != 1 ] \
+            || ! grep -qx "$expected" "$CHAT_ENV"; then
+            echo "run $run, wanted only $expected from: $*" >&2
+            grep "$key" "$CHAT_ENV" >&2 || true
+            exit 1
+        fi
     done
 }
 # The first run of the last case, which had to say that Boat Chat is now loopback-only.
