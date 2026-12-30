@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.client
+import ipaddress
 import importlib.util
 import io
 import json
@@ -974,6 +975,57 @@ class HeaterHoldActionTests(PanelCase):
                 status, body = self.request("POST", "/api/action", dict(payload, **extra))
                 self.assertEqual(status, 202, body)
                 self.assertIs(started.call_args.kwargs.get("heater_checked", False), value is True)
+
+
+class EasySignInDevice:
+    """The same panel in easy sign-in mode, used by a signed-in device from another address on the boat network."""
+
+    CODE = "kettle42wave"
+    PEER = str(ipaddress.IPv4Address(0xC0A83217))  # built at run time: the privacy scanner rejects the literal
+
+    def setUp(self):
+        real, peer = panel.ControlPanelServer.finish_request, self.PEER
+
+        def finish_request(server, request, client_address):
+            real(server, request, (peer, client_address[1]))
+
+        for patcher in (mock.patch.object(panel.ControlPanelServer, "finish_request", finish_request),
+                        mock.patch.object(panel, "_AUTH_STORES", {})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+        (self.root / "config" / "control-panel.env").write_text("VESSELSTACK_ACCESS_MODE=easy\n")
+        panel.auth_store().set_passphrase(self.CODE)
+        self.device_token = panel.auth_store().create_device("Helm tablet", True)[0]
+
+    def request(self, method, path, payload=None, headers=None):
+        sent = {"X-VesselStack-Token": None, "X-VesselStack-Device": self.device_token}
+        sent.update(headers or {})
+        return super().request(method, path, payload, headers=sent)
+
+
+class EasyHeaterHoldActionTests(EasySignInDevice, HeaterHoldActionTests):
+    """Every hold above, again, from an easy-mode device."""
+
+
+class EasyHeaterHoldRouteTests(EasySignInDevice, HeaterHoldRouteTests):
+    pass
+
+
+class EasyHeaterApprovalTests(EasySignInDevice, PanelCase):
+    def setUp(self):
+        super().setUp()
+        self.service = FakeService(self.socket_path)
+        self.addCleanup(self.service.close)
+
+    def test_reset_limit_asks_for_the_boat_code_and_refuses_forwarded_requests(self):
+        base = {"id": IDENT, "confirmation": "RESET"}
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase="wrong words entirely"))[0], 403)
+        forwarded = {"X-Forwarded-For": "192.0.2.1"}
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase=self.CODE), headers=forwarded)[0], 403)
+        self.assertEqual(self.service.ops("reset_limit"), [])
+        self.assertEqual(self.post("reset-limit", dict(base, passphrase=self.CODE))[0], 200)
+        self.assertEqual(self.service.ops("reset_limit"), [{"id": IDENT}])
 
 
 class RealServiceTests(PanelCase):

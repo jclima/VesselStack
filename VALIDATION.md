@@ -162,6 +162,9 @@ tree check and `git diff --check`. In throwaway Linux containers with no network
 `test-get-vesselstack.sh`, `test-lifecycle.sh` (allowed to mount),
 `test-clean-install.sh`, `test-offline-install.sh`, `test-remote.sh`,
 `test-update-launcher.sh`, `test-agent-write-linux.sh` and `test-socketcan.sh`.
+Tests added after that full run repeat the heater hold from an easy-mode device
+on another boat network address; `test_panel_agent_changes.py` was run again
+(84 tests).
 The probe inside `test-panel-pairing-systemd.sh` passed as root in a container,
 but not under systemd. The easy sign-in screen and the boat address card (light
 and dark) were viewed at 375 px in a desktop browser engine against a local panel
