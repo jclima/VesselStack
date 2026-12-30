@@ -526,6 +526,7 @@ echo "ok - foreign listener"
 
 # A withdrawal that fails: the port stays held, no data is served, the keys stay, a rerun finishes.
 ok agent-mcp enable
+# shellcheck disable=SC2086  # two words on purpose
 for command in 'agent-mcp disable' 'remote disable'; do
     FAKE_TS_OFF_FAIL=1 refused $command
     said "sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable"
@@ -634,7 +635,8 @@ for planted in link hardlink fifo; do
     timeout 60 "$REPO_ROOT/scripts/vesselstackctl" agent-mcp enable --with-lookups > "$T/out" 2>&1 && fail "$planted: enabled"
     said "not a plain file of its own"
     if grep -qE '^systemctl (restart|start|enable|disable|stop) ' "$LOG"; then fail "$planted: something was changed"; fi
-    cmp -s "$T/canary-before" "$T/canary" && cmp -s "$T/before-lookups" "$ROOT/config/boat-chat.env" || fail "$planted: a file was written"
+    cmp -s "$T/canary-before" "$T/canary" || fail "$planted: written through"
+    cmp -s "$T/before-lookups" "$ROOT/config/boat-chat.env" || fail "$planted: the settings were written"
     timeout 60 "$REPO_ROOT/scripts/vesselstackctl" agent-mcp status --json > "$T/out" 2>&1 || fail "$planted: status"
     [ "$(field lookups)" = '"off"' ] || fail "$planted: root read through it: $(field lookups)"
     rm "$override"

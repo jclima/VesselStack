@@ -278,5 +278,23 @@ class CliTests(Case):
             self.assertEqual(mcp_admin.main(["list"], out=out, err=err), 4)
 
 
+class PlantedFileTests(unittest.TestCase):
+    """Root reads files in folders that a service account can write."""
+
+    def test_a_second_name_a_fifo_and_a_link_are_refused_without_waiting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            real = os.path.join(folder, "real")
+            with open(real, "w") as handle:
+                handle.write("made up")
+            os.chmod(real, 0o600)
+            self.assertEqual(b"made up", mcp_clients.read_safely(real, {os.geteuid()}, 100))
+            os.link(real, os.path.join(folder, "second"))
+            os.mkfifo(os.path.join(folder, "fifo"))
+            os.symlink(real, os.path.join(folder, "link"))
+            for name in ("real", "second", "fifo", "link"):
+                with self.subTest(name=name), self.assertRaises(mcp_clients.StoreError):
+                    mcp_clients.read_safely(os.path.join(folder, name), {os.geteuid()}, 100)
+
+
 if __name__ == "__main__":
     unittest.main()

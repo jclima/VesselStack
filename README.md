@@ -898,7 +898,7 @@ sudo vesselstackctl agent-mcp disable
 - **Saved settings are not followed through links.** A failed `enable --with-lookups` puts Boat Chat's saved settings
   back without following a link its service account may have planted; if it cannot, it says so. Reading and writing
   that file refuses a link, a second hard link and anything but a plain file, and never waits on a FIFO;
-  `enable --with-lookups` then changes nothing.
+  `enable --with-lookups` then changes nothing. The adapter's own files are read with the same refusals.
 - **Turning Boat lookups on for apps.** No AI service needs to be saved. `agent-mcp enable --with-lookups`, or the
   unticked box **Also turn on Boat lookups** shown when lookups are too low, raises the setting to what you asked for
   through the normal settings path. It records agreement for no AI service, so Boat Chat's own hosted AI stays
