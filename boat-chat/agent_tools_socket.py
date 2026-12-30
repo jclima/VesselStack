@@ -116,8 +116,9 @@ def peer_credentials(connection: socket.socket) -> int:
 
 
 class _AliasNumbers:
-    """Alias numbers for the whole process, never reused: an alias a client still remembers after it has
-    expired, or after a restart, must be refused, not point at another switch."""
+    """Alias numbers for the whole process, never reused within it: an alias a client still remembers after
+    it has expired must be refused, not point at another switch.  A restart begins at a random number, which
+    makes meeting an old one unlikely, not impossible."""
 
     def __init__(self):
         self._lock = threading.Lock()
