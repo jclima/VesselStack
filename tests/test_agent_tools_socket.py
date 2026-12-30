@@ -43,7 +43,7 @@ def call(name="t", arguments=None, client=ONE):
 
 
 def hooks(**changes):
-    values = dict(blocked=lambda: False, lookups_on=lambda: True, share_identity=lambda: False,
+    values = dict(blocked=lambda: False, lookups=lambda: "propose", share_identity=lambda: False,
                   can_write=lambda: True, scope=lambda aliases, proposals, deadline: contextlib.nullcontext())
     values.update(changes)
     return tools_socket.Hooks(**values)
@@ -162,7 +162,7 @@ class ServiceTests(Fake):
 
         lines = (request("health", {}), request("describe", {"client": ONE}), call())
         for changes, code in (({"blocked": lambda: True}, "signin_pending"), ({"blocked": broken}, "signin_pending"),
-                              ({"lookups_on": lambda: False}, "off"), ({"lookups_on": broken}, "failed")):
+                              ({"lookups": lambda: "off"}, "off"), ({"lookups": broken}, "failed")):
             service = self.service(**changes)
             for line in lines:
                 with self.subTest(code=code, line=line):
@@ -477,7 +477,7 @@ class BoatChatTests(registration.Registered):
 
     def setUp(self):
         super().setUp()
-        environment = mock.patch.dict(os.environ, {"BOAT_CHAT_AGENT_TOOLS": "read"})
+        environment = mock.patch.dict(os.environ, {"BOAT_CHAT_AGENT_TOOLS": "propose"})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -572,6 +572,82 @@ class BoatChatTests(registration.Registered):
             refused = self.result(service, "propose_automation", dict(PROPOSAL, sensor_entity=alias), client=TWO)
             self.assertFalse(refused["ok"])
             self.assertEqual(1, write.submit.call_count)
+
+    def check_read_only(self, service, write):
+        """Health and describe say read, no proposal tool is shown or runs, and agent-write is never asked."""
+        health = service.answer(request("health", {}))["result"]
+        self.assertEqual(("read", False), (health["mode"], health["propose"]))
+        described = service.answer(request("describe", {"client": ONE}))["result"]
+        names = [tool["name"] for tool in described["tools"]]
+        self.assertNotIn("propose_automation", names)
+        self.assertNotIn("proposal_status", names)
+        self.assertNotIn("## Proposals", described["instructions"])
+        self.assertEqual(health["tools"], len(names))
+        for name, arguments in (("propose_automation", PROPOSAL), ("proposal_status", {"id": "a" * 32})):
+            self.assertEqual("That lookup does not exist.", self.result(service, name, arguments)["summary"])
+        self.assertEqual([], write.mock_calls)
+        self.assertEqual([], service.proposals._times)
+
+    def test_the_owners_setting_bounds_a_connected_app_in_all_nine_combinations(self):
+        for adapter, owner in itertools.product(("off", "read", "propose"), repeat=2):
+            write = mock.Mock()
+            write.return_value.health.return_value = {"token": "ok"}
+            with self.subTest(adapter=adapter, owner=owner), registration.sources(), \
+                    mock.patch.dict(os.environ, {"BOAT_CHAT_AGENT_TOOLS": owner}), \
+                    mock.patch.object(app, "agent_write", write):
+                if adapter == "off":
+                    self.assertIsNone(tools_socket.start(app._agent_outside_hooks(), {
+                        "BOAT_CHAT_AGENT_MCP": adapter, "BOAT_CHAT_AGENT_TOOLS_UIDS": str(ADAPTER)}))
+                    continue
+                service = self.service(adapter)
+                if owner == "off":
+                    for line in (request("health", {}), request("describe", {"client": ONE}),
+                                 call("propose_automation", PROPOSAL)):
+                        self.assertEqual("off", service.answer(line)["code"])
+                    self.assertEqual([], write.mock_calls)
+                elif (adapter, owner) != ("propose", "propose"):
+                    self.check_read_only(service, write)
+                else:
+                    health = service.answer(request("health", {}))["result"]
+                    self.assertEqual(("propose", True), (health["mode"], health["propose"]))
+                    names = [t["name"] for t in service.answer(request("describe", {"client": ONE}))["result"]["tools"]]
+                    self.assertIn("propose_automation", names)
+
+    def test_a_change_of_the_owners_setting_holds_from_the_next_operation(self):
+        write = mock.Mock()
+        write.return_value.health.return_value = {"token": "ok"}
+        service = self.service("propose")
+        with registration.sources(), mock.patch.object(app, "agent_write", write):
+            self.assertTrue(service.answer(request("health", {}))["result"]["propose"])
+            write.reset_mock()
+            os.environ["BOAT_CHAT_AGENT_TOOLS"] = "read"  # the write service's health answer is still cached
+            self.check_read_only(service, write)
+            os.environ["BOAT_CHAT_AGENT_TOOLS"] = "off"
+            self.assertEqual("off", service.answer(call("boat_overview"))["code"])
+            os.environ["BOAT_CHAT_AGENT_TOOLS"] = "propose"
+            self.assertTrue(service.answer(request("health", {}))["result"]["propose"])
+
+    def test_vessel_counts_are_described_truly_outside_boat_chat(self):
+        with registration.sources():
+            summary = self.result(self.service(), "nearby_vessels")["summary"]
+        self.assertIn("not sent to it", summary)
+        self.assertNotIn("Sources and reading times", summary)
+
+    def test_a_document_search_from_outside_never_runs_an_embedding_model(self):
+        index = Path(os.environ["BOAT_CHAT_STATE_DIR"], "index.sqlite")
+        conn = app.memory_index.connect(index)
+        app.memory_index.init_schema(conn)
+        conn.commit()
+        conn.close()
+        with registration.sources(search_local_docs=app.search_local_docs), \
+                mock.patch.dict(os.environ, {"BOAT_CHAT_EMBEDDING_MODEL": "example/model"}), \
+                mock.patch.object(app.memory_index, "db_path", return_value=index), \
+                mock.patch.object(app.memory_index, "load_sqlite_vec", return_value=True), \
+                mock.patch.object(app.memory_index, "semantic_embed_text", return_value=None) as model:
+            self.assertTrue(self.result(self.service(), "search_docs", {"query": "impeller"})["ok"])
+            model.assert_not_called()
+            app.memory_index.search("impeller", path=index)  # Boat Chat's own search is unchanged
+            model.assert_called()
 
     def test_read_mode_never_reaches_the_write_service(self):
         with registration.sources(), mock.patch.object(app, "agent_write", side_effect=AssertionError("reached")):

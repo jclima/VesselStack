@@ -4650,8 +4650,8 @@ def current_telemetry_snapshot(message: str = "", now: dt.datetime | None = None
     return result
 
 
-def search_local_docs(query: str, limit: int = 8) -> list[dict[str, str]]:
-    indexed = memory_index.search(query, limit=limit)
+def search_local_docs(query: str, limit: int = 8, vectors: bool = True) -> list[dict[str, str]]:
+    indexed = memory_index.search(query, limit=limit, vectors=vectors)
     if indexed:
         return [
             {
@@ -9726,8 +9726,12 @@ def _tool_nearby_vessels(args: dict, caller: agent_tools.Caller) -> dict:
             holder[:] = _agent_vessel_rows(targets)
         counts = _agent_vessel_counts(targets, result.get("target_count"))
         now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-        return {"summary": f"{counts['vessel_count']} AIS vessel(s) known. Only counts are shared with a hosted model; "
-                           "the owner sees names and distances under Sources and reading times.",
+        # A connected app's reader has no Boat Chat answer in front of them to look under.
+        rest = ("Only counts are shared with a connected app; names and distances are not sent to it."
+                if caller.mode == "m2" else
+                "Only counts are shared with a hosted model; the owner sees names and distances under Sources "
+                "and reading times.")
+        return {"summary": f"{counts['vessel_count']} AIS vessel(s) known. {rest}",
                 "data": counts, "readings": [_agent_row("Nearby vessels on AIS", counts["vessel_count"], "", now, "Signal K AIS")],
                 "withheld": ["position"]}
     # "position_..." names would be dropped with the position itself, so ages get their own names.
@@ -9769,7 +9773,11 @@ def _tool_system_status(args: dict, caller: agent_tools.Caller) -> dict:
 
 
 def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
-    found = _agent_source("The document index", lambda: search_local_docs(args["query"], limit=5))
+    # A connected app's search never loads or runs an embedding model: on a Pi that can exhaust the memory
+    # or outlast the call.  Full-text search answers instead.
+    narrow = {"vectors": False} if (caller.mode == "m2"
+                                    and memory_index.configured_embedding_backend() != "hashed-token") else {}
+    found = _agent_source("The document index", lambda: search_local_docs(args["query"], limit=5, **narrow))
     results = [{"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "title": item.get("title") or "",
                 "excerpt": str(item.get("excerpt") or "")} for item in found]
     return {"summary": f"{len(results)} matching passage(s) in the boat's documents.", "data": {"results": results},
@@ -10839,7 +10847,7 @@ def _agent_outside_hooks() -> Any:
 
     return agent_tools_socket.Hooks(
         blocked=_agent_outside_blocked,
-        lookups_on=lambda: agent_tools_mode() != "off",
+        lookups=agent_tools_mode,
         share_identity=share_identity_enabled,
         can_write=lambda: _agent_write_health() is not None,
         scope=_agent_outside_scope)

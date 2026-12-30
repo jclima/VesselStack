@@ -74,13 +74,14 @@ _OPS = {"health": set(), "describe": {"client"}, "call": {"client", "name", "arg
 class Hooks:
     """What Boat Chat supplies.
 
-    blocked: true while a strict sign-out is pending.  lookups_on: the owner's boat-lookup setting.
+    blocked: true while a strict sign-out is pending.  lookups: the owner's boat-lookup setting, "off",
+    "read" or "propose"; a connected app never gets more than it says.
     share_identity: the owner's setting for hosted models.  can_write: the write service is healthy.
     scope(aliases, proposals, deadline): a context manager every tool call runs inside, on its own thread.
     """
 
     blocked: Callable[[], bool]
-    lookups_on: Callable[[], bool]
+    lookups: Callable[[], str]
     share_identity: Callable[[], bool]
     can_write: Callable[[], bool]
     scope: Callable[[dict, "list | None", float], Any]
@@ -256,28 +257,31 @@ class Service:
             request = parse_request(line)
             if request is None:
                 raise Refused("bad_request")
-            self._check_open()
+            mode = self._check_open()
             op, args = request
-            return {"ok": True, "result": getattr(self, "_" + op)(args)}
+            return {"ok": True, "result": getattr(self, "_" + op)(args, mode)}
         except Refused as refused:
             return {"ok": False, "code": refused.code, "message": refused.message}
         except Exception:
             log("Boat tools socket: a request failed.")
             return {"ok": False, "code": "failed", "message": MESSAGES["failed"]}
 
-    def _check_open(self) -> None:
+    def _check_open(self) -> str:
+        """The mode for this one operation: the stricter of the adapter's and the owner's setting, read anew."""
         try:
             blocked = self.hooks.blocked()
         except Exception:  # it cannot be told whether sign-in is being reset, so it is treated as if it is
             blocked = True
         if blocked:
             raise Refused("signin_pending")
-        if not self.hooks.lookups_on():
+        owner = self.hooks.lookups()
+        if owner not in ("read", "propose"):
             raise Refused("off")
+        return "propose" if self.mode == owner == "propose" else "read"
 
-    def _writable(self) -> bool:
+    def _writable(self, mode: str) -> bool:
         """Whether a proposal could be made, asked rarely: the write service admits few connections."""
-        if self.mode != "propose":
+        if mode != "propose":  # asked before the write service is, so a read-only call never reaches it
             return False
         with self._health_lock:
             now = self._clock()
@@ -289,21 +293,21 @@ class Service:
                 self._checked = (now, healthy)
             return self._checked[1]
 
-    def _health(self, args: dict) -> dict:
-        propose = self._writable()
-        return {"mode": self.mode, "propose": propose,
+    def _health(self, args: dict, mode: str) -> dict:
+        propose = self._writable(mode)
+        return {"mode": mode, "propose": propose,
                 "tools": len(agent_tools.tool_schemas("anthropic", propose=propose))}
 
-    def _describe(self, args: dict) -> dict:
+    def _describe(self, args: dict, mode: str) -> dict:
         _client(args["client"])
-        propose = self._writable()
+        propose = self._writable(mode)
         read_only = {tool.name: tool.read_only for tool in agent_tools.tools()}
         tools = [dict(schema, read_only=read_only[schema["name"]])
                  for schema in agent_tools.tool_schemas("anthropic", propose=propose)]
         text = agent_tools.instructions("m2_propose" if propose else "m2", base=BASE_INSTRUCTIONS, suffix="")
         return {"instructions": text[:MAX_INSTRUCTIONS], "tools": tools}
 
-    def _call(self, args: dict) -> dict:
+    def _call(self, args: dict, mode: str) -> dict:
         ident, client_name = _client(args["client"])
         name, arguments, request_id = args["name"], args["arguments"], args["request_id"]
         if not (isinstance(name, str) and len(name) <= 64 and isinstance(arguments, dict)
@@ -312,10 +316,10 @@ class Service:
         if self.calls.take() is None:
             raise Refused("rate_limited")
         tool = next((item for item in agent_tools.tools() if item.name == name), None)
-        propose = self.mode == "propose"
+        propose = mode == "propose"
         changes = propose and tool is not None and not tool.read_only
         # None tells the handler that changes are off; a list lets it submit and records that it did.
-        proposals: list | None = [] if changes and self._writable() else None
+        proposals: list | None = [] if changes and self._writable(mode) else None
         caller = agent_tools.Caller(mode="m2", cloud=True, share_identity=bool(self.hooks.share_identity()),
                                     message="", propose=propose, request_id=request_id,
                                     origin=LABEL_PREFIX + client_name)

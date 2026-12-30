@@ -344,7 +344,8 @@ def fts_query(query: str) -> str:
     return " OR ".join('"' + token.replace('"', '') + '"' for token in tokens[:12])
 
 
-def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[str, Any]]:
+def search(query: str, limit: int = 8, path: Path | None = None, vectors: bool = True) -> list[dict[str, Any]]:
+    """`vectors` off answers from full-text search alone and embeds nothing."""
     target = path or db_path()
     if not target.exists():
         return []
@@ -353,7 +354,7 @@ def search(query: str, limit: int = 8, path: Path | None = None) -> list[dict[st
     if conn.execute("select 1 from sqlite_master where name = 'chunks'").fetchone() is None:
         conn.close()
         return []
-    has_vec = load_sqlite_vec(conn)
+    has_vec = vectors and load_sqlite_vec(conn)
     scores: dict[int, dict[str, Any]] = {}
 
     fts = fts_query(query)
