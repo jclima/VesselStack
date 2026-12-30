@@ -1066,7 +1066,8 @@ def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
 
 MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024  # AIS vessel trees and HA state lists are a few MB at most
-# Set only in the privacy readers: a time by which a GET must have ended, however slowly the reply arrives.
+# Set by the privacy readers and for a connected app's call: a time by which a GET or an InfluxDB query must have
+# ended, however slowly the reply arrives.
 _HTTP_GET_END: contextvars.ContextVar[float | None] = contextvars.ContextVar("boat_chat_http_get_end", default=None)
 
 
@@ -1326,19 +1327,45 @@ def stream_influx(flux: str):
     }
     payload = {"query": flux, "type": "flux"}
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-    with urllib.request.urlopen(req, timeout=25) as response:
-        reader = csv.reader(line.decode("utf-8") for line in response)
-        header: list[str] | None = None
-        for record in reader:
-            if not record:
-                header = None
-                continue
-            if record[0].startswith("#"):
-                continue
-            if header is None:
-                header = record
-                continue
-            yield dict(zip(header, record))
+    end = _HTTP_GET_END.get()
+    if end is None:
+        with urllib.request.urlopen(req, timeout=25) as response:
+            yield from _influx_rows(response)
+        return
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise socket.timeout("the query took too long")
+    watchdog = _Watchdog(remaining)
+    try:
+        with urllib.request.build_opener(*watchdog.handlers()).open(req, timeout=min(25, remaining)) as response:
+            for row in _influx_rows(response):
+                if watchdog.expired:
+                    break
+                yield row
+        # A cut socket can read as the ordinary end of the answer, and part of a CSV reply looks like all of it.
+        if watchdog.expired:
+            raise socket.timeout("the query took too long")
+    except Exception:
+        if watchdog.expired:
+            raise socket.timeout("the query took too long") from None
+        raise
+    finally:
+        watchdog.timer.cancel()
+
+
+def _influx_rows(response: Any):
+    reader = csv.reader(line.decode("utf-8") for line in response)
+    header: list[str] | None = None
+    for record in reader:
+        if not record:
+            header = None
+            continue
+        if record[0].startswith("#"):
+            continue
+        if header is None:
+            header = record
+            continue
+        yield dict(zip(header, record))
 
 
 def query_influx(flux: str) -> list[dict[str, str]]:

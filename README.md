@@ -856,7 +856,8 @@ or `propose`. Nothing sets that, and nothing installs, starts or packages the ad
 on a boat. When on, it follows the same privacy filter as a hosted AI
 service, and it never gets more than the Boat lookups setting allows: the stricter of the two is checked on every
 request, so **Read** there means a connected app cannot propose anything. Its document search uses full text only
-and never loads the optional embedding model. Token
+and never loads the optional embedding model. Its InfluxDB queries end by the call's time limit, and a partial reply
+is an error, not an answer. Token
 expiry never counts time backwards; after the boat's clock was set wrong, removing all connected apps clears that. To
 verify, run `tests/run-python.sh -k test_agent_tools_socket` and `-k test_agent_mcp`. To roll back, leave the
 variable unset.

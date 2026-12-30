@@ -677,6 +677,43 @@ class BoatChatTests(registration.Registered):
         self.assertEqual(seen[0][0], seen[0][1])
         self.assertLessEqual(seen[0][0] - before, tools_socket.CALL_SECONDS + 1)
 
+    def test_an_influx_query_ends_by_the_deadline_however_slowly_the_reply_trickles(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nConnection: close\r\n"
+        row = b",a,1\r\n"
+        framings = {"until close": (b"", lambda data: data),
+                    "length": (b"Content-Length: 100000\r\n", lambda data: data),
+                    "chunked": (b"Transfer-Encoding: chunked\r\n", lambda data: b"%x\r\n%s\r\n" % (len(data), data))}
+        for framing, (header, piece) in framings.items():
+            listener = socket.socket()
+            self.addCleanup(listener.close)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            stop = threading.Event()
+
+            def trickle(listener=listener, header=header, piece=piece, stop=stop):
+                connection = listener.accept()[0]
+                with connection, contextlib.suppress(OSError):
+                    connection.recv(65536)
+                    connection.sendall(head + header + b"\r\n" + piece(b",name,value\r\n"))
+                    while not stop.wait(0.05):
+                        connection.sendall(piece(row))
+
+            thread = threading.Thread(target=trickle, daemon=True)
+            thread.start()
+            url = "http://127.0.0.1:%d" % listener.getsockname()[1]
+            with self.subTest(framing=framing), \
+                    mock.patch.object(app, "load_influx_env", return_value={"INFLUXDB_URL": url}):
+                token = app._HTTP_GET_END.set(time.monotonic() + 0.5)
+                started = time.monotonic()
+                try:
+                    with self.assertRaises(socket.timeout):  # never the rows so far as if they were all of them
+                        app.query_influx("fictional")
+                finally:
+                    app._HTTP_GET_END.reset(token)
+                    stop.set()
+                self.assertLess(time.monotonic() - started, 3)
+                thread.join(5)
+
     def test_instructions_with_the_shipped_rules(self):
         text = self.service("read").answer(request("describe", {"client": ONE}))["result"]["instructions"]
         self.assertLessEqual(len(text), 4000)
