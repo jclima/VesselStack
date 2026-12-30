@@ -49,6 +49,12 @@ FORMATS = [
  ("tab separated", "48.12345\t-123.45678"),
  ("two lines", "48.12345,\n-123.45678"),
  ("labelled two lines", "Lat: 48.12345\nLon: -123.45678"),
+ ("two lines, no comma", "48.12345\n-123.45678"),
+ ("two CRLF lines", "48.12345\r\n-123.45678"),
+ ("column of labels", "Latitude\n48.12345\nLongitude\n-123.45678"),
+ ("column of short labels", "lat\r\n48.12345\r\nlon\r\n-123.45678"),
+ ("hemisphere then signed, two lines", "N48.12345,\n-123.45678"),
+ ("degree signed, two lines", "48.12345\u00b0\n-123.45678\u00b0"),
 ]
 SECRETS = ["48.12", "48,12", "123.45", "123,45", "07'24", "07\u2032 24", "27'14", "27\u2032 14", "07.407", "27.141", "4807.4", "12327.1",
            "4GFV", "CN88"]
@@ -56,7 +62,7 @@ ORDINARY = ["12,345 W", "1,200 W", "Solar 1,200 W and load 12,345 W", "wind 12.5
             "fuel tank 1: 45.5 %, tank 2: 38.2 %", "tyres 205/55 R16 and 235/75R15", "gear ratio 2.04:1",
             "12.6 V, 4.2 A, 53.1 W", "depth 3.2 m, speed 5.1 kn", "water 18.5 \u00b0C north of the pier", "PGN 127488, 130306",
             "locator beacon AB12 serviced", "engine hours 1234.5 S/N 12345.6", "part 4807.4070 in stock", "heading 123.45, COG 124.10",
-            "48.1 N of force", "battery 1,250 Wh, 3,500 W inverter",
+            "48.1 N of force", "[1,2,3]", "battery 1,250 Wh, 3,500 W inverter",
             "[location withheld] at 12.6 V and 1,200 W"]
 def message(text):
     return "note: " + text

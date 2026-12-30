@@ -214,9 +214,15 @@ class HiddenLineTests(registration.Registered):
         with boat():
             seed = app._agent_seed()
             for text in ("C:\\new", "C:\\new\\temp\\x41", r"^(\d{1,3}\.){3}\d{1,3}$\s*[\x00-\x1f]+",
-                         '{"a":"x\\ny","url":"https://example.test/a%20b","n":[1, 2, 3],"u":"\\u00b0C &amp; &deg;"}',
+                         '{"a":"x\\ny","url":"https://example.test/a%20b","n":[1,2,3],"u":"\\u00b0C &amp; &deg;"}',
                          "50% of 100%AA &nosuchthing; R&D", "1\u202f200\u00a0W", "5\u00a0\u00b0C\u2009kn"):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+
+    def test_a_known_mmsi_is_found_inside_an_overlapping_run_of_digits(self):
+        with boat():
+            seed = app._agent_seed()
+            for text in ("999 000 999 000 111", "9 999000111", "999000111 000111"):
+                self.assertNotIn("999000111", plain(app._agent_scrub_text(text, seed, False)), text)
 
     def test_no_limit_lets_a_value_through(self):
         with boat():

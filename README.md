@@ -226,7 +226,8 @@ documents, notes or typed text.
   122,345 W`, or all of one in some other formats (NMEA, degree signs, JSON
   keys, some map links, labelled grid squares). Both halves are now withheld, and
   a number beside a withheld position goes with it, so an unrelated number can
-  be hidden too. Ordinary readings such as `1,200 W` stay.
+  be hidden too. A position, name or number broken over two lines is withheld
+  with both lines. Ordinary readings such as `1,200 W` stay.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward

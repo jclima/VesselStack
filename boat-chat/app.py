@@ -283,12 +283,12 @@ _PARTNER_VALUE = (
     r"(?![\w]|[.,]\d)(?!\s*(?:%|(?:\u00b0[CF]|[kM]?(?:V|A|W|Wh|Ah|Hz|Pa)|hPa|m|ft|km|nm|kn|kts?|mph|rpm|h|s|L|l|gal|psi|bar)\b)"
     r"(?<![NSEW]))(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"
 )
-_PARTNER_GAP = r"""(?:[ \t,;/|&"':={}\[\]]|\b(?:and|then|lat(?:itude)?|lon(?:g(?:itude)?)?|lng|[NSEW])\b)*"""
+_PARTNER_GAP = r"""(?:[ \t\r\n,;/|&"':={}\[\]]|\b(?:and|then|lat(?:itude)?|lon(?:g(?:itude)?)?|lng|[NSEW])\b)*"""
 _PARTNER_AFTER_RE = re.compile(r"(?i)(\[location withheld\]" + _PARTNER_GAP + ")(" + _PARTNER_VALUE + ")")
 _PARTNER_BEFORE_RE = re.compile(r"(?i)(" + _PARTNER_VALUE + ")(" + _PARTNER_GAP + r"\[location withheld\])")
 # A latitude just before or after makes "122,345 W" a longitude, not power.
 _LATITUDE_BEFORE_RE = re.compile(
-    r"(?:\d\s*[\u00b0\u00ba\u02da]?\s*[NS]|\b[NS]\s*\d{1,3}[.,]\d+|\b[Ll]at(?:itude)?[\s:=]+[-+]?\d+[.,]\d+|\[location withheld\])"
+    r"(?:\d\s*[\u00b0\u00ba\u02da]?[\s,]*[NS]\b|\b[NS]\s*\d{1,3}[.,]\d+|\b[Ll]at(?:itude)?[\s:=]+[-+]?\d+[.,]\d+|\[location withheld\])"
     r"(?:[\s,;/|]|and\b)*\Z")
 _LATITUDE_AFTER_RE = re.compile(r"(?:[\s,;/|]|and\b)*(?:\d{1,3}[.,]\d+\s*[\u00b0\u00ba\u02da]?\s*[NS]\b|[NS]\s*\d{1,3}[.,]\d+)")
 _DEGREES = r"[-+]?\d{1,3}"
@@ -529,17 +529,20 @@ def _view_redact(text: str, find: Callable, names: bool = False) -> str:
     """Every privacy matcher's replacement.  "find" lists (first, last, replacement) for a view of the text."""
     lines = text.split("\n")
     withheld: dict[int, str] = {}
-    if any(char in text for char in "\n\r\t"):  # a value broken by a real line break or tab
+    if any(char in text for char in "\n\r\t"):  # a value over a real line break or tab
         read = _view_read(text)
         if read is None:
             return "[withheld]"
-        view, starts, ends, joins = _view_build(read, names, breaks=True)
         plain = "".join(char for char, _ in read)
-        for first, last, new in find(view, joins, True):
-            if any(first < join < last for join in joins):
-                top, bottom = (plain.count("\n", 0, at) for at in (starts[first], ends[last - 1]))
-                for row in range(top, min(bottom, len(lines) - 1) + 1):
-                    withheld[row] = (_WITHHELD_RE.search(new) or ["[withheld]"])[0]
+        # With the breaks taken out, for a value broken in two; with them left in, for "lat", new line, "48.1".
+        for gone in (True, False):
+            view, starts, ends, joins = _view_build(read, names, drop=gone, breaks=gone)
+            for first, last, new in find(view, joins, gone):
+                if (any(first < join < last for join in joins) if gone
+                        else "\n" in view[first:last] or "\r" in view[first:last]):
+                    top, bottom = (plain.count("\n", 0, at) for at in (starts[first], ends[last - 1]))
+                    for row in range(top, min(bottom, len(lines) - 1) + 1):
+                        withheld[row] = (_WITHHELD_RE.search(new) or ["[withheld]"])[0]
     return "\n".join(withheld.get(row) or _view_line(line, find, names) for row, line in enumerate(lines))
 
 
@@ -602,6 +605,9 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
     """lone_decimals: fewest decimals a single number needs to match a known coordinate; 0 leaves single numbers."""
     def redact_pair(match: re.Match[str]) -> str:
         latitude, separator, longitude = match.groups()
+        if separator == "," and not latitude.startswith(("+", "-")) and not longitude.startswith(("+", "-")) \
+                and any(re.search(r",\d{1,2}$", value) for value in (latitude, longitude)):
+            return match[0]  # "[1,2,3]" is a list: a comma decimal needs more than a comma beside it
         first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
         if separator.isspace():
             precise = all(re.fullmatch(_PRECISE, value) for value in (latitude, longitude))
