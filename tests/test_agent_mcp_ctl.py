@@ -1,0 +1,141 @@
+"""vesselstackctl's restore steps for connected AI apps, and what tailscale serves on port 8791.
+
+The functions are taken from the controller and run with stand-ins.  The whole commands are covered by
+tests/test-agent-mcp-ctl.sh, which needs a Linux container.
+"""
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CTL = (ROOT / "scripts/vesselstackctl").read_text()
+NAME = "boat.example-tailnet.ts.net:8791"
+OURS = {"TCP": {"8791": {"HTTPS": True}},
+        "Web": {NAME: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8791"}}}}}
+
+
+def function(name):
+    start = CTL.index(f"\n{name}() {{") + 1
+    line = CTL[start:CTL.index("\n", start)]
+    return line if line.endswith("}") else CTL[start:CTL.index("\n}\n", start) + 3]
+
+
+FUNCTIONS = "\n".join(function(name) for name in (
+    "mcp_admin", "mcp_no_store", "mcp_revoke_all", "mcp_record_read", "mcp_recorded", "mcp_serve_state",
+    "mcp_unpublish", "mcp_restore_revoke", "mcp_restore_prepare", "mcp_passphrase_changed", "set_env_key"))
+
+
+class Controller(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.store = self.base / "store"
+        self.record = self.base / "record"
+        self.serve = self.base / "serve.json"
+        self.log = self.base / "log"
+        self.log.write_text("")
+
+    def bash(self, body, revoke_status=0):
+        script = "\n".join([
+            "set -u",
+            f'MCP_STORE_DIR="{self.store}"; MCP_SERVE_RECORD="{self.record}"; MCP_PORT=8791',
+            f'MCP_CHAT_UNIT=/etc/systemd/system/vesselstack-chat.service; SYSTEMD_DIR=/etc/systemd/system',
+            'MCP_UNIT=vesselstack-agent-mcp.service',
+            'timeout() { shift; "$@"; }',
+            # GNU chown/chmod --reference are not on every test machine.
+            'chown() { :; }; chmod() { :; }',
+            f'tailscale() {{ if [ "$2" = status ]; then cat "{self.serve}"; else echo "tailscale $*" >> "{self.log}"; '
+            f'echo "{{}}" > "{self.serve}"; fi; }}',
+            FUNCTIONS,
+            f'mcp_admin() {{ echo "admin $*" >> "{self.log}"; return {revoke_status}; }}',
+            body,
+        ])
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+    def state(self, config, ours=NAME):
+        self.serve.write_text(config if isinstance(config, str) else json.dumps(config))
+        result = self.bash(f'mcp_serve_state "{ours}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_only_exactly_our_handler_is_ours(self):
+        self.assertEqual(self.state(OURS), "ours")
+        self.assertEqual(self.state({}), "free")
+        self.assertEqual(self.state({"TCP": {"443": {"HTTPS": True}}}), "free")
+        self.assertEqual(self.state(OURS, ""), "tangled")
+        self.assertEqual(self.state(OURS, "renamed.example-tailnet.ts.net:8791"), "tangled")
+        self.assertEqual(self.state(dict(OURS, AllowFunnel={NAME: True})), "tangled")
+        two = {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8791"}, "/x": {"Path": "/srv"}}}
+        self.assertEqual(self.state(dict(OURS, Web={NAME: two})), "tangled")
+        self.assertEqual(self.state({"TCP": {"8791": {"TCPForward": "127.0.0.1:22"}}}), "other")
+        self.assertEqual(self.state({"Foreground": {"a": {"TCP": {"8791": {"HTTPS": True}}}}}), "other")
+        self.assertEqual(self.state({"Services": {"svc:x": {"TCP": {"8791": {"HTTPS": True}}}}}), "other")
+        for bad in ("", "nonsense", "[]", '{"TCP": []}', '{"Web": "x"}'):
+            self.assertEqual(self.state(bad), "unreadable", bad)
+
+    def revoke_setup(self):
+        self.store.mkdir()
+        (self.store / "clients.json").write_text("fictional\n")
+        self.record.write_text(NAME + "\n")
+        self.serve.write_text(json.dumps(OURS))
+
+    def test_a_restore_revokes_and_removes_our_handler(self):
+        self.revoke_setup()
+        result = self.bash("mcp_restore_revoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().split("\n")[:2],
+                         ["admin revoke-all", "tailscale serve --https=8791 off"])
+        self.assertFalse(self.record.exists())
+
+    def test_a_restore_stops_when_the_keys_cannot_be_revoked(self):
+        self.revoke_setup()
+        result = self.bash("mcp_restore_revoke", revoke_status=3)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.log.read_text(), "admin revoke-all\n")
+        self.assertTrue(self.record.exists())
+        # The caller aborts on that status, before the phase in which anything is stopped is recorded.
+        commit = function("restore_commit_transaction")
+        abort = commit.index('restore_abort "$journal" "the access keys of connected AI apps could not be revoked"')
+        self.assertLess(commit.index("if ! mcp_restore_revoke; then"), abort)
+        self.assertLess(abort, commit.index('restore_enter "$journal" stopping'))
+
+    def test_a_handler_that_is_no_longer_ours_is_left_alone(self):
+        self.revoke_setup()
+        foreign = json.dumps({"TCP": {"8791": {"TCPForward": "127.0.0.1:22"}}})
+        self.serve.write_text(foreign)
+        result = self.bash("mcp_restore_revoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.serve.read_text(), foreign)
+        self.assertNotIn("tailscale serve", self.log.read_text())
+
+    def test_the_staged_tree_has_connected_apps_off(self):
+        # Also what a restore with --skip-installer starts: nothing renders the chat unit again.
+        tree, root = self.base / "stage", "/opt/vesselstack"
+        units = tree / "etc/systemd/system"
+        (units / "multi-user.target.wants").mkdir(parents=True)
+        (tree / "opt/vesselstack/config").mkdir(parents=True)
+        env = tree / "opt/vesselstack/config/vesselstack.env"
+        env.write_text('AGENT_MCP_MODE="propose"\nBOAT_NAME=Example\n')
+        unit = units / "vesselstack-chat.service"
+        unit.write_text("[Service]\nEnvironment=BOAT_CHAT_AGENT_MCP=propose\nExecStart=/bin/true\n")
+        link = units / "multi-user.target.wants/vesselstack-agent-mcp.service"
+        link.symlink_to("../vesselstack-agent-mcp.service")
+        result = self.bash(f'mcp_restore_prepare "{tree}" {root}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("AGENT_MCP_MODE=off\n", env.read_text())
+        self.assertIn("Environment=BOAT_CHAT_AGENT_MCP=off\n", unit.read_text())
+        self.assertFalse(link.is_symlink())
+
+    def test_which_passphrase_commands_revoke(self):
+        for arguments, expected in (("set panel", 0), ("set --stdin panel", 0), ("set boat --stdin", 0),
+                                    ("generate boat", 0), ("clear panel", 0), ("set chat", 1), ("sync boat", 1),
+                                    ("status panel", 1)):
+            result = self.bash(f"mcp_passphrase_changed {arguments}")
+            self.assertEqual(result.returncode, expected, arguments)
+
+
+if __name__ == "__main__":
+    unittest.main()

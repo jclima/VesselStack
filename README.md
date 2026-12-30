@@ -894,7 +894,7 @@ sudo vesselstackctl agent-mcp disable
 - **Impact.** Boat Chat's unit gains the folder for its tools socket and two settings; it starts as before if the
   account or folder is missing. With the mode off, no socket is opened and port 8791 is not used.
 - **Verify.** `sudo vesselstackctl agent-mcp status`; `sudo vesselstackctl doctor` warns when it is on and not
-  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` and `-k test_agent_tools_socket`, and
+  running. In a checkout, run `tests/run-python.sh -k test_agent_mcp` (includes the restore steps) and `-k test_agent_tools_socket`, and
   `tests/test-agent-mcp-ctl.sh` as root in a disposable Linux container with no network. It uses the real
   controller, helper and adapter with a fake systemd and tailscale: it is not a test against a real tailnet.
 - **Roll back.** Run `sudo vesselstackctl agent-mcp disable` **before** installing an older release. If you did not,
