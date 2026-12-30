@@ -4714,6 +4714,82 @@ def search_local_docs(query: str, limit: int = 8, vectors: bool = True) -> list[
     return results[:limit]
 
 
+_DOC_PLACEHOLDER_RE = re.compile(r"\[(?:(?:location|address) )?withheld\]")
+
+
+def _boat_facts_document(path: Any) -> bool:
+    name = Path(str(path)).name
+    return name.lower().endswith(".json") or name == BOAT_FACTS.name
+
+
+def _hosted_doc_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
+    """Document text as a hosted model may read it."""
+    return _agent_strict_text(_agent_scrub_text(_agent_scrub_addresses(text), seed, share_identity))
+
+
+def _hosted_match_text(text: str, seed: dict[str, Any], share_identity: bool) -> str:
+    return _DOC_PLACEHOLDER_RE.sub(" ", _hosted_doc_text(text, seed, share_identity))
+
+
+def _hosted_doc_rows(seed: dict[str, Any], share_identity: bool) -> list[tuple[dict, dict]]:
+    """Each indexed passage with the redacted copy it is matched on, without the boat facts."""
+    cache = seed.setdefault("_hosted_docs", {})
+    if share_identity not in cache:
+        try:
+            chunks = memory_index.all_chunks()
+        except sqlite3.Error:
+            chunks = []
+        if not chunks:
+            chunks = [chunk for path in DOC_PATHS if not _boat_facts_document(path) and path.exists()
+                      for chunk in memory_index.chunk_file(path)]
+        cache[share_identity] = [
+            (chunk, {"path": Path(str(chunk["path"])).name,
+                     "title": _hosted_match_text(str(chunk["title"]), seed, share_identity),
+                     "text": _hosted_match_text(str(chunk["text"]), seed, share_identity)})
+            for chunk in chunks if not _boat_facts_document(chunk["path"])]
+    return cache[share_identity]
+
+
+def search_hosted_docs(query: str, limit: int, seed: dict[str, Any], share_identity: bool) -> list[dict[str, str]]:
+    """Document search for a hosted model.  The excerpts still pass the cloud filter on the way out.
+
+    Passages are matched, ranked, limited and counted on redacted copies only: matching the stored
+    text would let the presence or order of a result confirm a guess at a hidden value.  For the same
+    reason the boat facts are left out (boat_overview serves them, filtered) and stored vectors,
+    which were made from the unredacted text, are not used.
+    """
+    def sent(row: dict[str, str]) -> dict[str, str]:
+        return {**row, **{key: _agent_scrub_addresses(row[key]) for key in ("title", "excerpt") if key in row}}
+
+    rows = _hosted_doc_rows(seed, share_identity)
+    ranked = memory_index.rank_chunks(query, [copy for _, copy in rows], limit)
+    if ranked:
+        return [sent({"path": str(chunk["path"]), "line": str(chunk["line"]), "title": str(chunk["title"]),
+                      "excerpt": str(chunk["text"]), "score": str(round(1.0 / (rank + 1), 4)), "retrieval": "fts"})
+                for rank, chunk in enumerate(rows[i][0] for i in ranked)]
+    terms = [t.lower() for t in re.findall(r"[a-zA-Z0-9_./:-]{3,}", query)]
+    results: list[dict[str, str]] = []
+    for path in DOC_PATHS:
+        if _boat_facts_document(path) or not path.exists():
+            continue
+        try:
+            lines = path.read_text(errors="ignore").splitlines()
+        except OSError:
+            continue
+        for idx, line in enumerate(lines, start=1):
+            if not any(term in line.lower() for term in terms):
+                continue
+            excerpt = "\n".join(lines[max(0, idx - 3):idx + 2])
+            # On the line, and still there once the whole excerpt is redacted (a name can span two lines).
+            matched, around = (_hosted_match_text(part, seed, share_identity).lower() for part in (line, excerpt))
+            score = sum(1 for term in terms if term in matched and term in around)
+            if score > 0:
+                results.append(sent({"path": str(path), "line": str(idx), "excerpt": excerpt, "score": str(score),
+                                     "retrieval": "scan"}))
+    results.sort(key=lambda r: int(r["score"]), reverse=True)
+    return results[:limit]
+
+
 MAINTENANCE_QUESTION_RE = re.compile(
     r"\b(?:maintenance|oil change|service interval|next service|service due|due for (?:a )?service|hours until service|impeller)\b"
 )
@@ -8832,7 +8908,8 @@ _AGENT_LOCATION_DOMAINS = {"device_tracker", "person", "zone", "sun", "weather"}
 _AGENT_PLACE_RE = re.compile(r"(?<![a-z])(?:sun|sunrise|sunset|sunlight|solar[ _.]?noon|dawn|dusk|moonrise|moonset|"
                              r"moon[ _.]?(?:times?|rise|set)|geocoded|address(?:es)?|nearest|time[ _.]?zone|tides?|destination|"
                              # Network names, access point addresses and public IPs place a boat too.
-                             r"ssid|bssid|(?:public|external|wan)[ _.]?ip(?:v[46])?|myip|access[ _.]?point|"
+                             r"[be]?ssid|hotspot(?![ _.]?temp)|(?:public|external|wan|local|private|lan|internal)[ _.]?ip(?:v[46])?|"
+                             r"ipv[46]|myip|access[ _.]?point|mac(?![ _.]?(?:mini|book|studio|pro|os)(?![a-z]))|"
                              r"wi[ _.\-]?fi[ _.]?(?:connection|network|name)|(?:network|connection)[ _.]?name)(?![a-z])")
 _AGENT_AIS_RE = re.compile(r"(?<![a-z])(?:ais|closest|nearby|mmsi|cpa)(?![a-z])")
 _AGENT_VESSEL_ROW_RE = re.compile(r"(?<![a-z])(?:nearby|vessels?|boats)(?![a-z])", re.IGNORECASE)
@@ -9356,6 +9433,7 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
 
     "context" is already the minimised copy.  The boat's own screen keeps using the original.
     """
+    asked = " ".join(filter(None, (message, str(context.get("interpreted_question") or ""))))
     message = _agent_scrub_text(message, seed, share)
     if context.get("_bridge"):  # a closed schema of fixed labels and numbers: only the question is free text
         return message, context
@@ -9364,6 +9442,8 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
         context = {key: context[key] for key in ("query_plan", "question_type", "profile", "now_utc", "answer_mode",
                                                  "_location_withheld") if key in context}
         marks["_seed_unavailable"] = True
+    elif "local_docs" in context:  # searched again: the first search matched text a hosted model may not read
+        context = {**context, "local_docs": search_hosted_docs(asked, 4, seed, share)}
 
     def place_row(node: Any) -> bool:
         if not isinstance(node, dict):
@@ -9669,11 +9749,61 @@ def _tool_maintenance_schedule(args: dict, caller: agent_tools.Caller) -> dict:
                           "data.next_by_date.title", "readings[].label"]}
 
 
+# Addresses that identify the boat's network.  Each candidate is checked before it is withheld.
+_AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Za-z])")
+_AGENT_IPV4_RE = re.compile(r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?!\.?\d)(?![A-Za-z_])")
+_AGENT_IPV6_RE = re.compile(r"(?<![\w.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}"
+                            r"(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:%\w+)?(?!\w)")
+_AGENT_TAILNET_RE = re.compile(r"(?i)(?<![\w.-])(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
+# Four numbers after one of these are a version, not an address.
+_AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)\b(?:version|firmware|software|release|revision|rev|fw)\b[\s:=]*$")
+_AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also strips distances from its line
+
+
+def _agent_scrub_addresses(text: str) -> str:
+    """MAC and IP addresses and tailnet names, out of document text for a hosted model."""
+    def address(match: re.Match[str]) -> str:
+        found, tail = match[0], ""
+        if found.endswith(":") and not found.endswith("::"):
+            found, tail = found[:-1], ":"
+        try:
+            ipaddress.ip_address(found)
+        except ValueError:
+            return match[0]
+        if not any(char.isdigit() for char in found):
+            return match[0]
+        if "." in found and ":" not in found and _AGENT_VERSION_BEFORE_RE.search(match.string[:match.start()]):
+            return match[0]
+        return _AGENT_ADDRESS_HIDDEN + tail
+
+    text = _AGENT_TAILNET_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
+    text = _AGENT_MAC_RE.sub(_AGENT_ADDRESS_HIDDEN, text)
+    text = _AGENT_IPV6_RE.sub(address, text)
+    return _AGENT_IPV4_RE.sub(address, text)
+
+
+def _agent_network_state(state: dict[str, Any]) -> bool:
+    """True when an entity's state is itself a MAC or IP address."""
+    value = str(state.get("state") or "").strip()
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    named = f"{state.get('entity_id')} {attributes.get('friendly_name') or ''}"
+    if re.search(r"(?i)version|firmware|software|revision", named):
+        return False
+    if _AGENT_MAC_RE.fullmatch(value):
+        return True
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(char.isdigit() for char in value)
+
+
 def _agent_location_entity(state: dict[str, Any]) -> bool:
     entity_id = str(state.get("entity_id") or "")
     attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
     return (entity_id.split(".", 1)[0] in _AGENT_LOCATION_DOMAINS or _agent_place_label(entity_id)
             or _agent_place_label(attributes.get("friendly_name") or "") or "latitude" in attributes
+            or _agent_network_state(state)
             or bool(_AGENT_TIMEZONE_RE.match(str(state.get("state") or ""))))
 
 
@@ -9712,20 +9842,29 @@ def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
                           "readings[].unit", "readings[].label"]}
 
 
+_NO_HOSTED_HISTORY = "That entity's history is not available to a hosted model."
+
+
 def _tool_ha_entity_history(args: dict, caller: agent_tools.Caller) -> dict:
-    entity_id = (_AGENT_ALIASES.get() or {}).get(args["entity_id"], args["entity_id"])
+    aliases = _AGENT_ALIASES.get() or {}
+    requested = args["entity_id"]
+    entity_id = aliases.get(requested, requested)
     days = args.get("days") or 1
-    shown_id = _agent_alias(entity_id, caller)
     if caller.cloud:
         states = _agent_source("Home Assistant", get_ha_all_states)
         state = next((item for item in states if item.get("entity_id") == entity_id), None)
-        # An entity that is not listed now cannot be checked for place data.
-        if state is None:
-            return {"ok": False, "summary": "That entity is not in Home Assistant now, so its history is not read."}
-        if _agent_location_entity(state):
-            return {"ok": False, "summary": "Location history is not shared with a hosted model.", "withheld": ["position"]}
+        # A real id that would be redacted was never given to the model: only its alias works.
+        guessed = requested not in aliases and _agent_scrub_text(requested, _agent_seed(), caller.share_identity) != requested
+        # One answer for all three, so that asking cannot show which ids exist.  An entity that is
+        # not listed now cannot be checked for place data.
+        if state is None or guessed or _agent_location_entity(state):
+            return {"ok": False, "summary": _NO_HOSTED_HISTORY, "withheld": ["position"]}
+    shown_id = _agent_alias(entity_id, caller)  # after the checks: a refusal must not use up an alias
     history = _agent_source("Home Assistant", lambda: ha_state_history(entity_id, days))
-    points = [{"time": item.get("last_changed") or item.get("last_updated"), "value": item.get("state")}
+    points = [{"time": item.get("last_changed") or item.get("last_updated"),
+               # The state may be unavailable now and have held an address before.
+               "value": _AGENT_ADDRESS_HIDDEN if caller.cloud and _agent_network_state(
+                   {"entity_id": entity_id, "state": item.get("state")}) else item.get("state")}
               for item in reversed(history)]
     numbers = [value for value in (safe_float(point["value"]) for point in points) if value is not None and math.isfinite(value)]
     unit = next((str(item["attributes"]["unit_of_measurement"]) for item in history
@@ -9800,11 +9939,11 @@ def _tool_system_status(args: dict, caller: agent_tools.Caller) -> dict:
 
 
 def _tool_search_docs(args: dict, caller: agent_tools.Caller) -> dict:
-    # A connected app's search never loads or runs an embedding model: on a Pi that can exhaust the memory
-    # or outlast the call.  Full-text search answers instead.
-    narrow = {"vectors": False} if (caller.mode == "m2"
-                                    and memory_index.configured_embedding_backend() != "hashed-token") else {}
-    found = _agent_source("The document index", lambda: search_local_docs(args["query"], limit=5, **narrow))
+    # A connected app is always a hosted caller, so its search never loads or runs an embedding model
+    # (on a Pi that can exhaust the memory or outlast the call).
+    found = _agent_source("The document index", lambda: search_hosted_docs(
+        args["query"], 5, _agent_seed(), caller.share_identity) if caller.cloud
+        else search_local_docs(args["query"], limit=5))
     results = [{"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "title": item.get("title") or "",
                 "excerpt": str(item.get("excerpt") or "")} for item in found]
     return {"summary": f"{len(results)} matching passage(s) in the boat's documents.", "data": {"results": results},

@@ -5,7 +5,27 @@ Semantic Versioning.
 
 ## Unreleased
 
-No unreleased changes.
+### Boat Chat privacy
+
+- Document search for a hosted AI service now removes hidden details before it
+  matches, ranks and counts passages, not only from the text it returns. The boat
+  facts file is no longer searched for a hosted service; the boat overview lookup
+  still gives the permitted fields. Ranking uses words only, not stored vectors.
+  A model on the boat computer searches as before.
+- A boat name with accents, a degree sign or a line break next to it is now
+  recognised in indexed boat facts. The document index is rebuilt once after the
+  update. If that rebuild fails, the old index stays and hosted searches still
+  leave the boat facts out.
+- A hosted service that asks for the history of an entity it may not read now
+  gets the same reply as for an entity that does not exist. An entity whose ID
+  holds a hidden detail is read only by the stand-in ID Boat Chat gave.
+- For a hosted service, Home Assistant entities whose name mentions a Wi-Fi
+  network, hotspot, MAC or local or public IP address, or whose state is such an
+  address, are withheld. IP and MAC addresses and `*.ts.net` names are removed
+  from document excerpts. An entity can be withheld because of its name alone.
+  An address written another way can still pass.
+- **Roll back:** [restore the verified pre-update backup](docs/UPDATING.md#rollback).
+  The older release has the earlier behaviour again.
 
 ## 0.22.0 - 2026-12-30
 
