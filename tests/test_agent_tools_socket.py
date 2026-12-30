@@ -249,7 +249,7 @@ class ServiceTests(Fake):
         self.assertEqual(tools_socket.UNCONFIRMED, answer["result"]["summary"])
         self.assertFalse(answer["result"]["ok"])
         self.assertEqual(1, len(service.proposals._times))
-        self.assertEqual(app.PROPOSAL_UNCONFIRMED, tools_socket.UNCONFIRMED)
+        self.assertEqual(agent_tools.PROPOSAL_MAY_HAVE_SENT, tools_socket.UNCONFIRMED)
 
     def test_a_proposal_in_read_mode_does_not_exist_and_is_not_counted(self):
         service = self.service("read")
