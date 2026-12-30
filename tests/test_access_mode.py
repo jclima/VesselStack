@@ -1099,7 +1099,13 @@ class SignalsDuringThePassphraseStep(Boat):
         self.assertEqual((self.panel.current_hash(), self.modes()), (before, ["easy"] * 3))
         self.assertFalse(self.marker.exists())
 
-    def test_ctrl_c_still_cancels_the_boat_code_prompt(self):
+    def test_ctrl_c_still_cancels_both_passphrase_prompts(self):
+        for switch, prompt in (("easy", b"just Enter makes one"), ("strict", b"New Control Panel passphrase")):
+            with self.subTest(switch=switch):
+                self.setUp()
+                self.cancel_at_prompt(switch, prompt)
+
+    def cancel_at_prompt(self, switch, prompt):
         self.install_env(mode="strict")
         before = self.env.read_text()
         script = "\n".join([
@@ -1107,7 +1113,7 @@ class SignalsDuringThePassphraseStep(Boat):
             'VESSELSTACK_ACCESS_MODE=strict; SECURE_APP_ACCESS=false; CONTROL_PANEL_HOST=127.0.0.1',
             shell_function(CTL, "env_file_value"), shell_function(CTL, "auth_command"),
             CTL[CTL.index("\n# --- Sign-in mode"):CTL.index('\n[ $# -gt 0 ] || { usage; exit 2; }')],
-            "access_command easy"])
+            f"access_command {switch}"])
         pid, leader = pty.fork()
         if pid == 0:
             dispositions()()
@@ -1124,7 +1130,7 @@ class SignalsDuringThePassphraseStep(Boat):
                 if not chunk:
                     break
                 output += chunk
-                if not sent and b"just Enter makes one" in output:
+                if not sent and prompt in output:
                     time.sleep(.3)
                     os.write(leader, b"\x03")
                     sent = True
