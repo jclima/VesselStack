@@ -189,7 +189,7 @@ journalctl -u vesselstack-telemetry-indexer.service --since "1 hour ago"
 - `BOAT_CHAT_CODEX_EFFORT` — optional Codex reasoning effort; defaults to `low`.
 - `BOAT_CHAT_CODEX_BIN` — optional Codex binary path; defaults to `codex`.
 - `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` — secret keys for `anthropic` (and `claude_cli`), `xai` and `openrouter`. Available in version 0.21.1.
-- `BOAT_CHAT_AGENT_TOOLS` — boat lookups: `off` (default), `read`, or `propose` (reads, and can propose one Home Assistant automation that you approve in the Control Panel, only while [approved changes](../docs/BOAT_CHAT.md#approved-home-assistant-changes) are turned on). Heater approvals are off until checked on your boat. See [Boat lookups](../docs/BOAT_CHAT.md#boat-lookups). Available in version 0.21.1.
+- `BOAT_CHAT_AGENT_TOOLS` — boat lookups: `off` (default), `read`, or `propose` (reads, and can propose one Home Assistant automation that you approve in the Control Panel, only while [approved changes](../docs/BOAT_CHAT.md#approved-home-assistant-changes) are turned on). From 0.22.0 it can propose a heater automation only for a [heater you allow](../docs/BOAT_CHAT.md#allowed-heaters); none is allowed by default. See [Boat lookups](../docs/BOAT_CHAT.md#boat-lookups). Available in version 0.21.1.
 - `BOAT_CHAT_AGENT_MAX_STEPS` — 2 to 6, default 6. Available in version 0.21.1.
 - `BOAT_CHAT_AGENT_DESTINATION` — written by Boat Chat or the Control Panel when you agree to lookups. Do not edit it. Available in version 0.21.1.
 - `BOAT_CHAT_CLAUDE_MODEL` — optional model for `claude_cli`; leave blank to use the Claude CLI default.

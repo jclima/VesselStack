@@ -16,7 +16,15 @@ No unreleased changes.
 > address is preserved; Secure app access stays strict. Use `sudo vesselstackctl access strict`
 > and `sudo vesselstackctl panel-access local` before using an untrusted network.
 
+> **Heater warning:** after the update, every existing heater automation gets no
+> permit until you allow its heater under [Allowed heaters](docs/BOAT_CHAT.md#allowed-heaters).
+> Check every heater that has one. Do not rely on VesselStack for frost
+> protection.
+
 ### Highlights
+
+- Boat Chat can propose a heater automation only for an electric heater you have
+  allowed. None is allowed by default. See [Allowed heaters](#allowed-heaters).
 
 - Easy sign-in is the default for new boats and existing boats with no recorded
   mode. The Control Panel uses one boat code, remembers signed-in devices and
@@ -48,9 +56,9 @@ No unreleased changes.
   as the account that owns its folder, not as root.
 - With approved changes on, a rule on a newly recognised temperature sensor that
   was not filed as a heater is removed after the upgrade, once its switch reads
-  off. One you edited in Home Assistant is kept and its switch is held off.
-- Heater approvals stay off by default. None of this was tested on a real heater,
-  Home Assistant installation or Pi.
+  off. One you edited in Home Assistant is kept and VesselStack keeps sending off
+  to its switch.
+- None of this was tested on a real heater, Home Assistant installation or Pi.
 
 0.21.2 was never published. Its changes are part of this release, and upgrades
 are from 0.21.1.
@@ -133,9 +141,35 @@ also as root in a disposable one that may mount, checks the refusal for a mount.
 **Rollback:** restore the verified pre-update backup. The older release has the
 problem again.
 
+### Allowed heaters
+
+- **Operational impact:** after the update, every existing heater automation gets
+  no permit until you allow its heater. VesselStack keeps trying to switch off
+  such a heater, even one you switched on by hand. **Do not rely on it for frost
+  protection.** More fuel words are now refused, among them petroleum, ethanol,
+  wood, coal and pellet. An existing automation on a switch with such a name
+  cannot be allowed.
+- No heater is allowed by default. Allow one in the Control Panel under **Connect
+  your AI**, **Changes**, **Allowed heaters**, with three statements about the
+  heater. You still approve each automation. Fuel-burning heaters are always
+  refused. Names are screened, which cannot prove what a switch powers.
+- Allowing needs Secure app access or a browser on the boat computer, plus your
+  passphrase (the boat code in easy mode). Stopping needs no passphrase.
+- A permit needs a recent check that Home Assistant reports the same device for
+  the switch.
+- `AGENT_WRITE_LIMITED_LOADS` is retired. It is accepted and has no effect, and
+  the installer prints a notice when it is `on`.
+- The list is not in backups.
+
+**Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),
+with a lamp. Not tried on a real heater, switch, Pi or installed Home Assistant.
+**Rollback:** the installer refuses downgrades, so restore the verified
+pre-update backup; see [Rollback](docs/UPDATING.md#rollback). 0.21.1 uses the old
+setting again. The list is kept and applies again after a later update.
+
 ### Heater safety
 
-Heater safety for approved changes (heater approvals stay off by default). Not
+Heater safety for approved changes (no heater is allowed by default). Not
 tested on a real heater, Home Assistant installation or Pi.
 
 - A temperature rule that was not filed as a heater is deleted only after its
@@ -163,10 +197,11 @@ tested on a real heater, Home Assistant installation or Pi.
   treated as damaged.
 - More sensor names and the spelling `celcius` count as temperature. A rule on
   such a sensor that was not filed as a heater is now **removed** after the
-  upgrade. File it as a heater again.
+  upgrade. To file it as a heater, allow its switch first.
 
-**Operational impact:** those actions can be held. With approved changes on, a
-heater is off and Boat Chat cannot propose a change while one of them runs. A
+**Operational impact:** those actions can be held. With approved changes on,
+heaters get no permit and Boat Chat cannot propose a change while one of them
+runs. A
 folder or component update stops the write service before its own checks and
 downloads.
 **Verify:** the [owner checklist](VALIDATION.md#approved-changes-owner-checklist),

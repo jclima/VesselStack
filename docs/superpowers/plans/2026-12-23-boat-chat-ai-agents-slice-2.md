@@ -753,3 +753,14 @@ These replace the text above where they differ.
 - `forget --damaged-store` reports every automation with a VesselStack id.
 - Restore and rollback remove `-journal`, `-wal` and `-shm` before they replace or delete the live store, and recover the store before copying it. Reads of the store open it read-write (never create), so a hot journal is replayed, and are tried three times before the store counts as damaged.
 - A temperature name is also a word that ends in `temp` or contains `temperature`, `thermometer` or `thermostat`. `celcius` is a temperature unit. What a heater accepts is unchanged.
+
+## Amendment (2026-12-30): owner-allowed heaters, 0.22.0
+
+This replaces the text above where it differs. The description for owners is
+[Allowed heaters](../../BOAT_CHAT.md#allowed-heaters).
+
+- `AGENT_WRITE_LIMITED_LOADS` is retired: accepted and ignored. No heater is allowed by default.
+- The write service keeps the list in `/var/lib/vesselstack-agent-write/allowed-heaters.json`, at most 12 entries, not in backups. There is no SQLite schema change.
+- New socket operations, root only: `heaters`, `allow_heater`, `disallow_heater`. In the Control Panel, allowing needs Secure app access or the boat computer, plus the passphrase. Stopping needs no passphrase.
+- Submit, approve, install and run-limit reset refuse a heater that is not allowed. The guard posts a positive permit only for an allowed switch whose device was matched in the last 15 minutes (checked about every 300 s), and sends off to a guarded heater that is not allowed.
+- Nothing has run on a real heater, switch, Pi or installed Home Assistant.

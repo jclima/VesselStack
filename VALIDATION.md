@@ -228,22 +228,30 @@ Assistant with fictional devices before the product was built.
 **Not checked.** No real heater, Home Assistant installation, Raspberry Pi or
 phone. No real AI model has passed the changes check. The systemd unit
 (`LoadCredential`, `StateDirectory`, sandbox settings), stop order at shutdown,
-memory use and clock behaviour after a cold boot are unproven. Heater approvals
-stay off until the checklist below passes.
+memory use and clock behaviour after a cold boot are unproven. Do not allow a
+real heater until the checklist below passes.
+
+**Allowed heaters (new in 0.22.0).** Automated tests use a simulated Home
+Assistant and fictional data. They cover the list, the rules at each step, the
+Control Panel routes and the interface script. `tests/test-agent-write-linux.sh`
+ran in a disposable Linux container: only root can use the new socket operations,
+and the list survives a service restart. Nothing was tried on a real heater,
+switch, Raspberry Pi or installed Home Assistant. In particular, what Home
+Assistant reports as a switch's device is unproven.
 
 ### Approved changes owner checklist
 
 Do this on your own boat, while you are aboard and can reach the breaker. Use a
 **lamp** and a sensor that does not measure temperature (humidity, for example)
-for steps 4 to 7. In steps 8 to 14 the lamp **stands in for the heater**: it is
+for steps 4 to 7. From step 8 to step 28 the lamp **stands in for the heater**: it is
 filed as a heater with a temperature sensor, and it heats nothing. Record the
-date, Home Assistant version and results. Steps 18 to 21 need version 0.22.0 or
-later.
+date, Home Assistant version and results. Step 8 and every later step need
+version 0.22.0 or later; step 28 starts on a test Pi with 0.21.1.
 
-Keep `AGENT_WRITE_LIMITED_LOADS="off"` in
-`/opt/vesselstack/config/vesselstack.env` until every step has passed. The one
-exception is these lamp tests: step 8 turns it on, and you turn it off again if
-any step fails.
+Do not allow a real heater until every step has passed. The one exception to
+"electric heater" is these lamp tests: from step 8 the lamp stands in for the
+heater when you tick the statements. Do not allow the lamp before step 8,
+because an allowed switch cannot have another kind of rule.
 
 1. Check the relay. It must report its real state (not "assumed"), show
    `unavailable` when unplugged, and have its power-on state set to **off**.
@@ -261,8 +269,11 @@ any step fails.
 6. Remove the change. Confirm the automation is gone in Home Assistant.
 7. If you can create a read-only Home Assistant user, give Boat Chat its token
    and confirm Boat Chat still answers questions about your readings.
-8. Set `AGENT_WRITE_LIMITED_LOADS="on"` and run
-   `sudo vesselstackctl agent-write enable`. Propose the **lamp** as a heater
+8. With the rule from step 4 removed, open the Control Panel with Secure app
+   access or on the boat computer. Under **Changes**, **Allowed heaters**,
+   allow the **lamp's** switch. In easy mode, also check that a phone on ordinary
+   boat Wi-Fi cannot allow one (do this before turning on Secure app access,
+   which switches the boat to strict sign-in). Propose the lamp as a heater
    with a run limit of 2 minutes. Confirm it turns off at the limit, stays off
    after a Home Assistant restart and a Pi reboot, and turns on again only after
    **Reset run limit**. Then remove it.
@@ -308,13 +319,41 @@ any step fails.
     update, and confirm that the lamp stays off until it ends and that
     `vesselstack-agent-write.service` runs again. After **Stop all** it must stay
     stopped until **Start all**.
-22. Only if every step passed, connect the real heater, with its own thermostat
-    and cut-off, and repeat steps 8 to 14 while you watch.
+22. In Home Assistant, **Developer tools**, **Template**, render
+    `{{ device_id('switch.example_lamp') }}` with your lamp's id. Confirm the
+    value is the same after a Home Assistant restart and after renaming the
+    entity id (then rename it back). If you have a plug with no device that
+    powers something safe to switch off, allow it, confirm the panel says no
+    device is reported, then stop allowing it.
+23. With the lamp allowed, installed as a heater and on, choose **Stop
+    allowing** and confirm. The lamp must go off and the automation must be gone.
+24. Allow the lamp and install it again. With it on, unplug its relay, then stop
+    allowing it. The panel must say to use the breaker or that Home Assistant did
+    not answer, and the automation must stay. Plug the relay in again. The lamp
+    must not come back on. Remove the change.
+25. Allow and install it again. With the lamp off, rename its entity id in Home
+    Assistant. Within about 5 minutes the panel must say there is no switch with
+    the old id, and Boat Chat must refuse to propose the new one. Rename it
+    back.
+26. Swap the entity ids of the lamp's plug and a second plug that powers
+    something safe to switch off. Within about 5 minutes the panel must report a
+    different device, and the plug now behind the lamp's id must be off. Swap the
+    ids back and allow the lamp again.
+27. Reboot the Pi. The lamp must still be listed. Run
+    `sudo ls -l /var/lib/vesselstack-agent-write/allowed-heaters.json`: the owner
+    must be `vesselstack-write` and the mode `-rw-------`.
+28. On a test Pi with 0.21.1 only, with `AGENT_WRITE_LIMITED_LOADS="on"` there,
+    run `sudo vesselstackctl agent-write enable` and install the lamp as a
+    heater. Update to 0.22.0. The lamp must get no permit
+    and stay off until you allow it, and then run again.
+29. Only if every step passed, stop allowing the lamp. Connect the real heater,
+    with its own thermostat and cut-off, allow its switch, and repeat steps 8 to
+    14 with it while you watch.
     The rule for a temperature rule that was not filed as a heater (kept until
     its switch reads off) is covered by automated tests only; it cannot be made
     through the panel.
-23. If any step fails, run `sudo vesselstackctl agent-write disable` and set
-    `AGENT_WRITE_LIMITED_LOADS="off"`.
+30. If any step fails, stop allowing every heater, then run
+    `sudo vesselstackctl agent-write disable`.
 
 ## 0.19.1 release validation
 

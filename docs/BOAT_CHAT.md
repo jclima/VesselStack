@@ -886,13 +886,17 @@ task closes it, as before.
 ## Approved Home Assistant changes
 
 > [!WARNING]
-> **Heater approvals are off.** `AGENT_WRITE_LIMITED_LOADS` is `off`, and stays
-> off until the [checks on your own Home Assistant](../VALIDATION.md#approved-changes-owner-checklist)
-> pass. None of this was tested on a real heater, a real Home Assistant
-> installation or a Raspberry Pi.
+> **No heater is allowed until you choose it** under
+> [Allowed heaters](#allowed-heaters). None of this was tested on a real heater
+> or switch, a Raspberry Pi or an installed Home Assistant. Do the
+> [owner checklist](../VALIDATION.md#approved-changes-owner-checklist) with a
+> lamp first.
 >
-> - If VesselStack's write service stops, a heater it runs turns off and stays
->   off. **You get no heat.** Do not rely on it for frost protection.
+> - After the update to 0.22.0, an existing heater automation gets no permit
+>   until you allow its heater. **Do not rely on it for frost protection.**
+> - If VesselStack's write service stops, a heater it runs should turn off within
+>   about 4 minutes, if Home Assistant is running. Check that it has. **You get
+>   no heat.**
 > - If Home Assistant or the Pi is down, nothing here can switch a heater off.
 > - A heater needs its own thermostat and over-temperature cut-off.
 > - Set the relay's power-on state to **off**. Otherwise a power cut can leave
@@ -901,7 +905,7 @@ task closes it, as before.
 VesselStack is not certified navigation, collision-avoidance, engine-control, alarm, or life-safety equipment. Maintain independent marine instruments and alarms. Never depend on this software as the sole source of safety data.
 
 Boat Chat can propose one Home Assistant automation in an answer. You read it in
-the Control Panel and approve it there. Off by default, and available in version 0.21.1. The heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.22.0.
+the Control Panel and approve it there. Off by default, and available in version 0.21.1. Allowed heaters, the heater holds, `confirm-off` and the removal of misfiled temperature rules described below are new in 0.22.0.
 
 ### What it can and cannot change
 
@@ -912,7 +916,7 @@ short name.
 
 It cannot:
 
-- approve, reject, remove or reset anything from Boat Chat, Telegram or a model;
+- approve, reject, remove, reset or allow anything from Boat Chat, Telegram or a model;
 - turn anything on itself. The write service's only switching call is
   `switch.turn_off`;
 - edit or delete your own automations, dashboards or settings;
@@ -957,6 +961,101 @@ automation change made since the copy.
 Home Assistant must be 2024.10 or newer and `configuration.yaml` must include
 `automations.yaml`.
 
+### Allowed heaters
+
+New in 0.22.0. **No heater is allowed by default**, on a new install or an
+upgrade. Boat Chat can propose a heater automation only for a switch you have
+allowed, and you still approve each automation. Fuel-burning heaters are always
+refused. An allowed switch cannot have another kind of rule.
+
+VesselStack screens the switch's id and name when you allow it, when Boat Chat
+proposes and when you approve. Screening cannot prove what a switch powers. A
+rename made later is not screened while the automation runs.
+
+**Allow a heater.** Do the lamp checks first.
+
+1. Use [Secure app access](APPS.md), or open the Control Panel in a browser on
+   the boat computer. In easy mode, a device on ordinary boat Wi-Fi is refused.
+   Turning on Secure app access switches the boat to strict sign-in. An SSH
+   tunnel or a program on the boat computer counts as local, but still needs
+   sign-in and the code.
+2. Open **Connect your AI**, then **Changes**. Under **Allowed heaters**, choose
+   **Allow a heater** and pick the switch. It must read `on` or `off`.
+3. Tick all three statements:
+   - This switch powers only an electric heater. Nothing on it burns diesel,
+     propane, gas, paraffin or any other fuel.
+   - The heater has its own thermostat and its own over-temperature cut-off.
+     Both work without VesselStack.
+   - The heater is safe to lose power at any moment, and the relay's power-on
+     state is set to off.
+4. Enter your Control Panel passphrase (the boat code in easy mode). Choose
+   **Allow this heater**.
+
+You can allow 12 heaters. VesselStack still guards at most 3 heater automations.
+There is no command for this.
+
+If the panel gets no reply, check the list. A late allow can still take effect.
+Stop allowing the switch if you do not want it.
+
+**Allowing again resumes an existing automation** for that switch, even one you
+edited in Home Assistant, which VesselStack has not checked. Check it there
+first. A run limit or restore hold still needs **Reset run limit**, which is
+refused until the heater is allowed.
+
+**Stop allowing.** Choose **Stop allowing** and confirm. It needs no passphrase,
+but follows the same connection rule as other changes: in easy mode a signed-in
+device on a private network, in strict mode the secure panel or the boat
+computer. If it is refused or unconfirmed, use the breaker. Changes must be on
+to see the list. It can take up to a minute. A proposal waiting for that heater
+is rejected. If the panel gets no reply, check the list and check the heater.
+
+| What the panel says | What it means | What to do |
+|---|---|---|
+| "is no longer allowed." | No automation was removed. **The heater was not switched off and may be on.** | Check the heater. |
+| "The heater is off and its automation was removed." | The switch was read `off`. | Nothing. |
+| "the heater did not confirm off" | The automation stays. VesselStack keeps sending off. | Switch it off at the breaker. Then remove the change. If the relay then has no power, use [`forget ID`](#when-an-automation-cannot-be-removed). |
+| "Its automation was changed in Home Assistant" | VesselStack left it there and gives it no permit. | Check the heater. Delete the automation in Home Assistant, then remove it in **Changes**. |
+| "Home Assistant did not answer" | The automation is still there, with no permit. VesselStack keeps trying. | Check the heater now. Look at **Changes** again later. |
+| "Its automation is being worked on" | It was not removed. It gets no permit. | Check the heater. Remove the automation in **Changes**. |
+| "could not check its automation" | The heater is not allowed, and nothing more is known. | Check the heater now. |
+| "that could not be saved" | It is not allowed for now, but may be allowed again after the write service restarts. | Check the disk, then stop allowing it again. |
+
+**Heaters that wait, are held or have changed.** A permit is what lets a heater
+automation run. VesselStack compares the switch's Home Assistant device with the
+one recorded when you allowed it. It does this after each start of the write
+service and about every 5 minutes. With no good check in the last 15 minutes,
+the heater gets no permit.
+
+- **Waiting** ("Allowed, but not confirmed yet"): no permit until Home Assistant
+  confirms the device.
+- **Held** ("Home Assistant did not confirm this is the same device"): not
+  allowed until the recorded device is reported again. VesselStack keeps trying
+  to switch off a heater that has an automation.
+- **Changed** (a different device): no longer allowed until you check what it
+  powers and allow it again. While an automation exists for that switch id,
+  VesselStack keeps sending off to the **new** device.
+- **Not found**: you renamed or removed the switch. Stop allowing the old id and
+  allow the new one. An automation that names the old id cannot switch the
+  renamed switch, so check the heater yourself.
+
+A plug moved to another appliance cannot be detected. For a switch with no device
+in Home Assistant, a move of its id to another switch with no device cannot be
+detected either.
+
+**The list and backups.** The list is not in backups. It survives a restore on
+the same computer, turning changes off and on, a rollback, and uninstall without
+`--purge-data`. A restore on another computer starts with an empty list. After a
+rollback and a later update, heaters you allowed before are allowed again. A list
+that cannot be read allows nothing: check every heater and allow each again.
+
+- **Operational impact:** existing heater automations get no permit until you
+  allow their heaters. The old `AGENT_WRITE_LIMITED_LOADS` setting has no effect.
+- **Verify:** the [owner checklist](../VALIDATION.md#approved-changes-owner-checklist),
+  with a lamp.
+- **Rollback:** restore the verified pre-update backup, as in
+  [Rollback](UPDATING.md#rollback). 0.21.1 uses the old setting again and ignores
+  the list.
+
 ### Propose and approve
 
 Ask in Boat Chat, for example "turn on the cabin heater below 40 F, off above
@@ -967,7 +1066,8 @@ approve.** It is part of what you approve. The comparison is simple and can miss
 or wrongly mark a value, so read every number.
 
 In **Changes**, read the card, tick the statement about the switch and approve.
-A heater also needs your Control Panel passphrase (the boat code in easy mode). In easy mode a
+A heater's switch must be under [Allowed heaters](#allowed-heaters), and approving it also needs
+your Control Panel passphrase (the boat code in easy mode). In easy mode a
 device signed in on a private network can approve over unencrypted HTTP; in strict mode approval
 needs the secure panel or the boat computer. Any device paired to the
 Control Panel is an administrator and can approve.
@@ -997,16 +1097,18 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   refused.
 - A heater runs at most N minutes at a time (1 to 1440). **After 5 minutes off,
   the count starts again**, so this is not a daily limit. A run that reaches N
-  turns off and stays off until you choose **Reset run limit** and give your
-  passphrase. Switching it on by hand counts too. The reset reads the switch
+  gets no permit, and VesselStack keeps trying to switch it off, until you choose
+  **Reset run limit** and give your passphrase. Switching it on by hand counts too. The reset reads the switch
   first and is refused unless it reads `off`. If it reads anything else, or Home
   Assistant does not answer, check the heater or use the breaker, then try again
   when the switch reads off. A reset never clears a heater alarm.
-- After it turns off, a heater stays off at least 7 minutes (longer if the wait
+- After a heater turns off, its automation does not turn it on again for at least
+  7 minutes (longer if the wait
   before turning on is longer). **If you switch it off by hand it can come back
   on after that.** To keep it off, remove the automation or use the breaker.
 - If the sensor's unit changes, or it stops being a temperature sensor, the
-  heater turns off and cannot start again. Remove the change and propose it again.
+  heater gets no permit and VesselStack sends it off. Remove the change and propose
+  it again.
 - **A heater that cannot be seen.** If it was on when last read and then reads
   neither on nor off for 3 minutes (renamed, removed, unplugged or Home Assistant
   not answering), VesselStack keeps sending off, and says "VesselStack cannot see
@@ -1021,12 +1123,13 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   again every 15 minutes, and after Home Assistant comes back (at most once every
   5 minutes for that).
 - The service notes when you edit its automation in Home Assistant.
-- A heater turns off when the reading is above the value, the sensor is
+- A heater is told to turn off when the reading is above the value, the sensor is
   unavailable or has not reported for 30 minutes, the run limit is used up, its
-  automation is off, or the write service stops. After a service crash this can
-  take about 4 minutes.
-- If Home Assistant rejects the token, the service stops asking. Heaters turn
-  off within about 4 minutes. Enter a new token.
+  automation is off, it is not allowed, or the write service stops. After a
+  service crash this can take about 4 minutes. Check the switch or the heater if
+  it matters.
+- If Home Assistant rejects the token, the service stops asking. Heaters should
+  turn off within about 4 minutes. Check them, and enter a new token.
 
 ### Remove a change and turn changes off
 
@@ -1049,10 +1152,12 @@ proposals can wait, 20 can be made in an hour, one switch can have one change an
   switch.
 - **Remove** one change in **Changes**. A heater is switched off and confirmed off
   first. If it does not confirm off, the automation stays: switch it off at the
-  breaker. An automation you edited in Home Assistant is left alone.
+  breaker. An automation you edited in Home Assistant is left alone. Removing a
+  change does not stop allowing its heater.
 - **Turn off changes**, or `sudo vesselstackctl agent-write disable`, removes
   every heater automation, then turns the service off. Automations for other
-  switches stay in Home Assistant and are listed.
+  switches stay in Home Assistant and are listed. The list of allowed heaters is
+  kept.
 - Setting boat lookups to **On, read only** or **Off** only stops new proposals.
   Applied automations keep running.
 
@@ -1069,7 +1174,7 @@ sudo vesselstackctl agent-write forget ID
 It asks you to type one sentence exactly and records it. For a heater it then
 tells the switch to turn off and reads it. The automation is deleted only if the
 switch reads `off`. Otherwise it is **kept**, and the message says so. Without a
-permit, a kept automation keeps switching the heater off, while it is enabled and
+permit, a kept automation keeps sending the heater off, while it is enabled and
 unchanged. Delete it only after the heater is removed or confirmed off. The
 change is released from VesselStack either way. Without a terminal it does nothing
 unless you
@@ -1096,12 +1201,14 @@ automation list. **Roll back:** there is none; propose the change again.
   with the switch to turn off at the breaker. Backup, update and stop go on after
   the warning. `component remove homeassistant` is refused while a heater change
   exists.
-- After a restore, every heater is latched off until you reset it, because a
+- After a restore, every heater gets no permit until you reset it, because a
   backup cannot know how long it had run. The card says "This came back from a
-  backup, so it stays off until you reset it."
+  backup. VesselStack gives it no permit and keeps trying to switch it off until
+  you reset it. Check the heater." Its switch must also be under
+  [Allowed heaters](#allowed-heaters); that list is not in backups.
 - If the proposal list inside a backup is damaged, the restore sets it aside,
   warns and goes on with an empty list. Heater automations found in Home
-  Assistant stay off without a permit. Review them there.
+  Assistant get no permit. Review them there and check those heaters.
 - After turning changes off or uninstalling, **revoke the administrator token in
   Home Assistant** (your profile, Security). Uninstall deletes the token file.
 - Only root and the Boat Chat user's group can reach the service's socket.
@@ -1121,7 +1228,7 @@ automation list. **Roll back:** there is none; propose the change again.
   switched it off at the breaker." and confirm. The tick counts for that one
   request, and your backup choice is sent again.
 - After a passed check the write service stays stopped until the action is over,
-  so it turns no heater on. Heaters stay off until the action ends. For a
+  so it gives no heater a permit until the action ends. For a
   component update that includes the download. The service then runs again if it
   ran before and is still turned on. A service that is turned off is never
   started. After a successful **Stop all** it stays stopped. If the Control
@@ -1141,8 +1248,8 @@ automation list. **Roll back:** there is none; propose the change again.
   release that has no write service. Turn changes off first. Running an older
   `install.sh` yourself is not blocked.
 - Uninstall removes heater automations first and stops if a heater does not
-  confirm off. Other automations stay. `--purge-data` also removes the list,
-  token and service user.
+  confirm off. Other automations stay. `--purge-data` also removes the proposal
+  list, the list of allowed heaters, the token and the service user.
 
 ### Commands and exit codes
 
@@ -1170,7 +1277,7 @@ exit 75: another VesselStack operation is running.
 - If the Pi or Home Assistant is down, nothing runs and nothing can switch off.
 - With Home Assistant down, approval and removal are refused.
 - A sensor that reports only when its value changes can look stale after 30
-  minutes and turn a heater off.
+  minutes and get a heater told to turn off.
 - **Operational impact:** one more service (`vesselstack-agent-write.service`,
   at most 96 MB) and writes to `automations.yaml` when you approve or remove.
 - **Verify:** `sudo vesselstackctl agent-write status` and `sudo vesselstackctl
