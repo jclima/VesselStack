@@ -1249,6 +1249,10 @@ class StatusFieldTests(unittest.TestCase):
     def test_operation_summary_names_the_saved_file_or_the_reason(self) -> None:
         ok = panel.summarize_operation({"label": "backup", "state": "succeeded", "output": ["copying", "/var/backups/vesselstack/vesselstack-20260101T000000Z.tar.gz"]})
         self.assertEqual(ok["saved_path"], "/var/backups/vesselstack/vesselstack-20260101T000000Z.tar.gz")
+        pruned = panel.summarize_operation({"label": "backup", "state": "succeeded", "output": [
+            "Removed old pre-update backup vesselstack-pre-update-20250101T000000Z-1.tar.gz",
+            "/var/backups/vesselstack/vesselstack-pre-update-20260101T000000Z-1.tar.gz"]})
+        self.assertEqual(pruned["saved_path"], "/var/backups/vesselstack/vesselstack-pre-update-20260101T000000Z-1.tar.gz")
         bad = panel.summarize_operation({"label": "backup", "state": "failed", "output": ["ctl: running backup", "ERROR: backup mount /media/backup is not mounted"]})
         self.assertEqual(bad["reason"], "backup mount /media/backup is not mounted")
         self.assertEqual(panel.with_summary({"state": "running"}), {"state": "running"})
@@ -3140,6 +3144,14 @@ class BackupBrowserTests(DisplaysApiBase):
             panel.action_command("backup", {}, {"mode": "skip"})
         request = {"action": "backup", "backup": {"mode": "skip", "confirm": "install-without-backup"}}
         self.assertEqual(self.post("/api/action", request, headers=self.headers)[0], 400)
+
+    def test_the_restore_backup_request_reaches_the_controller_without_pruning(self):
+        with mock.patch.object(panel.OPERATIONS, "start", return_value={"state": "running"}) as start:
+            status, body = self.post("/api/action", {"action": "backup", "keep_older": True}, headers=self.headers)
+            self.assertEqual(status, 202, body)
+            self.assertEqual(start.call_args.args[1]()[1:], ["backup", "--no-prune"])
+            self.assertEqual(self.post("/api/action", {"action": "backup"}, headers=self.headers)[0], 202)
+            self.assertEqual(start.call_args.args[1]()[1:], ["backup"])
 
     def test_access_confirmation_and_deletion(self):
         self.assertEqual(self.get(self.api, token=None)[0], 401)
