@@ -786,6 +786,15 @@ several hidden characters and joined to other digits can also go unrecognised; a
 four numbers spread over lines are taken for an address only when it is a local
 one.
 
+Positions are recognised as decimal degrees (signed, or with a hemisphere letter
+before or after, with a point or a comma), degrees and minutes or seconds, NMEA
+`ddmm.mmmm` with its hemisphere, latitude and longitude labels and keys, `geo:`
+addresses and common map links, plus codes, and Maidenhead squares that are
+labelled as such. Once one half is recognised, the number beside it is withheld
+too. Not recognised: whole degrees without a mark, unlabelled grid squares, UTM
+and other grids, and positions described in words. Some over-hiding remains: two
+numbers such as `[1,2.5]` or `3.5/1` can read as a position.
+
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.
 

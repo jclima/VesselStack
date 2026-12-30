@@ -217,6 +217,12 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   character that does not show is now withheld whole when a private value can be
   read in it, so more can be hidden than before. Lines without a private value,
   such as `C:\new`, are sent as written.
+- **Positions.** 0.22.0 and earlier could send half of a position written as
+  `N48.12345, -123.45678`, or with comma decimals such as `37,123 N,
+  122,345 W`, or all of one in some other formats (NMEA, degree signs, JSON
+  keys, some map links, labelled grid squares). Both halves are now withheld, and
+  a number beside a withheld position goes with it, so an unrelated number can
+  be hidden too. Ordinary readings such as `1,200 W` stay.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward
@@ -237,7 +243,9 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
 - **Operational impact, verify and rollback.** The document index is rebuilt once
   after the update (`sudo vesselstackctl reindex` repeats it). Verify with
   `python3 tests/test_agent_doc_privacy.py`,
-  `python3 tests/test_agent_filter_privacy.py` and
+  `python3 tests/test_agent_filter_privacy.py`,
+  `python3 tests/test_agent_view_privacy.py`,
+  `python3 tests/test_position_formats.py` and
   `python3 tests/test_answer_only_privacy.py`, which use fictional data. To roll
   back, restore the verified pre-update backup.
 

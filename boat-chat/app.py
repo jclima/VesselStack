@@ -266,12 +266,34 @@ BRIDGE_LOCATION_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 MMSI_TEXT_RE = re.compile(r"(?i)(mmsi\D{0,3})\d{9}")
+# "lat 48.1", "mlon=-123.4", '"latitude": 48.1' and "gps_latitude: 48.1".  "long" needs a colon or "=".
 COORD_LABEL_RE = re.compile(
-    r"(?i)\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\b[\s:=]+[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*°)?(?:\s*[NSEW]\b)?"
+    r"""(?i)(?<![a-z])(?:m?lat(?:itude)?|m?lon(?:gitude)?|lng|long(?=["'\\]*\s*[:=]))(?:_deg(?:rees)?)?(?![a-z])"""
+    r"""["'\\]*[\s:=]+["'\\]*[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"""
 )
+# NMEA ddmm.mmmm with its hemisphere, map links that split the two halves, and a named grid square.
+COORD_SOURCE_RE = re.compile(
+    r"(?i)(?<![\d.])\d{2,3}[0-5]\d\.\d{2,}\s*,?\s*[NSEW](?![a-z])"
+    r"|![34]d-?\d{1,3}\.\d+|(?<=#map=)\d{1,2}/-?\d{1,2}\.\d+/-?\d{1,3}\.\d+"
+    r"""|\b(?:maidenhead|grid\s*(?:square|locator)|locator|qth)\b[\s:=#"']*(?:is\s+)?[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?\b"""
+)
+# Once one half of a position is gone, the number beside it is the other half.
+_PARTNER_VALUE = (
+    r"(?:\b[NSEW]\s*)?(?<![\w.,])(?:[-+]\d{1,3}[.,]\d+|\d{1,3}[.,]\d{2,}|\d{1,3}[.,]\d+(?=\s*[\u00b0\u00ba\u02da]?\s*[NSEW]\b))"
+    r"(?![\w]|[.,]\d)(?!\s*(?:%|(?:\u00b0[CF]|[kM]?(?:V|A|W|Wh|Ah|Hz|Pa)|hPa|m|ft|km|nm|kn|kts?|mph|rpm|h|s|L|l|gal|psi|bar)\b)"
+    r"(?<![NSEW]))(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"
+)
+_PARTNER_GAP = r"""(?:[ \t,;/|&"':={}\[\]]|\b(?:and|then|lat(?:itude)?|lon(?:g(?:itude)?)?|lng|[NSEW])\b)*"""
+_PARTNER_AFTER_RE = re.compile(r"(?i)(\[location withheld\]" + _PARTNER_GAP + ")(" + _PARTNER_VALUE + ")")
+_PARTNER_BEFORE_RE = re.compile(r"(?i)(" + _PARTNER_VALUE + ")(" + _PARTNER_GAP + r"\[location withheld\])")
+# A latitude just before or after makes "122,345 W" a longitude, not power.
+_LATITUDE_BEFORE_RE = re.compile(
+    r"(?:\d\s*[\u00b0\u00ba\u02da]?\s*[NS]|\b[NS]\s*\d{1,3}[.,]\d+|\b[Ll]at(?:itude)?[\s:=]+[-+]?\d+[.,]\d+|\[location withheld\])"
+    r"(?:[\s,;/|]|and\b)*\Z")
+_LATITUDE_AFTER_RE = re.compile(r"(?:[\s,;/|]|and\b)*(?:\d{1,3}[.,]\d+\s*[\u00b0\u00ba\u02da]?\s*[NS]\b|[NS]\s*\d{1,3}[.,]\d+)")
 _DEGREES = r"[-+]?\d{1,3}"
 _MINUTES = r"\d{1,2}(?:[.,]\d+)?"
-_DEGREE_MARK = r"(?:°|deg(?:rees?)?\.?)"
+_DEGREE_MARK = r"(?:[°º˚]|deg(?:rees?)?\.?)"
 _MINUTE_MARK = r"(?:['′]|min(?:utes?)?\.?)"
 _SECOND_MARK = r'(?:["″]|sec(?:onds?)?\.?)'
 _PRECISE = rf"{_DEGREES}[.,]\d{{3,}}"
@@ -288,7 +310,8 @@ COORD_DIRECTION_RE = re.compile(
 # Paired axes and marked pairs are explicit, even at low precision.
 _AXIS = rf"(?:{_MARKED}|{_DEGREES}[.,]\d+)\s*"
 COORD_DIRECTED_PAIR_RE = re.compile(
-    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w))", re.I)
+    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w)|"
+    rf"{_PRECISE}\s*[°º˚]\s*[,;/]\s*{_PRECISE}\s*[°º˚])", re.I)
 COORD_PAIR_RE = re.compile(
     r"(?<![\w.])(?<!\d,)([-+]?\d{1,3}(?:[.,]\d+)?)(\s*[,;/]\s*|\s+)"
     r"([-+]?\d{1,3}(?:[.,]\d+)?)(?!\w|[.]\d)"
@@ -568,7 +591,9 @@ def _mask_watts(view: str, cuts: set[int], known_values: set[str] | None) -> str
     for match in found:
         start, end = match.span()
         if ((start in cuts or alone(start - 1) and view[max(0, start - 1):start] not in (".", ","))
-                and (end in cuts or alone(end)) and not matches_known_coordinate(match[1], known_values)):
+                and (end in cuts or alone(end)) and not matches_known_coordinate(match[1], known_values)
+                and not _LATITUDE_BEFORE_RE.search(view, max(0, start - 40), start)
+                and not _LATITUDE_AFTER_RE.match(view, end)):
             view = view[:start] + "\ue000" * (end - start) + view[end:]
     return view
 
@@ -597,6 +622,7 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
         return _mask_watts(view, cuts, known_values)
 
     text = _agent_sub(PLUS_CODE_RE, "[location withheld]", text)
+    text = _agent_sub(COORD_SOURCE_RE, "[location withheld]", text)
     text = _agent_sub(COORD_DEGREE_MINUTE_RE, "[location withheld]", text, watts)  # before the patterns that would take only half
     text = _agent_sub(COORD_DIRECTED_PAIR_RE, "[location withheld]", text, watts)
     text = _agent_sub(COORD_DIRECTION_RE, "[location withheld]", text, watts)
@@ -604,6 +630,19 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
     text = _agent_sub(COORD_LABEL_RE, "[location withheld]", text, watts)
     if known_values and lone_decimals:
         text = _agent_sub(COORD_NUMBER_RE, redact_known, text, watts)
+    return _redact_partners(text)
+
+
+def _redact_partners(text: str) -> str:
+    def partner(match: re.Match[str]) -> str:
+        group = 2 if match.re is _PARTNER_AFTER_RE else 1
+        number = re.search(r"\d+(?:[.,]\d+)?", match[group])[0]
+        if float(number.replace(",", ".")) > 180:
+            return match[0]
+        return "".join("[location withheld]" if index == group else match[index] for index in (1, 2))
+
+    if "[location withheld]" in text:
+        text = _PARTNER_BEFORE_RE.sub(partner, _PARTNER_AFTER_RE.sub(partner, text))
     return text
 
 

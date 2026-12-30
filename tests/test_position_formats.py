@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Every way common marine and Home Assistant sources write a position, both halves, on each hosted path.
+
+All positions are made up.
+"""
+from __future__ import annotations
+
+import json
+import unittest
+
+from test_agent_filter_privacy import answer_only, app, registration
+
+FORMATS = [
+ ("decimal signed pair", "48.12345, -123.45678"),
+ ("hemisphere after", "48.12345 N, 123.45678 W"),
+ ("hemisphere before", "N48.12345, W123.45678"),
+ ("hemisphere then signed", "N48.12345, -123.45678"),
+ ("signed then hemisphere", "48.12345, W123.45678"),
+ ("DMS", "48\u00b007'24.4\"N 123\u00b027'14.6\"W"),
+ ("DMS primes", "48\u00b0 07\u2032 24.4\u2033 N, 123\u00b0 27\u2032 14.6\u2033 W"),
+ ("DDM", "48\u00b0 07.407' N, 123\u00b0 27.141' W"),
+ ("DDM no mark", "48 07.407 N 123 27.141 W"),
+ ("comma decimals N/W", "48,12345 N, 123,45678 W"),
+ ("comma decimals 3 places", "48,123 N, 123,456 W"),
+ ("comma decimals pair", "48,12345; -123,45678"),
+ ("NMEA fields", "4807.4070,N,12327.1410,W"),
+ ("NMEA sentence", "$GPGGA,123519,4807.4070,N,12327.1410,W,1,08,0.9,545.4,M,46.9,M,,*47"),
+ ("NMEA spaced", "4807.4070 N 12327.1410 W"),
+ ("ordinal mark", "48\u00ba07.407'N 123\u00ba27.141'W"),
+ ("ring above", "48.12345\u02da N, 123.45678\u02da W"),
+ ("degree signed", "48.12345\u00b0, -123.45678\u00b0"),
+ ("lat/lon labels", "lat 48.12345 lon -123.45678"),
+ ("labels and words", "Latitude: 48.12345, then longitude: -123.45678"),
+ ("JSON keys", '{"latitude": 48.12345, "longitude": -123.45678}'),
+ ("JSON short keys", '{"lat":48.12345,"lng":-123.45678}'),
+ ("YAML keys", "gps_latitude: 48.12345 gps_longitude: -123.45678"),
+ ("GeoJSON", "[-123.45678, 48.12345]"),
+ ("geo URI", "geo:48.12345,-123.45678;u=35"),
+ ("Google q=", "https://maps.google.com/?q=48.12345,-123.45678"),
+ ("Google @", "https://www.google.com/maps/@48.12345,-123.45678,15z"),
+ ("Google !3d!4d", "https://www.google.com/maps/place/x/data=!3d48.12345!4d-123.45678"),
+ ("OSM hash", "https://www.openstreetmap.org/#map=15/48.12345/-123.45678"),
+ ("OSM mlat", "https://www.openstreetmap.org/?mlat=48.12345&mlon=-123.45678"),
+ ("Apple ll=", "https://maps.apple.com/?ll=48.12345,-123.45678"),
+ ("percent comma", "https://maps.example/?q=48.12345%2C-123.45678"),
+ ("plus code", "84WR4GFV+2X"),
+ ("Maidenhead labelled", "grid square CN88mc"),
+ ("locator labelled", "Maidenhead locator: CN88mc12"),
+ ("tab separated", "48.12345\t-123.45678"),
+ ("two lines", "48.12345,\n-123.45678"),
+ ("labelled two lines", "Lat: 48.12345\nLon: -123.45678"),
+]
+SECRETS = ["48.12", "48,12", "123.45", "123,45", "07'24", "07\u2032 24", "27'14", "27\u2032 14", "07.407", "27.141", "4807.4", "12327.1",
+           "4GFV", "CN88"]
+ORDINARY = ["12,345 W", "1,200 W", "Solar 1,200 W and load 12,345 W", "wind 12.5 kn at 247\u00b0", "wind 247 deg, 12.5 kn",
+            "fuel tank 1: 45.5 %, tank 2: 38.2 %", "tyres 205/55 R16 and 235/75R15", "gear ratio 2.04:1",
+            "12.6 V, 4.2 A, 53.1 W", "depth 3.2 m, speed 5.1 kn", "water 18.5 \u00b0C north of the pier", "PGN 127488, 130306",
+            "locator beacon AB12 serviced", "engine hours 1234.5 S/N 12345.6", "part 4807.4070 in stock", "heading 123.45, COG 124.10",
+            "48.1 N of force", "battery 1,250 Wh, 3,500 W inverter",
+            "[location withheld] at 12.6 V and 1,200 W"]
+def message(text):
+    return "note: " + text
+
+
+class FormatTests(registration.Registered):
+    def assert_gone(self, name, clean):
+        for secret in SECRETS:
+            self.assertNotIn(secret, clean, f"{name}: {clean!r}")
+
+    def test_both_halves_go_from_text_tool_results_documents_and_the_first_filter(self):
+        with registration.sources():
+            seed = app._agent_seed()
+            for name, text in FORMATS:
+                self.assert_gone(name, app._agent_scrub_text(message(text), seed, False))
+                self.assert_gone(name, app._hosted_doc_text(message(text), seed, False))
+                self.assert_gone(name, app.minimized_context("x", {"note": message(text)})["note"])
+                result = app._agent_cloud_filter("x", {"summary": message(text), "data": {"note": message(text)}}, False)
+                self.assert_gone(name, json.dumps(result, ensure_ascii=False).replace("\\u00b0", "\u00b0"))
+
+    def test_ordinary_readings_stay(self):
+        with registration.sources():
+            seed = {**app._agent_seed(), "coordinates": set()}  # "12,345 W" is not this boat's longitude here
+            for text in ORDINARY:
+                self.assertEqual(text, app.redact_coordinates(text))
+                self.assertEqual(text, app._agent_scrub_text(text, seed, False))
+
+
+class AnswerFormatTests(answer_only.Base):
+    def test_no_hosted_provider_is_sent_either_half(self):
+        self.boat()
+        for name, text in FORMATS:
+            ctx = answer_only.context(conversation=[{"role": "user", "content": message(text)}],
+                                      local_docs=[{"path": "log.md", "title": "Log", "excerpt": message(text)}])
+            providers = answer_only.HOSTED if name in ("hemisphere then signed", "comma decimals 3 places") else ["openai"]
+            for provider in providers:
+                with self.subTest(name=name, provider=provider):
+                    sent = self.ask(provider, json.loads(json.dumps(ctx)), message=message(text))
+                    for secret in SECRETS:
+                        self.assertNotIn(secret, sent.replace("\\u00b0", "\u00b0"), secret)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,10 @@ Semantic Versioning.
   that does not show is withheld whole when a private value can be read in it.
   Other text is redacted word by word, and a line without a private value is sent
   as written.
+- Positions are withheld in more formats, both halves: a hemisphere letter on
+  one half only, comma decimals, NMEA `ddmm.mmmm`, the `º` and `˚` signs,
+  `latitude` and `longitude` keys, `!3d!4d` and `#map=` map links, and labelled
+  grid squares. A number beside a withheld position is withheld with it.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID
   holds a hidden detail is read only by the stand-in ID Boat Chat gave.
