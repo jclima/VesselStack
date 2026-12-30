@@ -210,6 +210,8 @@ class NetworkTests(Base):
         hidden = [("sensor.phone_ssid", "HarbourNet"), ("sensor.router_essid", "x"), ("switch.hotspot", "on"),
                   ("sensor.eth0_mac", "x"), ("sensor.local_ip", "x"), ("sensor.lan_ipv4", "x"),
                   ("sensor.router_status", "192.0.2.44"), ("sensor.thing", MAC),
+                  ("sensor.link", "192.0.2.44/24"), ("sensor.peer", "192.0.2.44:8080"),
+                  ("sensor.pair", "192.0.2.44, 198.51.100.7"), ("sensor.node", "boat-pi.tail0000.ts.net"),
                   ("sensor.gateway", "2001:db8::1")]
         shown = [("sensor.mac_mini_power", "12"), ("sensor.macerator_pump", "off"), ("sensor.ip67_box", "3"),
                  ("sensor.mppt_hotspot_temperature", "41"),
