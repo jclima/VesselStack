@@ -133,7 +133,9 @@ unmounted mount folder empty.
 > `sudo vesselstackctl panel-access local`.
 
 This applies only to a boat with no recorded sign-in mode. A boat with an explicit
-mode keeps it, and a Control Panel with an explicit address keeps that address.
+mode keeps it, and a Control Panel with an explicit non-loopback address keeps
+that address. A loopback-only address follows the easy-mode migration described
+below.
 
 The upgrade step
 is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
@@ -141,7 +143,7 @@ is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
 - **Operational impact.** A boat with no recorded mode becomes easy. A Control Panel that
   answered only on the boat computer now answers over unencrypted HTTP on every network
   the boat computer joins, including marina Wi-Fi and a Tailscale tailnet. A signed-in
-  device connecting directly over the tailnet can use backups, AI keys and approvals. A specific address is kept. Existing passphrases and signed-in devices are kept,
+  device connecting directly over the tailnet can use backups, AI keys and approvals. A specific non-loopback address is kept. Existing passphrases and signed-in devices are kept,
   and the Control Panel passphrase also opens Boat Chat. Boats with Secure app access
   stay strict. The installer tries to add `avahi-daemon`, except offline.
 - **Older backups.** A backup made before 0.22.0 records no mode. Restoring it brings back
@@ -156,10 +158,6 @@ is `scripts/migrations/0.22.0.sh`; it must ship in release 0.22.0 or later.
   marker by hand.
 - **Verify.** Run `sudo vesselstackctl access status` and sign in from a phone. See
   [Daily use and sign-in modes](CONTROL_PANEL.md#daily-use-and-sign-in-modes).
-- **Rollback.** To stay on this release but go private, run the two commands above. To
-  return to the older release, restore the pre-update backup as in [Rollback](#rollback),
-  then check the panel address and sign-in.
-
 - **Inline Home Assistant Boat Chat.** The optional panel is not installed or
   refreshed by the updater. Follow the [manual component install, verification
   and rollback guide](BOAT_CHAT.md#inline-home-assistant-boat-chat). It requires

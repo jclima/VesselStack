@@ -495,7 +495,8 @@ grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
 # Never ready: bounded, a WARN on stderr, and the timers are still started (the start itself succeeds).
 history_reset
 VESSELSTACK_HA_READY_TIMEOUT=1 FAKE_HA_HISTORY_CODES=404 run_ctl start >"$TEST_ROOT/ready.out" 2>"$TEST_ROOT/ready.err"
-test "$(history_probes)" -ge 2
+# SECONDS is integer-valued, so the first probe can consume the first tick before the timeout is measured.
+test "$(history_probes)" -ge 1
 grep -q "WARN: Home Assistant's history API did not answer within 1 s (last HTTP status: 404)" "$TEST_ROOT/ready.err"
 grep -qx "$timers_cmd" "$FAKE_BIN/calls.log"
 # Home Assistant disabled as a component, or the wait set to 0: no probe at all.

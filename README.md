@@ -155,6 +155,12 @@ sidebar **Boat Chat** panel that opens the existing Boat Chat service. It is off
 by default and does not change normal Boat Chat retention, approvals or data
 sharing rules. See the [inline Home Assistant Boat Chat guide](docs/BOAT_CHAT.md#inline-home-assistant-boat-chat)
 for safe copy, configuration, access-code and rollback steps.
+The release check `tests/test-ha-chat-integration.sh` runs against the pinned
+Home Assistant image in an isolated Docker network. It waits for Home Assistant
+to report `RUNNING`, then polls the authenticated WebSocket panel list with
+bounded, timed requests before checking the panel asset and proxy. The lifecycle
+test keeps three history probes and checks the bounded warning when Home
+Assistant does not answer; its one-second timeout allows for integer clock ticks.
 
 ### Installing away from the internet
 

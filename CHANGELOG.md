@@ -20,7 +20,7 @@ No unreleased changes.
 
 - Easy sign-in is the default for new boats and existing boats with no recorded
   mode. The Control Panel uses one boat code, remembers signed-in devices and
-  opens Boat Chat already signed in. Existing explicit modes and addresses are
+  opens Boat Chat already signed in. Existing explicit modes and non-loopback addresses are
   preserved; Secure app access remains strict.
 - Added `sudo vesselstackctl access status|easy|strict`. Strict mode restores
   long passphrases and signs every device out. If strict sign-out fails, the

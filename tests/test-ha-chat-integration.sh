@@ -39,11 +39,11 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 docker exec -i "$CID" python3 - <<'PY'
-import asyncio, json, urllib.error, urllib.request
+import asyncio, json, time, urllib.error, urllib.request
 import aiohttp
 from urllib.parse import urlencode
 base = "http://127.0.0.1:8123"
-def request(path, method="GET", body=None, headers=None, form=False):
+def request(path, method="GET", body=None, headers=None, form=False, timeout=10):
     if form:
         body = urlencode(body).encode()
         headers = {**(headers or {}), "Content-Type":"application/x-www-form-urlencoded"}
@@ -52,7 +52,7 @@ def request(path, method="GET", body=None, headers=None, form=False):
     req = urllib.request.Request(base + path, method=method, headers=headers or {},
         data=body)
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         raw = error.read()
@@ -73,16 +73,43 @@ status, token = request("/auth/token", "POST", {
 assert status == 200 and token.get("access_token"), (status, token.get("error"))
 auth = {"Authorization":"Bearer " + token["access_token"],
         "Content-Type":"application/json", "X-Boat-Chat-Token":"test-token"}
+last_state = "no response"
+for _ in range(30):
+    status, config = request("/api/config", headers=auth, timeout=2)
+    last_state = config.get("state", config.get("error", f"HTTP {status}"))
+    if status == 200 and config.get("state") == "RUNNING":
+        break
+    time.sleep(1)
+else:
+    raise AssertionError(f"Home Assistant did not reach RUNNING: {last_state}")
 async def check_panel():
-    async with aiohttp.ClientSession() as session:
+    last_reason = "no panel response"
+    timeout = aiohttp.ClientTimeout(total=8)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.ws_connect(base.replace("http", "ws", 1) + "/api/websocket") as ws:
-            assert (await ws.receive_json())["type"] == "auth_required"
+            greeting = await asyncio.wait_for(ws.receive_json(), 5)
+            assert greeting.get("type") == "auth_required", greeting.get("type")
             await ws.send_json({"type":"auth", "access_token":token["access_token"]})
-            assert (await ws.receive_json())["type"] == "auth_ok"
-            await ws.send_json({"id":1, "type":"get_panels"})
-            panels = await ws.receive_json()
-            assert panels["success"] and "boat-chat" in panels["result"], panels
+            authenticated = await asyncio.wait_for(ws.receive_json(), 5)
+            assert authenticated.get("type") == "auth_ok", authenticated.get("type")
+            for attempt in range(60):
+                message_id = attempt + 1
+                await ws.send_json({"id":message_id, "type":"get_panels"})
+                panels = await asyncio.wait_for(ws.receive_json(), 5)
+                if panels.get("success"):
+                    panel = panels.get("result", {}).get("boat-chat", {})
+                    custom = panel.get("config", {}).get("_panel_custom", {})
+                    if panel.get("component_name") == "custom" and custom.get("name") == "vesselstack-boat-chat":
+                        return
+                    last_reason = "boat-chat panel not registered"
+                else:
+                    error = panels.get("error", {})
+                    last_reason = f"get_panels {error.get('code', 'failed')}"
+                await asyncio.sleep(1)
+            raise AssertionError(f"panel registration timeout: {last_reason}")
 asyncio.run(check_panel())
+panel = urllib.request.urlopen(base + "/vesselstack_boat_chat/panel.js", timeout=10)
+assert panel.status == 200 and b"vesselstack-boat-chat" in panel.read()
 status, answer = request("/api/vesselstack_boat_chat/ask", "POST", {"message":"hello"}, auth)
 assert status == 200 and answer["answer"] == "ok", (status, answer)
 assert answer["evidence"][0]["label"] == "Battery"
@@ -97,7 +124,5 @@ assert status == 200 and "MODEL CLAIM MUST NOT APPEAR" not in proposal["answer"]
 assert "Service outcome: sent" in proposal["answer"] and "read at 2026-12-29" in proposal["answer"]
 assert request("/api/vesselstack_boat_chat/ask", "POST", {"message":"x" * 17000}, auth)[0] == 413
 assert request("/api/vesselstack_boat_chat/ask", "POST", {"message":"hello"}, {})[0] == 401
-panel = urllib.request.urlopen(base + "/vesselstack_boat_chat/panel.js", timeout=10)
-assert panel.status == 200 and b"vesselstack-boat-chat" in panel.read()
 print("Home Assistant Boat Chat integration checks passed")
 PY
