@@ -214,8 +214,10 @@ Changes on the way to the next release. See the [changelog](CHANGELOG.md#unrelea
   `boat_facts.json`, or a position written there with a degree sign, could reach
   a hosted service when a document search picked that file. Written-out escapes
   such as `\u00e9` are now read before text is filtered.
-- **Home Assistant history.** A hosted service gets one reply for a missing
-  entity and for one it may not read.
+- **Home Assistant history and proposals.** A hosted service gets one reply for a
+  missing entity and for one it may not read, in history and in automation
+  proposals. A refused proposal of this kind shows on screen and counts toward
+  the three allowed in an answer.
 - **Network details.** A hosted service no longer gets Wi-Fi names from Home
   Assistant, or IP addresses, MAC addresses and `*.ts.net` names from your
   question, earlier turns, names, lookup results or documents. Times, NMEA PGNs

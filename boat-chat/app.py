@@ -9317,10 +9317,35 @@ def _agent_place_label(text: Any) -> bool:
     return bool(position_label(text) or _AGENT_PLACE_RE.search(words) or _AGENT_AIS_RE.search(words))
 
 
+def _agent_needs_alias(entity_id: str, caller: agent_tools.Caller) -> bool:
+    """True when the final hosted filter would change this id, so the model was never given it."""
+    return _agent_scrub(entity_id, _agent_seed(), caller.share_identity, []) != entity_id
+
+
+def _agent_entity(requested: str, caller: agent_tools.Caller, states: list | None = None) -> str | None:
+    """The real id behind what a model asked for, or None when it may not use it.
+
+    Every tool that takes an entity id uses this.  For a hosted model, an id that does not exist, one that
+    holds place data and a real one that only its stand-in may name are all refused alike, so that asking
+    cannot show which ids exist.  An entity that is not listed now cannot be checked for place data.
+    """
+    aliases = _AGENT_ALIASES.get() or {}
+    entity_id = aliases.get(requested, requested)
+    if not caller.cloud:
+        return entity_id
+    if states is None:
+        states = _agent_source("Home Assistant", get_ha_all_states)
+    state = next((item for item in states if item.get("entity_id") == entity_id), None)
+    if state is None or (requested not in aliases and _agent_needs_alias(requested, caller)) \
+            or _agent_location_entity(state):
+        return None
+    return entity_id
+
+
 def _agent_alias(entity_id: str, caller: agent_tools.Caller) -> str:
     """A short id the model can ask about, for one that would be redacted."""
     aliases = _AGENT_ALIASES.get()
-    if aliases is None or not caller.cloud or _agent_scrub_text(entity_id, _agent_seed(), caller.share_identity) == entity_id:
+    if aliases is None or not caller.cloud or not _agent_needs_alias(entity_id, caller):
         return entity_id
     for alias, real in aliases.items():
         if real == entity_id:
@@ -9815,11 +9840,11 @@ def _tool_ha_entities(args: dict, caller: agent_tools.Caller) -> dict:
     for state in sorted(states, key=lambda item: str(item.get("entity_id"))):
         entity_id = str(state.get("entity_id") or "")
         compact = compact_ha_state(state)
-        if domain and entity_id.split(".", 1)[0] != domain:
-            continue
-        # Said whatever was searched for, so a search cannot test a guess about a place entity.
+        # Said whatever was asked for, so neither a search nor a domain can test a guess about a place entity.
         if caller.cloud and _agent_location_entity(state):
             withheld = ["position"]
+            continue
+        if domain and entity_id.split(".", 1)[0] != domain:
             continue
         shown = [entity_id, str(compact.get("friendly_name", ""))]
         if seed is not None:  # likewise for hidden names: match only the text a hosted model may read
@@ -9845,19 +9870,10 @@ _NO_HOSTED_HISTORY = "That entity's history is not available to a hosted model."
 
 
 def _tool_ha_entity_history(args: dict, caller: agent_tools.Caller) -> dict:
-    aliases = _AGENT_ALIASES.get() or {}
-    requested = args["entity_id"]
-    entity_id = aliases.get(requested, requested)
+    entity_id = _agent_entity(args["entity_id"], caller)
     days = args.get("days") or 1
-    if caller.cloud:
-        states = _agent_source("Home Assistant", get_ha_all_states)
-        state = next((item for item in states if item.get("entity_id") == entity_id), None)
-        # A real id that would be redacted was never given to the model: only its alias works.
-        guessed = requested not in aliases and _agent_scrub_text(requested, _agent_seed(), caller.share_identity) != requested
-        # One answer for all three, so that asking cannot show which ids exist.  An entity that is
-        # not listed now cannot be checked for place data.
-        if state is None or guessed or _agent_location_entity(state):
-            return {"ok": False, "summary": _NO_HOSTED_HISTORY, "withheld": ["position"]}
+    if entity_id is None:
+        return {"ok": False, "summary": _NO_HOSTED_HISTORY, "withheld": ["position"]}
     shown_id = _agent_alias(entity_id, caller)  # after the checks: a refusal must not use up an alias
     history = _agent_source("Home Assistant", lambda: ha_state_history(entity_id, days))
     points = [{"time": item.get("last_changed") or item.get("last_updated"),
@@ -9983,19 +9999,15 @@ def _proposal_row(result: dict) -> dict[str, Any]:
             "heater": fixed.get("target_kind") == "heater"}
 
 
-def _proposal_entities(payload: dict, caller: agent_tools.Caller) -> None:
-    """Put real ids back for aliases, and keep a hosted model from probing what it may not see."""
-    states = None
+def _proposal_entities(payload: dict, caller: agent_tools.Caller) -> bool:
+    """Put real ids back for aliases.  False when a sensor or switch may not be used."""
+    states = _agent_source("Home Assistant", get_ha_all_states) if caller.cloud else None
     for key in ("sensor_entity", "target_entity"):
-        real = (_AGENT_ALIASES.get() or {}).get(payload[key], payload[key])
-        if ".boat_alias_" in real:
-            raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
-        if caller.cloud:
-            states = states if states is not None else _agent_source("Home Assistant", get_ha_all_states)
-            state = next((item for item in states if item.get("entity_id") == real), None)
-            if state is None or _agent_location_entity(state):
-                raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
+        real = _agent_entity(payload[key], caller, states)
+        if real is None or ".boat_alias_" in real:
+            return False
         payload[key] = real
+    return True
 
 
 def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
@@ -10010,7 +10022,9 @@ def _tool_propose_automation(args: dict, caller: agent_tools.Caller) -> dict:
     if caller.cloud and not _agent_seed()["ok"]:
         raise agent_tools.ToolUnavailable(_AGENT_SEED_UNAVAILABLE)
     payload = dict(args)
-    _proposal_entities(payload, caller)
+    if not _proposal_entities(payload, caller):  # counted, so that ids cannot be tried one after another
+        proposals.append({"outcome": "refused", "message": "That sensor or switch cannot be used."})
+        raise agent_tools.ToolUnavailable(_UNUSABLE_ENTITY)
     label = f"Boat Chat request {caller.request_id}" if caller.request_id else "Boat Chat"
 
     def failed(outcome: str, message: str) -> Exception:

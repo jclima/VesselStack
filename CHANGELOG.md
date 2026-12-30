@@ -24,6 +24,10 @@ Semantic Versioning.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID
   holds a hidden detail is read only by the stand-in ID Boat Chat gave.
+- Automation proposals follow the same rule: a guessed hidden ID is refused like
+  a missing one, and these refusals count toward the three allowed in an answer.
+  Asking for Home Assistant entities of one domain no longer shows whether that
+  domain holds place data.
 - For a hosted service, Home Assistant entities whose name mentions a Wi-Fi
   network, hotspot, MAC or local or public IP address, or whose state is such an
   address, are withheld. An entity can be withheld because of its name alone.

@@ -2,6 +2,7 @@
 """Document search for hosted models: redacted before it is matched.  All values are fictional."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -168,6 +169,79 @@ class EntityHistoryTests(Base):
 
     def test_local_model_reads_the_real_id(self):
         self.assertTrue(self.history(BOAT_SENSOR, cloud=False)["ok"])
+
+
+class ProposalEntityTests(Base):
+    """A proposal cannot be used to ask which hidden ids exist."""
+
+    def setUp(self):
+        super().setUp()
+        self.states = [dict(item) for item in STATES] + [{"entity_id": "switch.fan", "state": "off", "attributes": {}}]
+        self.submitted = []
+        write = mock.Mock()
+        write.submit.side_effect = lambda payload, label, unstated: self.submitted.append(payload) or {"id": "a" * 32}
+        for name, value in (("get_ha_all_states", lambda: self.states), ("agent_write", lambda: write)):
+            patcher = mock.patch.object(app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @contextlib.contextmanager
+    def answer(self):
+        rows = []
+        token = app._AGENT_PROPOSALS.set(rows)
+        try:
+            with app._agent_seed_scope():
+                yield rows
+        finally:
+            app._AGENT_PROPOSALS.reset(token)
+
+    def propose(self, sensor, target="switch.fan", cloud=True):
+        caller = agent_tools.Caller(mode="m1_propose", cloud=cloud, share_identity=False, propose=True)
+        return agent_tools.dispatch("propose_automation", {
+            "name": "Cabin fan", "sensor_entity": sensor, "target_entity": target, "on_below": 1, "off_above": 2,
+            "unit": "V", "when_sensor_unavailable": "turn_off", "target_kind": "other"}, caller)
+
+    def test_a_guessed_hidden_id_gets_the_answer_an_absent_one_gets(self):
+        with self.answer():
+            absent = self.propose("sensor.no_such_thing")
+        self.assertEqual(app._UNUSABLE_ENTITY, absent["summary"])
+        for sensor in (BOAT_SENSOR, "sensor.etoile_fictive_guess", "sensor.boat_alias_9"):
+            with self.answer() as rows:
+                self.assertEqual(absent, self.propose(sensor), sensor)
+                self.assertEqual(["refused"], [row["outcome"] for row in rows])
+        self.assertEqual([], self.submitted)
+
+    def test_the_stand_in_and_a_local_model_still_work(self):
+        with self.answer():
+            caller = agent_tools.Caller(mode="m1", cloud=True, share_identity=False)
+            alias = app._agent_alias(BOAT_SENSOR, caller)
+            self.assertTrue(self.propose(alias)["ok"])
+        with self.answer():
+            self.assertTrue(self.propose(BOAT_SENSOR, cloud=False)["ok"])
+        self.assertEqual([BOAT_SENSOR, BOAT_SENSOR], [payload["sensor_entity"] for payload in self.submitted])
+
+    def test_refused_ids_count_toward_the_limit(self):
+        with self.answer() as rows:
+            for number in range(app.MAX_REFUSED_PROPOSALS):
+                self.assertEqual(app._UNUSABLE_ENTITY, self.propose("sensor.guess_%d" % number)["summary"])
+            self.assertIn("Too many refused", self.propose("sensor.depth")["summary"])
+        self.assertEqual(app.MAX_REFUSED_PROPOSALS, len(rows))
+        self.assertEqual([], self.submitted)
+
+    def test_an_unreachable_home_assistant_is_not_counted(self):
+        def down():
+            raise OSError("down")
+        with mock.patch.object(app, "get_ha_all_states", down), self.answer() as rows:
+            self.assertFalse(self.propose("sensor.depth")["ok"])
+        self.assertEqual([], rows)
+
+    def test_a_domain_cannot_show_whether_a_place_entity_exists(self):
+        def ask(domain):
+            caller = agent_tools.Caller(mode="m1", cloud=True, share_identity=False)
+            result = agent_tools.dispatch("ha_entities", {"domain": domain}, caller)
+            return result["data"]["matched_count"], result["withheld"]
+
+        self.assertEqual(ask("zone"), ask("device_tracker"))
 
 
 # Documentation-range and made-up values.  Built in parts so the public-tree check does not flag them.
