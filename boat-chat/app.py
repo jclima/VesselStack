@@ -278,14 +278,15 @@ _NMEA_LAT = rf"(?:\d{{1,2}}[0-5]\d\.\d+{_NMEA_GAP}[NS](?![a-z])|(?<![a-z])[NS]{_
 _NMEA_LON = rf"(?:\d{{1,3}}[0-5]\d\.\d+{_NMEA_GAP}[EW](?![a-z])|(?<![a-z])[EW]{_NMEA_GAP}\d{{1,3}}[0-5]\d\.\d+)"
 # Degrees, minutes and perhaps seconds joined by hyphens, as in "48-07.4N".
 _DASHED = r"\d{1,3}-[0-5]\d(?:-[0-5]\d)?(?:[.,]\d+)?['\u2032\u2033\"]{0,2}"
-_DASHED_FINE = r"\d{1,3}-[0-5]\d(?:[.,]\d+|-[0-5]\d(?:[.,]\d+)?)['\u2032\u2033\"]{0,2}"
+_DASHED_FINE = r"-[0-5]\d(?:[.,]\d+|-[0-5]\d(?:[.,]\d+)?)['\u2032\u2033\"]{0,2}"  # after the degrees
 COORD_SOURCE_RE = re.compile(
     rf"(?i)(?<![\d.])(?:{_NMEA_LAT}[\s,]*{_NMEA_LON}|{_NMEA_LON}[\s,]*{_NMEA_LAT})(?!\d)"
     # A lone NMEA half: ddmm with N or S, dddmm with E or W, in capitals, so that "1234.5 W" stays power.
     rf"|(?<![\d.])(?-i:\d{{2}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[NS]|\d{{3}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[EW])(?![A-Za-z])"
-    # One half joined by hyphens with decimals or seconds, hemisphere after or before.
-    rf"|(?<![\w.-]){_DASHED_FINE}\s{{0,3}}(?-i:[NSEW])(?![A-Za-z])"
-    rf"|(?<![A-Za-z])(?-i:[NSEW])\s{{0,3}}{_DASHED_FINE}(?![\w-])"
+    # One half joined by hyphens with decimals or seconds, hemisphere after or before.  As with NMEA, two
+    # digits of degrees with N or S and three with E or W, so that "10-12.5 W" stays a power range.
+    rf"|(?<![\w.-])(?:\d{{2}}{_DASHED_FINE}\s{{0,3}}(?-i:[NS])|\d{{3}}{_DASHED_FINE}\s{{0,3}}(?-i:[EW]))(?![A-Za-z])"
+    rf"|(?<![A-Za-z])(?:(?-i:[NS])\s{{0,3}}\d{{2}}{_DASHED_FINE}|(?-i:[EW])\s{{0,3}}\d{{3}}{_DASHED_FINE})(?![\w-])"
     r"|(?<=cp=)[-+]?\d{1,3}\.\d+(?:~|%7E)[-+]?\d{1,3}\.\d+"  # a Bing map link
     r"|![1-4]d-?\d{1,3}\.\d+|(?<=#map=)\d{1,2}/-?\d{1,2}\.\d+/-?\d{1,3}\.\d+"
     r"""|\b(?:maidenhead|grid\s*(?:square|locator)|locator|qth)\b[\s:=#"']*(?:is\s+)?[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?\b"""
@@ -412,10 +413,11 @@ _LOOKAROUND_RE = r"\(\?<?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"  # "(?<!...)" 
 # Emoji presentation selectors and joiners, which hide nothing when they follow a symbol.
 _EMOJI_JOINERS = "\ufe0e\ufe0f\u200d"
 _EMOJI_JOINER_RE = re.compile("[\ufe0e\ufe0f\u200d]+")
-# Emoji that are not symbols to Unicode (information, arrows, double marks), and the keycap marks on a digit.
-# Not punctuation or maths signs in general: a selector inside "48.12345" still has to count as hidden.
-_EMOJI_BASES = "\u2139\u203c\u2049\u2194\u2195\u2196\u2197\u2198\u2199\u21a9\u21aa\u2934\u2935\u3030\u303d"
-_EMOJI_KEYCAP_RE = re.compile("(?<=[0-9#*])\ufe0f\u20e3")
+# What a selector or joiner may follow in an emoji: the pictures, which start at the arrows, skin tones and the
+# few listed here.  Not every symbol: the degree sign is one, and a selector after it has to count as hidden.
+_EMOJI_BASES = "\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194\u2195\u2196\u2197\u2198\u2199\u21a9\u21aa\u2934\u2935\u3030\u303d"
+# One keycap standing alone.  Beside digits or in a row, keycaps spell a number and count as hidden.
+_EMOJI_KEYCAP_RE = re.compile("(?<![0-9.,\u20e3])([0-9#*])\ufe0f\u20e3(?![0-9.,])")
 # Set while the copy without hidden characters is read: the places where one was taken out, which may have
 # glued a value to the word before or after it.
 _SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
@@ -482,9 +484,11 @@ def _view_emoji(text: str) -> str:
     """The text without the selectors and joiners of emoji."""
     def keep(match: re.Match[str]) -> str:
         before = text[match.start() - 1:match.start()]
-        return "" if before and (before in _EMOJI_BASES or unicodedata.category(before) in ("So", "Sk")) else match[0]
+        emoji = before and (before in _EMOJI_BASES or "\U0001f3fb" <= before <= "\U0001f3ff"
+                            or before >= "\u2190" and unicodedata.category(before) == "So")
+        return "" if emoji else match[0]
 
-    text = _EMOJI_KEYCAP_RE.sub("", text)
+    text = _EMOJI_KEYCAP_RE.sub(r"\1", text)
     return _EMOJI_JOINER_RE.sub(keep, text) if any(char in text for char in _EMOJI_JOINERS) else text
 
 

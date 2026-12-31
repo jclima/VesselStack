@@ -142,6 +142,20 @@ class ShortNameTests(answer_only.Base):
         for text in ("48.\ufe0f12345 N", "cp=\u200b48.12345~-123.45678"):
             self.assertNotIn("12345", app._agent_scrub_text(text, seed, False), repr(text))
 
+    def test_a_selector_after_a_degree_sign_or_in_a_number_still_counts(self):
+        self.named("Ava", [])
+        seed = {**app._agent_seed(), "coordinates": set()}
+        texts = ["48.12345\u00b0\ufe0f N, 123.45678\u00b0\ufe0f W", "48\u00b0\u200d07.407' N, 123\u00b0\u200d27.141' W",
+                 "48.12345\u02da\ufe0f N, 123.45678\u02da\ufe0f W", "48\u02da\u200d07.407' N, 123\u02da\u200d27.141' W",
+                 "4\ufe0f\u20e38.12345 N", "48.1\ufe0f\u20e32345 N",
+                 "".join(digit + "\ufe0f\u20e3" for digit in "48") + ".12345 N"]
+        for text in texts:
+            for clean in (app._agent_scrub_text(text, seed, False), app.redact_coordinates(text)):
+                self.assertNotIn("12345", clean.replace("\ufe0f\u20e3", ""), repr(text))
+                self.assertNotIn("07.407", clean, repr(text))
+        for text in ("\U0001f44d\U0001f3fd\u200d Load 1,200 W", "\u00a9\ufe0f Load 1,200 W", "Step 1\ufe0f\u20e3 Load 1,200 W"):
+            self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+
     def test_document_errors_give_no_documents(self):
         self.named("Ava", [])
         seed = app._agent_seed()

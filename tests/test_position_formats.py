@@ -81,7 +81,7 @@ ORDINARY = ["1,200 W", "Solar 1,200 W and load 9,999 W", "wind 12.5 kn at 247\u0
             "1234.5 W", "1234.5 E", "meter 1234.5 W and 2345.6 E",
             "row 3 14 15\nrow 92 65 35", "1.5 2.5 3.5", "12.5\n13.0\n13.6\n14.1", "engine hours 1234.5",
             "step N 2.5", "label N 2.5 of 7", "ran 12.5 s, 24.1 W", "every 3-5 s, 10-15 W",
-            "Solar 1234.56 W", "1025.50 s", "range 10-12 W", "step 3-12 NW", "Waypoint 3\nfuel 45.5 %", "page 4807.4", "!1d and !2d"]
+            "Solar 1234.56 W", "1025.50 s", "range 10-12 W", "10-12.5 W", "step 3-12 NW", "Waypoint 3\nfuel 45.5 %", "page 4807.4", "!1d and !2d"]
 # Hidden on purpose although it may not be a position: short lists, which 0.22.0 hid too, and from 10,000
 # up "12,345 W", which reads as a longitude.
 OVER_HIDDEN = ["[1,2.5]", "[1,2,3]", "1,2,3", "[1.5,2]", "3,14,15,9", "12,345 W", "Solar 1,200 W and load 12,345 W", "122,345 W"]
