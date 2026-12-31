@@ -1478,7 +1478,9 @@ def _remove_apps(directory: str) -> bool:
         done = subprocess.run([sys.executable, "-I", "-B", str(admin), "revoke-all", "--json"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=30, check=False, env={**os.environ, "AGENT_MCP_DIR": directory})
-        return done.returncode == 0 and json.loads(done.stdout).get("ok") is True
+        answer = json.loads(done.stdout)
+        # "marked": only the marker stops the keys, so it has to stay and the removal is not finished.
+        return done.returncode == 0 and answer.get("ok") is True and not answer.get("marked")
     except Exception:
         return False
 

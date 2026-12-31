@@ -2,6 +2,7 @@
 """Local MCP client tokens: the store, the clock rule and the root helper.  All data is fictional."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -143,6 +144,79 @@ class StoreTests(Case):
         self.assertEqual(self.admin.revoke_all(), 0)
         self.assertEqual(self.admin.list(), [])
         self.admin.add("laptop")
+
+    def disk_full(self, marker_too=False):
+        """Nothing can be written; with `marker_too` not even an empty file can be made."""
+        def full(*_, **__):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def opening(path, flags, *rest, **named):
+            if marker_too and path == mcp_clients.REMOVE_MARKER:
+                full()
+            return real_open(path, flags, *rest, **named)
+
+        real_open = os.open
+        for patcher in (mock.patch.object(mcp_clients, "write_atomically", full),
+                        mock.patch.object(mcp_admin.os, "open", opening)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_revoke_all_without_space_marks_every_app_to_be_removed(self):
+        _, token = self.admin.add("laptop")
+        self.disk_full()
+        status, out, _ = self.run_cli_of("revoke-all", "--json")
+        answer = json.loads(out)
+        self.assertEqual((status, answer["ok"], answer["marked"]), (0, True, True))
+        self.assertTrue(mcp_clients.removal_pending(self.dir))
+        self.assertIsNone(self.reader().verify(token))
+        self.assertIn("marked to be removed", self.run_cli_of("revoke-all")[1])
+
+    def test_revoke_all_without_space_or_marker_deletes_the_list_and_never_through_a_link(self):
+        _, token = self.admin.add("laptop")
+        self.disk_full(marker_too=True)
+        status, out, _ = self.run_cli_of("revoke-all")
+        self.assertEqual(status, 0)
+        self.assertIn("deleting the list", out)
+        self.assertFalse(os.path.lexists(self.path))
+        self.assertIsNone(self.reader().verify(token))
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        Path(elsewhere).write_text("made up")
+        os.symlink(elsewhere, self.path)
+        self.assertEqual(self.run_cli_of("revoke-all")[0], 0)
+        self.assertFalse(os.path.lexists(self.path))
+        self.assertEqual(Path(elsewhere).read_text(), "made up")
+
+    def test_revoke_all_without_a_lock_file_still_stops_every_key(self):
+        _, token = self.admin.add("laptop")
+        self.admin.lock_path = os.path.join(self.dir, "missing", "lock")
+        self.disk_full()
+        self.assertEqual(self.run_cli_of("revoke-all")[0], 0)
+        self.assertIsNone(self.reader().verify(token))
+
+    def test_revoke_all_that_cannot_do_anything_fails_and_says_keys_work(self):
+        _, token = self.admin.add("laptop")
+        self.disk_full(marker_too=True)
+        with mock.patch.object(mcp_admin.os, "unlink", side_effect=OSError(errno.EROFS, "read-only")):
+            status, out, _ = self.run_cli_of("revoke-all", "--json")
+        answer = json.loads(out)
+        self.assertEqual((status, answer["ok"], answer["code"]), (3, False, "not_removed_all"))
+        self.assertIn("still work", answer["message"])
+        self.assertTrue(self.reader().verify(token))
+
+    def test_a_single_removal_without_space_says_the_key_works(self):
+        _, token = self.admin.add("laptop")
+        self.disk_full()
+        status, out, _ = self.run_cli_of("revoke", "laptop", "--json")
+        answer = json.loads(out)
+        self.assertEqual((status, answer["code"]), (3, "not_removed"))
+        for words in ("still works", "Remove all"):
+            self.assertIn(words, answer["message"])
+        self.assertTrue(self.reader().verify(token))
+
+    def run_cli_of(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        status = mcp_admin.main(list(argv), admin=self.admin, out=out, err=err)
+        return status, out.getvalue(), err.getvalue()
 
     def test_prune_and_last_used(self):
         record, _ = self.admin.add("laptop")

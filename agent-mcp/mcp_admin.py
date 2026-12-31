@@ -43,6 +43,14 @@ class Stop(Exception):
 DAMAGED = ("damaged", "The list of connected apps cannot be used. Remove all connected apps to replace it: "
            "mcp_admin.py revoke-all. Nothing was changed.", 3)
 UNWRITABLE = ("unwritable", "The list of connected apps could not be written. Nothing was changed.", 3)
+NOT_REMOVED = ("not_removed", "The list of connected apps could not be written, so that app's key still works. "
+               "Remove all connected apps: mcp_admin.py revoke-all", 3)
+NOT_REMOVED_ALL = ("not_removed_all", "The connected apps could not be removed, so their keys still work. Turn "
+                   "connected apps off, free some disk space, then remove all connected apps again.", 3)
+# What revoke-all says when the list could not be rewritten.
+MARKED = ("The list could not be rewritten, so every app is marked to be removed. No token is accepted now. Free "
+          "some disk space, then remove all connected apps again before you add one.")
+DELETED = "Removed every connected app by deleting the list, which could not be rewritten. No token is accepted now."
 
 
 class Admin:
@@ -166,34 +174,77 @@ class Admin:
 
     def revoke(self, reference: str) -> dict:
         """By id, or by the name of an app that is not removed yet."""
-        with self._locked():
-            epoch, records = self._load()
-            now = self._now(records)
-            found = [r for r in records if r["id"] == reference and r["revoked"] is None] or \
-                    [r for r in records if r["name"].lower() == reference.lower() and r["revoked"] is None]
-            if not found:
-                raise Stop("not_found", "No connected app has that name or id. Nothing was changed.")
-            for record in found:  # an expired and a new app may share a name
-                record["revoked"], record["sha256"] = now, ""
-            self._save(epoch, records)
+        try:
+            with self._locked():
+                epoch, records = self._load()
+                now = self._now(records)
+                found = [r for r in records if r["id"] == reference and r["revoked"] is None] or \
+                        [r for r in records if r["name"].lower() == reference.lower() and r["revoked"] is None]
+                if not found:
+                    raise Stop("not_found", "No connected app has that name or id. Nothing was changed.")
+                for record in found:  # an expired and a new app may share a name
+                    record["revoked"], record["sha256"] = now, ""
+                self._save(epoch, records)
+        except Stop as stop:
+            if stop.code != UNWRITABLE[0]:
+                raise
+            raise Stop(*NOT_REMOVED) from None
         return self._public(found[-1], now, {})
 
     def revoke_all(self) -> int:
-        """Always leaves a store that accepts nothing, replacing a damaged one, under a new epoch."""
-        with self._locked():
-            try:
-                records = self._load()[1]
-            except Stop:
-                self._save(self._new_epoch(), [])
-                self._removed_all()
-                return 0
-            now = self._now(records)
-            live = [r for r in records if r["revoked"] is None]
-            for record in live:
-                record["revoked"], record["sha256"] = now, ""
-            self._save(self._new_epoch(), records)
-            self._removed_all()
+        """Leaves a store that accepts nothing, replacing a damaged one, under a new epoch.  When that cannot
+        be written, `outcome` says what stops the keys instead: "marked" or "deleted"."""
+        self.outcome, count = "removed", 0
+        try:
+            with self._locked():
+                try:
+                    count = self._replace_all()
+                except Stop:
+                    self.outcome = self._block_all()
+        except Stop:  # not even the lock file could be opened
+            self.outcome = self._block_all()
+        if self.outcome is None:
+            raise Stop(*NOT_REMOVED_ALL)
+        return count
+
+    def _replace_all(self) -> int:
+        try:
+            records = self._load()[1]
+        except Stop:
+            records = []
+        now = self._now(records)
+        live = [r for r in records if r["revoked"] is None]
+        for record in live:
+            record["revoked"], record["sha256"] = now, ""
+        self._save(self._new_epoch(), records)
+        self._removed_all()
         return len(live)
+
+    def _block_all(self) -> str | None:
+        """Without space for a new list: the marker the adapter honours, else no list.  Both are made inside the
+        opened folder, so that neither goes through a link."""
+        try:
+            folder = os.open(os.path.dirname(self.path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            try:
+                os.close(os.open(store.REMOVE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 0o600, dir_fd=folder))
+                os.fsync(folder)
+                return "marked"
+            except OSError:
+                pass
+            try:
+                os.unlink(store.STORE_NAME, dir_fd=folder)
+                os.fsync(folder)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return None
+            return "deleted"
+        finally:
+            os.close(folder)
 
     def _removed_all(self) -> None:
         try:
@@ -274,6 +325,10 @@ def main(argv=None, admin: Admin | None = None, out=None, err=None) -> int:
             count = admin.revoke_all()
             answer = {"revoked": count}
             text = "Removed %d connected apps. No token is accepted now." % count
+            if admin.outcome == "marked":
+                answer, text = dict(answer, marked=True), MARKED
+            elif admin.outcome == "deleted":
+                answer, text = dict(answer, deleted=True), DELETED
         else:
             count = admin.prune()
             answer = {"removed": count}

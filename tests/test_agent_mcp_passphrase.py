@@ -163,6 +163,15 @@ class Paths(Boat):
         self.assertFalse(self.marker.exists())
 
 
+class Marked(Boat):
+    def test_apps_that_could_only_be_marked_keep_the_marker(self):
+        """The helper reports success when the marker alone blocks the keys: forgetting it would revive them."""
+        (self.base / "agent-mcp/mcp_admin.py").write_text('print(\'{"ok": true, "revoked": 0, "marked": true}\')\n')
+        done = self.run_helper("passphrase", "set", "panel", "--stdin", stdin=PASS + "\n")
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertTrue(self.marker.exists())
+
+
 class Store(unittest.TestCase):
     def test_while_the_marker_exists_no_key_is_accepted_and_none_is_added(self):
         sys.path.insert(0, str(ROOT / "agent-mcp"))
