@@ -127,7 +127,7 @@ class Controller(unittest.TestCase):
         # The caller aborts on that status, before the phase in which anything is stopped is recorded.
         commit = function("restore_commit_transaction")
         abort = commit.index('restore_abort "$journal" "connected AI apps could not be withdrawn from the tailnet and their access keys revoked"')
-        self.assertLess(commit.index("if ! mcp_restore_revoke; then"), abort)
+        self.assertLess(commit.index("mcp_restore_revoke || revoked=$?"), abort)
         self.assertLess(abort, commit.index('restore_enter "$journal" stopping'))
 
     def test_a_restore_does_not_start_while_the_handler_cannot_be_confirmed_gone(self):

@@ -1039,6 +1039,38 @@ cp "$REPO_ROOT/scripts/lib/restore_journal.py" /usr/local/libexec/vesselstack/
 install -d "$ROOT/scripts"
 cp "$REPO_ROOT/scripts/vesselstackctl" "$ROOT/scripts/"
 ok backup "$T/restore-backups"
+# What a restore stages can set nothing that overrides Boat Chat's unit, and a linked settings file is refused.
+tree="$T/staged"
+mkdir -p "$tree$ROOT/config"
+printf 'BOAT_CHAT_MODEL=example\nBOAT_CHAT_AGENT_MCP=read\n export BOAT_CHAT_AGENT_TOOLS_UIDS = 0\nBOAT_CHAT_AGENT_TOOLS_SOCKET=/run/x\nBOAT_CHAT_AGENT_TOOLS=read\n' \
+    > "$tree$ROOT/config/boat-chat.env"
+cp "$tree$ROOT/config/boat-chat.env" "$T/outside.env"
+prepare() {
+    bash -c 'set -euo pipefail
+        eval "$(sed -n "/^mcp_restore_prepare() {/,/^}/p" "$1")"
+        SYSTEMD_DIR=/etc/systemd/system MCP_CHAT_UNIT=/etc/systemd/system/vesselstack-chat.service
+        mcp_restore_prepare "$2" "$3"' _ "$REPO_ROOT/scripts/vesselstackctl" "$tree" "$ROOT" > "$T/out" 2>&1
+}
+prepare || fail "restore prepare"
+[ "$(cat "$tree$ROOT/config/boat-chat.env")" = $'BOAT_CHAT_MODEL=example\nBOAT_CHAT_AGENT_TOOLS=read' ] ||
+    fail "staged settings: $(cat "$tree$ROOT/config/boat-chat.env")"
+cp "$T/outside.env" "$T/outside-before"
+ln -sf "$T/outside.env" "$tree$ROOT/config/boat-chat.env"
+if prepare; then fail "restore prepare followed a link"; fi
+cmp -s "$T/outside-before" "$T/outside.env" || fail "restore prepare wrote through a link"
+# systemd refuses to give the port back: the abort says what is already gone.
+ok agent client add spare --json
+: > "$LOG"
+FAKE_FAIL='disable vesselstack-agent-mcp.socket vesselstack-agent-mcp.service' \
+    refused restore "$T"/restore-backups/*.tar.gz --yes --skip-installer --foreground
+said "no tailnet address or access key of connected AI apps is left, but systemd did not stop and disable"
+unsaid "could not be withdrawn from the tailnet"
+[ "$(serve)" = '{}' ] && [ ! -e "$RECORD" ] || fail "systemd refused: an address is left"
+ok agent client list
+said "revoked"
+ok agent-mcp enable
+ok agent client add laptop --json
+token=$(field token | tr -d '"')
 # Offline: the restore does not start.
 cp "$FAKE/serve.json" "$T/ours"
 : > "$LOG"

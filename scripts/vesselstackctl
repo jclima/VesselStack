@@ -2623,11 +2623,20 @@ mcp_restore_prepare() {
             -e "s|^Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=.*|Environment=BOAT_CHAT_AGENT_TOOLS_UIDS=$uid|" "$unit" || return 1
         rm -f -- "${unit:?}.tmp"
     fi
+    # As install.sh: the chat unit reads config/boat-chat.env after its own Environment= lines, so these would
+    # override them. A link there is refused rather than followed.
+    local chat="$tree$root/config/boat-chat.env"
+    [ ! -L "$tree$root/config" ] && [ ! -L "$chat" ] || return 1
+    if [ -f "$chat" ]; then
+        sed -i.tmp -E "/^[[:space:]]*(export[[:space:]]+)?BOAT_CHAT_AGENT_(MCP|TOOLS_UIDS|TOOLS_SOCKET)[[:space:]]*=/d" "$chat" || return 1
+        rm -f -- "${chat:?}.tmp"
+    fi
 }
 # Before a restore stops anything. The handler goes first: the restored system may have no socket unit to hold
 # the port. When that cannot be confirmed no data is served, the port stays held, no key is touched and the
 # restore does not start. Then connected apps are turned off, so that a restore that fails later does not bring
-# them back, every key is revoked and the port given back.
+# them back, every key is revoked and the port given back. 1: the handler or the keys may be left. 2: both are
+# gone, but systemd would not give the port back.
 mcp_restore_revoke() {
     local had=0 off=1 rc=0
     if mcp_on || mcp_recorded || ! mcp_no_store; then had=1; fi
@@ -10647,8 +10656,13 @@ restore_commit_transaction() {
         restore_abort "$journal" "the restore did not finish within its time limit of $(restore_limit_text) (VESSELSTACK_RESTORE_TIMEOUT) before anything was stopped"
         return 1
     fi
-    if ! mcp_restore_revoke; then
-        restore_abort "$journal" "connected AI apps could not be withdrawn from the tailnet and their access keys revoked"
+    local revoked=0 why
+    mcp_restore_revoke || revoked=$?
+    if [ "$revoked" -ne 0 ]; then
+        why="connected AI apps could not be withdrawn from the tailnet and their access keys revoked"
+        [ "$revoked" -ne 2 ] ||
+            why="no tailnet address or access key of connected AI apps is left, but systemd did not stop and disable their socket and service"
+        restore_abort "$journal" "$why"
         return 1
     fi
     restore_enter "$journal" stopping || return 1
