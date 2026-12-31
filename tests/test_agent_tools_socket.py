@@ -159,6 +159,63 @@ class ServiceTests(Fake):
         self.release.set()
         slow.join(5)
 
+    def test_callers_do_not_queue_behind_a_slow_change_check(self):
+        asked, answers = [], []
+
+        def slow():
+            asked.append(1)
+            self.release.wait(10)
+            return True
+
+        service = self.service("propose", can_write=slow)
+
+        def describe():
+            answers.append(service.answer(request("describe", {"client": ONE})))
+
+        threads = [threading.Thread(target=describe) for _ in range(4)]
+        started = time.monotonic()
+        for thread in threads:
+            thread.start()
+        end = started + 2
+        while len(answers) < 3 and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(3, len(answers), "three answer while the fourth asks")
+        for answer in answers:  # nothing is known yet, so nothing is offered to propose with
+            self.assertNotIn("## Proposals", answer["result"]["instructions"])
+        self.assertTrue(service.answer(call())["ok"])
+        self.assertLess(time.monotonic() - started, 2)
+        self.release.set()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(1, len(asked))
+        self.assertIn("## Proposals", answers[-1]["result"]["instructions"])
+
+    def test_the_last_answer_is_used_while_a_new_one_is_slow(self):
+        now, asked, asking = [0.0], [], threading.Event()
+
+        def can_write():
+            asked.append(1)
+            if len(asked) > 1:
+                asking.set()
+                self.release.wait(10)
+                now[0] += 10  # the check itself took this long
+            return True
+
+        service = self.service("propose", can_write=can_write, clock=lambda: now[0])
+        health = lambda: service.answer(request("health", {}))["result"]["propose"]
+        self.assertTrue(health())
+        now[0] = tools_socket.HEALTH_SECONDS
+        checker = threading.Thread(target=health)
+        checker.start()
+        self.assertTrue(asking.wait(2))
+        started = time.monotonic()
+        self.assertTrue(health())
+        self.assertLess(time.monotonic() - started, 2)
+        self.release.set()
+        checker.join(5)
+        self.assertTrue(health())
+        self.assertEqual(2, len(asked), "the answer is kept from when it arrived")
+
     def test_sign_out_and_the_lookup_setting_gate_every_operation(self):
         def broken():
             raise OSError("/secret/path")

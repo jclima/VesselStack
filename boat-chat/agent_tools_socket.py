@@ -251,7 +251,8 @@ class Service:
         # The write service admits few connections, and Boat Chat needs one: connected apps use one at a time.
         self._writing = threading.Lock()
         self._lock = threading.Lock()
-        self._health_lock = threading.Lock()  # apart: a slow write service must not hold up lookups
+        self._health_lock = threading.Lock()  # guards the two below; never held while the write service is asked
+        self._checking = False
         self._abandoned: list[threading.Thread] = []
         self._checked: tuple[float, bool] | None = None  # the write service's last health answer
 
@@ -283,23 +284,29 @@ class Service:
         return "propose" if self.mode == owner == "propose" else "read"
 
     def _writable(self, mode: str) -> bool:
-        """Whether a proposal could be made, asked rarely: the write service admits few connections."""
+        """Whether a proposal could be made, asked rarely: the write service admits few connections.  One caller
+        asks at a time.  The others do not wait: they get the last answer, or "no" while there is none."""
         if mode != "propose":  # asked before the write service is, so a read-only call never reaches it
             return False
         with self._health_lock:
-            now = self._clock()
-            if (self._checked is None or now - self._checked[0] >= HEALTH_SECONDS) \
-                    and self._writing.acquire(timeout=SLOT_WAIT):
+            stale = self._checked is None or self._clock() - self._checked[0] >= HEALTH_SECONDS
+            if self._checking or not stale:
+                return self._checked is not None and self._checked[1]
+            self._checking = True
+        try:
+            if self._writing.acquire(timeout=SLOT_WAIT):
                 try:
                     healthy = bool(self.hooks.can_write())
                 except Exception:
                     healthy = False
                 finally:
                     self._writing.release()
-                self._checked = (now, healthy)
-            if self._checked is None:
-                return False
-            return self._checked[1]
+                with self._health_lock:
+                    self._checked = (self._clock(), healthy)  # timed when the answer arrived
+        finally:
+            with self._health_lock:
+                self._checking = False
+        return self._checked is not None and self._checked[1]
 
     def _health(self, args: dict, mode: str) -> dict:
         propose = self._writable(mode)
