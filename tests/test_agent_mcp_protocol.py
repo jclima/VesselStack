@@ -166,6 +166,25 @@ class ToolTests(Case):
             self.assertEqual(self.rpc("tools/call", {"name": "boat_overview"})["result"]["content"][0]["text"],
                              "Fixed.")
 
+    def test_null_arguments_are_none_given(self):
+        response = self.send(message("tools/call", {"name": "boat_overview", "arguments": None}))
+        self.assertNotIn(b'"error"', response.body)
+        self.assertEqual(self.boat.calls[0][1:3], ("boat_overview", {}))
+        for arguments in (0, "", False, [], "{}"):
+            self.assertEqual(self.rpc("tools/call", {"name": "boat_overview", "arguments": arguments})
+                             ["error"]["code"], -32602, arguments)
+
+    def test_null_params_are_absent_where_params_are_optional(self):
+        def null(method):
+            return json.loads(self.send(b'{"jsonrpc":"2.0","id":1,"method":"%s","params":null}'
+                                        % method.encode()).body)
+
+        self.assertEqual(null("ping")["result"], {})
+        self.assertIn("tools", null("tools/list")["result"])
+        for method in ("initialize", "tools/call"):
+            self.assertEqual(null(method)["error"]["code"], -32602, method)
+        self.assertEqual(self.boat.calls, [])
+
     def test_unsendable_arguments_are_not_reported_as_a_stopped_boat(self):
         self.boat.fail = tc.NotSendable()
         self.assertEqual(self.rpc("tools/call", {"name": "boat_overview"})["error"],

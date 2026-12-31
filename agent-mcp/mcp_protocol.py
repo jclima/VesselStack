@@ -136,6 +136,8 @@ class Protocol:
         if type(ident) not in (str, int):
             return _error(None, -32600, "Invalid request.", 400)
         params = message.get("params", {})
+        if params is None and method in ("ping", "tools/list"):  # optional there, so null is as if left out
+            params = {}
         if not isinstance(params, dict):
             return _error(ident, -32602, "Invalid parameters.")
         if method == "ping":
@@ -168,7 +170,9 @@ class Protocol:
                       tool=tool)
 
     def _tools_call(self, ident, params, client):
-        name, arguments = params.get("name"), params.get("arguments", {})
+        name, arguments = params.get("name"), params.get("arguments")
+        if arguments is None:  # left out or null: no arguments
+            arguments = {}
         if not isinstance(name, str) or not 0 < len(name) <= NAME_CAP or not isinstance(arguments, dict):
             return _error(ident, -32602, "Invalid parameters.", event="call", tool="unknown")
         # one exchange only: a second could outlast the client's own time limit
