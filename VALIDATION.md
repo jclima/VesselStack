@@ -153,6 +153,43 @@ Before testing the draft release assets on the same Pi, restore the pre-update
 backup. A Pi that already runs a 0.20.0 candidate is told there is nothing to do
 by the 0.20.0 installer.
 
+## 0.22.1: what Boat Chat sends to a hosted AI service
+
+**What was checked**, on a development Mac with fictional data, at `33c5b57`
+(2026-12-30):
+
+- `tests/run-python.sh`, run once: 5503 tests, 43 skipped, none failed. It
+  includes the Boat Chat, agent, memory, config, privacy, Telegram and Control
+  Panel tests.
+- The five `tests/*.cjs` checks; `tests/test-distribution.sh` with ShellCheck
+  0.11.0, no severity override and no exclusions; `shellcheck -S error` over
+  every shell file CI lints; the public tree check; and `git diff --check`
+  against 0.22.0.
+- In throwaway `vs-review-shell` containers (`--pull=never --network none`):
+  `test-clean-install.sh`, `test-migrations.sh`, `test-offline-install.sh`,
+  `test-get-vesselstack.sh`, `test-apps-controller.sh`, `test-build-package.sh`,
+  and `test-lifecycle.sh` with `--cap-add SYS_ADMIN --security-opt
+  apparmor=unconfined`.
+- Requests captured before they left, with sockets blocked, for OpenAI,
+  Anthropic, Vercel, OpenRouter, xAI, an OpenAI-compatible service, Google,
+  Bedrock, `codex_cli`, `claude_cli` and Ollama on another computer: lookups off,
+  web search on, the Telegram bridge, and, for the providers that have lookups,
+  lookups on with and without web search. None held a made-up name, position,
+  IP address or MAC address. The same harness on 0.22.0 found them.
+- Each release tag from 0.4.1 to 0.22.0 was probed with OpenAI answers without
+  lookups; 0.21.1, 0.21.2 and 0.22.0 also with an accented name in the boat
+  facts. The ranges in the release notes come from these runs.
+- Over-hiding: none of 2100 passages from 37 repository documents and bundled
+  knowledge files was withheld whole, with a made-up boat.
+- Time: with hostile text of 100,000 characters no single filter call passed
+  2 s. A first document search with 600 made-up AIS targets took 1.2 s.
+
+**Not checked:** no real AI service was contacted. No install on a physical
+Raspberry Pi, offline upgrade or lifecycle check on a real boat computer has been
+done. The container and simulated checks above do not replace them. CI has not
+run on this commit. The tests not run by the commands above, such as the real
+systemd and Home Assistant container tests, were not run.
+
 ## 0.22.0: easy sign-in, the boat address and allowed heaters
 
 **What was checked**, on a development Mac with fictional data, at `99b7d70`
