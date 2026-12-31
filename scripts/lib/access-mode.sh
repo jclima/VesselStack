@@ -2,7 +2,8 @@
 # Sign-in mode steps of install.sh. Sourced, never executed.
 
 # vs_sign_out_all ROOT DATA MODE
-# Signs out every Control Panel and Boat Chat device and cancels waiting pairing links. Fails if either could not be.
+# Signs out every Control Panel and Boat Chat device, cancels waiting pairing links and removes the access keys of
+# connected AI apps. Fails if any of that could not be done.
 vs_sign_out_all() {
     local root=$1 data=$2 mode=$3 scope failed=0
     for scope in panel chat; do
@@ -15,6 +16,14 @@ vs_sign_out_all() {
     # A damaged sign-in file makes the command above fail every time; this names it and what to do.
     [ "$failed" -eq 0 ] || env VESSELSTACK_ROOT="$root" VESSELSTACK_DATA="$data" VESSELSTACK_ACCESS_MODE="$mode" \
         python3 -I -B "$root/common/vesselstack_authctl.py" store check </dev/null >/dev/null || true
+    # As `vesselstackctl access strict`: only where there is a list of apps, and never through a linked store.
+    local store="${SYSTEM_ROOT:-}/var/lib/vesselstack-agent-mcp-clients"
+    if [ -L "$store" ] || [ -e "$store/clients.json" ] || [ -L "$store/clients.json" ]; then
+        if [ -L "$store" ] || ! AGENT_MCP_DIR="$store" python3 -I -B "$root/agent-mcp/mcp_admin.py" revoke-all </dev/null >/dev/null; then
+            echo "WARNING: connected AI apps were NOT removed. Run: sudo vesselstackctl agent client revoke --all" >&2
+            failed=1
+        fi
+    fi
     return "$failed"
 }
 

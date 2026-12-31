@@ -509,6 +509,36 @@ refused access strict --stdin < "$T/pass"
 said "Could not record the pending strict sign-out marker"
 [ "$(http "$token")" = 401 ] || fail "an abandoned switch kept the key"
 rmdir "$ROOT/config/.strict-signout-pending"
+# The installer's own switch to strict, and its finishing of an interrupted one, remove the keys too.
+installer_step() {  # $@: a step of scripts/lib/access-mode.sh
+    bash -c 'set -euo pipefail; source "$1"; shift; "$@"' _ "$REPO_ROOT/scripts/lib/access-mode.sh" "$@" > "$T/out" 2>&1
+}
+for step in "vs_strict_access_step $ROOT $DATA" "vs_easy_access_step $ROOT $DATA 0 127.0.0.1 8780"; do
+    ok agent client add laptop --json
+    token=$(field token | tr -d '"')
+    [ "$(http "$token")" = 503 ] || fail "no live key before $step"
+    : > "$ROOT/config/.strict-signout-pending"
+    cp "$ROOT/agent-mcp/mcp_admin.py" "$T/helper"
+    printf 'raise SystemExit(3)\n' > "$ROOT/agent-mcp/mcp_admin.py"
+    # shellcheck disable=SC2086  # words on purpose
+    if installer_step $step; then fail "$step: succeeded with the keys left"; fi
+    said "connected AI apps were NOT removed"
+    [ -e "$ROOT/config/.strict-signout-pending" ] || fail "$step: marker cleared with the keys left"
+    cp "$T/helper" "$ROOT/agent-mcp/mcp_admin.py"
+    # A linked list is not followed.
+    mv "$STORE" "$T/elsewhere"
+    ln -s "$T/elsewhere" "$STORE"
+    cp "$T/elsewhere/clients.json" "$T/clients-before"
+    # shellcheck disable=SC2086
+    if installer_step $step; then fail "$step: succeeded over a linked store"; fi
+    cmp -s "$T/clients-before" "$T/elsewhere/clients.json" || fail "$step: written through the link"
+    rm "$STORE"
+    mv "$T/elsewhere" "$STORE"
+    # shellcheck disable=SC2086
+    installer_step $step || fail "$step"
+    [ ! -e "$ROOT/config/.strict-signout-pending" ] || fail "$step: marker left"
+    [ "$(http "$token")" = 401 ] || fail "$step: a key still works"
+done
 echo "ok - sign-in changes"
 
 # The port is held by the socket unit, never free while the address is published.
