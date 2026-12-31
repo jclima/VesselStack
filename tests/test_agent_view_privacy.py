@@ -118,7 +118,10 @@ class ViewTests(registration.Registered):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
             for _ in range(1500):
                 text = rng.choice([" ", "; ", " | ", "\\n", "\\t", "\r\n", "\n"]).join(rng.choice(pieces) for _ in range(rng.randint(1, 5)))
-                self.assertEqual(text, app._agent_strict_text(app._agent_scrub_text(text, seed, False)), repr(text))
+                clean = app._agent_strict_text(app._agent_scrub_text(text, seed, False))
+                # A power reading or a version number is let through only where nothing is hidden.
+                exempted = "1,250 W" in text or "version 2.14.3.1" in text
+                self.assertIn(clean, (text, "[withheld]") if exempted else (text,), repr(text))
 
     def test_random_wrappings_never_survive(self):
         def written(char):
@@ -210,7 +213,7 @@ class HiddenLineTests(registration.Registered):
             self.assertTrue(app.matches_known_coordinate("12,345", seed["coordinates"]), seed["coordinates"])
             for text in ("7\u00a012,345 W", "7\\u000a12,345 W", "7\u202812,345 W"):
                 self.assertNotIn("345", app._agent_scrub_text(text, seed, False), repr(text))
-            for text in ("7 9,345 W", "1,200 W", "wind 1,200 W and\u00a01,150\u202fW\u2009of\u00a0solar"):
+            for text in ("7 9,345 W", "1,200 W", "wind 1,200 W and 1,150\u202fW of solar"):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
 
     def test_other_ways_of_writing_a_character(self):
@@ -232,11 +235,75 @@ class HiddenLineTests(registration.Registered):
             column = "1.1\n1.2\n1.3\n1.4\n1.5"
             self.assertEqual(column, scrub(column))
 
+    def test_a_known_value_split_by_one_line_break_or_tab_is_withheld(self):
+        note = {"latitude": 48.12345, "longitude": -123.45678}  # public-tree: allow (made up)
+        targets = {"targets": [{"name": "Nordic Tern", "mmsi": "999000222"}]}
+        with boat(get_signalk_self=lambda: {"mmsi": MMSI, "navigation": {"position": {"value": note}}},
+                  current_ais_context=lambda limit=20: targets):
+            app._agent_seed_forget()
+            seed = app._agent_seed()
+            for text, secret in (("Eto\nile Fictive", "ile Fic"), ("\u00c9toile Fic\ttive", "toile"),
+                                 ("Nor\r\ndic Tern", "dic Tern"), ("Nordic Te\nrn", "Nordic"),
+                                 ("999000\t111", "999000"), ("999000 \n111", "999000"), ("999000\n222", "999000"),
+                                 ("ZZ9\nXYZ", "XYZ"), ("48.12\n345, -123.45678", "123.456"),
+                                 ("48.12\n345", "345"), ("-123.45\t678", "678"), ("-12\n3.45678", "3.45678"),
+                                 ("48.\n12", "12")):
+                clean = app._agent_scrub_text("first\n" + text + "\nlast", seed, False)
+                self.assertNotIn(secret, clean, repr(text))
+                self.assertTrue(clean.startswith("first\n") and clean.endswith("\nlast"), repr(clean))
+            for text in ("1\n2\n3\n4\n5", "12.5\n13.0\n13.6", "48\n12\n345", "47.1\n2.5\n99",
+                         "999\n888\n777", "99.1\t46.678\t912"):
+                self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+                self.assertEqual(text, app.redact_coordinates(text, seed["coordinates"]), repr(text))
+            for text, secret in (("call 999000\n111 now", "999000"), ("ZZ9\tXYZ", "XYZ"), ("48.12\n345", "345")):
+                context = {"note": text, "position": note,
+                           "boat_facts": {"vessel": {"mmsi": MMSI, "callsign": CALL}}}
+                self.assertNotIn(secret, app.minimized_context("x", context)["note"], repr(text))
+
+    def test_an_address_split_after_a_separator_is_withheld_and_columns_stay(self):
+        a, b, c, d = TEN.split(".")
+        mac = MAC.split(":")
+        with boat():
+            for text in (f"{a}.{b}.\n{c}.{d}", f"{a}.\r\n{b}.{c}.{d}", f"{a}.{b}.{c}\t.{d}", f"{a}.{b}.{c}.\t{d}",
+                         ":".join(mac[:3]) + ":\n" + ":".join(mac[3:]), "-".join(mac[:5]) + "-\r\n" + mac[5],
+                         "aabb.\ncc11.eeff", f"step 3.\n{TEN}", f"step 3.\n{a}.{b}.\n{c}.{d}"):
+                clean = scrub("first\n" + text + "\nlast")
+                self.assertIn("[address withheld]", clean, repr(text))
+                for secret in (f"{c}.{d}", mac[5], "eeff"):
+                    self.assertNotIn(secret, clean, repr(text))
+                self.assertTrue(clean.startswith("first\n") and clean.endswith("\nlast"), repr(clean))
+            for text in ("1.\n2.\n3.\n4.", "1\n2\n3\n4", "1.5\n2.5\n3.5\n4.5", "aa:\nbb"):
+                self.assertEqual(text, scrub(text), repr(text))
+
+    def test_no_exemption_applies_to_a_copy(self):
+        public = ".".join(["8"] * 4)
+        with boat():
+            for text in ("version " + public, "[1,2.5]", "1,200 W"):
+                self.assertEqual(text, scrub(text), repr(text))
+                self.assertEqual("[withheld]", scrub(text + " caf\u00e9\u200b"), repr(text))
+            # Without the hidden character the word before would read "env", and only "version" may exempt.
+            self.assertEqual("[withheld]", scrub("en\u200bv " + public))
+            # A removed character can glue a word to the end of a tailnet name.
+            for text in ("host.example-net.ts.net\u200bnow", "host.example-net.ts\u200b.netnow"):
+                self.assertNotIn("example-net", scrub(text), repr(text))
+
+    def test_folded_spellings_of_every_seeded_name(self):
+        targets = {"targets": [{"name": "Gro\u00dfe Fl\u00fcgge", "mmsi": "999000222"}]}
+        states = [{"entity_id": "zone.home", "state": "0",
+                   "attributes": {"friendly_name": "Wei\u00dfhafen"}}]
+        facts = {"vessel": {"name": "Stra\u00dfe \ufb01nch", "home_port": "Gie\u00dfport"}}
+        with registration.sources(load_boat_facts=lambda: facts, current_ais_context=lambda limit=20: targets,
+                                  get_ha_all_states=lambda: states):
+            app._agent_seed_forget()
+            seed = app._agent_seed()
+            for text in ("STRASSE FINCH", "Grosse Flugge", "GROSSE FL\u00dcGGE", "Weisshafen", "Giessport"):
+                self.assertEqual("at [withheld] now", app._agent_scrub_text(f"at {text} now", seed, False), text)
+
     def test_ordinary_files_keep_every_byte(self):
         with boat():
             seed = app._agent_seed()
             for text in ("C:\\new", "C:\\new\\temp\\x41", r"^(\d{1,3}\.){3}\d{1,3}$\s*[\x00-\x1f]+",
-                         '{"a":"x\\ny","url":"https://example.test/a%20b","n":[1,2,3],"u":"\\u00b0C &amp; &deg;"}',
+                         '{"a":"x\\ny","url":"https://example.test/a%20b","n":[1, 2, 3],"u":"\\u00b0C &amp; &deg;"}',
                          "50% of 100%AA &nosuchthing; R&D", "1\u202f200\u00a0W", "5\u00a0\u00b0C\u2009kn"):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
 
@@ -270,13 +337,45 @@ class WattsTests(registration.Registered):
     def test_power_stays_power_and_a_hidden_character_does_not_make_a_longitude_one(self):
         with boat():
             seed = app._agent_seed()
-            for text in ("Solar\\n1,250 W", "Solar\u200b1,250 W", "a\\t1,2\u200b50 W and \ue0000\ue001"):
-                self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+            # Power stays power in ordinary text.  In text that hides a character no exemption applies.
+            self.assertEqual("a\n1,250 W and \ue0000\ue001", app._agent_scrub_text("a\n1,250 W and \ue0000\ue001", seed, False))
+            for text in ("Solar\\n1,250 W", "Solar\u200b1,250 W"):
+                self.assertEqual("[withheld]", app._agent_scrub_text(text, seed, False), repr(text))
             # A longitude split by a hidden character is not passed off as power.
             clean = app._agent_scrub_text("at 37,123 N 12\u200b2,345 W", seed, False)
             self.assertNotIn("345", clean)
-        data = app._agent_cloud_filter("x", {"data": {"note": "Solar\\n1,250 W"}}, False)["data"]
-        self.assertEqual("Solar\\n1,250 W", data["note"])
+        data = app._agent_cloud_filter("x", {"data": {"note": "Solar\n1,250 W"}}, False)["data"]
+        self.assertEqual("Solar\n1,250 W", data["note"])
+
+
+class LargeWattsTests(registration.Registered):
+    """Three comma decimals after two or three digits are a longitude, as 0.22.0 read them in free text."""
+
+    def check(self, seed, context):
+        paths = {"tool result": lambda text: app._agent_scrub_text(text, seed, False),
+                 "coordinates": lambda text: app.redact_coordinates(text, seed["coordinates"]),
+                 "first filter": lambda text: app.minimized_context("x", {**context, "note": text})["note"]}
+        for name, path in paths.items():
+            for text, secret in (("we lie at 37,123 W", "37,123"), ("berth 122,345 W", "122,345"),
+                                 ("load 12,345 W", "12,345")):
+                self.assertNotIn(secret, path(text), name)
+            for text in ("Solar 1,200 W", "load 9,999.5 W"):
+                self.assertEqual(text, path(text), name)
+
+    def test_position_known_and_unknown_on_each_path(self):
+        position = {"latitude": 12.345678, "longitude": -45.678912}  # public-tree: allow (made up)
+        with boat():
+            seed = app._agent_seed()
+            self.check(seed, {"position": position})
+            self.check({**seed, "coordinates": set()}, {})
+            self.assertNotIn("5,678", app.redact_coordinates("at 45,679 W", seed["coordinates"]))
+
+    def test_structured_readings_of_any_size_stay(self):
+        with boat():
+            rows = [{"value": value, "unit": "W"} for value in (1200, 12345, 122345, 12345.5, "12,345", "122,345")]
+            for data in (rows, {"solar": rows[1]}):
+                self.assertEqual(data, app._agent_cloud_filter("x", {"data": data}, False)["data"])
+                self.assertEqual(data, app.minimized_context("x", {"data": data})["data"])
 
 
 def plain_text(text: str) -> str:

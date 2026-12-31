@@ -224,14 +224,19 @@ service was contacted in testing. **Rolling back brings the problem back.**
   holds a written-out escape (`\u00e9`, `\x41`, `&#65;`, `%41`, `\n`) or a
   character that does not show is now withheld whole (that excerpt, chat turn or
   reading) when a private value can be read in it, so more can be hidden than
-  before. Text without a private value, such as `C:\new`, is sent as written.
+  before. In such text a power reading such as `1,200 W`, a version number or a
+  short list such as `[1,2.5]` counts too. Text without a private value, such as
+  `C:\new`, is sent as written.
 - **Positions.** 0.22.0 and earlier could send half of a position written as
   `N48.12345, -123.45678`, or with comma decimals such as `37,123 N,
   122,345 W`, or all of one in some other formats (NMEA, degree signs, JSON
   keys, some map links, labelled grid squares). Both halves are now withheld, and
   a number beside a withheld position goes with it, so an unrelated number can
-  be hidden too. A name or number broken in the middle by a real line break is
-  not recognised. Ordinary readings such as `1,200 W` stay.
+  be hidden too. Boat names, call signs, MMSIs and the boat's known position
+  are also found with a line break or tab inside them, and an IP or MAC address
+  broken after a dot, colon or hyphen. Ordinary readings such as `1,200 W` stay;
+  in free text, `12,345 W` and larger written with a comma are withheld as a
+  possible longitude, while a reading with its own unit field stays.
 - **Home Assistant history and proposals.** A hosted service gets one reply for a
   missing entity and for one it may not read, in history and in automation
   proposals. A refused proposal of this kind shows on screen and counts toward

@@ -68,8 +68,17 @@ board.
   leave the boat facts out.
 - For a hosted service, text that holds a written-out escape or a character that
   does not show is withheld whole (that excerpt, turn or reading) when a private
-  value can be read in it. Other text is redacted word by word, and text without
-  a private value is sent as written.
+  value can be read in it. In such text a power reading, a version number or a
+  short list such as `[1,2.5]` is not let through, so it withholds the text too;
+  a no-break space beside `1,200 W` in the wrong place is enough. Other text is
+  redacted word by word, and text without a private value is sent as written.
+- Boat names (yours, AIS targets and places) are also found with accents, `ß` or
+  ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's
+  known position are found with a line break or tab inside them, and IP and MAC
+  addresses with one after a dot, colon or hyphen.
+- In free text a number such as `12,345 W` or `122,345 W` is withheld as a
+  possible longitude, as 0.22.0 did for answers without lookups; `1,200 W` stays,
+  and so does a lookup reading that carries its unit in a field of its own.
 - Positions are withheld in more formats, both halves: a hemisphere letter on
   one half only, comma decimals, NMEA `ddmm.mmmm`, the `º` and `˚` signs,
   `latitude` and `longitude` keys, `!3d!4d` and `#map=` map links, and labelled
@@ -101,13 +110,13 @@ board.
 ### Limits
 
 - No filter catches everything. A value disguised as look-alike letters, spelled
-  out or in another encoding is not recognised, and neither is a name, number or
-  address broken in the middle by a real line break or tab, a bare number column
-  in a table (unless it equals the boat's known position), a UTM position or a
-  position described in words. A west longitude under 100 degrees written alone
-  with three comma decimals, such as `37,123 W`, reads as watts when the boat's
-  position is unknown; 0.22.0 withheld that from answers without lookups. See
-  [what is sent](docs/BOAT_CHAT.md).
+  out or in another encoding is not recognised, and neither is a position or
+  address other than the above broken inside a number by a line break or tab, a
+  bare number column in a table (unless it equals the boat's known position), a
+  UTM position or a position described in words. A west longitude under 10
+  degrees written alone with three comma decimals, such as `5,123 W`, reads as
+  watts unless it is the boat's known position; 0.22.0 withheld that from answers
+  without lookups. See [what is sent](docs/BOAT_CHAT.md).
 - No real AI service was contacted in testing.
 - No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
   real boat computer has been done.

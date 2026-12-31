@@ -777,8 +777,15 @@ and read again, once with those characters gone and once with them as spaces. If
 either reading shows a private value, the whole string is replaced with
 `[withheld]`: that document excerpt, that chat turn or that reading. The same
 happens when escapes are nested too deeply to read. A no-break or thin space
-between a number and its unit is ordinary spacing. So some text is hidden that did
-not need to be.
+between a number and its unit is ordinary spacing. In these two readings no
+exception applies: a power reading such as `1,200 W`, a public four-part number
+after `version`, or a short list such as `[1,2.5]` also withholds the string. So
+some text is hidden that did not need to be.
+
+Boat names (yours, AIS targets and places) are also found with accents, `ß` or
+ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known
+position are found with a line break or tab inside them, and IP and MAC addresses
+with one after a dot, colon or hyphen.
 
 Positions are recognised in these forms, in either order, on one line or the next:
 
@@ -796,13 +803,17 @@ across at most two line breaks. A number equal to the boat's known position is
 withheld on its own.
 
 Some limits: a value disguised in another way (look-alike letters, spelling it
-out, other encodings such as Base64) is not recognised. Neither is a name, number
-or address broken in the middle by a real line break or tab, bare number columns
-in a table (unless they equal the known position), whole degrees without a mark,
-unlabelled grid squares, UTM and other grids, or positions described in words.
-A west longitude under 100 degrees written alone with three comma decimals, such
-as `37,123 W`, reads as watts unless it equals the boat's known position.
-Some over-hiding remains: two numbers such as `3.5/1` can read as a position.
+out, other encodings such as Base64) is not recognised. Neither is a position
+other than the boat's known one broken inside a number by a line break or tab, an
+address broken anywhere but after a dot, colon or hyphen or broken twice, bare
+number columns in a table (unless they equal the known position), whole degrees
+without a mark, unlabelled grid squares, UTM and other grids, or positions
+described in words. A west longitude under 10 degrees written alone with three
+comma decimals, such as `5,123 W`, reads as watts unless it equals the boat's
+known position.
+Some over-hiding remains: two numbers such as `3.5/1` can read as a position,
+and from 10,000 up a power figure written with a comma, such as `12,345 W`, is
+withheld from free text. A reading with its unit in a field of its own stays.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.

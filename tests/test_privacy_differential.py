@@ -4,12 +4,17 @@
 EXPECTED was recorded once by running this corpus through 0.22.0 (bf62815) and through the first privacy
 fix (0b44a44): for each input, the private values that either of them took out.  The test needs no git history.
 To record it again: copy this file into a checkout of each commit, run it there with "record", and join the two.
+
+EACH was recorded from 0.22.0 alone ("record-each" in a checkout of bf62815): the same corpus and EXTRA, each of
+the three paths on its own, with the boat's position known and unknown.
 """
 from __future__ import annotations
 
+import base64
 import json
 import random
 import sys
+import zlib
 import unittest
 from pathlib import Path
 
@@ -71,7 +76,60 @@ def removed() -> list[list[int]]:
     return result
 
 
+# Inputs for the changes after the first recording: large and small power readings, values split by a line
+# break or tab, addresses after a numbered step, and copies of text that hides a character.
+NAME = "Example Lantern"  # public-tree: allow (fictional)
+EXTRA_VALUES = ["37,123 W", "122,345 W", "5,123 W", "1,200 W", "[1,2.5]", "Exam\nple Lantern",  # public-tree: allow (made up)
+                NAME.replace(" ", "\n"), "999000\n123", "999000\t123", "ZZ9\nXYZ", "12.345\n678, " + LON,
+                LAT + ", -45.678\n912", "10.0.\n0.5", "10.0.0\t.5", MAC.replace("cc:", "cc:\n"),
+                "step 3.\n" + IP, "step 3.\n10.0.\n0.5", "version 8.8.8.8", "host.example-net.ts.net",
+                "1.\n2.\n3.\n4", "row\t1,2.5"]
+EXTRA_AROUND = [("", ""), ("note: ", " today"), ("Fault at\n", "\nok"), ("\u200b", ""), ("", "\u200bx"),
+                ("caf\u00e9 \u00df ", "")]
+EACH_SECRETS = SECRETS + ["37,123", "122,345", "5,123", "1,200", "2.5", "lantern", "ple lan", "999000", "xyz",
+                          "678", "912", "0.5", "cc:", "8.8.8.8", "ts.net"]
+PATHS = tuple(f"{path}, position {known}" for known in ("known", "unknown")
+              for path in ("tool result", "coordinates", "first filter"))
+
+
+def each_corpus() -> list[str]:
+    return corpus() + [before + value + after for value in EXTRA_VALUES for before, after in EXTRA_AROUND]
+
+
+def removed_each() -> list[list[int]]:
+    """For each input, what each path on its own takes out, as bits of EACH_SECRETS."""
+    result = []
+    with registration.sources():
+        seed = app._agent_seed()
+        unseeded = {**seed, "coordinates": set()}
+        boat = {"position": {"latitude": float(LAT), "longitude": float(LON)},
+                "boat_facts": {"vessel": {"mmsi": "999000123", "callsign": "ZZ9XYZ"}}}
+        for text in each_corpus():
+            outputs = []
+            for source, context in ((seed, boat), (unseeded, {})):
+                outputs += [app._agent_scrub(text, source, False, []),
+                            app.redact_coordinates(text, source["coordinates"]),
+                            app.minimized_context("x", {**context, "note": text})["note"]]
+            result.append([sum(1 << bit for bit, secret in enumerate(EACH_SECRETS)
+                               if secret.casefold() in plain(text) and secret.casefold() not in plain(out))
+                           for out in outputs])
+    return result
+
+
+def packed(rows: list[list[int]]) -> str:
+    return base64.b85encode(zlib.compress(json.dumps(rows, separators=(",", ":")).encode(), 9)).decode()
+
+
 class DifferentialTests(registration.Registered):
+    def test_each_path_on_its_own_hides_no_less_than_0_22_0(self):
+        texts, now = each_corpus(), removed_each()
+        before = json.loads(zlib.decompress(base64.b85decode(EACH)))
+        self.assertEqual(len(before), len(texts))
+        lost = sorted({(path, secret) for text, old_row, new_row in zip(texts, before, now)
+                       for path, old, new in zip(PATHS, old_row, new_row)
+                       for bit, secret in enumerate(EACH_SECRETS) if old & ~new & (1 << bit)})
+        self.assertEqual(sorted(LESS_THAN_0_22_0), lost)
+
     def test_everything_an_older_filter_removed_is_still_removed(self):
         texts, now = corpus(), removed()
         self.assertEqual(len(EXPECTED), len(texts))
@@ -228,11 +286,79 @@ EXPECTED: list[list[int]] = json.loads(
     ",[2056,8,2056],[1033,9,1033],[0,0,0],[97,97,97],[0,0,0],[256,0,256]]")  # recorded
 
 
+# Where a path now takes out less than 0.22.0 did, and nothing else does.
+# Kept on purpose: "1,200 W" is power and "[1,2.5]" a short list.  0.22.0's first filter read both as a
+# position, so it also withheld "5,123 W" (5.123 degrees west), which now stays unless it is the boat's own.
+LESS_THAN_0_22_0 = [(f"{path}, position {known}", secret)
+                    for known in ("known", "unknown")
+                    for path in ("coordinates", "first filter") for secret in ("1,200", "5,123")] \
+    + [(path, "2.5") for path in PATHS]
+EACH = (
+    "c-rk<X||=R4xW%d=*6+z_2xf~2Py~>LTEfyb#JY+tBl~@Dosf9CH(V`V!~+254m+y|Jy$OHurxY-{a5y_TSdQt`x>9sg+R>^;<l-U}Ed0KK}"
+    "Ok_p6_9^MB0$6=!UVe~l}-RD$ojI5vn{c@;`6ev-p%`R9YOzx-t6+t=J-_xyp*1X35yq|{nz<GVYONg1PElGSy5k8p|5=KRI`2$tlNl=6+nj"
+    "RW}yU1@gC4!QdmjAT+qyo9B7jQ&09CDz(4-s3)L)a9K!`YS?nv)f(V<KQ`I)V+t+*soZ5h@D+)MM9%B`JG38!JQe)Sf~j!T2tJ0@)!OMXDg)"
+    "Qa1|;gesV|rD%u@?-BtWBhS{xs=)5-X;jixEx-|dXi;-Z*&b4@sWm&OO-@h${=cz0n;o`2Pqo=<F=dMoenn@!QireeKcNUJ*0?zCtJReQzgy"
+    "MJO%5ZFc1Fc1$k#_eNyXD8Vd<3Ggtjs-ouD;w%$np)Mtp6*gjeDni9Pvfgfw*kHr%0`$Yovp6>Rc=KGxYKv44VA+Z|Du8^50eJKpM7E>l@Cn"
+    "or_(F@XKywoz0`HvfCkqQw23;g}gfFI9b(O@}lXPbQz4s2*PXdq|u(TK(UIg=EZr9v}!~D_s^x2VNB^geJ*JP+jlqR6+c|-o+Ba|k6a1Em6p"
+    "3}5hJ;>_DCtL*1sd;$HAC<x=(GPOx1XOZo%l_{K|wkyVig}33pe={kiRyunI+E&g{`MV_L(<jX(FR!e;l1WpLBdI04ou;cCa^cIH~w4W5L8x"
+    "Ww#=gPCK*)=hmP*3GW5>ZVOR7A3tR;M6#kt_QE?j?}bq8S2NLHzF8f!o%#bxsQZ`2Ip&V@5V|YD$@h4B~M#;I^h%YS^B!E%C{fBOk+9}LAc<"
+    "R_f16lN>3S7n>J@hf6v=CX#!6}1K+vz6A7Y>_G@JF{{Vw2+7~l$gol^fXznDaCTspy`Kh!S=S&?(<vZ6a<ubcp+92v0IDTXRRMsHjSZfb+=>"
+    "3u+-c<6YRvrGyAnNS0BR@0@f8HeK`|e_l+1cVw8WvL*DCz5`BV@WzVz+`bC-8wTHLSMn2y8Lhmen6+_H)kJWSaC3&O`@@4X&A1PP(`J>FhU8"
+    "@m=6}nc2|)NrP}yJ$z|Fmk6Uw&_NEHQAq9cZOJx>ni1~k`V7%ao@qA^6+YFO{wRJa6%D^+v)`N~Sa$~`OB`p+7<tITNh9wEu__+RqM`-PL2U"
+    "FT(*_zU1eMlQVETghL9+2m-hr(?y+&Jn0;J;dsTFebP@OAK@7hLP;tA%2_muVg^O`e#)FP|!PgwX`_aOLBaW?ZU`sg*Vt`*H>3;9z9)h1#<!"
+    "Nr?q`H|<1tRw+Gl(+zFJ~d~XS6ST>?yWU|2A1>Q6)v$bn!}o5<1x&|VAm))^qj>4k_CILGOd=RwNB4GtS;im^>G)vN0WRvii7srbA?o1Hp&E"
+    "b&$%L5fMDi%WNTp4jOmcbsic)oA7uLR*p#yl^f(fA==qnY@vxefnp!Xu)wdjtL7OihkJ!4jxx8Dhog~1)t9Gs3_=;iz_><;vOjMhr?K8VLg1"
+    "CLK{%F*@=%oz+lXO5BZDQ2OCh@{6HwyG|J->y2>5xdKL^<10V_KrU@U5GA#;wzcx~X#(I&F|W6Yf6C3-4J7IX=RB=(+&*n<5}P0f+!ht5mq)"
+    "ioi3pJ$Cq^vD(G!J8rQ8MKK#BOd<64lwFN<h%IVXhxk-Ym;@wD+Kf+*DOrW(-hASC0kIy@8KMkCt;4p`JeEH(G6}}wHL@iBHo4U7r>o_{rdm"
+    "-_#uAC8->tY}%97A5EyOL!n}FKj(}ix%ma!T%hVwFXmc1bAj;SRuhlfg`CuBKvy%CDWgV0*qc%g|@^Pn5r>(*>*g*)xbm0_h>4B+06v2<i$v"
+    "}Rnu*u|kpr{<9eHRl8BmS_M$j~f8W!*Rmh995u*%bBxd#6={43J<}Ic8f_-Q$^tp0E0;CIP3w!A{wR`Js>c<HU6H)`DvFPS7N#z&q?&3(Bz)"
+    "FCj*xuAiG><MmW2}s?3ZK%PMXQ7=!Uc-dl=wII$MQF}8E7z4DI@?-e$WJ|*G$b?Y=0hyp|zc$lEnwKSck4`t)AEb55Bxd%(ccXm);>s;O)V)"
+    "O=4UfgwSdUj}pwGzX`sy=7b(gN1z>Pp1-D9iO_Knv7`@e$m(jy}S%BWh``-KE?$_k876CE|Il;&V_)kM>=+$F3REOU(1w8gV4l3%FEySoh`g"
+    "bD9OcJzp!8`KZCtn?*^t%E%3*AoO?ts1Idb=*D6VTFF>)P1)>{>BGNcMS;dms`PabV+rLtsQd)GqYM<YTUsbZ9n*{e2vG`UC>1R47XPM`6Rf"
+    "~B)ux;Df0VG8pU#y*6?mw|KL1XdKX#%#KHhh=RpMMXm0M;M-!lrSeL!(W!*7~v)zETWTceX`0DuakiwJVg%w#oe2X2AN+w2GU-JId`wvO$=q"
+    "?A*sn3*YfL<3R)7l>#cuv=0X$a(ORlUlFOJ3wP})g}gL%o%xm;)*KhME~3mbncbD;c{s_pG=OAtSlGj14J=8=W;3tUpTJ5Du%&X6Dqp<YBMV"
+    "uRD`L+U=!6;Gn4}R=>xDsw6&z^K4`$oJ{ZfWPoU580_vDG>6l%g74Rqmj~i(ke9c0sUfcE=7Fkkl>(L!*R0;0sQ5gHW8e<4OUa=9m`zPZJ+C"
+    "d)U?w82~VYP{6VgxJ6j<y5PskgQi&tWy{?DIoO@d_AzgdoT0jw@g|Su2xH&(NPQjysAqkxX#wq?xm0+<~1P6Uq=XM-L8n^x^8Us%;VCn$?%2"
+    "*E7Q()w>toHWG~s@iW1=bebqnmLH13A;E~ql^J8G`H6a2Pj!;oI7#vF%<xFssa-;yQJC?5K-o-ohQ<@z>V^obTnBY$*WimhUsG>*N1z+W3KX"
+    "-B8JYob=Zgn06Yj5VLJ0uL+&zE>*9g!Gf`{Zof#jupSNtd|9gt9iQau=Rdh#{IdV`tjzyU}%Lq(ruF<Zo}MD+1=F)|ZYjgzUR=}K#MOu8ci4"
+    "yH$I2Qy6&OlpY8OuC`WfQD)R(^ixSS~l@m77d4C(qb!meP7COCj}XyVLMo?&Aa`%I;9vkxTZsgM+0v$eYHOcL5iyG0n*DH2Op*M6G+c1ol_s"
+    "sZf#Ut$xG6@DJN-ZA$RZKp(G*!1Ef(2=J0=`;}^odJ=BA?xF<}A2{5LzW_)bJ82#nx#1s`HSZ3oTnm~Q}CFX`kB2(ScIMW+c3u3G4F9Hc|&k"
+    "cT69*#7A?-I*YKr3;zp|!Obod~X}#OPFnmRfB)9E<F6>`SFNo;31Y{iEudoqde(UK4_`#@$0t9rP1nN0;MRv6Fj8IxSS)V2siW5Q8*t=NcTX"
+    "nV=nR;Od@Gz3FnmC&6U)lcAOWmgJ%7j^3H>`_phGH;BR)*H$1#kKtt$j6*=wlM*kV{qN0=7oW*bgWIJ1H)P42MCEF8rZdU^7wP|9iMTPSrq5"
+    "#<NqoV0x@%9UV8qkm*nvKyg7W*kXe)hJZ3G;h8Bz?U#1`qv<3_v6GBnNY`duo<vW?S>$X$v40P9RgWXn4q`6<Jql@qp{dKMn4@~{|c<<`~&4"
+    ";q{g1c_xgtI`Fhr;W=?3g5W|eclBxm0s5I05Fe8b<%@d>v!%t%*&*enogg>oZssUga0G*J(H~Eg`7*Z_<hd8xx6L`2fK3g@{B@iDJhf)io#{"
+    "$(4<Z!h9xx|9IM>QYjTGt$~mA<gXwe#Pz!=dkcLPY@WEWrou}zD<iraVkO-$hh}<C!la3paLgZe0ZsLi4yQPQSeuTKF$9f1SjUgoY05c2q;5"
+    "Gd^Vw9VHB{aG$Cdj2F%9aA=Nb~HI=jN}>>#$O;1E)<KC1V>j^co^YmtPuVp!Mf#QnE8J_57D&S<xiR^o@G%m}@P--$84C@kWW|4i%j0GU>t~"
+    ")YUw4sQ&uY40+%|hZzj@&5nAGDr0n#F?n~8elnhvd6k4dWS-=svZ)CSj{gb}^c9}8J`f=f6*-2Dm?z^`?wR_Alw>}MghFa*y0|qPMBPuSLFy"
+    "HvQc5VuhBhm5JTwtOxV%_TloWViV-JfZVd*1YyAET>jSoz4g0yKpvPlsUShFy@2VFU<uJPv<Ip|&?9SSKf3<cBMqzX8?3FFN+)6kJ+al`m3i"
+    "cKSe5Yf(Ve7CWVYH>!vJA1w3!{0lo^zT?j&Z68gr^fTw5KTc{YFTI2&D$TiG!0%4!)!G{GoES$TD&exKg~4WO5>BNUr`*%s1fM&u(cL7vA>N"
+    "@JqsP0P$<!ADxTv?;^aMAWQ0v9vLsB-aC+Tu7YrUE+I09;8Vm5$E=4PmP_zNp@2P@gpozAaj^&<a(WV0SKukdzX`AFxS{HrWVc!OGs&?6#TA"
+    "09^YF1Uxvt^)`HW{T>B;{NX3f$VLWW~OLWP1%EwKy~wUJB>~sB5UFIOD9dXkv`POJeA-HRa#z=R<3JKCRH}I9uV3IeJ#lmK}|>ThGM)-$kb*"
+    "@McIyU!38C_9iVeX)F2X_leW8xf-ot46ux`(Zo(25`0HW#$J0-k|FxyFZ-TQ@)nz|4#yP|%tX?ikqv0ZHd!J%V>5o&Z%2hfP_N&DcTW!KNLt"
+    "&q{#0nU6K3+yC~)MrL9+!X|ImgPuQfgeqF1vF{W3fHCGMPfC@AJ23JuhVLm=z+0by&)W;<hGUJ&eEM1-oR(?Y`D4XuoVn15>wm4`&IA@@3RO"
+    "(-+hb!;g5g_~nSC}~V~nx#5efnzL9Mq$sq%V>CzDy8D?NGZyGE^!hU?y2s7rB*O%@|hajIfrqR%!`2S0~E?~#<q$>TCb&RtE}Q?dzIhEdBLD"
+    "3cN?uOS*3lS{8{&>JL9X;7P)h!_D=7yUr4FA94BQo1V*PII3LwlN!<SE-W}BZI2q0`*|Ka{i28&tMm2Xh2{?J%EB9!camG%JLmxFLZ=?Ci-S"
+    "ZokkN>1>UHaOOL29q;fU9@KBnW;JN>q-2s&5YLTiGz4QAjO>#`iE=A(D-NpR%{-B4*At$^Y++x^%q;--%0fMb$4!e|1OozbVf;w9lmkQNK`6"
+    "YGT3BDe&1gu~U1}*WBWT5v*tLV)~vpRh&W1V3*BP$~G{UC#r&MyX*@g-@xMVO3agJuFo=c7k1W>+%_k61;VquTe2r=0M6HiZUOkLDz9w;Y3V"
+    "IjvVoNYVJ=uExC)<{pqJpsLcX}@n1QH=k)*X_+s_y3M@oHxkXs&d(-RJXFfiuCSYuR<v`9<SC+opExT)df<R?fl8dz%;gGsT802XcX-RKNG0"
+    "zWlwT#;WoqwokZFjH)vM(uVg+O|`%Bi-moLgYD@v+%hO{3l76L-unwO>`tT9etKTf`;pP*S;)dolj1`hJ_$O<P<RS0kJrWvBuVO5MX=w9=BY"
+    "WrTnT?#BHkBZPK&Ju~IRex#SLayHdcVCv8z^RkG%DtXXb~p?H<CPd4g)XIm&nQ!r$`f2>yV@;{c8l-CEv5=^H5ok$Fsa^B-=jX*4hZ4)=-f|"
+    "l(kB)iB(f`E%qivDtM)&a^(WFR6v!Bep=BBqf6R*xj{YzcKGgdP`sAhiXE$!?h=XZPP)9b~b<h)UE-8xfR9eoFv8l`Ui>p<zWTtv5EgcrbUn"
+    "&5U>n3XAeQFud58@h6=2Xqts_bJL0>GfhL<vlT}f(*9(a?J~1p{j8J)O=3l=l4YBA4L0Ch#?Xm~anzB}LNE63Slr{<==-e|ZBRF5{G_W6)@T"
+    "PMyr~q5l)&&FH3-QK`^m0N(K_+oqsw)<+`Xu(4)+45Va|K}v<SO7_{`YCTPZ|1&a3ZbxJbT*@&Ylqh3OudGAT%^Tv^&MLZn+xzOO_zD}y*Hx"
+    "ey`v!ac3_42B-du3@{MVDv!G<Hx!bOeBr|mqH+2W$4e>Gi!N|$WFQ2DWg5G7uwHl?K2Re;?z`Y3}-<JlQyNWTJorAN5D2VVL&q!W{$aASKE1"
+    "-zx^p|<iP7r$WM#AEwd7L>@bNW<wGfm$Mz@qn@a-SnSi<2%Aq5xtH}Jc1EA0*$Q9hwyDvrjIDU0atjG5W`c^_Beo^ABFMNU_^ei=?txx|K%u"
+    "}|>c`G2o1>rF(Rfbvg*~l(-9g8)}meAVv-dC&()w87cT5?Dc-PXNYmKNyoox4V0O+$!XdP=e-qx=h32F(hWWS|5?_&bt!RJLPCGWGfgIrcrF"
+    "z%Z7UXzeX&f-4mcuk%0b3N4g}JKu-b`5$(L6AZ22#ycE~l7GQfG(YX1eAT%FsuRSC$N%&<=%H%#Gb^3?&Ft;TiS%z#^TqrADQC3pNdD}ra2p"
+    "&-{r&dfxBts?>hIa_fA&`%pnl_j{|8*qrJw"
+)  # recorded
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["record"]:
+    if sys.argv[1:] in (["record"], ["record-each"]):
         case = registration.Registered()
         case.setUp()
-        print(json.dumps(removed(), separators=(",", ":")))
+        print(json.dumps(removed(), separators=(",", ":")) if sys.argv[1] == "record" else packed(removed_each()))
         case.doCleanups()
     else:
         unittest.main()

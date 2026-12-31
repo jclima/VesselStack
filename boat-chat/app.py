@@ -392,6 +392,12 @@ _HIDDEN_GLUED_RE = re.compile(r"withheld\][.,]?\d\d|\d\d[.,]?\[(?:(?:location|ad
 _LOOKAROUND_RE = r"\(\?<?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"  # "(?<!...)" and "(?!...)"
 # Set while the copy without hidden characters is read: they may have glued a value to the word before it.
 _LOOSE: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_loose_match", default=False)
+# Set while any copy of step 2 is read: no exemption (power, version number, short list) applies to a copy.
+_COPY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_copy_match", default=False)
+# One real line break or tab inside a value.
+_BREAK = r"(?:\r\n|[\t\r\n])"
+# A number with one real line break or tab in it; looked for at every place one could start.
+_SPLIT_NUMBER_RE = re.compile(r"(?<![\w.,])(?=([-+]?\d[\d.,]*" + _BREAK + r"[\d.,]*\d))")
 
 
 def _view_unseen(char: str, before: str = "", after: str = "") -> bool:
@@ -489,16 +495,19 @@ def _agent_guard(plain: Callable[[str], str], text: str) -> str:
     if forms is None:
         return "[withheld]"
     for form, loose in forms:
-        token = _LOOSE.set(loose)
+        token, copy = _LOOSE.set(loose), _COPY.set(True)
         try:
             if plain(form) != form or loose and _HIDDEN_GLUED_RE.search(form):
                 return "[withheld]"
         finally:
             _LOOSE.reset(token)
+            _COPY.reset(copy)
     return out
 
 
 def _agent_pattern(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    if pattern is _AGENT_TAILNET_RE and _COPY.get():
+        return _AGENT_TAILNET_COPY_RE  # a removed character may have glued a word to the end of the name
     # These stay strict.  Loosened, "hours 812.4" reads as south 812.4, and the other two, which find their
     # value wherever it starts anyway, would be tried at every position of a long word or number.
     if not _LOOSE.get() or pattern in (COORD_DIRECTION_RE, _AGENT_TAILNET_RE, _AGENT_DISTANCE_RE):
@@ -522,16 +531,19 @@ def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
     return _agent_sub(pattern, "[withheld]", text) != text
 
 
-# "1,250 W" is power, though it also reads as a westward longitude.  From 100,000 up it is read as a longitude.
-_WATTS_RE = re.compile(r"(?<!\d)(\d{1,2},\d{3}(?:\.\d+)?)[ \u00a0\u202f\u2009]?W")
+# "1,250 W" is power, though it also reads as a westward longitude.  From 10,000 up it is read as a longitude,
+# as 0.22.0 read "37,123 W" in free text.
+_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3}(?:\.\d+)?)[ \u00a0\u202f\u2009]?W")
 
 
 def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
     """Power readings set aside, so that no coordinate pattern sees them."""
     held: list[str] = []
+    if _COPY.get():
+        return text, held
 
     def alone(index: int) -> bool:  # nothing there that would make it part of a longer word or number
-        return (_LOOSE.get() or not 0 <= index < len(text) or not (text[index].isalnum() or text[index] == "_")
+        return (not 0 <= index < len(text) or not (text[index].isalnum() or text[index] == "_")
                 or text[index] in "nrtbf" and text[max(0, index - 1):index] == "\\")  # a written-out break
 
     def keep(match: re.Match[str]) -> str:
@@ -557,7 +569,7 @@ def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: 
         latitude, separator, longitude = match.groups()
         first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
         # "[1,2.5]" and "1,2,3" are short lists: unsigned, short, and not both with decimals.
-        if separator == "," and all(re.fullmatch(r"\d{1,3}(?:[.,]\d{1,2})?", v) for v in (latitude, longitude)) \
+        if not _COPY.get() and separator == "," and all(re.fullmatch(r"\d{1,3}(?:[.,]\d{1,2})?", v) for v in (latitude, longitude)) \
                 and not ("." in latitude and "." in longitude) \
                 and (re.search(r",", latitude + longitude) or match.string[:match.start()].endswith("[")) \
                 and not any(matches_known_coordinate(v, known_values) for v in (latitude, longitude)
@@ -603,6 +615,8 @@ def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: 
     composed = unicodedata.normalize("NFC", text)
     out = _agent_sub(PLUS_CODE_RE, "[location withheld]", composed)
     out = _agent_sub(COORD_SOURCE_RE, "[location withheld]", out)
+    if known_values and lone_decimals:  # first, so that no pattern takes one part and leaves the other
+        out = _redact_split_known(out, known_values, max(lone_decimals, 2))
     out, held = _mask_watts(out, known_values)
     out = _agent_sub(COORD_DEGREE_MINUTE_RE, "[location withheld]", out)  # before the patterns that would take only half
     out = _agent_sub(COORD_DIRECTED_PAIR_RE, "[location withheld]", out)
@@ -615,6 +629,24 @@ def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: 
         out = re.sub("\U000f0000(\\d+)\U000f0001", lambda m: held[int(m[1])] if int(m[1]) < len(held) else m[0], out)
     out = _redact_partners(out)
     return text if out == composed else out
+
+
+def _redact_split_known(text: str, known_values: set[str], decimals: int) -> str:
+    """A known coordinate with one real line break or tab in it.
+
+    The joined number must be the known one at all the decimals written, not only at two, so that two rows
+    of a column that merely start like it stay.
+    """
+    out, done = [], 0
+    for match in _SPLIT_NUMBER_RE.finditer(text):
+        number = re.sub(r"[\t\r\n]", "", match[1])
+        parts = re.fullmatch(r"[-+]?\d{1,3}[.,](\d+)", number)
+        if match.start() < done or not parts or len(parts[1]) < decimals \
+                or not matches_known_coordinate(number, known_values, exact=True):
+            continue
+        out += [text[done:match.start()], "[location withheld]"]
+        done = match.start() + len(match[1])
+    return "".join(out) + text[done:] if out else text
 
 
 def _redact_partners(text: str) -> str:
@@ -630,8 +662,11 @@ def _redact_partners(text: str) -> str:
     return text
 
 
-def matches_known_coordinate(value: Any, known_values: set[str] | None) -> bool:
-    """Match signed or unsigned coordinates rounded or truncated at display precision."""
+def matches_known_coordinate(value: Any, known_values: set[str] | None, *, exact: bool = False) -> bool:
+    """Match signed or unsigned coordinates rounded or truncated at display precision.
+
+    "exact" leaves out the match on the first two decimals alone.
+    """
     if not known_values or value is None:
         return False
     text = str(value).strip().replace(",", ".")
@@ -645,7 +680,7 @@ def matches_known_coordinate(value: Any, known_values: set[str] | None) -> bool:
     scale = 10 ** precision
     for known in known_values:
         coordinate = abs(float(known))
-        if (round(coordinate, 2) == round(candidate, 2)
+        if (not exact and round(coordinate, 2) == round(candidate, 2)
                 or round(coordinate, precision) == candidate
                 or math.trunc(coordinate * scale) / scale == candidate):
             return True
@@ -699,6 +734,7 @@ def minimized_context(
             text = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", text)
             for value in identity_values:
                 text = _agent_sub(re.compile(re.escape(value), re.IGNORECASE), "[withheld]", text)
+                text = _agent_sub(_agent_digits_pattern(value), "[withheld]", text)
         return _agent_coordinates(text, coordinates, 1)
 
     result = walk(context)
@@ -7547,6 +7583,8 @@ def bridge_experience(
         text = _agent_coordinates(text, coords, 1)
         for value in sorted(private_values, key=len, reverse=True):
             text = _agent_sub(re.compile(re.escape(value), re.I), "[withheld]", text)
+        for value in sorted(_own_identity_values(context)):
+            text = _agent_sub(_agent_digits_pattern(value), "[withheld]", text)
         return text
 
     def bridge_text(text: str) -> str:
@@ -9339,7 +9377,7 @@ def _build_agent_seed() -> dict[str, Any]:
         "ok": available,
         "targets": targets,
         "vessel_patterns": [_agent_name_pattern(name) for name in sorted(
-            {str(target.get("name") or "").strip() for target in targets}, key=len, reverse=True)
+            _agent_spellings(str(target.get("name") or "").strip() for target in targets), key=len, reverse=True)
             if _agent_usable_name(name)],
         "boat_facts": {"vessel": {key: vessel.get(key) for key in ("mmsi", "callsign", "call_sign")}},
         "profile": profile,
@@ -9352,7 +9390,7 @@ def _build_agent_seed() -> dict[str, Any]:
         # Never the boat's own: without it in the boat facts, AIS can report this boat as a target.
         "vessel_mmsis": {value for value in (str(target.get("mmsi") or "").strip() for target in targets)
                          if re.fullmatch(r"\d{9}", value) and value.strip("0")} - identities,
-        "place_patterns": [_agent_name_pattern(name) for name in sorted(places, key=len, reverse=True)
+        "place_patterns": [_agent_name_pattern(name) for name in sorted(_agent_spellings(places), key=len, reverse=True)
                            if _agent_usable_name(name) and name.upper() != "UNSET"],
     }
 
@@ -9419,10 +9457,16 @@ def _agent_usable_name(name: str) -> bool:
 _AGENT_NEEDLES: dict[str, str] = {}
 
 
+def _agent_spellings(names: Any) -> set[str]:
+    """Each name as seeded, and with accents off and ligatures and sharp s spelt out ("Strasse" too)."""
+    names = set(names)
+    return names | {"".join(map(_view_fold, unicodedata.normalize("NFC", name))) for name in names}
+
+
 def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
     # Matches "Example's Lantern" in Home Assistant's slug forms too: example_s_lantern, examples_lantern.
     parts = [word for word in re.split(r"[\s_.\-'/]+", _agent_fold(unicodedata.normalize("NFC", name))) if word]
-    words = [re.escape(word) for word in parts]
+    words = [(_BREAK + "?").join(map(re.escape, word)) for word in parts]
     # joined: a long name of several words is still recognised with a plural or a short suffix, as in "...5G".
     # Shorter and single-word names are not, because they turn up inside ordinary words.
     tail = r"s?(?:\d+[A-Za-z]{0,2})?" if joined and len(parts) > 1 and len("".join(parts)) >= 10 else ""
@@ -9436,16 +9480,21 @@ def _agent_name_pattern(name: str, joined: bool = False) -> re.Pattern[str]:
 
 def _agent_digits_pattern(value: str) -> re.Pattern[str]:
     characters = [re.escape(char) for char in value if char.isalnum()]
-    return re.compile(r"(?<![A-Za-z0-9])" + r"[ ._\-]?".join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    gap = r"[ ._\-]?" + _BREAK + "?"
+    return re.compile(r"(?<![A-Za-z0-9])" + gap.join(characters) + r"(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def _agent_identity_patterns(seed: dict[str, Any]) -> list[re.Pattern[str]]:
     names = set(seed["names"]) | {_AGENT_NAME_PREFIX.sub("", name) for name in seed["names"]}
-    names |= {"".join(map(_view_fold, unicodedata.normalize("NFC", name))) for name in names}  # "Strasse" too
-    patterns = [_agent_name_pattern(name, joined=True) for name in sorted(names, key=len, reverse=True)
+    patterns = [_agent_name_pattern(name, joined=True) for name in sorted(_agent_spellings(names), key=len, reverse=True)
                 if _agent_usable_name(name)]
     patterns += [_agent_digits_pattern(value) for value in sorted(seed["identities"], key=len, reverse=True)]
     return patterns
+
+
+def _agent_needle_text(folded: str) -> str | None:
+    """What a name's first word is looked for in: breaks and tabs out, as the patterns allow them in a word."""
+    return folded.lower().translate({9: None, 10: None, 13: None}) if folded.isascii() else None
 
 
 def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
@@ -9453,7 +9502,7 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
         return text
     composed = out = unicodedata.normalize("NFC", text)
     folded = _agent_fold(out)
-    lowered = folded.lower() if folded.isascii() else None
+    lowered = _agent_needle_text(folded)
     for pattern in patterns:
         if lowered is not None and _AGENT_NEEDLES.get(pattern.pattern, "") not in lowered:
             continue
@@ -9462,7 +9511,7 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
             out = out[:start] + "[withheld]" + out[end:]
         if spans:
             folded = _agent_fold(out)
-            lowered = folded.lower() if folded.isascii() else None
+            lowered = _agent_needle_text(folded)
     return text if out == composed else out
 
 
@@ -9990,6 +10039,22 @@ _AGENT_IPV6_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,
                             r"(?:(?<=:)(?:\d{1,3}\.){3}\d{1,3})?(?:%\w+)?(?!\w)")
 # A name may start right after "[withheld]." when an earlier filter has taken its first part.
 _AGENT_TAILNET_RE = re.compile(r"(?i)(?:(?<![\w.-])|(?<=\]\.))(?:[a-z0-9_-]+\.)+ts\.net(?![\w-])")
+_AGENT_TAILNET_COPY_RE = re.compile(_AGENT_TAILNET_RE.pattern.removesuffix(r"(?![\w-])"))
+
+
+
+def _agent_split_addresses(parts: tuple[str, ...], separators: tuple[str, ...], end: str) -> list[re.Pattern[str]]:
+    """An address with a tab before a separator, or one real line break or tab after one of them.
+
+    One pattern for each place, so that an address takes one break only and a numbered column stays.
+    """
+    patterns = []
+    for broken in range(-1, len(separators)):
+        pattern = parts[0]
+        for index, separator in enumerate(separators):
+            pattern += r"\t?" + separator + (_BREAK if index == broken else "") + parts[1]
+        patterns.append(re.compile(pattern + end))
+    return patterns
 # Four numbers right after one of these are a version, unless they are an address on a local network.
 # A written-out break before the word, "\\tversion", is a boundary too.
 _AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:version|v)[ \t:=]{0,8}\Z")
@@ -9998,6 +10063,15 @@ _AGENT_VERSION_BEFORE_RE = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrtbf]))(?:vers
 _AGENT_LOCAL_NETWORKS = tuple(ipaddress.ip_network((start, prefix)) for start, prefix in (
     (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16), (0x7F000000, 8), (0xA9FE0000, 16), (0x64400000, 10)))
 _AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also strips distances from its line
+
+
+_AGENT_SPLIT_MAC_RES = _agent_split_addresses(
+    (r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}", r"[0-9A-Fa-f]{2}"), (r"([:-])", r"\1", r"\1", r"\1", r"\1"), r"(?![0-9A-Za-z])")
+_AGENT_SPLIT_DOTTED_MAC_RES = _agent_split_addresses(
+    (r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}", r"[0-9A-Fa-f]{4}"), (r"\.", r"\."),
+    r"(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
+_AGENT_SPLIT_IPV4_RES = _agent_split_addresses(
+    (r"(?<!\d)(?<!\d\.)\d{1,3}", r"\d{1,3}"), (r"\.", r"\.", r"\."), r"(?!\d)")
 
 
 def _agent_local_address(found: str) -> bool:
@@ -10032,7 +10106,9 @@ def _agent_addresses(text: str) -> str:
         if tail and not local and int(tail[1]) <= 255:
             return match[0]
         # A bounded look back, so that a long text full of numbers stays quick.
-        if not local and _agent_pattern(_AGENT_VERSION_BEFORE_RE).search(match.string, max(0, match.start() - 24), match.start()):
+        # Never loosened, and never in a copy: there the word before may only look like "version".
+        if not local and not _COPY.get() \
+                and _AGENT_VERSION_BEFORE_RE.search(match.string, max(0, match.start() - 24), match.start()):
             return match[0]
         return _AGENT_ADDRESS_HIDDEN
 
@@ -10047,7 +10123,14 @@ def _agent_addresses(text: str) -> str:
     text = _agent_sub(_AGENT_MAC_RE, _AGENT_ADDRESS_HIDDEN, text)
     text = _agent_sub(_AGENT_DOTTED_MAC_RE, dotted_mac, text)
     text = _agent_sub(_AGENT_IPV6_RE, ipv6, text)
-    return _agent_sub(_AGENT_IPV4_RE, ipv4, text)
+    text = _agent_sub(_AGENT_IPV4_RE, ipv4, text)
+    # Whole addresses first: a break-tolerant pattern could start at a step number and leave the end behind.
+    if any(char in text for char in "\t\r\n"):
+        for patterns, repl in ((_AGENT_SPLIT_MAC_RES, _AGENT_ADDRESS_HIDDEN),
+                               (_AGENT_SPLIT_DOTTED_MAC_RES, dotted_mac), (_AGENT_SPLIT_IPV4_RES, ipv4)):
+            for pattern in patterns:
+                text = _agent_sub(pattern, repl, text)
+    return text
 
 
 def _agent_network_state(state: dict[str, Any]) -> bool:
