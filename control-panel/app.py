@@ -913,12 +913,11 @@ def chat_overrides(vessel: dict[str, str] | None = None) -> set[str]:
 
 def _read_nofollow(path: Path) -> tuple[str, os.stat_result]:
     """Read a regular file without following a final symlink; return text and fstat."""
-    # O_NONBLOCK: a FIFO planted here must not hold up a root caller.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)  # a FIFO here must not hang
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:  # 0: replaced since it was opened
-            raise OSError(f"{path} is not a regular file with one name")
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"{path} is not a regular file")
         with os.fdopen(fd, "r", closefd=False) as handle:
             return handle.read(), info
     finally:
@@ -940,8 +939,8 @@ def replace_in_service_dir(path: Path, content: str) -> None:
         info = os.fstat(fd)
     finally:
         os.close(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise OSError(f"{path} is not a regular file with one name")
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"{path} is not a regular file")
     temp_fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         try:

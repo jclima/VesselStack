@@ -386,15 +386,13 @@ class OverrideFileSafetyTests(unittest.TestCase):
             panel.clear_chat_overrides({"DROP"}, {})
         self.assertTrue(stat.S_ISFIFO(os.lstat(self.override).st_mode))
 
-    def test_a_hard_linked_override_is_neither_read_nor_replaced(self) -> None:
+    def test_hard_link_is_read_and_replacing_leaves_the_other_name_alone(self) -> None:
         other = self.root / "other"
         other.write_text("DROP=1\nKEEP=1\n")
         os.link(other, self.override)
-        self.assertEqual(panel.chat_overrides({}), set())
+        self.assertEqual(panel.chat_overrides({}), {"DROP", "KEEP"})
         panel.clear_chat_overrides({"DROP"}, {})
-        with self.assertRaisesRegex(OSError, "one name"):
-            panel.replace_in_service_dir(self.override, "KEEP=1\n")
-        self.assertEqual(os.stat(self.override).st_ino, os.stat(other).st_ino)
+        self.assertEqual(self.override.read_text(), "KEEP=1\n")
         self.assertEqual(other.read_text(), "DROP=1\nKEEP=1\n")
 
     def test_predictable_tmp_symlink_is_not_followed(self) -> None:
