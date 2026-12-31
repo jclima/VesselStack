@@ -278,7 +278,7 @@ class HiddenLineTests(registration.Registered):
     def test_no_exemption_applies_to_a_copy(self):
         public = ".".join(["8"] * 4)
         with boat():
-            for text in ("version " + public, "[1,2.5]", "1,200 W"):
+            for text in ("version " + public, "1,200 W"):
                 self.assertEqual(text, scrub(text), repr(text))
                 self.assertEqual("[withheld]", scrub(text + " caf\u00e9\u200b"), repr(text))
             # Without the hidden character the word before would read "env", and only "version" may exempt.

@@ -268,15 +268,25 @@ BRIDGE_LOCATION_TEXT_RE = re.compile(
 MMSI_TEXT_RE = re.compile(r"(?i)(mmsi\D{0,3})\d{9}")
 # "lat 48.1", "mlon=-123.4", '"latitude": 48.1' and "gps_latitude: 48.1".  "long" needs a colon or "=".
 COORD_LABEL_RE = re.compile(
-    r"""(?i)(?<![a-z])(?:m?lat(?:itude)?|m?lon(?:gitude)?|lng|long(?=["'\\]*\s*[:=]))(?:_deg(?:rees)?)?(?![a-z])"""
-    r"""["'\\]*[\s:=]+["'\\]*[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"""
+    r"""(?i)(?<![a-z])(?:m?lat(?:itude)?|m?lon(?:gitude)?|lng|center[xy](?=:)|long(?=["'\\]*\s*[:=]))"""
+    r"""(?:_?deg(?:rees)?)?(?![a-z])["'\\]*(?:[\s:=>]+|\s+(?:is|of|at)\s+|\s{0,3}\(\s{0,3})["'\\]*"""
+    r"""[-+]?\d{1,3}(?:[.,]\d+)?(?:\s*[\u00b0\u00ba\u02da])?(?:\s*[NSEW]\b)?"""
 )
 # NMEA ddmm.mmmm with its hemisphere, map links that split the two halves, and a named grid square.
-_NMEA_LAT = r"(?:\d{1,2}[0-5]\d\.\d+\s*,?\s*[NS](?![a-z])|(?<![a-z])[NS]\s*,?\s*\d{1,2}[0-5]\d\.\d+)"
-_NMEA_LON = r"(?:\d{1,3}[0-5]\d\.\d+\s*,?\s*[EW](?![a-z])|(?<![a-z])[EW]\s*,?\s*\d{1,3}[0-5]\d\.\d+)"
+_NMEA_GAP = r"\s{0,3},?\s{0,3}"  # bounded, so that a long run of spaces is read once
+_NMEA_LAT = rf"(?:\d{{1,2}}[0-5]\d\.\d+{_NMEA_GAP}[NS](?![a-z])|(?<![a-z])[NS]{_NMEA_GAP}\d{{1,2}}[0-5]\d\.\d+)"
+_NMEA_LON = rf"(?:\d{{1,3}}[0-5]\d\.\d+{_NMEA_GAP}[EW](?![a-z])|(?<![a-z])[EW]{_NMEA_GAP}\d{{1,3}}[0-5]\d\.\d+)"
+# Degrees, minutes and perhaps seconds joined by hyphens, as in "48-07.4N".
+_DASHED = r"\d{1,3}-[0-5]\d(?:-[0-5]\d)?(?:[.,]\d+)?['\u2032\u2033\"]{0,2}"
+_DASHED_FINE = r"\d{1,3}-[0-5]\d(?:[.,]\d+|-[0-5]\d(?:[.,]\d+)?)['\u2032\u2033\"]{0,2}"
 COORD_SOURCE_RE = re.compile(
     rf"(?i)(?<![\d.])(?:{_NMEA_LAT}[\s,]*{_NMEA_LON}|{_NMEA_LON}[\s,]*{_NMEA_LAT})(?!\d)"
-    r"|(?<![\d.])\d{2,3}[0-5]\d\.\d{2,}\s*,?\s*[NSEW](?![a-z])"
+    # A lone NMEA half: ddmm with N or S, dddmm with E or W, in capitals, so that "1234.5 W" stays power.
+    rf"|(?<![\d.])(?-i:\d{{2}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[NS]|\d{{3}}[0-5]\d\.\d{{2,}}{_NMEA_GAP}[EW])(?![A-Za-z])"
+    # One half joined by hyphens with decimals or seconds, hemisphere after or before.
+    rf"|(?<![\w.-]){_DASHED_FINE}\s{{0,3}}(?-i:[NSEW])(?![A-Za-z])"
+    rf"|(?<![A-Za-z])(?-i:[NSEW])\s{{0,3}}{_DASHED_FINE}(?![\w-])"
+    r"|(?<=cp=)[-+]?\d{1,3}\.\d+(?:~|%7E)[-+]?\d{1,3}\.\d+"  # a Bing map link
     r"|![1-4]d-?\d{1,3}\.\d+|(?<=#map=)\d{1,2}/-?\d{1,2}\.\d+/-?\d{1,3}\.\d+"
     r"""|\b(?:maidenhead|grid\s*(?:square|locator)|locator|qth)\b[\s:=#"']*(?:is\s+)?[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?\b"""
 )
@@ -302,7 +312,8 @@ _MINUTE_MARK = r"(?:['′]|min(?:utes?)?\.?)"
 _SECOND_MARK = r'(?:["″]|sec(?:onds?)?\.?)'
 _PRECISE = rf"{_DEGREES}[.,]\d{{3,}}"
 _MARKED = rf"{_DEGREES}(?:[.,]\d+)?\s*{_DEGREE_MARK}"
-_DM = (rf"(?:{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}\s*{_MINUTE_MARK}?|"
+# "(?:\s*mark)?" and not "\s*mark?": two runs of spaces in a row take quadratic time on a padded line.
+_DM = (rf"(?:{_DEGREES}\s*{_DEGREE_MARK}\s*{_MINUTES}(?:\s*{_MINUTE_MARK})?|"
        rf"{_DEGREES}\s+{_MINUTES}\s*{_MINUTE_MARK}|{_DEGREES}\s+\d{{1,2}}[.,]\d{{3,}})")
 _DIRECTED = rf"(?:{_DM}(?:\s*{_MINUTES}\s*{_SECOND_MARK})?|{_MARKED}|{_PRECISE})"
 COORD_DIRECTION_RE = re.compile(
@@ -313,8 +324,16 @@ COORD_DIRECTION_RE = re.compile(
 )
 # Paired axes and marked pairs are explicit, even at low precision.
 _AXIS = rf"(?:{_MARKED}|{_DEGREES}[.,]\d+)\s*"
+# With a comma between or the hemisphere first, and joined by hyphens: capitals only, as "12.5 s" is a time.
+_BETWEEN = r"\s{0,3}[,;/]?\s{0,3}"
+_DIRECTED_EITHER_ORDER = "|".join(
+    form for one, other in (("(?-i:[NS])", "(?-i:[EW])"), ("(?-i:[EW])", "(?-i:[NS])")) for form in (
+        rf"{_AXIS}{one}{_BETWEEN}{_AXIS}{other}(?![A-Za-z])",
+        rf"{one}\s{{0,3}}{_AXIS}{_BETWEEN}{other}\s{{0,3}}{_AXIS}(?!\w)",
+        rf"{_DASHED}\s{{0,3}}{one}{_BETWEEN}{_DASHED}\s{{0,3}}{other}(?![A-Za-z])",
+        rf"{one}\s{{0,3}}{_DASHED}{_BETWEEN}{other}\s{{0,3}}{_DASHED}(?!\w)"))
 COORD_DIRECTED_PAIR_RE = re.compile(
-    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w)|"
+    rf"(?<![\w.])(?:{_AXIS}[NS]\s*{_AXIS}[EW]\b|{_MARKED}\s+{_MARKED}(?!\w)|" + _DIRECTED_EITHER_ORDER + "|"
     rf"{_PRECISE}\s*[°º˚]\s*[,;/]\s*{_PRECISE}\s*[°º˚])", re.I)
 COORD_PAIR_RE = re.compile(
     r"(?<![\w.])(?<!\d,)([-+]?\d{1,3}(?:[.,]\d+)?)(\s*[,;/]\s*|\s+)"
@@ -390,8 +409,12 @@ _HIDDEN_SUSPECT_RE = re.compile(r"[\\%&\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # ASCI
 _HIDDEN_PASSES = 8  # escapes inside escapes; more than this is not read, and is withheld
 _HIDDEN_GLUED_RE = re.compile(r"withheld\][.,]?\d\d|\d\d[.,]?\[(?:(?:location|address) )?withheld\]")  # half a value was left
 _LOOKAROUND_RE = r"\(\?<?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"  # "(?<!...)" and "(?!...)"
-# Set while the copy without hidden characters is read: they may have glued a value to the word before it.
-_LOOSE: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_loose_match", default=False)
+# Emoji presentation selectors and joiners, which hide nothing when they follow a symbol.
+_EMOJI_JOINERS = "\ufe0e\ufe0f\u200d"
+_EMOJI_JOINER_RE = re.compile("[\ufe0e\ufe0f\u200d]+")
+# Set while the copy without hidden characters is read: the places where one was taken out, which may have
+# glued a value to the word before or after it.
+_SEAMS: contextvars.ContextVar[frozenset[int] | None] = contextvars.ContextVar("boat_chat_seams", default=None)
 # Set while any copy of step 2 is read: no exemption (power, version number, short list) applies to a copy.
 _COPY: contextvars.ContextVar[bool] = contextvars.ContextVar("boat_chat_copy_match", default=False)
 # One real line break or tab inside a value.
@@ -451,8 +474,20 @@ def _view_fold(char: str) -> str:
     return decomposed[0] if decomposed[0].isascii() else char
 
 
-def _agent_forms(text: str) -> list[tuple[str, bool]] | None:
-    """(copy of the text, match loosely) for step 2; none for ordinary text, None when decoding does not settle."""
+def _view_emoji(text: str) -> str:
+    """The text without the selectors and joiners of emoji."""
+    def keep(match: re.Match[str]) -> str:
+        before = text[match.start() - 1:match.start()]
+        return "" if before and unicodedata.category(before) in ("So", "Sk") else match[0]
+
+    return _EMOJI_JOINER_RE.sub(keep, text) if any(char in text for char in _EMOJI_JOINERS) else text
+
+
+def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None]] | None:
+    """(copy of the text, seams) for step 2; none for ordinary text, None when decoding does not settle.
+
+    Seams are where hidden characters were taken out of the first copy, and None for the other copies.
+    """
     if text.isascii() and not _HIDDEN_SUSPECT_RE.search(text):
         return []
     decoded = text
@@ -463,17 +498,27 @@ def _agent_forms(text: str) -> list[tuple[str, bool]] | None:
         decoded = new
     else:
         return None
-    decoded = unicodedata.normalize("NFC", decoded)
+    decoded = _view_emoji(unicodedata.normalize("NFC", decoded))
     unseen = [_view_unseen(char, decoded[index - 1:index], decoded[index + 1:index + 5])
               for index, char in enumerate(decoded)]
-    forms = []
-    if any(unseen) or decoded != unicodedata.normalize("NFC", text):
-        removed = "".join(char for char, gone in zip(decoded, unseen) if not gone)
+    forms: list[tuple[str, frozenset[int] | None]] = []
+    if any(unseen) or decoded != _view_emoji(unicodedata.normalize("NFC", text)):
+        kept: list[str] = []
+        seams = set()
+        for char, gone in zip(decoded, unseen):
+            if gone:
+                seams.add(len(kept))
+            else:
+                kept.append(char)
+        removed = "".join(kept)
+        if unicodedata.normalize("NFC", removed) != removed:  # positions would move: treat every one as a seam
+            removed = unicodedata.normalize("NFC", removed)
+            seams = set(range(len(removed) + 1))
         decoded = "".join(" " if gone else char for char, gone in zip(decoded, unseen))
-        forms = [(removed, True), (decoded, False)]
+        forms = [(removed, frozenset(seams)), (decoded, None)]
     spelt = "".join(map(_view_fold, decoded))
     if len(spelt) != len(decoded):  # "STRASSE" for a name with a sharp s, or a ligature
-        forms.append((spelt, False))
+        forms.append((spelt, None))
     return forms
 
 
@@ -491,26 +536,50 @@ def _agent_guard(plain: Callable[[str], str], text: str) -> str:
     out = plain(text)
     if out != text and _hidden_marks(out) != _hidden_marks(text):
         return "[withheld]"
-    forms = _agent_forms(out)
+    return "[withheld]" if _agent_hides(plain, out) else out
+
+
+def _agent_hides(plain: Callable[[str], str], text: str) -> bool:
+    """Step 2: True when "plain" finds something in a copy of the text."""
+    forms = _agent_forms(text)
     if forms is None:
-        return "[withheld]"
-    for form, loose in forms:
-        token, copy = _LOOSE.set(loose), _COPY.set(True)
+        return True
+    for form, seams in forms:
+        token, copy = _SEAMS.set(seams), _COPY.set(True)
         try:
-            if plain(form) != form or loose and _HIDDEN_GLUED_RE.search(form):
-                return "[withheld]"
+            if plain(form) != form or seams is not None and _HIDDEN_GLUED_RE.search(form):
+                return True
         finally:
-            _LOOSE.reset(token)
+            _SEAMS.reset(token)
             _COPY.reset(copy)
-    return out
+    return False
+
+
+def _agent_guard_lines(plain: Callable[[str], str], text: str) -> str:
+    """_agent_guard for instructions, where one line must not blank the rest.
+
+    Step 1 reads the whole text.  Step 2 reads each line, then each two and three lines together, as a
+    value can be wrapped, and withholds only the lines it finds something in.
+    """
+    out = plain(text)
+    if out != text and _hidden_marks(out) != _hidden_marks(text):  # guard each line by itself instead
+        lines = [_agent_guard(plain, line) for line in text.split("\n")]
+    else:
+        lines = out.split("\n")
+    for size in (1, 2, 3):
+        for at in range(len(lines) - size + 1):
+            window = lines[at:at + size]
+            if "[withheld]" not in window and _agent_hides(plain, "\n".join(window)):
+                lines[at:at + size] = ["[withheld]"] * size
+    return "\n".join(lines)
 
 
 def _agent_pattern(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """What looks for candidates: in the copy with seams, the pattern without its lookarounds."""
     if pattern is _AGENT_TAILNET_RE and _COPY.get():
         return _AGENT_TAILNET_COPY_RE  # a removed character may have glued a word to the end of the name
-    # These stay strict.  Loosened, "hours 812.4" reads as south 812.4, and the other two, which find their
-    # value wherever it starts anyway, would be tried at every position of a long word or number.
-    if not _LOOSE.get() or pattern in (COORD_DIRECTION_RE, _AGENT_TAILNET_RE, _AGENT_DISTANCE_RE):
+    # These stay strict: they find their value wherever it starts anyway, or would read "hours 812.4" as south.
+    if _SEAMS.get() is None or pattern in (COORD_DIRECTION_RE, _AGENT_TAILNET_RE, _AGENT_DISTANCE_RE):
         return pattern
     return _agent_loosened(pattern)
 
@@ -520,10 +589,32 @@ def _agent_loosened(pattern: re.Pattern[str]) -> re.Pattern[str]:
     return re.compile(re.sub(_LOOKAROUND_RE, "", pattern.pattern), pattern.flags)
 
 
+def _agent_counts(pattern: re.Pattern[str], match: re.Match[str]) -> bool:
+    """Whether a candidate is a match: each end has its ordinary boundary, or a character was removed there."""
+    seams = _SEAMS.get()
+    if seams is None:
+        return True
+    start, end = match.span()
+    low = start if start in seams else max(0, start - 64)  # longer than any lookbehind here
+    high = end if end in seams else end + 64
+    return pattern.match(match.string[low:high], start - low) is not None
+
+
 def _agent_sub(pattern: re.Pattern[str], repl: Any, text: str) -> str:
-    """pattern.sub on the composed text; text with no change keeps its bytes."""
+    """pattern.sub on the composed text; text with no change keeps its bytes.
+
+    In the copy with seams nothing is replaced: the first match that counts withholds it all.
+    """
     composed = unicodedata.normalize("NFC", text)
-    out = _agent_pattern(pattern).sub(repl, composed)
+    chosen = _agent_pattern(pattern)
+    if _SEAMS.get() is not None and chosen is not pattern and pattern is not _AGENT_TAILNET_RE:
+        match = chosen.search(composed)
+        while match:
+            if _agent_counts(pattern, match) and (repl(match) if callable(repl) else match.expand(repl)) != match[0]:
+                return "[withheld]"
+            match = chosen.search(composed, match.start() + 1)
+        return text
+    out = chosen.sub(repl, composed)
     return text if out == composed else out
 
 
@@ -565,15 +656,13 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
 
 def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: int) -> str:
     """Step 1 of redact_coordinates."""
+    # The pair without "not after a digit and a comma", for a match that starts at a pair's second number.
+    one = re.compile(COORD_PAIR_RE.pattern.replace(r"(?<!\d,)", ""), COORD_PAIR_RE.flags)
+
     def redact_pair(match: re.Match[str]) -> str:
         latitude, separator, longitude = match.groups()
         first, second = (float(value.replace(",", ".")) for value in (latitude, longitude))
-        # "[1,2.5]" and "1,2,3" are short lists: unsigned, short, and not both with decimals.
-        if not _COPY.get() and separator == "," and all(re.fullmatch(r"\d{1,3}(?:[.,]\d{1,2})?", v) for v in (latitude, longitude)) \
-                and not ("." in latitude and "." in longitude) \
-                and (re.search(r",", latitude + longitude) or match.string[:match.start()].endswith("[")) \
-                and not any(matches_known_coordinate(v, known_values) for v in (latitude, longitude)
-                            if re.search(r"[.,]", v)):
+        if not _agent_counts(one, match):
             return match[0]
         if separator.isspace():
             precise = all(re.fullmatch(_PRECISE, value) for value in (latitude, longitude))
@@ -588,7 +677,7 @@ def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: 
     def redact_pairs(part: str) -> str:
         # A rejected pair gives up only its first number: the second may start the real pair.
         pattern, out, done, at = _agent_pattern(COORD_PAIR_RE), [], 0, 0
-        again = re.compile(pattern.pattern.replace(r"(?<!\d,)", ""), pattern.flags)
+        again = re.compile(pattern.pattern.replace(r"(?<!\d,)", ""), pattern.flags)  # "one", or loosened
         match = pattern.search(part)
         while match:
             new = redact_pair(match)
@@ -837,8 +926,8 @@ def system_prompt(context: dict[str, Any] | None = None) -> str:
     )
     if context and context.get("_strict_system"):  # the installer writes the boat's name into the instructions
         # Apart, so that a hidden value in the owner's instructions cannot take the fixed rules with it.
-        return "".join(_agent_scrub_text(part, _agent_seed(), context.get("_share_identity", False))
-                       for part in (base, extra))
+        return "".join(_agent_scrub_text(part, _agent_seed(), context.get("_share_identity", False),
+                                         guard=_agent_guard_lines) for part in (base, extra))
     return base + extra
 
 
@@ -5025,8 +5114,11 @@ def search_hosted_docs(query: str, limit: int, seed: dict[str, Any], share_ident
     reason the boat facts are left out (boat_overview serves them, filtered) and stored vectors,
     which were made from the unredacted text, are not used.
     """
-    rows = _hosted_doc_rows(seed, share_identity)
-    ranked = memory_index.rank_chunks(query, [copy for _, copy in rows], limit)
+    try:
+        rows = _hosted_doc_rows(seed, share_identity)
+        ranked = memory_index.rank_chunks(query, [copy for _, copy in rows], limit)
+    except Exception:  # an answer without documents rather than no answer
+        return []
     if ranked:
         return [{"path": str(chunk["path"]), "line": str(chunk["line"]), "title": str(chunk["title"]),
                  "excerpt": str(chunk["text"]), "score": str(round(1.0 / (rank + 1), 4)), "retrieval": "fts"}
@@ -9506,7 +9598,11 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
     for pattern in patterns:
         if lowered is not None and _AGENT_NEEDLES.get(pattern.pattern, "") not in lowered:
             continue
-        spans = [match.span() for match in _agent_pattern(pattern).finditer(folded)]
+        if _SEAMS.get() is not None:
+            if _agent_sub(pattern, "[withheld]", folded) != folded:
+                return "[withheld]"
+            continue
+        spans = [match.span() for match in pattern.finditer(folded)]
         for start, end in reversed(spans):
             out = out[:start] + "[withheld]" + out[end:]
         if spans:
@@ -9515,7 +9611,8 @@ def _agent_replace(text: str, patterns: list[re.Pattern[str]]) -> str:
     return text if out == composed else out
 
 
-def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "") -> str:
+def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, unit: str = "",
+                      guard: Callable[[Callable[[str], str], str], str] = _agent_guard) -> str:
     """Free text (a question, a digest, a result string) with seeded position and identity removed.
 
     A single number is only taken for a coordinate when it has two or more decimals and no unit
@@ -9540,15 +9637,26 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
         return _agent_coordinates(part, seed["coordinates"],
                                   2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0)
 
-    return _agent_guard(plain, text)
+    return guard(plain, text)
+
+
+def _agent_new_key(key: str, taken: dict) -> str:
+    """Two ids that redact to the same text keep both their values."""
+    name, count = key, 1
+    while name in taken:
+        count += 1
+        name = f"{key} {count}"
+    return name
 
 
 def _agent_scrub(node: Any, seed: dict[str, Any], share_identity: bool, found: list[bool], unit: str = "") -> Any:
     if isinstance(node, dict):
         unit = str(node.get("unit") or unit)
-        return {_agent_scrub(str(key), seed, share_identity, found):
-                _agent_scrub(value, seed, share_identity, found, "" if key in _AGENT_TEXT_KEYS else unit)
-                for key, value in node.items()}
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            name = _agent_new_key(_agent_scrub(str(key), seed, share_identity, found), out)
+            out[name] = _agent_scrub(value, seed, share_identity, found, "" if key in _AGENT_TEXT_KEYS else unit)
+        return out
     if isinstance(node, list):
         return [_agent_scrub(value, seed, share_identity, found, unit) for value in node]
     if isinstance(node, str):
@@ -9704,7 +9812,7 @@ def _agent_strict_line(line: str) -> str:
 
 
 def _agent_strict_text(text: str) -> str:
-    return _agent_guard(lambda part: "\n".join(_agent_strict_line(line) for line in part.split("\n")), text)
+    return "\n".join(_agent_guard(_agent_strict_line, line) for line in text.split("\n"))
 
 
 def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, Any], share: bool) -> tuple[str, dict]:
@@ -9756,7 +9864,8 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
                     out[name] = _agent_vessel_counts(seed["targets"])
                     marks["_vessel_counts"] = True
                 elif not hidden_key(name, value):
-                    out[_agent_scrub_text(name, seed, share)] = walk(value, "" if name in _AGENT_TEXT_KEYS else unit)
+                    out[_agent_new_key(_agent_scrub_text(name, seed, share), out)] = \
+                        walk(value, "" if name in _AGENT_TEXT_KEYS else unit)
             return out
         if isinstance(node, list):
             return [walk(item, unit) for item in node if not place_row(item)]
@@ -10029,9 +10138,15 @@ def _tool_maintenance_schedule(args: dict, caller: agent_tools.Caller) -> dict:
 
 
 # Addresses that identify the boat's network.  When it is unclear whether text is one, it is withheld.
-_AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Za-z])")
+_AGENT_MAC_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}([:_-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Za-z])")
 # xxxx.xxxx.xxxx, only when it has both a letter and a digit or is called a MAC on the same line.
 _AGENT_DOTTED_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2}(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
+# Twelve hex digits together, as device names end, with the same test; the last part of a UUID is left.
+_AGENT_BARE_MAC_RE = re.compile(r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
+                                r"[0-9A-Fa-f]{12}(?![0-9A-Za-z])")
+# A local address written into a name or an id with "_" or "-".  Not after a year, as in a dated file name.
+_AGENT_JOINED_IPV4_RE = re.compile(r"(?<!\d)(?<!\d{4}[_-])(?:10|172|192|127|169|100)([_-])"
+                                   r"\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
 _AGENT_MAC_LABEL_RE = re.compile(r"(?i)(?<![a-z])(?:mac|hwaddr|hw[ _]address|hardware[ _]address|bssid|ether)(?![a-z])[^\n]{0,16}\Z")
 _AGENT_IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 _AGENT_DOTTED_TAIL_RE = re.compile(r"\.(\d{1,9})")  # a port, as packet listings write it, or one more section
@@ -10066,7 +10181,7 @@ _AGENT_ADDRESS_HIDDEN = "[address withheld]"  # not "[withheld]", which also str
 
 
 _AGENT_SPLIT_MAC_RES = _agent_split_addresses(
-    (r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}", r"[0-9A-Fa-f]{2}"), (r"([:-])", r"\1", r"\1", r"\1", r"\1"), r"(?![0-9A-Za-z])")
+    (r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}", r"[0-9A-Fa-f]{2}"), (r"([:_-])", r"\1", r"\1", r"\1", r"\1"), r"(?![0-9A-Za-z])")
 _AGENT_SPLIT_DOTTED_MAC_RES = _agent_split_addresses(
     (r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]\.)[0-9A-Fa-f]{4}", r"[0-9A-Fa-f]{4}"), (r"\.", r"\."),
     r"(?![0-9A-Za-z])(?!\.[0-9A-Za-z])")
@@ -10122,6 +10237,9 @@ def _agent_addresses(text: str) -> str:
     text = _agent_sub(_AGENT_TAILNET_RE, _AGENT_ADDRESS_HIDDEN, text)
     text = _agent_sub(_AGENT_MAC_RE, _AGENT_ADDRESS_HIDDEN, text)
     text = _agent_sub(_AGENT_DOTTED_MAC_RE, dotted_mac, text)
+    text = _agent_sub(_AGENT_BARE_MAC_RE, dotted_mac, text)
+    text = _agent_sub(_AGENT_JOINED_IPV4_RE, lambda match: _AGENT_ADDRESS_HIDDEN
+                      if _agent_local_address(match[0].replace("_", ".").replace("-", ".")) else match[0], text)
     text = _agent_sub(_AGENT_IPV6_RE, ipv6, text)
     text = _agent_sub(_AGENT_IPV4_RE, ipv4, text)
     # Whole addresses first: a break-tolerant pattern could start at a step number and leave the end behind.

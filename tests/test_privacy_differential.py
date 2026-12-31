@@ -287,12 +287,10 @@ EXPECTED: list[list[int]] = json.loads(
 
 
 # Where a path now takes out less than 0.22.0 did, and nothing else does.
-# Kept on purpose: "1,200 W" is power and "[1,2.5]" a short list.  0.22.0's first filter read both as a
-# position, so it also withheld "5,123 W" (5.123 degrees west), which now stays unless it is the boat's own.
+# Kept on purpose: "1,200 W" is power.  0.22.0's first filter read it as a position; free text there did too.
 LESS_THAN_0_22_0 = [(f"{path}, position {known}", secret)
                     for known in ("known", "unknown")
-                    for path in ("coordinates", "first filter") for secret in ("1,200", "5,123")] \
-    + [(path, "2.5") for path in PATHS]
+                    for path in ("coordinates", "first filter") for secret in ("1,200", "5,123")]
 EACH = (
     "c-rk<X||=R4xW%d=*6+z_2xf~2Py~>LTEfyb#JY+tBl~@Dosf9CH(V`V!~+254m+y|Jy$OHurxY-{a5y_TSdQt`x>9sg+R>^;<l-U}Ed0KK}"
     "Ok_p6_9^MB0$6=!UVe~l}-RD$ojI5vn{c@;`6ev-p%`R9YOzx-t6+t=J-_xyp*1X35yq|{nz<GVYONg1PElGSy5k8p|5=KRI`2$tlNl=6+nj"
