@@ -203,6 +203,13 @@ if args[:1] != ["serve"]:
 if args[1:] == ["status", "--json"]:
     if os.environ.get("FAKE_TS_UNREADABLE"):
         sys.exit(1)
+    times = int(os.environ.get("FAKE_TS_UNREADABLE_TIMES", "0"))
+    if times:  # unreadable that many times, then readable
+        seen = fake + "/did-unreadable"
+        count = int(open(seen).read()) if os.path.exists(seen) else 0
+        if count < times:
+            open(seen, "w").write(str(count + 1))
+            sys.exit(1)
     # As the real CLI: null until something has been served.
     sys.stdout.write(open(path).read() if os.path.exists(path) else "null")
     sys.exit(0)
@@ -221,6 +228,8 @@ elif args[-1] == "off":
     config.get("Web", {}).pop("boat.example-tailnet.ts.net:" + port, None)
     config = {k: v for k, v in config.items() if v}
 json.dump(config, open(path, "w"))
+if "--bg" in args and os.environ.get("FAKE_TS_PUBLISH_THEN_FAIL"):  # published, but reported as failed
+    sys.exit(1)
 if "--bg" in args:
     if os.environ.get("FAKE_TS_BREAK_RECORD"):
         os.makedirs("/var/lib/vesselstack/agent-mcp-serve/x", exist_ok=True)
@@ -237,7 +246,7 @@ if "--bg" in args:
 EOT
 printf '#!/bin/bash\nexit 0\n' > "$BIN/docker"
 chmod +x "$BIN"/*
-export PATH="$BIN:$PATH" VESSELSTACK_AGENT_MCP_WAIT=4
+export PATH="$BIN:$PATH" VESSELSTACK_AGENT_MCP_WAIT=4 VESSELSTACK_AGENT_MCP_STATUS_PAUSE=0
 
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vesselstack-agent
 AGENT_GID=$(id -g vesselstack-agent)
@@ -672,12 +681,131 @@ echo "ok - lookups"
 
 # The real Control Panel routes over this same controller and helper.
 # The panel passes its commands a minimal environment; only the stand-ins need more.
-printf '#!/bin/bash\nexport FAKE=%q VESSELSTACK_AGENT_MCP_WAIT=4\nexec %q "$@"\n' "$FAKE" "$REPO_ROOT/scripts/vesselstackctl" > "$T/panel-ctl"
+printf '#!/bin/bash\nexport FAKE=%q VESSELSTACK_AGENT_MCP_WAIT=4 VESSELSTACK_AGENT_MCP_STATUS_PAUSE=0\nexec %q "$@"\n' "$FAKE" "$REPO_ROOT/scripts/vesselstackctl" > "$T/panel-ctl"
 chmod +x "$T/panel-ctl"
 python3 -B "$REPO_ROOT/tests/agent_mcp_panel_real.py" "$ROOT" "$T/panel-ctl" example-passphrase-2 > "$T/out" 2>&1 \
     || fail "the Control Panel against the real controller"
 ok agent-mcp enable
 echo "ok - control panel"
+
+# --- the one rule for giving the port back ----------------------------------------------------------
+socket_stops() { grep -c -E '^systemctl (stop|disable).* vesselstack-agent-mcp\.socket' "$LOG" || true; }
+kept() {
+    held || fail "$1: the port was given back"
+    [ "$(socket_stops)" -eq 0 ] || fail "$1: the socket was stopped or disabled: $(cat "$LOG")"
+}
+# The socket goes only after tailscale was asked to remove the handler and then asked again what it serves.
+withdrawn_first() {
+    awk '/^tailscale serve --https=8791 off/ { off = 1 }
+         /^tailscale serve status --json/ { if (off) confirmed = 1 }
+         /^systemctl (stop|disable).* vesselstack-agent-mcp\.socket/ { seen = 1; if (!confirmed) exit 1 }
+         END { if (!seen) exit 1 }' "$LOG" || fail "$1: the port was not given back after a confirmed withdrawal"
+}
+ok agent-mcp enable
+: > "$LOG"
+ok agent-mcp disable
+withdrawn_first disable
+ok agent-mcp enable
+
+# tailscale's answer unreadable for a moment: asked again. Unreadable for good: a few tries, then the port stays.
+: > "$LOG"
+FAKE_TS_UNREADABLE_TIMES=2 ok agent-mcp disable
+assert_off "unreadable twice"
+withdrawn_first "unreadable twice"
+ok agent-mcp enable
+: > "$LOG"
+FAKE_TS_UNREADABLE=1 refused agent-mcp disable
+kept "unreadable"
+[ "$(grep -c '^tailscale serve status' "$LOG")" -eq 3 ] || fail "an unreadable status was not asked three times"
+[ "$(changed)" -eq 0 ] && [ -f "$RECORD" ] || fail "unreadable: something was changed on the tailnet"
+ok agent-mcp disable
+ok agent-mcp enable
+
+# A record that cannot be read: tailscale is asked without a name. Free or someone else's: released. Anything that
+# still reaches the adapter: kept, and nothing is removed from the tailnet.
+cp "$FAKE/serve.json" "$T/ours"
+echo garbage > "$RECORD"
+: > "$LOG"
+refused agent-mcp disable
+kept "unreadable record, our handler"
+cmp -s "$T/ours" "$FAKE/serve.json" && [ "$(changed)" -eq 0 ] || fail "removed a handler without a readable record"
+for handler in '{}' '{"TCP":{"8791":{"TCPForward":"127.0.0.1:22"}}}'; do
+    printf '%s\n' "$handler" > "$FAKE/serve.json"
+    echo garbage > "$RECORD"
+    ok agent-mcp disable
+    [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] && [ ! -e "$RECORD" ] && [ "$(serve)" = "$handler" ] ||
+        fail "unreadable record with $handler"
+    rm -f "$FAKE/serve.json"
+    ok agent-mcp enable
+done
+ok agent-mcp disable
+echo "ok - unreadable status and record"
+
+# Without the tailscale program: released only when its unit and saved state are gone as well.
+ok agent-mcp enable
+mv "$BIN/tailscale" "$T/tailscale.away"
+mkdir -p /var/lib/tailscale
+for left in /var/lib/tailscale/tailscaled.state "$UNITS/tailscaled.service"; do
+    : > "$left"
+    : > "$LOG"
+    refused agent-mcp disable
+    said "only partly removed"
+    unsaid "sudo rm"
+    kept "partly removed ($left)"
+    [ -f "$RECORD" ] || fail "partly removed: record gone"
+    ok agent-mcp status --json
+    grep -q 'only partly removed' "$T/out" || fail "status when partly removed"
+    refused uninstall
+    said "Finish in one of two ways"
+    kept "uninstall, partly removed ($left)"
+    rm "$left"
+done
+ok agent-mcp status --json
+grep -q 'Tailscale is gone from this computer' "$T/out" || fail "status when Tailscale is gone"
+ok agent-mcp disable
+[ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] && [ ! -e "$RECORD" ] && [ ! -e "$RECORD.intent" ] ||
+    fail "Tailscale gone: not released"
+mv "$T/tailscale.away" "$BIN/tailscale"
+rm -f "$FAKE/serve.json"
+install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+echo "ok - tailscale removed"
+
+# The publish worked but reported failure, and the handler will not go: the port and the name are kept.
+: > "$LOG"
+FAKE_TS_PUBLISH_THEN_FAIL=1 FAKE_TS_OFF_FAIL=1 refused agent-mcp enable
+said "could not be put back completely"
+kept "publish reported failure"
+[ "$(serve)" != '{}' ] || fail "the stand-in published nothing"
+grep -qx boat.example-tailnet.ts.net:8791 "$RECORD" "$RECORD.intent" 2>/dev/null || fail "the published name was lost"
+: > "$LOG"
+ok agent-mcp disable
+assert_off "after a publish that reported failure"
+withdrawn_first "after a publish that reported failure"
+FAKE_TS_PUBLISH_THEN_FAIL=1 refused agent-mcp enable
+said "Nothing was changed"
+assert_off "publish reported failure, withdrawal worked"
+echo "ok - publish reported failure"
+
+# A heater automation that cannot be removed, together with an address that may be left. The address comes first;
+# nothing is removed when it cannot be withdrawn.
+ok agent-mcp enable
+install -d /var/lib/vesselstack-agent-write
+echo 'not a database' > /var/lib/vesselstack-agent-write/proposals.sqlite
+ok agent client add laptop --json
+FAKE_TS_OFF_FAIL=1 refused uninstall
+said "Finish in one of two ways"
+unsaid "heater"
+[ ! -e "$STORE" ] && held && [ -f "$UNITS/vesselstack-chat.service" ] || fail "both stops: state"
+install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+: > "$LOG"
+refused uninstall
+said "heater automation could not be removed"
+said "tailnet address was taken down first"
+[ "$(serve)" = '{}' ] && held && [ "$(socket_stops)" -eq 0 ] && [ -f "$UNITS/vesselstack-chat.service" ] && [ -d "$STORE" ] ||
+    fail "heater stop: state"
+rm -rf /var/lib/vesselstack-agent-write
+ok agent-mcp enable
+echo "ok - heater stop"
 
 # Uninstall: a linked store is refused and not followed; otherwise nothing of it stays, with or without purge.
 ok agent client add laptop --json
@@ -698,33 +826,42 @@ ok uninstall
 install_boat
 ok agent-mcp enable
 [ "$(http "$token")" = 401 ] || fail "an old token works after a reinstall"
-# Uninstall with a handler that will not go: keys deleted, port kept, units kept, the command told.
-FAKE_TS_OFF_FAIL=1 refused uninstall
-said "sudo tailscale serve --https=8791 off && sudo systemctl disable --now vesselstack-agent-mcp.socket"
-held || fail "uninstall released a port the tailnet still points at"
-[ ! -e "$STORE" ] && [ -f "$UNITS/vesselstack-agent-mcp.socket" ] && [ -f "$UNITS/vesselstack-agent-mcp.service" ] || fail "uninstall with a handler left"
-# The same with --purge-data, where the code goes too: the port is still held, now and after a boot.
-rm -f "$FAKE/serve.json" "$RECORD"
-install_boat
+# Uninstall with a handler that will not go: it stops there. Keys deleted, port kept, everything else in place.
+for purge in '' '--purge-data --yes'; do
+    ok agent-mcp enable
+    ok agent client add laptop --json
+    : > "$LOG"
+    # shellcheck disable=SC2086  # nothing or two words on purpose
+    FAKE_TS_OFF_FAIL=1 refused uninstall $purge
+    said "Uninstall stopped"
+    said "sudo tailscale serve --https=8791 off$"
+    said "remove Tailscale completely"
+    kept "uninstall $purge with a handler left"
+    [ -e "$FAKE/enabled/vesselstack-agent-mcp.socket" ] || fail "the port would be free after a boot"
+    [ "$(mode)" = off ] && [ "$(line)" = off ] && [ ! -e "$STORE" ] || fail "uninstall stop: keys or data left on"
+    [ -f "$UNITS/vesselstack-agent-mcp.socket" ] && [ -f "$UNITS/vesselstack-agent-mcp.service" ] && [ -d "$ROOT" ] &&
+        [ -f "$UNITS/vesselstack-chat.service" ] && [ -f "$RECORD" ] || fail "uninstall $purge removed something"
+    install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+done
+# The same when tailscale does not answer (its daemon stopped).
 ok agent-mcp enable
-FAKE_TS_OFF_FAIL=1 refused uninstall --purge-data --yes
-[ ! -e "$ROOT" ] && [ ! -e "$STORE" ] || fail "purge with a handler left kept files"
-held && [ -e "$FAKE/enabled/vesselstack-agent-mcp.socket" ] || fail "purge released a port the tailnet still points at"
-if grep -qF "$ROOT" "$UNITS/vesselstack-agent-mcp.socket"; then fail "the socket depends on the removed code"; fi
-systemctl stop vesselstack-agent-mcp.socket
-rm -f "$FAKE/serve.json" "$RECORD" "$UNITS/vesselstack-agent-mcp.socket" "$UNITS/vesselstack-agent-mcp.service" \
-    "$FAKE/enabled/vesselstack-agent-mcp.socket"
+: > "$LOG"
+FAKE_TS_UNREADABLE=1 refused uninstall --purge-data --yes
+said "Uninstall stopped"
+kept "uninstall with tailscale not answering"
+[ -d "$ROOT" ] && [ -f "$RECORD" ] || fail "uninstall with tailscale not answering removed something"
+install -d -m 0750 -o root -g vesselstack-agent "$STORE"
+# Removed by hand, then run again: it finishes, the socket going with its program.
+tailscale serve --https=8791 off
+: > "$LOG"
+ok uninstall --purge-data --yes
+[ ! -e "$ROOT" ] && [ ! -e "$STORE" ] && [ ! -e "$UNITS/vesselstack-agent-mcp.socket" ] && [ ! -e "$RECORD" ] &&
+    [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] || fail "rerun after a manual withdrawal"
 # The purge removed the adapter's account with everything else.
 if ! id vesselstack-agent >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vesselstack-agent
 fi
-# Tailscale cannot be asked: keys deleted, warned, port given back.
-install_boat
-ok agent-mcp enable
-FAKE_TS_UNREADABLE=1 ok uninstall
-said "cannot be told whether the tailnet"
-[ ! -e "$STORE" ] && [ ! -e "$UNITS/vesselstack-agent-mcp.socket" ] && [ ! -e "$FAKE/active/vesselstack-agent-mcp.socket" ] || fail "uninstall with tailscale broken"
-rm -f "$FAKE/serve.json" "$RECORD"
+rm -f "$FAKE/serve.json"
 install_boat
 ok agent-mcp enable
 ok agent client add laptop --json

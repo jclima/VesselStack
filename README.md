@@ -919,13 +919,13 @@ sudo vesselstackctl agent-mcp disable
   or times out and never reaches another program. Neither unit has a start or trigger limit, because hitting one
   would close the socket; a failing adapter is retried every 10 seconds. The socket starts before `tailscaled`.
 - **The order of turning off.** `disable`, `remote disable`, uninstall and restore remove the tailnet handler and
-  confirm it is gone before the port is given back. If that cannot be confirmed the port stays held, the mode is
-  off everywhere, no key is changed, the command exits non-zero and names what to run:
-  `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`. A restore then does not start.
-  If Tailscale has been removed altogether, `disable` says which record file to delete first. Uninstall deletes the
-  keys first: if Tailscale cannot be asked it warns and gives the port back (the keys work nowhere), and if the
-  handler is known to be still there it keeps the two units, holds the port and prints the finishing command. With
-  `--purge-data` the adapter's code and account are still removed; the socket needs neither and keeps the port.
+  confirm it is gone before the port is given back. The port is given back only when nothing was recorded, when
+  Tailscale says it serves nothing or something else there, or when Tailscale is gone altogether (no program, no
+  `tailscaled` unit, no saved state). Otherwise it stays held, the mode is off everywhere, the command exits
+  non-zero and says how to finish: `sudo tailscale serve --https=8791 off && sudo vesselstackctl agent-mcp disable`.
+  A restore then does not start and keeps the keys. Uninstall removes the address first; if it cannot, it deletes
+  the keys, holds the port and stops with nothing else removed, with or without `--purge-data`. Remove the address
+  as above, or remove Tailscale completely including `/var/lib/tailscale`, and run it again.
 - **If something goes wrong.** `status` and `doctor` report a port that is not held and name `agent-mcp disable`.
   A failed switch that had to remove an address says so instead of saying nothing changed.
   A failed `enable` never publishes or keeps an address the socket does not hold.
