@@ -21,8 +21,9 @@ affected.**
 - A model that runs on the boat computer keeps the text on board.
 
 After the update these are withheld. Some text is now hidden that did not need to
-be: a whole line can go when it holds an escape or an invisible character, and a
-number beside a position goes with it. No filter catches everything; see
+be: a whole excerpt, chat turn or reading can go when it holds an escape or an
+invisible character and a private value can be read in it, and a number beside a
+position goes with it. No filter catches everything; see
 [what is sent](docs/BOAT_CHAT.md). Text already sent to a service stays subject
 to that service's retention.
 
@@ -35,14 +36,15 @@ to that service's retention.
   recognised in indexed boat facts. The document index is rebuilt once after the
   update. If that rebuild fails, the old index stays and hosted searches still
   leave the boat facts out.
-- For a hosted service, a line that holds a written-out escape or a character
-  that does not show is withheld whole when a private value can be read in it.
-  Other text is redacted word by word, and a line without a private value is sent
-  as written.
+- For a hosted service, text that holds a written-out escape or a character that
+  does not show is withheld whole (that excerpt, turn or reading) when a private
+  value can be read in it. Other text is redacted word by word, and text without
+  a private value is sent as written.
 - Positions are withheld in more formats, both halves: a hemisphere letter on
   one half only, comma decimals, NMEA `ddmm.mmmm`, the `º` and `˚` signs,
   `latitude` and `longitude` keys, `!3d!4d` and `#map=` map links, and labelled
-  grid squares. A number beside a withheld position is withheld with it.
+  grid squares. A number beside a withheld position is withheld with it. A pair
+  after another number, as in `3,14,48.12345,-123.45678`, is found too.
 - A hosted service that asks for the history of an entity it may not read now
   gets the same reply as for an entity that does not exist. An entity whose ID
   holds a hidden detail is read only by the stand-in ID Boat Chat gave.

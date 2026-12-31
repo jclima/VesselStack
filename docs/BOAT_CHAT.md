@@ -769,31 +769,38 @@ Before sending, Boat Chat withholds:
 The last filter is broad. A word such as “vessel”, “target” or “bearing” can
 withhold an exchange that had nothing to do with another boat.
 
-Text can hide a private value from a filter: an escape written out (`\u00e9`,
-`\n`, `\x41`, `&#65;`, `&Eacute;`, `&deg;`, `%41`), a character that does not
-show (a zero-width space, a variation selector, a control character), or a real
-line break or tab in the middle of an address or a position. A line without any
-of these is redacted word by word. A line with one is read with the hidden
-characters gone and with them as spaces, after decoding escapes; if a private
-value shows in either reading, the whole line is withheld. So is a value found
-across a line break, with its lines, and text whose escapes are nested too deeply
-to read. A no-break or thin space between a number and its unit is ordinary
-spacing.
+Filtering has two steps. First, the whole text is matched as it stands and only
+what is found is replaced. Second, text that holds a written-out escape (`\u00e9`,
+`\n`, `\x41`, `&#65;`, `&Eacute;`, `&deg;`, `%41`) or a character that does not
+show (a zero-width space, a variation selector, a control character) is decoded
+and read again, once with those characters gone and once with them as spaces. If
+either reading shows a private value, the whole string is replaced with
+`[withheld]`: that document excerpt, that chat turn or that reading. The same
+happens when escapes are nested too deeply to read. A no-break or thin space
+between a number and its unit is ordinary spacing. So some text is hidden that did
+not need to be.
+
+Positions are recognised in these forms, in either order, on one line or the next:
+
+- signed decimal degrees, with a point or a comma;
+- degrees with a hemisphere letter before or after;
+- degrees and minutes, with or without seconds or a degree mark;
+- NMEA `ddmm.m` with a paired N/S and E/W value, and `ddmm.mm` or finer with its
+  own hemisphere letter;
+- latitude and longitude labels and keys, and a label above its value;
+- `geo:` addresses and common map links, including `!1d` to `!4d`;
+- plus codes, and Maidenhead squares that are labelled as such.
+
+A half with a label or a hemisphere letter takes a bare signed partner with it,
+across at most two line breaks. A number equal to the boat's known position is
+withheld on its own.
 
 Some limits: a value disguised in another way (look-alike letters, spelling it
-out, other encodings such as Base64) is not recognised; a run of digits split by
-several hidden characters and joined to other digits can also go unrecognised; and
-four numbers spread over lines are taken for an address only when it is a local
-one.
-
-Positions are recognised as decimal degrees (signed, or with a hemisphere letter
-before or after, with a point or a comma), degrees and minutes or seconds, NMEA
-`ddmm.mmmm` with its hemisphere, latitude and longitude labels and keys, `geo:`
-addresses and common map links, plus codes, and Maidenhead squares that are
-labelled as such. Once one half is recognised, the number beside it is withheld
-too. Not recognised: whole degrees without a mark, unlabelled grid squares, UTM
-and other grids, and positions described in words. Some over-hiding remains: two
-numbers such as `[1,2.5]` or `3.5/1` can read as a position.
+out, other encodings such as Base64) is not recognised. Neither is a name, number
+or address broken in the middle by a real line break or tab, bare number columns
+in a table (unless they equal the known position), whole degrees without a mark,
+unlabelled grid squares, UTM and other grids, or positions described in words.
+Some over-hiding remains: two numbers such as `3.5/1` can read as a position.
 
 An entity that may not be sent cannot be read or used in a proposal by guessing
 its ID: the reply is the same as for an ID that does not exist.

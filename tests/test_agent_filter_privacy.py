@@ -53,7 +53,7 @@ class FilterTests(registration.Registered):
         with registration.sources():
             for text in ADDRESSES:
                 clean = scrub(f"Seen {text} today")
-                self.assertIn(HIDDEN, clean, text)
+                self.assertTrue(HIDDEN in clean or clean == "[withheld]", f"{text!r} -> {clean!r}")
                 for secret in SECRETS:
                     self.assertNotIn(secret, clean, text)
 

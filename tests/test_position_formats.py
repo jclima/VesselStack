@@ -55,6 +55,12 @@ FORMATS = [
  ("column of short labels", "lat\r\n48.12345\r\nlon\r\n-123.45678"),
  ("hemisphere then signed, two lines", "N48.12345,\n-123.45678"),
  ("degree signed, two lines", "48.12345\u00b0\n-123.45678\u00b0"),
+ ("after a list", "3,14,48.12345,-123.45678"),
+ ("after a waypoint number", "Waypoint 3\n48.12345\n-123.45678"),
+ ("after a waypoint number, one line", "Waypoint 3 48.12345 -123.45678"),
+ ("low precision, comma", "48.12,123.45"),
+ ("map !1d!2d", "https://www.google.com/maps/dir//x/data=!1d-123.45678!2d48.12345"),
+ ("map !3d!4d reversed", "https://maps.example/x!4d-123.45678!3d48.12345"),
 ]
 SECRETS = ["48.12", "48,12", "123.45", "123,45", "07'24", "07\u2032 24", "27'14", "27\u2032 14", "07.407", "27.141", "4807.4", "12327.1",
            "4GFV", "CN88"]
@@ -63,7 +69,35 @@ ORDINARY = ["12,345 W", "1,200 W", "Solar 1,200 W and load 12,345 W", "wind 12.5
             "12.6 V, 4.2 A, 53.1 W", "depth 3.2 m, speed 5.1 kn", "water 18.5 \u00b0C north of the pier", "PGN 127488, 130306",
             "locator beacon AB12 serviced", "engine hours 1234.5 S/N 12345.6", "part 4807.4070 in stock", "heading 123.45, COG 124.10",
             "48.1 N of force", "[1,2,3]", "battery 1,250 Wh, 3,500 W inverter",
-            "[location withheld] at 12.6 V and 1,200 W"]
+            "[location withheld] at 12.6 V and 1,200 W",
+            "1234.5 W", "1234.5 E", "meter 1234.5 W and 2345.6 E", "[1,2.5]", "1,2,3", "[1.5,2]",
+            "3,14,15,9", "row 3 14 15\nrow 92 65 35", "1.5 2.5 3.5", "12.5\n13.0\n13.6\n14.1", "engine hours 1234.5",
+            "step N 2.5", "label N 2.5 of 7", "Waypoint 3\nfuel 45.5 %", "page 4807.4", "!1d and !2d"]
+# Each way of writing the two halves (latitude, longitude): every one is tried in both orders, on one line
+# and on the next.  A half with a label or a hemisphere takes a bare signed partner with it.
+HALVES = [
+ ("bare signed", "+48.12345", "-123.45678"),
+ ("labelled", "lat 48.12345", "lon -123.45678"),  # public-tree: allow (made up)
+ ("label and bare", "lat 48.12345", "-123.45678"),  # public-tree: allow (made up)
+ ("bare and label", "+48.12345", "lon -123.45678"),  # public-tree: allow (made up)
+ ("hemisphere after", "48.12345 N", "123.45678 W"),
+ ("hemisphere before", "N48.12345", "W123.45678"),
+ ("hemisphere and bare", "48.12345 N", "-123.45678"),
+ ("hemisphere before and bare", "N48.12345", "-123.45678"),
+ ("bare and hemisphere", "+48.12345", "123.45678 W"),
+ ("bare and hemisphere before", "+48.12345", "W123.45678"),
+ ("DMS", "48\u00b007'24.4\"N", "123\u00b027'14.6\"W"),
+ ("DDM", "48\u00b0 07.407' N", "123\u00b0 27.141' W"),
+ ("DDM no mark", "48 07.407 N", "123 27.141 W"),
+ ("NMEA one decimal", "4807.4 N", "12327.1 W"),
+ ("NMEA comma", "4807.4,N", "12327.1,W"),
+ ("NMEA hemisphere first", "N 4807.4", "W 12327.1"),
+ ("NMEA hemisphere first, joined", "N4807.40", "W12327.10"),
+]
+for style, latitude, longitude in HALVES:
+    for order, first, second in (("", latitude, longitude), (" reversed", longitude, latitude)):
+        for where, between in (("", ", "), (" spaced", " "), (" next line", "\n"), (" comma, next line", ",\r\n")):
+            FORMATS.append((style + order + where, first + between + second))
 def message(text):
     return "note: " + text
 
@@ -76,8 +110,10 @@ class FormatTests(registration.Registered):
     def test_both_halves_go_from_text_tool_results_documents_and_the_first_filter(self):
         with registration.sources():
             seed = app._agent_seed()
+            seed = {**seed, "coordinates": set()}  # the formats alone, without the boat's own position
             for name, text in FORMATS:
                 self.assert_gone(name, app._agent_scrub_text(message(text), seed, False))
+                self.assert_gone(name, app.redact_coordinates(text))
                 self.assert_gone(name, app._hosted_doc_text(message(text), seed, False))
                 self.assert_gone(name, app.minimized_context("x", {"note": message(text)})["note"])
                 result = app._agent_cloud_filter("x", {"summary": message(text), "data": {"note": message(text)}}, False)
