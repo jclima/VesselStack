@@ -49,6 +49,7 @@ LAST_USED_EVERY = 300
 NOT_ACCEPTED = ("That token is not accepted. It may have been removed or have expired. Make a new one in the "
                 "Control Panel.")
 TOO_MANY = "Too many requests. Try again in a minute."
+TOO_MANY_A_DAY = "This app has used its %d requests in 24 hours. Try again later."
 BUSY = "The boat is busy. Try again shortly."
 REASONS = {100: "Continue", 200: "OK", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized",
            403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 411: "Length Required",
@@ -150,12 +151,26 @@ class Window:
             events = self._events.setdefault(key, collections.deque())
             while events and now - events[0] >= longest:
                 events.popleft()
-            for count, seconds in self.limits:
-                recent = [moment for moment in events if now - moment < seconds]
-                if len(recent) >= count:
-                    return max(1, int(recent[-count] + seconds - now) + 1)
-            events.append(now)
-            return 0
+            wait = self._blocked(events, now)[0]
+            if not wait:
+                events.append(now)
+            return wait
+
+    def blocked(self, key=""):
+        """(seconds to wait, (count, seconds) of the limit that holds longest), or (0, None).  Counts nothing."""
+        now = self.monotonic()
+        with self._lock:
+            return self._blocked(self._events.get(key, ()), now)
+
+    def _blocked(self, events, now):
+        longest, limit = 0, None
+        for count, seconds in self.limits:
+            recent = [moment for moment in events if now - moment < seconds]
+            if len(recent) >= count:
+                wait = max(1, int(recent[-count] + seconds - now) + 1)
+                if wait > longest:
+                    longest, limit = wait, (count, seconds)
+        return longest, limit
 
 
 class Refuse(Exception):
@@ -391,9 +406,11 @@ class Server:
             raise Refuse(415, "Send JSON.")
         if len(headers.get("mcp-protocol-version", [])) > 1:
             raise Refuse(400, "That request is not valid.")
-        wait = self.rate.take(ident)
-        if wait:
-            raise Refuse(429, TOO_MANY, {"Retry-After": str(wait)}, audit="rate_limited", client=ident)
+        if self.rate.take(ident):
+            wait, limit = self.rate.blocked(ident)
+            wait, (count, seconds) = max(1, wait), limit or (0, 0)
+            message = TOO_MANY_A_DAY % count if seconds >= store.DAY else TOO_MANY
+            raise Refuse(429, message, {"Retry-After": str(wait)}, audit="rate_limited", client=ident)
         return client, length
 
     def _sign_in(self, values):

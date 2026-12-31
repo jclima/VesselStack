@@ -1633,7 +1633,8 @@ sudo vesselstackctl logs mcp
 | What you see | What to do |
 |---|---|
 | "That token is not accepted." | The key was removed or has expired, or the app was started without `VESSELSTACK_MCP_TOKEN`. Run the `read` line again, or add the app again. |
-| "Too many requests. Try again in a minute." | Wait. After the daily limit, waiting a minute is not enough. |
+| "Too many requests. Try again in a minute." | Wait a minute. |
+| "This app has used its 600 requests in 24 hours. Try again later." | Wait. Requests free up again 24 hours after they were made. |
 | "Too many proposals. Try again later." | Wait. All apps share this limit, and refused proposals count. |
 | "The boat is busy with other lookups." | Ask again shortly, or ask one thing at a time. |
 | "Boat lookups are turned off on this boat." | Turn lookups on. An app that is starting may only report that it cannot connect. |

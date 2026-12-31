@@ -411,6 +411,28 @@ class LimitTests(Case):
             self.now += 60
         self.assertGreater(window.take("a"), 80000)
 
+    def test_the_daily_limit_says_so_and_when(self):
+        self.server.rate = mcp_http.Window(((3, 60), (5, 86400)), lambda: self.now)
+        for _ in range(3):
+            self.assertEqual(self.status(), 200)
+        self.now += 61
+        for _ in range(2):
+            self.assertEqual(self.status(), 200)
+        # The day's requests are used up, and two more would fit in this minute.
+        status, headers, body = self.request()
+        self.assertEqual((status, headers["Retry-After"]), (429, str(86400 - 61 + 1)))
+        self.assertIn(b"5 requests in 24 hours", body)
+        self.assertNotIn(b"a minute", body)
+        self.now += 86400 - 61 - 3  # nearly over: a short wait, and still the daily limit
+        status, headers, body = self.request()
+        self.assertEqual((status, headers["Retry-After"]), (429, "4"))
+        self.assertIn(b"24 hours", body)
+        self.now += 4
+        self.assertEqual(self.status(), 200)
+        both = mcp_http.Window(((2, 60), (2, 86400)), lambda: self.now)
+        self.assertEqual((both.take("a"), both.take("a")), (0, 0))
+        self.assertEqual(both.blocked("a"), (86401, (2, 86400)), "both are full: the longer wait is the true one")
+
     def test_a_flood_of_bad_tokens_does_not_lock_out_a_good_one(self):
         statuses = [self.status(token="bad") for _ in range(25)]
         self.assertEqual((statuses.count(401), statuses.count(429)), (10, 15))
