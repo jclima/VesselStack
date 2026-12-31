@@ -213,8 +213,11 @@ class HiddenLineTests(registration.Registered):
             self.assertTrue(app.matches_known_coordinate("12,345", seed["coordinates"]), seed["coordinates"])
             for text in ("7\u00a012,345 W", "7\\u000a12,345 W", "7\u202812,345 W"):
                 self.assertNotIn("345", app._agent_scrub_text(text, seed, False), repr(text))
-            for text in ("7 9,345 W", "1,200 W", "wind 1,200 W and 1,150\u202fW of solar"):
+            for text in ("7 9,345 W", "1,200 W"):
                 self.assertEqual(text, app._agent_scrub_text(text, seed, False), repr(text))
+            # 0.22.0 kept power with an ordinary space only.  The reading joined to a withheld one goes with it.
+            self.assertEqual("wind [location withheld] and [location withheld] of solar",
+                             app._agent_scrub_text("wind 1,200 W and 1,150\u202fW of solar", seed, False))
 
     def test_other_ways_of_writing_a_character(self):
         with boat():
@@ -359,8 +362,10 @@ class LargeWattsTests(registration.Registered):
             for text, secret in (("we lie at 37,123 W", "37,123"), ("berth 122,345 W", "122,345"),
                                  ("load 12,345 W", "12,345")):
                 self.assertNotIn(secret, path(text), name)
-            for text in ("Solar 1,200 W", "load 9,999.5 W"):
-                self.assertEqual(text, path(text), name)
+            # 0.22.0 kept "1,200 W" in tool results, and took it for a position in the other two.
+            kept = "Solar 1,200 W" if name == "tool result" else "Solar [location withheld]"
+            self.assertEqual(kept, path("Solar 1,200 W"), name)
+            self.assertEqual("load 9,999.5 W", path("load 9,999.5 W"), name)
 
     def test_position_known_and_unknown_on_each_path(self):
         position = {"latitude": 12.345678, "longitude": -45.678912}  # public-tree: allow (made up)

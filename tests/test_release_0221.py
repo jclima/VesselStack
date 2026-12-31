@@ -57,17 +57,23 @@ SAME = [
     "range 10-12 W", "10-12.5 W today", "wind W 10-15 kn", "N 12-15 kts by evening", "every 3-5 s, 10-15 W",
     "Solar 1234.56 W", "1025.50 s", "boat's 2 batteries",
     "backup-2024-10-12-13-45.log", "img_2025_10_31_23_59.jpg",
-    "\u26a0\ufe0f Solar 1,200 W", "\u2600\ufe0f version " + VERSION, "\u2139\ufe0f Load is 1,200 W \U0001f468\u200d\U0001f527",
+    "\u2600\ufe0f version " + VERSION,
     "1\ufe0f\u20e3 Charge the battery. \u26f5\ufe0f Check the sails.",
     # German, French, Nordic and Spanish, with readings, versions and dates.
+    "\ufb01ne: version " + VERSION,
+]
+# Ordinary text with a reading in watts that reads as a longitude.  Where 0.22.0 kept it, it is unchanged;
+# on the other paths the reading is withheld, and only the reading.
+POWER = [
+    "\u26a0\ufe0f Solar 1,200 W", "\u2139\ufe0f Load is 1,200 W \U0001f468\u200d\U0001f527",
     "Die Stra\u00dfe am K\u00fchlwasser: Solar 1,200 W, Version " + VERSION + " vom 12.03.2025.",
     "Gro\u00dfe Wartung f\u00e4llig am 2025-03-12, Batterie 12,6 V, 3.500 Stunden.",
     "Le c\u0153ur du syst\u00e8me : version " + VERSION + ", \u00e9olienne 1,200 W le 12/03/2025.",
     "V\u00e6ret p\u00e5 sj\u00f8en: 12,5 m/s, solcelle 1,200 W, version " + VERSION + ", d. 12.03.2025.",
     "El ni\u00f1o revis\u00f3 la bater\u00eda: 12,6 V, 1,200 W, versi\u00f3n " + VERSION + ", el 12/03/2025.",
-    "\ufb01ne: version " + VERSION,
     "\ufb02ow 1,200 W on 2025-03-12",
 ]
+GONE_W = "[location withheld]"
 # Wrapped values beside a line that is withheld for its own sake: (instructions, lines that stay, what goes).
 WRAPPED = [
     ("Keep.\nAlpha.\nMoor Example\nAria here ZZ9\u200bXYZ.\nOmega.\nLast.", ("Keep.", "Alpha.", "Omega.", "Last."),
@@ -81,11 +87,11 @@ WRAPPED = [
 ]
 
 
-# No-break and thin spaces are ordinary typography: (text, what must still arrive).
+# No-break and thin spaces are ordinary typography: (text, its reading in watts).  None withholds the text.
 TYPOGRAPHY = [
-    ("Peak\u00a0power 1,250 W", ("Peak", "power 1,250 W")),
-    ("Rated output 1,250 W at 25 \u00b0C.\u00a0 See table 3.", ("Rated output 1,250 W", "See table 3.")),
-    ("Solar peaked at 1,250\u202fW, about 45\u202fmin after noon.", ("Solar peaked at 1,250\u202fW", "after noon.")),
+    ("Peak\u00a0power 1,250 W", "1,250 W"),
+    ("Rated output 1,250 W at 25 \u00b0C.\u00a0 See table 3.", "1,250 W"),
+    ("Solar peaked at 1,250\u202fW, about 45\u202fmin after noon.", "1,250\u202fW"),
 ]
 POSITION = ("48." + "12345", "123." + "45678")
 BESIDE_TYPOGRAPHY = [
@@ -103,6 +109,18 @@ DECIMAL_W = [
     ("csv 1," + OWN_LON + " W, " + OWN_LAT, (OWN_LON, OWN_LAT)),
 ]
 OTHER_MMSI = "".join(("998", "877", "665"))
+PAIRED = [
+    *(one + between + other for between in ("; ", " | ", "\n", "\n\n", "\u00b0 ", " - ", " and ", "\t\t", " " * 13,
+                                            " " * 40, " " * 5000)
+      for one, other in (("43,362", "8,411 W"), ("8,411 W", "43,362"))),
+    "43,362\u00ba, 8,411 W",
+    "| 43,362 | 8,411 W |", "| 12,85 | 1,200 W |", "| Solar | 1,200 W |", "43,362\u00b0; 8,411\u00b0 W",
+    "1,200 W, 2,500 W", "12,8 V; 1,250 W", "Solar 1,200 W and load 9,999 W", "between 1,100 and 1,200 W",
+    "25,50 \u00b0C, 1,200 W", "43,362 N - 8,411 W", "43,362 N (8,411 W)", "**43,362 N**, **8,411 W**",
+    "Latitude: 43,362 N (GPS)\nLongitude: 8,411 W", "8,411 W (Lat 43,362)", "8,411\u202fW\n43,362",
+    "<td>43,362</td><td>8,411 W</td>", "Peak\u00a0power 1,250 W", "Solar peaked at 1,250\u202fW",
+    "\u26a0\ufe0f Solar 1,200 W is low", "\u00c9olienne\u00a0: 1,200 W", "Stra\u00dfe, solar 1,200 W",
+]
 
 
 def strings_of(sent: str) -> list[str]:
@@ -165,18 +183,96 @@ class ReleaseTests(answer_only.Base):
                 return json.JSONDecoder().raw_decode(string[start:].lstrip())[0]
         self.fail(f"no {where} was sent")
 
-    def test_no_break_and_thin_spaces_keep_the_reading(self):
+    def test_no_break_and_thin_spaces_never_withhold_the_text(self):
         seed = self.seeded()
-        for text, kept in TYPOGRAPHY:
+        for text, reading in TYPOGRAPHY:
+            less = text.replace(reading, GONE_W)
             for path, clean in self.paths(seed, text).items():
+                # 0.22.0 kept power on these paths with an ordinary space only.
+                expected = less if path == "first filter" or reading != "1,250 W" else text
                 with self.subTest(text=text, path=path):
-                    for part in kept:
-                        self.assertIn(part, clean)
+                    self.assertEqual(expected, clean)
             for where in ("question", "turn", "document"):
                 with self.subTest(text=text, where=where):
-                    sent = self.one_place(where, text)
-                    for part in kept:
-                        self.assertIn(part, sent)
+                    self.assertEqual(less, self.one_place(where, text))
+
+    def test_power_beside_ordinary_text(self):
+        seed = self.seeded()
+        for text in POWER:
+            less = text.replace("1,200 W", GONE_W)
+            for path, clean in self.paths(seed, text).items():
+                with self.subTest(text=text, path=path):
+                    self.assertEqual(less if path == "first filter" else text, clean)
+            for where in ("question", "turn", "document"):
+                with self.subTest(text=text, where=where):
+                    self.assertEqual(less, self.one_place(where, text))
+
+    def instructions(self, text):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "BOAT_CHAT_AGENT.md"
+        path.write_text("You are Boat Chat.\n" + text + "\nBe brief.", encoding="utf-8", newline="")
+        app._SYSTEM_PROMPT_CACHE.update(mtime=None, text="")
+        self.addCleanup(app._SYSTEM_PROMPT_CACHE.update, mtime=None, text="")
+        with mock.patch.object(app, "BOAT_CHAT_AGENT", path):
+            return app.system_prompt({"_strict_system": True}).split("\n\nPresentation")[0]
+
+    def bridge(self, text):
+        sent = []
+
+        def generate(message, context):
+            sent.append(message)
+            return "ok"
+
+        with mock.patch.object(app, "generate_answer", generate):
+            app.bridge_experience(text, {"question_type": {"concepts": []}, "query_plan": {}})
+        if not sent:  # a question about the position is answered on board
+            self.assertTrue(app.question_needs_position(text, {}), text)
+            return None
+        return sent[0]
+
+    def first_filter_paths(self, seed, text):
+        sent = {where: self.one_place(where, text) for where in ("question", "turn", "document")}
+        sent["first filter"] = self.paths(seed, text)["first filter"]
+        bridged = self.bridge(text)
+        return sent if bridged is None else {**sent, "bridge": bridged}
+
+    def test_watts_beside_a_decimal_comma_number(self):
+        seed = self.seeded()
+        for text in PAIRED:
+            wrapped = "kiwi " + text + " mango"
+            for path, clean in self.first_filter_paths(seed, wrapped).items():
+                with self.subTest(text=text, path=path):
+                    self.assertNotRegex(clean, r"(?<!\d)\d,\d{3}\s?W")
+                    self.assertIn("kiwi", clean)
+                    if len(wrapped) < 1000 or path != "document":  # an excerpt is cut off
+                        self.assertIn("mango", clean)
+            for path, clean in {**self.paths(seed, wrapped), "instructions": self.instructions(wrapped)}.items():
+                with self.subTest(text=text, path=path):
+                    self.assertIn("mango", clean)
+
+    def test_a_longitude_on_the_line_before_its_latitude_in_the_instructions(self):
+        self.seeded()
+        self.assertNotIn("8,411", self.instructions("8,411\u202fW\n43,362"))
+
+    def test_one_reading_in_a_paragraph_leaves_the_other_sentences(self):
+        seed = self.seeded()
+        text = "The engine ran well today. Generator 2,000\u00a0W, 3,000 rpm. Oil was changed in May."
+        every = {**self.first_filter_paths(seed, text), **self.paths(seed, text),
+                 "instructions": self.instructions(text)}
+        for path, clean in every.items():
+            with self.subTest(path=path):
+                self.assertNotIn("2,000", clean)
+                self.assertIn("The engine ran well today. Generator ", clean)
+                self.assertIn(", 3,000 rpm. Oil was changed in May.", clean)
+
+    def test_looked_up_power_still_reaches_the_service(self):
+        self.seeded()
+        payload = {"data": {"note": "Solar 1,250 W", "row": {"value": 1250, "unit": "W"}},
+                   "readings": [{"value": "1,250", "unit": "W"}]}
+        clean = app._agent_cloud_filter("x", payload, False)
+        self.assertEqual(payload["data"], clean["data"])
+        self.assertEqual(payload["readings"], clean["readings"])
 
     def test_private_values_beside_those_spaces_stay_withheld(self):
         seed = self.seeded()

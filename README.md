@@ -229,9 +229,13 @@ service was contacted in testing. **Rolling back brings the problem back.**
   formats, including two decimals with a hemisphere letter, degrees joined by
   hyphens, some map links and XML. They are now withheld, and a number beside a
   withheld position goes with it, so an unrelated number can be hidden too. So
-  are short lists such as `[1,2.5]`, as before. Ordinary readings such as
-  `1,200 W` stay; in free text, `12,345 W` and larger written with a comma are
-  withheld as a possible longitude. A number range written against or after a
+  are short lists such as `[1,2.5]`, as before. A reading such as `1,200 W` in
+  ordinary text is withheld as in 0.22.0 wherever 0.22.0 withheld it (your
+  question, earlier turns, other text in an answer without lookups, Telegram);
+  only the reading goes, except that a number joined to it by a no-break or thin
+  space can withhold the whole text. Looked-up readings are not affected. From 10,000 up,
+  as in `12,345 W`, it is withheld as a possible longitude everywhere in free
+  text. A number range written against or after a
   direction letter, such as `10-12W` or `N 10-15`, reads as half a position;
   `10-12 W` and `W 10-15 kn` stay.
 - **Spaces and numbers.** A no-break or thin space is not counted as a hidden

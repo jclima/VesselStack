@@ -785,8 +785,9 @@ that hold it are replaced, up to three together. The same happens when escapes
 are nested too deeply to read. The selectors, joiners and keycap marks of emoji,
 and a no-break or thin space between a number and its unit, are not treated as
 hidden. In the
-second step no exception applies: a power reading such as `1,200 W` or a public
-four-part number after `version` also withholds the string.
+second step no exception applies: where the first step keeps a power reading such
+as `1,200 W`, that reading or a public four-part number after `version` also
+withholds the string.
 
 Boat names (yours, AIS targets and places) are also found with accents, `ß` or
 ligatures spelt out. Your name, AIS names, call signs, MMSIs and the boat's known
@@ -820,9 +821,15 @@ it. Positions are not recognised as whole degrees without a mark, `4807N`,
 equal the known position), unlabelled grid squares, UTM and other grids, or
 words. A position other than the boat's own broken inside a number by a line
 break, and an IPv6 address or `*.ts.net` name broken by one, can pass. So can an
-address broken twice or broken before its separator. A west longitude under 10
-degrees written alone with three comma decimals, such as `5,123 W`, reads as
-watts unless it equals the boat's known position.
+address broken twice or broken before its separator.
+
+A figure such as `1,200 W` reads like a west longitude. It is kept as power only
+where 0.22.0 kept it: in your Boat Chat instructions and in lookup results, with
+an ordinary space or none, unless it equals the boat's known position or a
+latitude is beside it. So a west longitude under 10 degrees written that way can
+pass there. In a question, an earlier turn, other text in an answer without
+lookups and in Telegram, the figure is withheld, and only the figure. A looked-up
+reading with its unit in a field of its own is not affected.
 Some over-hiding remains: short lists such as `[1,2.5]` or `1,2,3`, two numbers
 such as `3.5/1`, a commit ID of twelve hex digits, and from 10,000 up a power
 figure written with a comma, such as `12,345 W`, are withheld from free text. A

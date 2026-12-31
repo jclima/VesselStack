@@ -565,7 +565,7 @@ def _agent_forms(text: str) -> list[tuple[str, frozenset[int] | None, bool, bool
 def _hidden_marks(text: str) -> list[str]:
     """Every written-out escape and unseen character, as written."""
     text = unicodedata.normalize("NFC", text)
-    return _HIDDEN_ESCAPE_RE.findall(text) + [char for char in text if _view_unseen(char)]
+    return _HIDDEN_ESCAPE_RE.findall(text) + [char for char in text if _view_unseen(char) and char not in "\u00a0\u202f\u2009"]
 
 
 def _agent_guard(plain: Callable[[str], str], text: str) -> str:
@@ -700,8 +700,8 @@ def _agent_search(pattern: re.Pattern[str], text: str) -> bool:
 
 
 # "1,250 W" is power, though it also reads as a westward longitude.  From 10,000 up it is read as a longitude,
-# as 0.22.0 read "37,123 W" in free text.
-_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3})[ \u00a0\u202f\u2009]?W")
+# as 0.22.0 read "37,123 W" in free text.  Set aside only where 0.22.0 did, and with an ordinary space only.
+_WATTS_RE = re.compile(r"(?<!\d)(\d,\d{3}) ?W")
 
 
 def _mask_watts(text: str, known_values: set[str] | None) -> tuple[str, list[str]]:
@@ -731,8 +731,8 @@ def redact_coordinates(text: str, known_values: set[str] | None = None, lone_dec
     return _agent_guard(lambda part: _agent_coordinates(part, known_values, lone_decimals), text)
 
 
-def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: int) -> str:
-    """Step 1 of redact_coordinates."""
+def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: int, power: bool = False) -> str:
+    """Step 1 of redact_coordinates.  "power" sets "1,250 W" aside, for what 0.22.0 did that for."""
     if _NAMES_ONLY.get():
         return text
     # The pair without "not after a digit and a comma", for a match that starts at a pair's second number.
@@ -785,7 +785,7 @@ def _agent_coordinates(text: str, known_values: set[str] | None, lone_decimals: 
     out = _agent_sub(COORD_SOURCE_RE, "[location withheld]", out)
     if known_values and lone_decimals:  # first, so that no pattern takes one part and leaves the other
         out = _redact_split_known(out, known_values, max(lone_decimals, 2))
-    out, held = _mask_watts(out, known_values)
+    out, held = _mask_watts(out, known_values) if power else (out, [])
     out = _agent_sub(COORD_DEGREE_MINUTE_RE, "[location withheld]", out)  # before the patterns that would take only half
     out = _agent_sub(COORD_DIRECTED_PAIR_RE, "[location withheld]", out)
     out = _agent_sub(COORD_DIRECTION_RE, "[location withheld]", out)
@@ -879,7 +879,7 @@ def position_values(context: dict[str, Any]) -> set[str]:
 
 
 def minimized_context(
-    message: str, context: dict[str, Any], *, share_identity: bool = False
+    message: str, context: dict[str, Any], *, share_identity: bool = False, power: bool = False
 ) -> dict[str, Any]:
     """Build a separate hosted context without boat position fields or readings."""
     identity_values = _own_identity_values(context)
@@ -903,7 +903,7 @@ def minimized_context(
             for value in identity_values:
                 text = _agent_sub(re.compile(re.escape(value), re.IGNORECASE), "[withheld]", text)
                 text = _agent_sub(_agent_digits_pattern(value), "[withheld]", text)
-        return _agent_coordinates(text, coordinates, 1)
+        return _agent_coordinates(text, coordinates, 1, power)
 
     result = walk(context)
     if question_needs_position(message, context):
@@ -9721,7 +9721,7 @@ def _agent_scrub_text(text: str, seed: dict[str, Any], share_identity: bool, uni
             part = _agent_replace(part, patterns)
             part = _agent_sub(MMSI_TEXT_RE, r"\1[withheld]", part)
         return _agent_coordinates(part, seed["coordinates"],
-                                  2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0)
+                                  2 if unit.strip().lower() in _AGENT_ANGLE_UNITS else 0, power=True)
 
     return guard(plain, text)
 
@@ -9768,7 +9768,7 @@ def _agent_cloud_filter(message: str, payload: dict, share_identity: bool) -> di
     seed = _agent_seed()
     # The seeded coordinates are applied by _agent_scrub, which knows each value's unit.
     context = {"boat_facts": seed["boat_facts"], "profile": seed["profile"], "payload": payload}
-    minimized = minimized_context(message, context, share_identity=share_identity)
+    minimized = minimized_context(message, context, share_identity=share_identity, power=True)
     found: list[bool] = []
     clean = _agent_scrub(minimized.get("payload") or {}, seed, share_identity, found)
     return {"summary": clean.get("summary", ""), "data": clean.get("data"), "readings": clean.get("readings") or [],
@@ -9916,7 +9916,8 @@ def _hosted_answer_input(message: str, context: dict[str, Any], seed: dict[str, 
                                                  "_location_withheld") if key in context}
         marks["_seed_unavailable"] = True
     elif "local_docs" in context:  # searched again: the first search matched text a hosted model may not read
-        context = {**context, "local_docs": search_hosted_docs(asked, 4, seed, share)}
+        docs = {"local_docs": search_hosted_docs(asked, 4, seed, share)}  # stored text, so filtered as the first was
+        context = {**context, **minimized_context(message, docs, share_identity=share)}
 
     def place_row(node: Any) -> bool:
         if not isinstance(node, dict):

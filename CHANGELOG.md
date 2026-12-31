@@ -77,8 +77,12 @@ board.
   [what is sent](docs/BOAT_CHAT.md). A number beside a withheld position is
   withheld with it.
 - Short lists such as `[1,2.5]` or `1,2,3` are withheld, as 0.22.0 did. In free
-  text `12,345 W` is withheld as a possible longitude; `1,200 W` stays, and so
-  does a lookup reading that carries its unit in a field of its own.
+  text `12,345 W` is withheld as a possible longitude. A reading such as
+  `1,200 W` in ordinary text is withheld as in 0.22.0 where 0.22.0 withheld it
+  (your question, earlier turns, other text in an answer without lookups,
+  Telegram), and only the reading goes; a number joined to it by a no-break or
+  thin space can still withhold the whole text. Looked-up readings are unaffected,
+  including a reading that carries its unit in a field of its own.
 - A no-break or thin space is not counted as a hidden character by itself; one
   beside `v` or `version` can still withhold or redact a version number.
   Decimals before `W` are no longer exempt as power, so a reading such as
@@ -111,9 +115,9 @@ board.
   than the boat's own broken inside a number by a line break.
 - A name hidden by two different invisible characters used differently before and
   inside it is not found.
-- A west longitude under 10 degrees written alone with three comma decimals, such
-  as `5,123 W`, reads as watts unless it is the boat's known position, and so does
-  `1,200 W`; 0.22.0 withheld both from answers without lookups.
+- In your Boat Chat instructions and in lookup results, a west longitude under 10
+  degrees written alone with three comma decimals and an ordinary space, such as
+  `5,123 W`, reads as watts unless it is the boat's known position, as in 0.22.0.
 - No real AI service was contacted in testing.
 - No install on a physical Raspberry Pi, offline upgrade or lifecycle check on a
   real boat computer has been done.

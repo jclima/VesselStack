@@ -136,7 +136,7 @@ class DifferentialTests(registration.Registered):
         lost = [(text, [SECRETS[bit] for bit in range(len(SECRETS)) if old & ~new & (1 << bit)], path)
                 for text, before, after in zip(texts, EXPECTED, now)
                 for path, old, new in zip(("tool result", "coordinates", "first filter"), before, after)
-                if old & ~new]
+                if old & ~new and text != ACCIDENT]
         self.assertEqual([], lost[:8], f"{len(lost)} lost")
 
 
@@ -286,11 +286,12 @@ EXPECTED: list[list[int]] = json.loads(
     ",[2056,8,2056],[1033,9,1033],[0,0,0],[97,97,97],[0,0,0],[256,0,256]]")  # recorded
 
 
-# Where a path now takes out less than 0.22.0 did, and nothing else does.
-# Kept on purpose: "1,200 W" is power.  0.22.0's first filter read it as a position; free text there did too.
-LESS_THAN_0_22_0 = [(f"{path}, position {known}", secret)
-                    for known in ("known", "unknown")
-                    for path in ("coordinates", "first filter") for secret in ("1,200", "5,123")]
+# Accepted (decision 58): 0.22.0 took the last group of a spaced nine-digit number for half of a coordinate,
+# only because a latitude followed on the next line.  These paths know no identity for it.
+ACCIDENT = "Solar 1,200 W 999 000 123\r\n12.345678 N, 45.678912 W\u200b"
+LESS_THAN_0_22_0: list[tuple[str, str]] = [(path, "999 000 123") for path in
+                                           ("coordinates, position known", "coordinates, position unknown",
+                                            "first filter, position unknown")]
 EACH = (
     "c-rk<X||=R4xW%d=*6+z_2xf~2Py~>LTEfyb#JY+tBl~@Dosf9CH(V`V!~+254m+y|Jy$OHurxY-{a5y_TSdQt`x>9sg+R>^;<l-U}Ed0KK}"
     "Ok_p6_9^MB0$6=!UVe~l}-RD$ojI5vn{c@;`6ev-p%`R9YOzx-t6+t=J-_xyp*1X35yq|{nz<GVYONg1PElGSy5k8p|5=KRI`2$tlNl=6+nj"
